@@ -1,5 +1,5 @@
 /** Recorded investigations, question-answer reuse, worker reading lists, and research execution. */
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import {
@@ -55,8 +55,15 @@ interface ResearchRunnerPort {
   ): Promise<{ result: RunResult; step: WorkflowStep }>;
 }
 
+/** Default cap on concurrent Stage 1 research workers so local and
+ * rate-limited inference backends stay responsive instead of saturating. */
+export const MAX_PARALLEL_RESEARCH = 4;
+
 export class WorkflowResearch {
-  constructor(private readonly store: WorkflowStore) {}
+  constructor(
+    private readonly store: WorkflowStore,
+    private readonly maxParallel = MAX_PARALLEL_RESEARCH,
+  ) {}
 
   /** What one worker reads first: the agreement's list for its assignment (or
    * for the review), any recorded investigation that list cites, and the write
@@ -284,12 +291,48 @@ export class WorkflowResearch {
     }
   }
 
+  /** Resolve effective investigation roots against the conversation's `runCwd`
+   * so cache keys distinguish subdirectories and relative citations normalize
+   * back to checkout-root paths. */
+  private effectiveRoots(
+    live: Live,
+    roots: string[] | undefined,
+  ): { keyRoots: string[] | undefined; citationBases: string[] } {
+    const runCwd = this.store.executionCwd(live, this.store.cwd);
+    const toCanonical = (target: string): string => {
+      if (target === this.store.cwd) return ".";
+      const rel = relative(this.store.cwd, target).replace(/\\/gu, "/");
+      return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : target;
+    };
+    const resolved = roots?.length
+      ? roots.map((p) => resolve(runCwd, p))
+      : [runCwd];
+    const canonical = [...new Set(resolved.map(toCanonical))];
+    const keyRoots =
+      canonical.length === 1 && canonical[0] === "." ? undefined : canonical;
+    const baseCandidates = [
+      ...canonical,
+      ...(runCwd !== this.store.cwd ? [toCanonical(runCwd)] : []),
+    ];
+    const citationBases = [
+      ...new Set(
+        baseCandidates.filter(
+          (entry) =>
+            entry !== "." && !entry.startsWith("..") && !isAbsolute(entry),
+        ),
+      ),
+    ];
+    return { keyRoots, citationBases };
+  }
+
   /** One research run. Each question is asked by its own readonly worker (or
-   * answered from a record that still holds), and every answer is recorded the
-   * moment it settles, whatever becomes of the others. A question whose worker
-   * failed is asked once more, by itself, after the rest: nothing was changed
-   * by the first attempt, and providers that refuse concurrent requests answer
-   * a lone one. The run completes when any question was answered. */
+   * answered from a record that still holds), bounded to `maxParallel`
+   * concurrent workers so local and rate-limited backends stay responsive, and
+   * every answer is recorded the moment it settles, whatever becomes of the
+   * others. A question whose worker failed is asked once more, by itself,
+   * after the rest: nothing was changed by the first attempt, and providers
+   * that refuse concurrent requests answer a lone one. The run completes when
+   * any question was answered. */
   async investigate(
     live: Live,
     request: Extract<WorkflowRequest, { action: "research" }>,
@@ -298,6 +341,10 @@ export class WorkflowResearch {
     type Answer = { result: RunResult; step: WorkflowStep };
     const answered = ({ result }: Answer) =>
       result.outcome === "completed" && result.closed && result.exitCode === 0;
+    const { keyRoots, citationBases } = this.effectiveRoots(
+      live,
+      request.roots,
+    );
     let commit: string | null = null;
     try {
       commit = await gitHead(this.store.cwd);
@@ -306,7 +353,7 @@ export class WorkflowResearch {
     }
     const ask = async (i: number): Promise<Answer> => {
       const question = request.questions[i];
-      const known = this.answered(question, request.roots);
+      const known = this.answered(question, keyRoots);
       let answer: Answer;
       if (known) {
         // Asked before, and nothing it rests on has changed: no worker.
@@ -329,7 +376,7 @@ export class WorkflowResearch {
             live,
             this.store.cwd,
             `research-${i + 1}`,
-            `Goal: ${request.goal}\nInvestigation: ${question}\nRead only. Cite paths and distinguish evidence, assumptions, user decisions and environment prerequisites.`,
+            `Goal: ${request.goal}\nInvestigation: ${question}\nRead only. Batch independent grep/find/ls and targeted read slices in parallel to answer this specific question quickly — do not audit unrelated modules or re-read files unnecessarily. Cite exact checkout-relative paths and symbols, distinguish verified evidence from assumptions, user decisions and environment prerequisites, and return concisely once answered.`,
             true,
             request.model,
             request.roots,
@@ -350,7 +397,7 @@ export class WorkflowResearch {
         ? (this.recordedInvestigation(known.id)?.files ?? [])
         : answer.result.truncated
           ? []
-          : citedFiles(this.store.cwd, answer.result.text);
+          : citedFiles(this.store.cwd, answer.result.text, citationBases);
       for (const identity of [childRunId, investigationId(id)])
         if (identity)
           this.store.write(this.investigationPath(identity), {
@@ -362,18 +409,39 @@ export class WorkflowResearch {
             files,
           });
       if (childRunId && files.length)
-        this.store.keep(this.questionPath(question, request.roots), {
+        this.store.keep(this.questionPath(question, keyRoots), {
           id: childRunId,
         });
       return answer;
     };
-    // Every question at once: the provider's own limits are absorbed by the
-    // workers' request retries, and each is joined before the run fails.
-    const first = await Promise.allSettled(
-      request.questions.map((_, i) => ask(i)),
+    // Bounded parallel pool: keeps local and rate-limited inference backends
+    // responsive while still answering independent questions concurrently, and
+    // joins every in-flight worker before surfacing a failure.
+    const limit = Math.max(
+      1,
+      Math.min(this.maxParallel, request.questions.length),
     );
+    const first: PromiseSettledResult<Answer>[] = new Array(
+      request.questions.length,
+    );
+    let next = 0;
+    let failed = false;
+    const lane = async (): Promise<void> => {
+      while (!failed) {
+        const i = next++;
+        if (i >= request.questions.length) return;
+        try {
+          first[i] = { status: "fulfilled", value: await ask(i) };
+        } catch (reason) {
+          failed = true;
+          first[i] = { status: "rejected", reason };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: limit }, () => lane()));
     const answers: Answer[] = [];
     for (const a of first) {
+      if (!a) continue;
       if (a.status === "rejected") throw a.reason;
       answers.push(a.value);
     }

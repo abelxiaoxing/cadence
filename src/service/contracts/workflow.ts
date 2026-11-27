@@ -1213,7 +1213,11 @@ export function workflowPlanInput(v: unknown): WorkflowPlan {
       );
     delete plan.tasks;
   }
-  if (plan.policy && typeof plan.policy === "object")
+  if (
+    plan.policy &&
+    typeof plan.policy === "object" &&
+    !Array.isArray(plan.policy)
+  )
     plan.policy = completed(plan.policy, { installs: false });
   if (Array.isArray(plan.investigations)) {
     const seen = new Set<string>();
@@ -1252,6 +1256,18 @@ export function workflowPlanInput(v: unknown): WorkflowPlan {
   }
   if (Array.isArray(plan.checks))
     plan.checks = plan.checks.map((check: unknown) =>
+      check && typeof check === "object" && !Array.isArray(check)
+        ? completed(check, {})
+        : check,
+    );
+  if (Array.isArray(plan.setup))
+    plan.setup = plan.setup.map((entry: unknown) =>
+      entry && typeof entry === "object" && !Array.isArray(entry)
+        ? completed(entry, {})
+        : entry,
+    );
+  if (Array.isArray(plan.baselineChecks))
+    plan.baselineChecks = plan.baselineChecks.map((check: unknown) =>
       check && typeof check === "object" && !Array.isArray(check)
         ? completed(check, {})
         : check,

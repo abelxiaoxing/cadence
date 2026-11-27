@@ -141,3 +141,73 @@ it("a step that is still running stays in view while older settled steps are pag
   expect(page.steps.map((s) => s.id)).toEqual(settled.slice(0, 128));
   expect(run.steps.map((s) => s.id)).toEqual([long.id, ...settled.slice(128)]);
 });
+
+it("settleInterrupted clips step previews when recovery notices would push state.json over RECORD_BYTES", () => {
+  const id = randomUUID();
+  const nearLimit: WorkflowRun = {
+    id,
+    epoch: randomUUID(),
+    goal: "Near-limit interrupted run",
+    status: "running",
+    phase: "research",
+    steps: Array.from({ length: 24 }, (_, i) => ({
+      id: `research-${i + 1}-${randomUUID()}`,
+      kind: "research" as const,
+      status: i === 23 ? ("running" as const) : ("completed" as const),
+      text: "x".repeat(16234),
+      exitCode: i === 23 ? null : 0,
+      truncated: false,
+    })),
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+  };
+  const initialJson = JSON.stringify(nearLimit);
+  expect(Buffer.byteLength(initialJson)).toBeLessThan(384 * 1024);
+  expect(Buffer.byteLength(initialJson)).toBeGreaterThan(384 * 1024 - 160);
+  const records = new Map<string, string>([
+    [`/fixture/runs/${id}/state.json`, initialJson],
+  ]);
+  let written: WorkflowRun | undefined;
+  const { store } = createWorkflowStack({
+    cwd: "/fixture",
+    root: "/fixture",
+    o: {
+      secrets: () => [],
+      owner: { lease: { assert() {} }, quarantine() {} },
+      coordination: {
+        files: {
+          read: (p: string) =>
+            records.has(p)
+              ? { bytes: Buffer.from(records.get(p) as string) }
+              : undefined,
+          replace: (
+            p: string,
+            _expected: unknown,
+            body: string,
+            max: number,
+          ) => {
+            expect(Buffer.byteLength(body)).toBeLessThanOrEqual(max);
+            records.set(p, body);
+            written = JSON.parse(body) as WorkflowRun;
+            return { bytes: Buffer.from(body) };
+          },
+          create: (p: string, body: string, max: number) => {
+            expect(Buffer.byteLength(body)).toBeLessThanOrEqual(max);
+            records.set(p, body);
+            written = JSON.parse(body) as WorkflowRun;
+            return { bytes: Buffer.from(body) };
+          },
+        },
+      },
+    },
+  });
+  expect(() => store.settleInterrupted(id)).not.toThrow();
+  expect(written?.status).toBe("unknown");
+  expect(written?.phase).toBe("finished");
+  expect(written?.steps[23].status).toBe("unknown");
+  expect(written?.steps.every((s) => Buffer.byteLength(s.text) <= 256)).toBe(
+    true,
+  );
+  expect(written?.notice).toContain("step previews were clipped");
+});

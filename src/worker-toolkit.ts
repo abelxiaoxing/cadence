@@ -149,8 +149,9 @@ export function createWorkerToolkit(
           }),
         ),
       }),
+      prepareArguments: prepareReportArguments,
       async execute(_id, input) {
-        const record = input as {
+        const record = prepareReportArguments(input) as {
           status?: unknown;
           summary?: unknown;
           lessons?: unknown;
@@ -857,11 +858,101 @@ interface RouteSubmissionInput {
   documents?: unknown[];
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const omitNullishKeys = (
+  source: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source))
+    if (!keys.includes(key) || (value !== null && value !== undefined))
+      out[key] = value;
+  return out;
+};
+
+const prepareReading = (entry: unknown): unknown => {
+  if (!isRecord(entry)) return entry;
+  const out = omitNullishKeys(entry, ["section"]);
+  if (
+    "path" in out &&
+    out.path !== null &&
+    out.path !== undefined &&
+    (out.research === null || out.research === undefined)
+  )
+    delete out.research;
+  else if (
+    "research" in out &&
+    out.research !== null &&
+    out.research !== undefined &&
+    (out.path === null || out.path === undefined)
+  )
+    delete out.path;
+  return out;
+};
+
+/** Normalize optional null/undefined placeholders before Pi SDK schema coercion
+ * so models that explicitly emit `null` for optional fields are not coerced
+ * into `"null"` or `["null"]` inside TypeBox unions. */
+export function prepareReportArguments(input: unknown): unknown {
+  if (!isRecord(input)) return input;
+  return omitNullishKeys(input, ["lessons"]);
+}
+
+export function prepareRouteArguments(input: unknown): unknown {
+  if (!isRecord(input)) return input;
+  const out = omitNullishKeys(input, [
+    "action",
+    "reason",
+    "tasks",
+    "reviewReads",
+    "documents",
+  ]);
+  if (Array.isArray(out.tasks))
+    out.tasks = out.tasks.map((task) => {
+      if (!isRecord(task)) return task;
+      const clean = omitNullishKeys(task, ["after", "reads"]);
+      if (Array.isArray(clean.reads))
+        clean.reads = clean.reads.map(prepareReading);
+      return clean;
+    });
+  if (Array.isArray(out.reviewReads))
+    out.reviewReads = out.reviewReads.map(prepareReading);
+  return out;
+}
+
+export function prepareRecoveryArguments(input: unknown): unknown {
+  if (!isRecord(input)) return input;
+  const out = omitNullishKeys(input, [
+    "level",
+    "scope",
+    "route",
+    "deviation",
+    "blocker",
+    "completesStage",
+  ]);
+  if (isRecord(out.route)) {
+    const cleanRoute = omitNullishKeys(out.route, ["drop", "add"]);
+    if (Array.isArray(cleanRoute.add))
+      cleanRoute.add = cleanRoute.add.map((task) => {
+        if (!isRecord(task)) return task;
+        if (task.after === null || task.after === undefined)
+          return { ...task, after: [] };
+        return task;
+      });
+    out.route = cleanRoute;
+  }
+  if (isRecord(out.deviation))
+    out.deviation = omitNullishKeys(out.deviation, ["waives"]);
+  return out;
+}
+
 /** The route plan as the owner will decode it, or a field-named error. */
 export function routeSubmission(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== "object" || Array.isArray(input))
-    throw shapeError("route", "expected one object");
-  const record = input as RouteSubmissionInput & Record<string, unknown>;
+  const normalized = prepareRouteArguments(input);
+  if (!isRecord(normalized)) throw shapeError("route", "expected one object");
+  const record = normalized as RouteSubmissionInput & Record<string, unknown>;
   const blocked = record.action === "blocked";
   only(
     record,
@@ -973,9 +1064,11 @@ interface RecoverySubmissionInput {
 
 /** The recovery decision as the owner will decode it, or a field-named error. */
 export function recoverySubmission(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== "object" || Array.isArray(input))
+  const normalized = prepareRecoveryArguments(input);
+  if (!isRecord(normalized))
     throw shapeError("recovery", "expected one object");
-  const record = input as RecoverySubmissionInput & Record<string, unknown>;
+  const record = normalized as RecoverySubmissionInput &
+    Record<string, unknown>;
   only(record, "recovery", [
     "action",
     "level",
@@ -1142,9 +1235,11 @@ export function createSubmissionTools(
       description:
         "Submit the complete route plan once, after inspecting the agreement and the repository. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
       parameters: ROUTE_PLAN_PARAMETERS,
+      prepareArguments: prepareRouteArguments,
       async execute(_id, input) {
+        const prepared = prepareRouteArguments(input);
         if (
-          Buffer.byteLength(JSON.stringify(input)) >
+          Buffer.byteLength(JSON.stringify(prepared)) >
           SUBMISSION_LIMITS.routeBytes
         )
           throw shapeError(
@@ -1152,7 +1247,7 @@ export function createSubmissionTools(
             `the submission exceeds ${SUBMISSION_LIMITS.routeBytes} bytes; shorten instructions and cite files instead of pasting them`,
           );
         const text = serialize(
-          routeSubmission(input),
+          routeSubmission(prepared),
           "route",
           SUBMISSION_LIMITS.routeBytes,
           secrets,
@@ -1169,9 +1264,11 @@ export function createSubmissionTools(
       description:
         "Submit the recovery decision once, after diagnosing the settled failure from actual files and the supplied native facts. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
       parameters: RECOVERY_PARAMETERS,
+      prepareArguments: prepareRecoveryArguments,
       async execute(_id, input) {
+        const prepared = prepareRecoveryArguments(input);
         if (
-          Buffer.byteLength(JSON.stringify(input)) >
+          Buffer.byteLength(JSON.stringify(prepared)) >
           SUBMISSION_LIMITS.recoveryBytes
         )
           throw shapeError(
@@ -1179,7 +1276,7 @@ export function createSubmissionTools(
             `the submission exceeds ${SUBMISSION_LIMITS.recoveryBytes} bytes; shorten instructions and cite files instead of pasting them`,
           );
         const text = serialize(
-          recoverySubmission(input),
+          recoverySubmission(prepared),
           "recovery",
           SUBMISSION_LIMITS.recoveryBytes,
           secrets,

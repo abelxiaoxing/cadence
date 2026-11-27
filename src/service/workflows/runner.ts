@@ -245,9 +245,12 @@ export class WorkflowRunner {
     );
     const shown = preview ?? (result.text || result.output);
     s.status = result.outcome;
+    // Keep research step previews within 4 KiB in state.json so even a full
+    // 32-question research run plus retries stays below RECORD_BYTES; the full
+    // sanitized result is already retained in results/<hash>.json.
     s.text = diagnosticText(
       shown,
-      s.kind === "research" ? 16384 : 1024,
+      s.kind === "research" ? 4096 : 1024,
       this.store.secrets(),
     );
     s.exitCode = result.exitCode;
@@ -343,8 +346,15 @@ export class WorkflowRunner {
       : "Read applicable project documentation. Cite evidence and separate observations from assumptions.";
     // The whole approved agreement may fill the context field. Placement is
     // owner instruction metadata, not a reason to truncate or reject that plan.
+    const resolvedRoots = roots?.length
+      ? roots.map((p) => resolve(runCwd, p))
+      : [kind === "research" ? runCwd : cwd];
+    const customToolRoot = readonly && resolvedRoots[0] !== runCwd;
+    const relativeToolRoot = customToolRoot
+      ? relative(cwd, resolvedRoots[0]).replace(/\\/gu, "/") || "."
+      : undefined;
     const child = live.delivery?.view.artifacts?.find((a) => a.path === cwd);
-    const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative(cwd, runCwd) || ".", ...(temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}), ...(child && live.delivery ? { assignment: child.id, fork: child.base, combinedCandidateRelativeToCheckout: relative(cwd, live.delivery.view.worktreeRoot) } : {}) })}\nTools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot.${child ? " Detached assignment snapshot: inspect combinedCandidateRelativeToCheckout readonly for completed sibling outputs; finish only this assignment." : ""}`;
+    const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative(cwd, runCwd) || ".", ...(customToolRoot ? { relativeToolRoot, investigationRoots: resolvedRoots.map((p) => relative(cwd, p).replace(/\\/gu, "/") || ".") } : {}), ...(temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}), ...(child && live.delivery ? { assignment: child.id, fork: child.base, combinedCandidateRelativeToCheckout: relative(cwd, live.delivery.view.worktreeRoot) } : {}) })}\n${customToolRoot ? "Readonly tools resolve relative paths from relativeToolRoot (not checkoutRoot); use ../ or paths under checkoutRoot to inspect files outside relativeToolRoot." : "Tools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot."}${child ? " Detached assignment snapshot: inspect combinedCandidateRelativeToCheckout readonly for completed sibling outputs; finish only this assignment." : ""}`;
     const reader = await this.research.reader(live, cwd, id, kind);
     const knowledge = projectKnowledge(
       cwd,
@@ -513,9 +523,7 @@ export class WorkflowRunner {
         launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
           ownerSecrets: this.store.secrets(),
           temporaryDirectory: live.environment?.forWorkspace(cwd).TMPDIR,
-          roots: roots?.length
-            ? roots.map((p) => resolve(runCwd, p))
-            : [kind === "research" ? runCwd : cwd],
+          roots: resolvedRoots,
           onLifecycle: (event) => {
             if (!step.timing) return;
             if (event.kind === "spawned") step.timing.startedAt = event.at;

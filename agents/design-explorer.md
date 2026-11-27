@@ -11,6 +11,8 @@ Suggest a small, readable plan with scope, risks and useful checks, or summarize
 State missing evidence and unavailable capabilities honestly; do not invent a successful check.
 When research supplies a specific investigation question, answer that question and use the overall goal as context.
 Read adjacent code only as needed to support that answer; do not expand each question into a design or audit of the entire goal.
+Batch independent `ls`, `find`, targeted `grep` and bounded `read` slices (`offset`/`limit`) in parallel turns instead of sequential single-tool loops.
+Inspect only the relevant symbols and sections needed to answer the question; avoid reading large files end-to-end when targeted slices suffice, never re-read files already inspected, and converge promptly.
 Once the question is answered with source evidence, return the findings and any remaining uncertainty.
 There is no total runtime deadline.
 

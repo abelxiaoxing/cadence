@@ -192,6 +192,25 @@ it("the browser SDK knowledge tool rejects wrong types before SDK coercion", asy
     expect(() => tool.prepareArguments({ checkout: "node_modules" })).toThrow(
       "checkout",
     );
+    // Optional null/undefined placeholders are ignored instead of rejected.
+    expect(
+      tool.prepareArguments({
+        checkout: null,
+        path: "package.json",
+        section: null,
+        match: undefined,
+        investigation: null,
+      }),
+    ).toEqual({ path: "package.json" });
+    expect(() =>
+      tool.prepareArguments({
+        checkout: null,
+        path: null,
+        section: null,
+        match: null,
+        investigation: null,
+      }),
+    ).toThrow("no lookup selected");
     expect(f.send).not.toHaveBeenCalled();
   } finally {
     await f.close();

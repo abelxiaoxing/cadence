@@ -55,11 +55,29 @@ function fileDigest(root: string, path: string): string | null {
   }
 }
 /** The project files an answer names, each with the digest it had: what the
- * answer's truth depends on. Words are tried as paths relative to `root`; a
- * trailing `:line` or `#anchor` is not part of the path. */
-export function citedFiles(root: string, answer: string): CitedFile[] {
+ * answer's truth depends on. Words are tried as paths relative to `root` (and
+ * then under any checkout-relative `baseDirs` when research ran from a
+ * subdirectory or custom root); a trailing `:line` or `#anchor` is not part of
+ * the path. Recorded paths are always canonical checkout-root relative. */
+export function citedFiles(
+  root: string,
+  answer: string,
+  baseDirs?: readonly string[],
+): CitedFile[] {
   const cited: CitedFile[] = [];
   const seen = new Set<string>();
+  const recorded = new Set<string>();
+  const bases = (baseDirs ?? [])
+    .map((dir) =>
+      posix
+        .normalize(dir.replace(/\\/gu, "/"))
+        .replace(/^\.\//u, "")
+        .replace(/\/+$/u, ""),
+    )
+    .filter(
+      (dir) =>
+        dir && dir !== "." && !dir.startsWith("..") && !dir.startsWith("/"),
+    );
   for (const word of answer.split(
     /[\s`'"()[\]{}<>,;*|?!=，。、：；（）【】《》「」『』！？]+/u,
   )) {
@@ -81,9 +99,21 @@ export function citedFiles(root: string, answer: string): CitedFile[] {
     const path = posix.normalize(stripped).replace(/^\.\//u, "");
     if (!path || path.length > 512 || seen.has(path)) continue;
     seen.add(path);
-    const digest = fileDigest(root, path);
-    if (digest === null) continue;
-    cited.push({ path, digest });
+    const candidates = [
+      path,
+      ...bases.map((base) =>
+        posix.normalize(posix.join(base, path)).replace(/^\.\//u, ""),
+      ),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || candidate.length > 512 || recorded.has(candidate))
+        continue;
+      const digest = fileDigest(root, candidate);
+      if (digest === null) continue;
+      recorded.add(candidate);
+      cited.push({ path: candidate, digest });
+      break;
+    }
     if (cited.length >= INVESTIGATIONS.cited) break;
   }
   return cited;

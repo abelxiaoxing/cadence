@@ -404,6 +404,34 @@ it("a v5 plan input preserves omitted vs empty links, completes defaults and nam
   expect(workflowPlanInput({ ...partial, policy: null }).policy).toEqual({
     installs: false,
   });
+  // Optional null fields inside setup and baselineChecks are stripped; array policy is refused.
+  const withNullTimeouts = workflowPlanInput({
+    ...partial,
+    setup: [
+      {
+        name: "prep",
+        command: "echo prep",
+        placement: "worktree",
+        timeoutMs: null,
+      },
+    ],
+    baselineChecks: [
+      {
+        name: "base",
+        command: "echo base",
+        timeoutMs: null,
+      },
+    ],
+  });
+  expect(withNullTimeouts.setup).toEqual([
+    { name: "prep", command: "echo prep", placement: "worktree" },
+  ]);
+  expect(withNullTimeouts.baselineChecks).toEqual([
+    { name: "base", command: "echo base" },
+  ]);
+  expect(() => workflowPlanInput({ ...partial, policy: [] })).toThrow(
+    "policy: must be an object",
+  );
   expect(investigationId("0f8b1a52-7a3c-4f0e-9d51-2f6c1e7a9b10")).toBe(
     "0f8b1a52-7a3c-4f0e-9d51-2f6c1e7a9b10",
   );

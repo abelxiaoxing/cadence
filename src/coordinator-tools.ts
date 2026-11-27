@@ -73,14 +73,14 @@ export const RESEARCH_PARAMETERS: TSchema = Type.Object({
     }),
     {
       description:
-        "Split independent questions freely; the service asks all of them at once.",
+        "Keep Stage 1 research cohesive (typically 1–4 focused questions informing design, acceptance and checks; leave line-by-line file mapping to Stage 2 route planning). The service runs up to 4 questions concurrently.",
     },
   ),
   roots: Type.Optional(
     Type.Array(
       Type.String({
         description:
-          "Specific investigation directories, relative to this conversation's cwd by default. Avoid filesystem roots and broad parent trees.",
+          "Optional narrow investigation directories, relative to this conversation's cwd. Omit for multi-directory investigations so tools stay rooted at cwd: roots[0] replaces the worker's relative working directory. Avoid filesystem roots and broad parent trees.",
       }),
     ),
   ),
@@ -110,6 +110,7 @@ export function knowledgeToolInput(input: unknown): KnowledgeLookup {
   for (const key of keys) {
     if (!Object.hasOwn(knowledgeFields, key))
       bad(JSON.stringify(key.slice(0, 80)), "unknown field; omit it");
+    if (raw[key] === undefined || raw[key] === null) continue;
     if (key !== "checkout" && raw[key] === "") continue;
     try {
       const k = key as keyof typeof knowledgeFields;
@@ -449,7 +450,7 @@ export function createCoordinatorTools(): {
     {
       name: "cadence_research",
       description:
-        "Investigate focused, independent project questions with readonly subagents, as many as the goal needs; returns each question's recorded answer and its investigation identity. Never edits.",
+        "Investigate focused, independent project questions with readonly subagents (up to 4 concurrently); returns each question's recorded answer and its investigation identity. Keep Stage 1 questions cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
       parameters: RESEARCH_PARAMETERS,
     },
     {

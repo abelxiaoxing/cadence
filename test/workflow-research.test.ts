@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -9,6 +10,7 @@ import {
   type WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { MAX_PARALLEL_RESEARCH } from "../src/service/workflows/research.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type { RunResult } from "../src/task-types.ts";
 import { UNATTENDED_RETRY } from "../src/worker-model.ts";
@@ -286,5 +288,195 @@ it("a run with no answer at all fails, and an unknown or timed-out worker is nev
     expect(timedOut.status).toBe("timeout");
   } finally {
     f.workflows.closeHistory();
+  }
+});
+
+it("research bounds concurrent workers to MAX_PARALLEL_RESEARCH while completing all questions", async () => {
+  const f = fixture();
+  const inFlight = { now: 0, most: 0 };
+  let calls = 0;
+  worker.mockImplementation(async (...call: Launch) => {
+    const n = ++calls;
+    inFlight.now++;
+    inFlight.most = Math.max(inFlight.most, inFlight.now);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return await answer(`Bounded answer ${n} from notes.md`)(...call);
+    } finally {
+      inFlight.now--;
+    }
+  });
+  try {
+    const questions = Array.from({ length: 7 }, (_, i) => `Q${i + 1}`);
+    const run = await f.research(questions);
+    expect(run.status).toBe("completed");
+    expect(worker).toHaveBeenCalledTimes(7);
+    expect(inFlight.most).toBe(MAX_PARALLEL_RESEARCH);
+    expect(run.steps.filter((s) => s.status === "completed")).toHaveLength(7);
+  } finally {
+    f.workflows.closeHistory();
+  }
+});
+
+it("32 large research answers keep state.json within RECORD_BYTES while retaining full results", async () => {
+  const f = fixture();
+  const longBody = `See notes.md\n${"a".repeat(15000)} TAIL-MARKER`;
+  worker.mockImplementation(answer(longBody));
+  try {
+    const questions = Array.from({ length: 32 }, (_, i) => `Large ${i + 1}`);
+    const run = await f.research(questions);
+    expect(run.status).toBe("completed");
+    expect(run.steps).toHaveLength(32);
+    expect(Buffer.byteLength(JSON.stringify(run))).toBeLessThan(384 * 1024);
+    expect(run.steps[0].truncated).toBe(true);
+    expect(Buffer.byteLength(run.steps[0].text)).toBeLessThanOrEqual(4096);
+    const detail = f.workflows.detail(run.id, run.steps[0].id);
+    expect(detail.kind).toBe("file");
+    if (detail.kind === "file") expect(detail.text).toContain("TAIL-MARKER");
+  } finally {
+    f.workflows.closeHistory();
+  }
+});
+
+it("subdirectory research isolates cache keys, normalizes citations, and reports custom relativeToolRoot", async () => {
+  const home = realpathSync(
+    mkdtempSync(join(tmpdir(), "workflow-research-sub-")),
+  );
+  const cwd = join(home, "project");
+  const subA = join(cwd, "apps", "a");
+  const subB = join(cwd, "apps", "b");
+  mkdirSync(subA, { recursive: true, mode: 0o700 });
+  mkdirSync(subB, { recursive: true, mode: 0o700 });
+  execFileSync("git", ["init", "-q"], { cwd });
+  writeFileSync(join(subA, "entry.ts"), "export const a = 1;\n");
+  writeFileSync(join(subB, "entry.ts"), "export const b = 2;\n");
+  const coordination = new ServiceCoordination(cwd, join(home, "state"));
+  coordination.files.directory(coordination.directory, true);
+  const epoch = randomUUID();
+  const version = {
+    epoch,
+    accessGeneration: 1,
+    configRev: 1,
+    catalogId: randomUUID(),
+  };
+  let activeCwd = subA;
+  const instructionsSeen: string[] = [];
+  const owner = {
+    state: "idle" as "idle" | "quarantined",
+    lease: { assert() {}, registration: { epoch } },
+    quarantine() {
+      owner.state = "quarantined";
+    },
+    trackConversation(p: Promise<unknown>) {
+      void p.catch(() => {});
+    },
+    trackConversationProcess(p: Promise<unknown>) {
+      void p.catch(() => {});
+    },
+  };
+  const workflows = new Workflows({
+    coordination,
+    owner,
+    gate: new CheckoutGate(owner),
+    cwd,
+    secrets: () => [],
+    contexts: {
+      capture: () => ({
+        cwd: activeCwd,
+        checkoutRoot: cwd,
+        version,
+        model: {
+          sourceSelectionId: randomUUID(),
+          provider: "fixture",
+          model: "fixed",
+          api: "openai-completions",
+          thinking: "off",
+        },
+      }),
+    },
+    models: {
+      workerSettings: () => fixtureRuntime(),
+      assertCurrent() {},
+      prepareTracked: (input: { request: { instructions: string } }) => {
+        instructionsSeen.push(input.request.instructions);
+        return {
+          result: Promise.resolve({ status: "prepared", prepared: {} }),
+          settled: Promise.resolve(),
+        };
+      },
+    },
+    choice: {
+      snapshot: () => ({
+        version,
+        selected: {
+          sourceSelectionId: randomUUID(),
+          provider: "fixture",
+          model: "fixed",
+          api: "openai-completions",
+          thinking: "off",
+        },
+      }),
+    },
+  } as unknown as ConstructorParameters<typeof Workflows>[0]);
+  const runResearch = async (roots?: string[]) => {
+    const id = randomUUID();
+    workflows.command(id, epoch, {
+      action: "research",
+      goal: "Inspect entry",
+      questions: ["What does entry export?"],
+      ...(roots ? { roots } : {}),
+      model: version,
+    });
+    await workflows.join(id);
+    const view = workflows.view(id);
+    if (view.kind !== "workflow" || view.response.type !== "run")
+      throw Error("run");
+    return view.response.run;
+  };
+  worker.mockImplementation(async (...call: Launch) =>
+    answer(`Found in entry.ts inside ${activeCwd}`)(...call),
+  );
+  try {
+    const runA = await runResearch();
+    expect(worker).toHaveBeenCalledTimes(1);
+    const invA = workflows.investigationSummary(
+      runA.steps[0].childRunId as string,
+    );
+    expect("sources" in invA ? invA.sources?.map((s) => s.path) : []).toEqual([
+      "apps/a/entry.ts",
+    ]);
+    // Same question from apps/b must NOT collide with apps/a's cached answer.
+    activeCwd = subB;
+    const runB = await runResearch();
+    expect(worker).toHaveBeenCalledTimes(2);
+    const invB = workflows.investigationSummary(
+      runB.steps[0].childRunId as string,
+    );
+    expect("sources" in invB ? invB.sources?.map((s) => s.path) : []).toEqual([
+      "apps/b/entry.ts",
+    ]);
+    // Same question from checkout root targeting apps/a reuses apps/a's record.
+    activeCwd = cwd;
+    const reused = await runResearch(["apps/a"]);
+    expect(worker).toHaveBeenCalledTimes(2);
+    expect(reused.steps[0].text).toContain("Reused recorded investigation");
+    // Custom roots different from runCwd expose relativeToolRoot in placement.
+    worker.mockClear();
+    instructionsSeen.length = 0;
+    const customId = randomUUID();
+    workflows.command(customId, epoch, {
+      action: "research",
+      goal: "Inspect apps/a",
+      questions: ["Different question for placement check"],
+      roots: ["apps/a", "apps/b"],
+      model: version,
+    });
+    await workflows.join(customId);
+    expect(instructionsSeen[0]).toContain('"relativeToolRoot":"apps/a"');
+    expect(instructionsSeen[0]).toContain(
+      "Readonly tools resolve relative paths from relativeToolRoot",
+    );
+  } finally {
+    workflows.closeHistory();
   }
 });

@@ -443,7 +443,34 @@ export class WorkflowStore {
         .join("\n"),
       2048,
     );
+    this.fitRecordBytes(run);
     this.write(path, run, file);
+  }
+
+  /** Clip step previews when appending a settlement/recovery notice would push
+   * `state.json` over `RECORD_BYTES` so recovery and closure never fail oversize. */
+  private fitRecordBytes(run: WorkflowRun, secrets?: readonly string[]): void {
+    try {
+      canonicalJson(run, RECORD_BYTES);
+    } catch {
+      run.steps = run.steps.map((s) => ({
+        ...s,
+        text: clipBytes(s.text, 256),
+        truncated: true,
+      }));
+      const note =
+        "Run snapshot exceeded its bound; step previews were clipped.";
+      run.notice = secrets
+        ? diagnosticText(
+            [clipBytes(run.notice, 1024), note].filter(Boolean).join("\n"),
+            2048,
+            secrets,
+          )
+        : diagnosticText(
+            [clipBytes(run.notice, 1024), note].filter(Boolean).join("\n"),
+            2048,
+          );
+    }
   }
 
   current(allowStopping = false): void {
@@ -522,19 +549,7 @@ export class WorkflowStore {
         live.run.notice,
         `${cause.source}: ${cause.reason} (${live.run.id})`,
       );
-    try {
-      canonicalJson(live.run, RECORD_BYTES);
-    } catch {
-      live.run.steps = live.run.steps.map((s) => ({
-        ...s,
-        text: clipBytes(s.text, 256),
-        truncated: true,
-      }));
-      live.run.notice = this.notice(
-        clipBytes(live.run.notice, 1024),
-        "Run snapshot exceeded its bound; step previews were clipped.",
-      );
-    }
+    this.fitRecordBytes(live.run, this.o.secrets());
     this.save(live);
   }
 

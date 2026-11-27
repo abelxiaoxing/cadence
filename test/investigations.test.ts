@@ -82,3 +82,23 @@ it("the same question about the same directories is recognized whatever its spac
     key,
   );
 });
+
+it("subdirectory citation bases normalize relative paths to checkout-root paths without duplicating direct hits", () => {
+  const p = project({
+    "packages/app/src/index.ts": "export const app = 1;\n",
+    "packages/app/README.md": "# App\n",
+    "README.md": "# Root\n",
+  });
+  const cited = citedFiles(
+    p.root,
+    "See src/index.ts:1, packages/app/src/index.ts:1, and README.md.",
+    ["packages/app"],
+  );
+  expect(cited.map((file) => file.path)).toEqual([
+    "packages/app/src/index.ts",
+    "README.md",
+  ]);
+  expect(changedFiles(p.root, cited)).toEqual([]);
+  p.put("packages/app/src/index.ts", "export const app = 2;\n");
+  expect(changedFiles(p.root, cited)).toEqual(["packages/app/src/index.ts"]);
+});

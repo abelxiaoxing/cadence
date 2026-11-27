@@ -300,3 +300,130 @@ it("structured tool details survive capture sanitization when instructions quote
     }).action,
   ).toBe("continue");
 });
+
+it("prepareArguments strips optional null placeholders before SDK coercion on route and recovery tools", async () => {
+  const investigation = randomUUID();
+  const rawRoute = {
+    action: null,
+    reason: null,
+    tasks: [
+      {
+        id: "core",
+        title: "Core fix",
+        instructions: "Fix core",
+        writes: ["src/a.ts"],
+        after: null,
+        reads: [
+          {
+            path: "AGENTS.md",
+            section: null,
+            research: null,
+            reason: "House rules",
+          },
+          {
+            path: null,
+            research: investigation,
+            section: null,
+            reason: "Prior research",
+          },
+        ],
+      },
+    ],
+    reviewReads: [{ path: "src/a.ts", section: null, reason: "Target" }],
+    documents: null,
+  };
+  const preparedRoute = route.prepareArguments(rawRoute);
+  const validatedRoute = call(route, preparedRoute);
+  expect(validatedRoute.tasks[0].reads[0]).toEqual({
+    path: "AGENTS.md",
+    reason: "House rules",
+  });
+  expect(validatedRoute.tasks[0].reads[1]).toEqual({
+    research: investigation,
+    reason: "Prior research",
+  });
+  expect(validatedRoute.reviewReads[0]).toEqual({
+    path: "src/a.ts",
+    reason: "Target",
+  });
+  const routeRes = await route.execute("c-null-route", rawRoute);
+  expect(
+    decodeRoutePlan(JSON.stringify(routeRes.details)).tasks[0].reads,
+  ).toEqual([
+    { path: "AGENTS.md", reason: "House rules" },
+    { research: investigation, reason: "Prior research" },
+  ]);
+
+  const step = `step-${randomUUID()}`;
+  const rawRecovery = {
+    action: "continue",
+    level: "deviate",
+    cause: "Missing dep",
+    evidence: [step],
+    strategy: "Deliver closest alternative",
+    work: [{ title: "Adjust", instructions: "Update a", writes: ["src/a.ts"] }],
+    scope: null,
+    route: {
+      drop: null,
+      add: [
+        {
+          id: "follow-up",
+          title: "Follow up",
+          instructions: "Finish follow up",
+          writes: ["src/b.ts"],
+          after: null,
+        },
+      ],
+    },
+    deviation: {
+      item: "Feature X",
+      reason: "External constraint",
+      delivered: "Closest Y",
+      waives: null,
+    },
+    blocker: null,
+    completesStage: null,
+  };
+  const preparedRecovery = recovery.prepareArguments(rawRecovery);
+  const validatedRecovery = call(recovery, preparedRecovery);
+  expect(validatedRecovery.route).toEqual({
+    add: [
+      {
+        id: "follow-up",
+        title: "Follow up",
+        instructions: "Finish follow up",
+        writes: ["src/b.ts"],
+        after: [],
+      },
+    ],
+  });
+  expect(validatedRecovery.deviation).toEqual({
+    item: "Feature X",
+    reason: "External constraint",
+    delivered: "Closest Y",
+  });
+  const recRes = await recovery.execute("c-null-rec", rawRecovery);
+  expect(
+    decodeRecoveryDecision(JSON.stringify(recRes.details), {
+      scope: ["src/a.ts", "src/b.ts"],
+      evidence: [step],
+      floor: "repair",
+      checks: [],
+      route: {
+        tasks: [
+          {
+            id: "pending",
+            title: "Pending",
+            after: [],
+            state: "queued",
+          },
+        ],
+      },
+    }).deviation,
+  ).toEqual({
+    item: "Feature X",
+    reason: "External constraint",
+    delivered: "Closest Y",
+    waives: [],
+  });
+});
