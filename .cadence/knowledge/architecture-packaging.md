@@ -28,9 +28,9 @@ Source: internalized from engineering/architecture.md, 2026-11-22
 
 Kind: boundary
 
-Why: `TaskActions`, `TaskScheduler`, `ActionAdmission` and `TaskController` are deleted and checked absent in `service-host.mjs`. `host.ts` still wires `HistoryWriter` for bootstrap, auth fallback and Stop; retained task/check/Review evidence remains readonly without reconstructing execution.
+Why: `TaskActions`, `TaskScheduler`, `ActionAdmission`, `TaskController` and the retired `HistoryWriter` task-write engine are deleted and checked absent in `service-host.mjs`. `host.ts` wires the minimal readonly `RetainedHistory` for quarantine inspection, receipt lookup, commit notification and Stop; retained task/check/Review evidence remains readonly without reconstructing execution.
 
-Anchors: `test/service-package.test.ts`, `src/service/host.ts`, `src/history/writer.ts`
+Anchors: `test/service-package.test.ts`, `src/service/host.ts`, `src/history/retained.ts`
 
 Source: internalized from engineering/architecture.md, 2026-11-22
 

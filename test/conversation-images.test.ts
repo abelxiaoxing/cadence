@@ -4,7 +4,7 @@ import {
   decodeImageBase64,
   IMAGE_LIMITS,
   validateImageBytes,
-} from "../src/image-content.mjs";
+} from "../src/image-content.ts";
 import {
   decodeChatItem,
   decodeWorkbenchCommand,

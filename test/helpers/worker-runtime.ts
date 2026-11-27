@@ -2,7 +2,7 @@ import * as pi from "@earendil-works/pi-coding-agent";
 import {
   defaultWorkerTools,
   resolveWorkerRuntime,
-} from "../../src/worker-model.mjs";
+} from "../../src/worker-model.ts";
 
 /** Explicit fixture preferences, not production defaults or ambient user files. */
 export function fixtureRuntime(

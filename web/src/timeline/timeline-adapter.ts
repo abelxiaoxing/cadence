@@ -10,7 +10,7 @@ import type {
   TimelineData,
   TimelineReadBridge,
   TimelineSegment,
-} from "./timeline-client.mjs";
+} from "./timeline-client.ts";
 
 type FactRecord = Extract<
   HistoryRecord,

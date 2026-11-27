@@ -4,8 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { expect, it } from "vitest";
 import { appendRecoveryBridge } from "../src/history/recovery.ts";
+import { RetainedHistory } from "../src/history/retained.ts";
 import { RECORD_BYTES } from "../src/history/types.ts";
-import { HistoryWriter } from "../src/history/writer.ts";
 import { hash } from "../src/service/private-files.ts";
 import { ServiceClient, type ServiceTransport } from "../src/service-client.ts";
 import {
@@ -249,7 +249,7 @@ it.each([
   },
 );
 
-it("accepted metadata floor survives epochs/recovery without resource policy; corruption refuses without repair", async () => {
+it("historical recovery bridge clears unresolved fences and corrupt segments refuse without repair", async () => {
   const f = historyFixture();
   const context = { ...f.context, configRev: 81, task: null };
   f.writer.supplyContext(context);
@@ -264,23 +264,12 @@ it("accepted metadata floor survives epochs/recovery without resource policy; co
       action: {
         kind: "create" as const,
         taskKind: "research" as const,
-        goal: "Injected accepted floor, not approval",
+        goal: "Injected historical admission, not approval",
       },
     },
   };
   expect((await f.writer.commit(intent)).status).toBe("committed");
-  expect(
-    (
-      await f.writer.publishTask({
-        operationId: intent.operationId,
-        cwd: f.root,
-      })
-    ).status,
-  ).toBe("published");
-  expect(f.writer.configurationRevisionFloor).toBe(81);
   await f.writer.settled();
-  // Historical metadata rows need not have resource policy. Rebind the actual
-  // raw first-batch checksum, never alter production history or use it as consent.
   const segment = f.files.segmentPath(1);
   const lines = readFileSync(segment, "utf8").trimEnd().split("\n");
   const row = JSON.parse(lines[0]);
@@ -291,7 +280,7 @@ it("accepted metadata floor survives epochs/recovery without resource policy; co
   lines[1] = canonicalJson(marker, RECORD_BYTES);
   writeFileSync(segment, `${lines.join("\n")}\n`);
   const preserved = readFileSync(segment);
-  // The real bridge/floor scanner, appended under the current lease.
+  expect(new RetainedHistory(f.lease).quarantined).toBe(true);
   await appendRecoveryBridge(f.lease, f.files);
   expect(readFileSync(segment)).toEqual(preserved);
   f.lease.release();
@@ -301,13 +290,11 @@ it("accepted metadata floor survives epochs/recovery without resource policy; co
     policyIdentity: "a".repeat(64),
   });
   expect(lease.registration.epoch).not.toBe(context.epoch);
-  const replay = new HistoryWriter(lease);
-  expect(replay.configurationRevisionFloor).toBe(81);
-  expect(replay.currentContext(null)).toBeNull(); // A floor restores no approval/current model.
+  expect(new RetainedHistory(lease).quarantined).toBe(false);
   const path = f.files.segmentPath(1),
     original = readFileSync(path);
   writeFileSync(path, Buffer.concat([Buffer.from("!"), original.subarray(1)]));
   const corrupt = readFileSync(path);
-  expect(() => new HistoryWriter(lease)).toThrow(ContractError);
+  expect(() => new RetainedHistory(lease)).toThrow(ContractError);
   expect(readFileSync(path)).toEqual(corrupt);
 });

@@ -1,4 +1,4 @@
-import { decodeNavigation } from "../../worker-public.mjs";
+import { decodeNavigation } from "../../worker-public.ts";
 import { type ActiveRuns, decodeActiveRuns } from "./active.ts";
 import { decodeServiceBuild, type ServiceBuild } from "./build.ts";
 import {

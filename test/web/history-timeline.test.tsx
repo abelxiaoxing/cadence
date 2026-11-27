@@ -11,7 +11,7 @@ import { GlobalSearchModal } from "../../web/src/components/history/GlobalSearch
 import { RunSummary } from "../../web/src/components/workspace/RunSummary";
 import { emptySearchWindow } from "../../web/src/history/search-summary";
 import { timelineBridge } from "../../web/src/timeline/timeline-adapter";
-import type { TimelineData } from "../../web/src/timeline/timeline-client.mjs";
+import type { TimelineData } from "../../web/src/timeline/timeline-client.ts";
 import { context, coverage, cursor, hash, id, transport } from "./fixtures";
 
 it("a zero-hit window with continuation is never search completion", () => {
@@ -94,7 +94,7 @@ it("whole timeline bridge retains real worker-local clock domains without invent
   expect(received).toHaveLength(count);
 });
 it("ported timeline has no dormant wall-clock/idle analysis or inline stylesheet", () => {
-  const source = readFileSync("web/src/timeline/timeline-client.mjs", "utf8");
+  const source = readFileSync("web/src/timeline/timeline-client.ts", "utf8");
   expect(source).not.toMatch(
     /Date\.now|activeWindow|flowTick|flowLive|convToolMs|totalMs|<style>/,
   );

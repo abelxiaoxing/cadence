@@ -1,5 +1,5 @@
 /** Single portable public facade. Internal modules share ONE executable codec.
- * No Node/Pi/React imports. Worker and service reuse worker-public.mjs; never
+ * No Node/Pi/React imports. Worker and service reuse worker-public.ts; never
  * add a second worker-local validator. */
 
 export {

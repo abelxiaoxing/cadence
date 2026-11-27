@@ -18,6 +18,7 @@ import {
   type Reply,
 } from "../../src/service-contract.ts";
 import { HttpServiceTransport } from "../../src/service-http-client.ts";
+import { HistoryFixtureWriter } from "./history-fixture-writer.ts";
 import { createServiceHost } from "./source-host.ts";
 
 const [scenario, root] = process.argv.slice(2);
@@ -207,7 +208,7 @@ failed(
 );
 assert.equal(host.choice.snapshot().selected, null);
 const configBefore = readFileSync(host.coordination.path("host-config.json"));
-const seq = host.writer.committedSeq;
+const seq = host.history.committedSeq;
 assert.deepEqual(host.models.observe(), []);
 assert.throws(
   () =>
@@ -274,7 +275,7 @@ try {
     const abort = new AbortController();
     abort.abort();
     failed(await client.models(abort.signal));
-    assert.equal(host.writer.committedSeq, seq);
+    assert.equal(host.history.committedSeq, seq);
   } else if (scenario === "no-source") {
     assert.ok(
       ok(await client.models()).entries.every(
@@ -497,7 +498,7 @@ try {
       else if (kind === "work")
         host.owner.trackAccepted(gate.then(() => ({ status: "settled" })));
       else if (kind === "storage")
-        host.owner.trackPersistence(gate.then(() => host.writer.flush()));
+        host.owner.trackPersistence(gate.then(() => host.history.flush()));
       else
         host.owner.trackCheck(
           gate.then(() => ({
@@ -520,7 +521,7 @@ try {
       assert.deepEqual(host.choice.snapshot(), before);
       release();
       await gate;
-      await host.writer.settled();
+      await host.history.settled();
       // Join all registered original reactions; this is fixture scheduling, not a timeout policy.
       await new Promise((r) => setImmediate(r));
     }
@@ -575,7 +576,8 @@ try {
     const { catalogId: _catalogId, ...plain } = context as ContextVersion & {
       catalogId: string;
     };
-    host.writer.supplyContext(plain);
+    const fixtureWriter = new HistoryFixtureWriter(host.owner.lease);
+    fixtureWriter.supplyContext(plain);
     const intent = {
       commandId: randomUUID(),
       operationId: randomUUID(),
@@ -591,16 +593,7 @@ try {
         },
       },
     };
-    assert.equal((await host.writer.commit(intent)).status, "committed");
-    assert.equal(
-      (
-        await host.writer.publishTask({
-          operationId: intent.operationId,
-          cwd: workspace,
-        })
-      ).status,
-      "published",
-    );
+    assert.equal((await fixtureWriter.commit(intent)).status, "committed");
     await transport.detach();
     assert.equal((await host.owner.stop()).state, "stopped");
     const config = readHostConfig(host.coordination);

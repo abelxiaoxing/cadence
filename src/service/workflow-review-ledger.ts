@@ -3,7 +3,7 @@
  * never silently closes omitted families, and escalates to architectural replan
  * when a behavior family fails to close twice after targeted repair or reopens. */
 import { diagnosticText } from "../verification-diagnostics.ts";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import { issueText, type ReviewIssue } from "./workflow-report.ts";
 
 export interface ReviewFamily {

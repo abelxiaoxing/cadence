@@ -10,7 +10,7 @@ import {
   type HistoryReadResult,
   type ListRequest,
 } from "../../src/service-contract.ts";
-import { dependency as workerDependency } from "../../src/worker-public.mjs";
+import { dependency as workerDependency } from "../../src/worker-public.ts";
 import { appendDetailPage } from "../../web/src/client/message-delta";
 import { mergeObservation } from "../../web/src/client/receipts";
 import { ViewLifetime } from "../../web/src/client/view-lifetime";

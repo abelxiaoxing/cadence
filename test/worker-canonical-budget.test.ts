@@ -8,13 +8,13 @@ import {
   CaptureEmitter,
   CaptureQueue,
   SdkCapture,
-} from "../src/worker-capture.mjs";
-import { LIMITS } from "../src/worker-public.mjs";
+} from "../src/worker-capture.ts";
+import { LIMITS } from "../src/worker-public.ts";
 import {
   DetailSanitizer,
   sanitizedJsonChunks,
   TextSanitizer,
-} from "../src/worker-redaction.mjs";
+} from "../src/worker-redaction.ts";
 
 it("three bounded overlapping canonical updates and serial comparison retain original leases", () => {
   const result = spawnSync(

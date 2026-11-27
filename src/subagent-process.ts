@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import type { InputImage } from "./image-content.mjs";
+import type { InputImage } from "./image-content.ts";
 import {
   networkSnapshot,
   safeChildEnv,
@@ -22,7 +22,7 @@ import { temporaryEnvironment } from "./service/run-environment.ts";
 import type { CheckNativeSettlement } from "./service-contract.ts";
 import type { CheckDefinition, RunResult, TaskKind } from "./task-types.ts";
 import { diagnosticText } from "./verification-diagnostics.ts";
-import { CaptureState, parseCaptureLine } from "./worker-capture.mjs";
+import { CaptureState, parseCaptureLine } from "./worker-capture.ts";
 import {
   type CaptureFrame,
   ContractError,
@@ -37,13 +37,13 @@ import {
   type StopCause,
   type WorkerCompletion,
   type WorkerPublicRequest,
-} from "./worker-public.mjs";
+} from "./worker-public.ts";
 import { WorkerRecording } from "./worker-recording.ts";
 import {
   sanitizeData,
   sanitizeText,
   TextSanitizer,
-} from "./worker-redaction.mjs";
+} from "./worker-redaction.ts";
 
 export interface RequestAuth {
   ok: true;

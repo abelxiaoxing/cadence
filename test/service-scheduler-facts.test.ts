@@ -111,7 +111,7 @@ it("per-reservation gates and unstarted reasons survive the shared finite histor
   expect(actual).toEqual(expected);
 });
 
-it("unknown holder membership and illegal scheduler success vocabulary refuse", async () => {
+it("illegal scheduler success vocabulary refuses at contract decode", () => {
   expect(() =>
     decodeOwnerFact({
       kind: "assignment-state",
@@ -120,74 +120,4 @@ it("unknown holder membership and illegal scheduler success vocabulary refuse", 
       reason: null,
     }),
   ).toThrow();
-  const f = historyFixture();
-  await f.writer.commit(f.intent);
-  await admitFixtureRun(f);
-  expect(
-    (
-      await ownerFact(f, {
-        kind: "gate",
-        reservationId: randomUUID(),
-        lane: "reader",
-        state: "held",
-        checkoutGeneration: 0,
-      })
-    ).status,
-  ).toBe("refused");
-  expect(f.writer.quarantined).toBe(true);
-  expect(readRunState(f.files, f.link.runId).children.size).toBe(0);
-});
-
-it.each(["legacy-first", "reservation-first"])(
-  "rejects mixed legacy/per-assignment gate modes (%s)",
-  async (order) => {
-    const f = historyFixture();
-    await f.writer.commit(f.intent);
-    await admitFixtureRun(f);
-    const gate = {
-      kind: "gate" as const,
-      lane: "reader" as const,
-      state: "held" as const,
-      checkoutGeneration: 0,
-    };
-    const scoped = { ...gate, reservationId: f.link.childRunId };
-    expect(
-      (await ownerFact(f, order === "legacy-first" ? gate : scoped)).status,
-    ).toBe("committed");
-    expect(
-      (await ownerFact(f, order === "legacy-first" ? scoped : gate)).status,
-    ).toBe("refused");
-    expect(f.writer.quarantined).toBe(true);
-  },
-);
-
-it("a per-child gate cannot release while its original auth preparation is unsettled", async () => {
-  const f = historyFixture();
-  await f.writer.commit(f.intent);
-  await admitFixtureRun(f);
-  const gate = {
-    kind: "gate" as const,
-    reservationId: f.link.childRunId,
-    lane: "reader" as const,
-    checkoutGeneration: 0,
-  };
-  expect((await ownerFact(f, { ...gate, state: "held" })).status).toBe(
-    "committed",
-  );
-  expect(
-    (
-      await f.writer.auth.preparation({
-        operationId: randomUUID(),
-        epoch: f.link.epoch,
-        runId: f.link.runId,
-        childRunId: f.link.childRunId,
-        sourceSelectionId: f.context.model.sourceSelectionId,
-        validityMs: 1000,
-      })
-    ).status,
-  ).toBe("committed");
-  expect((await ownerFact(f, { ...gate, state: "released" })).status).toBe(
-    "refused",
-  );
-  expect(f.writer.quarantined).toBe(true);
 });

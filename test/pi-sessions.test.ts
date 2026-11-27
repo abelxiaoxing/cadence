@@ -40,9 +40,9 @@ import {
   BROWSER_COMMAND_ENTRY,
   CADENCE_MODE_ENTRY,
   WEBUI_SESSION_ENTRY,
-} from "../src/session-entries.mjs";
-import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
-import type { CaptureFrame } from "../src/worker-public.mjs";
+} from "../src/session-entries.ts";
+import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
+import type { CaptureFrame } from "../src/worker-public.ts";
 
 const project = () => realpathSync(mkdtempSync(join(tmpdir(), "pi-project-")));
 let clock = 1_800_000_000_000;

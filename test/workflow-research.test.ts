@@ -11,7 +11,7 @@ import {
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type { RunResult } from "../src/task-types.ts";
-import { UNATTENDED_RETRY } from "../src/worker-model.mjs";
+import { UNATTENDED_RETRY } from "../src/worker-model.ts";
 import { message } from "./helpers/capture-frames.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 

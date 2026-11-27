@@ -14,7 +14,7 @@ import {
   readSync,
 } from "node:fs";
 import { dirname, posix } from "node:path";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import type { KnowledgeLookup } from "./contracts/workbench.ts";
 import type { WorkflowReading } from "./contracts/workflow.ts";
 import {

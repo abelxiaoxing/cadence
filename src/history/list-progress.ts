@@ -18,7 +18,7 @@ import {
   parseWireJson,
   readIdentity,
 } from "../service-contract.ts";
-import { closed, integer, oneOf } from "../worker-public.mjs";
+import { closed, integer, oneOf } from "../worker-public.ts";
 import { decodeScanPoint } from "./detail-progress.ts";
 import {
   collectEntity,

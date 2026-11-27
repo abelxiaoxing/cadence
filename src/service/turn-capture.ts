@@ -1,8 +1,8 @@
 /** A workflow subagent's turn retained from its worker's capture frames, with
  * the same split-secret sanitizer as task capture. The whole turn is one
  * bounded record; exceeding it throws so the caller can mark the transcript. */
-import type { CaptureFrame, DetailDescriptor } from "../worker-public.mjs";
-import { DetailSanitizer, sanitizeText } from "../worker-redaction.mjs";
+import type { CaptureFrame, DetailDescriptor } from "../worker-public.ts";
+import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
 import { ContractError, canonicalJson } from "./contracts/core.ts";
 import type { ChatItem, ChatTurn } from "./contracts/workbench.ts";
 

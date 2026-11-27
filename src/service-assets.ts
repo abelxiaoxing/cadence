@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StaticAsset } from "./service/http.ts";
-import { parseWireJson } from "./worker-public.mjs";
+import { parseWireJson } from "./worker-public.ts";
 import { readBounded, safeDirectory } from "./workspace.ts";
 
 export const ASSET_MEMBER_BYTES = 16 * 1024 * 1024;

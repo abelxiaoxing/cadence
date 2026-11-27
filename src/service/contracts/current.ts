@@ -1,6 +1,6 @@
 /** Current owner observations, never retained-content or execution authority by inference. */
 
-import { role } from "../../worker-public.mjs";
+import { role } from "../../worker-public.ts";
 import {
   bool,
   canonicalJson,

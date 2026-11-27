@@ -12,7 +12,9 @@
         "src/native-build.ts",
         "src/service-cli.mjs",
         "src/service-host.mjs",
-        "src/model-preview.mjs"
+        "src/model-preview.mjs",
+        "src/sdk-worker.mjs",
+        "src/session-rename.mjs"
       ]
     },
     {

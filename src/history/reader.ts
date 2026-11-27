@@ -37,7 +37,6 @@ import {
   type LocatedBatch,
   type Pointer,
 } from "./navigation.ts";
-import type { PublishedPlan } from "./plans.ts";
 import { HistoryProjection } from "./projection.ts";
 import { readRange } from "./read-io.ts";
 import { HistoryReadProof } from "./read-proof.ts";
@@ -62,6 +61,7 @@ import {
   combineCoverage,
   FORMAT,
   type JournalRow,
+  type PublishedPlan,
   type RetainedDetail,
   type SavedEvent,
 } from "./types.ts";

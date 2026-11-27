@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { canonicalJson } from "../../src/service/contracts/core.ts";
-import type { CaptureFrame } from "../../src/worker-public.mjs";
+import type { CaptureFrame } from "../../src/worker-public.ts";
 
 /** Capture frames as a worker emits them, for owner-side recorder fixtures. */
 export const frame = (event: Record<string, unknown>) =>

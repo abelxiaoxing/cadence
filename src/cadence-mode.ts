@@ -27,7 +27,7 @@ import {
   knowledgeToolInput,
   PLAN_PARAMETERS,
   RESEARCH_PARAMETERS,
-} from "./coordinator-tools.mjs";
+} from "./coordinator-tools.ts";
 import {
   departure,
   NativeConnection,
@@ -71,7 +71,7 @@ import {
   type PublicError,
   type Reply,
 } from "./service-contract.ts";
-import { CADENCE_MODE_ENTRY } from "./session-entries.mjs";
+import { CADENCE_MODE_ENTRY } from "./session-entries.ts";
 import { diagnosticText } from "./verification-diagnostics.ts";
 import { effectiveWorkspace, resolveWorkspace } from "./workspace.ts";
 

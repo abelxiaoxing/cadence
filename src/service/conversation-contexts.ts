@@ -7,7 +7,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CadencePreferences } from "../cadence-preferences.ts";
 import { conversationIdentity } from "../conversation-identity.ts";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import { absent, resolveWorkspace, withinWorkspace } from "../workspace.ts";
 import {
   ContractError,

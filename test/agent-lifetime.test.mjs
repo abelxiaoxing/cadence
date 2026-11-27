@@ -8,11 +8,11 @@ import {
   CaptureEmitter,
   CaptureQueue,
   SdkCapture,
-} from "../src/worker-capture.mjs";
-import { ownerAuth } from "../src/worker-model.mjs";
-import { LIMITS } from "../src/worker-public.mjs";
+} from "../src/worker-capture.ts";
+import { ownerAuth } from "../src/worker-model.ts";
+import { LIMITS } from "../src/worker-public.ts";
 import { WorkerRecording } from "../src/worker-recording.ts";
-import { captureShell } from "../src/worker-tools.mjs";
+import { captureShell } from "../src/worker-tools.ts";
 
 afterEach(() => vi.useRealTimers());
 

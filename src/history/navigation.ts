@@ -13,7 +13,7 @@ import {
   LIMITS,
   parseWireJson,
 } from "../service-contract.ts";
-import { closed, integer, literal } from "../worker-public.mjs";
+import { closed, integer, literal } from "../worker-public.ts";
 import type { HistoryFiles, HistoryReadBudget } from "./files.ts";
 import {
   ACTIVE_KEY,

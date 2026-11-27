@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createCoordinatorTools } from "../src/coordinator-tools.mjs";
+import { createCoordinatorTools } from "../src/coordinator-tools.ts";
 
 // Explicit IPC seam: no SDK, owner or real process channel.
 afterEach(() => vi.restoreAllMocks());

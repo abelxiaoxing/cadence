@@ -8,7 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CONFIG_TEMPLATE, ensureUserConfig } from "../src/install-config.mjs";
+import { CONFIG_TEMPLATE, ensureUserConfig } from "../src/install-config.ts";
 
 const roots: string[] = [];
 afterEach(() => {

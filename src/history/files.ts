@@ -31,7 +31,7 @@ import {
   parseWireJson,
   type RunIdentity,
 } from "../service-contract.ts";
-import { closed, literal, text } from "../worker-public.mjs";
+import { closed, literal, text } from "../worker-public.ts";
 import { decodeRunAdmission, type RunAdmission } from "./admission.ts";
 import { assertIncarnation, statSize } from "./read-io.ts";
 import {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import { IMAGE_LIMITS } from "../../src/image-content.mjs";
+import { IMAGE_LIMITS } from "../../src/image-content.ts";
 import type { ImageSend } from "../../src/service/contracts/workbench.ts";
 import { ConversationImages } from "../../src/service/conversation-images.ts";
 import {

@@ -6,9 +6,9 @@
 
 Cadence enforces no wall-clock runtime deadline and no fixed repair-round cap on autonomous Agent work (`WORKER_POLICY`).
 Workers stop only on completion, explicit user Cancel/Stop, unrecoverable external/process failure or owner shutdown.
-All concrete numeric ceilings live directly beside their owning constants in `src/worker-public.mjs` (`LIMITS`) rather than duplicated in Markdown tables, so updating a constant never causes documentation drift.
+All concrete numeric ceilings live directly beside their owning constants in `src/worker-public.ts` (`LIMITS`) rather than duplicated in Markdown tables, so updating a constant never causes documentation drift.
 
-Anchors: `src/worker-model.mjs#WORKER_POLICY`, `src/worker-public.mjs#LIMITS`, `test/agent-lifetime.test.mjs`
+Anchors: `src/worker-model.ts#WORKER_POLICY`, `src/worker-public.ts#LIMITS`, `test/agent-lifetime.test.mjs`
 
 ## Service and Workflow Bounds
 
@@ -25,4 +25,4 @@ Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/coordinator-c
 Shared Pi session scanning bounds file counts and byte walks via `USAGE_WALK`, and persisted workflow result projections enforce `WORKFLOW_RESULT_BYTES` so large command logs stay bounded in service storage and HTTP responses.
 Before starting owners, preparing worktrees or packing artifacts, Cadence enforces the free-space floor and cookie/socket/buffer ceilings defined in `LIMITS`, failing explicitly rather than corrupting private state on a nearly full disk.
 
-Anchors: `src/service/pi-sessions.ts#USAGE_WALK`, `src/service/workflow-result.ts#WORKFLOW_RESULT_BYTES`, `src/worker-public.mjs#LIMITS`
+Anchors: `src/service/pi-sessions.ts#USAGE_WALK`, `src/service/workflow-result.ts#WORKFLOW_RESULT_BYTES`, `src/worker-public.ts#LIMITS`

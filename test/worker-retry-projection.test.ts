@@ -9,12 +9,12 @@ import { LiveCapture } from "../src/service/conversations.ts";
 import { turnItems } from "../src/service/pi-sessions.ts";
 import { TurnCapture } from "../src/service/turn-capture.ts";
 import { WorkflowTranscript } from "../src/service/workflow-report.ts";
-import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
+import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
 import {
   type CaptureFrame,
   decodeCaptureEvent,
   decodeModelRetry,
-} from "../src/worker-public.mjs";
+} from "../src/worker-public.ts";
 
 const progress = {
   phase: "waiting" as const,

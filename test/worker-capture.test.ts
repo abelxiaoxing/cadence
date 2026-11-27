@@ -18,18 +18,18 @@ import {
   CaptureQueue,
   CaptureState,
   SdkCapture,
-} from "../src/worker-capture.mjs";
+} from "../src/worker-capture.ts";
 import {
   type CaptureEvent,
   LIMITS,
   type NativeSettlement,
-} from "../src/worker-public.mjs";
+} from "../src/worker-public.ts";
 import {
   DetailSanitizer,
   sanitizeData,
   TextSanitizer,
-} from "../src/worker-redaction.mjs";
-import { captureShell, ToolIngress } from "../src/worker-tools.mjs";
+} from "../src/worker-redaction.ts";
+import { captureShell, ToolIngress } from "../src/worker-tools.ts";
 import { v2Frames } from "./helpers/worker-v2.ts";
 
 it("incremental text redacts split literals, heuristic values and terminal sequences", () => {

@@ -29,7 +29,7 @@ import {
   wireRequest,
   wireUrl,
 } from "../src/service-wire.ts";
-import * as worker from "../src/worker-public.mjs";
+import * as worker from "../src/worker-public.ts";
 
 it("requires explicit gateway evidence for project association independently of owner status", () => {
   for (const value of ["associated", "unassociated"])
@@ -291,8 +291,7 @@ describe.each([
     it("keeps portable files independent of Node/Pi/React and legacy Buffer decoder", () => {
       for (const path of [
         "src/service-contract.ts",
-        "src/worker-public.mjs",
-        "src/worker-public.d.mts",
+        "src/worker-public.ts",
         "src/service-client.ts",
         ...["core", "domain", "capture", "history", "budget"].map(
           (name) => `src/service/contracts/${name}.ts`,

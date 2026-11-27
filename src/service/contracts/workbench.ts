@@ -1,9 +1,9 @@
-import { IMAGE_LIMITS, IMAGE_TYPES } from "../../image-content.mjs";
+import { IMAGE_LIMITS, IMAGE_TYPES } from "../../image-content.ts";
 import {
   decodeModelRetry,
   knowledgeFields,
   type ModelRetry,
-} from "../../worker-public.mjs";
+} from "../../worker-public.ts";
 /** Finite, authenticated workbench API. Ordinary chat is not task admission. */
 import {
   bool,

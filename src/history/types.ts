@@ -22,6 +22,7 @@ import {
   decodeSourceRange,
   decodeStoredCommand,
   decodeWorkerCompletion,
+  type Graph,
   LIMITS,
   type OwnerLink,
   type OwnerRecordingEvent,
@@ -44,9 +45,17 @@ import {
   literal,
   nullable,
   oneOf,
-} from "../worker-public.mjs";
+} from "../worker-public.ts";
 
 export const RECORD_BYTES = LIMITS.controlBytes + 64 * 1024;
+/** Historical published metadata, not current action authority. */
+export interface PublishedPlan {
+  operationId: string;
+  graph: Graph;
+  reference: { recordId: string; revision: number; sha256: string };
+  publication: { revision: number; identity: string };
+  committedSeq: string;
+}
 export const LEGACY_FORMAT = "cadence-history-store/2";
 export const FORMAT = "cadence-history-store/3";
 export interface HistoryFormat {

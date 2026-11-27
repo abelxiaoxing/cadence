@@ -7,7 +7,7 @@ import { CadencePreferences } from "../src/cadence-preferences.ts";
 import {
   PLAN_PARAMETERS,
   RESEARCH_PARAMETERS,
-} from "../src/coordinator-tools.mjs";
+} from "../src/coordinator-tools.ts";
 import {
   clipUnits,
   decodeWorkflowPlan,

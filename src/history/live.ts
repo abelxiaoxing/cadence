@@ -13,7 +13,7 @@ import {
   type Snapshot,
 } from "../service-contract.ts";
 import type { HistoryProjection } from "./projection.ts";
-import type { HistoryWriter } from "./writer.ts";
+import type { HistoryCommitSource } from "./retained.ts";
 
 /** Narrow an already observed atomic group, never synthesize a missing run.
  * Task horizons contain whole parent/assignment groups. Run snapshots contain
@@ -71,7 +71,7 @@ export class HistoryLive implements LiveProjectionPort {
   private readonly detach: () => void;
   private readonly detachSnapshots: () => void;
   constructor(
-    readonly writer: HistoryWriter,
+    readonly history: HistoryCommitSource,
     readonly projection: HistoryProjection,
   ) {
     this.detachSnapshots = projection.observeSnapshots((snapshot) => {
@@ -84,7 +84,7 @@ export class HistoryLive implements LiveProjectionPort {
           viewer.seq = snapshot.committedSeq;
         }
     });
-    this.detach = writer.subscribeCommitted((notice) => {
+    this.detach = history.subscribeCommitted((notice) => {
       if (this.closed) return;
       if (notice.gap)
         for (const v of this.viewers) this.enqueue(v, this.watermark(v.scope));
@@ -112,10 +112,10 @@ export class HistoryLive implements LiveProjectionPort {
       session = this.projection.environment.session();
     return decodeLiveEvent({
       kind: "heartbeat",
-      storeId: this.writer.files.format.storeId,
+      storeId: this.history.files.format.storeId,
       epoch: session.epoch,
       scope,
-      committedSeq: this.writer.committedSeq,
+      committedSeq: this.history.committedSeq,
     });
   };
   subscribe = (
@@ -128,7 +128,7 @@ export class HistoryLive implements LiveProjectionPort {
       viewer: Viewer = {
         scope,
         callback,
-        seq: this.writer.committedSeq,
+        seq: this.history.committedSeq,
         closed: false,
         queue: [],
         bytes: 0,

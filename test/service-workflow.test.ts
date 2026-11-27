@@ -10,7 +10,7 @@ import type {
   WorkflowResponse,
   WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
-import { canonicalJson } from "../src/worker-public.mjs";
+import { canonicalJson } from "../src/worker-public.ts";
 import { acceptingFixture } from "./helpers/accepting-fixture.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 

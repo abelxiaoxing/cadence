@@ -6,9 +6,9 @@ import {
   CaptureEmitter,
   CaptureQueue,
   SdkCapture,
-} from "../src/worker-capture.mjs";
-import { LIMITS } from "../src/worker-public.mjs";
-import { ToolIngress } from "../src/worker-tools.mjs";
+} from "../src/worker-capture.ts";
+import { LIMITS } from "../src/worker-public.ts";
+import { ToolIngress } from "../src/worker-tools.ts";
 import { observeAccounting } from "./helpers/worker-accounting-observer.mjs";
 
 it("fixture accounting preserves original promises, leases, tool returns and thrown identities", async () => {

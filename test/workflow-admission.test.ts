@@ -13,7 +13,7 @@ import {
   UnacceptedWorkflowCommand,
   Workflows,
 } from "../src/service/workflows.ts";
-import { canonicalJson } from "../src/worker-public.mjs";
+import { canonicalJson } from "../src/worker-public.ts";
 import * as workspace from "../src/workspace.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan, v4Plan } from "./helpers/workflow-plan.ts";

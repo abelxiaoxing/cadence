@@ -13,7 +13,7 @@ import {
   thinkingLevels,
 } from "../service-contract.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
-import { sanitizeText, TextSanitizer } from "../worker-redaction.mjs";
+import { sanitizeText, TextSanitizer } from "../worker-redaction.ts";
 import {
   environment,
   type LaunchEnvironment,

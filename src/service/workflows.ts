@@ -21,15 +21,15 @@ import {
   describeWorkerRuntime,
   unattendedRuntime,
   type WorkerRuntime,
-} from "../worker-model.mjs";
+} from "../worker-model.ts";
 import {
   type CheckNativeSettlement,
   decodeWorkerPublicRequest,
   LIMITS,
   type NativeSettlement,
-} from "../worker-public.mjs";
-import { sanitizeData, sanitizeText } from "../worker-redaction.mjs";
-import { executionDirectory } from "../worker-workspace.mjs";
+} from "../worker-public.ts";
+import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
+import { executionDirectory } from "../worker-workspace.ts";
 import {
   gitArguments,
   gitEnvironment,

@@ -22,7 +22,7 @@ Why: A run takes its lane's `LandingLog` mark with its baseline; when it absorbs
 The review is told which files both changed and which a worker reconciled, and reads what the branch gained through the `changes` tool's `frontier` scope (`frontierBase..base`).
 Paths a declared build writes do not count as overlap.
 
-Anchors: `src/service/workflows.ts#siblingChecks`, `src/service/merge-queue.ts#LandingLog`, `src/service/workflows.ts#frontierBrief`, `src/change-tools.mjs#createChangeTools`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflows.ts#siblingChecks`, `src/service/merge-queue.ts#LandingLog`, `src/service/workflows.ts#frontierBrief`, `src/change-tools.ts#createChangeTools`, `test/merge-queue-delivery.test.ts`
 
 Source: this delivery, 2026-11-24
 

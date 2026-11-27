@@ -1,5 +1,5 @@
 import type { CaptureReservation, CaptureSink } from "./service/ports.ts";
-import { chunks, controlEvent } from "./worker-capture.mjs";
+import { chunks, controlEvent } from "./worker-capture.ts";
 import {
   type CaptureFrame,
   ContractError,
@@ -15,8 +15,8 @@ import {
   type SanitizedCaptureEvent,
   type SourceRange,
   utf8Bytes,
-} from "./worker-public.mjs";
-import { DetailSanitizer, sanitizeText } from "./worker-redaction.mjs";
+} from "./worker-public.ts";
+import { DetailSanitizer, sanitizeText } from "./worker-redaction.ts";
 
 /** Owner-only second projection. No memory/durable fallback and no browser token
  * crosses stdin. Original write promises retain their sink charges after stall. */

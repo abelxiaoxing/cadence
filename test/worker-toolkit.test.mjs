@@ -6,11 +6,11 @@ import {
   createPowerShellToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { createWorkerToolkit } from "../src/worker-toolkit.mjs";
+import { createWorkerToolkit } from "../src/worker-toolkit.ts";
 import {
   bindWorkerWorkspace,
   executionDirectory,
-} from "../src/worker-workspace.mjs";
+} from "../src/worker-workspace.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const resources = [];

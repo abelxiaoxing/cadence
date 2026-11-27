@@ -47,7 +47,7 @@ export interface ChangeView {
   git: boolean;
 }
 export interface RunResult {
-  stop?: import("./worker-public.mjs").StopCause;
+  stop?: import("./worker-public.ts").StopCause;
   outcome: "completed" | "failed" | "canceled" | "timeout" | "unknown";
   closed: boolean;
   exitCode: number | null;

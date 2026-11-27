@@ -8,7 +8,7 @@ import {
   type OwnerLink,
   type OwnerRecordingEvent,
 } from "../service-contract.ts";
-import { TextSanitizer } from "../worker-redaction.mjs";
+import { TextSanitizer } from "../worker-redaction.ts";
 import type { OwnerJournalPort } from "./ports.ts";
 
 export const CHECK_RAW_BYTES = 16 * 1024 * 1024;

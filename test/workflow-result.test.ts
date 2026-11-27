@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { decodeWorkbenchResult } from "../src/service/contracts/workbench.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type { RunResult } from "../src/task-types.ts";
-import { canonicalJson, LIMITS } from "../src/worker-public.mjs";
+import { canonicalJson, LIMITS } from "../src/worker-public.ts";
 
 // Encoding/read projection only; these unit values are not native execution evidence.
 const result = (output: string): RunResult => ({

@@ -16,11 +16,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HistoryFiles, HistoryReadBudget } from "../src/history/files.ts";
 import { HistoryReadProof } from "../src/history/read-proof.ts";
+import { RetainedHistory } from "../src/history/retained.ts";
 import {
   decodeSha256State,
   ResumableSha256,
 } from "../src/history/sha256-state.ts";
-import { HistoryWriter } from "../src/history/writer.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { ServiceClient } from "../src/service-client.ts";
 import {
@@ -412,7 +412,7 @@ describe("new-only format3 and private read proof primitive", () => {
     const before = readFileSync(formatPath);
     const old = HistoryFiles.open(f.c)!;
     expect(old.inspect().committedSeq).toBe("0");
-    expect(() => new HistoryWriter(f.lease)).toThrow();
+    expect(() => new RetainedHistory(f.lease)).toThrow();
     expect(() => HistoryFiles.initialize(f.lease)).toThrow();
     expect(() => old.assertWritable()).toThrow();
     expect(readFileSync(formatPath)).toEqual(before);

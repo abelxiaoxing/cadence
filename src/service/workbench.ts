@@ -2,7 +2,7 @@
 import { opendirSync } from "node:fs";
 import { join } from "node:path";
 import { CadencePreferences } from "../cadence-preferences.ts";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import { activityReaderScope } from "./activity-files.ts";
 import type { CheckoutGate } from "./checkout-gate.ts";
 import { openProjectDirectory } from "./cli.ts";

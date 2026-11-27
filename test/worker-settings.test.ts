@@ -17,8 +17,8 @@ import {
   resolveWorkerRuntime,
   UNATTENDED_RETRY,
   unattendedRuntime,
-} from "../src/worker-model.mjs";
-import { canonicalJson } from "../src/worker-public.mjs";
+} from "../src/worker-model.ts";
+import { canonicalJson } from "../src/worker-public.ts";
 
 const model = { provider: "fixture", id: "fixed" };
 function fixture(global: object = {}, project: object = {}) {

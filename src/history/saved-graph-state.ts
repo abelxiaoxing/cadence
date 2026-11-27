@@ -5,7 +5,7 @@ import {
   canonicalJson,
   type GraphReadRequest,
 } from "../service-contract.ts";
-import { bool, closed, decodeId, integer } from "../worker-public.mjs";
+import { bool, closed, decodeId, integer } from "../worker-public.ts";
 import { sourceAt } from "./entity-state.ts";
 import type { HistoryFiles, HistoryReadBudget } from "./files.ts";
 import type { LocatedBatch } from "./navigation.ts";

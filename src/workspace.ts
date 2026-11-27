@@ -1,6 +1,6 @@
-import { gitArguments, gitEnvironment } from "./git-environment.mjs";
+import { gitArguments, gitEnvironment } from "./git-environment.ts";
 
-export { gitArguments, gitEnvironment } from "./git-environment.mjs";
+export { gitArguments, gitEnvironment } from "./git-environment.ts";
 
 /** Workspace identity and bounded filesystem operations, independent of task records. */
 import { execFile, spawnSync } from "node:child_process";

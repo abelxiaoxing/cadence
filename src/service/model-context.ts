@@ -19,7 +19,7 @@ import {
   publicError,
   type WorkerPublicRequest,
 } from "../service-contract.ts";
-import { decodeWorkerRuntime, type WorkerRuntime } from "../worker-model.mjs";
+import { decodeWorkerRuntime, type WorkerRuntime } from "../worker-model.ts";
 import type { AuthNetwork } from "./auth-network.ts";
 import {
   exactEnvironment,
@@ -61,7 +61,8 @@ export interface ModelContextOptions {
   cwd: string;
   environment: LaunchEnvironment;
   owner: ServiceOwner;
-  accounting: AuthAccountingPort;
+  /** Optional fallback journal for callers that omit per-request `journal`. */
+  accounting?: AuthAccountingPort;
   /** Real host-owned process route; absent adapters retain DIRECT-only refusal. */
   network?: AuthNetwork;
 }
@@ -768,7 +769,7 @@ export class OwnerModelContext {
     void original.catch(() => {});
     let trackingFailed = false;
     try {
-      if (!this.#options.accounting.lifetimeTracked)
+      if (!this.#options.accounting?.lifetimeTracked)
         this.#options.owner.trackPersistence(original);
     } catch {
       trackingFailed = true;
@@ -793,8 +794,13 @@ export class OwnerModelContext {
       };
     ++this.#pending;
     const writes: Promise<PersistenceResult>[] = [];
+    const requireAccounting = (): AuthAccountingPort => {
+      const accounting = this.#options.accounting;
+      if (!accounting) throw new ContractError("unavailable");
+      return accounting;
+    };
     const retainWrite = (report: Promise<PersistenceResult>) => {
-      const original = this.#options.accounting.original?.(report) ?? report;
+      const original = this.#options.accounting?.original?.(report) ?? report;
       void original.catch(() => {});
       writes.push(original);
       return report;
@@ -806,7 +812,7 @@ export class OwnerModelContext {
       else
         committed(
           await this.trackedWrite(
-            retainWrite(this.#options.accounting.preparation(intent)),
+            retainWrite(requireAccounting().preparation(intent)),
           ),
         );
     };
@@ -819,7 +825,7 @@ export class OwnerModelContext {
       }
       // Register the ORIGINAL combined settlement below, before getAuth can
       // settle or Stop can close admission. Never late-track a continuation.
-      return retainWrite(this.#options.accounting.settlement(result));
+      return retainWrite(requireAccounting().settlement(result));
     };
     const taskResult = (
       result: PersistenceResult | null,
@@ -914,7 +920,7 @@ export class OwnerModelContext {
           else
             committed(
               await this.trackedWrite(
-                retainWrite(this.#options.accounting.settlement(result)),
+                retainWrite(requireAccounting().settlement(result)),
               ),
             );
           throw error;
@@ -1017,7 +1023,7 @@ export class OwnerModelContext {
         try {
           this.#options.owner.trackAuth(
             original,
-            input.journal || this.#options.accounting.lifetimeTracked
+            input.journal || this.#options.accounting?.lifetimeTracked
               ? undefined
               : recorded.then(taskResult),
           );

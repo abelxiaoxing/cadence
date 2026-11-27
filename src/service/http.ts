@@ -79,7 +79,11 @@ import type {
   ModelChoicePort,
   ProjectionPort,
 } from "./ports.ts";
-import { handleUserFilesHttp, USER_FILES_PREFIX } from "./user-files-http.ts";
+import {
+  handleUserFilesHttp,
+  USER_FILES_PREFIX,
+  UserFilesLimiter,
+} from "./user-files-http.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
 
 /** Real composition must provide committed projections. subscribe registers
@@ -235,6 +239,8 @@ export class ServiceHttpServer {
     if (!this.configuration) unavailable();
     return this.configuration;
   }
+  private readonly userFiles = new UserFilesLimiter();
+  private readonly shutdown = new AbortController();
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   constructor(options: {
     policy: HttpPolicy;
@@ -415,6 +421,7 @@ export class ServiceHttpServer {
   }
   private async closeTransport(): Promise<void> {
     this.stopped = true;
+    this.shutdown.abort();
     this.quiesce();
     clearInterval(this.heartbeat);
     this.unRevoke?.();
@@ -616,6 +623,8 @@ export class ServiceHttpServer {
           },
           resetIdle,
           signal: abort.signal,
+          shutdownSignal: this.shutdown.signal,
+          limiter: this.userFiles,
         });
         return;
       }

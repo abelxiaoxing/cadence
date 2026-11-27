@@ -23,15 +23,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { expect, it } from "vitest";
-import { conversationResources } from "../src/conversation-resources.mjs";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
+import { conversationResources } from "../src/conversation-resources.ts";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import {
   CaptureEmitter,
   CaptureState,
   SdkCapture,
-} from "../src/worker-capture.mjs";
-import { conversationInputs } from "../src/worker-inputs.mjs";
-import { WORKER_POLICY } from "../src/worker-model.mjs";
+} from "../src/worker-capture.ts";
+import { conversationInputs } from "../src/worker-inputs.ts";
+import { WORKER_POLICY } from "../src/worker-model.ts";
 
 const model = {
   id: "fixture",

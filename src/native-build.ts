@@ -2,5 +2,5 @@
 export const nativeBuild = {
   kind: "native",
   contractHash:
-    "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620",
+    "5e8470c547ac5d0dcf6ebfca8df90ff9f4597d323b214dd684976fbb53347a99",
 } as const;

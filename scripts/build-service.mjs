@@ -18,6 +18,8 @@ const source = digest(
           "src/service-host.mjs",
           "src/model-preview.mjs",
           "src/operator-cli.mjs",
+          "src/sdk-worker.mjs",
+          "src/session-rename.mjs",
           "src/native-build.ts",
         ].includes(name),
     ),
@@ -38,9 +40,15 @@ if (checking) {
   if (readFileSync(nativeTarget, "utf8") !== nativeIdentity)
     throw new Error("native-build-stale");
 } else writeFileSync(nativeTarget, nativeIdentity);
-for (const name of ["service-cli", "service-host", "model-preview"]) {
+for (const name of [
+  "service-cli",
+  "service-host",
+  "model-preview",
+  "sdk-worker",
+  "session-rename",
+]) {
   const result = await Bun.build({
-    entrypoints: [join(root, `src/${name}-entry.mjs`)],
+    entrypoints: [join(root, `src/${name}-entry.ts`)],
     root,
     target: "node",
     define: {
@@ -64,7 +72,9 @@ for (const name of ["service-cli", "service-host", "model-preview"]) {
     writeFileSync(join(temporary, `${name}.mjs`), bytes);
     if (readFileSync(target, "utf8") !== bytes)
       throw new Error("service-bundle-stale");
-  } else writeFileSync(target, bytes, { mode: 0o755 });
+  } else if (name === "sdk-worker" || name === "session-rename")
+    writeFileSync(target, bytes);
+  else writeFileSync(target, bytes, { mode: 0o755 });
 }
 
 // The workbench never imports the SDK, even lazily. Only its dedicated catalog

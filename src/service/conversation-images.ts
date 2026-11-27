@@ -3,7 +3,7 @@ import {
   IMAGE_LIMITS,
   type InputImage,
   validateImageBytes,
-} from "../image-content.mjs";
+} from "../image-content.ts";
 import { ContractError, canonicalJson } from "./contracts/core.ts";
 import type {
   ImageSend,

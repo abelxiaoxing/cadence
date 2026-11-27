@@ -22,13 +22,13 @@ import {
   IMAGE_LIMITS,
   IMAGE_TYPES,
   validateImageBytes,
-} from "../image-content.mjs";
+} from "../image-content.ts";
 import {
   BROWSER_COMMAND_ENTRY,
   CADENCE_MODE_ENTRY,
   WEBUI_SESSION_ENTRY,
-} from "../session-entries.mjs";
-import { sanitizeText } from "../worker-redaction.mjs";
+} from "../session-entries.ts";
+import { sanitizeText } from "../worker-redaction.ts";
 import { withinWorkspace } from "../workspace.ts";
 import { ContractError, closed, decodeId } from "./contracts/core.ts";
 import type { ChatImage, WorkbenchResult } from "./contracts/workbench.ts";

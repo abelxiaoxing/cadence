@@ -3,7 +3,7 @@
  * Every materialization rereads and hashes the original selected row. */
 import { hash } from "../service/private-files.ts";
 import { ContractError, decodeSequence, LIMITS } from "../service-contract.ts";
-import { closed, decodeHash, integer } from "../worker-public.mjs";
+import { closed, decodeHash, integer } from "../worker-public.ts";
 import type { HistoryFiles, HistoryReadBudget } from "./files.ts";
 import { assertIncarnation, incarnation, readRange } from "./read-io.ts";
 import { decodeJournalText, type JournalRow, RECORD_BYTES } from "./types.ts";

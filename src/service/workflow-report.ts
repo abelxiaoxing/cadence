@@ -1,8 +1,8 @@
 /** Complete structured worker reports and bounded capture projection, independent of orchestration. */
 
 import { diagnosticText } from "../verification-diagnostics.ts";
-import type { CaptureFrame } from "../worker-public.mjs";
-import { sanitizeText } from "../worker-redaction.mjs";
+import type { CaptureFrame } from "../worker-public.ts";
+import { sanitizeText } from "../worker-redaction.ts";
 import { canonicalJson, closed, parseWireJson } from "./contracts/core.ts";
 import type { ChatTurn } from "./contracts/workbench.ts";
 import { TurnCapture } from "./turn-capture.ts";

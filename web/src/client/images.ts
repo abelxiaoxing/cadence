@@ -3,7 +3,7 @@ import {
   IMAGE_LIMITS,
   IMAGE_TYPES,
   validateImageBytes,
-} from "../../../src/image-content.mjs";
+} from "../../../src/image-content.ts";
 import type {
   ChatImage,
   ImageSend,

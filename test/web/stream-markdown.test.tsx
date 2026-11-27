@@ -7,94 +7,76 @@ import { unified } from "unified";
 import { describe, expect, it } from "vitest";
 import { ArtifactPreview } from "../../web/src/components/review/ArtifactPreview";
 import { MarkdownBody } from "../../web/src/components/rich/Markdown";
-import { StreamMarkdown as WorkflowStreamMarkdown } from "../../web/src/components/rich/StreamMarkdown";
 import { StreamMarkdown } from "../../web/src/components/StreamMarkdown";
-import {
-  segmentStream,
-  stepSmoothStream,
-} from "../../web/src/rich/stream-markdown.ts";
+import { segmentStream } from "../../web/src/rich/stream-markdown.ts";
 
 describe("segmentStream", () => {
-  it("空文本 → 无 frozen、无 active", () => {
-    const s = segmentStream("");
-    expect(s.frozen).toEqual([]);
-    expect(s.active).toBe("");
-    expect(s.inFence).toBe(false);
+  it("empty text produces no segments", () => {
+    expect(segmentStream("").segments).toEqual([]);
   });
 
-  it("单个未完结段落全部留在 active", () => {
-    const s = segmentStream("这是第一行\n第二行还在写");
-    expect(s.frozen).toEqual([]);
-    expect(s.active).toBe("这是第一行\n第二行还在写");
+  it("single paragraph stays in one segment", () => {
+    expect(
+      segmentStream("这是第一行\n第二行还在写").segments.map((s) => s.text),
+    ).toEqual(["这是第一行\n第二行还在写"]);
   });
 
-  it("空行分隔的完整段落冻结，尾部留 active", () => {
+  it("blank-line-separated paragraphs split into independent segments", () => {
     const text = "第一段。\n\n第二段完整了。\n\n第三段写到一半";
-    const s = segmentStream(text);
-    expect(s.frozen).toEqual(["第一段。\n\n", "第二段完整了。\n\n"]);
-    expect(s.active).toBe("第三段写到一半");
+    expect(segmentStream(text).segments.map((s) => s.text)).toEqual([
+      "第一段。\n\n",
+      "第二段完整了。\n\n",
+      "第三段写到一半",
+    ]);
   });
 
-  it("frozen 段落在追加后保持不变（append-only 稳定性）", () => {
-    const before = segmentStream("段落一。\n\n段落二。");
-    const after = segmentStream("段落一。\n\n段落二。\n\n段落三。");
-    expect(after.frozen.slice(0, before.frozen.length)).toEqual(before.frozen);
-    expect(before.active).toBe("段落二。");
-    expect(after.frozen).toContain(`${before.active}\n\n`);
+  it("prefix segments stay identical as trailing blocks arrive", () => {
+    const before = segmentStream("段落一。\n\n段落二。").segments;
+    const after = segmentStream("段落一。\n\n段落二。\n\n段落三。").segments;
+    expect(after[0]).toEqual(before[0]);
+    expect(after[1]).toEqual({ start: before[1].start, text: "段落二。\n\n" });
   });
 
-  it("未闭合代码围栏：围栏及之后内容留在 active 且 inFence=true", () => {
-    const text = "看这个：\n\n```python\ndef foo():\n    return 1";
-    const s = segmentStream(text);
-    expect(s.frozen).toEqual(["看这个：\n\n"]);
-    expect(s.active).toBe("```python\ndef foo():\n    return 1");
-    expect(s.inFence).toBe(true);
+  it("unclosed and closed fenced code blocks stay whole", () => {
+    const open = "看这个：\n\n```python\ndef foo():\n    return 1";
+    expect(segmentStream(open).segments.map((s) => s.text)).toEqual([
+      "看这个：\n\n",
+      "```python\ndef foo():\n    return 1",
+    ]);
+    const closed = "说明。\n\n```js\nconsole.log(1);\n```\n\n下一段";
+    expect(segmentStream(closed).segments.map((s) => s.text)).toEqual([
+      "说明。\n\n",
+      "```js\nconsole.log(1);\n```\n\n",
+      "下一段",
+    ]);
   });
 
-  it("闭合代码围栏正常冻结（含代码块整体）", () => {
-    const text = "说明。\n\n```js\nconsole.log(1);\n```\n\n下一段";
-    const s = segmentStream(text);
-    expect(s.frozen).toEqual(["说明。\n\n", "```js\nconsole.log(1);\n```\n\n"]);
-    expect(s.active).toBe("下一段");
-    expect(s.inFence).toBe(false);
+  it("tilde fences and interior backticks never split a code block", () => {
+    expect(
+      segmentStream('```bash\necho "```"\nmore\n```\n\n后文').segments.map(
+        (s) => s.text,
+      ),
+    ).toEqual(['```bash\necho "```"\nmore\n```\n\n', "后文"]);
+    expect(
+      segmentStream("~~~js\nx = 1;\n~~~\n\n后文").segments.map((s) => s.text),
+    ).toEqual(["~~~js\nx = 1;\n~~~\n\n", "后文"]);
   });
 
-  it("波浪线围栏同样识别；短闭合线不结束长开线", () => {
-    let s = segmentStream("~~~js\nx = `~~`;\n~");
-    expect(s.inFence).toBe(true);
-    s = segmentStream("~~~js\nx = 1;\n~~~\n\n后文");
-    expect(s.inFence).toBe(false);
-    expect(s.frozen[0]).toContain("x = 1;");
-  });
-
-  it("空行 + 列表标记不切分（loose list 保持编号连续）", () => {
-    const text = "1. 第一项\n\n2. 第二项\n\n3. 第三项";
-    const s = segmentStream(text);
-    expect(s.frozen).toEqual([]);
-    expect(s.active).toBe(text);
-  });
-
-  it("无序列表同理不切分", () => {
-    const text = "- a\n\n- b";
-    const s = segmentStream(text);
-    expect(s.frozen).toEqual([]);
-    expect(s.active).toBe(text);
-  });
-
-  it("列表结束后继续普通段落可正常冻结", () => {
+  it("loose lists stay in one segment while following paragraphs split", () => {
+    const ordered = "1. 第一项\n\n2. 第二项\n\n3. 第三项";
+    expect(segmentStream(ordered).segments.map((s) => s.text)).toEqual([
+      ordered,
+    ]);
+    const unordered = "- a\n\n- b";
+    expect(segmentStream(unordered).segments.map((s) => s.text)).toEqual([
+      unordered,
+    ]);
     const text = "1. a\n\n2. b\n\n总结：完了。\n\n新的开头";
-    const s = segmentStream(text);
-    // 整个 loose list 是一个 frozen 段；后续普通段各自冻结
-    expect(s.frozen).toEqual(["1. a\n\n2. b\n\n", "总结：完了。\n\n"]);
-    expect(s.active).toBe("新的开头");
-  });
-
-  it("围栏内出现类似 ``` 的内容不会误判为边界", () => {
-    const text = '```bash\necho "```"\nmore\n```\n\n后文';
-    const s = segmentStream(text);
-    // 围栏内的 ``` 出现在行中间（非围栏标记位置），不影响结构
-    expect(s.frozen[0]).toContain('echo "```"');
-    expect(s.inFence).toBe(false);
+    expect(segmentStream(text).segments.map((s) => s.text)).toEqual([
+      "1. a\n\n2. b\n\n",
+      "总结：完了。\n\n",
+      "新的开头",
+    ]);
   });
 
   it.each(["\n", "\r\n", "\r"])(
@@ -116,7 +98,7 @@ describe("segmentStream", () => {
         "last",
         "",
       ].join(newline);
-      const { segments, frozen, active } = segmentStream(text);
+      const { segments } = segmentStream(text);
       expect(segments.map((part) => part.start)).toEqual([
         0,
         text.indexOf("    code"),
@@ -124,7 +106,6 @@ describe("segmentStream", () => {
         text.indexOf("last"),
       ]);
       expect(segments.map((part) => part.text).join("")).toBe(text);
-      expect([...frozen, active].join("")).toBe(text);
       let offset = 0;
       for (const part of segments) {
         expect(part.start).toBe(offset);
@@ -133,56 +114,9 @@ describe("segmentStream", () => {
       }
     },
   );
-
-  it("retains whole containers and only marks a standalone open fence for the workflow preview", () => {
-    for (const text of [
-      "    ```literal\n\n    still indented code",
-      "> ```js\n> code\n>\n> still code",
-      "- item\n\n  ```js\n  code",
-      "```invalid`info\n\nnot code",
-    ])
-      expect(segmentStream(text).inFence).toBe(false);
-    for (const closer of ["``` junk", "``", "~~~", "    ```"])
-      expect(
-        segmentStream(`\n\n\`\`\`js\nx\n${closer}\n\nstill code`).inFence,
-      ).toBe(true);
-    expect(segmentStream("```js\nx\n````\t\r\n").inFence).toBe(false);
-  });
 });
 
-describe("stepSmoothStream — 自适应平滑流式步进（大段接收、逐字细腻丝滑渲染）", () => {
-  it("中小积压（backlog <= 32）时每步严格推进 1 个字符（逐字打字机感）", () => {
-    const target = "你好世界，这是一段测试文本，用来验证单字细腻吐出区间";
-    expect(stepSmoothStream(target, 5)).toBe(6);
-    expect(stepSmoothStream(target, 12)).toBe(13);
-  });
-
-  it("大段脉冲到达（如一次收到 140 字符）时拆分为细腻多步平滑推进，绝不一次性蹦出整段", () => {
-    const target = "A".repeat(140);
-    const next = stepSmoothStream(target, 0);
-    expect(next).toBe(5); // ceil(140 / 28) = 5
-    let cur = 0;
-    let frames = 0;
-    while (cur < target.length) {
-      cur = stepSmoothStream(target, cur);
-      frames++;
-    }
-    expect(cur).toBe(140);
-    expect(frames).toBeGreaterThan(45); // 先柔顺流淌、后单字细腻收尾
-  });
-
-  it("UTF-16 代理对（Emoji）边界安全：绝不把双码元字符劈成两半", () => {
-    // "Hi🚀!" 中 '🚀' 位于索引 2..3（2 是高位代理 0xD83D，3 是低位代理 0xDE80）
-    const target = "Hi🚀!后续文字";
-    // 从 2 推进 1 个字符原本会落在 3（刚好切在 🚀 中间），应当自动进位到 4
-    expect(stepSmoothStream(target, 2)).toBe(4);
-    expect(target.slice(0, stepSmoothStream(target, 2))).toBe("Hi🚀");
-  });
-});
-
-// Ordinary chat deliberately does NOT use the legacy character pacer above.
 // SSR proves the received snapshot is rendered immediately, not DOM continuity.
-
 it("ordinary live snapshots render all observed characters on the first render and after handoff", () => {
   for (const text of [
     "Already visible 🚀",
@@ -206,8 +140,6 @@ it("ordinary markdown keeps its prefix and open-code renderer unchanged on settl
   expect(live).not.toContain("<code>```js");
   const ended = renderToStaticMarkup(<StreamMarkdown text={text} />);
   expect(ended).toBe(live);
-  // The other caller still has its no-highlight workflow preview policy.
-  expect(segmentStream(text).inFence).toBe(true);
 });
 
 it("uses the theme error ink for both KaTeX failure shapes without replacing the formula", () => {
@@ -357,13 +289,6 @@ describe("semantic segmentation matches the authoritative MarkdownBody", () => {
       expect(html).not.toMatch(/<(?:script|iframe|img)\b/);
       expect(html).not.toMatch(/href="(?:javascript:|[^"\s]*\?token=)/);
     }
-    // The workflow renderer consumes these same strings. Its existing pacer
-    // and plain-fence preview are not replaced by the ordinary-chat renderer.
-    const { frozen, active } = segmentStream(text);
-    const segmented = [...frozen, active]
-      .map((part) => renderToStaticMarkup(<MarkdownBody text={part} />))
-      .join("");
-    expect(semanticHtml(segmented)).toEqual(whole);
   });
 
   it("revises only syntax affected by arriving math closers or definitions, never by terminal status", () => {
@@ -384,21 +309,6 @@ describe("semantic segmentation matches the authoritative MarkdownBody", () => {
       expect(ordinaryHtml(text, false)).toBe(live);
     }
   });
-});
-
-it("the shared workflow renderer retains its existing pacer and consumes semantic segments without changing final content", () => {
-  // A short active workflow snapshot still starts at zero; ordinary chat above
-  // does not. A long re-observed workflow snapshot already bypasses that pacer.
-  expect(renderToStaticMarkup(<WorkflowStreamMarkdown text="short" />)).toBe(
-    '<div class="md"></div>',
-  );
-  const text = `${"Existing workflow history. ".repeat(70)}\n\n${semanticCases[0].text}`;
-  const html = renderToStaticMarkup(
-    <WorkflowStreamMarkdown text={text} />,
-  ).slice('<div class="md">'.length, -"</div>".length);
-  expect(semanticHtml(html)).toEqual(
-    semanticHtml(renderToStaticMarkup(<MarkdownBody text={text} />)),
-  );
 });
 
 it("exposes the recorded fence language and separate keyboard fold/copy actions outside the scroller", () => {

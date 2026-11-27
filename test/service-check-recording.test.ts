@@ -118,7 +118,7 @@ it("real original receive continuations retain independently charged raw queues 
 });
 
 it("additive literal updates retain both pending prefixes and old secrets within the unchanged aggregate bound", async () => {
-  const { TextSanitizer } = await import("../src/worker-redaction.mjs");
+  const { TextSanitizer } = await import("../src/worker-redaction.ts");
   const s = new TextSanitizer(["older-private-literal"]);
   let text = s.write("older-private-");
   s.addSecrets(["rotated-private-literal"]);

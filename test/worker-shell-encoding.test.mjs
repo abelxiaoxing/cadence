@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "vitest";
-import { CaptureQueue } from "../src/worker-capture.mjs";
-import { captureShell } from "../src/worker-tools.mjs";
+import { CaptureQueue } from "../src/worker-capture.ts";
+import { captureShell } from "../src/worker-tools.ts";
 
 function fixture(chunks, exitCode = 0, secrets = []) {
   const queue = new CaptureQueue();

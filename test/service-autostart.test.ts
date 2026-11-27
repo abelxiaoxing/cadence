@@ -17,7 +17,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseEnvFile } from "../skills/_shared/load-config.mjs";
-import { CONFIG_TEMPLATE } from "../src/install-config.mjs";
+import { CONFIG_TEMPLATE } from "../src/install-config.ts";
 import { autostartHint, autostartNotice } from "../src/native-client.ts";
 import * as autostart from "../src/service/autostart.ts";
 import {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { CaptureState } from "../../src/worker-capture.mjs";
-import type { CaptureEvent } from "../../src/worker-public.mjs";
+import { CaptureState } from "../../src/worker-capture.ts";
+import type { CaptureEvent } from "../../src/worker-public.ts";
 
 /** Independently constructed strict v2 wire fixtures, not a production parser or
  * a v1 fallback. The original native/protocol tests consume these exact bytes. */

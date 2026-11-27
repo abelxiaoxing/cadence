@@ -53,10 +53,8 @@ it("shared plan proposal bytes participate in independently compiled build prove
   const dir = mkdtempSync(join(tmpdir(), "web-build-inputs-"));
   for (const name of [
     "src/abort-scope.ts",
-    "src/worker-public.mjs",
-    "src/image-content.mjs",
-    "src/image-content.d.mts",
-    "src/worker-public.d.mts",
+    "src/worker-public.ts",
+    "src/image-content.ts",
     "src/service-contract.ts",
     "src/service-client.ts",
     "src/service-http-client.ts",
@@ -75,7 +73,7 @@ it("shared plan proposal bytes participate in independently compiled build prove
   );
   expect(contractIdentity(dir)).not.toBe(before);
   const afterPlan = contractIdentity(dir);
-  const image = join(dir, "src/image-content.mjs");
+  const image = join(dir, "src/image-content.ts");
   writeFileSync(
     image,
     `${readFileSync(image, "utf8")}\n// changed image bound\n`,

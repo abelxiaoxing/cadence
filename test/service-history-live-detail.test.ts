@@ -12,10 +12,6 @@ import {
 import { HistoryReader } from "../src/history/reader.ts";
 import { COMPLETE } from "../src/history/types.ts";
 import {
-  HistoryWriter,
-  type HistoryWriterOptions,
-} from "../src/history/writer.ts";
-import {
   ContractError,
   canonicalJson,
   type ListRequest,
@@ -32,6 +28,7 @@ import {
   ownerFact,
   settleFixtureRun,
 } from "./helpers/history-fixture.ts";
+import { HistoryFixtureWriter } from "./helpers/history-fixture-writer.ts";
 import { historyPhaseMetrics } from "./helpers/history-phase-metrics.ts";
 import { detailPage, searchPages } from "./helpers/history-read-fixture.ts";
 
@@ -563,48 +560,8 @@ it("narrowed snapshots retain exact context/watermark/horizon and never invent a
   expect(scopedSnapshot(child!, runScope)).toBeUndefined();
   expect(scopedSnapshot(run!, task.scope)).toBeUndefined();
 });
-it("metadata publication cannot borrow another operation's intent", async () => {
-  const f = historyFixture();
-  const input: OwnerRecordingInput = {
-    link: {
-      epoch: f.link.epoch,
-      operationId: randomUUID(),
-      taskId: f.link.taskId,
-      runId: null,
-    },
-    observedMs: 0,
-    events: [
-      {
-        kind: "fact",
-        fact: {
-          kind: "publication-intent",
-          publicationId: randomUUID(),
-          expectedRevision: 1,
-          expectedIdentity: f.context.task!.identity,
-          nextRevision: 2,
-          nextIdentity: "b".repeat(64),
-        },
-      },
-    ],
-  };
-  const r = f.writer.owner().reserve({
-    sourceFrames: 0,
-    retainedBytes: 0,
-    outputBytes: Buffer.byteLength(canonicalJson(input)),
-    outputChunks: 1,
-    lane: "control",
-  });
-  if (r.status !== "reserved") throw Error("reserve");
-  expect((await r.reservation.commit(input)).status).toBe("refused");
-  expect(f.writer.committedSeq).toBe("0");
-});
-it.each([
-  "current",
-  "restarted",
-  "batched-duplicate",
-  "borrowed-content",
-] as const)(
-  "separately admitted human review (%s) binds current obligations without changing blocked execution",
+it.each(["current", "restarted"] as const)(
+  "retained human review (%s) projects reviews and changes without altering blocked execution",
   { tags: ["slow"] },
   async (mode) => {
     const observation = {
@@ -612,31 +569,8 @@ it.each([
       complete: true,
       checkoutGeneration: 0,
     };
-    let taskId = "";
-    const options: HistoryWriterOptions = {
-      reviewContext: () => ({
-        observation,
-        recordingIncomplete: false, // injected obligation fixture; no executed check output
-        checks: {
-          taskId,
-          revision: 7,
-          definitions: [
-            {
-              selection: {
-                kind: "configured",
-                name: "required",
-                command: "true",
-                timeoutMs: 1000,
-              },
-              status: "not-run",
-              checkId: null,
-            },
-          ],
-        },
-      }),
-    };
-    const f = historyFixture(options);
-    taskId = f.link.taskId;
+    const f = historyFixture();
+    const taskId = f.link.taskId;
     await f.writer.commit(f.intent);
     await admitFixtureRun(f);
     await settleFixtureRun(f, "blocked");
@@ -649,11 +583,10 @@ it.each([
       });
       f.link = { ...f.link, epoch: f.lease.registration.epoch };
       f.context = { ...f.context, epoch: f.link.epoch, controlRev: 2 };
-      f.writer = new HistoryWriter(f.lease, options);
+      f.writer = new HistoryFixtureWriter(f.lease);
       f.writer.supplyContext(f.context);
     }
 
-    const parentOperationId = f.intent.operationId;
     const observationId = randomUUID(),
       reviewId = randomUUID();
     async function content(kind: "changes" | "review", id: string) {
@@ -663,10 +596,7 @@ it.each([
           epoch: f.link.epoch,
           taskId,
           runId: f.link.runId,
-          operationId:
-            kind === "review" && mode === "borrowed-content"
-              ? parentOperationId
-              : f.intent.operationId,
+          operationId: f.intent.operationId,
         },
         observedMs: 0,
         events: [
@@ -731,37 +661,6 @@ it.each([
         outcome: "reviewed-with-issues" as const,
         content: review,
       };
-    if (mode === "batched-duplicate") {
-      const input: OwnerRecordingInput = {
-        link: {
-          epoch: f.link.epoch,
-          taskId,
-          runId: f.link.runId,
-          operationId: f.intent.operationId,
-        },
-        observedMs: 0,
-        events: [
-          { kind: "fact", fact },
-          { kind: "fact", fact },
-        ],
-      };
-      const lease = f.writer.owner().reserve({
-        sourceFrames: 0,
-        retainedBytes: 0,
-        outputBytes: Buffer.byteLength(canonicalJson(input)),
-        outputChunks: 2,
-        lane: "control",
-      });
-      if (lease.status !== "reserved") throw Error("reserve");
-      const seq = f.writer.committedSeq;
-      expect((await lease.reservation.commit(input)).status).toBe("refused");
-      expect(f.writer.committedSeq).toBe(seq);
-      return;
-    }
-    if (mode === "borrowed-content") {
-      expect((await ownerFact(f, fact)).status).toBe("refused");
-      return;
-    }
     expect((await ownerFact(f, fact)).status).toBe("committed");
     const p = project(f),
       reviews = await historyData(p.reviews.bind(p), request(f, "reviews")),
@@ -773,271 +672,257 @@ it.each([
         (r) => r.outcome === "blocked",
       ),
     ).toBe(true);
-    expect((await ownerFact(f, fact)).status).toBe("refused");
   },
 );
-it.each(["text", "range", "version"])(
-  "handoff binds genuine committed source/range/text and refuses changed %s",
-  { tags: ["slow"] },
-  async (change) => {
-    const f = historyFixture(),
-      plan = await draft(f, "Inspect one, then use its exact selected result"),
-      second = randomUUID(),
-      messageId = randomUUID(),
-      detailId = randomUUID();
-    const graph: import("../src/service-contract.ts").Graph = {
-      schema: "cadence-graph/2",
-      taskId: f.link.taskId,
-      taskKind: "research",
-      taskRevision: 1,
-      revision: 1,
-      planRevision: 1,
-      plan,
+it("retained handoff projects search, detail, export and events under the destination child scope", {
+  tags: ["slow"],
+}, async () => {
+  const f = historyFixture(),
+    plan = await draft(f, "Inspect one, then use its exact selected result"),
+    second = randomUUID(),
+    messageId = randomUUID(),
+    detailId = randomUUID();
+  const graph: import("../src/service-contract.ts").Graph = {
+    schema: "cadence-graph/2",
+    taskId: f.link.taskId,
+    taskKind: "research",
+    taskRevision: 1,
+    revision: 1,
+    planRevision: 1,
+    plan,
+    assignments: [
+      {
+        id: "one",
+        purpose: "research",
+        instructions: "Inspect",
+        expectedOutput: "Text",
+        role: { role: "design-explorer", sha256: "a".repeat(64) },
+        model: f.context.model,
+        dependencies: [],
+      },
+      {
+        id: "two",
+        purpose: "research",
+        instructions: "Use selected source",
+        expectedOutput: "Findings",
+        role: { role: "design-explorer", sha256: "a".repeat(64) },
+        model: f.context.model,
+        dependencies: [
+          {
+            source: { kind: "current", assignmentId: "one" },
+            range: { start: 6, end: 10 },
+            requireCompleteObservation: true,
+          },
+        ],
+      },
+    ],
+  };
+  const sha = (await import("../src/service/private-files.ts")).hash(
+    canonicalJson(graph),
+  );
+  f.context.task = {
+    ...f.context.task!,
+    graphRevision: 1,
+    graphIdentity: sha,
+  };
+  f.writer.supplyContext(f.context);
+  f.intent.identity = {
+    kind: "action",
+    expected: f.context,
+    action: { kind: "start", taskId: f.link.taskId },
+  };
+  await f.writer.commit(f.intent);
+  await f.writer.admitRun(
+    f.link.runId,
+    {
+      operationId: f.intent.operationId,
+      commandId: f.intent.commandId,
+      kind: "start",
+      context: f.context,
+      graph: { recordId: randomUUID(), revision: 1, sha256: sha },
       assignments: [
-        {
-          id: "one",
-          purpose: "research",
-          instructions: "Inspect",
-          expectedOutput: "Text",
-          role: { role: "design-explorer", sha256: "a".repeat(64) },
-          model: f.context.model,
-          dependencies: [],
+        { assignmentId: "one", childRunId: f.link.childRunId },
+        { assignmentId: "two", childRunId: second },
+      ],
+    },
+    graph,
+  );
+  const auth = randomUUID();
+  await f.writer.auth.preparation({
+    operationId: auth,
+    epoch: f.link.epoch,
+    runId: f.link.runId,
+    childRunId: f.link.childRunId,
+    sourceSelectionId: f.context.model.sourceSelectionId,
+    validityMs: 1000,
+  });
+  await f.writer.auth.settlement({
+    operationId: auth,
+    outcome: "resolved",
+    admissionClosed: false,
+  });
+  await f.writer.processes.launchIntent(f.link, f.intent.operationId);
+  // Fabricated public events/native facts; real W3 artifacts and settlement joins.
+  // The separate C1 case retains genuine W1 + W2 + SDK/native execution evidence.
+  const events: import("../src/service-contract.ts").PublicRecordingInput["events"][number]["event"][] =
+    [
+      { kind: "ready", requestProtocol: 2 },
+      {
+        kind: "message-start",
+        messageId,
+        role: "assistant",
+        source: { disposition: "unavailable", value: null },
+        resultCallId: null,
+      },
+      {
+        kind: "detail-begin",
+        detailId,
+        descriptor: {
+          owner: { kind: "message-final", messageId },
+          field: "final-text",
+          encoding: "utf8",
         },
+      },
+      { kind: "stored-chunk", detailId, text: "first 😀 exact line" },
+      { kind: "stored-end", detailId, coverage: COMPLETE },
+      {
+        kind: "message-end",
+        messageId,
+        finalDetailId: detailId,
+        finalBlockCount: 1,
+        stopReason: "stop",
+      },
+      { kind: "final", messageId, detailId, stopReason: "stop" },
+    ];
+  const source = {
+      first: 1,
+      last: events.length,
+      firstObservedMs: 0,
+      lastObservedMs: 0,
+    },
+    input = {
+      link: f.link,
+      source,
+      events: events.map((event) => ({ source, event })),
+    };
+  const lease = f.writer.capture(f.link).reserve({
+    sourceFrames: events.length,
+    retainedBytes: 0,
+    outputBytes: Buffer.byteLength(canonicalJson(input)),
+    outputChunks: events.length,
+    lane: "data",
+  });
+  if (lease.status !== "reserved") throw Error("capture");
+  const result = await lease.reservation.commit(input);
+  if (result.status !== "committed") throw Error("commit");
+  const selected = { messageId, detailId };
+  expect(
+    (
+      await f.writer.processes.settlement(f.link, {
+        childRunId: f.link.childRunId,
+        native: {
+          outcome: "completed",
+          closure: "direct-child-closed",
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          stdin: "delivered",
+          final: "valid",
+          cleanup: "settled",
+          capture: COMPLETE,
+        },
+        selected,
+        recording: {
+          status: "committed",
+          selected,
+          detail: result.batch.details[0],
+        },
+      })
+    ).status,
+  ).toBe("committed");
+  const fact: Extract<
+    import("../src/service-contract.ts").OwnerFact,
+    { kind: "handoff" }
+  > = {
+    kind: "handoff",
+    childRunId: second,
+    observation: { ...f.context.observation, checkoutGeneration: 0 },
+    handoff: {
+      graphRevision: 1,
+      inputs: [
         {
-          id: "two",
-          purpose: "research",
-          instructions: "Use selected source",
-          expectedOutput: "Findings",
-          role: { role: "design-explorer", sha256: "a".repeat(64) },
-          model: f.context.model,
-          dependencies: [
-            {
-              source: { kind: "current", assignmentId: "one" },
-              range: { start: 6, end: 10 },
-              requireCompleteObservation: true,
-            },
-          ],
+          assignmentId: "two",
+          dependencyIndex: 0,
+          runId: f.link.runId,
+          childRunId: f.link.childRunId,
+          result: result.batch.details[0].content,
+          range: { start: 6, end: 10 },
+          text: "😀",
+          coverage: COMPLETE,
         },
       ],
-    };
-    const sha = (await import("../src/service/private-files.ts")).hash(
-      canonicalJson(graph),
-    );
-    f.context.task = {
-      ...f.context.task!,
-      graphRevision: 1,
-      graphIdentity: sha,
-    };
-    f.writer.supplyContext(f.context);
-    f.intent.identity = {
-      kind: "action",
-      expected: f.context,
-      action: { kind: "start", taskId: f.link.taskId },
-    };
-    await f.writer.commit(f.intent);
-    await f.writer.admitRun(
-      f.link.runId,
-      {
-        operationId: f.intent.operationId,
-        commandId: f.intent.commandId,
-        kind: "start",
-        context: f.context,
-        graph: { recordId: randomUUID(), revision: 1, sha256: sha },
-        assignments: [
-          { assignmentId: "one", childRunId: f.link.childRunId },
-          { assignmentId: "two", childRunId: second },
-        ],
-      },
-      graph,
-    );
-    const auth = randomUUID();
-    await f.writer.auth.preparation({
-      operationId: auth,
-      epoch: f.link.epoch,
-      runId: f.link.runId,
-      childRunId: f.link.childRunId,
-      sourceSelectionId: f.context.model.sourceSelectionId,
-      validityMs: 1000,
-    });
-    await f.writer.auth.settlement({
-      operationId: auth,
-      outcome: "resolved",
-      admissionClosed: false,
-    });
-    await f.writer.processes.launchIntent(f.link, f.intent.operationId);
-    // Fabricated public events/native facts; real W3 artifacts and settlement joins.
-    // The separate C1 case retains genuine W1 + W2 + SDK/native execution evidence.
-    const events: import("../src/service-contract.ts").PublicRecordingInput["events"][number]["event"][] =
-      [
-        { kind: "ready", requestProtocol: 2 },
-        {
-          kind: "message-start",
-          messageId,
-          role: "assistant",
-          source: { disposition: "unavailable", value: null },
-          resultCallId: null,
-        },
-        {
-          kind: "detail-begin",
-          detailId,
-          descriptor: {
-            owner: { kind: "message-final", messageId },
-            field: "final-text",
-            encoding: "utf8",
-          },
-        },
-        { kind: "stored-chunk", detailId, text: "first 😀 exact line" },
-        { kind: "stored-end", detailId, coverage: COMPLETE },
-        {
-          kind: "message-end",
-          messageId,
-          finalDetailId: detailId,
-          finalBlockCount: 1,
-          stopReason: "stop",
-        },
-        { kind: "final", messageId, detailId, stopReason: "stop" },
-      ];
-    const source = {
-        first: 1,
-        last: events.length,
-        firstObservedMs: 0,
-        lastObservedMs: 0,
-      },
-      input = {
-        link: f.link,
-        source,
-        events: events.map((event) => ({ source, event })),
-      };
-    const lease = f.writer.capture(f.link).reserve({
-      sourceFrames: events.length,
-      retainedBytes: 0,
-      outputBytes: Buffer.byteLength(canonicalJson(input)),
-      outputChunks: events.length,
-      lane: "data",
-    });
-    if (lease.status !== "reserved") throw Error("capture");
-    const result = await lease.reservation.commit(input);
-    if (result.status !== "committed") throw Error("commit");
-    const selected = { messageId, detailId };
-    expect(
-      (
-        await f.writer.processes.settlement(f.link, {
-          childRunId: f.link.childRunId,
-          native: {
-            outcome: "completed",
-            closure: "direct-child-closed",
-            exitCode: 0,
-            signal: null,
-            durationMs: 1,
-            stdin: "delivered",
-            final: "valid",
-            cleanup: "settled",
-            capture: COMPLETE,
-          },
-          selected,
-          recording: {
-            status: "committed",
-            selected,
-            detail: result.batch.details[0],
-          },
-        })
-      ).status,
-    ).toBe("committed");
-    const fact: Extract<
-      import("../src/service-contract.ts").OwnerFact,
-      { kind: "handoff" }
-    > = {
-      kind: "handoff",
-      childRunId: second,
-      observation: { ...f.context.observation, checkoutGeneration: 0 },
-      handoff: {
-        graphRevision: 1,
-        inputs: [
-          {
-            assignmentId: "two",
-            dependencyIndex: 0,
-            runId: f.link.runId,
-            childRunId: f.link.childRunId,
-            result: result.batch.details[0].content,
-            range: { start: 6, end: 10 },
-            text: "😀",
-            coverage: COMPLETE,
-          },
-        ],
-      },
-    };
-    expect((await ownerFact(f, fact)).status).toBe("committed");
-    // The retained handoff belongs to the destination even though its source
-    // result belongs to a sibling. Search/detail/export select supplied bytes,
-    // not that sibling's full transcript or a fabricated source entity version.
-    const projection = project(f),
-      scope = { kind: "child" as const, id: second };
-    const search = await searchPages(projection, {
+    },
+  };
+  expect((await ownerFact(f, fact)).status).toBe("committed");
+  // The retained handoff belongs to the destination even though its source
+  // result belongs to a sibling. Search/detail/export select supplied bytes,
+  // not that sibling's full transcript or a fabricated source entity version.
+  const projection = project(f),
+    scope = { kind: "child" as const, id: second };
+  const search = await searchPages(projection, {
+    storeId: f.files.format.storeId,
+    scope,
+    snapshotSeq: f.writer.committedSeq,
+    query: "😀",
+    recordId: null,
+    recordVersion: null,
+    field: null,
+    offset: 0,
+  });
+  expect(search.hits).toHaveLength(1);
+  expect(search.hits[0].owner.entity).toEqual({
+    kind: "child",
+    id: second,
+    version: 1,
+  });
+  expect((await detailPage(projection, search.hits[0].cursor)).text).toBe("😀");
+  const exported: import("../src/service-contract.ts").ExportFrame[] = [];
+  for await (const frame of projection.export(
+    {
       storeId: f.files.format.storeId,
       scope,
       snapshotSeq: f.writer.committedSeq,
-      query: "😀",
-      recordId: null,
-      recordVersion: null,
-      field: null,
-      offset: 0,
-    });
-    expect(search.hits).toHaveLength(1);
-    expect(search.hits[0].owner.entity).toEqual({
-      kind: "child",
-      id: second,
-      version: 1,
-    });
-    expect((await detailPage(projection, search.hits[0].cursor)).text).toBe(
-      "😀",
-    );
-    const exported: import("../src/service-contract.ts").ExportFrame[] = [];
-    for await (const frame of projection.export(
-      {
-        storeId: f.files.format.storeId,
-        scope,
-        snapshotSeq: f.writer.committedSeq,
-        format: "ndjson",
-      },
-      new AbortController().signal,
-    ))
-      exported.push(frame);
-    expect(
-      exported.some((f) => f.event.kind === "detail" && f.event.text === "😀"),
-    ).toBe(true);
-    expect(
-      exported.some(
-        (f) =>
-          f.event.kind === "record" &&
-          f.event.record.kind === "content" &&
-          f.event.record.descriptor.owner.kind === "handoff" &&
-          f.event.record.descriptor.owner.source.recordId ===
-            fact.handoff.inputs[0].result.recordId,
-      ),
-    ).toBe(true);
-    const bad = structuredClone(fact);
-    if (change === "text") bad.handoff.inputs[0].text = "nope";
-    if (change === "range") {
-      bad.handoff.inputs[0].range = { start: 0, end: 4 };
-      bad.handoff.inputs[0].text = "firs";
-    }
-    if (change === "version") bad.handoff.inputs[0].result.version = 2;
-    expect((await ownerFact(f, bad)).status).toBe("refused");
-    expect(() => f.writer.capture({ ...f.link, childRunId: second })).toThrow();
-    const page = await historyData(
-      project(f).events.bind(project(f)),
-      request(f, "events"),
-    );
-    expect(
-      page.records.some(
-        (r) =>
-          r.kind === "owner-fact" &&
-          r.fact.kind === "handoff" &&
-          r.fact.handoff.inputs[0].text === "😀",
-      ),
-    ).toBe(true);
-  },
-);
+      format: "ndjson",
+    },
+    new AbortController().signal,
+  ))
+    exported.push(frame);
+  expect(
+    exported.some((f) => f.event.kind === "detail" && f.event.text === "😀"),
+  ).toBe(true);
+  expect(
+    exported.some(
+      (f) =>
+        f.event.kind === "record" &&
+        f.event.record.kind === "content" &&
+        f.event.record.descriptor.owner.kind === "handoff" &&
+        f.event.record.descriptor.owner.source.recordId ===
+          fact.handoff.inputs[0].result.recordId,
+    ),
+  ).toBe(true);
+  const page = await historyData(
+    project(f).events.bind(project(f)),
+    request(f, "events"),
+  );
+  expect(
+    page.records.some(
+      (r) =>
+        r.kind === "owner-fact" &&
+        r.fact.kind === "handoff" &&
+        r.fact.handoff.inputs[0].text === "😀",
+    ),
+  ).toBe(true);
+});
 it("detail IO exhaustion returns the verified prefix with an advancing continuation, never a false EOF", async () => {
   const f = historyFixture(),
     text = "z".repeat(700000),

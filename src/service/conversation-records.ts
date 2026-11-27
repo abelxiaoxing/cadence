@@ -1,7 +1,7 @@
 /** Shared readonly Pi session and browser-command records. No SDK, execution owner or writes. */
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
   closed,

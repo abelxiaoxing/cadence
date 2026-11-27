@@ -1,31 +1,40 @@
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   copyUserEntry,
   createUserEntry,
   deleteUserEntry,
   listUserFiles,
+  openRawFile,
   readUserFile,
   renameUserEntry,
   searchUserFiles,
   UserFileError,
   writeUserFile,
 } from "../src/service/user-files.ts";
-import { handleUserFilesHttp } from "../src/service/user-files-http.ts";
+import {
+  handleUserFilesHttp,
+  UserFilesLimiter,
+} from "../src/service/user-files-http.ts";
+import { ContractError } from "../src/service-contract.ts";
 
 const temps: string[] = [];
 function makeRoot(prefix = "cadence-user-files-"): string {
@@ -40,7 +49,18 @@ afterEach(() => {
   }
 });
 
-it("lists all files without hiding dotfiles, symlinks, hardlinks or parent directories outside cwd", () => {
+it("contains no synchronous filesystem calls in user-files service modules", () => {
+  const root = resolve(import.meta.dirname, "..");
+  for (const rel of [
+    "src/service/user-files.ts",
+    "src/service/user-files-http.ts",
+  ]) {
+    const source = readFileSync(join(root, rel), "utf8");
+    expect(source).not.toMatch(/\b[a-z]+Sync\b/);
+  }
+});
+
+it("lists all files without hiding dotfiles, symlinks, hardlinks or parent directories outside cwd", async () => {
   const outer = makeRoot();
   const project = join(outer, "project");
   mkdirSync(project);
@@ -51,7 +71,7 @@ it("lists all files without hiding dotfiles, symlinks, hardlinks or parent direc
   linkSync(join(project, "real.txt"), join(project, "hard.txt"));
   symlinkSync(join(outer, "sibling.txt"), join(project, "link.txt"));
 
-  const listing = listUserFiles(project, "");
+  const listing = await listUserFiles(project, "");
   expect(listing.path).toBe("");
   expect(listing.parent).toBe(outer.split("\\").join("/"));
   expect(listing.entries.map((e) => e.name)).toEqual([
@@ -64,27 +84,28 @@ it("lists all files without hiding dotfiles, symlinks, hardlinks or parent direc
   expect(listing.entries.find((e) => e.name === "link.txt")?.symlink).toBe(
     true,
   );
+  expect(listing.entries.find((e) => e.name === "real.txt")?.size).toBe(5);
 
   // Free browsing up to parent directory outside cwd
-  const parentListing = listUserFiles(project, listing.parent!);
+  const parentListing = await listUserFiles(project, listing.parent!);
   expect(parentListing.entries.map((e) => e.name)).toContain("sibling.txt");
 
   // Raw unredacted read of .env and symlink target
-  const envFile = readUserFile(project, ".env");
+  const envFile = await readUserFile(project, ".env");
   expect(envFile).toMatchObject({
     kind: "text",
     text: "API_KEY=raw-unredacted-secret",
     editable: true,
   });
-  const linked = readUserFile(project, "link.txt");
+  const linked = await readUserFile(project, "link.txt");
   expect(linked).toMatchObject({ kind: "text", text: "outside-cwd" });
 });
 
-it("creates nested files and folders, refuses silent overwrites, renames, copies, moves and deletes cleanly", () => {
+it("creates nested files and folders, refuses silent overwrites, renames, copies, moves and deletes cleanly", async () => {
   const project = makeRoot();
 
   // Nested file creation automatically builds intermediate directories
-  const createdFile = createUserEntry(
+  const createdFile = await createUserEntry(
     project,
     "",
     "utils/date/format.ts",
@@ -95,24 +116,40 @@ it("creates nested files and folders, refuses silent overwrites, renames, copies
   expect(existsSync(join(project, "utils/date/format.ts"))).toBe(true);
 
   // Nested folder creation inside a target subfolder
-  const createdDir = createUserEntry(project, "utils", "extra/nested", "dir");
+  const createdDir = await createUserEntry(
+    project,
+    "utils",
+    "extra/nested",
+    "dir",
+  );
   expect(createdDir.path).toBe("utils/extra/nested");
   expect(createdDir.directory).toBe(true);
 
-  // Refuses overwriting existing path
-  expect(() =>
+  // Refuses overwriting existing path (both file and directory)
+  await expect(
     createUserEntry(project, "", "utils/date/format.ts", "file"),
-  ).toThrow(UserFileError);
+  ).rejects.toThrow(UserFileError);
+  await expect(
+    createUserEntry(project, "utils", "extra/nested", "dir"),
+  ).rejects.toMatchObject({ code: "exists", status: 409 });
 
   // Write raw text & read back
-  writeUserFile(project, "utils/date/format.ts", "export const x = 42;\n");
-  expect(readUserFile(project, "utils/date/format.ts")).toMatchObject({
+  await writeUserFile(
+    project,
+    "utils/date/format.ts",
+    "export const x = 42;\n",
+  );
+  expect(await readUserFile(project, "utils/date/format.ts")).toMatchObject({
     kind: "text",
     text: "export const x = 42;\n",
   });
 
   // Rename file
-  const renamed = renameUserEntry(project, "utils/date/format.ts", "time.ts");
+  const renamed = await renameUserEntry(
+    project,
+    "utils/date/format.ts",
+    "time.ts",
+  );
   expect(renamed.path).toBe("utils/date/time.ts");
   expect(existsSync(join(project, "utils/date/format.ts"))).toBe(false);
   expect(readFileSync(join(project, "utils/date/time.ts"), "utf8")).toBe(
@@ -120,13 +157,13 @@ it("creates nested files and folders, refuses silent overwrites, renames, copies
   );
 
   // Duplicate auto-dedupes copy names
-  const dup1 = copyUserEntry(
+  const dup1 = await copyUserEntry(
     project,
     "utils/date/time.ts",
     "utils/date",
     false,
   );
-  const dup2 = copyUserEntry(
+  const dup2 = await copyUserEntry(
     project,
     "utils/date/time.ts",
     "utils/date",
@@ -135,8 +172,16 @@ it("creates nested files and folders, refuses silent overwrites, renames, copies
   expect(dup1.name).toBe("time copy.ts");
   expect(dup2.name).toBe("time copy 2.ts");
 
+  // Concurrent duplicate copies resolve collisions cleanly without overwriting
+  const parallelCopies = await Promise.all([
+    copyUserEntry(project, "utils/date/time.ts", "utils/date", false),
+    copyUserEntry(project, "utils/date/time.ts", "utils/date", false),
+    copyUserEntry(project, "utils/date/time.ts", "utils/date", false),
+  ]);
+  expect(new Set(parallelCopies.map((c) => c.name)).size).toBe(3);
+
   // Move file to another folder
-  const moved = copyUserEntry(
+  const moved = await copyUserEntry(
     project,
     "utils/date/time copy.ts",
     "utils/extra",
@@ -146,48 +191,106 @@ it("creates nested files and folders, refuses silent overwrites, renames, copies
   expect(existsSync(join(project, "utils/date/time copy.ts"))).toBe(false);
 
   // Refuse self-recursive copy/move into descendant (both direct and via symlink)
-  expect(() => copyUserEntry(project, "utils", "utils/extra", false)).toThrow(
-    expect.objectContaining({ code: "self-target" }),
-  );
-  expect(() => copyUserEntry(project, "utils", "utils/extra", true)).toThrow(
-    expect.objectContaining({ code: "self-target" }),
-  );
+  await expect(
+    copyUserEntry(project, "utils", "utils/extra", false),
+  ).rejects.toMatchObject({ code: "self-target" });
+  await expect(
+    copyUserEntry(project, "utils", "utils/extra", true),
+  ).rejects.toMatchObject({ code: "self-target" });
   symlinkSync(join(project, "utils/extra"), join(project, "alias-extra"));
-  expect(() => copyUserEntry(project, "utils", "alias-extra", false)).toThrow(
-    expect.objectContaining({ code: "self-target" }),
+  await expect(
+    copyUserEntry(project, "utils", "alias-extra", false),
+  ).rejects.toMatchObject({ code: "self-target" });
+  await deleteUserEntry(project, "alias-extra");
+
+  // Deep directory copy preserves verbatim symlinks (including dangling links) and permissions
+  mkdirSync(join(project, "tree/sub"), { recursive: true });
+  writeFileSync(join(project, "tree/sub/a.txt"), "alpha");
+  symlinkSync("sub/a.txt", join(project, "tree/rel-link"));
+  symlinkSync("does-not-exist", join(project, "tree/dangling-link"));
+  const copiedTree = await copyUserEntry(project, "tree", "", false);
+  expect(copiedTree.name).toBe("tree copy");
+  expect(readFileSync(join(project, "tree copy/sub/a.txt"), "utf8")).toBe(
+    "alpha",
   );
-  deleteUserEntry(project, "alias-extra");
+  expect(lstatSync(join(project, "tree copy/rel-link")).isSymbolicLink()).toBe(
+    true,
+  );
+  expect(readlinkSync(join(project, "tree copy/rel-link"))).toBe("sub/a.txt");
+  expect(
+    lstatSync(join(project, "tree copy/dangling-link")).isSymbolicLink(),
+  ).toBe(true);
+  expect(readlinkSync(join(project, "tree copy/dangling-link"))).toBe(
+    "does-not-exist",
+  );
 
   // Renaming over a hardlink with a different filename refuses 409 instead of a POSIX no-op
   writeFileSync(join(project, "hl-a.txt"), "same-inode");
   linkSync(join(project, "hl-a.txt"), join(project, "hl-b.txt"));
-  expect(() => renameUserEntry(project, "hl-a.txt", "hl-b.txt")).toThrow(
-    expect.objectContaining({ code: "exists" }),
-  );
-  deleteUserEntry(project, "hl-a.txt");
-  deleteUserEntry(project, "hl-b.txt");
+  await expect(
+    renameUserEntry(project, "hl-a.txt", "hl-b.txt"),
+  ).rejects.toMatchObject({ code: "exists" });
+  await deleteUserEntry(project, "hl-a.txt");
+  await deleteUserEntry(project, "hl-b.txt");
 
   // Delete symlink removes only the link, never the target
   writeFileSync(join(project, "keep.txt"), "safe");
   symlinkSync(join(project, "keep.txt"), join(project, "sym.txt"));
-  deleteUserEntry(project, "sym.txt");
+  await deleteUserEntry(project, "sym.txt");
   expect(lstatSync(join(project, "keep.txt")).isFile()).toBe(true);
   expect(existsSync(join(project, "sym.txt"))).toBe(false);
 
   // Delete non-empty directory recursively
-  deleteUserEntry(project, "utils");
+  await deleteUserEntry(project, "utils");
   expect(existsSync(join(project, "utils"))).toBe(false);
 
   // Refuse protected root deletion/rename
-  expect(() => deleteUserEntry(project, "/")).toThrow(
-    expect.objectContaining({ code: "protected" }),
-  );
-  expect(() => renameUserEntry(project, "/", "oops")).toThrow(
-    expect.objectContaining({ code: "protected" }),
-  );
+  await expect(deleteUserEntry(project, "/")).rejects.toMatchObject({
+    code: "protected",
+  });
+  await expect(renameUserEntry(project, "/", "oops")).rejects.toMatchObject({
+    code: "protected",
+  });
 });
 
-it("classifies images and binary files and performs recursive search honoring hidden toggle", () => {
+it("saves files atomically while preserving mode, symlinks, and hardlinks with no stray temp files", async () => {
+  const project = makeRoot();
+
+  // Regular file preserves executable mode on POSIX
+  const scriptPath = join(project, "run.sh");
+  writeFileSync(scriptPath, "#!/bin/sh\necho old\n");
+  if (process.platform !== "win32") chmodSync(scriptPath, 0o755);
+  await writeUserFile(project, "run.sh", "#!/bin/sh\necho new\n");
+  expect(readFileSync(scriptPath, "utf8")).toBe("#!/bin/sh\necho new\n");
+  if (process.platform !== "win32") {
+    expect(statSync(scriptPath).mode & 0o777).toBe(0o755);
+  }
+
+  // Writing through a symlink updates the target while keeping the symlink intact
+  const targetPath = join(project, "target.txt");
+  const linkPath = join(project, "alias.txt");
+  writeFileSync(targetPath, "before");
+  symlinkSync(targetPath, linkPath);
+  await writeUserFile(project, "alias.txt", "after-via-symlink");
+  expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+  expect(readFileSync(targetPath, "utf8")).toBe("after-via-symlink");
+
+  // Writing a hardlinked file updates both links via shared inode
+  const hl1 = join(project, "shared-1.txt");
+  const hl2 = join(project, "shared-2.txt");
+  writeFileSync(hl1, "v1");
+  linkSync(hl1, hl2);
+  await writeUserFile(project, "shared-1.txt", "v2");
+  expect(readFileSync(hl1, "utf8")).toBe("v2");
+  expect(readFileSync(hl2, "utf8")).toBe("v2");
+
+  // No stray temporary write files remain
+  expect(
+    readdirSync(project).filter((n) => n.startsWith(".cadence-write-")),
+  ).toEqual([]);
+});
+
+it("classifies images and binary files and performs recursive search honoring hidden toggle", async () => {
   const project = makeRoot();
   mkdirSync(join(project, "assets"));
   mkdirSync(join(project, ".secret"));
@@ -199,20 +302,20 @@ it("classifies images and binary files and performs recursive search honoring hi
   writeFileSync(join(project, ".secret/token.txt"), "abc");
   writeFileSync(join(project, "assets/token-note.md"), "note");
 
-  expect(readUserFile(project, "assets/logo.png")).toMatchObject({
+  expect(await readUserFile(project, "assets/logo.png")).toMatchObject({
     kind: "image",
     mimeType: "image/png",
   });
-  expect(readUserFile(project, "data.bin")).toMatchObject({
+  expect(await readUserFile(project, "data.bin")).toMatchObject({
     kind: "binary",
   });
 
-  const withoutHidden = searchUserFiles(project, "token", "", false);
+  const withoutHidden = await searchUserFiles(project, "token", "", false);
   expect(withoutHidden.results.map((r) => r.path)).toEqual([
     "assets/token-note.md",
   ]);
   expect(withoutHidden.results[0]?.relPath).toBe("assets/token-note.md");
-  const withHidden = searchUserFiles(project, "token", "", true);
+  const withHidden = await searchUserFiles(project, "token", "", true);
   expect(withHidden.results.map((r) => r.path).sort()).toEqual([
     ".secret/token.txt",
     "assets/token-note.md",
@@ -225,7 +328,7 @@ it("classifies images and binary files and performs recursive search honoring hi
   mkdirSync(join(nestedCwd, "src"), { recursive: true });
   writeFileSync(join(nestedCwd, "src/match.ts"), "ok");
   writeFileSync(join(outer, "match-sibling.txt"), "ok");
-  const ancestorSearch = searchUserFiles(
+  const ancestorSearch = await searchUserFiles(
     nestedCwd,
     "match",
     outer.split("\\").join("/"),
@@ -249,14 +352,151 @@ it("classifies images and binary files and performs recursive search honoring hi
   );
 });
 
-it("serves list, create, write, streaming upload, raw download and delete over HTTP", async () => {
+it("keeps the event loop responsive during heavy search/copy/delete and honors cooperative cancellation", async () => {
+  const project = makeRoot();
+  const big = join(project, "big");
+  for (let d = 0; d < 12; d++) {
+    const dir = join(big, `dir-${d}`);
+    mkdirSync(dir, { recursive: true });
+    for (let f = 0; f < 25; f++) {
+      writeFileSync(join(dir, `item-${f}.txt`), `payload-${d}-${f}\n`);
+    }
+  }
+
+  // Event-loop ticks continue firing while search + copy + delete run asynchronously
+  let ticks = 0;
+  const interval = setInterval(() => {
+    ticks++;
+  }, 1);
+  try {
+    const [searchRes, copied] = await Promise.all([
+      searchUserFiles(project, "item-24", "", false),
+      copyUserEntry(project, "big", "", false),
+    ]);
+    expect(searchRes.results.length).toBe(12);
+    expect(copied.name).toBe("big copy");
+    await deleteUserEntry(project, "big copy");
+    expect(existsSync(join(project, "big copy"))).toBe(false);
+  } finally {
+    clearInterval(interval);
+  }
+  expect(ticks).toBeGreaterThan(0);
+
+  // Pre-aborted and mid-flight AbortSignal cancel cleanly
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await expect(
+    searchUserFiles(project, "item", "", false, { signal: preAborted.signal }),
+  ).rejects.toMatchObject({ code: "aborted", status: 499 });
+
+  // Aborting mid-copy rolls back partial destination cleanly without touching source
+  const copyAbort = new AbortController();
+  let progressCalls = 0;
+  await expect(
+    copyUserEntry(project, "big", "", false, {
+      signal: copyAbort.signal,
+      onProgress: () => {
+        if (++progressCalls >= 2) copyAbort.abort();
+      },
+    }),
+  ).rejects.toMatchObject({ code: "aborted", status: 499 });
+  expect(existsSync(join(project, "big copy"))).toBe(false);
+  expect(existsSync(join(project, "big/dir-0/item-0.txt"))).toBe(true);
+});
+
+it("bounds concurrent file operations per lane, aborts queued waiters, and rejects overflow with 503", async () => {
+  const limiter = new UserFilesLimiter({
+    search: { maxActive: 1, maxQueue: 1 },
+  });
+
+  let releaseFirst!: () => void;
+  const firstStarted = new Promise<void>((r) => {
+    void limiter.run("search", undefined, async () => {
+      r();
+      await new Promise<void>((done) => {
+        releaseFirst = done;
+      });
+      return "first";
+    });
+  });
+  await firstStarted;
+
+  // Second request occupies the single queue slot
+  const queuedAbort = new AbortController();
+  const queued = limiter.run("search", queuedAbort.signal, async () => "two");
+
+  // Third request overflows maxQueue -> immediate 503 capacity error
+  await expect(
+    limiter.run("search", undefined, async () => "three"),
+  ).rejects.toMatchObject({ code: "capacity", status: 503 });
+
+  // Aborting the queued waiter frees its queue slot immediately
+  queuedAbort.abort();
+  await expect(queued).rejects.toMatchObject({ code: "aborted", status: 499 });
+
+  // Now a new waiter can queue and run after the first finishes
+  const fourth = limiter.run("search", undefined, async () => "four");
+  releaseFirst();
+  expect(await fourth).toBe("four");
+
+  // HTTP surface translates limiter overflow into 503 capacity JSON refusal
+  const project = makeRoot();
+  const busyLimiter = new UserFilesLimiter({
+    search: { maxActive: 1, maxQueue: 0 },
+  });
+  let releaseHold!: () => void;
+  const held = new Promise<void>((ready) => {
+    void busyLimiter.run("search", undefined, async () => {
+      ready();
+      await new Promise<void>((done) => {
+        releaseHold = done;
+      });
+    });
+  });
+  await held;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    void handleUserFilesHttp(req, res, url, {
+      csrf: "csrf",
+      assertCurrent: () => {},
+      limiter: busyLimiter,
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(
+      `http://127.0.0.1:${port}/workbench/v1/files/search?cwd=${encodeURIComponent(project)}&q=foo`,
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      kind: "error",
+      error: { code: "capacity" },
+    });
+  } finally {
+    releaseHold();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+it("serves list, create, write, streaming upload, raw download (including empty files) and delete over HTTP", async () => {
   const project = makeRoot();
   const csrf = "test-csrf-token";
+  let rejectAuth = false;
+  const limiter = new UserFilesLimiter();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     void handleUserFilesHttp(req, res, url, {
       csrf,
-      assertCurrent: () => {},
+      assertCurrent: () => {
+        if (rejectAuth) throw new ContractError("unauthenticated");
+      },
+      limiter,
+    }).catch((error) => {
+      if (error instanceof ContractError && !res.headersSent) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ kind: "error", error: { code: error.code } }));
+      }
     });
   });
   await new Promise<void>((resolveListen) =>
@@ -289,6 +529,14 @@ it("serves list, create, write, streaming upload, raw download and delete over H
       value: { path: "docs/hello.md" },
     });
 
+    // Empty raw file streams cleanly with Content-Length: 0
+    const emptyDl = await fetch(
+      `${base}/workbench/v1/files/raw?cwd=${encodeURIComponent(project)}&path=${encodeURIComponent("docs/hello.md")}`,
+    );
+    expect(emptyDl.status).toBe(200);
+    expect(emptyDl.headers.get("content-length")).toBe("0");
+    expect(await emptyDl.text()).toBe("");
+
     // Write file content
     const written = await fetch(`${base}/workbench/v1/files/write`, {
       method: "POST",
@@ -308,9 +556,29 @@ it("serves list, create, write, streaming upload, raw download and delete over H
     expect(dl.status).toBe(200);
     expect(dl.headers.get("content-disposition")).toContain("attachment;");
     expect(dl.headers.get("content-security-policy")).toContain("sandbox");
+    expect(dl.headers.get("content-length")).toBe(
+      String(Buffer.byteLength("# Hello Cadence\n")),
+    );
     expect(await dl.text()).toBe("# Hello Cadence\n");
 
-    // Streaming binary upload
+    // Auth revocation after openRawFile closes the FD cleanly and returns 401
+    rejectAuth = true;
+    const revoked = await fetch(
+      `${base}/workbench/v1/files/raw?cwd=${encodeURIComponent(project)}&path=${encodeURIComponent("docs/hello.md")}`,
+    );
+    expect(revoked.status).toBe(401);
+    rejectAuth = false;
+
+    // openRawFile returns an FD-pinned descriptor whose size matches the open handle
+    const opened = await openRawFile(project, "docs/hello.md");
+    try {
+      expect(opened.size).toBe(Buffer.byteLength("# Hello Cadence\n"));
+      expect((await opened.handle.stat()).size).toBe(opened.size);
+    } finally {
+      await opened.handle.close();
+    }
+
+    // Streaming binary upload & zero-byte upload
     const payload = Buffer.from([1, 2, 3, 4, 5, 6]);
     const up = await fetch(
       `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=${encodeURIComponent("样本.bin")}`,
@@ -324,6 +592,17 @@ it("serves list, create, write, streaming upload, raw download and delete over H
     expect(readFileSync(join(project, "docs/样本.bin")).equals(payload)).toBe(
       true,
     );
+
+    const emptyUp = await fetch(
+      `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=empty.bin`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: Buffer.alloc(0),
+      },
+    );
+    expect(emptyUp.status).toBe(200);
+    expect(statSync(join(project, "docs/empty.bin")).size).toBe(0);
 
     // Uploading over an existing file refuses 409 without clobbering original bytes
     const conflict = await fetch(
@@ -339,11 +618,11 @@ it("serves list, create, write, streaming upload, raw download and delete over H
       true,
     );
 
-    // Oversize Content-Length upload is rejected with 413 and leaves no orphan file
+    // Oversize Content-Length upload is rejected with 413 before creating any directory or file
     const oversizeStatus = await new Promise<number>(
       (resolveStatus, reject) => {
         const req = httpRequest(
-          `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=docs&name=huge.bin`,
+          `${base}/workbench/v1/files/upload?cwd=${encodeURIComponent(project)}&dir=uncreated-dir&name=huge.bin`,
           {
             method: "POST",
             headers: {
@@ -361,7 +640,7 @@ it("serves list, create, write, streaming upload, raw download and delete over H
       },
     );
     expect(oversizeStatus).toBe(413);
-    expect(existsSync(join(project, "docs/huge.bin"))).toBe(false);
+    expect(existsSync(join(project, "uncreated-dir"))).toBe(false);
 
     // Mid-stream client disconnect cleans up the partial file with no orphan left on disk
     await new Promise<void>((resolveAbort) => {

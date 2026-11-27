@@ -1,4 +1,4 @@
-/** Compatibility import path only; worker-public.mjs owns the executable codec and declarations. */
+/** Compatibility import path only; worker-public.ts owns the executable codec and types. */
 export {
   assignmentId,
   bool,
@@ -30,4 +30,4 @@ export {
   text,
   utf8Bytes,
   WORKER_PROTOCOL,
-} from "../../worker-public.mjs";
+} from "../../worker-public.ts";

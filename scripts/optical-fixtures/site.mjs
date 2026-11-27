@@ -6,7 +6,7 @@ import { WebSocketServer } from "ws";
 import { AUTH_PAGE_CSP, renderAuthPage } from "../../src/service/auth-page.ts";
 import { PROJECT_ASSOCIATION_HEADER } from "../../src/service/contracts/workbench.ts";
 import { loadWebAssets } from "../../src/service-assets.ts";
-import { publicError } from "../../src/worker-public.mjs";
+import { publicError } from "../../src/worker-public.ts";
 import { browserIdentity } from "../build-identity.mjs";
 import {
   artifactPage,

@@ -1,22 +1,30 @@
 /** Direct user-owned file manager for the browser workspace.
  * Intentionally unencumbered: no sensitive-name hiding, no symlink/hardlink
  * refusal, no redaction, and no root confinement. Guardrails exist only to
- * prevent tool bugs (self-recursive copies, silent overwrites, OOM previews). */
+ * prevent tool bugs (self-recursive copies, silent overwrites, OOM previews).
+ *
+ * All filesystem operations are strictly asynchronous (`node:fs/promises`),
+ * bound internal concurrency to avoid starving the libuv threadpool, yield
+ * cooperatively on large traversals, and honor `AbortSignal` cancellation. */
+import { randomUUID } from "node:crypto";
+import { constants, type Dirent, type Stats } from "node:fs";
 import {
-  closeSync,
-  cpSync,
-  type Dirent,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+  chmod,
+  copyFile,
+  type FileHandle,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readlink,
+  realpath,
+  rename,
+  rmdir,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import {
   basename,
@@ -41,6 +49,16 @@ const MAX_SEARCH_DEPTH = 20;
 const MAX_SEARCH_MS = 2500;
 const SEARCH_SKIP_DIRS = new Set(["node_modules", ".git"]);
 
+/** Bounded internal fan-out so heavy directory operations do not exhaust FDs
+ * or starve other libuv threadpool consumers (Pi sessions, DNS, history). */
+const STAT_CONCURRENCY = 8;
+const TREE_IO_CONCURRENCY = 4;
+const YIELD_BUDGET_MS = 8;
+const YIELD_CHECK_STRIDE = 64;
+const NAME_COLLATOR = new Intl.Collator();
+const WIN_TRANSIENT_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
+const COPY_DEDUPE_RETRIES = 16;
+
 const IMAGE_MIME: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -62,6 +80,8 @@ export type UserFileErrorCode =
   | "protected"
   | "self-target"
   | "oversize"
+  | "aborted"
+  | "capacity"
   | "io";
 
 export class UserFileError extends Error {
@@ -73,6 +93,20 @@ export class UserFileError extends Error {
     super(message);
     this.name = "UserFileError";
   }
+}
+
+export interface UserFileOpOptions {
+  /** Cooperative cancellation checked at every I/O and yield boundary. */
+  signal?: AbortSignal;
+  /** Periodic liveness hook so HTTP idle timers stay fresh during big tree ops. */
+  onProgress?: () => void;
+}
+
+export interface CopyUserEntryOptions extends UserFileOpOptions {
+  /** Signal used only during post-copy source removal on cross-device moves,
+   * so client tab disconnects do not leave duplicate/half-removed trees while
+   * server shutdown can still unwind cleanly. */
+  cleanupSignal?: AbortSignal;
 }
 
 export interface UserFileEntry {
@@ -131,6 +165,14 @@ export type UserFileReadResult =
       size: number;
       mimeType: string;
     };
+
+export interface OpenedRawFile {
+  handle: FileHandle;
+  absPath: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
 
 export function normWirePath(raw: string): string {
   const s = raw.replaceAll("\\", "/").trim();
@@ -267,9 +309,152 @@ export function mimeForFile(name: string): string {
   return "application/octet-stream";
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new UserFileError("aborted", "Operation aborted", 499);
+  }
+}
+
+function yieldTurn(signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  return new Promise<void>((resolveYield, rejectYield) => {
+    const onAbort = () => {
+      clearImmediate(handle);
+      rejectYield(new UserFileError("aborted", "Operation aborted", 499));
+    };
+    const handle = setImmediate(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveYield();
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  return new Promise<void>((resolveSleep, rejectSleep) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectSleep(new UserFileError("aborted", "Operation aborted", 499));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveSleep();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function createTurnBudget(options?: UserFileOpOptions) {
+  let sliceStart = performance.now();
+  let steps = 0;
+  return {
+    async tick(): Promise<void> {
+      throwIfAborted(options?.signal);
+      if ((++steps & (YIELD_CHECK_STRIDE - 1)) !== 0) return;
+      options?.onProgress?.();
+      if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+        await yieldTurn(options?.signal);
+        sliceStart = performance.now();
+      }
+    },
+  };
+}
+
+/** Runs `worker` across `items` with at most `concurrency` in-flight promises.
+ * On first failure or abort, stops dispatching new work and waits for already
+ * started workers to settle before rejecting so no background I/O lingers. */
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (items.length === 0) {
+    throwIfAborted(signal);
+    return;
+  }
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  let firstError: unknown;
+  let failed = false;
+
+  const lane = async () => {
+    while (!failed) {
+      if (signal?.aborted) {
+        if (!failed) {
+          failed = true;
+          firstError = new UserFileError("aborted", "Operation aborted", 499);
+        }
+        return;
+      }
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      try {
+        await worker(items[idx], idx);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, lane));
+  if (failed) throw firstError;
+}
+
+async function retryWindowsAsync<T>(
+  operation: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!IS_WIN32) return operation();
+  const deadline = performance.now() + 2000;
+  for (let delay = 2; ; delay = Math.min(delay * 2, 50)) {
+    throwIfAborted(signal);
+    try {
+      return await operation();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (
+        !code ||
+        !WIN_TRANSIENT_ERRORS.has(code) ||
+        performance.now() >= deadline
+      )
+        throw error;
+      await sleepAbortable(delay, signal);
+    }
+  }
+}
+
+async function lstatOptional(path: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function direntHasKnownType(d: Dirent): boolean {
+  return (
+    d.isFile() ||
+    d.isDirectory() ||
+    d.isSymbolicLink() ||
+    d.isBlockDevice() ||
+    d.isCharacterDevice() ||
+    d.isFIFO() ||
+    d.isSocket()
+  );
+}
+
 function mapErrno(error: unknown, fallback: string): UserFileError {
   if (error instanceof UserFileError) return error;
-  const e = error as NodeJS.ErrnoException;
+  const e = error as NodeJS.ErrnoException & { name?: string };
+  if (e?.name === "AbortError" || e?.code === "ABORT_ERR")
+    return new UserFileError("aborted", e.message || "Operation aborted", 499);
   if (e?.code === "ENOENT")
     return new UserFileError("not-found", e.message || fallback, 404);
   if (e?.code === "EEXIST")
@@ -281,21 +466,34 @@ function mapErrno(error: unknown, fallback: string): UserFileError {
   return new UserFileError("io", e?.message || fallback, 500);
 }
 
-function listMachineRoot(): UserFileListing {
+async function listMachineRoot(
+  options?: UserFileOpOptions,
+): Promise<UserFileListing> {
+  throwIfAborted(options?.signal);
   if (IS_WIN32) {
-    const entries: UserFileEntry[] = [];
+    const drives: string[] = [];
     for (let code = 65; code <= 90; code++) {
-      const drive = `${String.fromCharCode(code)}:`;
-      try {
-        if (statSync(`${drive}\\`).isDirectory())
-          entries.push({ name: drive, path: drive, directory: true });
-      } catch {}
+      drives.push(`${String.fromCharCode(code)}:`);
     }
+    const found: UserFileEntry[] = [];
+    await runBounded(
+      drives,
+      TREE_IO_CONCURRENCY,
+      async (drive) => {
+        try {
+          if ((await stat(`${drive}\\`)).isDirectory()) {
+            found.push({ name: drive, path: drive, directory: true });
+          }
+        } catch {}
+      },
+      options?.signal,
+    );
+    found.sort((a, b) => NAME_COLLATOR.compare(a.name, b.name));
     return {
       path: MACHINE_ROOT,
       absPath: MACHINE_ROOT,
       parent: null,
-      entries,
+      entries: found,
       limited: false,
     };
   }
@@ -308,49 +506,143 @@ function listMachineRoot(): UserFileListing {
   };
 }
 
-export function listUserFiles(cwd: string, rawPath = ""): UserFileListing {
+interface ListCandidate {
+  name: string;
+  childAbs: string;
+  directory: boolean;
+  symlink: boolean;
+  size?: number;
+  needsSize: boolean;
+  unknownType: boolean;
+}
+
+export async function listUserFiles(
+  cwd: string,
+  rawPath = "",
+  options?: UserFileOpOptions,
+): Promise<UserFileListing> {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
-    if (abs === MACHINE_ROOT) return listMachineRoot();
-    const stat = statSync(abs);
-    if (!stat.isDirectory())
+    if (abs === MACHINE_ROOT) return await listMachineRoot(options);
+    const st = await stat(abs);
+    if (!st.isDirectory())
       throw new UserFileError("not-directory", `Not a directory: ${abs}`);
+    throwIfAborted(options?.signal);
     const wire = toWirePath(cwd, abs);
-    const dirents = readdirSync(abs, { withFileTypes: true });
-    const entries: UserFileEntry[] = [];
+    const dirents = await readdir(abs, { withFileTypes: true });
+    const budget = createTurnBudget(options);
+
+    const candidates: ListCandidate[] = [];
+    const needsTypeStat: ListCandidate[] = [];
     for (const d of dirents) {
-      const childAbs = join(abs, d.name);
-      const isSymlink = d.isSymbolicLink();
-      let directory = d.isDirectory();
-      let size: number | undefined;
-      if (isSymlink) {
-        try {
-          const st = statSync(childAbs);
-          directory = st.isDirectory();
-          if (!directory) size = st.size;
-        } catch {
-          directory = false;
-        }
-      } else if (!directory) {
-        try {
-          size = lstatSync(childAbs).size;
-        } catch {}
+      await budget.tick();
+      const name = String(d.name);
+      const childAbs = join(abs, name);
+      if (direntHasKnownType(d)) {
+        const isSymlink = d.isSymbolicLink();
+        const isDir = !isSymlink && d.isDirectory();
+        const candidate: ListCandidate = {
+          name,
+          childAbs,
+          directory: isDir,
+          symlink: isSymlink,
+          needsSize: !isDir && !isSymlink,
+          unknownType: false,
+        };
+        candidates.push(candidate);
+        if (isSymlink) needsTypeStat.push(candidate);
+      } else {
+        const candidate: ListCandidate = {
+          name,
+          childAbs,
+          directory: false,
+          symlink: false,
+          needsSize: false,
+          unknownType: true,
+        };
+        candidates.push(candidate);
+        needsTypeStat.push(candidate);
       }
-      entries.push({
-        name: d.name,
-        path: toWirePath(cwd, childAbs),
-        directory,
-        ...(size !== undefined ? { size } : {}),
-        ...(isSymlink ? { symlink: true } : {}),
-      });
     }
-    entries.sort(
+
+    // Resolve symlinks and DT_UNKNOWN entries upfront since `directory` affects sort order.
+    if (needsTypeStat.length > 0) {
+      await runBounded(
+        needsTypeStat,
+        STAT_CONCURRENCY,
+        async (item) => {
+          options?.onProgress?.();
+          if (item.unknownType) {
+            try {
+              const lst = await lstat(item.childAbs);
+              if (lst.isSymbolicLink()) {
+                item.symlink = true;
+                try {
+                  const target = await stat(item.childAbs);
+                  item.directory = target.isDirectory();
+                  if (!item.directory) item.size = target.size;
+                } catch {
+                  item.directory = false;
+                }
+              } else {
+                item.directory = lst.isDirectory();
+                if (!item.directory) item.size = lst.size;
+              }
+            } catch {}
+            return;
+          }
+          try {
+            const target = await stat(item.childAbs);
+            item.directory = target.isDirectory();
+            if (!item.directory) item.size = target.size;
+          } catch {
+            item.directory = false;
+          }
+        },
+        options?.signal,
+      );
+    }
+
+    throwIfAborted(options?.signal);
+    candidates.sort(
       (a, b) =>
         Number(b.directory) - Number(a.directory) ||
-        a.name.localeCompare(b.name),
+        NAME_COLLATOR.compare(a.name, b.name),
     );
-    const limited = entries.length > MAX_LIST_ENTRIES;
-    if (limited) entries.length = MAX_LIST_ENTRIES;
+    const limited = candidates.length > MAX_LIST_ENTRIES;
+    const selected = limited
+      ? candidates.slice(0, MAX_LIST_ENTRIES)
+      : candidates;
+
+    // Only stat non-directory files that survive MAX_LIST_ENTRIES truncation.
+    const needsSize = selected.filter((item) => item.needsSize);
+    if (needsSize.length > 0) {
+      await runBounded(
+        needsSize,
+        STAT_CONCURRENCY,
+        async (item) => {
+          options?.onProgress?.();
+          try {
+            item.size = (await lstat(item.childAbs)).size;
+          } catch {}
+        },
+        options?.signal,
+      );
+    }
+
+    const entries: UserFileEntry[] = [];
+    for (const item of selected) {
+      await budget.tick();
+      entries.push({
+        name: item.name,
+        path: toWirePath(cwd, item.childAbs),
+        directory: item.directory,
+        ...(item.size !== undefined ? { size: item.size } : {}),
+        ...(item.symlink ? { symlink: true } : {}),
+      });
+    }
+
     return {
       path: wire,
       absPath: abs,
@@ -363,18 +655,20 @@ export function listUserFiles(cwd: string, rawPath = ""): UserFileListing {
   }
 }
 
-export function searchUserFiles(
+export async function searchUserFiles(
   cwd: string,
   query: string,
   scope = "",
   includeHidden = false,
-): UserFileSearchResult {
+  options?: UserFileOpOptions,
+): Promise<UserFileSearchResult> {
+  throwIfAborted(options?.signal);
   const rawQuery = query.trim();
   if (!rawQuery) return { results: [], truncated: false };
   const walkAbs = resolveUserPath(cwd, scope);
   if (walkAbs === MACHINE_ROOT) return { results: [], truncated: false };
   try {
-    if (!statSync(walkAbs).isDirectory())
+    if (!(await stat(walkAbs)).isDirectory())
       return { results: [], truncated: false };
   } catch {
     return { results: [], truncated: false };
@@ -383,7 +677,7 @@ export function searchUserFiles(
   const q = rawQuery.replaceAll("\\", "/").toLowerCase();
   const results: UserFileSearchHit[] = [];
   const seen = new Set<string>();
-  const start = Date.now();
+  const start = performance.now();
   let visited = 0;
   let truncated = false;
 
@@ -406,9 +700,10 @@ export function searchUserFiles(
     rawQuery.startsWith("~")
   ) {
     try {
+      throwIfAborted(options?.signal);
       const directAbs = resolveUserPath(walkAbs, rawQuery);
       if (directAbs !== MACHINE_ROOT && directAbs !== walkAbs) {
-        const st = statSync(directAbs);
+        const st = await stat(directAbs);
         if (st.isFile() || st.isDirectory()) {
           const relFromWalk = relative(walkAbs, directAbs);
           const relPath =
@@ -425,66 +720,123 @@ export function searchUserFiles(
           );
         }
       }
-    } catch {}
+    } catch (error) {
+      if (error instanceof UserFileError && error.code === "aborted")
+        throw error;
+    }
   }
 
   const budgetLeft = () =>
     results.length < MAX_SEARCH_RESULTS &&
     visited < MAX_SEARCH_VISITED &&
-    Date.now() - start < MAX_SEARCH_MS;
+    performance.now() - start < MAX_SEARCH_MS;
 
-  const walk = (dirAbs: string, relFromScope: string, depth: number) => {
-    if (!budgetLeft() || depth > MAX_SEARCH_DEPTH) {
+  const budget = createTurnBudget(options);
+  const stack: Array<{ dirAbs: string; relFromScope: string; depth: number }> =
+    [{ dirAbs: walkAbs, relFromScope: "", depth: 0 }];
+
+  while (stack.length > 0) {
+    throwIfAborted(options?.signal);
+    const frame = stack.pop();
+    if (!frame) break;
+    if (!budgetLeft()) {
       truncated = true;
-      return;
+      break;
+    }
+    if (frame.depth > MAX_SEARCH_DEPTH) {
+      truncated = true;
+      continue;
     }
     let dirents: Dirent[];
     try {
-      dirents = readdirSync(dirAbs, { withFileTypes: true });
+      dirents = await readdir(frame.dirAbs, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
+    options?.onProgress?.();
+
+    const nextDirs: Array<{
+      dirAbs: string;
+      relFromScope: string;
+      depth: number;
+    }> = [];
+    let exhausted = false;
+
     for (const d of dirents) {
+      await budget.tick();
       visited++;
       if (!budgetLeft()) {
         truncated = true;
-        return;
+        exhausted = true;
+        break;
       }
       const name = String(d.name);
       if (SEARCH_SKIP_DIRS.has(name)) continue;
       if (!includeHidden && name.startsWith(".")) continue;
-      const childAbs = join(dirAbs, name);
-      let isDir = d.isDirectory();
-      if (d.isSymbolicLink()) {
-        // Don't recurse infinitely into directory symlinks during search,
-        // but still classify and match them.
+      const childAbs = join(frame.dirAbs, name);
+      let isSymlink: boolean;
+      let isDir: boolean;
+      if (direntHasKnownType(d)) {
+        isSymlink = d.isSymbolicLink();
+        isDir = !isSymlink && d.isDirectory();
+      } else {
         try {
-          isDir = statSync(childAbs).isDirectory();
+          const lst = await lstat(childAbs);
+          isSymlink = lst.isSymbolicLink();
+          isDir = !isSymlink && lst.isDirectory();
         } catch {
+          isSymlink = false;
           isDir = false;
         }
       }
-      const childRel = relFromScope ? `${relFromScope}/${name}` : name;
+      const childRel = frame.relFromScope
+        ? `${frame.relFromScope}/${name}`
+        : name;
       if (
         name.toLowerCase().includes(q) ||
         childRel.toLowerCase().includes(q)
       ) {
-        addHit(childAbs, name, childRel, isDir);
+        let hitIsDir = isDir;
+        if (isSymlink) {
+          // Don't recurse infinitely into directory symlinks during search,
+          // and only stat symlinks that actually match the query.
+          try {
+            hitIsDir = (await stat(childAbs)).isDirectory();
+          } catch {
+            hitIsDir = false;
+          }
+        }
+        addHit(childAbs, name, childRel, hitIsDir);
       }
-      if (isDir && !d.isSymbolicLink()) walk(childAbs, childRel, depth + 1);
+      if (isDir && !isSymlink) {
+        nextDirs.push({
+          dirAbs: childAbs,
+          relFromScope: childRel,
+          depth: frame.depth + 1,
+        });
+      }
     }
-  };
 
-  walk(walkAbs, "", 0);
+    if (exhausted) break;
+    for (let i = nextDirs.length - 1; i >= 0; i--) {
+      stack.push(nextDirs[i]);
+    }
+  }
+
   return { results, truncated };
 }
 
-export function readUserFile(cwd: string, rawPath: string): UserFileReadResult {
+export async function readUserFile(
+  cwd: string,
+  rawPath: string,
+  options?: UserFileOpOptions,
+): Promise<UserFileReadResult> {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) throw new UserFileError("not-file", "Not a file");
-    const st = statSync(abs);
-    if (!st.isFile())
+    const preStat = await stat(abs);
+    if (!preStat.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
     const wire = toWirePath(cwd, abs);
     const name = basename(abs) || rawPath;
@@ -495,31 +847,39 @@ export function readUserFile(cwd: string, rawPath: string): UserFileReadResult {
         path: wire,
         absPath: abs,
         name,
-        size: st.size,
+        size: preStat.size,
         mimeType: IMAGE_MIME[ext],
       };
     }
-    const readLen = Math.min(st.size, MAX_PREVIEW_BYTES);
-    const buf = Buffer.alloc(readLen);
+
+    throwIfAborted(options?.signal);
+    const handle = await open(abs, "r");
+    let st: Stats;
+    let buf: Buffer;
     let bytesRead = 0;
-    if (readLen > 0) {
-      const fd = openSync(abs, "r");
-      try {
-        while (bytesRead < readLen) {
-          const n = readSync(
-            fd,
-            buf,
-            bytesRead,
-            readLen - bytesRead,
-            bytesRead,
-          );
-          if (n <= 0) break;
-          bytesRead += n;
-        }
-      } finally {
-        closeSync(fd);
+    let readLen = 0;
+    try {
+      st = await handle.stat();
+      if (!st.isFile())
+        throw new UserFileError("not-file", `Not a file: ${rawPath}`);
+      readLen = Math.min(st.size, MAX_PREVIEW_BYTES);
+      buf = Buffer.alloc(readLen);
+      while (bytesRead < readLen) {
+        throwIfAborted(options?.signal);
+        const { bytesRead: n } = await handle.read(
+          buf,
+          bytesRead,
+          readLen - bytesRead,
+          bytesRead,
+        );
+        if (n <= 0) break;
+        bytesRead += n;
+        options?.onProgress?.();
       }
+    } finally {
+      await handle.close().catch(() => {});
     }
+
     const slice = bytesRead === readLen ? buf : buf.subarray(0, bytesRead);
     const whole = bytesRead === st.size || bytesRead < readLen;
     if (slice.includes(0)) {
@@ -561,12 +921,14 @@ export function readUserFile(cwd: string, rawPath: string): UserFileReadResult {
   }
 }
 
-export function writeUserFile(
+export async function writeUserFile(
   cwd: string,
   rawPath: string,
   text: string,
-): { path: string; absPath: string; size: number } {
+  options?: UserFileOpOptions,
+): Promise<{ path: string; absPath: string; size: number }> {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) throw new UserFileError("not-file", "Not a file");
     const size = Buffer.byteLength(text, "utf8");
@@ -576,38 +938,106 @@ export function writeUserFile(
         `File exceeds ${Math.round(MAX_SAVE_BYTES / 1024 / 1024)} MiB save limit`,
         413,
       );
-    const st = statSync(abs);
+
+    // Follow symlinks so atomic replacement updates the target file instead of
+    // replacing the symlink itself; preserve hardlinks by updating in place.
+    const lst = await lstat(abs);
+    const targetAbs = lst.isSymbolicLink() ? await realpath(abs) : abs;
+    const st = lst.isSymbolicLink() ? await stat(targetAbs) : lst;
     if (!st.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
-    writeFileSync(abs, text, "utf8");
+
+    throwIfAborted(options?.signal);
+    const bytes = Buffer.from(text, "utf8");
+
+    if (st.nlink > 1) {
+      await retryWindowsAsync(
+        () => writeFile(targetAbs, bytes),
+        options?.signal,
+      );
+      return { path: toWirePath(cwd, abs), absPath: abs, size };
+    }
+
+    const tmpAbs = join(
+      dirname(targetAbs),
+      `.cadence-write-${randomUUID()}.tmp`,
+    );
+    let handle: FileHandle;
+    try {
+      handle = await open(
+        tmpAbs,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+        0o600,
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      // Writable file inside a read-only parent directory: fall back to async in-place write.
+      if (code === "EACCES" || code === "EPERM") {
+        await retryWindowsAsync(
+          () => writeFile(targetAbs, bytes),
+          options?.signal,
+        );
+        return { path: toWirePath(cwd, abs), absPath: abs, size };
+      }
+      throw err;
+    }
+
+    let closed = false;
+    try {
+      await handle.writeFile(bytes);
+      const originalMode = st.mode & 0o777;
+      if (!IS_WIN32 && originalMode !== 0o600) {
+        await handle.chmod(originalMode).catch(() => {});
+      }
+      await handle.close();
+      closed = true;
+      throwIfAborted(options?.signal);
+      await retryWindowsAsync(() => rename(tmpAbs, targetAbs), options?.signal);
+    } catch (error) {
+      if (!closed) await handle.close().catch(() => {});
+      await unlink(tmpAbs).catch(() => {});
+      throw error;
+    }
+
     return { path: toWirePath(cwd, abs), absPath: abs, size };
   } catch (error) {
     throw mapErrno(error, "Failed to save file");
   }
 }
 
-export function createUserEntry(
+export async function createUserEntry(
   cwd: string,
   rawDir: string,
   rawName: string,
   kind: "file" | "dir",
-): { path: string; absPath: string; name: string; directory: boolean } {
+  options?: UserFileOpOptions,
+): Promise<{
+  path: string;
+  absPath: string;
+  name: string;
+  directory: boolean;
+}> {
   try {
+    throwIfAborted(options?.signal);
     const baseAbs = resolveUserPath(cwd, rawDir);
     if (baseAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot create at machine root");
-    const baseStat = statSync(baseAbs);
+    const baseStat = await stat(baseAbs);
     if (!baseStat.isDirectory())
       throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
     const segments = parseNestedRelativeName(rawName);
     const targetAbs = join(baseAbs, ...segments);
-    if (lstatSync(targetAbs, { throwIfNoEntry: false }))
+    if (await lstatOptional(targetAbs))
       throw new UserFileError("exists", `Already exists: ${rawName}`, 409);
+    throwIfAborted(options?.signal);
+    if (segments.length > 1) {
+      await mkdir(dirname(targetAbs), { recursive: true });
+    }
     if (kind === "dir") {
-      mkdirSync(targetAbs, { recursive: true });
+      // Non-recursive leaf mkdir lets the kernel reject concurrent duplicates with EEXIST.
+      await mkdir(targetAbs);
     } else {
-      mkdirSync(dirname(targetAbs), { recursive: true });
-      writeFileSync(targetAbs, "", { flag: "wx" });
+      await writeFile(targetAbs, "", { flag: "wx" });
     }
     return {
       path: toWirePath(cwd, targetAbs),
@@ -620,23 +1050,25 @@ export function createUserEntry(
   }
 }
 
-export function renameUserEntry(
+export async function renameUserEntry(
   cwd: string,
   rawPath: string,
   rawNewName: string,
-): { path: string; absPath: string; name: string } {
+  options?: UserFileOpOptions,
+): Promise<{ path: string; absPath: string; name: string }> {
   try {
+    throwIfAborted(options?.signal);
     if (isProtectedRoot(rawPath))
       throw new UserFileError("protected", `Cannot rename: ${rawPath}`);
     const srcAbs = resolveUserPath(cwd, rawPath);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot rename: ${srcAbs}`);
-    const srcStat = lstatSync(srcAbs);
+    const srcStat = await lstat(srcAbs);
     const name = validateSegment(rawNewName);
     const destAbs = join(dirname(srcAbs), name);
     if (destAbs === srcAbs)
       return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name };
-    const existing = lstatSync(destAbs, { throwIfNoEntry: false });
+    const existing = await lstatOptional(destAbs);
     const isCaseOnlyRename =
       existing !== undefined &&
       existing.dev === srcStat.dev &&
@@ -644,47 +1076,297 @@ export function renameUserEntry(
       destAbs.toLowerCase() === srcAbs.toLowerCase();
     if (existing && !isCaseOnlyRename)
       throw new UserFileError("exists", `Already exists: ${name}`, 409);
-    renameSync(srcAbs, destAbs);
+    throwIfAborted(options?.signal);
+    await retryWindowsAsync(() => rename(srcAbs, destAbs), options?.signal);
     return { path: toWirePath(cwd, destAbs), absPath: destAbs, name };
   } catch (error) {
     throw mapErrno(error, "Failed to rename entry");
   }
 }
 
-function dedupeCopyDest(dest: string): string {
-  if (!lstatSync(dest, { throwIfNoEntry: false })) return dest;
+async function copySymlinkVerbatim(src: string, dest: string): Promise<void> {
+  const linkTarget = await readlink(src);
+  if (!IS_WIN32) {
+    await symlink(linkTarget, dest);
+    return;
+  }
+  let type: "file" | "dir" = "file";
+  try {
+    if ((await stat(src)).isDirectory()) type = "dir";
+  } catch {}
+  await symlink(linkTarget, dest, type);
+}
+
+/** Iterative, bounded-concurrency, cancellable recursive remove.
+ * Never follows symlinks; yields cooperatively and refreshes progress hooks. */
+async function removeTreeAsync(
+  targetAbs: string,
+  options?: UserFileOpOptions,
+): Promise<void> {
+  throwIfAborted(options?.signal);
+  const rootStat = await lstat(targetAbs);
+  if (!rootStat.isDirectory()) {
+    if (IS_WIN32 && rootStat.isSymbolicLink()) {
+      try {
+        await retryWindowsAsync(() => unlink(targetAbs), options?.signal);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "EPERM" || code === "EISDIR") {
+          await retryWindowsAsync(() => rmdir(targetAbs), options?.signal);
+        } else {
+          throw error;
+        }
+      }
+      return;
+    }
+    await retryWindowsAsync(() => unlink(targetAbs), options?.signal);
+    return;
+  }
+
+  const budget = createTurnBudget(options);
+  const stack: Array<{ dir: string; expanded: boolean }> = [
+    { dir: targetAbs, expanded: false },
+  ];
+
+  while (stack.length > 0) {
+    throwIfAborted(options?.signal);
+    const frame = stack[stack.length - 1];
+    if (frame.expanded) {
+      stack.pop();
+      await retryWindowsAsync(() => rmdir(frame.dir), options?.signal);
+      options?.onProgress?.();
+      continue;
+    }
+    frame.expanded = true;
+    const dirents = await readdir(frame.dir, { withFileTypes: true });
+    options?.onProgress?.();
+
+    const filesToUnlink: string[] = [];
+    const subDirs: string[] = [];
+    for (const d of dirents) {
+      await budget.tick();
+      const childAbs = join(frame.dir, String(d.name));
+      if (direntHasKnownType(d)) {
+        if (d.isDirectory() && !d.isSymbolicLink()) subDirs.push(childAbs);
+        else filesToUnlink.push(childAbs);
+      } else {
+        const st = await lstat(childAbs);
+        if (st.isDirectory() && !st.isSymbolicLink()) subDirs.push(childAbs);
+        else filesToUnlink.push(childAbs);
+      }
+    }
+
+    if (filesToUnlink.length > 0) {
+      await runBounded(
+        filesToUnlink,
+        TREE_IO_CONCURRENCY,
+        async (filePath) => {
+          options?.onProgress?.();
+          if (IS_WIN32) {
+            try {
+              await retryWindowsAsync(() => unlink(filePath), options?.signal);
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException)?.code;
+              if (code === "EPERM" || code === "EISDIR") {
+                await retryWindowsAsync(() => rmdir(filePath), options?.signal);
+              } else {
+                throw error;
+              }
+            }
+          } else {
+            await unlink(filePath);
+          }
+        },
+        options?.signal,
+      );
+    }
+
+    for (let i = subDirs.length - 1; i >= 0; i--) {
+      stack.push({ dir: subDirs[i], expanded: false });
+    }
+  }
+}
+
+class RootCollisionError extends Error {
+  readonly code = "EEXIST";
+  constructor(message: string) {
+    super(message);
+    this.name = "RootCollisionError";
+  }
+}
+
+/** Iterative, bounded-concurrency, cancellable recursive copy.
+ * Preserves symlinks verbatim and file/dir permissions, refuses overwrites
+ * atomically via O_EXCL / non-recursive mkdir, and cleans up partial output
+ * if aborted or failed mid-copy. */
+async function copyTreeAsync(
+  srcAbs: string,
+  destAbs: string,
+  options?: UserFileOpOptions,
+): Promise<void> {
+  throwIfAborted(options?.signal);
+  const rootStat = await lstat(srcAbs);
+
+  if (rootStat.isSymbolicLink()) {
+    try {
+      await copySymlinkVerbatim(srcAbs, destAbs);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+        throw new RootCollisionError(`Already exists: ${destAbs}`);
+      }
+      throw error;
+    }
+    return;
+  }
+
+  if (rootStat.isFile()) {
+    try {
+      await copyFile(srcAbs, destAbs, constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+        throw new RootCollisionError(`Already exists: ${destAbs}`);
+      }
+      throw error;
+    }
+    return;
+  }
+
+  if (!rootStat.isDirectory()) {
+    throw new UserFileError(
+      "io",
+      `Cannot copy special file: ${basename(srcAbs)}`,
+      400,
+    );
+  }
+
+  const rootMode = rootStat.mode & 0o777;
+  const writableRootMode = rootMode | 0o700;
+  try {
+    await mkdir(destAbs, IS_WIN32 ? undefined : { mode: writableRootMode });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+      throw new RootCollisionError(`Already exists: ${destAbs}`);
+    }
+    throw error;
+  }
+
+  const budget = createTurnBudget(options);
+  const dirQueue: Array<{ srcDir: string; destDir: string }> = [
+    { srcDir: srcAbs, destDir: destAbs },
+  ];
+  const postChmod: Array<{ dir: string; mode: number }> = [];
+  if (!IS_WIN32 && rootMode !== writableRootMode) {
+    postChmod.push({ dir: destAbs, mode: rootMode });
+  }
+
+  try {
+    let head = 0;
+    while (head < dirQueue.length) {
+      throwIfAborted(options?.signal);
+      const { srcDir, destDir } = dirQueue[head++];
+      const dirents = await readdir(srcDir, { withFileTypes: true });
+      options?.onProgress?.();
+
+      await runBounded(
+        dirents,
+        TREE_IO_CONCURRENCY,
+        async (d) => {
+          await budget.tick();
+          const name = String(d.name);
+          const childSrc = join(srcDir, name);
+          const childDest = join(destDir, name);
+          const childStat = await lstat(childSrc);
+          if (childStat.isSymbolicLink()) {
+            await copySymlinkVerbatim(childSrc, childDest);
+            return;
+          }
+          if (childStat.isDirectory()) {
+            const mode = childStat.mode & 0o777;
+            const writableMode = mode | 0o700;
+            await mkdir(
+              childDest,
+              IS_WIN32 ? undefined : { mode: writableMode },
+            );
+            dirQueue.push({ srcDir: childSrc, destDir: childDest });
+            if (!IS_WIN32 && mode !== writableMode) {
+              postChmod.push({ dir: childDest, mode });
+            }
+            return;
+          }
+          if (childStat.isFile()) {
+            await copyFile(childSrc, childDest, constants.COPYFILE_EXCL);
+            return;
+          }
+          throw new UserFileError(
+            "io",
+            `Cannot copy special file: ${name}`,
+            400,
+          );
+        },
+        options?.signal,
+      );
+    }
+
+    // Restore read-only directory permissions bottom-up after all children exist.
+    throwIfAborted(options?.signal);
+    for (let i = postChmod.length - 1; i >= 0; i--) {
+      const item = postChmod[i];
+      await chmod(item.dir, item.mode).catch(() => {});
+    }
+  } catch (error) {
+    // Roll back partially created destination tree without touching the source.
+    for (const item of postChmod) {
+      await chmod(item.dir, item.mode | 0o700).catch(() => {});
+    }
+    await removeTreeAsync(destAbs).catch(() => {});
+    throw error;
+  }
+}
+
+async function dedupeCopyDest(
+  dest: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  throwIfAborted(signal);
+  if (!(await lstatOptional(dest))) return dest;
   const dir = dirname(dest);
   const base = basename(dest);
   const ext = extname(base);
   const stem = ext && base !== ext ? base.slice(0, -ext.length) : base;
   const suffix = ext && base !== ext ? ext : "";
   for (let i = 1; i < 1000; i++) {
+    throwIfAborted(signal);
     const candidate = join(
       dir,
       `${stem} copy${i === 1 ? "" : ` ${i}`}${suffix}`,
     );
-    if (!lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
+    if (!(await lstatOptional(candidate))) return candidate;
   }
-  return join(dir, `${stem} copy ${Date.now()}${suffix}`);
+  return join(
+    dir,
+    `${stem} copy ${Date.now()}-${randomUUID().slice(0, 6)}${suffix}`,
+  );
 }
 
-export function copyUserEntry(
+export async function copyUserEntry(
   cwd: string,
   rawSrc: string,
   rawDestDir: string,
   move = false,
-): { path: string; absPath: string; name: string } {
+  options?: CopyUserEntryOptions,
+): Promise<{ path: string; absPath: string; name: string }> {
   try {
+    throwIfAborted(options?.signal);
     if (isProtectedRoot(rawSrc))
       throw new UserFileError("protected", `Cannot copy/move: ${rawSrc}`);
     const srcAbs = resolveUserPath(cwd, rawSrc);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot copy/move: ${srcAbs}`);
-    const srcStat = lstatSync(srcAbs);
+    const srcStat = await lstat(srcAbs);
     const destDirAbs = resolveUserPath(cwd, rawDestDir);
     if (destDirAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot target machine root");
-    if (!statSync(destDirAbs).isDirectory())
+    if (!(await stat(destDirAbs)).isDirectory())
       throw new UserFileError(
         "not-directory",
         `Target is not a directory: ${rawDestDir}`,
@@ -696,8 +1378,10 @@ export function copyUserEntry(
         "Cannot copy or move a folder into itself",
       );
     if (!srcStat.isSymbolicLink() && srcStat.isDirectory()) {
-      const realSrc = realpathSync(srcAbs);
-      const realDest = realpathSync(destDirAbs);
+      const [realSrc, realDest] = await Promise.all([
+        realpath(srcAbs),
+        realpath(destDirAbs),
+      ]);
       const realPrefix = realSrc.endsWith(sep) ? realSrc : `${realSrc}${sep}`;
       if (realDest === realSrc || realDest.startsWith(realPrefix))
         throw new UserFileError(
@@ -705,33 +1389,40 @@ export function copyUserEntry(
           "Cannot copy or move a folder into itself",
         );
     }
+    throwIfAborted(options?.signal);
     const base = basename(srcAbs);
     let destAbs = join(destDirAbs, base);
     if (move) {
       if (destAbs === srcAbs)
         return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name: base };
-      if (lstatSync(destAbs, { throwIfNoEntry: false }))
+      if (await lstatOptional(destAbs))
         throw new UserFileError("exists", `Already exists: ${base}`, 409);
       try {
-        renameSync(srcAbs, destAbs);
+        await retryWindowsAsync(() => rename(srcAbs, destAbs), options?.signal);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-        cpSync(srcAbs, destAbs, {
-          recursive: true,
-          verbatimSymlinks: true,
-          force: false,
-          errorOnExist: true,
+        await copyTreeAsync(srcAbs, destAbs, options);
+        await removeTreeAsync(srcAbs, {
+          signal: options?.cleanupSignal,
+          onProgress: options?.onProgress,
         });
-        rmSync(srcAbs, { recursive: true, force: true });
       }
     } else {
-      destAbs = dedupeCopyDest(destAbs);
-      cpSync(srcAbs, destAbs, {
-        recursive: true,
-        verbatimSymlinks: true,
-        force: false,
-        errorOnExist: true,
-      });
+      for (let attempt = 0; attempt < COPY_DEDUPE_RETRIES; attempt++) {
+        destAbs = await dedupeCopyDest(join(destDirAbs, base), options?.signal);
+        try {
+          await copyTreeAsync(srcAbs, destAbs, options);
+          break;
+        } catch (err) {
+          if (
+            err instanceof RootCollisionError &&
+            attempt < COPY_DEDUPE_RETRIES - 1
+          ) {
+            continue;
+          }
+          throw err;
+        }
+      }
     }
     return {
       path: toWirePath(cwd, destAbs),
@@ -746,39 +1437,49 @@ export function copyUserEntry(
   }
 }
 
-export function deleteUserEntry(
+export async function deleteUserEntry(
   cwd: string,
   rawPath: string,
-): { deleted: true; path: string } {
+  options?: UserFileOpOptions,
+): Promise<{ deleted: true; path: string }> {
   try {
+    throwIfAborted(options?.signal);
     if (!rawPath.trim() || isProtectedRoot(rawPath))
       throw new UserFileError("protected", `Cannot delete: ${rawPath}`);
     const srcAbs = resolveUserPath(cwd, rawPath);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot delete: ${srcAbs}`);
-    lstatSync(srcAbs);
-    rmSync(srcAbs, { recursive: true, force: false });
+    await removeTreeAsync(srcAbs, options);
     return { deleted: true, path: rawPath };
   } catch (error) {
     throw mapErrno(error, "Failed to delete entry");
   }
 }
 
-export function prepareUploadTarget(
+export async function prepareUploadTarget(
   cwd: string,
   rawDir: string,
   rawName: string,
-): { destAbs: string; wirePath: string; name: string } {
+  options?: UserFileOpOptions,
+): Promise<{ destAbs: string; wirePath: string; name: string }> {
   try {
+    throwIfAborted(options?.signal);
     const dirAbs = resolveUserPath(cwd, rawDir);
     if (dirAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot upload to machine root");
-    mkdirSync(dirAbs, { recursive: true });
-    if (!statSync(dirAbs).isDirectory())
-      throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
     const name = validateSegment(rawName);
+    const existingDir = await lstatOptional(dirAbs);
+    if (existingDir) {
+      const dirStat = existingDir.isSymbolicLink()
+        ? await stat(dirAbs)
+        : existingDir;
+      if (!dirStat.isDirectory())
+        throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
+    } else {
+      await mkdir(dirAbs, { recursive: true });
+    }
     const destAbs = join(dirAbs, name);
-    if (lstatSync(destAbs, { throwIfNoEntry: false }))
+    if (await lstatOptional(destAbs))
       throw new UserFileError("exists", `Already exists: ${name}`, 409);
     return { destAbs, wirePath: toWirePath(cwd, destAbs), name };
   } catch (error) {
@@ -786,23 +1487,39 @@ export function prepareUploadTarget(
   }
 }
 
-export function resolveRawFile(
+/** Opens the target file once and derives `size` from `fstat` on that exact
+ * descriptor, eliminating TOCTOU size/type mismatches before HTTP streaming. */
+export async function openRawFile(
   cwd: string,
   rawPath: string,
-): { absPath: string; name: string; size: number; mimeType: string } {
+  options?: UserFileOpOptions,
+): Promise<OpenedRawFile> {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) throw new UserFileError("not-file", "Not a file");
-    const st = statSync(abs);
-    if (!st.isFile())
+    const preStat = await stat(abs);
+    if (!preStat.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
-    const name = basename(abs) || "file";
-    return {
-      absPath: abs,
-      name,
-      size: st.size,
-      mimeType: mimeForFile(name),
-    };
+    throwIfAborted(options?.signal);
+    const handle = await open(abs, "r");
+    try {
+      const st = await handle.stat();
+      if (!st.isFile())
+        throw new UserFileError("not-file", `Not a file: ${rawPath}`);
+      throwIfAborted(options?.signal);
+      const name = basename(abs) || "file";
+      return {
+        handle,
+        absPath: abs,
+        name,
+        size: st.size,
+        mimeType: mimeForFile(name),
+      };
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
   } catch (error) {
     throw mapErrno(error, "Failed to open file");
   }

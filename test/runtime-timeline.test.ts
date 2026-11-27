@@ -21,8 +21,8 @@ import { LiveCapture, type LiveTurn } from "../src/service/conversations.ts";
 import type { ServiceCoordination } from "../src/service/coordination.ts";
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { PrivateFiles } from "../src/service/private-files.ts";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
-import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
+import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
 import {
   type IndependentIds,
   independentResults,

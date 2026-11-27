@@ -8,7 +8,7 @@ import {
   type Graph,
   type RunIdentity,
 } from "../service-contract.ts";
-import { closed, decodeId, literal, nullable } from "../worker-public.mjs";
+import { closed, decodeId, literal, nullable } from "../worker-public.ts";
 
 export interface RunAdmission {
   schema: "cadence-run-admission/2";

@@ -1,5 +1,8 @@
 // Pure locale catalog/selection and SSR. The built-browser switch is in assets-browser.
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
 import type { HistoryRecord } from "../../src/service-contract.ts";
@@ -13,7 +16,7 @@ import {
 } from "../../web/src/i18n/locale";
 import { zh } from "../../web/src/i18n/zh";
 import { timelineBridge } from "../../web/src/timeline/timeline-adapter";
-import type { TimelineData } from "../../web/src/timeline/timeline-client.mjs";
+import type { TimelineData } from "../../web/src/timeline/timeline-client.ts";
 import { coverage, id, receipt, transport } from "./fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -35,9 +38,52 @@ it("English is the source text; unknown text and codes pass through unchanged", 
   );
   expect(translate("zh", "receipt-inconclusive")).toBe("receipt-inconclusive");
   expect(translate("zh", "constructor")).toBe("constructor");
-  expect(translate("zh", "Preflight refused: {code}", {})).toBe(
-    "预检被拒绝：{code}",
-  );
+  expect(translate("zh", "{count} active runs", {})).toBe("{count} 个活动运行");
+});
+it("every Chinese catalog key is referenced by current production sources", () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const generated = new Set([
+    "src/service-host.mjs",
+    "src/service-cli.mjs",
+    "src/model-preview.mjs",
+    "src/operator-cli.mjs",
+    "src/sdk-worker.mjs",
+    "src/session-rename.mjs",
+  ]);
+  const literals = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "dist" || entry.name === "node_modules") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!/\.(ts|tsx|mjs)$/.test(entry.name) || entry.name.endsWith(".d.mts"))
+        continue;
+      const rel = path.relative(root, full).replaceAll("\\", "/");
+      if (rel === "web/src/i18n/zh.ts" || generated.has(rel)) continue;
+      const sf = ts.createSourceFile(
+        rel,
+        readFileSync(full, "utf8"),
+        ts.ScriptTarget.Latest,
+        false,
+      );
+      const visit = (node: ts.Node) => {
+        if (
+          ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node)
+        )
+          literals.add(node.text);
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+  };
+  walk(path.join(root, "web/src"));
+  walk(path.join(root, "src"));
+  const orphan = Object.keys(zh).filter((key) => !literals.has(key));
+  expect(orphan).toEqual([]);
 });
 it("review rejection is distinct from execution failure in both languages", () => {
   expect(translate("en", "rejected")).toBe("rejected");
@@ -154,9 +200,8 @@ it("pre-dispatch, unknown preparation, confirmed preparation and unknown Send ha
   expect(
     translate("zh", sendFailureMessage("none"), { code: "stale" }),
   ).toContain("消息未被接受");
-  expect(translate("zh", "Project readiness unknown")).toBe("项目准备状态未知");
-  expect(translate("zh", "Connecting…")).toBe("正在连接…");
-  expect(translate("en", "Connecting…")).toBe("Connecting…");
+  expect(translate("zh", "Connection")).toBe("连接");
+  expect(translate("en", "Connection")).toBe("Connection");
   expect(translate("zh", "Ready to prepare execution")).toBe(
     "可按需准备执行服务",
   );

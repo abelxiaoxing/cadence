@@ -27,7 +27,7 @@ import {
   FiList,
   FiSquare,
 } from "react-icons/fi";
-import { IMAGE_TYPES } from "../../../../src/image-content.mjs";
+import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";

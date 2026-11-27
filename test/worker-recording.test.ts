@@ -24,7 +24,7 @@ import {
   decodeCaptureFrame,
   decodeWorkerPublicRequest,
   publicError,
-} from "../src/worker-public.mjs";
+} from "../src/worker-public.ts";
 import { WorkerRecording } from "../src/worker-recording.ts";
 import { captureSummary } from "./helpers/worker-v2.ts";
 

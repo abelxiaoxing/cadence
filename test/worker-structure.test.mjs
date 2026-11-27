@@ -13,13 +13,13 @@ import {
   ROUTE_PLAN_BYTES,
 } from "../src/service/workflow-controller.ts";
 import { WorkflowTranscript } from "../src/service/workflow-report.ts";
-import { sanitizedJsonChunks } from "../src/worker-redaction.mjs";
+import { sanitizedJsonChunks } from "../src/worker-redaction.ts";
 import {
   createSubmissionTools,
   RECOVERY_PARAMETERS,
   ROUTE_PLAN_PARAMETERS,
   SUBMISSION_LIMITS,
-} from "../src/worker-toolkit.mjs";
+} from "../src/worker-toolkit.ts";
 import { frame } from "./helpers/capture-frames.ts";
 
 const [route, recovery] = createSubmissionTools();

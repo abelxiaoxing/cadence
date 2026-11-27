@@ -49,7 +49,7 @@ import {
   canonicalJson,
   decodeWorkerPublicRequest,
   LIMITS,
-} from "../src/worker-public.mjs";
+} from "../src/worker-public.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan } from "./helpers/workflow-plan.ts";

@@ -19,13 +19,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
-import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
+import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
 import {
   ownerAuth,
   WORKER_POLICY,
   WorkerModelState,
-} from "../src/worker-model.mjs";
+} from "../src/worker-model.ts";
 
 const model = {
   id: "fixture",

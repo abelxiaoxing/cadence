@@ -18,7 +18,7 @@ import type {
 } from "../src/service/contracts/models.ts";
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import type { ServiceClient } from "../src/service-client.ts";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import { acceptingFixture } from "./helpers/accepting-fixture.ts";
 import { seedPiSessions } from "./helpers/retained-conversations.ts";
 import { deferred } from "./helpers/service-http-fixture.ts";

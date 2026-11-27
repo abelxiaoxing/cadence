@@ -11,7 +11,7 @@ import {
   parseWireJson,
   readIdentity,
 } from "../service-contract.ts";
-import { closed } from "../worker-public.mjs";
+import { closed } from "../worker-public.ts";
 import { decodeScanPoint } from "./detail-progress.ts";
 import { HistoryReadBudget, noProgress, retryStalled } from "./files.ts";
 import { HistoryReadProof } from "./read-proof.ts";

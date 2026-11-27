@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Writable } from "node:stream";
 import { setImmediate as checkpoint } from "node:timers/promises";
-import { CaptureEmitter, SdkCapture } from "../../src/worker-capture.mjs";
-import { ToolIngress } from "../../src/worker-tools.mjs";
+import { CaptureEmitter, SdkCapture } from "../../src/worker-capture.ts";
+import { ToolIngress } from "../../src/worker-tools.ts";
 import { observeAccounting } from "./worker-accounting-observer.mjs";
 
 const results = [];

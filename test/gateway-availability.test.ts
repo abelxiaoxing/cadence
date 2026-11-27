@@ -9,7 +9,6 @@ import { expect, it, vi } from "vitest";
 import { HistoryFiles, HistoryReadBudget } from "../src/history/files.ts";
 import { listPreparation } from "../src/history/list-progress.ts";
 import { HistoryReadProof } from "../src/history/read-proof.ts";
-import { HistoryWriter } from "../src/history/writer.ts";
 import { AccessMaterial, HttpAuthentication } from "../src/service/auth.ts";
 import {
   decodeProjectEntry,
@@ -34,6 +33,7 @@ import {
 import { HttpServiceTransport } from "../src/service-http-client.ts";
 import { HISTORY_CSRF_HEADER } from "../src/service-wire.ts";
 import { historyFixtureContext } from "./helpers/history-fixture.ts";
+import { HistoryFixtureWriter } from "./helpers/history-fixture-writer.ts";
 import { readProjection } from "./helpers/history-read-fixture.ts";
 import { coverage, deferred, request } from "./helpers/service-http-fixture.ts";
 import { sourceBuild } from "./helpers/source-build.ts";
@@ -481,7 +481,7 @@ it("continues an unassociated owner's original history proofs, then retires only
     () => AccessMaterial.initialize(c.files, c.directory),
   );
   const files = HistoryFiles.initialize(lease),
-    writer = new HistoryWriter(lease);
+    writer = new HistoryFixtureWriter(lease);
   const f = historyFixtureContext({
     dir,
     root: project,

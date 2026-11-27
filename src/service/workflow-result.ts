@@ -1,5 +1,5 @@
 import type { RunResult } from "../task-types.ts";
-import { sanitizeData, sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
   canonicalJson,

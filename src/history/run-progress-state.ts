@@ -6,7 +6,7 @@ import {
   LIMITS,
   type StoredCommand,
 } from "../service-contract.ts";
-import { closed, decodeId, integer, oneOf } from "../worker-public.mjs";
+import { closed, decodeId, integer, oneOf } from "../worker-public.ts";
 import { sourceAt } from "./entity-state.ts";
 import type { LocatedBatch } from "./navigation.ts";
 import {

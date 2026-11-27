@@ -8,7 +8,7 @@ import {
   list,
   literal,
   text,
-} from "../worker-public.mjs";
+} from "../worker-public.ts";
 
 const IV = [
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,

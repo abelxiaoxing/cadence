@@ -29,7 +29,7 @@ import {
 } from "../src/service/contracts/workbench.ts";
 import { TurnCapture } from "../src/service/turn-capture.ts";
 import { WorkbenchFiles } from "../src/service/workbench-files.ts";
-import type { CaptureFrame } from "../src/worker-public.mjs";
+import type { CaptureFrame } from "../src/worker-public.ts";
 import {
   httpFixture,
   request,

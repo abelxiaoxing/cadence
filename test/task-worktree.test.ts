@@ -17,7 +17,7 @@ import {
   WorkflowRefusal,
   worktreeResidue,
 } from "../src/service/workflow-git.ts";
-import { decodeWorkerPublicRequest } from "../src/worker-public.mjs";
+import { decodeWorkerPublicRequest } from "../src/worker-public.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 
 const step = (

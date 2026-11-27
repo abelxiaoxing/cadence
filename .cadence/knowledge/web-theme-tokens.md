@@ -18,7 +18,7 @@ Kind: pitfall
 
 Why: The pinned `.vis-item` supplies its own blue border and background, so a lane sets both and the per-tool rule overrides both lane colours before the error override.
 
-Anchors: `web/dist/assets/vis-timeline.css#.vis-item`, `web/src/timeline/timeline.css#.rtr-tlbody .vis-item.rtr-tc`, `web/src/timeline/timeline-client.mjs#toolClass`
+Anchors: `web/dist/assets/vis-timeline.css#.vis-item`, `web/src/timeline/timeline.css#.rtr-tlbody .vis-item.rtr-tc`, `web/src/timeline/timeline-client.ts#toolClass`
 
 Source: this delivery, 2026-11-20
 

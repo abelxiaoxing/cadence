@@ -25,8 +25,8 @@ import {
 } from "../src/service/workflow-report.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { runProcess } from "../src/subagent-process.ts";
-import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
-import type { CaptureFrame } from "../src/worker-public.mjs";
+import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
+import type { CaptureFrame } from "../src/worker-public.ts";
 import { recordedTurn } from "../web/src/client/turn-source.ts";
 import { frame, message, submission } from "./helpers/capture-frames.ts";
 
@@ -718,7 +718,7 @@ it("both coordinator bridge ends permit more than sixteen calls and preserve can
   tags: ["slow"],
 }, async () => {
   const script = `
-    import { createCoordinatorTools } from ${JSON.stringify(new URL("../src/coordinator-tools.mjs", import.meta.url).href)};
+    import { createCoordinatorTools } from ${JSON.stringify(new URL("../src/coordinator-tools.ts", import.meta.url).href)};
     const tool = createCoordinatorTools().tools.find(t => t.name === "cadence_status");
     const abort = new AbortController();
     abort.abort();

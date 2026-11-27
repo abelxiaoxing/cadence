@@ -24,9 +24,9 @@ import {
 import type { ServiceCoordination } from "../src/service/coordination.ts";
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { PrivateFiles } from "../src/service/private-files.ts";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
-import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
-import type { CaptureFrame } from "../src/worker-public.mjs";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
+import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
+import type { CaptureFrame } from "../src/worker-public.ts";
 import { seedPiSessions } from "./helpers/retained-conversations.ts";
 
 function fixture() {
@@ -1412,7 +1412,7 @@ it.each(
       });
     mark();
     const capture = new LiveCapture(() => []);
-    const events: import("../src/worker-public.mjs").CaptureFrame["event"][] =
+    const events: import("../src/worker-public.ts").CaptureFrame["event"][] =
       [];
     const emitter = new CaptureEmitter(
       randomUUID(),

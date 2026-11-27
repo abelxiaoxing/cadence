@@ -57,7 +57,7 @@ function MountedTimeline({
   useEffect(() => {
     let disposed = false,
       cleanup: (() => void) | undefined;
-    void import("./timeline-client.mjs")
+    void import("./timeline-client.ts")
       .then((module) => {
         if (disposed || !ref.current) return;
         cleanup = module.default.mount(

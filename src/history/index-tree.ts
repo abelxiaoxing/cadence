@@ -10,7 +10,7 @@ import {
   decodeId,
   decodeSequence,
 } from "../service-contract.ts";
-import { closed, decodeHash } from "../worker-public.mjs";
+import { closed, decodeHash } from "../worker-public.ts";
 import type { HistoryFiles, HistoryReadBudget } from "./files.ts";
 import { readRange } from "./read-io.ts";
 export interface IndexHead {

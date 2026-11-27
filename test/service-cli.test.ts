@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, expect, it } from "vitest";
+import { RetainedHistory } from "../src/history/retained.ts";
 import { nativeCall } from "../src/service/cli.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import {
@@ -964,11 +965,12 @@ it("native management has an absolute response deadline despite slow progress", 
   }
 }, 5000);
 
-it("writer lifetime registration throw refuses before any journal effect", async () => {
+it("retained history lifetime registration throw refuses before any journal effect", async () => {
   let registrations = 0,
     effects = 0,
     originalSettled = false;
-  const f = historyFixture({
+  const f = historyFixture();
+  const retained = new RetainedHistory(f.lease, {
     onOriginal: (original) => {
       registrations++;
       void original.then(() => {
@@ -981,15 +983,15 @@ it("writer lifetime registration throw refuses before any journal effect", async
     },
   });
   const before = tree(f.c.directory);
-  expect(await f.writer.flush()).toMatchObject({
+  expect(await retained.flush()).toMatchObject({
     status: "refused",
     durability: "none",
   });
-  await f.writer.settled();
+  await retained.settled();
   expect(registrations).toBe(1);
   expect(effects).toBe(0);
   expect(originalSettled).toBe(true);
-  expect(f.writer.pendingWrites).toBe(0);
+  expect(retained.pendingWrites).toBe(0);
   expect(tree(f.c.directory)).toEqual(before);
   expect(existsSync(f.c.store.lockPath)).toBe(true);
 });

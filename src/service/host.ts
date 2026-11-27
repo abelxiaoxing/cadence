@@ -11,7 +11,7 @@ import { HistoryNavigation } from "../history/navigation.ts";
 import { HistoryProjection } from "../history/projection.ts";
 import { HistoryReader } from "../history/reader.ts";
 import { healHistory } from "../history/recovery.ts";
-import { HistoryWriter } from "../history/writer.ts";
+import { RetainedHistory } from "../history/retained.ts";
 import { loadWebAssets } from "../service-assets.ts";
 import {
   ContractError,
@@ -25,7 +25,7 @@ import { observeProcesses } from "../subagent-process.ts";
 import { legacyTaskStore, type TaskStore } from "../task-store.ts";
 import type { TaskRecord } from "../task-types.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import { ownerDefaultInCheckout, safeDirectory } from "../workspace.ts";
 import {
   AccessMaterial,
@@ -148,7 +148,7 @@ export interface ServiceHost {
   workbench: Workbench | null;
   coordination: ServiceCoordination;
   owner: ServiceOwner;
-  writer: HistoryWriter;
+  history: RetainedHistory;
   reader: HistoryReader;
   projection: HistoryProjection;
   live: HistoryLive;
@@ -180,7 +180,7 @@ export interface HostLifetime {
   /** Start a replacement owner that first waits for this process to exit. */
   successor(input: HostInput): void;
 }
-/** The production lifetime, used by service-host-entry.mjs. */
+/** The production lifetime, used by service-host-entry.ts. */
 export const processLifetime: HostLifetime = {
   exit(code) {
     process.exit(code);
@@ -326,7 +326,7 @@ export async function createServiceHost(
           : undefined,
       ),
     );
-    let writer: HistoryWriter | undefined, live: HistoryLive | undefined;
+    let retained: RetainedHistory | undefined, live: HistoryLive | undefined;
     let workbench: Workbench | null = null;
     // Evidence for a successor: the workers this epoch launches.
     const ledger = new ProcessLedger(c.files).open(lease.registration.epoch);
@@ -368,9 +368,9 @@ export async function createServiceHost(
       },
       quiesce: () => http.quiesce(),
       flush: async () => {
-        if (!writer) throw new ContractError("unavailable");
+        if (!retained) throw new ContractError("unavailable");
         await workbench?.flushPreferences();
-        return writer.flush();
+        return retained.flush();
       },
       closeListener: async () => {
         workbench?.closeReads();
@@ -400,12 +400,12 @@ export async function createServiceHost(
         workers: 0,
         archive: history.archive,
       });
-    writer = new HistoryWriter(lease, {
+    retained = new RetainedHistory(lease, {
       onOriginal: (original, safety) =>
         heldOwner.trackHistory(original, safety),
       onFence: () => heldOwner.quarantine(),
     });
-    const heldWriter = writer;
+    const heldHistory = retained;
     const reader = HistoryReader.open(c);
     if (!reader) throw new ContractError("unavailable");
     const access = new AccessMaterial(c.files, c.directory, source, () =>
@@ -420,7 +420,6 @@ export async function createServiceHost(
     );
     const models = new OwnerModelContext({
       owner,
-      accounting: writer.auth,
       network,
       home,
       agentDir: input.config.agentDir,
@@ -523,7 +522,7 @@ export async function createServiceHost(
         return records;
       },
     });
-    live = new HistoryLive(writer, projection);
+    live = new HistoryLive(retained, projection);
     let stopRequested = false;
     http.configure({
       auth,
@@ -550,7 +549,7 @@ export async function createServiceHost(
         projection,
         live,
         receipts: async (id) => {
-          const found = await heldWriter.lookup(id);
+          const found = await heldHistory.lookup(id);
           return found.status === "found"
             ? { status: "found" as const, receipt: found.record.receipt }
             : found.status === "absent"
@@ -597,10 +596,10 @@ export async function createServiceHost(
                 !!choice.snapshot().selected,
               ...(operation === "diagnose"
                 ? {
-                    recording: heldWriter.quarantined
+                    recording: heldHistory.quarantined
                       ? "quarantined"
                       : "available",
-                    pendingWrites: heldWriter.pendingWrites,
+                    pendingWrites: heldHistory.pendingWrites,
                     pendingPreparations: models.pending,
                     proxyAuth: network.mode,
                     recovery: "automatic",
@@ -637,7 +636,7 @@ export async function createServiceHost(
         },
       },
     });
-    if (writer.quarantined) {
+    if (retained.quarantined) {
       owner.quarantine();
       throw new ContractError("quarantine");
     }
@@ -655,7 +654,7 @@ export async function createServiceHost(
       workbench,
       coordination: c,
       owner,
-      writer,
+      history: retained,
       reader,
       projection,
       live,

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { AdmissionIntent } from "../../src/service/ports.ts";
 import type { HostInput } from "../../src/service/runtime.ts";
 import type { ContextVersion } from "../../src/service-contract.ts";
+import { HistoryFixtureWriter } from "./history-fixture-writer.ts";
 import { retainedText } from "./history-read-fixture.ts";
 import { createServiceHost } from "./source-host.ts";
 
@@ -61,13 +62,14 @@ if (process.argv[2] === "lost-stop") {
       action: { kind: "generate-plan", taskId },
     },
   };
+  const fixtureWriter = new HistoryFixtureWriter(host.owner.lease);
   const f = {
     dir: request.workspace,
     root: request.workspace,
     c: host.coordination,
     lease: host.owner.lease,
     files: host.reader.files,
-    writer: host.writer,
+    writer: fixtureWriter,
     context,
     intent,
     link: { epoch: context.epoch, taskId, runId, childRunId },
@@ -78,6 +80,6 @@ if (process.argv[2] === "lost-stop") {
     `${"retained plain context. ".repeat(420000)}HOST-HISTORY-NEEDLE`,
   );
   process.stdout.write(
-    `${JSON.stringify({ taskId, storeId: host.reader.storeId, snapshotSeq: host.writer.committedSeq, ...retained })}\n`,
+    `${JSON.stringify({ taskId, storeId: host.reader.storeId, snapshotSeq: fixtureWriter.committedSeq, ...retained })}\n`,
   );
 }

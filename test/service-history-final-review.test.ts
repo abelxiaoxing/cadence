@@ -1,12 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import { appendRecoveryBridge } from "../src/history/recovery.ts";
+import { RetainedHistory } from "../src/history/retained.ts";
 import { canonicalJson, type ExportFrame } from "../src/service-contract.ts";
-import { legacyTaskStore } from "../src/task-store.ts";
 import {
   admitFixtureRun,
   historyFixture,
@@ -18,66 +14,36 @@ import {
   storedTree,
 } from "./helpers/history-read-fixture.ts";
 
-it("final review: publication snapshots its caller request before the first queued await", async () => {
+it("final review: recovery cannot race an original pending RetainedHistory flush", async () => {
+  let release!: () => void, reached!: () => void;
+  const gate = new Promise<void>((yes) => {
+    release = yes;
+  });
+  const entered = new Promise<void>((yes) => {
+    reached = yes;
+  });
   const f = historyFixture();
-  f.context.task = null;
-  f.writer.supplyContext(f.context);
-  f.intent.runId = null;
-  f.intent.createdTaskId = f.link.taskId;
-  f.intent.identity = {
-    kind: "action",
-    expected: f.context,
-    action: {
-      kind: "create",
-      taskKind: "research",
-      goal: "Frozen publication",
+  const retained = new RetainedHistory(f.lease, {
+    observeWrite: async (at) => {
+      if (at === "journal") {
+        reached();
+        await gate;
+      }
     },
-  };
-  expect((await f.writer.commit(f.intent)).status).toBe("committed");
-  const request = { operationId: f.intent.operationId, cwd: f.root };
-  const original = f.writer.publishTask(request);
-  request.cwd = join(f.dir, "does-not-exist");
-  request.operationId = randomUUID();
-  expect((await original).status).toBe("published");
-  expect(legacyTaskStore(f.c).load(f.link.taskId)?.cwd).toBe(f.root);
+  });
+  const original = retained.flush();
+  await entered;
+  try {
+    const before = storedTree(f.dir);
+    expect(retained.pendingWrites).toBe(1);
+    await expect(appendRecoveryBridge(f.lease, f.files)).rejects.toThrow();
+    expect(storedTree(f.dir)).toEqual(before);
+  } finally {
+    release();
+    await original;
+    await retained.settled();
+  }
 });
-
-it.each(["intent", "artifacts"] as const)(
-  "final review: recovery cannot race an original pending at %s despite injected ESRCH/local authority",
-  async (boundary) => {
-    let release!: () => void, reached!: () => void;
-    const gate = new Promise<void>((yes) => {
-      release = yes;
-    });
-    const entered = new Promise<void>((yes) => {
-      reached = yes;
-    });
-    let armed = false;
-    const f = historyFixture({
-      observeWrite: async (at) => {
-        if (armed && at === boundary) {
-          reached();
-          await gate;
-        }
-      },
-    });
-    await f.writer.flush();
-    armed = true;
-    const original = f.writer.commit(f.intent);
-    await entered;
-    try {
-      const before = storedTree(f.dir);
-      expect(f.writer.pendingWrites).toBe(1);
-      // Even the lease holder cannot bridge over its own original W3 write.
-      await expect(appendRecoveryBridge(f.lease, f.files)).rejects.toThrow();
-      expect(storedTree(f.dir)).toEqual(before);
-    } finally {
-      release();
-      await original;
-      await f.writer.settled();
-    }
-  },
-);
 
 it.each(["ndjson", "markdown"] as const)(
   "final review: an unfinished zero-byte field cannot yield a complete %s export",
@@ -139,87 +105,6 @@ it.each(["ndjson", "markdown"] as const)(
       coverage: { observed: "incomplete", omissions: ["gap"] },
     });
     expect(storedTree(f.dir)).toEqual(before);
-  },
-);
-
-it.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/bwrap"))(
-  "final review: native 16MiB private tmpfs ENOSPC preserves committed history and original handles (not admission bypass)",
-  { tags: ["slow"], timeout: 20000 },
-  () => {
-    const dir = mkdtempSync(join(tmpdir(), "cadence-history-enospc-")),
-      bundle = join(dir, "fixture.mjs");
-    const built = spawnSync(
-      "bun",
-      [
-        "build",
-        "./test/helpers/history-enospc-child.ts",
-        "--target=node",
-        "--packages=external",
-        `--outfile=${bundle}`,
-      ],
-      { encoding: "utf8", timeout: 10000 },
-    );
-    expect(built.status, built.stderr).toBe(0);
-    const roots = ["/usr", "/lib", "/lib64"].filter(existsSync);
-    // The running Node may live outside /usr (nvm, a downloaded release).
-    const node = realpathSync(process.execPath);
-    const prefix = dirname(dirname(node));
-    if (!roots.some((root) => prefix === root || prefix.startsWith(`${root}/`)))
-      roots.push(prefix);
-    const mounts = roots.flatMap((path) => ["--ro-bind", path, path]);
-    const native = spawnSync(
-      "/usr/bin/bwrap",
-      [
-        "--unshare-all",
-        "--die-with-parent",
-        "--clearenv",
-        ...mounts,
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--size",
-        "16777216",
-        "--tmpfs",
-        "/tmp",
-        "--ro-bind",
-        bundle,
-        "/fixture.mjs",
-        "--setenv",
-        "HOME",
-        "/tmp",
-        "--setenv",
-        "PATH",
-        "/usr/bin",
-        "--setenv",
-        "TMPDIR",
-        "/tmp",
-        "--chdir",
-        "/tmp",
-        node,
-        "/fixture.mjs",
-      ],
-      { encoding: "utf8", timeout: 15000, maxBuffer: 65536 },
-    );
-    expect(native.error).toBeUndefined();
-    expect(native.status, native.stderr).toBe(0);
-    expect(native.signal).toBeNull();
-    expect(native.stderr).toBe("");
-    const receipt = JSON.parse(native.stdout);
-    expect(receipt).toMatchObject({
-      native: true,
-      sizeBytes: 16777216,
-      admissionFloorRefused: true,
-      artifactCode: "ENOSPC",
-      appendCode: "ENOSPC",
-      writeCode: "ENOSPC",
-      opened: 1,
-      closed: 1,
-      prefixPreserved: true,
-      locksPreserved: true,
-      coldRead: { seq: "1", tail: true, exitCode: 0, signal: null, stderr: "" },
-    });
-    console.log("native-history-enospc", JSON.stringify(receipt));
   },
 );
 

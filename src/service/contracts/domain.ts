@@ -1,4 +1,4 @@
-/** Compatibility import path only; worker-public.mjs owns the executable codec and declarations. */
+/** Compatibility import path only; worker-public.ts owns the executable codec and types. */
 export {
   type Action,
   type ActionPreview,
@@ -65,4 +65,4 @@ export {
   taskVersion,
   thinkingLevels,
   type WorkerPublicRequest,
-} from "../../worker-public.mjs";
+} from "../../worker-public.ts";

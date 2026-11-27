@@ -27,10 +27,8 @@ export function contractIdentity(root) {
     JSON.stringify(
       tuples(root, [
         "src/abort-scope.ts",
-        "src/worker-public.mjs",
-        "src/image-content.mjs",
-        "src/image-content.d.mts",
-        "src/worker-public.d.mts",
+        "src/worker-public.ts",
+        "src/image-content.ts",
         "src/service-contract.ts",
         "src/service-client.ts",
         "src/service-http-client.ts",

@@ -11,7 +11,7 @@ import type {
   WorkbenchRead,
   WorkbenchResult,
 } from "../src/service/contracts/workbench.ts";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import { acceptingFixture } from "./helpers/accepting-fixture.ts";
 
 type Head = Extract<WorkbenchResult, { kind: "conversation" }>;

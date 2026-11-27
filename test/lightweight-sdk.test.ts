@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { createServer as createTCPServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,8 +25,8 @@ import {
   safeChildEnv,
   type WorkerRequest,
 } from "../src/subagent-process.ts";
-import { WORKER_POLICY, WorkerModelState } from "../src/worker-model.mjs";
-import { LIMITS } from "../src/worker-public.mjs";
+import { WORKER_POLICY, WorkerModelState } from "../src/worker-model.ts";
+import { LIMITS } from "../src/worker-public.ts";
 import { captureSummary } from "./helpers/worker-v2.ts";
 
 // A native observer, not an executable/SDK substitution. Existing lanes still delegate unchanged.
@@ -1192,7 +1193,7 @@ const mockedWorker = async (scenario: string) => {
   let stdout = "";
   let stderr = "";
   let toolkitCloses = 0;
-  vi.doMock("../src/worker-toolkit.mjs", async (original) => {
+  vi.doMock("../src/worker-toolkit.ts", async (original) => {
     const actual = await original<any>();
     return {
       ...actual,
@@ -1522,7 +1523,7 @@ const mockedWorker = async (scenario: string) => {
       ? vi.spyOn(process, "disconnect").mockImplementation(() => {})
       : undefined;
   try {
-    await import("../src/sdk-worker.mjs" as string);
+    await import("../src/sdk-worker-entry.ts" as string);
     if (disconnect) expect(disconnect).not.toHaveBeenCalled();
     // Allow handled bound-abort promises to settle; raw rejection must not escape.
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1545,7 +1546,7 @@ const mockedWorker = async (scenario: string) => {
     vi.doUnmock("@earendil-works/pi-ai");
     vi.doUnmock("@earendil-works/pi-ai/api/openai-completions");
     vi.doUnmock("@earendil-works/pi-coding-agent");
-    vi.doUnmock("../src/worker-toolkit.mjs");
+    vi.doUnmock("../src/worker-toolkit.ts");
     vi.resetModules();
   }
 };
@@ -1600,9 +1601,11 @@ for (const scenario of [
       // v2's larger aggregate and strict metadata no longer allow the old
       // malformed tool-name flood. Exercise the unchanged live diagnostic writer
       // at its new remaining-capacity boundary (injected accounting, not native).
-      const source = readFileSync(
-        new URL("../src/sdk-worker.mjs", import.meta.url),
-        "utf8",
+      const source = stripTypeScriptTypes(
+        readFileSync(
+          new URL("../src/sdk-worker-entry.ts", import.meta.url),
+          "utf8",
+        ),
       );
       const body = source.slice(
         source.indexOf("const emitFailure ="),
@@ -1672,9 +1675,11 @@ for (const scenario of [
       // v2's larger aggregate and strict metadata no longer allow the old
       // malformed tool-name flood. Exercise the unchanged live diagnostic writer
       // at its new remaining-capacity boundary (injected accounting, not native).
-      const source = readFileSync(
-        new URL("../src/sdk-worker.mjs", import.meta.url),
-        "utf8",
+      const source = stripTypeScriptTypes(
+        readFileSync(
+          new URL("../src/sdk-worker-entry.ts", import.meta.url),
+          "utf8",
+        ),
       );
       const body = source.slice(
         source.indexOf("const emitFailure ="),
@@ -1855,9 +1860,11 @@ for (const scenario of [
 // receiver assertion in the original diagnostic handoff. Execute the exact
 // maintained wrapper against public-boundary option copies, without a provider.
 const observedHooks = (stream: (...args: any[]) => any) => {
-  const source = readFileSync(
-    new URL("../src/sdk-worker.mjs", import.meta.url),
-    "utf8",
+  const source = stripTypeScriptTypes(
+    readFileSync(
+      new URL("../src/sdk-worker-entry.ts", import.meta.url),
+      "utf8",
+    ),
   );
   const start = source.indexOf(
     "  const stream = session.agent.streamFunction;",
@@ -2176,17 +2183,17 @@ const eventFaults = [
   "tool-getter",
 ] as const;
 const rawCanary = "FABRICATED_RAW_NODE_LEAK_CANARY";
-const captureFixtureImports = `    import { WorkerModelState, WORKER_POLICY, defaultWorkerTools, resolveWorkerRuntime, decodeWorkerRuntime, ownerAuth } from ${JSON.stringify(new URL("../src/worker-model.mjs", import.meta.url).href)};
+const captureFixtureImports = `    import { WorkerModelState, WORKER_POLICY, defaultWorkerTools, resolveWorkerRuntime, decodeWorkerRuntime, ownerAuth } from ${JSON.stringify(new URL("../src/worker-model.ts", import.meta.url).href)};
     import { createHash } from "node:crypto";
     import { SettingsManager as PublicSettingsManager, createCodingTools, createReadOnlyTools, createPowerShellTool, createLocalPowerShellOperations } from ${JSON.stringify(import.meta.resolve("@earendil-works/pi-coding-agent"))};
     const VERSION = "fixture-sdk";
     const readFileSync = () => Buffer.from("explicit public-boundary fixture worker source");
-    import { createWorkerToolkit } from ${JSON.stringify(new URL("../src/worker-toolkit.mjs", import.meta.url).href)};
-    import { bindWorkerWorkspace } from ${JSON.stringify(new URL("../src/worker-workspace.mjs", import.meta.url).href)};
-    import { LIMITS, closed, decodeWorkerPublicRequest, parseWireJson } from ${JSON.stringify(new URL("../src/worker-public.mjs", import.meta.url).href)};
-    import { CaptureEmitter, SdkCapture } from ${JSON.stringify(new URL("../src/worker-capture.mjs", import.meta.url).href)};
-    import { own } from ${JSON.stringify(new URL("../src/worker-redaction.mjs", import.meta.url).href)};
-    import { ToolIngress } from ${JSON.stringify(new URL("../src/worker-tools.mjs", import.meta.url).href)};
+    import { createWorkerToolkit } from ${JSON.stringify(new URL("../src/worker-toolkit.ts", import.meta.url).href)};
+    import { bindWorkerWorkspace } from ${JSON.stringify(new URL("../src/worker-workspace.ts", import.meta.url).href)};
+    import { LIMITS, closed, decodeWorkerPublicRequest, parseWireJson } from ${JSON.stringify(new URL("../src/worker-public.ts", import.meta.url).href)};
+    import { CaptureEmitter, SdkCapture } from ${JSON.stringify(new URL("../src/worker-capture.ts", import.meta.url).href)};
+    import { own } from ${JSON.stringify(new URL("../src/worker-redaction.ts", import.meta.url).href)};
+    import { ToolIngress } from ${JSON.stringify(new URL("../src/worker-tools.ts", import.meta.url).href)};
     const createLocalBashOperations = () => { throw new Error("Fixture bash forbidden"); };
 `;
 const mockBootstrap = (
@@ -2194,11 +2201,13 @@ const mockBootstrap = (
   delivery = "awaited",
   requestedThinkingLevel: unknown = "off",
 ) => {
-  const source = readFileSync(
-    new URL("../src/sdk-worker.mjs", import.meta.url),
-    "utf8",
+  const source = stripTypeScriptTypes(
+    readFileSync(
+      new URL("../src/sdk-worker-entry.ts", import.meta.url),
+      "utf8",
+    ),
   );
-  const start = source.indexOf("let session;");
+  const start = source.indexOf("let session");
   expect(start).toBeGreaterThan(0);
   return `
     import assert from "node:assert/strict";
@@ -2718,7 +2727,7 @@ for (const mode of ["DIRECT", "VALIDATED_PROXY"] as const) {
         .update(readFileSync(new URL("../src/sdk-worker.mjs", import.meta.url)))
         .digest("hex");
       expect(workerSha256).toBe(
-        "f0e423536967061293497e20aede6a9219b551eafb2fcc71bb3e7a81bb32ccc4",
+        "8c88d7cbe437729ef0fca3e37e6a961698aa75a202afdc8d12a8c186db26c30f",
       );
       let productionObserved = false;
       let pid: number | undefined;
@@ -2954,11 +2963,13 @@ for (const mode of ["DIRECT", "VALIDATED_PROXY"] as const) {
 // replaced in the real routing controls above. These raw Node children execute
 // the worker body with labelled SDK imports and a dynamic Undici import fixture.
 const networkResourceBootstrap = (lane: string, mask = 0) => {
-  const source = readFileSync(
-    new URL("../src/sdk-worker.mjs", import.meta.url),
-    "utf8",
+  const source = stripTypeScriptTypes(
+    readFileSync(
+      new URL("../src/sdk-worker-entry.ts", import.meta.url),
+      "utf8",
+    ),
   );
-  const start = source.indexOf("let session;");
+  const start = source.indexOf("let session");
   expect(start).toBeGreaterThan(0);
   const body = source.slice(start);
   expect(body.split('await import("undici")')).toHaveLength(2);
@@ -3740,7 +3751,7 @@ it("sdk-worker mounts request.context via getAppendSystemPrompt for conversation
     const savedExit = process.exitCode;
     process.exitCode = 0;
     try {
-      await import("../src/sdk-worker.mjs" as string);
+      await import("../src/sdk-worker-entry.ts" as string);
       return {
         exitCode: process.exitCode,
         observedSystem,

@@ -6,7 +6,7 @@ import { request } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ensureUserConfig } from "../install-config.mjs";
+import { ensureUserConfig } from "../install-config.ts";
 import { networkSnapshot, sameNetwork } from "../sdk-network.ts";
 import {
   ContractError,

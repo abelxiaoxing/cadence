@@ -4,8 +4,8 @@ import {
   CaptureEmitter,
   CaptureQueue,
   SdkCapture,
-} from "../../src/worker-capture.mjs";
-import { ToolIngress } from "../../src/worker-tools.mjs";
+} from "../../src/worker-capture.ts";
+import { ToolIngress } from "../../src/worker-tools.ts";
 
 export function observeAccounting() {
   const facts = {

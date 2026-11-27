@@ -31,7 +31,7 @@ import {
   retainedHistoryBody,
   WS_PATH,
 } from "../service-wire.ts";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import { effectiveWorkspace } from "../workspace.ts";
 import { ActivityDiscoveryReader } from "./activity-discovery.ts";
 import {
@@ -112,7 +112,11 @@ import { type LiveLedger, ProcessLedger } from "./process-ledger.ts";
 import { RecoveryLog } from "./recovery-log.ts";
 import { healWorkbench, RegistryHealer } from "./self-heal.ts";
 import { readServerConfig } from "./server-config.ts";
-import { handleUserFilesHttp, USER_FILES_PREFIX } from "./user-files-http.ts";
+import {
+  handleUserFilesHttp,
+  USER_FILES_PREFIX,
+  UserFilesLimiter,
+} from "./user-files-http.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
 
 declare const __CADENCE_SERVICE_CONTRACT__: string;
@@ -195,6 +199,8 @@ export async function createGateway(
   const MAX_SETTLED_PREP_FAILURES = 64;
   const connections = new Set<Socket>(),
     relays = new Set<() => void>();
+  const userFiles = new UserFilesLimiter();
+  const shutdown = new AbortController();
   const inFlightPreparations = new Map<
     string,
     { identity: string; projectPath: string; result: Promise<GatewayProject> }
@@ -864,6 +870,7 @@ export async function createGateway(
   function stop(): void {
     if (stopping) return;
     accepting = false;
+    shutdown.abort();
     activity.close();
     const previewsClosed = modelPreviews.close();
     void previewsClosed.catch(() => {});
@@ -1530,9 +1537,11 @@ export async function createGateway(
       }
       if (url.pathname.startsWith(USER_FILES_PREFIX)) {
         const abort = new AbortController();
+        const cancel = () => abort.abort();
         const onClose = () => {
           if (!res.writableEnded) abort.abort();
         };
+        relays.add(cancel);
         res.once("close", onClose);
         try {
           await handleUserFilesHttp(req, res, url, {
@@ -1542,8 +1551,11 @@ export async function createGateway(
               assert();
             },
             signal: abort.signal,
+            shutdownSignal: shutdown.signal,
+            limiter: userFiles,
           });
         } finally {
+          relays.delete(cancel);
           res.off("close", onClose);
         }
         return;

@@ -6,7 +6,7 @@ import {
   decodeCoverage,
   LIMITS,
 } from "../service-contract.ts";
-import { bool, closed, integer, oneOf, text } from "../worker-public.mjs";
+import { bool, closed, integer, oneOf, text } from "../worker-public.ts";
 import type { Pointer } from "./navigation.ts";
 import { COMPLETE } from "./types.ts";
 import {

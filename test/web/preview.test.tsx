@@ -2,7 +2,10 @@
 // SSR only: no browser lays these out, decodes an image or opens a dialog.
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { FilePreviewText } from "../../web/src/components/workspace/FilesPanel";
+import {
+  FilePreviewText,
+  hostPath,
+} from "../../web/src/components/workspace/FilesPanel";
 import {
   ImageLightbox,
   ZOOM_MAX,
@@ -92,3 +95,14 @@ it.each([
     expect(html.match(/<button/g)).toHaveLength(5);
   },
 );
+
+it("copies a file's host path with the host's separator style", () => {
+  expect(hostPath("/home/u/project", "src/a.ts")).toBe(
+    "/home/u/project/src/a.ts",
+  );
+  expect(hostPath("/home/u/project/", "a.ts")).toBe("/home/u/project/a.ts");
+  expect(hostPath("/", "etc")).toBe("/etc");
+  expect(hostPath("C:\\work\\project", "src/a.ts")).toBe(
+    "C:\\work\\project\\src\\a.ts",
+  );
+});

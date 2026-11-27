@@ -7,10 +7,10 @@ import {
   COORDINATOR_CONTEXT_BYTES,
   readableProposal,
 } from "../coordinator-context.ts";
-import { knowledgeToolInput } from "../coordinator-tools.mjs";
-import type { InputImage } from "../image-content.mjs";
+import { knowledgeToolInput } from "../coordinator-tools.ts";
+import type { InputImage } from "../image-content.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
   canonicalJson,

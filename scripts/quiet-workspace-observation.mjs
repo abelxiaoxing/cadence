@@ -9,7 +9,7 @@ import {
   readableDelivery,
   readableWorkflowPlan,
 } from "../src/service/contracts/workflow.ts";
-import { publicError } from "../src/worker-public.mjs";
+import { publicError } from "../src/worker-public.ts";
 import { PNG } from "../test/helpers/images.ts";
 import {
   csrf,

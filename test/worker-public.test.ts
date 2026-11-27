@@ -20,7 +20,7 @@ import * as core from "../src/service/contracts/core.ts";
 import * as domain from "../src/service/contracts/domain.ts";
 import * as facade from "../src/service-contract.ts";
 import { safeChildEnv } from "../src/subagent-process.ts";
-import * as worker from "../src/worker-public.mjs";
+import * as worker from "../src/worker-public.ts";
 
 it("all shim and facade codec exports are the identical maintained JS values", () => {
   for (const entry of [core, domain, capture]) {
@@ -40,18 +40,18 @@ it("all shim and facade codec exports are the identical maintained JS values", (
   for (const name of ["core", "domain", "capture"]) {
     const source = readFileSync(`src/service/contracts/${name}.ts`, "utf8");
     expect(source).toMatch(
-      /^\/\*[\s\S]*?\*\/\s*export \{[^}]+\} from "\.\.\/\.\.\/worker-public\.mjs";\s*$/,
+      /^\/\*[\s\S]*?\*\/\s*export \{[^}]+\} from "\.\.\/\.\.\/worker-public\.ts";\s*$/,
     );
   }
-  const declaration = readFileSync("src/worker-public.d.mts", "utf8");
-  expect(declaration).not.toMatch(/\b(?:import|any)\b/);
+  const source = readFileSync("src/worker-public.ts", "utf8");
+  expect(source).not.toMatch(/^\s*import\b|:\s*any\b|\bas\s+any\b/m);
 });
 
 it("ordinary Node imports the standalone maintained codec with no TS tree or loader", () => {
   const root = mkdtempSync(join(tmpdir(), "cadence-codec-node-"));
   writeFileSync(
-    join(root, "worker-public.mjs"),
-    readFileSync("src/worker-public.mjs"),
+    join(root, "worker-public.ts"),
+    readFileSync("src/worker-public.ts"),
   );
   const output = execFileSync(
     process.execPath,
@@ -60,7 +60,7 @@ it("ordinary Node imports the standalone maintained codec with no TS tree or loa
       "--eval",
       `
     import assert from 'node:assert/strict';
-    import * as codec from './worker-public.mjs';
+    import * as codec from './worker-public.ts';
     assert.equal(codec.WORKER_PROTOCOL, 2);
     assert.throws(() => codec.parseWireJson('{"a":1,"a":2}'), codec.ContractError);
     assert.equal(codec.canonicalJson(codec.parseWireJson('{"a":1}')), '{"a":1}');
@@ -75,7 +75,7 @@ it("ordinary Node imports the standalone maintained codec with no TS tree or loa
     },
   );
   expect(JSON.parse(output)).toEqual(Object.keys(worker).sort());
-  expect(readdirSync(root)).toEqual(["worker-public.mjs"]);
+  expect(readdirSync(root)).toEqual(["worker-public.ts"]);
 });
 
 // Real native SDK/official adapter, isolated fabricated provider and custom tools.

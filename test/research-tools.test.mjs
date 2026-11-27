@@ -3,8 +3,8 @@ import { lstat, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createWorkerToolkit } from "../src/worker-toolkit.mjs";
-import { bindWorkerWorkspace } from "../src/worker-workspace.mjs";
+import { createWorkerToolkit } from "../src/worker-toolkit.ts";
+import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const owned = [];

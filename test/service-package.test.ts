@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import ts from "typescript";
 import { expect, it } from "vitest";
 import { auditNotices } from "../scripts/audit-notices.mjs";
 import { tscArgs } from "../scripts/tsc-check.mjs";
@@ -10,24 +11,49 @@ const root = resolve(import.meta.dirname, "..");
 const members: string[] = JSON.parse(
   readFileSync(join(root, "provenance/package-members.json"), "utf8"),
 );
+function walkFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(p, out);
+    else if (entry.isFile()) out.push(p);
+  }
+  return out;
+}
 // `scripts/pack-check.mjs` owns the import closure, read from the real archive.
 it("reviewed package ships no terminal executor, bundled SDK or TypeScript import in an executable", () => {
   expect(members).not.toContain("package/src/task-controller.ts");
   expect(members.some((p) => p.includes("node_modules"))).toBe(false);
-  for (const executable of ["operator-cli", "service-cli", "service-host"]) {
+  for (const executable of [
+    "operator-cli",
+    "service-cli",
+    "service-host",
+    "model-preview",
+    "sdk-worker",
+    "session-rename",
+  ]) {
     const body = readFileSync(join(root, `src/${executable}.mjs`), "utf8");
-    expect(body).not.toMatch(/(?:from|import\()\s*["'][^"']+\.ts["']/);
+    expect(body, executable).not.toMatch(
+      /(?:from|import\()\s*["'][^"']+\.ts["']/,
+    );
   }
 });
-it("current execution and emitted owner have no retired task engine", () => {
+it("current execution and emitted owner have no retired task engine or HistoryWriter", () => {
   const body = readFileSync(join(root, "src/service-host.mjs"), "utf8");
   for (const name of [
     "TaskActions",
     "ActionAdmission",
     "TaskScheduler",
     "TaskController",
+    "HistoryWriter",
+    "publishTask",
+    "retainAcceptedPlan",
+    "abandonPublication",
+    "reviewOutput",
+    "checkOutput",
+    "syncTaskPublication",
   ])
-    expect(body).not.toContain(name);
+    expect(body, name).not.toContain(name);
+  expect(existsSync(join(root, "src/history/writer.ts"))).toBe(false);
   for (const name of [
     "workflows",
     "conversations",
@@ -44,6 +70,65 @@ it("current execution and emitted owner have no retired task engine", () => {
     "utf8",
   );
   expect(coordination).not.toContain("task-store.ts");
+});
+it("keeps production sources typed without hand-written .d.mts shims or dead web modules", () => {
+  const srcFiles = walkFiles(join(root, "src")).map((p) =>
+    relative(root, p).replaceAll("\\", "/"),
+  );
+  const webFiles = walkFiles(join(root, "web/src")).map((p) =>
+    relative(root, p).replaceAll("\\", "/"),
+  );
+  expect(srcFiles.filter((p) => p.endsWith(".d.mts"))).toEqual([]);
+  expect(webFiles.filter((p) => p.endsWith(".d.mts"))).toEqual([]);
+  expect(webFiles.filter((p) => p.endsWith(".mjs"))).toEqual([]);
+  expect(srcFiles.filter((p) => p.endsWith(".mjs")).sort()).toEqual([
+    "src/cadence-service.mjs",
+    "src/model-preview.mjs",
+    "src/operator-cli.mjs",
+    "src/sdk-worker.mjs",
+    "src/service-cli.mjs",
+    "src/service-host.mjs",
+    "src/session-rename.mjs",
+  ]);
+  const reachable = new Set<string>();
+  const visitWeb = (file: string) => {
+    const rel = relative(root, file).replaceAll("\\", "/");
+    if (reachable.has(rel) || !rel.startsWith("web/src/")) return;
+    reachable.add(rel);
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const follow = (node: ts.Expression | undefined) => {
+      if (!node || !ts.isStringLiteral(node) || !node.text.startsWith("."))
+        return;
+      const base = resolve(dirname(file), node.text);
+      for (const candidate of [base, `${base}.ts`, `${base}.tsx`]) {
+        if (existsSync(candidate) && /\.(?:ts|tsx)$/.test(candidate)) {
+          visitWeb(candidate);
+          return;
+        }
+      }
+    };
+    const walkNode = (node: ts.Node) => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+        follow(node.moduleSpecifier);
+      else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword
+      )
+        follow(node.arguments[0]);
+      ts.forEachChild(node, walkNode);
+    };
+    walkNode(source);
+  };
+  visitWeb(join(root, "web/src/main.tsx"));
+  const unreachable = webFiles
+    .filter((p) => /\.(?:ts|tsx)$/.test(p) && !reachable.has(p))
+    .sort();
+  expect(unreachable).toEqual([]);
 });
 it("full emitted dependency, embedded vendor, font and notice policy is exact, not a root MIT assertion", () => {
   expect(auditNotices(root)).toMatchObject({

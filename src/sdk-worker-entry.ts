@@ -1,0 +1,1032 @@
+// Isolated SDK child, not Pi CLI startup. Task discovery stays disabled;
+// ordinary conversations explicitly load only context/skills, never extensions.
+import { createHash } from "node:crypto";
+import { createReadStream, type PathLike, readFileSync } from "node:fs";
+import {
+  type Api,
+  createProvider,
+  type ImageContent,
+  InMemoryCredentialStore,
+  InMemoryModelsStore,
+  type Model,
+} from "@earendil-works/pi-ai";
+import {
+  type AgentSession,
+  createAgentSession,
+  createCodingTools,
+  createExtensionRuntime,
+  createLocalBashOperations,
+  createLocalPowerShellOperations,
+  createPowerShellTool,
+  createReadOnlyTools,
+  ModelRuntime,
+  type ResourceLoader,
+  SessionManager,
+  SettingsManager,
+  VERSION,
+} from "@earendil-works/pi-coding-agent";
+import { conversationResources } from "./conversation-resources.ts";
+import { decodeImageBase64, validateImageBytes } from "./image-content.ts";
+import {
+  BROWSER_COMMAND_ENTRY,
+  WEBUI_SESSION_ENTRY,
+} from "./session-entries.ts";
+import { terminateLastLine } from "./session-file.ts";
+import { CaptureEmitter, SdkCapture } from "./worker-capture.ts";
+import {
+  type ConversationInputChannel,
+  conversationInputs,
+} from "./worker-inputs.ts";
+import {
+  decodeWorkerRuntime,
+  defaultWorkerTools,
+  type OwnerAuthPayload,
+  ownerAuth,
+  resolveWorkerRuntime,
+  WorkerModelState,
+} from "./worker-model.ts";
+import {
+  closed,
+  decodeWorkerPublicRequest,
+  LIMITS,
+  MODEL_FAILURE_BYTES,
+  type ModelSelection,
+  parseWireJson,
+} from "./worker-public.ts";
+import { own, sanitizeText } from "./worker-redaction.ts";
+import { createWorkerToolkit, type WorkerToolkit } from "./worker-toolkit.ts";
+import { ToolIngress } from "./worker-tools.ts";
+import { bindWorkerWorkspace } from "./worker-workspace.ts";
+
+interface ConversationTarget {
+  id: string;
+  dir: string;
+  file: string | null;
+  head: string | null;
+}
+
+interface WorkerAuthInput extends Omit<OwnerAuthPayload, "ok"> {
+  ok?: unknown;
+}
+
+interface CloseableDispatcher {
+  close(): Promise<void> | void;
+}
+
+const adapters: Record<ModelSelection["api"], () => Promise<unknown>> = {
+  "openai-completions": () =>
+    import("@earendil-works/pi-ai/api/openai-completions"),
+  "openai-responses": () =>
+    import("@earendil-works/pi-ai/api/openai-responses"),
+  "openai-codex-responses": () =>
+    import("@earendil-works/pi-ai/api/openai-codex-responses"),
+  "anthropic-messages": () =>
+    import("@earendil-works/pi-ai/api/anthropic-messages"),
+  "google-generative-ai": () =>
+    import("@earendil-works/pi-ai/api/google-generative-ai"),
+  "mistral-conversations": () =>
+    import("@earendil-works/pi-ai/api/mistral-conversations"),
+  "azure-openai-responses": () =>
+    import("@earendil-works/pi-ai/api/azure-openai-responses"),
+};
+let session: AgentSession | undefined;
+let toolkit: WorkerToolkit | undefined;
+let authChannel: ReturnType<typeof ownerAuth> | undefined;
+let ownsChannel = false;
+let ownedAgent: CloseableDispatcher | undefined;
+let unsubscribe: (() => void | Promise<void>) | undefined;
+let unsubscribeRetry: (() => void | Promise<void>) | undefined;
+let unsubscribeInputs: (() => void | Promise<void>) | undefined;
+let inputs: ReturnType<typeof conversationInputs> | undefined;
+let modelState: WorkerModelState | undefined;
+let emitter: CaptureEmitter | undefined;
+let capture: SdkCapture | undefined;
+let ingress: ToolIngress | undefined;
+let stdoutFailureListener: (() => void) | undefined;
+let bytes = 0;
+let inputBytes = 0;
+let sdkEvents = 0;
+let modelOutputBytes = 0;
+let stage = "guards";
+let failure: { stage: string; class: string } | undefined;
+let terminalStopReason = "UNKNOWN";
+// The provider's words for the failed model request this worker ends on.
+let providerReason = "";
+let describeProvider: (value: unknown) => string = () => "";
+let preflight = "UNKNOWN";
+let cleanupFailures = 0; // Bit flags: unsubscribe=1, abort=2, session/tool dispose=4, owned close=8.
+let pendingAbort: Promise<void> | undefined;
+let cleanupSettled = false;
+const fail = (where: string, category: string): void => {
+  const first = failure === undefined;
+  failure ??= { stage: where, class: category };
+  process.exitCode = 1;
+  if (first) {
+    // Prompt/preflight/terminal failure is distinct from a capture failure.
+    // A normal provider error can have a completely retained error message.
+    if (
+      emitter?.state.position.workerSeq &&
+      !emitter.state.position.final &&
+      !emitter.broken
+    ) {
+      try {
+        void emitter
+          .emit({
+            kind: "worker-failure",
+            code:
+              where === "cleanup"
+                ? "cleanup"
+                : where === "network"
+                  ? "network"
+                  : [
+                        "prompt",
+                        "preflight",
+                        "assistant-final",
+                        "auth-model",
+                      ].includes(where)
+                    ? "prompt"
+                    : "capture",
+          })
+          .catch(() => {});
+      } catch {
+        /* A failed capture cannot fabricate a failure receipt. */
+      }
+    }
+    // A cleanup promise can remain unsettled after all native handles close.
+    // Preserve the observed failure before awaiting it, without claiming cleanup.
+    try {
+      emitFailure();
+    } catch {
+      // Diagnostic I/O must not expose an exception or repair failed work.
+    }
+  }
+};
+function refuse(where: string, category: string): never {
+  fail(where, category);
+  throw new Error("Worker refused");
+}
+const abortSession = async (): Promise<void> => {
+  try {
+    await session?.abort();
+  } catch {
+    cleanupFailures |= 2;
+    fail("cleanup", "cleanup-failure");
+  }
+};
+const abortForFailure = (): void => {
+  // A stopped or failed turn delivers no further message.
+  try {
+    inputs?.stop();
+  } catch {
+    fail("cleanup", "cleanup-failure");
+  }
+  // Attach a rejection handler immediately, including synchronous SDK throws.
+  // Do not let fire-and-forget abort print a secret-bearing unhandled rejection.
+  pendingAbort ??= abortSession();
+};
+/** The project's Pi session a browser turn writes, as the terminal shares it:
+ * continued from the entry the browser showed, so a session that moved on
+ * meanwhile gains a branch. Pi records the model and thinking level only when
+ * a session starts; a continued one records a change so a resume keeps it. */
+const openConversation = (
+  target: ConversationTarget,
+  cwd: string,
+  model: { provider: string; id: string },
+  thinkingLevel: ModelSelection["thinking"],
+): SessionManager => {
+  let manager: SessionManager;
+  if (target.file === null) {
+    manager = SessionManager.create(cwd, target.dir, { id: target.id });
+    manager.appendCustomEntry(WEBUI_SESSION_ENTRY, {});
+  } else {
+    terminateLastLine(target.file);
+    manager = SessionManager.open(target.file, target.dir, cwd);
+    if (manager.getSessionId() !== target.id)
+      refuse("session", "session-mismatch");
+    if (target.head === null) manager.resetLeaf();
+    else if (!manager.getEntry(target.head)) refuse("session", "stale-head");
+    else manager.branch(target.head);
+  }
+  const context = manager.buildSessionContext();
+  if (context.messages.length) {
+    if (
+      context.model?.provider !== model.provider ||
+      context.model?.modelId !== model.id
+    )
+      manager.appendModelChange(model.provider, model.id);
+    if (
+      context.thinkingLevel !== thinkingLevel &&
+      manager.getBranch().some((e) => e.type === "thinking_level_change")
+    )
+      manager.appendThinkingLevelChange(thinkingLevel);
+  }
+  return manager;
+};
+const emitFailure = (): void => {
+  // Fixed labels and primitives, plus one piece of provider text: its reason
+  // for the failed model request, already redacted with this worker's
+  // credentials and bounded. Never exception text, response headers, payloads,
+  // usage or tool contents.
+  const line = `${JSON.stringify({
+    ...failure,
+    outcome: "failed",
+    sdkEvents: sdkEvents,
+    inputBytes: Math.min(inputBytes, 128 * 1024 + 1),
+    modelOutputBytes: modelOutputBytes,
+    protocolBytes: bytes + (emitter?.state.bytes ?? 0),
+    terminalStopReason,
+    preflight,
+    requestPrepared: modelState?.requestPrepared ?? false,
+    actualResponseStatus: modelState?.actualResponseStatus ?? "UNKNOWN",
+    retryAttempts: modelState?.retryAttempts ?? 0,
+    ...(failure?.class === "model-request-failed" &&
+    (providerReason || modelState?.reason)
+      ? { error: providerReason || modelState?.reason }
+      : {}),
+    cleanupFailures,
+    cleanupSettled,
+  })}\n`;
+  // Fixed-size diagnostics, independent of cumulative protocol traffic.
+  const write = (text: string): void => {
+    bytes += Buffer.byteLength(text);
+    process.stderr.write(text);
+  };
+  if (Buffer.byteLength(line) <= 1024) write(line);
+  if (cleanupSettled)
+    write("SDK worker failed or returned an incomplete result.\n");
+};
+try {
+  if (
+    process.env.CADENCE_SUBAGENT_CHILD !== "1" ||
+    process.env.PI_OFFLINE !== "1"
+  )
+    refuse("guards", "guards-required");
+  // Only the parent's validated uppercase projection is input here. Capture in
+  // RAM before asynchronous setup; literal auth.env is never process routing.
+  let proxy:
+    | { httpProxy: string; httpsProxy: string; noProxy: string }
+    | undefined;
+  try {
+    const httpProxy = process.env.HTTP_PROXY;
+    const httpsProxy = process.env.HTTPS_PROXY;
+    const optIn = process.env.NODE_USE_ENV_PROXY;
+    if (
+      httpProxy !== undefined ||
+      httpsProxy !== undefined ||
+      optIn !== undefined
+    ) {
+      if (
+        typeof httpProxy !== "string" ||
+        !httpProxy ||
+        typeof httpsProxy !== "string" ||
+        httpProxy !== httpsProxy ||
+        optIn !== "1"
+      )
+        refuse("network", "unsupported-network");
+      proxy = { httpProxy, httpsProxy, noProxy: "" };
+    }
+  } catch {
+    refuse("network", "unsupported-network");
+  }
+  stage = "parse";
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    inputBytes += buffer.length;
+    if (inputBytes > 128 * 1024) refuse("parse", "input-bound");
+    chunks.push(buffer);
+  }
+  const parsed = parseWireJson(
+    new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+    LIMITS.workerRequestBytes,
+  );
+  const parsedObj =
+    typeof parsed === "object" && parsed !== null ? parsed : ({} as object);
+  const envelope = closed(parsed, [
+    "request",
+    "cwd",
+    "model",
+    "auth",
+    ...(Object.hasOwn(parsedObj, "runtime") ? ["runtime"] : []),
+    ...(Object.hasOwn(parsedObj, "ownerAuth") ? ["ownerAuth"] : []),
+    ...(Object.hasOwn(parsedObj, "conversation") ? ["conversation"] : []),
+    ...(Object.hasOwn(parsedObj, "investigation") ? ["investigation"] : []),
+  ]);
+  const rawConversation = envelope.conversation;
+  const conversation =
+    rawConversation === undefined
+      ? null
+      : closed(rawConversation, [
+          "session",
+          "agentDir",
+          ...(typeof rawConversation === "object" &&
+          rawConversation !== null &&
+          Object.hasOwn(rawConversation, "images")
+            ? ["images"]
+            : []),
+          ...(typeof rawConversation === "object" &&
+          rawConversation !== null &&
+          Object.hasOwn(rawConversation, "coordinator")
+            ? ["coordinator"]
+            : []),
+        ]);
+  const rawTarget = conversation
+    ? closed(conversation.session, ["id", "dir", "file", "head"])
+    : null;
+  // Stop and timeout signal the process group. A browser turn aborts its Pi
+  // session first, so the session records the interrupted reply as Pi does.
+  if (conversation)
+    process.once("SIGTERM", () => {
+      if (!session) process.exit(143);
+      abortForFailure();
+    });
+  if (
+    conversation &&
+    (!rawTarget ||
+      typeof conversation.agentDir !== "string" ||
+      typeof rawTarget.id !== "string" ||
+      !rawTarget.id ||
+      typeof rawTarget.dir !== "string" ||
+      !rawTarget.dir ||
+      !(rawTarget.file === null || typeof rawTarget.file === "string") ||
+      !(rawTarget.head === null || typeof rawTarget.head === "string"))
+  )
+    refuse("parse", "invalid-conversation");
+  const target = rawTarget as ConversationTarget | null;
+  const investigation =
+    envelope.investigation === undefined
+      ? null
+      : closed(envelope.investigation, ["roots"]);
+  if (
+    investigation &&
+    (!Array.isArray(investigation.roots) ||
+      investigation.roots.length < 1 ||
+      investigation.roots.length > 8 ||
+      investigation.roots.some(
+        (p) => typeof p !== "string" || !p || p.length > 4096,
+      ))
+  )
+    refuse("parse", "invalid-investigation");
+  const publicRequest = decodeWorkerPublicRequest(envelope.request);
+  const coordinator = conversation?.coordinator === true;
+  if (
+    conversation?.coordinator !== undefined &&
+    (!coordinator || !process.send || publicRequest.purpose !== "research")
+  )
+    refuse("parse", "invalid-coordinator");
+  const request = {
+    ...envelope,
+    kind:
+      publicRequest.purpose === "edit"
+        ? "code"
+        : publicRequest.purpose === "diagnosis"
+          ? "diagnosis"
+          : "research",
+    prompt: publicRequest.prompt,
+    instructions: publicRequest.instructions,
+    thinkingLevel: publicRequest.model.thinking,
+  };
+  stage = "auth-model";
+  const cwd = envelope.cwd;
+  const auth = envelope.auth as WorkerAuthInput | undefined;
+  const { kind, prompt, instructions, thinkingLevel } = request;
+  if (
+    !auth?.ok ||
+    typeof cwd !== "string" ||
+    typeof prompt !== "string" ||
+    typeof instructions !== "string" ||
+    !["code", "research", "diagnosis"].includes(kind)
+  )
+    refuse("auth-model", "invalid-request");
+  if (
+    Object.keys(auth.env ?? {}).some((name) =>
+      /(?:_FILE|_PATH|_CREDENTIALS)$/.test(name),
+    )
+  )
+    refuse("auth-model", "unsupported-auth");
+  const rawModel = envelope.model as Model<Api>;
+  const model: Model<Api> = {
+    ...rawModel,
+    baseUrl: auth.baseUrl ?? rawModel.baseUrl,
+  };
+  delete model.headers; // Parent auth already resolved these. Never config-interpolate literal credentials.
+  if (
+    !Object.hasOwn(adapters, model.api) ||
+    typeof model.provider !== "string" ||
+    typeof model.id !== "string" ||
+    model.id !== publicRequest.model.model ||
+    model.provider !== publicRequest.model.provider ||
+    model.api !== publicRequest.model.api
+  )
+    refuse("auth-model", "unsupported-model");
+  stage = "settings";
+  const workerRuntime =
+    envelope.runtime === undefined
+      ? resolveWorkerRuntime(
+          SettingsManager.inMemory(),
+          model,
+          defaultWorkerTools(
+            { createCodingTools, createReadOnlyTools, createPowerShellTool },
+            cwd,
+          ),
+        )
+      : decodeWorkerRuntime(envelope.runtime);
+  stage = "setup";
+  const api = (await adapters[
+    model.api as ModelSelection["api"]
+  ]()) as Parameters<typeof createProvider>[0]["api"];
+  stage = "network";
+  try {
+    // SDK settings supply request timeouts, not the CLI's dispatcher setup.
+    // Own both direct and proxy stream-idle timeouts in this disposable child.
+    const {
+      Agent,
+      EnvHttpProxyAgent,
+      setGlobalDispatcher,
+      getGlobalDispatcher,
+    } = await import("undici");
+    if (
+      typeof (proxy ? EnvHttpProxyAgent : Agent) !== "function" ||
+      typeof setGlobalDispatcher !== "function" ||
+      typeof getGlobalDispatcher !== "function"
+    )
+      refuse("network", "unsupported-network");
+    const timeouts = {
+      headersTimeout: workerRuntime.settings.httpIdleTimeoutMs,
+      bodyTimeout: workerRuntime.settings.httpIdleTimeoutMs,
+    };
+    const dispatcher = proxy
+      ? new EnvHttpProxyAgent({ ...proxy, ...timeouts })
+      : new Agent(timeouts);
+    ownedAgent = dispatcher;
+    // Retain ownership even when installation or its identity check fails.
+    setGlobalDispatcher(dispatcher);
+    if (getGlobalDispatcher() !== dispatcher)
+      refuse("network", "unsupported-network");
+  } catch {
+    refuse("network", "unsupported-network");
+  }
+  stage = "setup";
+  const secrets: string[] = [
+    auth.apiKey ?? "",
+    ...Object.values(auth.headers ?? {}).filter(
+      (v): v is string => typeof v === "string",
+    ),
+    ...Object.values(auth.env ?? {}),
+    ...(proxy ? [proxy.httpProxy] : []),
+  ];
+  if (
+    envelope.ownerAuth !== undefined &&
+    (envelope.ownerAuth !== true || !process.send)
+  )
+    refuse("parse", "invalid-auth-channel");
+  ownsChannel = coordinator || envelope.ownerAuth === true;
+  if (envelope.ownerAuth === true) {
+    authChannel = ownerAuth(
+      process as Parameters<typeof ownerAuth>[0],
+      (next) => {
+        for (const value of [
+          next.apiKey,
+          ...Object.values(next.headers ?? {}),
+          ...Object.values(next.env ?? {}),
+        ])
+          if (typeof value === "string" && value && !secrets.includes(value))
+            secrets.push(value);
+      },
+      (category) => fail("auth-model", category),
+    );
+    process.once("disconnect", () => {
+      if (session && !cleanupSettled) abortForFailure();
+    });
+  }
+  const runtime = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsStore: new InMemoryModelsStore(),
+    modelsPath: null,
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  runtime.registerNativeProvider(
+    createProvider({
+      id: model.provider,
+      models: [model],
+      api,
+      auth: {
+        apiKey: {
+          name: "Resolved parent request",
+          resolve: async () => {
+            const current = authChannel ? await authChannel.resolve() : auth;
+            return {
+              auth: {
+                apiKey: current.apiKey,
+                headers: current.headers,
+                baseUrl: current.baseUrl,
+              },
+              env: current.env,
+            };
+          },
+        },
+      },
+    }),
+  );
+  const extensionRuntime = createExtensionRuntime();
+  const resourceLoader: ResourceLoader = {
+    getExtensions: () => ({
+      extensions: [],
+      errors: [],
+      runtime: extensionRuntime,
+    }),
+    getSkills: () => ({ skills: [], diagnostics: [] }),
+    getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }),
+    getAgentsFiles: () => ({ agentsFiles: [] }),
+    getSystemPrompt: () =>
+      toolkit?.instructions
+        ? `${instructions}\n\n${toolkit.instructions}`
+        : instructions,
+    getSystemPromptSource: () => undefined,
+    // Conversation workers mount dynamic turn/project context in Pi's
+    // appendSystemPrompt section so static instructions stay under 16KiB
+    // and Pi's shared session JSONL records only the user's actual message.
+    getAppendSystemPrompt: () =>
+      conversation && publicRequest.context ? [publicRequest.context] : [],
+    getAppendSystemPromptSources: () => [],
+    extendResources: () => {},
+    reload: async () => {
+      throw new Error("Discovery disabled");
+    },
+  };
+  const captureFailure = (): void => {
+    fail("events", "event-projection-failed");
+    abortForFailure();
+  };
+  emitter = new CaptureEmitter(
+    publicRequest.childRunId,
+    process.stdout,
+    captureFailure,
+    publicRequest,
+  );
+  capture = new SdkCapture(emitter, secrets);
+  ingress = new ToolIngress(secrets, captureFailure, emitter.queue);
+  stdoutFailureListener = captureFailure;
+  process.stdout.on("error", stdoutFailureListener);
+  stage = "session";
+  const requestedThinkingLevel = thinkingLevel ?? "off";
+  const workspace = bindWorkerWorkspace(
+    cwd,
+    (investigation?.roots as string[] | undefined) ?? [cwd],
+  );
+  const manager =
+    conversation && target
+      ? openConversation(target, workspace.cwd, model, requestedThinkingLevel)
+      : SessionManager.inMemory(workspace.cwd);
+  toolkit = createWorkerToolkit({
+    runtime: workerRuntime,
+    workspace,
+    purpose: publicRequest.purpose,
+    changes: publicRequest.changes,
+    coordinator,
+    reporting: !conversation && publicRequest.purpose === "edit",
+    secrets,
+    fail: captureFailure,
+    createLocalBashOperations,
+    createLocalPowerShellOperations,
+    queue: emitter.queue,
+  });
+  const created = await createAgentSession({
+    ...toolkit.sessionOptions,
+    agentDir: workspace.cwd,
+    model,
+    modelRuntime: runtime,
+    thinkingLevel: requestedThinkingLevel,
+    resourceLoader:
+      conversation && !coordinator
+        ? conversationResources(
+            resourceLoader,
+            workspace.cwd,
+            conversation.agentDir as string,
+          )
+        : resourceLoader,
+    sessionManager: manager,
+    settingsManager: SettingsManager.inMemory(workerRuntime.settings),
+  });
+  session = created.session;
+  const activeSession = session;
+  let effectiveThinkingLevel: unknown;
+  try {
+    effectiveThinkingLevel = activeSession.thinkingLevel;
+  } catch {
+    refuse("session", "model-substitution");
+  }
+  if (
+    created.modelFallbackMessage ||
+    activeSession.model?.id !== model.id ||
+    activeSession.model?.provider !== model.provider ||
+    activeSession.model?.api !== model.api ||
+    effectiveThinkingLevel !== requestedThinkingLevel
+  )
+    refuse("session", "model-substitution");
+  // A selected tool must really be active. SDK/extension defaults cannot
+  // silently substitute, add, or discard the owner's inherited tool set.
+  const activeTools = activeSession.getActiveToolNames();
+  if (
+    activeTools.length !== toolkit.sessionOptions.tools.length ||
+    toolkit.sessionOptions.tools.some((name) => !activeTools.includes(name))
+  )
+    refuse("session", "tool-substitution");
+  // What a provider said about a failed request, as it may leave this worker:
+  // one line, without this worker's credentials, within its bound. Failing to
+  // keep it is never a failure of the worker.
+  const providerWords = (value: unknown): string => {
+    if (typeof value !== "string") return "";
+    try {
+      const line = sanitizeText(value.slice(0, 4096), secrets)
+        .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+        .trim();
+      return Buffer.from(line)
+        .subarray(0, MODEL_FAILURE_BYTES)
+        .toString("utf8")
+        .replace(/\ufffd+$/u, "");
+    } catch {
+      return "";
+    }
+  };
+  describeProvider = providerWords;
+  const activeEmitter = emitter;
+  const activeModelState = new WorkerModelState(
+    (event) => activeEmitter.emit(event),
+    captureFailure,
+    providerWords,
+  );
+  modelState = activeModelState;
+  unsubscribeRetry = activeSession.subscribe((event) =>
+    activeModelState.event(event),
+  );
+  // AgentSession alone retries a failed model response. No provider retries,
+  // second prompt, worker restart, model substitution or tool replay.
+  const stream = session.agent.streamFunction;
+  session.agent.streamFunction = async (selected, context, options) => {
+    const state = modelState;
+    const current = session;
+    if (!state || !current) refuse("session", "model-substitution");
+    await state.beginRequest();
+    if (failure) refuse("events", "event-projection-failed");
+    if (
+      selected.id !== model.id ||
+      selected.provider !== model.provider ||
+      selected.api !== model.api ||
+      current.thinkingLevel !== requestedThinkingLevel
+    )
+      refuse("session", "model-substitution");
+    const snapshot = { ...options, maxRetries: 0 };
+    const { onPayload, onResponse } = snapshot;
+    snapshot.onPayload = function (this: unknown, ...args) {
+      // Preparation is not proof of sending, an HTTP response or inference.
+      state.requestPrepared = true;
+      return onPayload == null
+        ? undefined
+        : Reflect.apply(onPayload, this, args);
+    };
+    snapshot.onResponse = function (this: unknown, ...args) {
+      // Observation must not bypass the original callback, even for a bad peer.
+      // Public HTTP hook only; WS transports may never report a status here.
+      state.actualResponseStatus = "UNKNOWN";
+      try {
+        const status = (args[0] as { status?: unknown } | undefined)?.status;
+        if (
+          typeof status === "number" &&
+          Number.isInteger(status) &&
+          status >= 100 &&
+          status <= 599
+        )
+          state.actualResponseStatus = status;
+      } catch {
+        // Do not inspect/coerce the response or exception.
+      }
+      return onResponse == null
+        ? undefined
+        : Reflect.apply(onResponse, this, args);
+    };
+    return stream(selected, context, snapshot);
+  };
+  // Public awaited core subscription, not synchronous AgentSession forwarding.
+  if (
+    typeof activeSession.agent.subscribe !== "function" ||
+    !["parallel", "sequential"].includes(activeSession.agent.toolExecution)
+  )
+    refuse("session", "capture-unsupported");
+  activeSession.agent.toolExecution = "sequential";
+  if (activeSession.agent.toolExecution !== "sequential")
+    refuse("session", "capture-unsupported");
+  activeSession.agent.state.tools = ingress.wrap(
+    toolkit.wrap(activeSession.agent.state.tools),
+  );
+  if (conversation && process.send) {
+    const activeInputs = conversationInputs(
+      process as unknown as ConversationInputChannel,
+      activeSession,
+      (category) => {
+        fail("events", category);
+        abortForFailure();
+      },
+    );
+    inputs = activeInputs;
+    unsubscribeInputs = activeSession.subscribe((event) =>
+      activeInputs.event(event),
+    );
+  }
+  const activeCapture = capture;
+  const activeIngress = ingress;
+  // The browser message whose entries Pi is writing: this run's own, then
+  // each one sent into it, from the moment Pi writes that message.
+  let command = publicRequest.runId;
+  let initialLeaf = conversation ? manager.getLeafId() : null;
+  let recordedUser: string | null = null;
+  unsubscribe = activeSession.agent.subscribe(async (event) => {
+    try {
+      sdkEvents++;
+      // A stop requested before this run existed found nothing to abort.
+      if (pendingAbort && own(event, "type") === "agent_start")
+        void abortSession();
+      if (own(event, "type") === "message_update") {
+        const update = own(event, "assistantMessageEvent");
+        const type = own(update, "type");
+        if (type === "text_delta") {
+          const delta = own(update, "delta");
+          if (typeof delta !== "string") throw new Error("Malformed SDK event");
+          modelOutputBytes += Buffer.byteLength(delta);
+        }
+      }
+      if (own(event, "type") === "message_end") {
+        const message = own(event, "message");
+        const messageRole = own(message, "role");
+        if (
+          conversation &&
+          typeof messageRole === "string" &&
+          ["user", "assistant", "toolResult"].includes(messageRole)
+        ) {
+          // Public core subscribers are awaited in registration order. The
+          // AgentSession's earlier subscriber has persisted this message.
+          // Each boundary names this worker's own prefix; a terminal append
+          // after it is never claimed by walking arbitrary descendants.
+          const entry = manager.getLeafEntry();
+          if (
+            entry?.type !== "message" ||
+            entry.message.role !== messageRole ||
+            entry.id === initialLeaf
+          )
+            refuse("events", "event-projection-failed");
+          if (messageRole === "user") {
+            if (recordedUser !== null) {
+              // Within a reply Pi delivers only the steers it was handed, in
+              // that order: this message is the oldest one outstanding.
+              const steered = inputs?.delivered();
+              if (!steered) refuse("events", "event-projection-failed");
+              command = steered.id;
+            }
+            recordedUser = entry.id;
+          }
+          if (recordedUser === null)
+            refuse("events", "event-projection-failed");
+          if (!activeCapture.messageId)
+            refuse("events", "event-projection-failed");
+          manager.appendCustomEntry(BROWSER_COMMAND_ENTRY, {
+            captureMessageId: activeCapture.messageId,
+            ...(activeCapture.resultCallId
+              ? { captureResultCallId: activeCapture.resultCallId }
+              : {}),
+            commandId: command,
+            userId: recordedUser,
+            ...(command === publicRequest.runId
+              ? {}
+              : { run: publicRequest.runId }),
+          });
+        }
+        if (messageRole === "assistant") {
+          const reason = own(message, "stopReason");
+          providerReason =
+            reason === "error"
+              ? describeProvider(own(message, "errorMessage"))
+              : "";
+          terminalStopReason =
+            typeof reason === "string" &&
+            [
+              "pending",
+              "stop",
+              "length",
+              "toolUse",
+              "error",
+              "aborted",
+              "deferred",
+            ].includes(reason)
+              ? reason
+              : "UNKNOWN";
+        }
+      }
+      if (failure) return;
+      await activeCapture.event(event);
+    } catch {
+      fail("events", "event-projection-failed");
+      abortForFailure();
+    } finally {
+      try {
+        activeIngress.release(event);
+      } catch {
+        fail("events", "event-projection-failed");
+        abortForFailure();
+      }
+    }
+  });
+  stage = "ready";
+  await activeEmitter.emit({
+    kind: "ready",
+    requestProtocol: 2,
+    runtime: {
+      sdkVersion: VERSION,
+      workerHash: createHash("sha256")
+        .update(readFileSync(new URL(import.meta.url)))
+        .digest("hex"),
+    },
+  });
+  await activeCapture.context(publicRequest, activeSession.systemPrompt);
+  stage = "prompt";
+  let images: ImageContent[] | undefined;
+  if (Boolean(publicRequest.imageCount) !== Boolean(conversation?.images))
+    throw new Error("Missing image channel");
+  if (conversation?.images !== undefined) {
+    const descriptor = closed(conversation.images, ["bytes", "sha256"]);
+    if (
+      typeof descriptor.bytes !== "number" ||
+      !Number.isSafeInteger(descriptor.bytes) ||
+      descriptor.bytes < 1 ||
+      typeof descriptor.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(descriptor.sha256) ||
+      !model.input?.includes("image")
+    )
+      throw new Error("Invalid image context");
+    const imageChunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of createReadStream(null as unknown as PathLike, {
+      fd: 3,
+    })) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buffer.length;
+      if (size > descriptor.bytes)
+        throw new Error("Image payload exceeds bound");
+      imageChunks.push(buffer);
+    }
+    const imageBytes = Buffer.concat(imageChunks);
+    if (
+      size !== descriptor.bytes ||
+      createHash("sha256").update(imageBytes).digest("hex") !==
+        descriptor.sha256
+    )
+      throw new Error("Incomplete image payload");
+    const parsedImages: unknown = JSON.parse(imageBytes.toString("utf8"));
+    if (
+      !Array.isArray(parsedImages) ||
+      !parsedImages.length ||
+      parsedImages.length !== publicRequest.imageCount
+    )
+      throw new Error("Invalid images");
+    const validatedImages: ImageContent[] = [];
+    for (const image of parsedImages) {
+      const entry = closed(image, ["type", "data", "mimeType"]);
+      if (
+        entry.type !== "image" ||
+        typeof entry.data !== "string" ||
+        typeof entry.mimeType !== "string"
+      )
+        throw new Error("Invalid image");
+      const decoded = decodeImageBase64(entry.data);
+      validateImageBytes(decoded, entry.mimeType);
+      validatedImages.push({
+        type: "image",
+        data: entry.data,
+        mimeType: entry.mimeType,
+      });
+    }
+    images = validatedImages;
+  }
+  const suppliedPrompt = [
+    ...(conversation ? [] : [publicRequest.context]),
+    ...(!conversation && kind !== "code"
+      ? [
+          `Investigation roots: ${JSON.stringify(workspace.roots)}. Relative file-tool paths use the first root; select other roots explicitly. Start with these paths rather than broad parent trees. There is no total runtime deadline. Report observed evidence, truncation and unresolved questions honestly.`,
+        ]
+      : []),
+    ...publicRequest.handoff.inputs.map(
+      (input) =>
+        `Dependency ${input.assignmentId} (recorded input):\n${input.text}`,
+    ),
+    prompt,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  await activeSession.prompt(suppliedPrompt, {
+    ...(images ? { images } : {}),
+    expandPromptTemplates: false,
+    preflightResult: (accepted) => {
+      preflight = accepted ? "accepted" : "rejected";
+      if (!accepted) fail("preflight", "preflight-rejected");
+    },
+  });
+  for (;;) {
+    stage = "assistant-final";
+    if (!failure && terminalStopReason === "error")
+      refuse("assistant-final", "model-request-failed");
+    if (
+      failure ||
+      pendingAbort ||
+      terminalStopReason !== "stop" ||
+      activeIngress.frames !== 0
+    )
+      refuse("assistant-final", "terminal-incomplete");
+    // Only a reply that ended normally is followed by a waiting message: it
+    // is this worker's next prompt, never one Pi continues into by itself.
+    const next = inputs?.next();
+    if (!next) break;
+    stage = "prompt";
+    command = next.id;
+    recordedUser = null;
+    initialLeaf = manager.getLeafId();
+    terminalStopReason = "UNKNOWN";
+    await activeSession.prompt(next.text, { expandPromptTemplates: false });
+  }
+  await activeCapture.final();
+  await activeEmitter.drain();
+} catch {
+  // The stage is a location, not a complete diagnosis of an SDK/provider cause.
+  fail(stage, stage === "parse" ? "parse-failed" : "sdk-failure");
+} finally {
+  // No message arriving from here on is delivered.
+  inputs?.close();
+  try {
+    capture?.dispose();
+  } catch {
+    fail("cleanup", "cleanup-failure");
+  }
+  // Start and rejection-handle owned close BEFORE any potentially pending SDK
+  // cleanup. Never restore or close the previous, unowned global dispatcher.
+  const closing = (async () => {
+    if (!ownedAgent) return;
+    try {
+      await ownedAgent.close();
+    } catch {
+      cleanupFailures |= 8;
+      fail("cleanup", "cleanup-failure");
+    }
+  })();
+  const unsubscribing = Promise.all(
+    [unsubscribeRetry, unsubscribeInputs, unsubscribe].map(
+      async (stopListening) => {
+        try {
+          await stopListening?.();
+        } catch {
+          cleanupFailures |= 1;
+          fail("cleanup", "cleanup-failure");
+        }
+      },
+    ),
+  );
+  const aborting = session ? abortSession() : undefined;
+  const disposing = (async () => {
+    if (!session) return;
+    try {
+      await session.dispose();
+    } catch {
+      cleanupFailures |= 4;
+      fail("cleanup", "cleanup-failure");
+    }
+  })();
+  const closingTools = (async () => {
+    try {
+      await toolkit?.close();
+    } catch {
+      cleanupFailures |= 4;
+      fail("cleanup", "cleanup-failure");
+    }
+  })();
+  await Promise.all([
+    closing,
+    unsubscribing,
+    pendingAbort,
+    aborting,
+    disposing,
+    closingTools,
+    emitter?.drain(),
+  ]);
+  // A final snapshot exists only after the actual cleanup attempts settle.
+  if (stdoutFailureListener)
+    process.stdout.removeListener("error", stdoutFailureListener);
+  cleanupSettled = true;
+  // Cleanup failures cannot become success, nor replace the first run failure.
+  try {
+    if (failure) emitFailure();
+  } catch {
+    // A failed diagnostic write cannot print an arbitrary exception or repair failure.
+    process.exitCode = 1;
+  }
+  authChannel?.close();
+  if (ownsChannel && process.connected) process.disconnect();
+}

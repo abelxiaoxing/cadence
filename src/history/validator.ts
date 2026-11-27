@@ -11,7 +11,7 @@ import {
   integer,
   oneOf,
   text,
-} from "../worker-public.mjs";
+} from "../worker-public.ts";
 import type { HistoryFiles, HistoryReadBudget } from "./files.ts";
 import type { LocatedBatch, Pointer } from "./navigation.ts";
 import {

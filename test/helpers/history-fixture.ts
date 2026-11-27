@@ -5,10 +5,6 @@ import { join } from "node:path";
 import { HistoryFiles } from "../../src/history/files.ts";
 import { readRunState } from "../../src/history/run-state.ts";
 import { COMPLETE } from "../../src/history/types.ts";
-import {
-  HistoryWriter,
-  type HistoryWriterOptions,
-} from "../../src/history/writer.ts";
 import { ServiceCoordination } from "../../src/service/coordination.ts";
 import type { AdmissionIntent } from "../../src/service/ports.ts";
 import type {
@@ -20,8 +16,12 @@ import type {
   WorkerCompletion,
 } from "../../src/service-contract.ts";
 import { canonicalJson, publicError } from "../../src/service-contract.ts";
+import {
+  HistoryFixtureWriter,
+  type HistoryFixtureWriterOptions,
+} from "./history-fixture-writer.ts";
 export function historyFixture(
-  options: HistoryWriterOptions = {},
+  options: HistoryFixtureWriterOptions = {},
   directory?: string,
 ) {
   const dir = directory ?? mkdtempSync(join(tmpdir(), "cadence-w3-"));
@@ -34,7 +34,7 @@ export function historyFixture(
     policyIdentity: "a".repeat(64),
   });
   const files = HistoryFiles.initialize(lease);
-  const writer = new HistoryWriter(lease, options);
+  const writer = new HistoryFixtureWriter(lease, options);
   return historyFixtureContext({ dir, root, c, lease, files, writer });
 }
 /** Fabricated archived record identities; no model or execution admission. */
@@ -51,7 +51,7 @@ export function historyFixtureContext({
   c: ServiceCoordination;
   lease: import("../../src/service/coordination.ts").OwnerLease;
   files: HistoryFiles;
-  writer: HistoryWriter;
+  writer: HistoryFixtureWriter;
 }) {
   const taskId = randomUUID(),
     runId = randomUUID(),

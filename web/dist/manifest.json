@@ -1,8 +1,8 @@
 {
   "schema": "cadence-web-assets/1",
-  "sourceHash": "3c7df1ea828dc3881c66e43b8159a10f08f1a103440919df24ae3b6e307f6c00",
-  "contractHash": "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620",
-  "buildId": "255980db4b458f398a50f0b2d36b0776500f2a5f46e0346e74d7fb29390eee87",
+  "sourceHash": "e2bffe8d0824f363bb1fabd1492bd8d53b7b365ab3cebd33aa5bc6ecf957c761",
+  "contractHash": "5e8470c547ac5d0dcf6ebfca8df90ff9f4597d323b214dd684976fbb53347a99",
+  "buildId": "d812334e31ef360f90d7f5b5d6af37ec14238f69abd493e0d0f7017b216f6b5b",
   "assets": [
     {
       "name": "assets/app.webmanifest",
@@ -24,7 +24,7 @@
     {
       "name": "assets/cadence.css",
       "bytes": 236607,
-      "sha256": "9ac8589cbc4f21a28eb6117146584d5a78f05bedc18b6a43697e0e36fb7f58de",
+      "sha256": "de785c319b0d2c3b02bdd39191f1694b943501c868f65d3e1a7781c444becfd0",
       "references": [
         "assets/KaTeX_AMS-Regular.ttf",
         "assets/KaTeX_AMS-Regular.woff",
@@ -90,8 +90,8 @@
     },
     {
       "name": "assets/cadence.js",
-      "bytes": 699506,
-      "sha256": "8f906781c1925a5ca30324a65285b13759854681591443b5b73b2b0f4715ce5c",
+      "bytes": 686028,
+      "sha256": "ac9ff8df85004a283724d281ec08488587ab62312dd41206323969479c5e08c8",
       "references": [
         "assets/markdown.js",
         "assets/react.js",
@@ -514,8 +514,8 @@
     },
     {
       "name": "assets/timeline-client.js",
-      "bytes": 21613,
-      "sha256": "b599a92660284b936f52314c0da923c3aca851f8d4b9c4e7e7ee65d3167c6d01",
+      "bytes": 22212,
+      "sha256": "db9c1672bc90bd4864998f76c00d1f5df3827a4b23d84677c61523d802074707",
       "references": [
         "assets/cadence.js",
         "assets/vis-timeline.js"
@@ -538,7 +538,7 @@
     {
       "name": "index.html",
       "bytes": 1963,
-      "sha256": "2cc7bace71e63c7e430747b5a0eb5489e721318add0bfb1cd9c449445bee9dbf",
+      "sha256": "368993ccb85cc3f646c124413c6263840f63bc8a3e446eeec6245509e3ccb20b",
       "references": [
         "assets/app.webmanifest",
         "assets/apple-touch-icon.png",

@@ -33,13 +33,13 @@ import { ServiceCoordination } from "../src/service/coordination.ts";
 import { ServiceOwner } from "../src/service/owner.ts";
 import { Workbench } from "../src/service/workbench.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
-import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.mjs";
+import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import type {
   launchConversation,
   WorkerInput,
 } from "../src/subagent-process.ts";
 import type { RunResult } from "../src/task-types.ts";
-import type { CaptureFrame, NativeSettlement } from "../src/worker-public.mjs";
+import type { CaptureFrame, NativeSettlement } from "../src/worker-public.ts";
 import { coverage, deferred } from "./helpers/service-http-fixture.ts";
 
 type Launch = typeof launchConversation;

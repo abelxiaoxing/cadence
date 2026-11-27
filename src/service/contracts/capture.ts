@@ -1,4 +1,4 @@
-/** Compatibility import path only; worker-public.mjs owns the executable codec and declarations. */
+/** Compatibility import path only; worker-public.ts owns the executable codec and types. */
 export {
   advanceCapture,
   type CallDeclarationLink,
@@ -45,4 +45,4 @@ export {
   type SourceRange,
   settlementOutcome,
   type WorkerCompletion,
-} from "../../worker-public.mjs";
+} from "../../worker-public.ts";

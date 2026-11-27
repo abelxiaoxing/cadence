@@ -7,7 +7,7 @@ import {
   type HistoryRecord,
   type RecordOwner,
 } from "../service-contract.ts";
-import { closed, decodeId, integer, oneOf } from "../worker-public.mjs";
+import { closed, decodeId, integer, oneOf } from "../worker-public.ts";
 import type { LocatedBatch } from "./navigation.ts";
 import {
   decodeSourceEvent,

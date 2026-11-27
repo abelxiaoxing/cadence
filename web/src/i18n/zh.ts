@@ -68,11 +68,8 @@ export const zh = {
   "Retrying the model request ({attempt}/{maxAttempts}); completed tool results are kept.":
     "正在重试模型请求（{attempt}/{maxAttempts}）；已完成的工具结果已保留。",
   "The provider said: {reason}": "供应商返回：{reason}",
-  "The model request failed after automatic recovery or was not retryable. Partial work is preserved; no workflow step was replayed.":
-    "模型请求在自动恢复后仍失败，或该错误不可重试。已有工作已保留，未重放工作流步骤。",
   "The model request failed and automatic retries did not recover it.":
     "模型请求失败，自动重试后仍未恢复。",
-  "Partial work is preserved.": "已有工作已保留。",
   "The connection changed. Your model choice and draft are kept; send again when ready.":
     "连接状态已变化，模型选择和草稿已保留，请就绪后重新发送。",
   "Choose now; the model is verified when you send.":
@@ -109,7 +106,6 @@ export const zh = {
   "The choice was not confirmed. Read the current model before choosing again.":
     "模型选择结果尚未确认，请读取当前模型后再决定是否重新选择。",
 
-  "Recorded history could not be read.": "暂时无法读取历史证据。",
   "Recorded history unavailable: {reason}.": "无法读取历史记录：{reason}。",
   "History workspace does not match the selected owner":
     "历史工作区与所选执行服务不匹配",
@@ -121,7 +117,6 @@ export const zh = {
     "上下文已变化（{code}）。请先读取当前状态，再决定是否重新操作。",
   "Observation status": "状态读取",
   "Connection status: {state}": "连接状态：{state}",
-  "Updating state…": "正在更新状态…",
   "Task up to date": "任务状态已更新",
   "Execution stopped": "执行服务已停止",
   "Execution not started": "执行服务尚未启动",
@@ -137,10 +132,6 @@ export const zh = {
     "正在等待此连接返回最新状态。",
   "This owner is running independently. Browsing history does not connect it to this workbench.":
     "执行服务正在独立运行。浏览历史不会将它关联到此工作台。",
-  "Latest state unavailable.": "当前无法获取最新状态。",
-  "Started work may still be running. No message is resent.":
-    "已开始的工作可能仍在运行，不会重发消息。",
-  "Diagnostic details": "诊断详情",
   "Workbench observation: {code}.": "工作台入口读取：{code}。",
   "Viewer observation: {code}.": "页面状态读取：{code}。",
   "Context changed. Read the current state before confirming a plan.":
@@ -199,7 +190,6 @@ export const zh = {
     "模型列表没有给出这个模型的上下文窗口，因此不显示占比。",
   Working: "工作中",
   "Collapse panel": "收起面板",
-  "About this panel": "面板说明",
   "No matching files": "没有匹配的文件",
   "Tool call in progress": "工具调用进行中",
   "Tool result recorded": "已记录工具结果",
@@ -209,12 +199,8 @@ export const zh = {
   "Nothing more is recorded for this call.": "此调用没有更多记录。",
   Output: "输出",
   "Error output": "错误输出",
-  "Files appear once this folder has been observed.":
-    "读取到该目录的状态后即可浏览文件。",
-  "The conversation folder has not been observed.": "尚未读取到当前会话目录。",
   "Reading files…": "正在读取文件…",
   "Plan approval is currently unavailable.": "当前无法批准此计划。",
-  "Running work": "正在进行的工作",
 
   "History configuration differs. Activity remains observe-only.":
     "历史读取配置不同。此活动仅供观察。",
@@ -335,8 +321,6 @@ export const zh = {
 
   "Choose a working folder to see its conversation history.":
     "选择工作目录后，即可查看它的历史会话。",
-  "Choose a working folder; its files become available when execution is prepared.":
-    "选择工作目录；执行服务就绪后即可浏览文件。",
   "Choose working folder": "选择工作目录",
   "Use this folder": "使用此目录",
   "Selecting folder…": "正在选择目录…",
@@ -348,10 +332,8 @@ export const zh = {
   "Write a message. Choose a folder before sending…":
     "输入消息，发送前请选择文件夹…",
   "Choose a folder before sending.": "发送前请选择文件夹。",
-  "Returning to your last folder {path}…": "正在返回上次的文件夹 {path}…",
   "Choose a folder on the service host. Conversations stay with their folder and running work continues. Nothing starts until you send.":
     "选择服务所在主机上的文件夹。会话保留在原文件夹中，运行中的工作不受影响；仅在发送消息时按需启动执行服务。",
-  "Connecting…": "正在连接…",
   "Ready to prepare execution": "可按需准备执行服务",
   "Preparing execution for this Send…": "正在为本次发送准备执行服务…",
   "Preparation outcome is unknown ({code}); an execution service may have started. The message was not sent and its draft is kept.":
@@ -372,30 +354,19 @@ export const zh = {
   "Recorded workflows: {code}.": "已记录的工作流：{code}。",
   "Workflow observation: {code}.": "工作流观察：{code}。",
   "Project observation: {code}.": "项目观察：{code}。",
-  "Project readiness unknown": "项目准备状态未知",
-  "Project observation stale": "项目观察已过期",
-  "Viewer observation stale": "当前页面观察已过期",
-  "Viewer observation unavailable": "当前页面观察不可用",
-  "Viewer disconnected": "当前页面已断开",
   "Execution service: {status}": "执行服务：{status}",
   "Last observed: {count} active runs": "上次观察：{count} 个活动运行",
   "not-started": "尚未启动",
 
-  "Execution is stopped. Conversation history remains readable; open this folder to send a new message.":
-    "执行服务已停止。仍可查看历史会话；发送新消息前请打开此目录。",
-  "Execution stopped · history only": "执行已停止 · 仅查看历史",
   "Newer conversations": "较新的会话",
   "Latest conversations": "最近会话",
   "Reading conversation history…": "正在读取会话历史…",
   "Older conversations": "更早的会话",
   "Conversation activity unavailable.": "当前无法读取会话运行状态。",
-  "Files / history": "文件 / 历史",
   "Files and history drawer": "文件与历史面板",
-  History: "历史",
   "History details": "历史详情",
   "History is readonly. Start new work in a conversation with /cadence.":
     "历史记录只读。请在对话中通过 /cadence 开始新工作。",
-  Next: "下一页",
 
   "Cadence research, implementation and review agents appear here.":
     "Cadence 的调研、实施和审查代理会显示在这里。",
@@ -419,19 +390,11 @@ export const zh = {
     "暂未观察到保留记录；这不代表没有活动。",
   "Tools and checks run on the service host, not in a sandbox.":
     "工具和检查直接在服务主机运行，不是安全沙箱。",
-  Discussing: "对话中",
   "Awaiting plan approval": "等待批准计划",
   "Cadence conversation": "Cadence 对话",
-  "Exit Cadence": "退出 Cadence",
-  "Message, or /cadence to enter continuous Cadence mode…":
-    "输入消息，或输入 /cadence 进入持续 Cadence 模式…",
-  "Cadence on Send": "发送时进入 Cadence",
   "Cadence stays on. Confirm one plan before implementation.":
     "Cadence 将持续开启。确认一次计划后开始实施。",
-  "Cadence workflow": "Cadence 工作流",
   "Current implementation plan": "当前实施计划",
-  "Approval covers this goal, its decisions, acceptance and assumptions. The service then finishes on its own: it may revise the route and write scope inside the repository, and records any deviation from the acceptance for the automatic review and the final report. No push, publication or deployment.":
-    "批准覆盖本目标及其决定、验收标准和假设。之后由服务自行完成：它可以在仓库内调整路线和写入范围；对验收的任何偏离都会记录下来，交给自动审查确认，并在最终报告中置顶。不包含推送、发布或部署。",
   "Implement this plan": "按此计划实施",
   "To change the plan, continue the conversation. A changed plan requires fresh approval.":
     "需要修改计划时继续对话。计划变更后需要重新批准。",
@@ -476,8 +439,6 @@ export const zh = {
     "工作流状态不可用；已接受的工作可能仍在运行。",
   "Cadence is off. Accepted work continues; exit does not cancel it.":
     "Cadence 模式已关闭。已接受的工作继续执行；退出不会取消执行。",
-  "Incomplete work is not replayed. A new explicit message may continue from the last complete checkpoint.":
-    "不会重放未完成工作。明确发送新消息后，可从上一次完整上下文继续。",
   planning: "规划中",
   implementing: "实施中",
   verifying: "验证中",
@@ -489,59 +450,17 @@ export const zh = {
 
   "Another Cadence process is updating the project registry. Try again in a moment; if this persists, run cadence doctor on the service host.":
     "另一个 Cadence 进程正在更新项目注册表，请稍后再试；如果一直这样，请在服务所在主机运行 cadence doctor。",
-  "Start a conversation from the sidebar.": "从左侧开启一段新对话。",
-  "Conversations are kept with each project. Open a working folder to see its history.":
-    "历史对话按项目保存。打开工作文件夹后，即可查看它的历史对话。",
-  "Conversations are kept with each project. Choose a project below and open it to see its history.":
-    "历史对话按项目保存。在下方选择项目并打开，即可查看它的历史对话。",
-  "Choose a working folder at the bottom right to start chatting.":
-    "在右下角选择工作文件夹，即可开始对话。",
   "Files appear here after you open a working folder.":
     "打开工作文件夹后，在这里浏览文件。",
   // Dual conversation workbench
-  "Task created, but its conversation link was not confirmed.":
-    "任务已创建，但与普通对话的关联尚未确认。",
   "This folder is unavailable. Choose another folder; nothing was moved or recreated.":
     "此文件夹不可用，请选择其他文件夹；没有移动或重建任何目录。",
-  "No projects associated yet.": "尚未关联任何项目。",
-  "The machine restarted while Cadence was running. Cadence recovered automatically.":
-    "Cadence 运行期间机器重启过，已自动恢复。",
-  "Cadence ended unexpectedly last time. It recovered automatically.":
-    "Cadence 上次意外退出，已自动恢复。",
-  "Cadence ran into a problem and restarted itself.":
-    "Cadence 遇到问题，已自动重启。",
-  "Cadence repaired some incomplete files automatically.":
-    "Cadence 已自动修复部分不完整的文件。",
-  "Work that was running is marked as interrupted; start it again when you are ready.":
-    "当时正在运行的工作已标记为“已中断”，需要时可重新开始。",
-  "Released the previous run's locks.": "已释放上次运行留下的锁。",
-  "Stopped {count} leftover worker processes.":
-    "已停止 {count} 个残留的工作进程。",
-  "Stopped the unresponsive previous process.": "已停止无响应的旧进程。",
-  "History continues after the last complete entry.":
-    "历史记录从最后一条完整记录之后继续。",
-  "Unreadable history was archived and a new one was started.":
-    "无法读取的历史记录已归档，并已新建历史记录。",
-  "Damaged state was archived; it started afresh.":
-    "损坏的状态已归档，已重新开始。",
-  "Rebuilt the project registry.": "已重建项目注册表。",
-  "Set aside interrupted temporary files.": "已移走中断时留下的临时文件。",
-  "Archived files are kept for 30 days; cadence doctor shows where.":
-    "归档文件保留 30 天，可用 cadence doctor 查看位置。",
-  "Folder {name}": "文件夹 {name}",
   "Project registry": "项目注册表",
-  "Hide details": "收起详情",
-  Dismiss: "知道了",
   "Chat ready": "可以开始对话",
   "Conversation capture limit exceeded.": "对话记录已达到容量上限。",
-  "Start a new conversation; incomplete context is not replayed.":
-    "请新建对话；不会重放不完整的上下文。",
-  "Current metadata unavailable; showing the active turn only. No state was reconstructed.":
-    "当前对话元数据不可用，仅显示仍在运行的轮次，未重建任何状态。",
   Files: "文件",
   "File list": "文件列表",
   "Workspace panels": "工作区面板",
-  "Task details": "任务详情",
   "Switch working folder": "切换工作文件夹",
   "Open working folder": "打开工作文件夹",
   "Open this folder": "打开此文件夹",
@@ -572,13 +491,6 @@ export const zh = {
     "选择服务所在主机上的文件夹。打开时将复用或启动该项目的独立服务，当前工作会继续运行。",
   "New conversation": "新对话",
   "Ordinary conversation": "普通对话",
-  "Cadence task": "Cadence 任务",
-  "Conversation mode": "对话模式",
-  "Back to ordinary conversation": "返回普通对话",
-  "Chat normally, or start with /cadence to prepare a task. Nothing starts until you send.":
-    "直接聊天，或以 /cadence 开头准备任务。发送前不会启动任何工作。",
-  "Message, or /cadence followed by a task…":
-    "输入消息，或使用 /cadence 描述任务…",
   Message: "消息",
   Send: "发送",
   "Stop response": "停止回复",
@@ -615,18 +527,6 @@ export const zh = {
     "已有 8 条消息在等这条回复。请撤回一条，或稍等。",
   "A message into a running reply continues that reply, not another entry.":
     "发给进行中回复的消息只能接在这条回复上，不能接到别的位置。",
-  "Prepare task": "准备任务",
-  "Analyzing task…": "正在分析任务…",
-  "Send to begin analysis. You will confirm the plan before any edits.":
-    "发送后开始分析，修改代码前会请你确认计划。",
-  "Task preparation unavailable. Observe the original receipt before sending again.":
-    "任务准备不可用，请先查看原始请求结果，不要重复发送。",
-  "Task preparation stopped: {reason}. Observe the original receipt; no automatic retry.":
-    "任务准备已停止：{reason}。请查看原始请求结果，不会自动重试。",
-  "Prepare a plan first; Start requires confirmation.":
-    "先准备计划，执行需另行确认 Start。",
-  "Direct host tools · no Cadence task":
-    "直接使用主机工具 · 不创建 Cadence 任务",
   "Conversation turn": "对话轮次",
   You: "你",
   Tool: "工具",
@@ -638,51 +538,24 @@ export const zh = {
   Subagents: "子代理",
   "{active} active · {total} total": "{active} 个进行中 · 共 {total} 个",
   "Subagent roster unavailable": "暂时无法观察子代理列表",
-  "Cadence subagents appear here when a task runs.":
-    "Cadence 任务运行时，子代理会显示在这里。",
   "Refresh files": "刷新文件",
   "Download file {path}": "下载文件 {path}",
   "Reference path only: {path} (the agent reads it on demand)":
     "仅引用路径 {path}（AI 按需读取）",
   "Link folder path {path} to the chat": "链接文件夹路径 {path} 到对话",
-  "Copy name {path}": "复制名称 {path}",
-  "Copy path {path}": "复制路径 {path}",
-  "Download of {path} failed: {error}": "{path} 下载失败：{error}",
-  "the file is larger than the 64 MiB download limit":
-    "文件超过 64 MiB 的下载上限",
   "No visible files": "没有可显示的文件",
   "Close preview": "关闭预览",
   "Bounded listing; narrow the directory to see more.":
     "列表已达到显示上限，请进入更具体的目录查看。",
   "File preview is limited; this is not the complete file.":
     "文件预览已截断，并非完整内容。",
-  "Readonly preview · references send paths, not file contents · a download is the file's own bytes, unredacted":
-    "只读预览 · 引用只发送路径，不自动注入文件内容 · 下载的是文件原始字节，不做脱敏",
   // Turn steps
-  "Working steps": "工作过程",
   "Working…": "处理中…",
-  Thought: "已思考",
-  "Media not retained": "媒体内容未保留",
-  "Content not retained": "内容未保留",
   "Thinking that could not be read is not shown.": "无法读取的思考内容不显示。",
   "Show thinking": "展开思考内容",
-  "Thinking still being recorded": "思考内容仍在记录中",
   "No thinking text is recorded for this block.": "这段思考没有记录文本。",
   "Media is not retained.": "媒体内容不保留。",
   "Other content is not retained.": "其他类型的内容不保留。",
-  "Read 1 file": "读取 1 个文件",
-  "Read {n} files": "读取 {n} 个文件",
-  "Listed 1 directory": "列出 1 个目录",
-  "Listed {n} directories": "列出 {n} 个目录",
-  "Searched once": "搜索 1 次",
-  "Searched {n} times": "搜索 {n} 次",
-  "Ran 1 command": "运行 1 条命令",
-  "Ran {n} commands": "运行 {n} 条命令",
-  "Edited 1 file": "修改 1 个文件",
-  "Edited {n} files": "修改 {n} 个文件",
-  "Used 1 tool": "调用 1 次工具",
-  "Used {n} tools": "调用 {n} 次工具",
-  "{n} failed": "{n} 个失败",
   // Document and fallback page
   "Cadence task workspace": "Cadence 任务工作区",
   "Presentation unavailable": "界面无法显示",
@@ -694,7 +567,6 @@ export const zh = {
   Connection: "连接",
 
   // Conversation-first workspace
-  "Build information": "构建信息",
   Conversation: "对话",
   Details: "详情",
   "Back to task": "返回任务",
@@ -707,8 +579,6 @@ export const zh = {
   "New activity — update conversation": "有新动态 · 更新对话",
   "No retained conversations on this page.": "本页没有已保留的对话。",
   "Recent folders": "最近文件夹",
-  "This service exposes one project. Opening it never starts work.":
-    "当前服务连接一个项目，打开项目不会启动执行。",
   "Conversation history": "历史对话",
   "Task conversations": "任务对话与子代理",
 
@@ -730,28 +600,16 @@ export const zh = {
   Light: "浅色",
   Dark: "深色",
   "Observe current state": "重新观察当前状态",
-  "Choose owner model": "选择所有者模型",
   Model: "模型",
-  "Return — work continues": "返回——工作继续",
   "Return — accepted work continues": "返回——已接受的工作会继续",
   Return: "返回",
-  "Plan / review": "计划 / 审阅",
   Plan: "计划",
   "Execution and cancellation": "执行与取消",
   "Open active task": "打开活动任务",
   "Cancel run — request stop": "取消运行——请求停止",
-  "{message}.": "{message}。",
   "Close drawer": "关闭抽屉",
-  "Task navigation drawer": "任务导航抽屉",
-  "Plan and review drawer": "计划与审阅抽屉",
-  "Selected {kind}:": "已选{kind}：",
-  "· snapshot {seq}.": "· 快照 {seq}。",
   "Pages and old outcomes are historical observations, not renewed consent.":
     "分页内容和旧结果是历史观察，不代表重新授权。",
-  "Open a task or create one explicitly": "打开一个任务，或显式创建一个",
-  "Plans, children, checks and human review share one service owner. No chat or discovery activates execution.":
-    "计划、子运行、检查和人工审阅共用一个服务所有者。聊天或浏览不会触发执行。",
-  "Create task": "创建任务",
   "Runs in the current snapshot": "当前快照中的运行",
   "Retained runs": "已保留的运行记录",
   "No owner run projection in this snapshot.": "此快照中没有所有者运行视图。",
@@ -759,15 +617,10 @@ export const zh = {
     "尚未观察到快照；没有记录不代表已结束。",
   "Connection freshness is not execution outcome.":
     "连接是否最新不代表执行结果。",
-  " · transport {status}": " · 传输：{status}",
   "{count} active run": "{count} 个活动运行",
   "{count} active runs": "{count} 个活动运行",
-  "No active runs": "没有活动运行",
   "Active roster unavailable; absence is not proof of settlement.":
     "活动运行列表不可用；没有记录不代表已结束。",
-  "Service unavailable": "服务不可用",
-  "Task snapshot not observed yet": "尚未观察到任务快照",
-  "No task selected": "未选择任务",
   "Resize left pane": "调整左侧面板宽度",
   "Resize right pane": "调整右侧面板宽度",
 
@@ -779,8 +632,6 @@ export const zh = {
   "Reconnect as a viewer": "以查看者身份重新连接",
   "Current action context unavailable; observe again.":
     "当前操作上下文不可用；请重新观察。",
-  "Preflight refused: {code}": "预检被拒绝：{code}",
-  "Preflight unavailable. No automatic retry.": "预检不可用。不会自动重试。",
   "Stop requested; settlement is not yet confirmed.":
     "已请求停止；尚未确认结束。",
   "{code}; cancellation effect {effect}. Observe exact receipt.":
@@ -792,40 +643,21 @@ export const zh = {
     "访问已被撤销；需要显式重新输入令牌。",
 
   // Create task dialog
-  Kind: "类型",
   Code: "代码",
-  "Readonly research": "只读调研",
-  "Readonly diagnosis": "只读诊断",
   Goal: "目标",
-  "Preview Create (does not Start)": "预览创建（不会启动）",
 
   // Action dialogs
   "Close dialog — no cancellation of accepted work":
     "关闭对话框——不会取消已接受的工作",
   "Close — accepted work is not cancelled": "关闭——不会取消已接受的工作",
-  Checkout: "工作副本",
-  Observation: "观察",
   Expires: "过期时间",
   "Expected: {output}": "预期产出：{output}",
-  "Explicit owner-wide choice, only while quiescent. This does not resolve credentials, probe a provider, save a plan or Start work.":
-    "显式的所有者级选择，仅在空闲时可用。它不会解析凭据、探测提供方、保存计划或启动工作。",
-  "Current: {model}": "当前：{model}",
-  "No model selected": "未选择模型",
-  "Exact model / API / thinking": "确切的模型 / API / 思考级别",
-  "Select explicitly": "请显式选择",
   "Catalog capacity exceeded; no partial model list is selectable.":
     "模型目录超出容量；不能从不完整的列表中选择。",
-  "{error}. No automatic replacement or retry.":
-    "{error}。不会自动替换或重试。",
   "{count} model withheld: its provider or model ID contains a credential value (such as an apiKey equal to the provider name) or control characters. Give each credential a value that matches no provider or model ID; reopen the picker after editing models.json.":
     "{count} 个模型未列出：其提供方或模型 ID 包含某个凭据值（例如与提供方名称相同的 apiKey）或控制字符。请让每个凭据值都不与任何提供方或模型 ID 重合；修改 models.json 后重新打开模型选择器。",
   "{count} models withheld: their provider or model IDs contain a credential value (such as an apiKey equal to the provider name) or control characters. Give each credential a value that matches no provider or model ID; reopen the picker after editing models.json.":
     "{count} 个模型未列出：其提供方或模型 ID 包含某个凭据值（例如与提供方名称相同的 apiKey）或控制字符。请让每个凭据值都不与任何提供方或模型 ID 重合；修改 models.json 后重新打开模型选择器。",
-  "Model catalog unavailable ({code}); no model is selectable. No automatic retry.":
-    "模型目录不可用（{code}）；无法选择任何模型。不会自动重试。",
-  "Choice response unconfirmed; observe catalog before another explicit choice.":
-    "选择的响应未确认；请先观察目录再进行下一次显式选择。",
-  "Confirm owner model choice": "确认所有者模型选择",
   "Command receipt": "命令回执",
   Admission: "准入",
   Execution: "执行",
@@ -948,37 +780,12 @@ export const zh = {
   "Search all retained pages in selected scope": "搜索所选范围内的所有保留页",
 
   // Inspector, plan and review
-  "Select a task to inspect plans, checks, changes and review.":
-    "选择一个任务以查看计划、检查、变更和审阅。",
   Inspector: "检查器",
   plan: "计划",
   checks: "检查",
   changes: "变更",
   review: "审阅",
-  "Owner metadata is stale.": "所有者元数据已过期。",
-  "Owner metadata unavailable.": "所有者元数据不可用。",
-  "Plan proposal unavailable.": "计划提案不可用。",
-  "Saved graph proof in progress.": "已保存任务图的证明正在进行。",
-  "Continue saved graph read": "继续读取已保存的任务图",
-  "Load observed saved plan into local draft":
-    "将观察到的已保存计划载入本地草稿",
-  "Current control context unavailable. Historical data is not action authority.":
-    "当前控制上下文不可用。历史数据不能作为操作依据。",
-  "Captured historical observations": "已捕获的历史观察",
-  "Human review": "人工审阅",
-  "Done records human acknowledgment, not execution success or certification. It cannot restart a blocked episode.":
-    "“完成”记录的是人工确认，而非执行成功或认证。它不能重新启动被阻塞的执行轮次。",
-  "Episode to review": "要审阅的执行轮次",
-  "Select an observed episode": "选择一个已观察的执行轮次",
-  "I acknowledge current unresolved issues if present; original results will not be rewritten.":
-    "我确认当前存在的未解决问题；原始结果不会被改写。",
-  "Preview human review / Done": "预览人工审阅 / 完成",
-  "Observe current obligations in Checks before requesting review.":
-    "请求审阅前，请先在“检查”中观察当前检查项。",
   readonly: "只读",
-  Edit: "编辑",
-  Purpose: "用途",
-  Instructions: "指令",
   View: "视图",
   "Raw text / lines": "原始文本 / 行",
   "Safe Markdown": "安全 Markdown",
@@ -1075,17 +882,11 @@ export const zh = {
   "Native / recording / parent settlement facts (independent of human review)":
     "原生 / 记录 / 父级结束事实（独立于人工审阅）",
   "No settlement recorded": "未记录结束信息",
-  "New task": "新建任务",
-  "No retained task on this page.": "本页没有保留的任务。",
-  "One checkout owner. Open/history never executes.":
-    "每个工作副本一个所有者。打开或查看历史永远不会执行。",
-  "Active and recent episodes": "活动与近期执行轮次",
   "Runs and assignments": "运行与子任务",
   "Toggle assignments": "展开/收起子任务",
   "{count} descendants": "{count} 个后代",
   " / failed child": " / 有失败的子运行",
   " / unknown child": " / 有未知的子运行",
-  "No active or recent episode observed.": "未观察到活动或近期的执行轮次。",
   "Filter conversations…": "筛选对话…",
   "Clear filter": "清除筛选",
   "No listed conversation matches. Pages not loaded are not searched.":
@@ -1131,7 +932,6 @@ export const zh = {
   "Reading archived conversations…": "正在读取已归档的对话…",
   "No archived conversations.": "没有已归档的对话。",
   Archived: "已归档",
-  "All retained episodes for task": "此任务的全部保留执行轮次",
 
   // Timeline
   "Committed order, not wall time. Replay advances visualization only. Raw observations retain clock/sequence provenance; unknown timing is not reconstructed.":
@@ -1265,9 +1065,6 @@ export const zh = {
   "Read again": "重新读取",
   "The model was not changed ({code}).": "模型未切换（{code}）。",
   "Switching model…": "正在切换模型…",
-  "Type a message below. Turn on Cadence mode to agree on a plan before implementation.":
-    "在下方输入消息开始对话。打开 Cadence 模式可以先商定计划再实施。",
-  "Cadence mode": "Cadence 模式",
   "Cadence mode is on. Click to exit on your next message.":
     "Cadence 模式已开启，点击后将在发送下一条消息时退出。",
   "Your next message turns on Cadence mode. Click to cancel.":
@@ -1303,14 +1100,6 @@ export const zh = {
   "Disconnect this page": "断开此页面",
   "Started work keeps running.": "已开始的工作会继续运行。",
   "No conversations yet.": "还没有对话。",
-  "Conversations are kept with each project. Click a project to open it.":
-    "对话按项目保存，点击项目即可打开。",
-  "Opening…": "正在打开…",
-  "Open a working folder to start. Each project keeps its own conversations.":
-    "打开一个工作文件夹即可开始，每个项目保存各自的对话。",
-  "Open a folder…": "打开文件夹…",
-  "Open a working folder to start chatting.": "打开工作文件夹后即可开始对话。",
-  "{path} could not be opened ({code}).": "无法打开 {path}（{code}）。",
   "Cadence service": "Cadence 服务",
   "Version, restart and upgrade.": "版本、重启和升级。",
   "Reading the service…": "正在读取服务状态…",

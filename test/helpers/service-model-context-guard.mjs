@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitArguments } from "../../src/git-environment.mjs";
+import { gitArguments } from "../../src/git-environment.ts";
 
 let violations = 0;
 function refuse() {

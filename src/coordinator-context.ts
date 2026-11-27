@@ -14,7 +14,7 @@ import {
   type WorkflowProposal,
 } from "./service/contracts/workflow.ts";
 import { clipUtf8Bytes, routeTableBrief } from "./service/project-knowledge.ts";
-import { sanitizeText } from "./worker-redaction.mjs";
+import { sanitizeText } from "./worker-redaction.ts";
 
 /** Dynamic per-turn coordinator context budget (matches WorkerPublicRequest.context). */
 export const COORDINATOR_CONTEXT_BYTES = 32 * 1024;

@@ -9,7 +9,7 @@ import { homedir as homedir7 } from "node:os";
 import { dirname as dirname14, join as join22, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
-// src/install-config.mjs
+// src/install-config.ts
 import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -180,7 +180,7 @@ function sdkNetworkEnvironment(ambient, scoped) {
   return { env, redactionLiterals: route ? [route] : [] };
 }
 
-// src/worker-public.mjs
+// src/worker-public.ts
 var WORKER_PROTOCOL = 2;
 var LIMITS = Object.freeze({
   controlBytes: 1024 * 1024,
@@ -277,6 +277,9 @@ class ContractError extends Error {
     super(code);
     this.code = code;
   }
+}
+function hasOwnKey(v, key) {
+  return typeof v === "object" && v !== null && Object.hasOwn(v, key);
 }
 function invalid() {
   throw new ContractError;
@@ -539,7 +542,11 @@ var outcomes = [
   "unknown",
   "blocked"
 ];
-var closures = ["not-launched", "direct-child-closed", "unconfirmed"];
+var closures = [
+  "not-launched",
+  "direct-child-closed",
+  "unconfirmed"
+];
 var modelApis = [
   "openai-completions",
   "openai-responses",
@@ -613,7 +620,7 @@ function taskVersion(v) {
     "graphRevision",
     "graphIdentity"
   ]);
-  const graphRevision = nullable(o.graphRevision, (v2) => integer(v2, 1));
+  const graphRevision = nullable(o.graphRevision, (entry) => integer(entry, 1));
   const graphIdentity = nullable(o.graphIdentity, decodeHash);
   if (graphRevision === null !== (graphIdentity === null))
     invalid();
@@ -679,7 +686,7 @@ function decodeCoverage(v) {
     observed: oneOf(o.observed, ["complete", "incomplete"]),
     source: oneOf(o.source, ["complete", "limited", "unavailable"]),
     redacted: bool(o.redacted),
-    omissions: list(o.omissions, 6, (v2) => oneOf(v2, [
+    omissions: list(o.omissions, 6, (entry) => oneOf(entry, [
       "binary",
       "hidden-thinking",
       "source-limit",
@@ -698,8 +705,8 @@ function decodeHandoff(v) {
   const seen = new Set;
   return {
     graphRevision: integer(o.graphRevision, 1),
-    inputs: list(o.inputs, LIMITS.assignments, (v2) => {
-      const i = closed(v2, [
+    inputs: list(o.inputs, LIMITS.assignments, (entry) => {
+      const i = closed(entry, [
         "assignmentId",
         "dependencyIndex",
         "runId",
@@ -755,7 +762,7 @@ function decodeStopCause(v) {
 }
 function decodeNativeSettlement(v) {
   const o = closed(v, [
-    ...Object.hasOwn(v ?? {}, "stop") ? ["stop"] : [],
+    ...hasOwnKey(v, "stop") ? ["stop"] : [],
     "outcome",
     "closure",
     "exitCode",
@@ -776,8 +783,8 @@ function decodeNativeSettlement(v) {
       "unknown"
     ]),
     closure: oneOf(o.closure, closures),
-    exitCode: nullable(o.exitCode, (v2) => integer(v2, -2147483648, 4294967295)),
-    signal: nullable(o.signal, (v2) => text(v2, 32, true)),
+    exitCode: nullable(o.exitCode, (entry) => integer(entry, -2147483648, 4294967295)),
+    signal: nullable(o.signal, (entry) => text(entry, 32, true)),
     durationMs: integer(o.durationMs),
     stdin: oneOf(o.stdin, ["delivered", "failed", "not-required"]),
     final: oneOf(o.final, ["valid", "missing", "invalid"]),
@@ -789,6 +796,14 @@ function decodeNativeSettlement(v) {
   if (r.outcome === "completed" && (r.closure !== "direct-child-closed" || r.exitCode !== 0 || r.signal !== null || r.stdin !== "delivered" || r.final !== "valid" || r.cleanup !== "settled" || r.capture.observed !== "complete"))
     invalid();
   return r;
+}
+function sourceId(v) {
+  if (v === null)
+    return null;
+  const s = text(v, 128, true);
+  if (!/^[a-zA-Z0-9_-]+$/.test(s))
+    invalid();
+  return s;
 }
 function decodeSourceIdentity(v) {
   const o = closed(v, ["disposition", "value"]);
@@ -888,18 +903,10 @@ function decodeOmittedBlock(v) {
     "unsupported"
   ]);
   const reason = oneOf(o.reason, ["binary", "hidden-thinking", "unsupported"]);
-  const mimeType = nullable(o.mimeType, (v2) => text(v2, 128, true));
+  const mimeType = nullable(o.mimeType, (entry) => text(entry, 128, true));
   if (reason !== (sourceType === "hidden-thinking" ? "hidden-thinking" : sourceType === "unsupported" ? "unsupported" : "binary") || mimeType !== null && (sourceType === "hidden-thinking" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeType)))
     invalid();
   return { owner: decodeContentOwner(o.owner), sourceType, mimeType, reason };
-}
-function sourceId(v) {
-  if (v === null)
-    return null;
-  const s = text(v, 128, true);
-  if (!/^[a-zA-Z0-9_-]+$/.test(s))
-    invalid();
-  return s;
 }
 var MODEL_FAILURE_BYTES = 256;
 function decodeModelRetry(v) {
@@ -908,7 +915,7 @@ function decodeModelRetry(v) {
     "attempt",
     "maxAttempts",
     "delayMs",
-    ...Object.hasOwn(v ?? {}, "reason") ? ["reason"] : []
+    ...hasOwnKey(v, "reason") ? ["reason"] : []
   ]);
   const maxAttempts = integer(o.maxAttempts, 1);
   const progress = {
@@ -929,7 +936,7 @@ function decodeCaptureEvent(v) {
       const o = closed(v, [
         "kind",
         "requestProtocol",
-        ...Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []
+        ...hasOwnKey(v, "runtime") ? ["runtime"] : []
       ]);
       return {
         kind,
@@ -1156,7 +1163,7 @@ function decodeCaptureEvent(v) {
 }
 function decodeCheckNativeSettlement(v) {
   const o = closed(v, [
-    ...Object.hasOwn(v ?? {}, "stop") ? ["stop"] : [],
+    ...hasOwnKey(v, "stop") ? ["stop"] : [],
     "outcome",
     "closure",
     "exitCode",
@@ -1174,8 +1181,8 @@ function decodeCheckNativeSettlement(v) {
       "unknown"
     ]),
     closure: oneOf(o.closure, closures),
-    exitCode: nullable(o.exitCode, (v2) => integer(v2, -2147483648, 4294967295)),
-    signal: nullable(o.signal, (v2) => text(v2, 32, true)),
+    exitCode: nullable(o.exitCode, (entry) => integer(entry, -2147483648, 4294967295)),
+    signal: nullable(o.signal, (entry) => text(entry, 32, true)),
     durationMs: integer(o.durationMs),
     stdin: literal(o.stdin, "not-required")
   };
@@ -1203,7 +1210,8 @@ function decodeFinalRecording(v) {
   const status = tag(v, "status");
   if (status === "committed") {
     const o2 = closed(v, ["status", "selected", "detail"]);
-    const selected = decodeFinalSelection(o2.selected), detail = decodeDetailCommit(o2.detail);
+    const selected = decodeFinalSelection(o2.selected);
+    const detail = decodeDetailCommit(o2.detail);
     if (selected.detailId !== detail.detailId || detail.content.field !== "final-text")
       invalid();
     return { status, selected, detail };
@@ -1235,7 +1243,8 @@ function decodeRunSettlement(v) {
   const kind = tag(v);
   if (kind === "sdk") {
     const o2 = closed(v, ["kind", "native", "recording", "settlementSeq"]);
-    const recording = decodeFinalRecording(o2.recording), settlementSeq = decodeSettlementSeq(o2.settlementSeq, recording);
+    const recording = decodeFinalRecording(o2.recording);
+    const settlementSeq = decodeSettlementSeq(o2.settlementSeq, recording);
     return {
       kind,
       native: decodeNativeSettlement(o2.native),
@@ -1257,15 +1266,16 @@ function decodeRunSettlement(v) {
   }
   const o = closed(v, ["kind", "outcome", "required"]);
   literal(kind, "parent");
-  const required = list(o.required, LIMITS.assignments, (v2) => {
-    const c = closed(v2, [
+  const required = list(o.required, LIMITS.assignments, (entry) => {
+    const c = closed(entry, [
       "assignmentId",
       "childRunId",
       "native",
       "recording",
       "settlementSeq"
     ]);
-    const childRunId = decodeId(c.childRunId), recording = decodeFinalRecording(c.recording);
+    const childRunId = decodeId(c.childRunId);
+    const recording = decodeFinalRecording(c.recording);
     if (recording.status === "committed" && recording.detail.childRunId !== childRunId)
       invalid();
     return {
@@ -1334,7 +1344,8 @@ function decodeRecordingLink(v) {
 function decodeRecordingInput(v) {
   canonicalJson(v, LIMITS.ownerQueueBytes);
   const o = closed(v, ["link", "source", "events"]);
-  const source = decodeSourceRange(o.source), events = list(o.events, LIMITS.ownerQueueFrames, decodeRecordingEvent);
+  const source = decodeSourceRange(o.source);
+  const events = list(o.events, LIMITS.ownerQueueFrames, decodeRecordingEvent);
   if (events.some((e) => e.source.first < source.first || e.source.last > source.last || e.source.firstObservedMs < source.firstObservedMs || e.source.lastObservedMs > source.lastObservedMs))
     invalid();
   return { link: decodeRecordingLink(o.link), source, events };
@@ -1833,7 +1844,7 @@ class CaptureBudgetLease {
     this.forget();
   }
 }
-// src/git-environment.mjs
+// src/git-environment.ts
 function gitEnvironment() {
   const root = process.getuid?.() === 0;
   return {
@@ -3965,7 +3976,7 @@ import {
 } from "node:crypto";
 import { dirname as dirname7, isAbsolute as isAbsolute5, join as join7 } from "node:path";
 
-// src/image-content.mjs
+// src/image-content.ts
 var IMAGE_LIMITS = Object.freeze({
   chunkChars: 256 * 1024,
   idleMs: 10 * 60 * 1000
@@ -9126,5 +9137,5 @@ Return/quit detaches clients; only explicit Cancel/Stop requests stop.
   }
 }
 
-// src/service-cli-entry.mjs
+// src/service-cli-entry.ts
 await managementMain(process.argv.slice(2), new URL("./service-host.mjs", import.meta.url));

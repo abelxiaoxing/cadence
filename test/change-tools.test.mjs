@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { CHANGE_LIMITS, createChangeTools } from "../src/change-tools.mjs";
-import { createWorkerToolkit } from "../src/worker-toolkit.mjs";
-import { bindWorkerWorkspace } from "../src/worker-workspace.mjs";
+import { CHANGE_LIMITS, createChangeTools } from "../src/change-tools.ts";
+import { createWorkerToolkit } from "../src/worker-toolkit.ts";
+import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 

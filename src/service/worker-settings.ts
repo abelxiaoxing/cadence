@@ -8,7 +8,7 @@ import {
   defaultWorkerTools,
   resolveWorkerRuntime,
   type WorkerRuntime,
-} from "../worker-model.mjs";
+} from "../worker-model.ts";
 import { ContractError } from "./contracts/core.ts";
 import { PrivateFiles } from "./private-files.ts";
 

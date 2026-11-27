@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { IMAGE_LIMITS } from "../../src/image-content.mjs";
+import { IMAGE_LIMITS } from "../../src/image-content.ts";
 import {
   type ChatStatus,
   type ChatStep,

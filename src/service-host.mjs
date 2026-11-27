@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // src/service/gateway.ts
-import { createHash as createHash17, randomUUID as randomUUID15 } from "node:crypto";
+import { createHash as createHash17, randomUUID as randomUUID16 } from "node:crypto";
 import { opendirSync as opendirSync10 } from "node:fs";
 import {
   createServer as createServer2,
@@ -46,7 +46,7 @@ import {
 } from "node:fs";
 import { dirname as dirname2, isAbsolute as isAbsolute2, join as join2, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 
-// src/git-environment.mjs
+// src/git-environment.ts
 function gitEnvironment() {
   const root = process.getuid?.() === 0;
   return {
@@ -309,7 +309,7 @@ function effectiveWorkspace(requested, stateHome, _home) {
   return { workspace: requested, redirected: false };
 }
 
-// src/worker-public.mjs
+// src/worker-public.ts
 var SERVICE_PROTOCOL = 1;
 var WORKER_PROTOCOL = 2;
 var GRAPH_SCHEMA = "cadence-graph/2";
@@ -409,6 +409,9 @@ class ContractError extends Error {
     super(code);
     this.code = code;
   }
+}
+function hasOwnKey(v, key) {
+  return typeof v === "object" && v !== null && Object.hasOwn(v, key);
 }
 function publicError(code, effect = "none") {
   return {
@@ -708,7 +711,11 @@ var outcomes = [
   "unknown",
   "blocked"
 ];
-var closures = ["not-launched", "direct-child-closed", "unconfirmed"];
+var closures = [
+  "not-launched",
+  "direct-child-closed",
+  "unconfirmed"
+];
 var modelApis = [
   "openai-completions",
   "openai-responses",
@@ -841,8 +848,8 @@ function decodeGraph(v) {
     revision: integer(o.revision, 1),
     planRevision,
     plan,
-    assignments: list(o.assignments, LIMITS.assignments, (v2) => {
-      const a = closed(v2, [
+    assignments: list(o.assignments, LIMITS.assignments, (entry) => {
+      const a = closed(entry, [
         "id",
         "purpose",
         "instructions",
@@ -915,7 +922,7 @@ function taskVersion(v) {
     "graphRevision",
     "graphIdentity"
   ]);
-  const graphRevision = nullable(o.graphRevision, (v2) => integer(v2, 1));
+  const graphRevision = nullable(o.graphRevision, (entry) => integer(entry, 1));
   const graphIdentity = nullable(o.graphIdentity, decodeHash);
   if (graphRevision === null !== (graphIdentity === null))
     invalid();
@@ -977,7 +984,8 @@ function checkSelection(v) {
 }
 function decodeAction(v) {
   canonicalJson(v);
-  switch (tag(v)) {
+  const kind = tag(v);
+  switch (kind) {
     case "create": {
       const o = closed(v, ["kind", "taskKind", "goal"]);
       return {
@@ -996,7 +1004,6 @@ function decodeAction(v) {
     }
     case "generate-plan":
     case "start": {
-      const kind = tag(v);
       const o = closed(v, ["kind", "taskId"]);
       return { kind, taskId: decodeId(o.taskId) };
     }
@@ -1072,7 +1079,7 @@ function decodeCancel(v) {
 }
 function decodePreview(v) {
   canonicalJson(v);
-  const hasCheckPolicy = typeof v === "object" && v !== null && Object.hasOwn(v, "checkEnvironmentPolicy");
+  const hasCheckPolicy = hasOwnKey(v, "checkEnvironmentPolicy");
   const o = closed(v, [
     "version",
     "action",
@@ -1104,7 +1111,7 @@ function decodePreview(v) {
     readablePlan: text(o.readablePlan, 32768),
     graph: nullable(o.graph, decodeGraph),
     activeRunId: nullable(o.activeRunId, decodeId),
-    issues: list(o.issues, 7, (v2) => oneOf(v2, [
+    issues: list(o.issues, 7, (entry) => oneOf(entry, [
       "incomplete-observation",
       "unrun-checks",
       "stale-checks",
@@ -1133,7 +1140,7 @@ function decodeCoverage(v) {
     observed: oneOf(o.observed, ["complete", "incomplete"]),
     source: oneOf(o.source, ["complete", "limited", "unavailable"]),
     redacted: bool(o.redacted),
-    omissions: list(o.omissions, 6, (v2) => oneOf(v2, [
+    omissions: list(o.omissions, 6, (entry) => oneOf(entry, [
       "binary",
       "hidden-thinking",
       "source-limit",
@@ -1152,8 +1159,8 @@ function decodeHandoff(v) {
   const seen = new Set;
   return {
     graphRevision: integer(o.graphRevision, 1),
-    inputs: list(o.inputs, LIMITS.assignments, (v2) => {
-      const i = closed(v2, [
+    inputs: list(o.inputs, LIMITS.assignments, (entry) => {
+      const i = closed(entry, [
         "assignmentId",
         "dependencyIndex",
         "runId",
@@ -1206,8 +1213,8 @@ function decodeWorkerPublicRequest(v) {
     "context",
     "instructions",
     "prompt",
-    ...Object.hasOwn(v ?? {}, "imageCount") ? ["imageCount"] : [],
-    ...Object.hasOwn(v ?? {}, "changes") ? ["changes"] : [],
+    ...hasOwnKey(v, "imageCount") ? ["imageCount"] : [],
+    ...hasOwnKey(v, "changes") ? ["changes"] : [],
     "handoff"
   ]);
   const result = {
@@ -1235,8 +1242,8 @@ function decodeWorkerPublicRequest(v) {
   if (result.handoff.inputs.some((i) => i.assignmentId !== result.assignmentId))
     invalid();
   if (o.changes !== undefined) {
-    const hasDelta = Object.hasOwn(o.changes ?? {}, "deltaBase");
-    const hasFrontier = Object.hasOwn(o.changes ?? {}, "frontierBase");
+    const hasDelta = hasOwnKey(o.changes, "deltaBase");
+    const hasFrontier = hasOwnKey(o.changes, "frontierBase");
     const c = closed(o.changes, [
       "root",
       "base",
@@ -1287,7 +1294,7 @@ function decodeStopCause(v) {
 }
 function decodeNativeSettlement(v) {
   const o = closed(v, [
-    ...Object.hasOwn(v ?? {}, "stop") ? ["stop"] : [],
+    ...hasOwnKey(v, "stop") ? ["stop"] : [],
     "outcome",
     "closure",
     "exitCode",
@@ -1308,8 +1315,8 @@ function decodeNativeSettlement(v) {
       "unknown"
     ]),
     closure: oneOf(o.closure, closures),
-    exitCode: nullable(o.exitCode, (v2) => integer(v2, -2147483648, 4294967295)),
-    signal: nullable(o.signal, (v2) => text(v2, 32, true)),
+    exitCode: nullable(o.exitCode, (entry) => integer(entry, -2147483648, 4294967295)),
+    signal: nullable(o.signal, (entry) => text(entry, 32, true)),
     durationMs: integer(o.durationMs),
     stdin: oneOf(o.stdin, ["delivered", "failed", "not-required"]),
     final: oneOf(o.final, ["valid", "missing", "invalid"]),
@@ -1343,27 +1350,35 @@ function decodeCursor(v) {
     "recordVersion",
     "field",
     "offset",
-    ...Object.hasOwn(v ?? {}, "navigation") ? ["navigation"] : []
+    ...hasOwnKey(v, "navigation") ? ["navigation"] : []
   ]);
   const r = {
     storeId: decodeId(o.storeId),
     scope: decodeScope(o.scope),
-    query: nullable(o.query, (v2) => {
-      const q = text(v2, LIMITS.queryBytes);
+    query: nullable(o.query, (entry) => {
+      const q = text(entry, LIMITS.queryBytes);
       if (!q.length)
         invalid();
       return q;
     }),
     snapshotSeq: decodeSequence(o.snapshotSeq),
     recordId: nullable(o.recordId, decodeId),
-    recordVersion: nullable(o.recordVersion, (v2) => integer(v2, 1)),
-    field: nullable(o.field, (v2) => oneOf(v2, fields)),
+    recordVersion: nullable(o.recordVersion, (entry) => integer(entry, 1)),
+    field: nullable(o.field, (entry) => oneOf(entry, fields)),
     offset: integer(o.offset),
     ...Object.hasOwn(o, "navigation") ? { navigation: decodeNavigation(o.navigation) } : {}
   };
   if (r.recordId === null !== (r.recordVersion === null) || r.recordId === null !== (r.field === null))
     invalid();
   return r;
+}
+function sourceId(v) {
+  if (v === null)
+    return null;
+  const s = text(v, 128, true);
+  if (!/^[a-zA-Z0-9_-]+$/.test(s))
+    invalid();
+  return s;
 }
 function decodeSourceIdentity(v) {
   const o = closed(v, ["disposition", "value"]);
@@ -1463,18 +1478,10 @@ function decodeOmittedBlock(v) {
     "unsupported"
   ]);
   const reason = oneOf(o.reason, ["binary", "hidden-thinking", "unsupported"]);
-  const mimeType = nullable(o.mimeType, (v2) => text(v2, 128, true));
+  const mimeType = nullable(o.mimeType, (entry) => text(entry, 128, true));
   if (reason !== (sourceType === "hidden-thinking" ? "hidden-thinking" : sourceType === "unsupported" ? "unsupported" : "binary") || mimeType !== null && (sourceType === "hidden-thinking" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(mimeType)))
     invalid();
   return { owner: decodeContentOwner(o.owner), sourceType, mimeType, reason };
-}
-function sourceId(v) {
-  if (v === null)
-    return null;
-  const s = text(v, 128, true);
-  if (!/^[a-zA-Z0-9_-]+$/.test(s))
-    invalid();
-  return s;
 }
 var MODEL_FAILURE_BYTES = 256;
 function decodeModelRetry(v) {
@@ -1483,7 +1490,7 @@ function decodeModelRetry(v) {
     "attempt",
     "maxAttempts",
     "delayMs",
-    ...Object.hasOwn(v ?? {}, "reason") ? ["reason"] : []
+    ...hasOwnKey(v, "reason") ? ["reason"] : []
   ]);
   const maxAttempts = integer(o.maxAttempts, 1);
   const progress = {
@@ -1504,7 +1511,7 @@ function decodeCaptureEvent(v) {
       const o = closed(v, [
         "kind",
         "requestProtocol",
-        ...Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []
+        ...hasOwnKey(v, "runtime") ? ["runtime"] : []
       ]);
       return {
         kind,
@@ -1762,7 +1769,7 @@ function advanceCapture(position, input) {
 }
 function decodeCheckNativeSettlement(v) {
   const o = closed(v, [
-    ...Object.hasOwn(v ?? {}, "stop") ? ["stop"] : [],
+    ...hasOwnKey(v, "stop") ? ["stop"] : [],
     "outcome",
     "closure",
     "exitCode",
@@ -1780,8 +1787,8 @@ function decodeCheckNativeSettlement(v) {
       "unknown"
     ]),
     closure: oneOf(o.closure, closures),
-    exitCode: nullable(o.exitCode, (v2) => integer(v2, -2147483648, 4294967295)),
-    signal: nullable(o.signal, (v2) => text(v2, 32, true)),
+    exitCode: nullable(o.exitCode, (entry) => integer(entry, -2147483648, 4294967295)),
+    signal: nullable(o.signal, (entry) => text(entry, 32, true)),
     durationMs: integer(o.durationMs),
     stdin: literal(o.stdin, "not-required")
   };
@@ -1809,7 +1816,8 @@ function decodeFinalRecording(v) {
   const status = tag(v, "status");
   if (status === "committed") {
     const o2 = closed(v, ["status", "selected", "detail"]);
-    const selected = decodeFinalSelection(o2.selected), detail = decodeDetailCommit(o2.detail);
+    const selected = decodeFinalSelection(o2.selected);
+    const detail = decodeDetailCommit(o2.detail);
     if (selected.detailId !== detail.detailId || detail.content.field !== "final-text")
       invalid();
     return { status, selected, detail };
@@ -1848,7 +1856,8 @@ function decodeRunSettlement(v) {
   const kind = tag(v);
   if (kind === "sdk") {
     const o2 = closed(v, ["kind", "native", "recording", "settlementSeq"]);
-    const recording = decodeFinalRecording(o2.recording), settlementSeq = decodeSettlementSeq(o2.settlementSeq, recording);
+    const recording = decodeFinalRecording(o2.recording);
+    const settlementSeq = decodeSettlementSeq(o2.settlementSeq, recording);
     return {
       kind,
       native: decodeNativeSettlement(o2.native),
@@ -1870,15 +1879,16 @@ function decodeRunSettlement(v) {
   }
   const o = closed(v, ["kind", "outcome", "required"]);
   literal(kind, "parent");
-  const required = list(o.required, LIMITS.assignments, (v2) => {
-    const c = closed(v2, [
+  const required = list(o.required, LIMITS.assignments, (entry) => {
+    const c = closed(entry, [
       "assignmentId",
       "childRunId",
       "native",
       "recording",
       "settlementSeq"
     ]);
-    const childRunId = decodeId(c.childRunId), recording = decodeFinalRecording(c.recording);
+    const childRunId = decodeId(c.childRunId);
+    const recording = decodeFinalRecording(c.recording);
     if (recording.status === "committed" && recording.detail.childRunId !== childRunId)
       invalid();
     return {
@@ -1959,7 +1969,8 @@ function decodeRecordingLink(v) {
 function decodeRecordingInput(v) {
   canonicalJson(v, LIMITS.ownerQueueBytes);
   const o = closed(v, ["link", "source", "events"]);
-  const source = decodeSourceRange(o.source), events = list(o.events, LIMITS.ownerQueueFrames, decodeRecordingEvent);
+  const source = decodeSourceRange(o.source);
+  const events = list(o.events, LIMITS.ownerQueueFrames, decodeRecordingEvent);
   if (events.some((e) => e.source.first < source.first || e.source.last > source.last || e.source.firstObservedMs < source.firstObservedMs || e.source.lastObservedMs > source.lastObservedMs))
     invalid();
   return { link: decodeRecordingLink(o.link), source, events };
@@ -1985,11 +1996,18 @@ function decodeCaptureBudget(v) {
 }
 function decodeCommittedBatch(v) {
   const o = closed(v, ["committedSeq", "details", "ownerDetails", "coverage"]);
-  const committedSeq = decodeSequence(o.committedSeq), details = list(o.details, LIMITS.ownerQueueFrames, decodeDetailCommit);
+  const committedSeq = decodeSequence(o.committedSeq);
+  const details = list(o.details, LIMITS.ownerQueueFrames, decodeDetailCommit);
   if (committedSeq === "0" || details.some((d) => compareSequence(d.committedSeq, committedSeq) > 0) || new Set(details.map((d) => `${d.childRunId}/${d.detailId}`)).size !== details.length)
     invalid();
-  const ownerDetails = list(o.ownerDetails, LIMITS.ownerQueueFrames, (v2) => {
-    const d = closed(v2, ["operationId", "detailId", "content", "committedSeq"]), seq = decodeSequence(d.committedSeq);
+  const ownerDetails = list(o.ownerDetails, LIMITS.ownerQueueFrames, (entry) => {
+    const d = closed(entry, [
+      "operationId",
+      "detailId",
+      "content",
+      "committedSeq"
+    ]);
+    const seq = decodeSequence(d.committedSeq);
     if (seq === "0" || compareSequence(seq, committedSeq) > 0)
       invalid();
     return {
@@ -5305,7 +5323,7 @@ function loadWebAssets(directory = fileURLToPath(new URL("../web/dist/", import.
   };
 }
 
-// src/image-content.mjs
+// src/image-content.ts
 var IMAGE_LIMITS = Object.freeze({
   chunkChars: 256 * 1024,
   idleMs: 10 * 60 * 1000
@@ -8122,7 +8140,7 @@ function decodeSocketInput(value) {
   return { kind, scope: decodeScope(o.scope) };
 }
 
-// src/worker-redaction.mjs
+// src/worker-redaction.ts
 var marker = "[redacted]";
 var sensitive = /^(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|credentials|headers|env)$/i;
 function own(value, name) {
@@ -8139,7 +8157,7 @@ function ownArray(value, maximum = LIMITS.dataFrames) {
   if (!Array.isArray(value))
     throw new ContractError;
   const length = own(value, "length");
-  if (!Number.isSafeInteger(length) || length > maximum)
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length > maximum)
     throw new ContractError("oversize");
   return Array.from({ length }, (_, index) => own(value, String(index)));
 }
@@ -8201,17 +8219,24 @@ function measureData(value, maximum = LIMITS.workerQueueBytes) {
 }
 
 class TextSanitizer {
+  secrets;
+  pending;
+  heuristic;
+  escape;
+  skipping;
+  redacted;
+  ended;
   constructor(secrets = []) {
     if (secrets.some((s) => typeof s !== "string") || secrets.reduce((n, s) => n + utf8Bytes(s), 0) > LIMITS.workerRequestBytes * 2)
       throw new ContractError("oversize");
     this.secrets = [];
-    this.addSecrets(secrets);
     this.pending = "";
     this.heuristic = "";
     this.escape = "";
     this.skipping = false;
     this.redacted = false;
     this.ended = false;
+    this.addSecrets(secrets);
   }
   addSecrets(secrets) {
     if (this.ended || !Array.isArray(secrets))
@@ -8275,7 +8300,7 @@ class TextSanitizer {
         if (!final && at2 + 1 === this.pending.length && code >= 55296 && code <= 56319)
           break;
         const cp = this.pending.codePointAt(at2);
-        if (cp >= 55296 && cp <= 57343)
+        if (cp === undefined || cp >= 55296 && cp <= 57343)
           throw new ContractError;
         literal2 += String.fromCodePoint(cp);
         at2 += cp > 65535 ? 2 : 1;
@@ -8374,6 +8399,20 @@ function sanitizeData(value, secrets = []) {
 }
 
 class DetailSanitizer {
+  encoding;
+  secrets;
+  partial;
+  limited;
+  text;
+  stack;
+  root;
+  inString;
+  escape;
+  key;
+  keyMode;
+  suppressed;
+  token;
+  redacted;
   constructor(encoding, secrets = [], partial = false) {
     this.encoding = encoding;
     this.secrets = secrets;
@@ -8416,10 +8455,11 @@ class DetailSanitizer {
     const encoded2 = (s) => JSON.stringify(s).slice(1, -1);
     const top = () => this.stack.at(-1);
     const done = () => {
-      if (top()) {
-        top().expect = "comma";
-        top().sensitive = false;
-        top().count++;
+      const parent = top();
+      if (parent) {
+        parent.expect = "comma";
+        parent.sensitive = false;
+        parent.count++;
       } else
         this.root = "done";
     };
@@ -8469,6 +8509,8 @@ class DetailSanitizer {
         } else if (ch === '"') {
           if (this.keyMode) {
             const parent2 = top();
+            if (!parent2)
+              throw new ContractError;
             if (!this.partial && parent2.lastKey !== undefined && this.key <= parent2.lastKey)
               throw new ContractError;
             parent2.lastKey = this.key;
@@ -8513,7 +8555,7 @@ class DetailSanitizer {
       const parent = top();
       if (ch === '"') {
         this.keyMode = parent?.kind === "object" && parent.expect === "key";
-        this.suppressed = this.keyMode ? parent.hide : begin();
+        this.suppressed = this.keyMode && parent ? parent.hide : begin();
         this.inString = true;
         this.text = new TextSanitizer(this.secrets);
         if (!this.keyMode && !this.suppressed)
@@ -9681,7 +9723,7 @@ import {
 import { homedir as homedir2 } from "node:os";
 import { basename, isAbsolute as isAbsolute4, join as join8, resolve as resolve3 } from "node:path";
 
-// src/session-entries.mjs
+// src/session-entries.ts
 var CADENCE_MODE_ENTRY = "cadence-conversation-mode/1";
 var WEBUI_SESSION_ENTRY = "cadence-webui/1";
 var BROWSER_COMMAND_ENTRY = "cadence-browser-command/1";
@@ -18071,7 +18113,7 @@ async function readGatewayModels(project, input, secrets, read, cache) {
 }
 
 // src/service/http.ts
-import { createHash as createHash15, randomUUID as randomUUID14 } from "node:crypto";
+import { createHash as createHash15, randomUUID as randomUUID15 } from "node:crypto";
 import {
   createServer
 } from "node:http";
@@ -18079,31 +18121,29 @@ import { gzipSync, constants as zlib } from "node:zlib";
 import { WebSocketServer } from "ws";
 
 // src/service/user-files-http.ts
-import {
-  closeSync as closeSync10,
-  constants as constants10,
-  createReadStream,
-  createWriteStream,
-  openSync as openSync10,
-  unlinkSync as unlinkSync3
-} from "node:fs";
+import { constants as constants11 } from "node:fs";
+import { open as open5, unlink as unlink2 } from "node:fs/promises";
 import { homedir as homedir10 } from "node:os";
 
 // src/service/user-files.ts
+import { randomUUID as randomUUID14 } from "node:crypto";
+import { constants as constants10 } from "node:fs";
 import {
-  closeSync as closeSync9,
-  cpSync,
-  lstatSync as lstatSync19,
-  mkdirSync as mkdirSync5,
-  openSync as openSync9,
-  readdirSync as readdirSync4,
-  readSync as readSync7,
-  realpathSync as realpathSync12,
-  renameSync as renameSync5,
-  rmSync as rmSync5,
-  statSync as statSync3,
-  writeFileSync as writeFileSync5
-} from "node:fs";
+  chmod,
+  copyFile,
+  lstat as lstat2,
+  mkdir,
+  open as open4,
+  readdir as readdir2,
+  readlink as readlink2,
+  realpath,
+  rename as rename2,
+  rmdir,
+  stat,
+  symlink,
+  unlink,
+  writeFile
+} from "node:fs/promises";
 import { homedir as homedir9 } from "node:os";
 import {
   basename as basename5,
@@ -18126,6 +18166,13 @@ var MAX_SEARCH_VISITED = 20000;
 var MAX_SEARCH_DEPTH = 20;
 var MAX_SEARCH_MS = 2500;
 var SEARCH_SKIP_DIRS = new Set(["node_modules", ".git"]);
+var STAT_CONCURRENCY = 8;
+var TREE_IO_CONCURRENCY = 4;
+var YIELD_BUDGET_MS = 8;
+var YIELD_CHECK_STRIDE = 64;
+var NAME_COLLATOR = new Intl.Collator;
+var WIN_TRANSIENT_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
+var COPY_DEDUPE_RETRIES = 16;
 var IMAGE_MIME = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -18276,10 +18323,125 @@ function mimeForFile(name) {
     return "text/plain; charset=utf-8";
   return "application/octet-stream";
 }
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw new UserFileError("aborted", "Operation aborted", 499);
+  }
+}
+function yieldTurn(signal) {
+  throwIfAborted(signal);
+  return new Promise((resolveYield, rejectYield) => {
+    const onAbort = () => {
+      clearImmediate(handle);
+      rejectYield(new UserFileError("aborted", "Operation aborted", 499));
+    };
+    const handle = setImmediate(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveYield();
+    });
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function sleepAbortable(ms, signal) {
+  throwIfAborted(signal);
+  return new Promise((resolveSleep, rejectSleep) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectSleep(new UserFileError("aborted", "Operation aborted", 499));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveSleep();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function createTurnBudget(options) {
+  let sliceStart = performance.now();
+  let steps = 0;
+  return {
+    async tick() {
+      throwIfAborted(options?.signal);
+      if ((++steps & YIELD_CHECK_STRIDE - 1) !== 0)
+        return;
+      options?.onProgress?.();
+      if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+        await yieldTurn(options?.signal);
+        sliceStart = performance.now();
+      }
+    }
+  };
+}
+async function runBounded(items, concurrency, worker, signal) {
+  if (items.length === 0) {
+    throwIfAborted(signal);
+    return;
+  }
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  let firstError;
+  let failed = false;
+  const lane = async () => {
+    while (!failed) {
+      if (signal?.aborted) {
+        if (!failed) {
+          failed = true;
+          firstError = new UserFileError("aborted", "Operation aborted", 499);
+        }
+        return;
+      }
+      const idx = nextIndex++;
+      if (idx >= items.length)
+        return;
+      try {
+        await worker(items[idx], idx);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, lane));
+  if (failed)
+    throw firstError;
+}
+async function retryWindowsAsync(operation, signal) {
+  if (!IS_WIN32)
+    return operation();
+  const deadline = performance.now() + 2000;
+  for (let delay2 = 2;; delay2 = Math.min(delay2 * 2, 50)) {
+    throwIfAborted(signal);
+    try {
+      return await operation();
+    } catch (error) {
+      const code2 = error?.code;
+      if (!code2 || !WIN_TRANSIENT_ERRORS.has(code2) || performance.now() >= deadline)
+        throw error;
+      await sleepAbortable(delay2, signal);
+    }
+  }
+}
+async function lstatOptional(path) {
+  try {
+    return await lstat2(path);
+  } catch (error) {
+    if (error?.code === "ENOENT")
+      return;
+    throw error;
+  }
+}
+function direntHasKnownType(d) {
+  return d.isFile() || d.isDirectory() || d.isSymbolicLink() || d.isBlockDevice() || d.isCharacterDevice() || d.isFIFO() || d.isSocket();
+}
 function mapErrno(error, fallback) {
   if (error instanceof UserFileError)
     return error;
   const e = error;
+  if (e?.name === "AbortError" || e?.code === "ABORT_ERR")
+    return new UserFileError("aborted", e.message || "Operation aborted", 499);
   if (e?.code === "ENOENT")
     return new UserFileError("not-found", e.message || fallback, 404);
   if (e?.code === "EEXIST")
@@ -18290,21 +18452,27 @@ function mapErrno(error, fallback) {
     return new UserFileError("not-file", e.message || fallback, 400);
   return new UserFileError("io", e?.message || fallback, 500);
 }
-function listMachineRoot() {
+async function listMachineRoot(options) {
+  throwIfAborted(options?.signal);
   if (IS_WIN32) {
-    const entries3 = [];
+    const drives = [];
     for (let code2 = 65;code2 <= 90; code2++) {
-      const drive = `${String.fromCharCode(code2)}:`;
-      try {
-        if (statSync3(`${drive}\\`).isDirectory())
-          entries3.push({ name: drive, path: drive, directory: true });
-      } catch {}
+      drives.push(`${String.fromCharCode(code2)}:`);
     }
+    const found = [];
+    await runBounded(drives, TREE_IO_CONCURRENCY, async (drive) => {
+      try {
+        if ((await stat(`${drive}\\`)).isDirectory()) {
+          found.push({ name: drive, path: drive, directory: true });
+        }
+      } catch {}
+    }, options?.signal);
+    found.sort((a, b) => NAME_COLLATOR.compare(a.name, b.name));
     return {
       path: MACHINE_ROOT,
       absPath: MACHINE_ROOT,
       parent: null,
-      entries: entries3,
+      entries: found,
       limited: false
     };
   }
@@ -18316,48 +18484,110 @@ function listMachineRoot() {
     limited: false
   };
 }
-function listUserFiles(cwd, rawPath = "") {
+async function listUserFiles(cwd, rawPath = "", options) {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT)
-      return listMachineRoot();
-    const stat = statSync3(abs);
-    if (!stat.isDirectory())
+      return await listMachineRoot(options);
+    const st = await stat(abs);
+    if (!st.isDirectory())
       throw new UserFileError("not-directory", `Not a directory: ${abs}`);
+    throwIfAborted(options?.signal);
     const wire = toWirePath(cwd, abs);
-    const dirents = readdirSync4(abs, { withFileTypes: true });
-    const entries3 = [];
+    const dirents = await readdir2(abs, { withFileTypes: true });
+    const budget = createTurnBudget(options);
+    const candidates = [];
+    const needsTypeStat = [];
     for (const d of dirents) {
-      const childAbs = join29(abs, d.name);
-      const isSymlink = d.isSymbolicLink();
-      let directory2 = d.isDirectory();
-      let size2;
-      if (isSymlink) {
-        try {
-          const st = statSync3(childAbs);
-          directory2 = st.isDirectory();
-          if (!directory2)
-            size2 = st.size;
-        } catch {
-          directory2 = false;
-        }
-      } else if (!directory2) {
-        try {
-          size2 = lstatSync19(childAbs).size;
-        } catch {}
+      await budget.tick();
+      const name = String(d.name);
+      const childAbs = join29(abs, name);
+      if (direntHasKnownType(d)) {
+        const isSymlink = d.isSymbolicLink();
+        const isDir = !isSymlink && d.isDirectory();
+        const candidate = {
+          name,
+          childAbs,
+          directory: isDir,
+          symlink: isSymlink,
+          needsSize: !isDir && !isSymlink,
+          unknownType: false
+        };
+        candidates.push(candidate);
+        if (isSymlink)
+          needsTypeStat.push(candidate);
+      } else {
+        const candidate = {
+          name,
+          childAbs,
+          directory: false,
+          symlink: false,
+          needsSize: false,
+          unknownType: true
+        };
+        candidates.push(candidate);
+        needsTypeStat.push(candidate);
       }
+    }
+    if (needsTypeStat.length > 0) {
+      await runBounded(needsTypeStat, STAT_CONCURRENCY, async (item) => {
+        options?.onProgress?.();
+        if (item.unknownType) {
+          try {
+            const lst = await lstat2(item.childAbs);
+            if (lst.isSymbolicLink()) {
+              item.symlink = true;
+              try {
+                const target = await stat(item.childAbs);
+                item.directory = target.isDirectory();
+                if (!item.directory)
+                  item.size = target.size;
+              } catch {
+                item.directory = false;
+              }
+            } else {
+              item.directory = lst.isDirectory();
+              if (!item.directory)
+                item.size = lst.size;
+            }
+          } catch {}
+          return;
+        }
+        try {
+          const target = await stat(item.childAbs);
+          item.directory = target.isDirectory();
+          if (!item.directory)
+            item.size = target.size;
+        } catch {
+          item.directory = false;
+        }
+      }, options?.signal);
+    }
+    throwIfAborted(options?.signal);
+    candidates.sort((a, b) => Number(b.directory) - Number(a.directory) || NAME_COLLATOR.compare(a.name, b.name));
+    const limited = candidates.length > MAX_LIST_ENTRIES;
+    const selected2 = limited ? candidates.slice(0, MAX_LIST_ENTRIES) : candidates;
+    const needsSize = selected2.filter((item) => item.needsSize);
+    if (needsSize.length > 0) {
+      await runBounded(needsSize, STAT_CONCURRENCY, async (item) => {
+        options?.onProgress?.();
+        try {
+          item.size = (await lstat2(item.childAbs)).size;
+        } catch {}
+      }, options?.signal);
+    }
+    const entries3 = [];
+    for (const item of selected2) {
+      await budget.tick();
       entries3.push({
-        name: d.name,
-        path: toWirePath(cwd, childAbs),
-        directory: directory2,
-        ...size2 !== undefined ? { size: size2 } : {},
-        ...isSymlink ? { symlink: true } : {}
+        name: item.name,
+        path: toWirePath(cwd, item.childAbs),
+        directory: item.directory,
+        ...item.size !== undefined ? { size: item.size } : {},
+        ...item.symlink ? { symlink: true } : {}
       });
     }
-    entries3.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
-    const limited = entries3.length > MAX_LIST_ENTRIES;
-    if (limited)
-      entries3.length = MAX_LIST_ENTRIES;
     return {
       path: wire,
       absPath: abs,
@@ -18369,7 +18599,8 @@ function listUserFiles(cwd, rawPath = "") {
     throw mapErrno(error, "Failed to list directory");
   }
 }
-function searchUserFiles(cwd, query, scope = "", includeHidden = false) {
+async function searchUserFiles(cwd, query, scope = "", includeHidden = false, options) {
+  throwIfAborted(options?.signal);
   const rawQuery = query.trim();
   if (!rawQuery)
     return { results: [], truncated: false };
@@ -18377,7 +18608,7 @@ function searchUserFiles(cwd, query, scope = "", includeHidden = false) {
   if (walkAbs === MACHINE_ROOT)
     return { results: [], truncated: false };
   try {
-    if (!statSync3(walkAbs).isDirectory())
+    if (!(await stat(walkAbs)).isDirectory())
       return { results: [], truncated: false };
   } catch {
     return { results: [], truncated: false };
@@ -18385,7 +18616,7 @@ function searchUserFiles(cwd, query, scope = "", includeHidden = false) {
   const q = rawQuery.replaceAll("\\", "/").toLowerCase();
   const results = [];
   const seen = new Set;
-  const start = Date.now();
+  const start = performance.now();
   let visited = 0;
   let truncated = false;
   const addHit = (absPath, name, relPath, directory2) => {
@@ -18397,67 +18628,111 @@ function searchUserFiles(cwd, query, scope = "", includeHidden = false) {
   };
   if (rawQuery.includes("/") || rawQuery.includes("\\") || rawQuery.startsWith("~")) {
     try {
+      throwIfAborted(options?.signal);
       const directAbs = resolveUserPath(walkAbs, rawQuery);
       if (directAbs !== MACHINE_ROOT && directAbs !== walkAbs) {
-        const st = statSync3(directAbs);
+        const st = await stat(directAbs);
         if (st.isFile() || st.isDirectory()) {
           const relFromWalk = relative7(walkAbs, directAbs);
           const relPath = !isAbsolute13(relFromWalk) && relFromWalk !== ".." && !relFromWalk.startsWith(`..${sep7}`) ? relFromWalk.split(sep7).join("/") : absToWirePosix(directAbs);
           addHit(directAbs, basename5(directAbs) || directAbs, relPath, st.isDirectory());
         }
       }
-    } catch {}
+    } catch (error) {
+      if (error instanceof UserFileError && error.code === "aborted")
+        throw error;
+    }
   }
-  const budgetLeft = () => results.length < MAX_SEARCH_RESULTS && visited < MAX_SEARCH_VISITED && Date.now() - start < MAX_SEARCH_MS;
-  const walk = (dirAbs, relFromScope, depth) => {
-    if (!budgetLeft() || depth > MAX_SEARCH_DEPTH) {
+  const budgetLeft = () => results.length < MAX_SEARCH_RESULTS && visited < MAX_SEARCH_VISITED && performance.now() - start < MAX_SEARCH_MS;
+  const budget = createTurnBudget(options);
+  const stack = [{ dirAbs: walkAbs, relFromScope: "", depth: 0 }];
+  while (stack.length > 0) {
+    throwIfAborted(options?.signal);
+    const frame = stack.pop();
+    if (!frame)
+      break;
+    if (!budgetLeft()) {
       truncated = true;
-      return;
+      break;
+    }
+    if (frame.depth > MAX_SEARCH_DEPTH) {
+      truncated = true;
+      continue;
     }
     let dirents;
     try {
-      dirents = readdirSync4(dirAbs, { withFileTypes: true });
+      dirents = await readdir2(frame.dirAbs, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
+    options?.onProgress?.();
+    const nextDirs = [];
+    let exhausted = false;
     for (const d of dirents) {
+      await budget.tick();
       visited++;
       if (!budgetLeft()) {
         truncated = true;
-        return;
+        exhausted = true;
+        break;
       }
       const name = String(d.name);
       if (SEARCH_SKIP_DIRS.has(name))
         continue;
       if (!includeHidden && name.startsWith("."))
         continue;
-      const childAbs = join29(dirAbs, name);
-      let isDir = d.isDirectory();
-      if (d.isSymbolicLink()) {
+      const childAbs = join29(frame.dirAbs, name);
+      let isSymlink;
+      let isDir;
+      if (direntHasKnownType(d)) {
+        isSymlink = d.isSymbolicLink();
+        isDir = !isSymlink && d.isDirectory();
+      } else {
         try {
-          isDir = statSync3(childAbs).isDirectory();
+          const lst = await lstat2(childAbs);
+          isSymlink = lst.isSymbolicLink();
+          isDir = !isSymlink && lst.isDirectory();
         } catch {
+          isSymlink = false;
           isDir = false;
         }
       }
-      const childRel = relFromScope ? `${relFromScope}/${name}` : name;
+      const childRel = frame.relFromScope ? `${frame.relFromScope}/${name}` : name;
       if (name.toLowerCase().includes(q) || childRel.toLowerCase().includes(q)) {
-        addHit(childAbs, name, childRel, isDir);
+        let hitIsDir = isDir;
+        if (isSymlink) {
+          try {
+            hitIsDir = (await stat(childAbs)).isDirectory();
+          } catch {
+            hitIsDir = false;
+          }
+        }
+        addHit(childAbs, name, childRel, hitIsDir);
       }
-      if (isDir && !d.isSymbolicLink())
-        walk(childAbs, childRel, depth + 1);
+      if (isDir && !isSymlink) {
+        nextDirs.push({
+          dirAbs: childAbs,
+          relFromScope: childRel,
+          depth: frame.depth + 1
+        });
+      }
     }
-  };
-  walk(walkAbs, "", 0);
+    if (exhausted)
+      break;
+    for (let i = nextDirs.length - 1;i >= 0; i--) {
+      stack.push(nextDirs[i]);
+    }
+  }
   return { results, truncated };
 }
-function readUserFile(cwd, rawPath) {
+async function readUserFile(cwd, rawPath, options) {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT)
       throw new UserFileError("not-file", "Not a file");
-    const st = statSync3(abs);
-    if (!st.isFile())
+    const preStat = await stat(abs);
+    if (!preStat.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
     const wire = toWirePath(cwd, abs);
     const name = basename5(abs) || rawPath;
@@ -18468,25 +18743,32 @@ function readUserFile(cwd, rawPath) {
         path: wire,
         absPath: abs,
         name,
-        size: st.size,
+        size: preStat.size,
         mimeType: IMAGE_MIME[ext]
       };
     }
-    const readLen = Math.min(st.size, MAX_PREVIEW_BYTES);
-    const buf = Buffer.alloc(readLen);
+    throwIfAborted(options?.signal);
+    const handle = await open4(abs, "r");
+    let st;
+    let buf;
     let bytesRead = 0;
-    if (readLen > 0) {
-      const fd = openSync9(abs, "r");
-      try {
-        while (bytesRead < readLen) {
-          const n = readSync7(fd, buf, bytesRead, readLen - bytesRead, bytesRead);
-          if (n <= 0)
-            break;
-          bytesRead += n;
-        }
-      } finally {
-        closeSync9(fd);
+    let readLen = 0;
+    try {
+      st = await handle.stat();
+      if (!st.isFile())
+        throw new UserFileError("not-file", `Not a file: ${rawPath}`);
+      readLen = Math.min(st.size, MAX_PREVIEW_BYTES);
+      buf = Buffer.alloc(readLen);
+      while (bytesRead < readLen) {
+        throwIfAborted(options?.signal);
+        const { bytesRead: n } = await handle.read(buf, bytesRead, readLen - bytesRead, bytesRead);
+        if (n <= 0)
+          break;
+        bytesRead += n;
+        options?.onProgress?.();
       }
+    } finally {
+      await handle.close().catch(() => {});
     }
     const slice = bytesRead === readLen ? buf : buf.subarray(0, bytesRead);
     const whole2 = bytesRead === st.size || bytesRead < readLen;
@@ -18528,40 +18810,81 @@ function readUserFile(cwd, rawPath) {
     throw mapErrno(error, "Failed to read file");
   }
 }
-function writeUserFile(cwd, rawPath, text2) {
+async function writeUserFile(cwd, rawPath, text2, options) {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT)
       throw new UserFileError("not-file", "Not a file");
     const size2 = Buffer.byteLength(text2, "utf8");
     if (size2 > MAX_SAVE_BYTES)
       throw new UserFileError("oversize", `File exceeds ${Math.round(MAX_SAVE_BYTES / 1024 / 1024)} MiB save limit`, 413);
-    const st = statSync3(abs);
+    const lst = await lstat2(abs);
+    const targetAbs = lst.isSymbolicLink() ? await realpath(abs) : abs;
+    const st = lst.isSymbolicLink() ? await stat(targetAbs) : lst;
     if (!st.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
-    writeFileSync5(abs, text2, "utf8");
+    throwIfAborted(options?.signal);
+    const bytes = Buffer.from(text2, "utf8");
+    if (st.nlink > 1) {
+      await retryWindowsAsync(() => writeFile(targetAbs, bytes), options?.signal);
+      return { path: toWirePath(cwd, abs), absPath: abs, size: size2 };
+    }
+    const tmpAbs = join29(dirname19(targetAbs), `.cadence-write-${randomUUID14()}.tmp`);
+    let handle;
+    try {
+      handle = await open4(tmpAbs, constants10.O_WRONLY | constants10.O_CREAT | constants10.O_EXCL, 384);
+    } catch (err) {
+      const code2 = err?.code;
+      if (code2 === "EACCES" || code2 === "EPERM") {
+        await retryWindowsAsync(() => writeFile(targetAbs, bytes), options?.signal);
+        return { path: toWirePath(cwd, abs), absPath: abs, size: size2 };
+      }
+      throw err;
+    }
+    let closed2 = false;
+    try {
+      await handle.writeFile(bytes);
+      const originalMode = st.mode & 511;
+      if (!IS_WIN32 && originalMode !== 384) {
+        await handle.chmod(originalMode).catch(() => {});
+      }
+      await handle.close();
+      closed2 = true;
+      throwIfAborted(options?.signal);
+      await retryWindowsAsync(() => rename2(tmpAbs, targetAbs), options?.signal);
+    } catch (error) {
+      if (!closed2)
+        await handle.close().catch(() => {});
+      await unlink(tmpAbs).catch(() => {});
+      throw error;
+    }
     return { path: toWirePath(cwd, abs), absPath: abs, size: size2 };
   } catch (error) {
     throw mapErrno(error, "Failed to save file");
   }
 }
-function createUserEntry(cwd, rawDir, rawName, kind) {
+async function createUserEntry(cwd, rawDir, rawName, kind, options) {
   try {
+    throwIfAborted(options?.signal);
     const baseAbs = resolveUserPath(cwd, rawDir);
     if (baseAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot create at machine root");
-    const baseStat = statSync3(baseAbs);
+    const baseStat = await stat(baseAbs);
     if (!baseStat.isDirectory())
       throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
     const segments = parseNestedRelativeName(rawName);
     const targetAbs = join29(baseAbs, ...segments);
-    if (lstatSync19(targetAbs, { throwIfNoEntry: false }))
+    if (await lstatOptional(targetAbs))
       throw new UserFileError("exists", `Already exists: ${rawName}`, 409);
+    throwIfAborted(options?.signal);
+    if (segments.length > 1) {
+      await mkdir(dirname19(targetAbs), { recursive: true });
+    }
     if (kind === "dir") {
-      mkdirSync5(targetAbs, { recursive: true });
+      await mkdir(targetAbs);
     } else {
-      mkdirSync5(dirname19(targetAbs), { recursive: true });
-      writeFileSync5(targetAbs, "", { flag: "wx" });
+      await writeFile(targetAbs, "", { flag: "wx" });
     }
     return {
       path: toWirePath(cwd, targetAbs),
@@ -18573,30 +18896,225 @@ function createUserEntry(cwd, rawDir, rawName, kind) {
     throw mapErrno(error, "Failed to create entry");
   }
 }
-function renameUserEntry(cwd, rawPath, rawNewName) {
+async function renameUserEntry(cwd, rawPath, rawNewName, options) {
   try {
+    throwIfAborted(options?.signal);
     if (isProtectedRoot(rawPath))
       throw new UserFileError("protected", `Cannot rename: ${rawPath}`);
     const srcAbs = resolveUserPath(cwd, rawPath);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot rename: ${srcAbs}`);
-    const srcStat = lstatSync19(srcAbs);
+    const srcStat = await lstat2(srcAbs);
     const name = validateSegment(rawNewName);
     const destAbs = join29(dirname19(srcAbs), name);
     if (destAbs === srcAbs)
       return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name };
-    const existing = lstatSync19(destAbs, { throwIfNoEntry: false });
+    const existing = await lstatOptional(destAbs);
     const isCaseOnlyRename = existing !== undefined && existing.dev === srcStat.dev && existing.ino === srcStat.ino && destAbs.toLowerCase() === srcAbs.toLowerCase();
     if (existing && !isCaseOnlyRename)
       throw new UserFileError("exists", `Already exists: ${name}`, 409);
-    renameSync5(srcAbs, destAbs);
+    throwIfAborted(options?.signal);
+    await retryWindowsAsync(() => rename2(srcAbs, destAbs), options?.signal);
     return { path: toWirePath(cwd, destAbs), absPath: destAbs, name };
   } catch (error) {
     throw mapErrno(error, "Failed to rename entry");
   }
 }
-function dedupeCopyDest(dest) {
-  if (!lstatSync19(dest, { throwIfNoEntry: false }))
+async function copySymlinkVerbatim(src, dest) {
+  const linkTarget = await readlink2(src);
+  if (!IS_WIN32) {
+    await symlink(linkTarget, dest);
+    return;
+  }
+  let type = "file";
+  try {
+    if ((await stat(src)).isDirectory())
+      type = "dir";
+  } catch {}
+  await symlink(linkTarget, dest, type);
+}
+async function removeTreeAsync(targetAbs, options) {
+  throwIfAborted(options?.signal);
+  const rootStat = await lstat2(targetAbs);
+  if (!rootStat.isDirectory()) {
+    if (IS_WIN32 && rootStat.isSymbolicLink()) {
+      try {
+        await retryWindowsAsync(() => unlink(targetAbs), options?.signal);
+      } catch (error) {
+        const code2 = error?.code;
+        if (code2 === "EPERM" || code2 === "EISDIR") {
+          await retryWindowsAsync(() => rmdir(targetAbs), options?.signal);
+        } else {
+          throw error;
+        }
+      }
+      return;
+    }
+    await retryWindowsAsync(() => unlink(targetAbs), options?.signal);
+    return;
+  }
+  const budget = createTurnBudget(options);
+  const stack = [
+    { dir: targetAbs, expanded: false }
+  ];
+  while (stack.length > 0) {
+    throwIfAborted(options?.signal);
+    const frame = stack[stack.length - 1];
+    if (frame.expanded) {
+      stack.pop();
+      await retryWindowsAsync(() => rmdir(frame.dir), options?.signal);
+      options?.onProgress?.();
+      continue;
+    }
+    frame.expanded = true;
+    const dirents = await readdir2(frame.dir, { withFileTypes: true });
+    options?.onProgress?.();
+    const filesToUnlink = [];
+    const subDirs = [];
+    for (const d of dirents) {
+      await budget.tick();
+      const childAbs = join29(frame.dir, String(d.name));
+      if (direntHasKnownType(d)) {
+        if (d.isDirectory() && !d.isSymbolicLink())
+          subDirs.push(childAbs);
+        else
+          filesToUnlink.push(childAbs);
+      } else {
+        const st = await lstat2(childAbs);
+        if (st.isDirectory() && !st.isSymbolicLink())
+          subDirs.push(childAbs);
+        else
+          filesToUnlink.push(childAbs);
+      }
+    }
+    if (filesToUnlink.length > 0) {
+      await runBounded(filesToUnlink, TREE_IO_CONCURRENCY, async (filePath) => {
+        options?.onProgress?.();
+        if (IS_WIN32) {
+          try {
+            await retryWindowsAsync(() => unlink(filePath), options?.signal);
+          } catch (error) {
+            const code2 = error?.code;
+            if (code2 === "EPERM" || code2 === "EISDIR") {
+              await retryWindowsAsync(() => rmdir(filePath), options?.signal);
+            } else {
+              throw error;
+            }
+          }
+        } else {
+          await unlink(filePath);
+        }
+      }, options?.signal);
+    }
+    for (let i = subDirs.length - 1;i >= 0; i--) {
+      stack.push({ dir: subDirs[i], expanded: false });
+    }
+  }
+}
+
+class RootCollisionError extends Error {
+  code = "EEXIST";
+  constructor(message2) {
+    super(message2);
+    this.name = "RootCollisionError";
+  }
+}
+async function copyTreeAsync(srcAbs, destAbs, options) {
+  throwIfAborted(options?.signal);
+  const rootStat = await lstat2(srcAbs);
+  if (rootStat.isSymbolicLink()) {
+    try {
+      await copySymlinkVerbatim(srcAbs, destAbs);
+    } catch (error) {
+      if (error?.code === "EEXIST") {
+        throw new RootCollisionError(`Already exists: ${destAbs}`);
+      }
+      throw error;
+    }
+    return;
+  }
+  if (rootStat.isFile()) {
+    try {
+      await copyFile(srcAbs, destAbs, constants10.COPYFILE_EXCL);
+    } catch (error) {
+      if (error?.code === "EEXIST") {
+        throw new RootCollisionError(`Already exists: ${destAbs}`);
+      }
+      throw error;
+    }
+    return;
+  }
+  if (!rootStat.isDirectory()) {
+    throw new UserFileError("io", `Cannot copy special file: ${basename5(srcAbs)}`, 400);
+  }
+  const rootMode = rootStat.mode & 511;
+  const writableRootMode = rootMode | 448;
+  try {
+    await mkdir(destAbs, IS_WIN32 ? undefined : { mode: writableRootMode });
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      throw new RootCollisionError(`Already exists: ${destAbs}`);
+    }
+    throw error;
+  }
+  const budget = createTurnBudget(options);
+  const dirQueue = [
+    { srcDir: srcAbs, destDir: destAbs }
+  ];
+  const postChmod = [];
+  if (!IS_WIN32 && rootMode !== writableRootMode) {
+    postChmod.push({ dir: destAbs, mode: rootMode });
+  }
+  try {
+    let head = 0;
+    while (head < dirQueue.length) {
+      throwIfAborted(options?.signal);
+      const { srcDir, destDir } = dirQueue[head++];
+      const dirents = await readdir2(srcDir, { withFileTypes: true });
+      options?.onProgress?.();
+      await runBounded(dirents, TREE_IO_CONCURRENCY, async (d) => {
+        await budget.tick();
+        const name = String(d.name);
+        const childSrc = join29(srcDir, name);
+        const childDest = join29(destDir, name);
+        const childStat = await lstat2(childSrc);
+        if (childStat.isSymbolicLink()) {
+          await copySymlinkVerbatim(childSrc, childDest);
+          return;
+        }
+        if (childStat.isDirectory()) {
+          const mode = childStat.mode & 511;
+          const writableMode = mode | 448;
+          await mkdir(childDest, IS_WIN32 ? undefined : { mode: writableMode });
+          dirQueue.push({ srcDir: childSrc, destDir: childDest });
+          if (!IS_WIN32 && mode !== writableMode) {
+            postChmod.push({ dir: childDest, mode });
+          }
+          return;
+        }
+        if (childStat.isFile()) {
+          await copyFile(childSrc, childDest, constants10.COPYFILE_EXCL);
+          return;
+        }
+        throw new UserFileError("io", `Cannot copy special file: ${name}`, 400);
+      }, options?.signal);
+    }
+    throwIfAborted(options?.signal);
+    for (let i = postChmod.length - 1;i >= 0; i--) {
+      const item = postChmod[i];
+      await chmod(item.dir, item.mode).catch(() => {});
+    }
+  } catch (error) {
+    for (const item of postChmod) {
+      await chmod(item.dir, item.mode | 448).catch(() => {});
+    }
+    await removeTreeAsync(destAbs).catch(() => {});
+    throw error;
+  }
+}
+async function dedupeCopyDest(dest, signal) {
+  throwIfAborted(signal);
+  if (!await lstatOptional(dest))
     return dest;
   const dir = dirname19(dest);
   const base = basename5(dest);
@@ -18604,63 +19122,71 @@ function dedupeCopyDest(dest) {
   const stem = ext && base !== ext ? base.slice(0, -ext.length) : base;
   const suffix = ext && base !== ext ? ext : "";
   for (let i = 1;i < 1000; i++) {
+    throwIfAborted(signal);
     const candidate = join29(dir, `${stem} copy${i === 1 ? "" : ` ${i}`}${suffix}`);
-    if (!lstatSync19(candidate, { throwIfNoEntry: false }))
+    if (!await lstatOptional(candidate))
       return candidate;
   }
-  return join29(dir, `${stem} copy ${Date.now()}${suffix}`);
+  return join29(dir, `${stem} copy ${Date.now()}-${randomUUID14().slice(0, 6)}${suffix}`);
 }
-function copyUserEntry(cwd, rawSrc, rawDestDir, move = false) {
+async function copyUserEntry(cwd, rawSrc, rawDestDir, move = false, options) {
   try {
+    throwIfAborted(options?.signal);
     if (isProtectedRoot(rawSrc))
       throw new UserFileError("protected", `Cannot copy/move: ${rawSrc}`);
     const srcAbs = resolveUserPath(cwd, rawSrc);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot copy/move: ${srcAbs}`);
-    const srcStat = lstatSync19(srcAbs);
+    const srcStat = await lstat2(srcAbs);
     const destDirAbs = resolveUserPath(cwd, rawDestDir);
     if (destDirAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot target machine root");
-    if (!statSync3(destDirAbs).isDirectory())
+    if (!(await stat(destDirAbs)).isDirectory())
       throw new UserFileError("not-directory", `Target is not a directory: ${rawDestDir}`);
     const prefix = srcAbs.endsWith(sep7) ? srcAbs : `${srcAbs}${sep7}`;
     if (destDirAbs === srcAbs || destDirAbs.startsWith(prefix))
       throw new UserFileError("self-target", "Cannot copy or move a folder into itself");
     if (!srcStat.isSymbolicLink() && srcStat.isDirectory()) {
-      const realSrc = realpathSync12(srcAbs);
-      const realDest = realpathSync12(destDirAbs);
+      const [realSrc, realDest] = await Promise.all([
+        realpath(srcAbs),
+        realpath(destDirAbs)
+      ]);
       const realPrefix = realSrc.endsWith(sep7) ? realSrc : `${realSrc}${sep7}`;
       if (realDest === realSrc || realDest.startsWith(realPrefix))
         throw new UserFileError("self-target", "Cannot copy or move a folder into itself");
     }
+    throwIfAborted(options?.signal);
     const base = basename5(srcAbs);
     let destAbs = join29(destDirAbs, base);
     if (move) {
       if (destAbs === srcAbs)
         return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name: base };
-      if (lstatSync19(destAbs, { throwIfNoEntry: false }))
+      if (await lstatOptional(destAbs))
         throw new UserFileError("exists", `Already exists: ${base}`, 409);
       try {
-        renameSync5(srcAbs, destAbs);
+        await retryWindowsAsync(() => rename2(srcAbs, destAbs), options?.signal);
       } catch (err) {
         if (err.code !== "EXDEV")
           throw err;
-        cpSync(srcAbs, destAbs, {
-          recursive: true,
-          verbatimSymlinks: true,
-          force: false,
-          errorOnExist: true
+        await copyTreeAsync(srcAbs, destAbs, options);
+        await removeTreeAsync(srcAbs, {
+          signal: options?.cleanupSignal,
+          onProgress: options?.onProgress
         });
-        rmSync5(srcAbs, { recursive: true, force: true });
       }
     } else {
-      destAbs = dedupeCopyDest(destAbs);
-      cpSync(srcAbs, destAbs, {
-        recursive: true,
-        verbatimSymlinks: true,
-        force: false,
-        errorOnExist: true
-      });
+      for (let attempt2 = 0;attempt2 < COPY_DEDUPE_RETRIES; attempt2++) {
+        destAbs = await dedupeCopyDest(join29(destDirAbs, base), options?.signal);
+        try {
+          await copyTreeAsync(srcAbs, destAbs, options);
+          break;
+        } catch (err) {
+          if (err instanceof RootCollisionError && attempt2 < COPY_DEDUPE_RETRIES - 1) {
+            continue;
+          }
+          throw err;
+        }
+      }
     }
     return {
       path: toWirePath(cwd, destAbs),
@@ -18671,52 +19197,71 @@ function copyUserEntry(cwd, rawSrc, rawDestDir, move = false) {
     throw mapErrno(error, move ? "Failed to move entry" : "Failed to copy entry");
   }
 }
-function deleteUserEntry(cwd, rawPath) {
+async function deleteUserEntry(cwd, rawPath, options) {
   try {
+    throwIfAborted(options?.signal);
     if (!rawPath.trim() || isProtectedRoot(rawPath))
       throw new UserFileError("protected", `Cannot delete: ${rawPath}`);
     const srcAbs = resolveUserPath(cwd, rawPath);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot delete: ${srcAbs}`);
-    lstatSync19(srcAbs);
-    rmSync5(srcAbs, { recursive: true, force: false });
+    await removeTreeAsync(srcAbs, options);
     return { deleted: true, path: rawPath };
   } catch (error) {
     throw mapErrno(error, "Failed to delete entry");
   }
 }
-function prepareUploadTarget(cwd, rawDir, rawName) {
+async function prepareUploadTarget(cwd, rawDir, rawName, options) {
   try {
+    throwIfAborted(options?.signal);
     const dirAbs = resolveUserPath(cwd, rawDir);
     if (dirAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot upload to machine root");
-    mkdirSync5(dirAbs, { recursive: true });
-    if (!statSync3(dirAbs).isDirectory())
-      throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
     const name = validateSegment(rawName);
+    const existingDir = await lstatOptional(dirAbs);
+    if (existingDir) {
+      const dirStat = existingDir.isSymbolicLink() ? await stat(dirAbs) : existingDir;
+      if (!dirStat.isDirectory())
+        throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
+    } else {
+      await mkdir(dirAbs, { recursive: true });
+    }
     const destAbs = join29(dirAbs, name);
-    if (lstatSync19(destAbs, { throwIfNoEntry: false }))
+    if (await lstatOptional(destAbs))
       throw new UserFileError("exists", `Already exists: ${name}`, 409);
     return { destAbs, wirePath: toWirePath(cwd, destAbs), name };
   } catch (error) {
     throw mapErrno(error, "Failed to prepare upload");
   }
 }
-function resolveRawFile(cwd, rawPath) {
+async function openRawFile(cwd, rawPath, options) {
   try {
+    throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT)
       throw new UserFileError("not-file", "Not a file");
-    const st = statSync3(abs);
-    if (!st.isFile())
+    const preStat = await stat(abs);
+    if (!preStat.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
-    const name = basename5(abs) || "file";
-    return {
-      absPath: abs,
-      name,
-      size: st.size,
-      mimeType: mimeForFile(name)
-    };
+    throwIfAborted(options?.signal);
+    const handle = await open4(abs, "r");
+    try {
+      const st = await handle.stat();
+      if (!st.isFile())
+        throw new UserFileError("not-file", `Not a file: ${rawPath}`);
+      throwIfAborted(options?.signal);
+      const name = basename5(abs) || "file";
+      return {
+        handle,
+        absPath: abs,
+        name,
+        size: st.size,
+        mimeType: mimeForFile(name)
+      };
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
   } catch (error) {
     throw mapErrno(error, "Failed to open file");
   }
@@ -18726,6 +19271,78 @@ function resolveRawFile(cwd, rawPath) {
 var USER_FILES_PREFIX = "/workbench/v1/files/";
 var MAX_JSON_BODY_BYTES = 3 * 1024 * 1024;
 var MAX_CONTROL_JSON_BYTES = 64 * 1024;
+var DEFAULT_LANE_LIMITS = {
+  io: { maxActive: 24, maxQueue: 32 },
+  search: { maxActive: 4, maxQueue: 8 },
+  tree: { maxActive: 2, maxQueue: 8 }
+};
+
+class UserFilesLimiter {
+  lanes;
+  constructor(config) {
+    const makeLane = (lane) => ({
+      active: 0,
+      maxActive: Math.max(1, config?.[lane]?.maxActive ?? DEFAULT_LANE_LIMITS[lane].maxActive),
+      maxQueue: Math.max(0, config?.[lane]?.maxQueue ?? DEFAULT_LANE_LIMITS[lane].maxQueue),
+      waiters: []
+    });
+    this.lanes = {
+      io: makeLane("io"),
+      search: makeLane("search"),
+      tree: makeLane("tree")
+    };
+  }
+  async run(lane, signal, task) {
+    if (signal?.aborted) {
+      throw new UserFileError("aborted", "Operation aborted", 499);
+    }
+    const state = this.lanes[lane];
+    if (state.active < state.maxActive) {
+      state.active++;
+    } else {
+      if (state.waiters.length >= state.maxQueue) {
+        throw new UserFileError("capacity", "Too many concurrent file operations", 503);
+      }
+      await new Promise((resolveWait, rejectWait) => {
+        const entry = {
+          resolve: resolveWait,
+          reject: rejectWait,
+          cleanup: () => {
+            signal?.removeEventListener("abort", onAbort);
+          }
+        };
+        const onAbort = () => {
+          const idx = state.waiters.indexOf(entry);
+          if (idx >= 0)
+            state.waiters.splice(idx, 1);
+          entry.cleanup();
+          rejectWait(new UserFileError("aborted", "Operation aborted", 499));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        state.waiters.push(entry);
+      });
+    }
+    try {
+      return await task();
+    } finally {
+      const next = state.waiters.shift();
+      if (next) {
+        next.cleanup();
+        next.resolve();
+      } else {
+        state.active--;
+      }
+    }
+  }
+}
+var defaultLimiter = new UserFilesLimiter;
+function combineSignals(a, b) {
+  if (!a)
+    return b;
+  if (!b)
+    return a;
+  return AbortSignal.any([a, b]);
+}
 function jsonReply(res, status, payload) {
   if (res.destroyed || res.writableEnded)
     return;
@@ -18749,7 +19366,7 @@ function readJsonBody(req, limit, resetIdle, signal) {
       else
         resolveBody(value ?? {});
     };
-    const onAbort = () => done(new UserFileError("io", "Request aborted", 499));
+    const onAbort = () => done(new UserFileError("aborted", "Request aborted", 499));
     if (signal?.aborted)
       return onAbort();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -18776,7 +19393,7 @@ function readJsonBody(req, limit, resetIdle, signal) {
     });
     req.on("close", () => {
       if (!req.complete)
-        done(new UserFileError("io", "Request interrupted", 499));
+        done(new UserFileError("aborted", "Request interrupted", 499));
     });
     req.on("error", (err) => done(new UserFileError("io", err.message, 500)));
   });
@@ -18789,93 +19406,144 @@ function strField(body, key2, optional = false) {
     throw new UserFileError("invalid", `Missing or invalid field: ${key2}`);
   return v;
 }
-function streamRawFile(res, absPath, name, size2, mimeType, download, resetIdle, signal) {
-  return new Promise((resolveStream, rejectStream) => {
-    const stream = createReadStream(absPath);
+async function streamRawFile(res, file, download, resetIdle, signal) {
+  if (signal?.aborted || res.destroyed || res.writableEnded) {
+    await file.handle.close().catch(() => {});
+    return;
+  }
+  fixedHeaders(res);
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  res.statusCode = 200;
+  res.setHeader("Content-Type", file.mimeType);
+  res.setHeader("Content-Length", String(file.size));
+  if (download) {
+    const fallback = file.name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+    res.setHeader("Content-Disposition", `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+  }
+  if (file.size === 0) {
+    await file.handle.close().catch(() => {});
+    res.end();
+    return;
+  }
+  let stream;
+  try {
+    stream = file.handle.createReadStream({
+      start: 0,
+      end: file.size - 1,
+      autoClose: true
+    });
+  } catch (err) {
+    await file.handle.close().catch(() => {});
+    res.destroy();
+    throw new UserFileError("io", err.message || "Failed to stream file", 500);
+  }
+  await new Promise((resolveStream) => {
     let settled = false;
-    const finish = (err) => {
+    const settleAfterClose = () => {
+      if (stream.closed) {
+        resolveStream();
+      } else {
+        stream.once("close", () => resolveStream());
+        if (!stream.destroyed)
+          stream.destroy();
+      }
+    };
+    const finish = (destroyRes = false) => {
       if (settled)
         return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
-      stream.destroy();
-      if (err)
-        rejectStream(err);
-      else
-        resolveStream();
-    };
-    const onAbort = () => finish();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    stream.once("open", () => {
-      if (res.destroyed || res.writableEnded)
-        return finish();
-      fixedHeaders(res);
-      res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-      res.statusCode = 200;
-      res.setHeader("Content-Type", mimeType);
-      res.setHeader("Content-Length", String(size2));
-      if (download) {
-        const fallback = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-        res.setHeader("Content-Disposition", `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(name)}`);
-      }
-      stream.on("data", () => resetIdle?.());
-      stream.pipe(res);
-    });
-    stream.on("error", (err) => {
-      if (!res.headersSent)
-        finish(new UserFileError("io", err.message || "Failed to read file", 500));
-      else {
+      res.off("finish", onResFinish);
+      res.off("close", onResClose);
+      if (destroyRes && !res.destroyed)
         res.destroy();
-        finish();
-      }
-    });
-    res.on("finish", () => finish());
-    res.on("close", () => finish());
+      settleAfterClose();
+    };
+    const onAbort = () => finish(!res.writableEnded);
+    const onResFinish = () => finish(false);
+    const onResClose = () => finish(false);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    res.once("finish", onResFinish);
+    res.once("close", onResClose);
+    stream.on("data", () => resetIdle?.());
+    stream.on("error", () => finish(true));
+    stream.pipe(res);
   });
 }
-function streamUploadFile(req, destAbs, resetIdle, signal) {
-  return new Promise((resolveUpload, rejectUpload) => {
-    const contentLength = Number(req.headers["content-length"] ?? 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
-      rejectUpload(new UserFileError("oversize", `File exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB upload limit`, 413));
-      return;
-    }
-    if (signal?.aborted) {
-      rejectUpload(new UserFileError("io", "Upload aborted", 499));
-      return;
-    }
-    let fd;
-    try {
-      fd = openSync10(destAbs, constants10.O_WRONLY | constants10.O_CREAT | constants10.O_EXCL, 438);
-    } catch (err) {
-      const code2 = err.code;
-      if (code2 === "EEXIST") {
-        rejectUpload(new UserFileError("exists", "File already exists", 409));
-      } else {
-        rejectUpload(new UserFileError("io", err.message || "Upload open failed", 500));
+function guardUploadRequest(req) {
+  let reqError;
+  let interrupted = false;
+  const onError = (err) => {
+    reqError = err;
+  };
+  const onClose = () => {
+    if (!req.complete)
+      interrupted = true;
+  };
+  req.on("error", onError);
+  req.on("close", onClose);
+  return {
+    check() {
+      if (reqError) {
+        throw new UserFileError("io", reqError.message || "Upload failed", 500);
       }
-      return;
+      if (interrupted || req.destroyed && !req.complete) {
+        throw new UserFileError("aborted", "Upload interrupted", 499);
+      }
+    },
+    detach() {
+      req.off("error", onError);
+      req.off("close", onClose);
     }
-    let writer;
-    try {
-      writer = createWriteStream(destAbs, { fd, autoClose: true });
-    } catch (err) {
-      try {
-        closeSync10(fd);
-      } catch {}
-      try {
-        unlinkSync3(destAbs);
-      } catch {}
-      rejectUpload(new UserFileError("io", err.message || "Upload stream failed", 500));
-      return;
+  };
+}
+function assertUploadContentLength(req) {
+  const contentLength = Number(req.headers["content-length"] ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
+    throw new UserFileError("oversize", `File exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MiB upload limit`, 413);
+  }
+}
+async function streamUploadFile(req, destAbs, guard, resetIdle, signal) {
+  assertUploadContentLength(req);
+  if (signal?.aborted) {
+    throw new UserFileError("aborted", "Upload aborted", 499);
+  }
+  guard.check();
+  let handle;
+  try {
+    handle = await open5(destAbs, constants11.O_WRONLY | constants11.O_CREAT | constants11.O_EXCL, 438);
+  } catch (err) {
+    const code2 = err.code;
+    if (code2 === "EEXIST") {
+      throw new UserFileError("exists", "File already exists", 409);
     }
+    throw new UserFileError("io", err.message || "Upload open failed", 500);
+  }
+  try {
+    if (signal?.aborted) {
+      throw new UserFileError("aborted", "Upload aborted", 499);
+    }
+    guard.check();
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await unlink2(destAbs).catch(() => {});
+    throw err;
+  }
+  let writer;
+  try {
+    writer = handle.createWriteStream({ autoClose: true });
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await unlink2(destAbs).catch(() => {});
+    throw new UserFileError("io", err.message || "Upload stream failed", 500);
+  }
+  guard.detach();
+  return new Promise((resolveUpload, rejectUpload) => {
     let total = 0;
     let settled = false;
     let failed = false;
-    const unlinkOwned = () => {
-      try {
-        unlinkSync3(destAbs);
-      } catch {}
+    const cleanupPartial = (err) => {
+      unlink2(destAbs).catch(() => {}).finally(() => rejectUpload(err));
     };
     const done = (err) => {
       if (settled)
@@ -18886,20 +19554,18 @@ function streamUploadFile(req, destAbs, resetIdle, signal) {
         failed = true;
         req.unpipe(writer);
         if (writer.closed) {
-          unlinkOwned();
-          rejectUpload(err);
+          cleanupPartial(err);
         } else {
-          writer.once("close", () => {
-            unlinkOwned();
-            rejectUpload(err);
-          });
+          writer.once("close", () => cleanupPartial(err));
           writer.destroy();
         }
-      } else {
+      } else if (writer.closed) {
         resolveUpload(total);
+      } else {
+        writer.once("close", () => resolveUpload(total));
       }
     };
-    const onAbort = () => done(new UserFileError("io", "Upload aborted", 499));
+    const onAbort = () => done(new UserFileError("aborted", "Upload aborted", 499));
     signal?.addEventListener("abort", onAbort, { once: true });
     writer.on("error", (err) => {
       if (failed)
@@ -18917,7 +19583,7 @@ function streamUploadFile(req, destAbs, resetIdle, signal) {
     });
     req.on("close", () => {
       if (!req.complete)
-        done(new UserFileError("io", "Upload interrupted", 499));
+        done(new UserFileError("aborted", "Upload interrupted", 499));
     });
     req.on("error", (err) => done(new UserFileError("io", err.message || "Upload failed", 500)));
     req.pipe(writer);
@@ -18928,6 +19594,9 @@ async function handleUserFilesHttp(req, res, url, ctx) {
     return false;
   const action = url.pathname.slice(USER_FILES_PREFIX.length);
   const method = req.method ?? "";
+  const limiter = ctx.limiter ?? defaultLimiter;
+  const requestSignal = combineSignals(ctx.signal, ctx.shutdownSignal);
+  const op = { signal: requestSignal, onProgress: ctx.resetIdle };
   try {
     if (action === "meta" && method === "GET") {
       ctx.assertCurrent();
@@ -18944,7 +19613,7 @@ async function handleUserFilesHttp(req, res, url, ctx) {
     if (action === "list" && method === "GET") {
       const cwd = url.searchParams.get("cwd") ?? "";
       const path = url.searchParams.get("path") ?? "";
-      const listing = listUserFiles(cwd, path);
+      const listing = await limiter.run("io", requestSignal, () => listUserFiles(cwd, path, op));
       ctx.assertCurrent();
       jsonReply(res, 200, { kind: "ok", value: listing });
       return true;
@@ -18954,7 +19623,7 @@ async function handleUserFilesHttp(req, res, url, ctx) {
       const q = url.searchParams.get("q") ?? "";
       const scope = url.searchParams.get("scope") ?? "";
       const hidden = url.searchParams.get("hidden") === "1";
-      const result = searchUserFiles(cwd, q, scope, hidden);
+      const result = await limiter.run("search", requestSignal, () => searchUserFiles(cwd, q, scope, hidden, op));
       ctx.assertCurrent();
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
@@ -18962,7 +19631,7 @@ async function handleUserFilesHttp(req, res, url, ctx) {
     if (action === "read" && method === "GET") {
       const cwd = url.searchParams.get("cwd") ?? "";
       const path = url.searchParams.get("path") ?? "";
-      const result = readUserFile(cwd, path);
+      const result = await limiter.run("io", requestSignal, () => readUserFile(cwd, path, op));
       ctx.assertCurrent();
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
@@ -18971,66 +19640,104 @@ async function handleUserFilesHttp(req, res, url, ctx) {
       const cwd = url.searchParams.get("cwd") ?? "";
       const path = url.searchParams.get("path") ?? "";
       const download = url.searchParams.get("download") === "1";
-      const info = resolveRawFile(cwd, path);
-      ctx.assertCurrent();
-      await streamRawFile(res, info.absPath, info.name, info.size, info.mimeType, download, ctx.resetIdle, ctx.signal);
+      await limiter.run("io", requestSignal, async () => {
+        const file = await openRawFile(cwd, path, op);
+        try {
+          ctx.assertCurrent();
+        } catch (error) {
+          await file.handle.close().catch(() => {});
+          throw error;
+        }
+        await streamRawFile(res, file, download, ctx.resetIdle, requestSignal);
+      });
       return true;
     }
     if (action === "write" && method === "POST") {
-      const body = await readJsonBody(req, MAX_JSON_BODY_BYTES, ctx.resetIdle, ctx.signal);
+      const body = await readJsonBody(req, MAX_JSON_BODY_BYTES, ctx.resetIdle, requestSignal);
       ctx.assertCurrent();
-      const result = writeUserFile(strField(body, "cwd", true), strField(body, "path"), strField(body, "text"));
+      const cwd = strField(body, "cwd", true);
+      const path = strField(body, "path");
+      const text2 = strField(body, "text");
+      const result = await limiter.run("io", requestSignal, () => writeUserFile(cwd, path, text2, op));
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
     }
     if (action === "create" && method === "POST") {
-      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, ctx.signal);
+      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, requestSignal);
       ctx.assertCurrent();
       const kind = strField(body, "kind");
       if (kind !== "file" && kind !== "dir")
         throw new UserFileError("invalid", "Invalid kind");
-      const result = createUserEntry(strField(body, "cwd", true), strField(body, "dir", true), strField(body, "name"), kind);
+      const cwd = strField(body, "cwd", true);
+      const dir = strField(body, "dir", true);
+      const name = strField(body, "name");
+      const result = await limiter.run("io", requestSignal, () => createUserEntry(cwd, dir, name, kind, op));
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
     }
     if (action === "rename" && method === "POST") {
-      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, ctx.signal);
+      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, requestSignal);
       ctx.assertCurrent();
-      const result = renameUserEntry(strField(body, "cwd", true), strField(body, "path"), strField(body, "newName"));
+      const cwd = strField(body, "cwd", true);
+      const path = strField(body, "path");
+      const newName = strField(body, "newName");
+      const result = await limiter.run("io", requestSignal, () => renameUserEntry(cwd, path, newName, op));
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
     }
     if (action === "copy" && method === "POST") {
-      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, ctx.signal);
+      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, requestSignal);
       ctx.assertCurrent();
       const move = body.move === true;
-      const result = copyUserEntry(strField(body, "cwd", true), strField(body, "src"), strField(body, "destDir", true), move);
+      const cwd = strField(body, "cwd", true);
+      const src = strField(body, "src");
+      const destDir = strField(body, "destDir", true);
+      const result = await limiter.run("tree", requestSignal, () => copyUserEntry(cwd, src, destDir, move, {
+        signal: requestSignal,
+        cleanupSignal: ctx.shutdownSignal,
+        onProgress: ctx.resetIdle
+      }));
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
     }
     if (action === "delete" && method === "POST") {
-      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, ctx.signal);
+      const body = await readJsonBody(req, MAX_CONTROL_JSON_BYTES, ctx.resetIdle, requestSignal);
       ctx.assertCurrent();
-      const result = deleteUserEntry(strField(body, "cwd", true), strField(body, "path"));
+      const cwd = strField(body, "cwd", true);
+      const path = strField(body, "path");
+      const result = await limiter.run("tree", requestSignal, () => {
+        ctx.assertCurrent();
+        return deleteUserEntry(cwd, path, {
+          signal: ctx.shutdownSignal,
+          onProgress: ctx.resetIdle
+        });
+      });
       jsonReply(res, 200, { kind: "ok", value: result });
       return true;
     }
     if (action === "upload" && method === "POST") {
+      assertUploadContentLength(req);
+      const guard = guardUploadRequest(req);
       const cwd = url.searchParams.get("cwd") ?? "";
       const dir = url.searchParams.get("dir") ?? "";
       const name = url.searchParams.get("name") ?? "";
-      const target = prepareUploadTarget(cwd, dir, name);
-      ctx.assertCurrent();
-      const size2 = await streamUploadFile(req, target.destAbs, ctx.resetIdle, ctx.signal);
-      jsonReply(res, 200, {
-        kind: "ok",
-        value: {
-          path: target.wirePath,
-          absPath: target.destAbs,
-          name: target.name,
-          size: size2
-        }
-      });
+      try {
+        const uploaded = await limiter.run("io", requestSignal, async () => {
+          guard.check();
+          const target = await prepareUploadTarget(cwd, dir, name, op);
+          ctx.assertCurrent();
+          const size2 = await streamUploadFile(req, target.destAbs, guard, ctx.resetIdle, requestSignal);
+          return {
+            path: target.wirePath,
+            absPath: target.destAbs,
+            name: target.name,
+            size: size2
+          };
+        });
+        jsonReply(res, 200, { kind: "ok", value: uploaded });
+      } finally {
+        guard.detach();
+      }
       return true;
     }
     jsonReply(res, 404, {
@@ -19140,6 +19847,8 @@ class ServiceHttpServer {
       unavailable();
     return this.configuration;
   }
+  userFiles = new UserFilesLimiter;
+  shutdown = new AbortController;
   heartbeat;
   constructor(options) {
     this.policy = decodeHttpPolicy(options.policy);
@@ -19291,6 +20000,7 @@ Content-Length: 0\r
   }
   async closeTransport() {
     this.stopped = true;
+    this.shutdown.abort();
     this.quiesce();
     clearInterval(this.heartbeat);
     this.unRevoke?.();
@@ -19429,7 +20139,7 @@ Content-Length: 0\r
         if (!this.accepting)
           unavailable();
         try {
-          this.options.auth.authenticate(boundary, randomUUID14(), false);
+          this.options.auth.authenticate(boundary, randomUUID15(), false);
         } catch (e) {
           if (e instanceof ContractError && e.code === "unauthenticated")
             return this.unauthorized(res, boundary, url);
@@ -19447,7 +20157,7 @@ Content-Length: 0\r
       if (!this.accepting)
         unavailable();
       if (url.pathname.startsWith(USER_FILES_PREFIX)) {
-        const caller2 = this.options.auth.authenticate(boundary, randomUUID14(), req.method === "POST");
+        const caller2 = this.options.auth.authenticate(boundary, randomUUID15(), req.method === "POST");
         this.requests.add(abort);
         await handleUserFilesHttp(req, res, url, {
           csrf: this.options.auth.csrf,
@@ -19457,12 +20167,14 @@ Content-Length: 0\r
               unavailable();
           },
           resetIdle,
-          signal: abort.signal
+          signal: abort.signal,
+          shutdownSignal: this.shutdown.signal,
+          limiter: this.userFiles
         });
         return;
       }
       const route = readRoute(target, req.method ?? "");
-      const attachmentId = boundary.headers.get("x-cadence-attachment") ?? randomUUID14();
+      const attachmentId = boundary.headers.get("x-cadence-attachment") ?? randomUUID15();
       const historyBody = route?.source === "body" && retainedHistoryBody(route.operation) && boundary.headers.has(HISTORY_CSRF_HEADER);
       const caller = this.options.auth.authenticate(boundary, attachmentId, historyBody ? "retained-history" : route?.source === "body");
       if (boundary.headers.has(HISTORY_CSRF_HEADER) && !historyBody)
@@ -19642,7 +20354,7 @@ Content-Length: 0\r
     ].includes(operation ?? ""))
       throw new ContractError("invalid");
     const write2 = !["status", "diagnose", "activity"].includes(operation ?? "");
-    const caller = this.options.auth.authenticate(boundary, randomUUID14(), write2);
+    const caller = this.options.auth.authenticate(boundary, randomUUID15(), write2);
     if (caller.authority !== "local")
       throw new ContractError("forbidden");
     if (req.method !== (write2 ? "POST" : "GET"))
@@ -20277,7 +20989,7 @@ async function createGateway(value, hostUrl, source) {
   const input = decodeGatewayInput(value), store = new GatewayStore(input.serverConfig, input.stateHome);
   const web = loadWebAssets(source?.webDirectory);
   const build2 = {
-    contractHash: "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620",
+    contractHash: "5e8470c547ac5d0dcf6ebfca8df90ff9f4597d323b214dd684976fbb53347a99",
     assets: {
       sourceHash: web.manifest.sourceHash,
       contractHash: web.manifest.contractHash,
@@ -20297,6 +21009,8 @@ async function createGateway(value, hostUrl, source) {
   const MAX_CONCURRENT_PREPARATIONS = 4;
   const MAX_SETTLED_PREP_FAILURES = 64;
   const connections = new Set, relays = new Set;
+  const userFiles = new UserFilesLimiter;
+  const shutdown = new AbortController;
   const inFlightPreparations = new Map;
   const settledPrepFailures = new Map;
   const projectPrepQueues = new Map;
@@ -20516,7 +21230,7 @@ Content-Length: 0\r
       current();
       assert();
       const job2 = {
-        id: randomUUID15(),
+        id: randomUUID16(),
         action,
         from: version,
         to,
@@ -20833,6 +21547,7 @@ Content-Length: 0\r
     if (stopping)
       return;
     accepting = false;
+    shutdown.abort();
     activity2.close();
     const previewsClosed = modelPreviews.close();
     previewsClosed.catch(() => {});
@@ -21005,7 +21720,7 @@ Content-Length: 0\r
       }
       if (raw === "/" && req.method === "GET") {
         try {
-          auth.authenticate(boundary, randomUUID15(), false);
+          auth.authenticate(boundary, randomUUID16(), false);
         } catch (e) {
           if (e instanceof ContractError && e.code === "unauthenticated")
             return unauthorized(res, boundary, url);
@@ -21017,7 +21732,7 @@ Content-Length: 0\r
         return;
       }
       if (raw.startsWith("/local/v1/admin/")) {
-        const caller2 = auth.authenticate(boundary, randomUUID15(), req.method === "POST");
+        const caller2 = auth.authenticate(boundary, randomUUID16(), req.method === "POST");
         if (caller2.authority !== "local")
           throw new ContractError("forbidden");
         const operation = raw.slice("/local/v1/admin/".length);
@@ -21077,7 +21792,7 @@ Content-Length: 0\r
       if (boundary.headers.has("x-cadence-local"))
         throw new ContractError("forbidden");
       const project = target(raw);
-      const caller = auth.authenticate(boundary, randomUUID15(), !project && req.method === "POST");
+      const caller = auth.authenticate(boundary, randomUUID16(), !project && req.method === "POST");
       if (project) {
         const route2 = readRoute(project.tail, req.method ?? "");
         if (!route2)
@@ -21209,7 +21924,7 @@ Content-Length: 0\r
               if (route2.operation === "workspace" && incoming.statusCode === 200 && incoming.headers[HISTORY_CSRF_HEADER] !== undefined) {
                 const owner = decodeId(incoming.headers[HISTORY_CSRF_HEADER]);
                 if (b.history?.owner !== owner)
-                  b.history = { owner, browser: randomUUID15() };
+                  b.history = { owner, browser: randomUUID16() };
                 res.setHeader(HISTORY_CSRF_HEADER, b.history.browser);
               }
             } catch {
@@ -21330,10 +22045,12 @@ Content-Length: 0\r
       }
       if (url.pathname.startsWith(USER_FILES_PREFIX)) {
         const abort = new AbortController;
+        const cancel = () => abort.abort();
         const onClose = () => {
           if (!res.writableEnded)
             abort.abort();
         };
+        relays.add(cancel);
         res.once("close", onClose);
         try {
           await handleUserFilesHttp(req, res, url, {
@@ -21342,9 +22059,12 @@ Content-Length: 0\r
               auth.current(caller);
               assert();
             },
-            signal: abort.signal
+            signal: abort.signal,
+            shutdownSignal: shutdown.signal,
+            limiter: userFiles
           });
         } finally {
+          relays.delete(cancel);
           res.off("close", onClose);
         }
         return;
@@ -21450,7 +22170,7 @@ Content-Length: 0\r
         assertRequestTarget(raw);
         if (boundary.headers.has("x-cadence-local"))
           throw new ContractError("forbidden");
-        const caller = auth.authenticate(boundary, randomUUID15(), false, true), t = target(raw);
+        const caller = auth.authenticate(boundary, randomUUID16(), false, true), t = target(raw);
         if (req.method !== "GET" || !t)
           throw new ContractError("invalid");
         const url = new URL(t.tail, endpoint2), attachment = decodeId(url.searchParams.get("attachment"));
@@ -21526,8 +22246,8 @@ Content-Length: 0\r
 
 // src/service/host.ts
 import { spawn as spawn7 } from "node:child_process";
-import { lstatSync as lstatSync32, opendirSync as opendirSync18 } from "node:fs";
-import { join as join49 } from "node:path";
+import { lstatSync as lstatSync31, opendirSync as opendirSync18 } from "node:fs";
+import { join as join48 } from "node:path";
 import { fileURLToPath as fileURLToPath8 } from "node:url";
 
 // src/agent-registry.ts
@@ -21574,7 +22294,7 @@ function scopedSnapshot(source, scope) {
 }
 
 class HistoryLive {
-  writer;
+  history;
   projection;
   viewers = new Set;
   rings = new Map;
@@ -21583,8 +22303,8 @@ class HistoryLive {
   closed = false;
   detach;
   detachSnapshots;
-  constructor(writer, projection) {
-    this.writer = writer;
+  constructor(history, projection) {
+    this.history = history;
     this.projection = projection;
     this.detachSnapshots = projection.observeSnapshots((snapshot) => {
       for (const viewer of this.viewers)
@@ -21593,7 +22313,7 @@ class HistoryLive {
           viewer.seq = snapshot.committedSeq;
         }
     });
-    this.detach = writer.subscribeCommitted((notice) => {
+    this.detach = history.subscribeCommitted((notice) => {
       if (this.closed)
         return;
       if (notice.gap)
@@ -21622,10 +22342,10 @@ class HistoryLive {
     const scope = decodeScope(input), session = this.projection.environment.session();
     return decodeLiveEvent({
       kind: "heartbeat",
-      storeId: this.writer.files.format.storeId,
+      storeId: this.history.files.format.storeId,
       epoch: session.epoch,
       scope,
-      committedSeq: this.writer.committedSeq
+      committedSeq: this.history.committedSeq
     });
   };
   subscribe = (input, callback) => {
@@ -21634,7 +22354,7 @@ class HistoryLive {
     const scope = decodeScope(input), viewer = {
       scope,
       callback,
-      seq: this.writer.committedSeq,
+      seq: this.history.committedSeq,
       closed: false,
       queue: [],
       bytes: 0,
@@ -21805,11 +22525,11 @@ class HistoryLive {
 
 // src/history/navigation.ts
 import { createHash as createHash19 } from "node:crypto";
-import { lstatSync as lstatSync21 } from "node:fs";
+import { lstatSync as lstatSync20 } from "node:fs";
 import { dirname as dirname21, join as join31 } from "node:path";
 
 // src/history/index-tree.ts
-import { lstatSync as lstatSync20 } from "node:fs";
+import { lstatSync as lstatSync19 } from "node:fs";
 import { join as join30 } from "node:path";
 var MAX_NODE = 16 * 1024;
 var ACTIVE_KEY = "active";
@@ -21868,7 +22588,7 @@ class IndexTree {
       if (budget) {
         const path = this.path(id);
         budget.reserve(0);
-        const selected2 = lstatSync20(path).size;
+        const selected2 = lstatSync19(path).size;
         if (selected2 > MAX_NODE)
           throw new ContractError("receipt-inconclusive");
         bytes = readRange(this.files, path, 0, selected2, budget);
@@ -22176,14 +22896,6 @@ class OperationState {
     };
   }
 }
-function readOperationState(files, operationId) {
-  const state = new OperationState(operationId);
-  for (const batch of files.scan(emptyScan(), false, HistoryReadBudget.authority()))
-    for (const row of batch.rows)
-      state.apply(row, batch.marker.last);
-  return state;
-}
-
 class RunState {
   runId;
   command = null;
@@ -22669,7 +23381,7 @@ class HistoryNavigation {
   cacheBytes = 0;
   blocks = new Map;
   block(path, at2, size2, budget) {
-    const start = Math.floor(at2 / (1024 * 1024)) * 1024 * 1024, key2 = `${path}/${start}`, st = stamp3(lstatSync21(path));
+    const start = Math.floor(at2 / (1024 * 1024)) * 1024 * 1024, key2 = `${path}/${start}`, st = stamp3(lstatSync20(path));
     let old = this.blocks.get(key2);
     if (!old || old.budget !== budget || old.stamp !== st) {
       const bytes = readRange(this.files, path, start, Math.min(1024 * 1024, size2 - start), budget);
@@ -22806,7 +23518,7 @@ class HistoryNavigation {
     try {
       if (!this.files.files.directory(dirname21(path), false, budget.walks))
         return source ? structuredClone(source.value) : undefined;
-      const size2 = lstatSync21(path).size;
+      const size2 = lstatSync20(path).size;
       if (size2 > RECORD_BYTES)
         return source ? structuredClone(source.value) : undefined;
       return parseWireJson(readRange(this.files, path, 0, size2, budget).toString("utf8"), RECORD_BYTES);
@@ -22938,7 +23650,7 @@ class HistoryNavigation {
   }
   batch(p, budget) {
     const key2 = canonicalJson(p), cached = this.cache.get(key2), path = this.files.segmentPath(p.segment);
-    if (cached && cached.budget === budget && cached.stamp === stamp3(lstatSync21(path))) {
+    if (cached && cached.budget === budget && cached.stamp === stamp3(lstatSync20(path))) {
       this.validateBridge(cached.batch.rows, p, budget);
       this.rememberBoundary(p, cached.batch.navigationRoot, budget);
       return cached.batch;
@@ -22949,7 +23661,7 @@ class HistoryNavigation {
       if (cached.identity !== identity)
         bad2();
       cached.budget = budget;
-      cached.stamp = stamp3(lstatSync21(path));
+      cached.stamp = stamp3(lstatSync20(path));
       this.files.assertPublished(p.segment, p.offset + p.bytes, p.seq);
       this.validateBridge(cached.batch.rows, p, budget);
       this.rememberBoundary(p, cached.batch.navigationRoot, budget);
@@ -23000,7 +23712,7 @@ class HistoryNavigation {
         identity,
         batch,
         bytes: bytes.length,
-        stamp: stamp3(lstatSync21(path)),
+        stamp: stamp3(lstatSync20(path)),
         budget
       });
       this.cacheBytes += bytes.length;
@@ -23017,7 +23729,7 @@ class HistoryNavigation {
       const path = this.files.segmentPath(segment);
       let size2;
       try {
-        size2 = lstatSync21(path).size;
+        size2 = lstatSync20(path).size;
       } catch (e) {
         if (e instanceof Error && "code" in e && e.code === "ENOENT")
           return null;
@@ -23877,7 +24589,7 @@ function materializeEntity(s, sources) {
 }
 
 // src/history/export.ts
-import { createHash as createHash23, randomUUID as randomUUID16 } from "node:crypto";
+import { createHash as createHash23, randomUUID as randomUUID17 } from "node:crypto";
 import { readFileSync as readFileSync5 } from "node:fs";
 
 // src/history/search.ts
@@ -25738,7 +26450,7 @@ function aborted(signal) {
   if (signal.aborted)
     throw new ContractError("unavailable");
 }
-var yieldTurn = () => new Promise((resolve14) => setImmediate(resolve14));
+var yieldTurn2 = () => new Promise((resolve14) => setImmediate(resolve14));
 function* textChunks(text2) {
   const bytes = Buffer.from(text2);
   for (let at2 = 0;at2 < bytes.length; ) {
@@ -25791,7 +26503,7 @@ Coverage: ${canonicalJson(event.coverage)}
   }
 }
 async function* exportHistory(projection, input, signal) {
-  const request3 = decodeExportRequest(input), exportId = randomUUID16(), digest = createHash23("sha256");
+  const request3 = decodeExportRequest(input), exportId = randomUUID17(), digest = createHash23("sha256");
   let ordinal = 0, encodedBytes = 0, coverage = { ...COMPLETE, omissions: [] };
   const frame = (event) => {
     aborted(signal);
@@ -25835,7 +26547,7 @@ async function* exportHistory(projection, input, signal) {
           throw error;
       } else
         stalls2 = 0;
-      await yieldTurn();
+      await yieldTurn2();
     }
   }
   yield frame({
@@ -25852,17 +26564,17 @@ async function* exportHistory(projection, input, signal) {
   });
   const runs = new Map;
   let appliedRow;
-  const open4 = new Map;
+  const open6 = new Map;
   const consume = (item) => {
     if (item.kind === "record" || item.kind === "graph")
       return [item];
     if (item.kind === "end") {
-      const { detail, owner } = item, original = open4.get(detail.content.recordId);
+      const { detail, owner } = item, original = open6.get(detail.content.recordId);
       if (detail.content.bytes ? !original || original.bytes !== detail.content.bytes || original.content !== canonicalJson(detail.content) : original !== undefined)
         throw new ContractError("corrupt-selected");
       if ((original?.hash ?? createHash23("sha256")).digest("hex") !== detail.content.sha256)
         throw new ContractError("corrupt-selected");
-      open4.delete(detail.content.recordId);
+      open6.delete(detail.content.recordId);
       const events = [];
       if (!detail.content.bytes)
         events.push({
@@ -25894,16 +26606,16 @@ async function* exportHistory(projection, input, signal) {
       if (item.start !== 0 || length !== item.content.bytes || createHash23("sha256").update(item.text).digest("hex") !== item.content.sha256)
         throw new ContractError("corrupt-selected");
     } else {
-      let original = open4.get(item.content.recordId);
+      let original = open6.get(item.content.recordId);
       if (!original) {
-        if (item.start !== 0 || open4.size >= LIMITS.ownerQueueFrames)
+        if (item.start !== 0 || open6.size >= LIMITS.ownerQueueFrames)
           throw new ContractError("corrupt-selected");
         original = {
           bytes: 0,
           content: canonicalJson(item.content),
           hash: createHash23("sha256")
         };
-        open4.set(item.content.recordId, original);
+        open6.set(item.content.recordId, original);
       }
       if (original.bytes !== item.start || original.content !== canonicalJson(item.content))
         throw new ContractError("corrupt-selected");
@@ -25991,10 +26703,10 @@ async function* exportHistory(projection, input, signal) {
     }
     coverage = combineCoverage(coverage, scan.coverage);
     if (!finished)
-      await yieldTurn();
+      await yieldTurn2();
   }
   aborted(signal);
-  if (open4.size)
+  if (open6.size)
     throw new ContractError("corrupt-selected");
   for (const state of runs.values())
     for (const projectionRecord of projection.projectRun(state, request3.scope)) {
@@ -28105,29 +28817,29 @@ class HistoryReader {
   }
   coverage(snapshotSeq) {
     let coverage = { ...COMPLETE, omissions: [] };
-    const open4 = new Set;
+    const open6 = new Set;
     for (const row of this.rows(snapshotSeq)) {
       const v = row.value;
       if (v.kind !== "capture" && v.kind !== "owner")
         continue;
       for (const e of v.events) {
         if (e.kind === "capture" && e.value.event.kind === "detail-begin")
-          open4.add(`${v.link.runId}/${e.value.event.detailId}`);
+          open6.add(`${v.link.runId}/${e.value.event.detailId}`);
         if (e.kind === "owner" && e.value.kind === "content-begin")
-          open4.add(`${v.link.runId}/${e.value.detailId}`);
+          open6.add(`${v.link.runId}/${e.value.detailId}`);
         if (e.kind === "end") {
-          open4.delete(`${v.link.runId}/${e.detail.detailId}`);
+          open6.delete(`${v.link.runId}/${e.detail.detailId}`);
           coverage = combineCoverage(coverage, e.detail.coverage);
         }
         const observed = e.kind === "capture" ? captureCoverage(e.value.event) : null;
         if (observed)
           coverage = combineCoverage(coverage, observed);
       }
-      if (open4.size > LIMITS.dataFrames)
+      if (open6.size > LIMITS.dataFrames)
         throw new ContractError("capacity");
     }
     const state = this.inspect();
-    if (open4.size || state.committedSeq === snapshotSeq && state.tail)
+    if (open6.size || state.committedSeq === snapshotSeq && state.tail)
       coverage = combineCoverage(coverage, {
         ...COMPLETE,
         observed: "incomplete",
@@ -28546,734 +29258,153 @@ class HistoryReader {
 }
 
 // src/history/recovery.ts
-import { createHash as createHash30, randomUUID as randomUUID20 } from "node:crypto";
-import { lstatSync as lstatSync22, opendirSync as opendirSync11 } from "node:fs";
-import { join as join36, relative as relative9 } from "node:path";
+import { createHash as createHash27, randomUUID as randomUUID19 } from "node:crypto";
+import { lstatSync as lstatSync21, opendirSync as opendirSync11 } from "node:fs";
+import { join as join34, relative as relative8 } from "node:path";
 
-// src/history/writer.ts
-import { createHash as createHash29, randomUUID as randomUUID19 } from "node:crypto";
-import { join as join35 } from "node:path";
-
-// src/task-store.ts
-import { createHash as createHash27, randomUUID as randomUUID17 } from "node:crypto";
-import {
-  closeSync as closeSync11,
-  fsyncSync as fsyncSync4,
-  openSync as openSync11,
-  readdirSync as readdirSync5,
-  renameSync as renameSync6,
-  unlinkSync as unlinkSync4,
-  writeFileSync as writeFileSync6
-} from "node:fs";
-import { hostname as hostname8 } from "node:os";
+// src/history/retained.ts
+import { randomUUID as randomUUID18 } from "node:crypto";
 import { join as join33 } from "node:path";
-// src/task-types.ts
-var TASK_SCHEMA = "cadence-workflow-assistant/1";
-var MAX_RECORD_BYTES = 128 * 1024;
-function decodeCheck(value) {
-  if (!object(value) || !boundedString(value.name, 128) || !value.name.trim() || !boundedString(value.command, 4096) || !value.command.trim() || !Number.isInteger(value.timeoutMs) || Number(value.timeoutMs) < 100 || Number(value.timeoutMs) > 1200000)
-    throw new Error("Invalid check definition");
-  const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u;
-  if (controls.test(value.command) || controls.test(value.name) || /[\n\t]/u.test(value.name))
-    throw new Error("Check commands/names must be visibly representable in the terminal");
-  return {
-    name: value.name,
-    command: value.command,
-    timeoutMs: Number(value.timeoutMs)
-  };
-}
-function decodeTask(value) {
-  if (!object(value) || value.schema !== TASK_SCHEMA || typeof value.id !== "string" || !validId(value.id) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || typeof value.kind !== "string" || !["code", "research", "diagnosis"].includes(value.kind) || typeof value.phase !== "string" || ![
-    "planning",
-    "running",
-    "review",
-    "interrupted",
-    "failed",
-    "done"
-  ].includes(value.phase) || !boundedString(value.goal, 8192) || !value.goal.trim() || !boundedString(value.plan, 32768) || !boundedString(value.cwd, 4096) || !boundedString(value.result, 16384) || !boundedString(value.baseline, 16384) || !Array.isArray(value.checks) || value.checks.length > 32 || !Array.isArray(value.activity) || value.activity.length > 64)
-    throw new Error("Unknown or corrupt task record");
-  for (const check of value.checks) {
-    decodeCheck(check);
-    if (!object(check) || !boundedString(check.cwd, 4096) || !(check.exitCode === null || Number.isInteger(check.exitCode)) || typeof check.durationMs !== "number" || !Number.isFinite(check.durationMs) || check.durationMs < 0 || typeof check.status !== "string" || !["passed", "failed", "canceled", "stale"].includes(check.status) || !boundedString(check.fingerprint, 128) || check.log !== undefined && (typeof check.log !== "string" || !/^[a-f0-9-]+\.log$/.test(check.log)))
-      throw new Error("Corrupt check record");
-  }
-  for (const entry of value.activity) {
-    if (!object(entry) || !boundedString(entry.at, 64) || !boundedString(entry.text, 512))
-      throw new Error("Corrupt activity");
-  }
-  if (value.review !== undefined && (!object(value.review) || !boundedString(value.review.fingerprint, 128) || typeof value.review.outcome !== "string" || !["reviewed", "reviewed-with-issues"].includes(value.review.outcome)))
-    throw new Error("Corrupt review");
-  const allowed = new Set([
-    "schema",
-    "id",
-    "revision",
-    "kind",
-    "goal",
-    "plan",
-    "cwd",
-    "phase",
-    "result",
-    "baseline",
-    "checks",
-    "review",
-    "activity"
-  ]);
-  if (Object.keys(value).some((key3) => !allowed.has(key3)))
-    throw new Error("Unknown task fields");
-  return structuredClone(value);
-}
-
-// src/verification-diagnostics.ts
-function diagnosticText(value, maximum = 4096, secrets = []) {
-  maximum = Math.max(0, Math.floor(maximum));
-  let clean = value;
-  for (const secret of [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length))
-    clean = clean.split(secret).join("[redacted]");
-  clean = clean.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "").replace(/(Bearer\s+)\S+/gi, "$1[redacted]").replace(/((?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]").replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@");
-  if (Buffer.byteLength(clean) <= maximum)
-    return clean;
-  const marker2 = maximum >= 12 ? `
-[truncated]` : ".".repeat(maximum);
-  const bytes = Buffer.from(clean).subarray(0, Math.max(0, maximum - Buffer.byteLength(marker2)));
-  return bytes.toString("utf8").replace(/\ufffd$/, "") + marker2;
-}
-// src/task-store.ts
-function recordText(record3) {
-  return `${JSON.stringify(record3, null, 2)}
-`;
-}
-function contentIdentity(text2) {
-  return createHash27("sha256").update(text2).digest("hex");
-}
-function savedRecordIdentity(record3) {
-  return contentIdentity(recordText(record3));
-}
-
-class TaskStore extends CheckoutStore {
-  tasks;
-  constructor(root, stateHome = defaultStateHome()) {
-    super(root, stateHome);
-    this.tasks = join33(this.root, ".cadence", "assistant", "tasks");
-  }
-  recover(expected, acknowledgeEscapedProcesses) {
-    if (!acknowledgeEscapedProcesses || expected.host !== hostname8())
-      throw new Error("Recovery requires informed local-owner confirmation");
-    this.assertOwner(expected);
-    try {
-      process.kill(expected.pid, 0);
-    } catch (error) {
-      if (!object(error) || error.code !== "ESRCH")
-        throw new Error("Owner status unknown");
-      this.assertOwner(expected);
-      unlinkSync4(this.lockPath);
-      return;
-    }
-    throw new Error("Owner is live; stop it first");
-  }
-  load(id) {
-    return this.loadSnapshot(id)?.record;
-  }
-  loadSnapshot(id) {
-    if (!validId(id))
-      throw new Error("Invalid task id");
-    const directory2 = join33(this.tasks, id);
-    if (safeDirectory(directory2) && readdirSync5(directory2).some((name) => name !== "task.json"))
-      throw new Error("Unknown task directory content; preserved without reset");
-    const data2 = readBounded(join33(this.tasks, id, "task.json"), MAX_RECORD_BYTES);
-    if (!data2)
-      return;
-    const record3 = decodeTask(parseRecord(data2));
-    if (record3.id !== id)
-      throw new Error("Task identity mismatch");
-    return { record: record3, identity: contentIdentity(data2) };
-  }
-  list() {
-    if (!safeDirectory(this.tasks))
-      return [];
-    const entries3 = readdirSync5(this.tasks);
-    if (entries3.length > 1000)
-      throw new Error("Task listing limit exceeded");
-    return entries3.map((id) => {
-      const task = this.load(id);
-      if (!task)
-        throw new Error("Unknown task directory");
-      return task;
-    });
-  }
-  save(record3, expectedRevision, held, expectedIdentity) {
-    const next = decodeTask(record3);
-    if (next.revision !== expectedRevision + 1)
-      throw new Error("Revision conflict");
-    const text2 = recordText(next);
-    if (Buffer.byteLength(text2) > MAX_RECORD_BYTES)
-      throw new Error("Task record limit");
-    const lock = held ?? this.acquire();
-    if (lock.pid !== process.pid || lock.host !== hostname8())
-      throw new Error("Not the lock owner");
-    try {
-      this.assertOwner(lock);
-      const current2 = this.loadSnapshot(next.id);
-      if ((current2?.record.revision ?? 0) !== expectedRevision)
-        throw new Error("Revision conflict");
-      if (current2?.identity !== expectedIdentity)
-        throw new Error("Task content changed; reopen it");
-      const dir = join33(this.tasks, next.id);
-      safeDirectory(dir, true);
-      if (!current2 && readdirSync5(dir).length)
-        throw new Error("Unknown task directory");
-      const temporary = join33(dir, `task.${randomUUID17()}.tmp`);
-      const fd = openSync11(temporary, "wx", 384);
-      try {
-        writeFileSync6(fd, text2);
-        fsyncSync4(fd);
-      } finally {
-        closeSync11(fd);
-      }
-      this.assertOwner(lock);
-      const latest = readBounded(join33(dir, "task.json"), MAX_RECORD_BYTES);
-      if ((latest ? contentIdentity(latest) : undefined) !== expectedIdentity)
-        throw new Error("Task content changed; replacement preserved without overwrite");
-      retryWindowsFileOperation(() => renameSync6(temporary, join33(dir, "task.json")), () => {
-        this.assertOwner(lock);
-        const now = readBounded(join33(dir, "task.json"), MAX_RECORD_BYTES);
-        if ((now ? contentIdentity(now) : undefined) !== expectedIdentity)
-          throw new Error("Task content changed; replacement preserved without overwrite");
-      });
-      return next;
-    } finally {
-      if (!held)
-        this.release(lock);
-    }
-  }
-  checks() {
-    const data2 = readBounded(join33(this.root, ".cadence", "assistant", "config.json"), 32768);
-    if (!data2)
-      return [];
-    const value = parseRecord(data2);
-    if (!object(value) || value.schema !== TASK_CONFIG_SCHEMA || !Array.isArray(value.checks) || value.checks.length > 32 || Object.keys(value).some((key3) => !["schema", "checks"].includes(key3)))
-      throw new Error("Unknown check configuration");
-    const checks = value.checks.map(decodeCheck);
-    if (new Set(checks.map((check) => check.name)).size !== checks.length || checks.some((check) => check.name === "Manual command"))
-      throw new Error("Duplicate or reserved check name");
-    return checks;
-  }
-  readLog(name) {
-    if (!/^[a-f0-9-]{36}\.log$/.test(name))
-      throw new Error("Invalid diagnostic name");
-    this.inspectPrivateFile(join33(this.privateRoot, name), 65536);
-    const data2 = readBounded(join33(this.privateRoot, name), 65536);
-    return data2 ? diagnosticText(data2.toString("utf8"), 65536) : "Private diagnostic unavailable";
-  }
-  writeLog(lock, output) {
-    if (lock.pid !== process.pid || lock.host !== hostname8())
-      throw new Error("Not the lock owner");
-    this.assertOwner(lock);
-    const name = `${randomUUID17()}.log`;
-    writeFileSync6(join33(this.privateRoot, name), diagnosticText(output, 65536), {
-      flag: "wx",
-      mode: 384
-    });
-    return name;
-  }
-}
-var TASK_CONFIG_SCHEMA = "cadence-assistant-checks/1";
-var stores = new WeakMap;
-function legacyTaskStore(c) {
-  let store = stores.get(c);
-  if (!store) {
-    store = new TaskStore(c.store.root, c.stateHome);
-    stores.set(c, store);
-  }
-  return store;
-}
-
-// src/history/plans.ts
-import { createHash as createHash28, randomUUID as randomUUID18 } from "node:crypto";
-function assertPlanContent(plan, reference, secrets) {
-  text(plan, 32768);
-  const ref = decodeContentRef(reference);
-  if (ref.field !== "plan" || ref.bytes !== Buffer.byteLength(plan) || ref.sha256 !== createHash28("sha256").update(plan).digest("hex") || sanitizeText(plan, secrets) !== plan)
-    throw new ContractError("invalid");
-}
-function planRecording(plan, graph, operationId, epoch) {
-  const detailId = randomUUID18();
-  const input = {
-    link: { epoch, taskId: graph.taskId, runId: null, operationId },
-    observedMs: 0,
-    events: [
-      {
-        kind: "content-begin",
-        detailId,
-        owner: {
-          taskId: graph.taskId,
-          runId: null,
-          childRunId: null,
-          entity: {
-            kind: "task",
-            id: graph.taskId,
-            version: graph.planRevision
-          }
-        },
-        field: "plan",
-        encoding: "utf8"
-      }
-    ]
-  };
-  const bytes = Buffer.from(plan);
-  for (let at2 = 0;at2 < bytes.length; ) {
-    let end = Math.min(at2 + LIMITS.chunkBytes, bytes.length);
-    while (end < bytes.length && (bytes[end] & 192) === 128)
-      end--;
-    input.events.push({
-      kind: "content-chunk",
-      detailId,
-      text: bytes.subarray(at2, end).toString("utf8")
-    });
-    at2 = end;
-  }
-  input.events.push({
-    kind: "content-end",
-    detailId,
-    coverage: {
-      observed: "complete",
-      source: "complete",
-      redacted: false,
-      omissions: []
-    }
-  });
-  return input;
-}
-
-// src/history/publication.ts
-import {
-  closeSync as closeSync12,
-  constants as constants11,
-  fsyncSync as fsyncSync5,
-  openSync as openSync12,
-  realpathSync as realpathSync13
-} from "node:fs";
-import { dirname as dirname22, isAbsolute as isAbsolute15, join as join34, relative as relative8, sep as sep8 } from "node:path";
-function summary(text2, maximum, runId) {
-  const label2 = `[Cadence summary${runId ? `; run ${runId}` : ""}; retained history is separate]
-`;
-  const tail = `
-[summary clipped; retained history unchanged]`;
-  const bytes = Buffer.from(text2);
-  const room = maximum - Buffer.byteLength(label2);
-  if (bytes.length <= room)
-    return label2 + text2;
-  let end = room - Buffer.byteLength(tail);
-  while (end > 0 && (bytes[end] & 192) === 128)
-    end--;
-  return label2 + bytes.subarray(0, end).toString("utf8") + tail;
-}
-function publicationPhase(run) {
-  if (!run.settlement)
-    return "running";
-  switch (settlementOutcome(run.settlement)) {
-    case "completed":
-      return run.admission?.kind === "generate-plan" ? "planning" : "review";
-    case "failed":
-    case "blocked":
-      return "failed";
-    case "canceled":
-    case "timeout":
-    case "unknown":
-      return "interrupted";
-  }
-}
-function bad11() {
-  throw new ContractError("conflict");
-}
-function publicationRecord(store, reader, intent, link, run, request3, expected, facts, snapshotSeq) {
-  const identity = intent.identity;
-  if (identity.kind !== "action")
-    bad11();
-  const current2 = store.loadSnapshot(link.taskId);
-  if ((current2?.record.revision ?? 0) !== expected.revision || (current2?.identity ?? null) !== expected.identity)
-    bad11();
-  const action = identity.action;
-  if (action.kind === "create" !== !current2)
-    bad11();
-  let record3;
-  if (current2)
-    record3 = structuredClone(current2.record);
-  else {
-    if (action.kind !== "create" || !request3.cwd || store.list().length >= 1000)
-      bad11();
-    const cwd = realpathSync13(request3.cwd), within = relative8(store.root, cwd);
-    if (isAbsolute15(within) || within === ".." || within.startsWith(`..${sep8}`))
-      bad11();
-    record3 = {
-      schema: TASK_SCHEMA,
-      id: link.taskId,
-      revision: 0,
-      kind: action.taskKind,
-      goal: action.goal,
-      plan: "",
-      cwd,
-      phase: "planning",
-      result: "",
-      baseline: "",
-      checks: [],
-      activity: []
-    };
-  }
-  const retained = (ref, mode) => {
-    const detail = reader.selected({
-      storeId: reader.storeId,
-      scope: { kind: "task", id: link.taskId },
-      snapshotSeq,
-      query: null,
-      recordId: ref.recordId,
-      recordVersion: ref.version,
-      field: ref.field,
-      offset: 0
-    });
-    if (canonicalJson(detail.content) !== canonicalJson(ref) || detail.owner.runId !== link.runId)
-      bad11();
-    if (mode === "baseline") {
-      if (!facts.some(({ link: l, fact: f }) => l.taskId === link.taskId && l.runId === link.runId && f.kind === "changes" && f.stage === "before" && canonicalJson(f.content) === canonicalJson(ref)))
-        bad11();
-    } else if (!run || ![...run.children.values()].some((c) => c.completion?.recording.status === "committed" && canonicalJson(c.completion.recording.detail.content) === canonicalJson(ref)))
-      bad11();
-    let preview = "";
-    for (const part of reader.parts(detail, snapshotSeq))
-      if (Buffer.byteLength(preview) < 32768) {
-        let end = Math.min(part.bytes.length, 32768 - Buffer.byteLength(preview));
-        while (end > 0 && end < part.bytes.length && (part.bytes[end] & 192) === 128)
-          end--;
-        preview += part.bytes.subarray(0, end).toString("utf8");
-      }
-    return preview;
-  };
-  if (action.kind === "save-plan") {
-    const ref = action.graph.plan;
-    const detail = reader.selected({
-      storeId: reader.storeId,
-      scope: { kind: "task", id: link.taskId },
-      snapshotSeq,
-      query: null,
-      recordId: ref.recordId,
-      recordVersion: ref.version,
-      field: ref.field,
-      offset: 0
-    });
-    if (detail.origin.kind !== "owner" || detail.origin.id !== intent.operationId || detail.owner.runId !== null || detail.owner.childRunId !== null || detail.owner.entity.kind !== "task" || detail.owner.entity.id !== link.taskId || detail.owner.entity.version !== action.graph.planRevision || canonicalJson(detail.content) !== canonicalJson(ref) || ref.bytes > 32768)
-      bad11();
-    const bytes = Buffer.concat([...reader.parts(detail, snapshotSeq)].map((p) => p.bytes));
-    if (bytes.toString("utf8") !== action.plan)
-      bad11();
-    record3.plan = action.plan;
-    record3.phase = "planning";
-    delete record3.review;
-  }
-  if (run) {
-    record3.phase = publicationPhase(run);
-    delete record3.review;
-    let result = request3.result ? retained(request3.result, "result") : "";
-    if (!request3.result)
-      for (const child2 of run.children.values()) {
-        if (child2.completion?.recording.status === "committed") {
-          const text2 = retained(child2.completion.recording.detail.content, "result");
-          if (Buffer.byteLength(result) < 32768)
-            result += `Child ${child2.link.childRunId}
-${text2}
-`;
-        }
-      }
-    if (run.settlement)
-      result = `Execution: ${settlementOutcome(run.settlement)} (checks and human review are separate).
-${result}`;
-    if (run.admission?.kind === "generate-plan")
-      result = `Advisory plan proposal only; not saved or authorized for Start. Explicitly edit/accept and Save a plan before a separate Start.
-${result}`;
-    record3.result = summary(result, 16384, link.runId);
-    if (action.kind === "check" && run.check && run.settlement?.kind === "check") {
-      if (record3.checks.length >= 32)
-        bad11();
-      const s = run.settlement;
-      const fact = facts.findLast(({ link: l, fact: f }) => l.runId === link.runId && f.kind === "check-settled")?.fact;
-      if (fact?.kind !== "check-settled")
-        bad11();
-      record3.checks.push({
-        name: run.check.selection.name,
-        command: run.check.selection.command,
-        timeoutMs: run.check.selection.timeoutMs,
-        cwd: record3.cwd,
-        exitCode: s.native.exitCode,
-        durationMs: s.native.durationMs,
-        status: fact.status,
-        fingerprint: fact.after.identity
-      });
-    }
-  }
-  if (request3.baseline)
-    record3.baseline = summary(retained(request3.baseline, "baseline"), 16384, link.runId);
-  if (action.kind === "review") {
-    const reviewed = facts.findLast(({ link: l, fact: f }) => l.operationId === intent.operationId && f.kind === "review");
-    if (reviewed?.fact.kind !== "review")
-      bad11();
-    record3.phase = "done";
-    record3.review = {
-      fingerprint: reviewed.fact.changesIdentity,
-      outcome: reviewed.fact.outcome
-    };
-  }
-  record3.revision = expected.revision + 1;
-  record3.activity = [
-    ...record3.activity.slice(-63),
-    {
-      at: new Date().toISOString(),
-      text: `Cadence ${action.kind}${link.runId ? `; run ${link.runId}` : ""}; phase ${record3.phase}. History/check/review facts remain separate.`
-    }
-  ];
-  record3 = decodeTask(record3);
-  if (Buffer.byteLength(`${JSON.stringify(record3, null, 2)}
-`) > MAX_RECORD_BYTES)
-    throw new ContractError("capacity");
-  return record3;
-}
-function syncTaskPublication(store, taskId2) {
-  if (process.platform === "win32")
-    return;
-  for (let path = join34(store.tasks, taskId2);; path = dirname22(path)) {
-    if (!safeDirectory(path))
-      throw new ContractError("conflict");
-    const fd = openSync12(path, constants11.O_RDONLY | constants11.O_DIRECTORY);
-    try {
-      fsyncSync5(fd);
-    } finally {
-      closeSync12(fd);
-    }
-    if (path === store.root)
-      return;
-    if (dirname22(path) === path)
-      throw new ContractError("conflict");
-  }
-}
-
-// src/history/review.ts
-function reviewIssues(run, current2, code2, epoch) {
-  const issues = new Set;
-  if (!current2.observation.complete)
-    issues.add("incomplete-observation");
-  const projections = run.projections(epoch);
-  if (projections.some((p) => p.outcome !== "completed"))
-    issues.add("partial-results");
-  if (projections.some((p) => p.coverage.observed !== "complete" || p.coverage.source !== "complete" || p.coverage.omissions.length))
-    issues.add("recording-incomplete");
-  if (code2) {
-    if (current2.recordingIncomplete)
-      issues.add("recording-incomplete");
-    const recorded = current2.recorded ?? [];
-    if (!recorded.length || current2.checks.definitions.some((d) => d.status === "not-run"))
-      issues.add("unrun-checks");
-    const checks = [...current2.checks.definitions, ...recorded];
-    if (checks.some((c) => c.status === "stale"))
-      issues.add("stale-checks");
-    if (checks.some((c) => c.status === "failed" || c.status === "canceled"))
-      issues.add("failed-checks");
-  }
-  return [...issues].sort();
-}
-
-// src/history/writer.ts
 var failure = (uncertain) => ({
   status: "refused",
   durability: uncertain ? "uncertain" : "none",
   error: publicError("recording-exhausted", uncertain ? "uncertain" : "none")
 });
+function rowRunId(value, authOpen) {
+  return value.kind === "admission" ? value.intent.identity.kind === "action" ? value.intent.runId : null : value.kind === "auth-preparation" ? value.intent.runId : value.kind === "auth-settlement" ? authOpen.get(value.result.operationId)?.runId ?? null : value.kind === "launch" || value.kind === "settlement" || value.kind === "owner" || value.kind === "capture" ? value.link.runId : null;
+}
+function inspectHistoryQuarantine(files) {
+  const state = files.inspect();
+  let fenced = state.tail;
+  const unresolved = new Map;
+  const authOpen = new Map;
+  const unfinished = new Set;
+  const publications = new Set;
+  const metadata = new Set;
+  for (const batch of files.scan()) {
+    for (const row of batch.rows) {
+      const value = row.value;
+      if (value.kind === "recovery") {
+        unresolved.clear();
+        authOpen.clear();
+        unfinished.clear();
+        publications.clear();
+        metadata.clear();
+        fenced = false;
+      }
+      if (value.kind === "admission" && value.intent.identity.kind === "action") {
+        if (value.intent.runId === null)
+          metadata.add(value.intent.operationId);
+        if (value.intent.runId) {
+          if (unresolved.has(value.intent.runId) || unresolved.size >= LIMITS.episodes)
+            throw new ContractError("corrupt-selected");
+          unresolved.set(value.intent.runId, new RunState(value.intent.runId));
+        }
+      }
+      const runId = rowRunId(value, authOpen);
+      if (runId)
+        unresolved.get(runId)?.apply(row, batch.marker.last);
+      if (value.kind === "capture" || value.kind === "owner") {
+        for (const e of value.events) {
+          if (e.kind === "owner" && e.value.kind === "fact") {
+            if (e.value.fact.kind === "publication-intent")
+              publications.add(e.value.fact.publicationId);
+            if (e.value.fact.kind === "publication-settled") {
+              publications.delete(e.value.fact.publicationId);
+              if (e.value.fact.status === "published" && value.kind === "owner")
+                metadata.delete(value.link.operationId);
+            }
+          }
+          if (e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "publication-settled" && ["conflict", "uncertain"].includes(e.value.fact.status))
+            fenced = true;
+          if (e.kind === "capture" && e.value.event.kind === "detail-begin")
+            unfinished.add(`worker/${value.kind === "capture" ? value.link.childRunId : ""}/${e.value.event.detailId}`);
+          if (e.kind === "owner" && e.value.kind === "content-begin")
+            unfinished.add(`owner/${value.kind === "owner" ? value.link.operationId : ""}/${e.value.detailId}`);
+          if (e.kind === "end")
+            unfinished.delete(`${e.detail.origin.kind}/${e.detail.origin.id}/${e.detail.detailId}`);
+        }
+        if (unfinished.size > LIMITS.dataFrames)
+          throw new ContractError("capacity");
+      }
+      if (value.kind === "auth-preparation")
+        authOpen.set(value.intent.operationId, value.intent);
+      if (value.kind === "auth-settlement")
+        authOpen.delete(value.result.operationId);
+      if (value.kind === "settlement" && uncertainSettlement(value.completion))
+        fenced = true;
+    }
+    for (const [runId, run] of unresolved)
+      if (run.drained)
+        unresolved.delete(runId);
+  }
+  if (state.tail || unresolved.size || authOpen.size || unfinished.size || publications.size || metadata.size)
+    fenced = true;
+  return { state, fenced };
+}
+function lookupCommandReceipt(files, commandId) {
+  decodeId(commandId);
+  try {
+    const budget = HistoryReadBudget.authority();
+    const intent = files.readCommand(commandId, budget);
+    const directoryExists = files.files.directory(join33(files.directory, "commands", commandId));
+    const wanted = intent ? decodeAdmissionIntent(json(intent, RECORD_BYTES)) : null;
+    let found = null;
+    let run = null;
+    let operation = null;
+    const scan = emptyScan();
+    for (const batch of files.scan(scan, false, budget)) {
+      for (const row of batch.rows)
+        if (row.value.kind === "admission" && row.value.intent.commandId === commandId) {
+          if (!wanted || canonicalJson(wanted) !== canonicalJson(row.value.intent) || found)
+            return { status: "inconclusive" };
+          found = row.value.record;
+          if (row.value.intent.identity.kind === "action" && row.value.intent.runId)
+            run = new RunState(row.value.intent.runId);
+          else if (row.value.intent.identity.kind === "action")
+            operation = new OperationState(row.value.intent.operationId);
+        }
+      for (const row of batch.rows) {
+        run?.apply(row, batch.marker.last);
+        operation?.apply(row, batch.marker.last);
+      }
+    }
+    if (found)
+      return {
+        status: "found",
+        record: decodeStoredCommand(run?.receipt() ?? operation?.receipt() ?? found)
+      };
+    if (wanted || directoryExists || scan.tail)
+      return { status: "inconclusive" };
+    return { status: "absent", committedSeq: scan.committedSeq };
+  } catch {
+    return { status: "inconclusive" };
+  }
+}
 
-class HistoryWriter {
+class RetainedHistory {
   lease;
   options;
   files;
-  auth;
-  processes;
   state;
   writeGeneration;
-  publishing = new Set;
-  navigation;
+  fenced;
   chain = Promise.resolve();
-  queue = [];
-  timer;
   originals = new Set;
-  fenced = false;
-  used;
-  policyGeneration = 0;
-  configurationFloor = 0;
-  reserved = new Map;
-  contexts = new Map;
-  revisions = new Map;
-  children = new Map;
-  authOpen = new Map;
-  runs = new Map;
-  ownerDetails = new Map;
-  pendingParts = new Map;
-  partWrites = [];
-  pool = new CaptureBudgetPool;
-  pools = new Map;
   observers = new Set;
-  subscribeCommitted(callback) {
-    if (this.observers.size >= LIMITS.viewers)
-      throw new ContractError("capacity");
-    const observer = {
-      callback,
-      pending: null,
-      busy: false,
-      active: true
-    };
-    this.observers.add(observer);
-    return () => {
-      observer.active = false;
-      observer.pending = null;
-      this.observers.delete(observer);
-    };
-  }
-  notify(notice) {
-    for (const observer of this.observers) {
-      const tasks = [
-        ...new Set([...observer.pending?.tasks ?? [], ...notice.tasks])
-      ], runs = [
-        ...new Set([...observer.pending?.runs ?? [], ...notice.runs])
-      ];
-      const gap3 = observer.pending?.gap === true || tasks.length + runs.length > LIMITS.maxPageEntries;
-      observer.pending = {
-        seq: notice.seq,
-        tasks: gap3 ? [] : tasks,
-        runs: gap3 ? [] : runs,
-        gap: gap3
-      };
-      if (!observer.busy) {
-        observer.busy = true;
-        setImmediate(() => {
-          this.deliverNotice(observer);
-        });
-      }
-    }
-  }
-  async deliverNotice(observer) {
-    const notice = observer.pending;
-    observer.pending = null;
-    try {
-      if (observer.active && notice)
-        await observer.callback(notice);
-    } catch {
-      observer.active = false;
-      observer.pending = null;
-      this.observers.delete(observer);
-    }
-    observer.busy = false;
-    if (observer.active && observer.pending) {
-      observer.busy = true;
-      setImmediate(() => {
-        this.deliverNotice(observer);
-      });
-    }
-  }
   constructor(lease, options = {}) {
     this.lease = lease;
     this.options = options;
     lease.assert();
     this.options = { ...options };
-    for (const limit of [
-      options.quotaBytes ?? LIMITS.checkoutQuotaBytes,
-      options.episodeReservationBytes ?? LIMITS.episodeReservationBytes
-    ])
-      if (!Number.isSafeInteger(limit) || limit < LIMITS.episodeControlBytes)
-        throw new ContractError("invalid");
     this.files = HistoryFiles.open(lease.coordination) ?? (() => {
       throw new ContractError("unavailable");
     })();
     this.files.assertWritable();
-    this.navigation = new HistoryNavigation(this.files);
     this.writeGeneration = this.files.writeGeneration;
-    this.state = this.files.inspect();
-    this.used = this.files.usage();
-    if (this.state.tail)
-      this.fenced = true;
-    const unresolved = new Map;
-    const unfinished = new Set;
-    const publications = new Set;
-    const metadata = new Set;
-    for (const batch of this.files.scan()) {
-      for (const row of batch.rows) {
-        const value = row.value;
-        if (value.kind === "admission" && value.policy && value.intent.identity.kind === "action" && value.intent.identity.expected.epoch === lease.registration.epoch) {
-          const policy = this.resourcePolicy(value.policy.generation);
-          if (canonicalJson(policy) !== canonicalJson(value.policy))
-            throw new ContractError("conflict");
-          this.policyGeneration = Math.max(this.policyGeneration, policy.generation);
-        }
-        if (value.kind === "recovery") {
-          unresolved.clear();
-          this.authOpen.clear();
-          unfinished.clear();
-          publications.clear();
-          metadata.clear();
-          this.fenced = false;
-        }
-        if (value.kind === "admission" && value.intent.identity.kind === "action") {
-          if (value.intent.runId === null)
-            metadata.add(value.intent.operationId);
-          const expected = value.intent.identity.expected;
-          this.configurationFloor = Math.max(this.configurationFloor, expected.configRev);
-          this.revisions.set(expected.task?.id ?? "workspace", expected.controlRev + 1);
-          if (value.intent.runId) {
-            if (unresolved.has(value.intent.runId) || unresolved.size >= LIMITS.episodes)
-              throw new ContractError("corrupt-selected");
-            unresolved.set(value.intent.runId, new RunState(value.intent.runId));
-          }
-        }
-        const runId = this.rowRunId(value);
-        if (runId)
-          unresolved.get(runId)?.apply(row, batch.marker.last);
-        if (value.kind === "capture" || value.kind === "owner") {
-          for (const e of value.events) {
-            if (e.kind === "owner" && e.value.kind === "fact") {
-              if (e.value.fact.kind === "publication-intent")
-                publications.add(e.value.fact.publicationId);
-              if (e.value.fact.kind === "publication-settled") {
-                publications.delete(e.value.fact.publicationId);
-                if (e.value.fact.status === "published" && value.kind === "owner")
-                  metadata.delete(value.link.operationId);
-              }
-            }
-            if (e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "publication-settled" && ["conflict", "uncertain"].includes(e.value.fact.status))
-              this.fenced = true;
-            if (e.kind === "capture" && e.value.event.kind === "detail-begin")
-              unfinished.add(`worker/${value.kind === "capture" ? value.link.childRunId : ""}/${e.value.event.detailId}`);
-            if (e.kind === "owner" && e.value.kind === "content-begin")
-              unfinished.add(`owner/${value.kind === "owner" ? value.link.operationId : ""}/${e.value.detailId}`);
-            if (e.kind === "end")
-              unfinished.delete(`${e.detail.origin.kind}/${e.detail.origin.id}/${e.detail.detailId}`);
-          }
-          if (unfinished.size > LIMITS.dataFrames)
-            throw new ContractError("capacity");
-        }
-        if (value.kind === "auth-preparation")
-          this.authOpen.set(value.intent.operationId, value.intent);
-        if (value.kind === "auth-settlement")
-          this.authOpen.delete(value.result.operationId);
-        if (value.kind === "settlement" && uncertainSettlement(value.completion))
-          this.fenced = true;
-      }
-      for (const [runId, state] of unresolved)
-        if (state.drained)
-          unresolved.delete(runId);
-    }
-    if (this.state.tail || unresolved.size || this.authOpen.size || unfinished.size || publications.size || metadata.size)
-      this.fenced = true;
-    this.auth = {
-      lifetimeTracked: !!options.onOriginal,
-      preparation: (input) => this.authPreparation(input),
-      settlement: (input) => this.authSettlement(input)
-    };
-    this.processes = {
-      launchIntent: (link, operationId) => this.launchIntent(link, operationId),
-      settlement: (link, completion) => this.processSettlement(link, completion)
-    };
+    const inspected = inspectHistoryQuarantine(this.files);
+    this.state = inspected.state;
+    this.fenced = inspected.fenced;
   }
   get committedSeq() {
     return this.state.committedSeq;
@@ -29281,163 +29412,29 @@ class HistoryWriter {
   get quarantined() {
     return this.fenced;
   }
-  get configurationRevisionFloor() {
-    return Math.max(this.policyGeneration, this.configurationFloor);
-  }
   get pendingWrites() {
     return this.originals.size;
   }
-  get accounting() {
-    return {
-      episodes: {
-        count: this.reserved.size,
-        bytes: [...this.reserved.values()].reduce((a, b) => a + b, 0)
-      },
-      owner: this.pool.accounting,
-      children: [...this.pools.values()].map((p) => p.accounting)
+  subscribeCommitted(callback) {
+    if (this.observers.size >= LIMITS.viewers)
+      throw new ContractError("capacity");
+    this.observers.add(callback);
+    return () => {
+      this.observers.delete(callback);
     };
   }
-  supplyContext(input) {
-    const v = decodeContext(input), key3 = v.task?.id ?? "workspace";
-    this.lease.assert();
-    if (v.epoch !== this.lease.registration.epoch || v.workspaceId !== this.files.format.workspaceId || v.configRev < this.policyGeneration || v.controlRev < (this.revisions.get(key3) ?? 0))
-      throw new ContractError("stale");
-    this.contexts.set(key3, v);
+  lookup(commandId) {
+    return Promise.resolve(lookupCommandReceipt(this.files, commandId));
   }
-  bindReviewContext(source) {
-    this.assertOrdinary();
-    if (this.options.reviewContext)
-      throw new ContractError("conflict");
-    this.options.reviewContext = source;
+  async settled() {
+    await this.chain;
   }
-  reviews = new Map;
-  assertReviews(rows) {
-    for (const row of rows)
-      if (row.value.kind === "owner") {
-        const review = this.reviews.get(row.value.link.operationId);
-        if (review && !row.value.events.every((e) => e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "publication-settled" && e.value.fact.status !== "published")) {
-          this.assertOrdinary();
-          if (!this.options.reviewContext)
-            throw new ContractError("unavailable");
-          this.options.reviewContext(review.taskId, review.published);
-        }
-      }
-  }
-  reviewOutput(operationId) {
-    this.assertOrdinary();
-    const operation = readOperationStateForPublication(this.files, operationId), identity = operation.intent.identity;
-    if (operation.intent.runId !== null || identity.kind !== "action" || identity.action.kind !== "review" || identity.expected.epoch !== this.lease.registration.epoch || this.reviews.has(operationId) || this.reviews.size >= 16)
-      throw new ContractError("conflict");
-    if (!this.options.reviewContext)
-      throw new ContractError("unavailable");
-    this.options.reviewContext(identity.action.taskId);
-    this.reviews.set(operationId, { taskId: identity.action.taskId });
-    return this.ownerPort();
-  }
-  controlRevision(taskId2) {
-    return this.revisions.get(taskId2 ?? "workspace") ?? 1;
-  }
-  currentContext(taskId2) {
-    const v = this.contexts.get(taskId2 ?? "workspace");
-    return v ? decodeContext(v) : null;
-  }
-  fence() {
-    if (this.fenced)
-      return;
-    this.fenced = true;
-    try {
-      this.options.onFence?.();
-    } catch {}
-  }
-  ordinaryClosed = false;
-  quiesce() {
-    this.ordinaryClosed = true;
-  }
-  assertOrdinary() {
-    this.assertWritable();
-    if (this.ordinaryClosed)
-      throw new ContractError("quarantine");
-  }
-  abandonPublication(operationId) {
-    decodeId(operationId);
-    return this.enqueue(() => {
-      const operation = readOperationStateForPublication(this.files, operationId);
-      const intent = operation.intent;
-      if (operation.recovered || intent.identity.kind !== "action" || intent.identity.expected.epoch !== this.lease.registration.epoch)
-        throw new ContractError("stale");
-      const last = operation.publication;
-      if (last?.kind === "publication-settled" && (last.status === "uncertain" || last.status === "conflict"))
-        return;
-      const taskId2 = intent.createdTaskId ?? intent.identity.expected.task?.id;
-      if (!taskId2)
-        throw new ContractError("conflict");
-      return this.ownerValue({
-        link: {
-          epoch: intent.identity.expected.epoch,
-          taskId: taskId2,
-          runId: intent.runId,
-          operationId
-        },
-        observedMs: 0,
-        events: [
-          {
-            kind: "fact",
-            fact: {
-              kind: "publication-settled",
-              publicationId: last?.kind === "publication-intent" ? last.publicationId : randomUUID19(),
-              status: "uncertain",
-              observed: null
-            }
-          }
-        ]
-      });
-    }, 1024, true, undefined, true);
-  }
-  assertWritable(safety = false, continuation = false) {
-    this.files.assertWriteGeneration(this.writeGeneration);
-    this.lease.assert();
-    this.files.assertWritable();
-    if (this.fenced && !safety)
-      throw new ContractError("quarantine");
-    if (this.ordinaryClosed && !safety && !continuation)
-      throw new ContractError("quarantine");
-  }
-  resourcePolicy(generation) {
-    return {
-      generation,
-      quotaBytes: this.options.quotaBytes ?? LIMITS.checkoutQuotaBytes,
-      episodeReservationBytes: this.options.episodeReservationBytes ?? LIMITS.episodeReservationBytes,
-      freeSpaceFloorBytes: LIMITS.freeSpaceFloorBytes,
-      episodeControlBytes: LIMITS.episodeControlBytes
-    };
-  }
-  charge(bytes, runId = null, control = false) {
-    const remaining = [...this.reserved.entries()].reduce((n, [id, size2]) => n + Math.max(0, size2 - (id === runId ? bytes : 0)), 0);
-    if (this.used + bytes + remaining > (this.options.quotaBytes ?? LIMITS.checkoutQuotaBytes) || this.files.freeBytes() < LIMITS.freeSpaceFloorBytes + bytes || runId && this.reserved.has(runId) && (this.reserved.get(runId) ?? 0) < bytes + (control ? 0 : LIMITS.episodeControlBytes))
-      throw new ContractError("recording-exhausted");
-    this.used += bytes;
-    if (runId && this.reserved.has(runId))
-      this.reserved.set(runId, Math.max(0, (this.reserved.get(runId) ?? 0) - bytes));
-  }
-  reserveEpisode(runId) {
-    if (this.reserved.has(runId))
-      throw new ContractError("conflict");
-    const bytes = this.options.episodeReservationBytes ?? LIMITS.episodeReservationBytes;
-    if (bytes < LIMITS.episodeControlBytes || this.reserved.size >= LIMITS.episodes || this.used + [...this.reserved.values()].reduce((a, b) => a + b, bytes) > (this.options.quotaBytes ?? LIMITS.checkoutQuotaBytes) || this.files.freeBytes() < LIMITS.freeSpaceFloorBytes + bytes)
-      throw new ContractError("recording-exhausted");
-    this.reserved.set(runId, bytes);
-  }
-  enqueue(build2, bytes, immediate, settled, safety = false, continuation = false) {
-    if (this.fenced && !safety) {
-      settled?.();
-      return Promise.resolve(failure(false));
-    }
+  flush() {
     let release2;
     try {
       release2 = this.files.retainOriginal(this.writeGeneration);
     } catch {
       this.fence();
-      settled?.();
       return Promise.resolve(failure(false));
     }
     let resolve14;
@@ -29448,1383 +29445,73 @@ class HistoryWriter {
     original.then(() => {
       this.originals.delete(original);
       release2();
-      settled?.();
     });
     try {
-      this.options.onOriginal?.(original, safety || continuation);
+      this.options.onOriginal?.(original, true);
     } catch {
       this.fence();
       resolve14(failure(false));
       return original;
     }
-    if (this.queue.length && this.queue.reduce((n, j) => n + j.bytes, 0) + bytes > LIMITS.progressBatchBytes)
-      this.schedule();
-    this.queue.push({
-      build: build2,
-      bytes,
-      resolve: resolve14,
-      safety,
-      continuation,
-      control: immediate
-    });
-    if (immediate || this.queue.reduce((n, j) => n + j.bytes, 0) >= LIMITS.progressBatchBytes)
-      this.schedule();
-    else
-      this.timer ??= setTimeout(() => this.schedule(), LIMITS.progressBatchMs);
-    return original;
-  }
-  rowRunId(v) {
-    return v.kind === "admission" ? v.intent.identity.kind === "action" ? v.intent.runId : null : v.kind === "auth-preparation" ? v.intent.runId : v.kind === "auth-settlement" ? this.authOpen.get(v.result.operationId)?.runId ?? null : v.kind === "launch" || v.kind === "settlement" || v.kind === "owner" || v.kind === "capture" ? v.link.runId : null;
-  }
-  schedule() {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    if (!this.queue.length)
-      return;
-    const jobs = this.queue;
-    this.queue = [];
     this.chain = this.chain.then(async () => {
-      const rows = [];
-      const ownRows = new Map;
-      let result;
-      const candidateRuns = new Map;
-      const candidateOperations = new Map;
-      const safety = jobs.every((j) => j.safety);
-      const continuation = jobs.every((j) => j.safety || j.continuation);
       try {
-        this.assertWritable(safety, continuation);
-        for (const job2 of jobs) {
-          const seq2 = String(BigInt(this.state.committedSeq) + BigInt(rows.length) + 1n);
-          const value = await job2.build(seq2);
-          if (value) {
-            const row = {
-              kind: "record",
-              seq: seq2,
-              id: randomUUID19(),
-              value
-            };
-            rows.push(row);
-            ownRows.set(job2, row);
-          }
-        }
-        if (rows.length) {
-          const watermark = rows[rows.length - 1].seq;
-          for (const row of rows) {
-            const v = row.value;
-            if (v.kind === "owner" && v.events.some((e) => e.kind === "owner" && e.value.kind === "fact" && (e.value.fact.kind === "review" || v.link.runId === null && ["publication-intent", "publication-settled"].includes(e.value.fact.kind)))) {
-              const op = candidateOperations.get(v.link.operationId) ?? readOperationState(this.files, v.link.operationId);
-              op.apply(row, watermark);
-              candidateOperations.set(v.link.operationId, op);
+        this.files.assertWriteGeneration(this.writeGeneration);
+        this.lease.assert();
+        this.files.assertWritable();
+        if (this.state.committedSeq === "0") {
+          const seq2 = "1";
+          const row = {
+            kind: "record",
+            seq: seq2,
+            id: randomUUID18(),
+            value: {
+              kind: "owner-epoch",
+              epoch: this.lease.registration.epoch
             }
-            const runId = v.kind === "capture" ? null : this.rowRunId(v);
-            if (!runId)
-              continue;
-            let candidate = candidateRuns.get(runId);
-            if (!candidate) {
-              candidate = this.runs.get(runId)?.copy() ?? this.retainedRun(runId);
-              candidateRuns.set(runId, candidate);
-            }
-            candidate.apply(row, watermark);
-            if (candidate.admission)
-              this.files.readAdmission(runId, candidate.admission);
-          }
-          this.assertReviews(rows);
-          for (const part of this.partWrites) {
-            const text2 = part.text.join("");
-            part.artifact.sha256 = hash(text2);
-            this.charge(part.artifact.bytes, part.artifact.runId, false);
-            this.files.writeArtifact(this.lease, part.artifact, text2);
-          }
-          this.pendingParts.clear();
-          this.partWrites = [];
-          await this.options.observeWrite?.("artifacts");
-          this.assertWritable(safety, continuation);
-          this.assertAdmissionContexts(rows);
-          this.assertReviews(rows);
-          const activeCandidates = new Map(this.runs);
-          for (const [id, state] of candidateRuns) {
-            const details = state.admission ? this.ownerDetails.get(state.admission.operationId) : undefined;
-            if (state.drained && state.admission && (!details || [...details.values()].every((d) => d.ended)))
-              activeCandidates.delete(id);
-            else
-              activeCandidates.set(id, state);
-          }
-          const activeRows = [...activeCandidates.values()].flatMap((r) => r.admission?.context.task ? [{ runId: r.runId, taskId: r.admission.context.task.id }] : []);
-          let preparedIndex;
-          try {
-            preparedIndex = this.navigation.prepare(this.lease, this.state, rows, activeRows, (bytes) => this.charge(bytes, null, true));
-          } catch {}
-          const before = this.state;
-          this.state = await this.files.append(this.lease, this.state, rows, async (stage) => {
-            await this.options.observeWrite?.(stage);
-            this.assertReviews(rows);
-          }, preparedIndex?.root, (encodedBatch) => {
-            let markerBytes = encodedBatch.trailerBytes, index = 0;
-            for (const [job2, row] of ownRows) {
-              this.charge(encodedBatch.rowBytes[index++] + markerBytes, this.rowRunId(row.value), job2.control);
-              markerBytes = 0;
-            }
-          }, () => this.assertReviews(rows));
-          this.assertAdmissionContexts(rows);
-          this.assertReviews(rows);
-          try {
-            const offset = before.segment === this.state.segment ? before.bytes : 0;
-            this.navigation.publish(this.lease, {
-              segment: this.state.segment,
-              offset,
-              bytes: this.state.bytes - offset,
-              seq: this.state.committedSeq
-            }, rows, (bytes) => this.charge(bytes, null, true), preparedIndex);
-          } catch {}
-          this.rememberTaskFolds(rows, preparedIndex);
-        }
-        const batch = {
-          committedSeq: this.state.committedSeq,
-          details: [],
-          ownerDetails: [],
-          coverage: { ...COMPLETE, omissions: [] }
-        };
-        for (const row of rows) {
-          const v = row.value;
-          if (v.kind === "admission" && v.policy)
-            this.policyGeneration = Math.max(this.policyGeneration, v.policy.generation);
-          if (v.kind === "admission" && v.intent.identity.kind === "action") {
-            const e = v.intent.identity.expected, key3 = e.task?.id ?? "workspace";
-            this.configurationFloor = Math.max(this.configurationFloor, e.configRev);
-            const next = { ...e, controlRev: e.controlRev + 1 };
-            this.contexts.set(key3, next);
-            this.revisions.set(key3, next.controlRev);
-          }
-          if (v.kind === "auth-preparation")
-            this.authOpen.set(v.intent.operationId, v.intent);
-          if (v.kind === "auth-settlement")
-            this.authOpen.delete(v.result.operationId);
-          if (v.kind === "launch") {
-            this.children.set(v.link.childRunId, {
-              link: v.link,
-              operationId: v.operationId,
-              ready: false,
-              settled: false,
-              messages: new Map,
-              tools: new Map,
-              details: new Map,
-              final: null
-            });
-          }
-          if (v.kind === "settlement") {
-            if (uncertainSettlement(v.completion))
-              this.fence();
-            this.children.delete(v.link.childRunId);
-            this.pools.delete(v.link.childRunId);
-          }
-          if (v.kind === "owner") {
-            if (v.events.some((e) => e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "publication-settled" && ["conflict", "uncertain"].includes(e.value.fact.status)))
-              this.fence();
-            const details = this.ownerDetails.get(v.link.operationId);
-            if (details) {
-              for (const [id, detail] of details)
-                if (detail.ended)
-                  details.delete(id);
-              if (!details.size)
-                this.ownerDetails.delete(v.link.operationId);
-            }
-          }
-          if (v.kind === "capture" || v.kind === "owner") {
-            for (const event of v.events)
-              if (event.kind === "end") {
-                const d = event.detail;
-                batch.coverage = combineCoverage(batch.coverage, d.coverage);
-                if (d.origin.kind === "worker") {
-                  const active2 = this.children.get(d.origin.id)?.details.get(d.detailId);
-                  if (!active2 || active2.ended !== d)
-                    throw new ContractError("corrupt-selected");
-                  active2.committedSeq = this.state.committedSeq;
-                  batch.details.push({
-                    childRunId: d.origin.id,
-                    detailId: d.detailId,
-                    content: { ...d.content },
-                    committedSeq: this.state.committedSeq
-                  });
-                } else
-                  batch.ownerDetails.push({
-                    operationId: d.origin.id,
-                    detailId: d.detailId,
-                    content: { ...d.content },
-                    committedSeq: this.state.committedSeq
-                  });
-              }
-          }
-        }
-        for (const [runId, state] of candidateRuns) {
-          if (state.unknownGate || ["conflict", "uncertain"].includes(state.publication))
-            this.fence();
-          if (state.drained && state.admission && !this.ownerDetails.get(state.admission.operationId)?.size) {
-            this.reserved.delete(runId);
-            this.runs.delete(runId);
-          } else {
-            this.runs.set(runId, state);
-            if (state.settlement?.kind === "parent" && state.settlement.outcome === "unknown" || state.settlement?.kind === "check" && state.settlement.native.closure === "unconfirmed")
-              this.fence();
-          }
-        }
-        if (rows.length) {
-          try {
-            this.navigation.publishActive(this.lease, this.state.committedSeq, [...this.runs.values()].flatMap((r) => r.admission?.context.task ? [{ runId: r.runId, taskId: r.admission.context.task.id }] : []), (bytes) => this.charge(bytes, null, true));
-          } catch {}
-          const tasks = new Set, runs = new Set(candidateRuns.keys());
-          for (const state of candidateRuns.values())
-            if (state.admission?.context.task)
-              tasks.add(state.admission.context.task.id);
-          for (const row of rows) {
-            const v = row.value, run = this.rowRunId(v);
-            if (run)
-              runs.add(run);
-            if (v.kind === "owner" || v.kind === "capture" || v.kind === "launch" || v.kind === "settlement")
-              tasks.add(v.link.taskId);
-            if (v.kind === "admission" && v.intent.identity.kind === "action") {
-              const id = v.intent.createdTaskId ?? v.intent.identity.expected.task?.id;
-              if (id)
-                tasks.add(id);
-            }
-          }
-          const notice = {
-            seq: batch.committedSeq,
-            tasks: [...tasks],
-            runs: [...runs]
           };
-          this.notify(notice);
+          const encodedBatch = this.files.encodeBatch(this.state, [row]);
+          const bytes = Buffer.byteLength(encodedBatch.body + encodedBatch.trailer);
+          if (this.files.freeBytes() < LIMITS.freeSpaceFloorBytes + bytes)
+            throw new ContractError("recording-exhausted");
+          this.state = await this.files.append(this.lease, this.state, [row], this.options.observeWrite);
         }
-        result = batch.committedSeq === "0" ? failure(false) : { status: "committed", batch };
-      } catch {
-        this.pendingParts.clear();
-        this.partWrites = [];
-        this.fence();
-        result = failure(true);
-      }
-      for (const job2 of jobs) {
-        if (result.status !== "committed") {
-          job2.resolve(result);
-          continue;
-        }
-        const v = ownRows.get(job2)?.value;
-        const ends = v?.kind === "capture" || v?.kind === "owner" ? v.events.flatMap((e) => e.kind === "end" ? [e.detail] : []) : [];
-        job2.resolve({
+        resolve14({
           status: "committed",
           batch: {
-            ...result.batch,
-            details: result.batch.details.filter((d) => ends.some((e) => e.origin.kind === "worker" && e.origin.id === d.childRunId && e.detailId === d.detailId)),
-            ownerDetails: result.batch.ownerDetails.filter((d) => ends.some((e) => e.origin.kind === "owner" && e.origin.id === d.operationId && e.detailId === d.detailId))
+            committedSeq: this.state.committedSeq,
+            details: [],
+            ownerDetails: [],
+            coverage: { ...COMPLETE, omissions: [] }
           }
         });
-      }
-    });
-  }
-  assertAdmissionContexts(rows) {
-    for (const { value } of rows) {
-      if (value.kind !== "admission" || value.intent.identity.kind !== "action")
-        continue;
-      const expected = value.intent.identity.expected;
-      const current2 = this.contexts.get(expected.task?.id ?? "workspace");
-      if (!current2 || canonicalJson(expected) !== canonicalJson(current2))
-        throw new ContractError("stale");
-    }
-  }
-  async flush() {
-    this.schedule();
-    const result = this.enqueue(() => this.state.committedSeq === "0" ? { kind: "owner-epoch", epoch: this.lease.registration.epoch } : undefined, 0, true, undefined, true);
-    return result;
-  }
-  async settled() {
-    this.schedule();
-    await this.chain;
-  }
-  async checkpoint() {
-    const flushed = await this.flush();
-    if (flushed.status !== "committed")
-      throw new ContractError("quarantine");
-    const result = await this.enqueue(async () => {
-      this.charge(16384, null, true);
-      this.files.checkpoint(this.lease, this.state);
-      await this.options.observeWrite?.("checkpoint");
-      return;
-    }, 16384, true);
-    if (result.status !== "committed")
-      throw new ContractError("quarantine");
-  }
-  reservedIdentity(commandId) {
-    decodeId(commandId);
-    try {
-      const bytes = this.files.readCommand(commandId, HistoryReadBudget.authority());
-      return bytes ? decodeAdmissionIntent(json(bytes, RECORD_BYTES)).identity : null;
-    } catch {
-      return null;
-    }
-  }
-  lookup(commandId) {
-    return this.lookupCommitted(commandId);
-  }
-  lookupForAdmission(commandId) {
-    decodeId(commandId);
-    const lookup = this.chain.then(() => this.lookupCommitted(commandId));
-    this.chain = lookup.then(() => {}, () => {});
-    return lookup;
-  }
-  async lookupCommitted(commandId) {
-    decodeId(commandId);
-    try {
-      const budget = HistoryReadBudget.authority();
-      const intent = this.files.readCommand(commandId, budget);
-      const directoryExists = this.files.files.directory(join35(this.files.directory, "commands", commandId));
-      const wanted = intent ? decodeAdmissionIntent(json(intent, RECORD_BYTES)) : null;
-      let found = null;
-      let run = null;
-      let operation = null;
-      const scan = emptyScan();
-      for (const batch of this.files.scan(scan, false, budget)) {
-        for (const row of batch.rows)
-          if (row.value.kind === "admission" && row.value.intent.commandId === commandId) {
-            if (!wanted || canonicalJson(wanted) !== canonicalJson(row.value.intent) || found)
-              return { status: "inconclusive" };
-            found = row.value.record;
-            if (row.value.intent.identity.kind === "action" && row.value.intent.runId)
-              run = new RunState(row.value.intent.runId);
-            else if (row.value.intent.identity.kind === "action")
-              operation = new OperationState(row.value.intent.operationId);
-          }
-        for (const row of batch.rows) {
-          run?.apply(row, batch.marker.last);
-          operation?.apply(row, batch.marker.last);
-        }
-      }
-      if (found)
-        return {
-          status: "found",
-          record: decodeStoredCommand(run?.receipt() ?? operation?.receipt() ?? found)
-        };
-      if (wanted || directoryExists || scan.tail)
-        return { status: "inconclusive" };
-      return { status: "absent", committedSeq: scan.committedSeq };
-    } catch {
-      return { status: "inconclusive" };
-    }
-  }
-  admitRun(runId, identity, graph = null, observedMs = 0) {
-    const admission = decodeRunAdmission({
-      schema: "cadence-run-admission/2",
-      runId,
-      identity,
-      graph
-    });
-    const task = admission.identity.context.task;
-    if (!task)
-      throw new ContractError("invalid");
-    const input = decodeOwnerRecordingInput({
-      link: {
-        epoch: admission.identity.context.epoch,
-        taskId: task.id,
-        runId,
-        operationId: admission.identity.operationId
-      },
-      observedMs,
-      events: [
-        {
-          kind: "fact",
-          fact: {
-            kind: "parent-admitted",
-            runId,
-            identity: admission.identity
-          }
-        }
-      ]
-    });
-    const budget = {
-      sourceFrames: 0,
-      retainedBytes: Buffer.byteLength(canonicalJson(admission)),
-      outputBytes: Buffer.byteLength(canonicalJson(input)),
-      outputChunks: 1,
-      lane: "control"
-    };
-    const lease = this.pool.reserve(budget);
-    lease.beginOwner(input);
-    return this.enqueue(() => {
-      this.assertOrdinary();
-      return this.ownerValue(input, admission.graph);
-    }, budget.retainedBytes + budget.outputBytes, true, () => lease.settled());
-  }
-  async commit(input) {
-    const intent = decodeAdmissionIntent(input);
-    let record3, existing = false, refused2;
-    const outcome = await this.enqueue(async (seq2) => {
-      this.assertOrdinary();
-      const lookup = await this.lookupCommitted(intent.commandId);
-      if (lookup.status === "found") {
-        if (canonicalJson(lookup.record.identity) !== canonicalJson(intent.identity))
-          refused2 = { status: "refused", error: publicError("conflict") };
-        else {
-          record3 = lookup.record;
-          existing = true;
-        }
-        return;
-      }
-      if (lookup.status !== "absent") {
-        refused2 = { status: "uncertain" };
-        return;
-      }
-      if (intent.identity.kind === "action") {
-        const expected = intent.identity.expected, current2 = this.contexts.get(expected.task?.id ?? "workspace");
-        if (!current2 || canonicalJson(expected) !== canonicalJson(current2)) {
-          refused2 = { status: "refused", error: publicError("stale") };
-          return;
-        }
-      } else if (intent.identity.epoch !== this.lease.registration.epoch) {
-        refused2 = { status: "refused", error: publicError("stale") };
-        return;
-      }
-      if (this.prior((v) => v.kind === "admission" && (v.intent.operationId === intent.operationId || intent.identity.kind === "action" && intent.runId !== null && v.intent.identity.kind === "action" && v.intent.runId === intent.runId) || v.kind === "auth-preparation" && v.intent.operationId === intent.operationId)) {
-        refused2 = { status: "refused", error: publicError("conflict") };
-        return;
-      }
-      if (intent.identity.kind === "action" && intent.identity.action.kind === "create" && legacyTaskStore(this.lease.coordination).list().length >= 1000) {
-        refused2 = { status: "refused", error: publicError("capacity") };
-        return;
-      }
-      if (intent.identity.kind === "action") {
-        const expected = intent.identity.expected;
-        if (intent.runId) {
-          if ([...this.runs.values()].some((r) => this.reserved.has(r.runId) && r.command?.intent.identity.kind === "action" && r.command.intent.identity.expected.task?.id === expected.task?.id)) {
-            refused2 = { status: "refused", error: publicError("conflict") };
-            return;
-          }
-          this.reserveEpisode(intent.runId);
-        }
-      }
-      this.used = Math.max(this.used, this.files.usage());
-      record3 = decodeStoredCommand({
-        identity: intent.identity,
-        receipt: {
-          commandId: intent.commandId,
-          operationId: intent.operationId,
-          runId: intent.runId,
-          admission: "accepted",
-          committedSeq: seq2,
-          execution: null,
-          settlement: null,
-          created: intent.createdTaskId ? {
-            kind: "task",
-            taskId: intent.createdTaskId,
-            state: "reserved"
-          } : null,
-          publication: "pending"
-        }
-      });
-      this.assertOrdinary();
-      const bytes = encoded(intent);
-      this.charge(Buffer.byteLength(bytes), intent.runId, true);
-      this.files.files.create(join35(this.files.directory, "commands", intent.commandId, "intent.json"), bytes, RECORD_BYTES);
-      this.files.syncParents(join35(this.files.directory, "commands", intent.commandId, "intent.json"));
-      await this.options.observeWrite?.("intent");
-      const policy = this.resourcePolicy(intent.identity.kind === "action" ? intent.identity.expected.configRev : 1);
-      return { kind: "admission", intent, record: record3, policy };
-    }, Buffer.byteLength(canonicalJson(intent)), true);
-    if (outcome.status !== "committed")
-      return refused2 ?? { status: "uncertain" };
-    return refused2 ?? (record3 ? {
-      status: existing ? "existing" : "committed",
-      record: decodeStoredCommand(record3)
-    } : { status: "uncertain" });
-  }
-  retainAcceptedPlan(operationId, secrets) {
-    decodeId(operationId);
-    const lease = this.pool.reserve({
-      sourceFrames: 0,
-      retainedBytes: LIMITS.controlBytes + 2 * LIMITS.workerRequestBytes,
-      outputBytes: 256 * 1024,
-      outputChunks: 7,
-      lane: "data"
-    });
-    let sanitizer;
-    try {
-      sanitizer = new TextSanitizer(secrets);
-    } catch (error) {
-      lease.release();
-      throw error;
-    }
-    let begun = false;
-    let refused2;
-    const refuse3 = (code2) => {
-      refused2 = {
-        status: "refused",
-        durability: "none",
-        error: publicError(code2)
-      };
-      return;
-    };
-    return this.enqueue(async () => {
-      this.assertOrdinary();
-      let operation;
-      try {
-        operation = readOperationStateForPublication(this.files, operationId);
       } catch (error) {
-        if (error instanceof ContractError && error.code === "conflict")
-          return refuse3("conflict");
-        throw error;
+        this.fence();
+        const uncertain = !(error instanceof ContractError) || error.code === "corrupt-selected" || error.code === "quarantine";
+        resolve14(failure(uncertain));
       }
-      const { intent, state } = operation;
-      if (operation.recovered || intent.identity.kind !== "action" || intent.identity.expected.epoch !== this.lease.registration.epoch)
-        return refuse3("stale");
-      const { action, expected } = intent.identity;
-      if (intent.runId !== null || action.kind !== "save-plan" || !expected.task || action.taskId !== expected.task.id || state.receipt()?.receipt.publication !== "pending")
-        return refuse3("conflict");
-      const current2 = this.contexts.get(action.taskId);
-      const selected2 = legacyTaskStore(this.lease.coordination).loadSnapshot(action.taskId);
-      if (!current2 || canonicalJson({
-        ...current2,
-        accessGeneration: expected.accessGeneration
-      }) !== canonicalJson({
-        ...expected,
-        controlRev: expected.controlRev + 1
-      }) || !selected2 || selected2.identity !== expected.task.identity || selected2.record.revision !== expected.task.revision || action.graph.taskKind !== expected.task.kind || action.graph.taskRevision !== expected.task.revision + 1 || action.graph.revision !== (expected.task.graphRevision ?? 0) + 1)
-        return refuse3("stale");
-      try {
-        assertPlanContent(action.plan, action.graph.plan, []);
-        if (sanitizer.write(action.plan, true) !== action.plan)
-          return refuse3("invalid");
-      } catch (error) {
-        if (error instanceof ContractError && error.code === "invalid")
-          return refuse3("invalid");
-        throw error;
-      }
-      const ref = action.graph.plan;
-      const collision = [
-        ...this.ownerDetails.values(),
-        ...[...this.children.values()].map((c) => c.details)
-      ].some((details) => [...details.values()].some((d) => d.recordId === ref.recordId));
-      if (collision || this.prior((v) => v.kind === "admission" && v.intent.operationId !== operationId && v.intent.identity.kind === "action" && v.intent.identity.action.kind === "save-plan" && v.intent.identity.action.graph.plan.recordId === ref.recordId || (v.kind === "owner" || v.kind === "capture") && v.events.some((e) => e.kind === "end" && e.detail.content.recordId === ref.recordId || e.kind === "chunk" && e.artifact.artifactId === ref.recordId)))
-        return refuse3("conflict");
-      const input = planRecording(action.plan, action.graph, operationId, expected.epoch);
-      const decoded2 = lease.beginOwner(input);
-      begun = true;
-      return this.ownerValue(decoded2, null, ref);
-    }, lease.budget.retainedBytes + lease.budget.outputBytes, true, () => begun ? lease.settled() : lease.release()).then((result) => refused2 ?? result);
-  }
-  retainAcceptedRunPlan(operationId, graph, secrets) {
-    const lease = this.pool.reserve({
-      sourceFrames: 0,
-      retainedBytes: 2 * LIMITS.controlBytes,
-      outputBytes: 256 * 1024,
-      outputChunks: 7,
-      lane: "data"
     });
-    let begun = false;
-    let selected2;
-    try {
-      selected2 = decodeGraph(graph);
-    } catch (error) {
-      lease.release();
-      throw error;
-    }
-    return this.enqueue(() => {
-      const operation = readOperationStateForPublication(this.files, operationId), intent = operation.intent;
-      if (operation.recovered || intent.identity.kind !== "action" || intent.identity.action.kind !== "start" || !intent.runId)
-        throw new ContractError("conflict");
-      const expected = intent.identity.expected, task = expected.task, snapshot = task ? legacyTaskStore(this.lease.coordination).loadSnapshot(task.id) : undefined;
-      const current2 = task ? this.contexts.get(task.id) : undefined;
-      if (!snapshot || !task || expected.epoch !== this.lease.registration.epoch || snapshot.identity !== task.identity || snapshot.record.revision !== task.revision || selected2.taskId !== task.id || selected2.taskKind !== task.kind || selected2.taskRevision !== task.revision || selected2.revision !== task.graphRevision || hash(canonicalJson(selected2)) !== task.graphIdentity || !current2 || canonicalJson({
-        ...current2,
-        accessGeneration: expected.accessGeneration
-      }) !== canonicalJson({ ...expected, controlRev: expected.controlRev + 1 }))
-        throw new ContractError("stale");
-      assertPlanContent(snapshot.record.plan, selected2.plan, secrets);
-      if (HistoryReader.open(this.lease.coordination)?.publishedPlan(task.id, this.state.committedSeq) || this.prior((v) => (v.kind === "owner" || v.kind === "capture") && v.events.some((e) => e.kind === "end" && e.detail.content.recordId === selected2.plan.recordId || e.kind === "chunk" && e.artifact.artifactId === selected2.plan.recordId)))
-        throw new ContractError("conflict");
-      const input = lease.beginOwner(planRecording(snapshot.record.plan, selected2, operationId, expected.epoch));
-      begun = true;
-      return this.ownerValue(input, null, selected2.plan);
-    }, lease.budget.retainedBytes + lease.budget.outputBytes, true, () => begun ? lease.settled() : lease.release());
+    return original;
   }
-  rememberTaskFolds(rows, prepared) {
-    if (!prepared)
-      return;
-    const tasks = new Set;
-    for (const { value: v } of rows)
-      if (v.kind === "owner" && v.events.some((e) => e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "publication-settled"))
-        tasks.add(v.link.taskId);
-    for (const taskId2 of tasks) {
-      const head = prepared.heads.get(taskId2);
-      if (!head || head.seq !== this.state.committedSeq)
-        continue;
+  fence() {
+    const first = !this.fenced;
+    this.fenced = true;
+    if (first) {
       try {
-        const checks = checkFold(this.files, taskId2, head.seq, HistoryReadBudget.authority()).state();
-        const run = latestTaskRun(this.files, taskId2, head.seq, HistoryReadBudget.authority());
-        const plan = planFold(this.files, taskId2, head.seq, HistoryReadBudget.authority(), new HistoryNavigation(this.files), true).state();
-        taskFoldMemory(this.files).remember(taskId2, head, {
-          checks,
-          run,
-          plan
-        });
+        this.options.onFence?.();
       } catch {}
     }
   }
-  async publishTask(request3) {
-    request3 = structuredClone(request3);
-    decodeId(request3.operationId);
-    if (this.publishing.has(request3.operationId))
-      return {
-        status: "refused",
-        publicationId: null,
-        committedSeq: null,
-        observed: null
-      };
-    try {
-      this.assertOrdinary();
-    } catch {
-      return {
-        status: "refused",
-        publicationId: null,
-        committedSeq: null,
-        observed: null
-      };
-    }
-    this.publishing.add(request3.operationId);
-    const publicationId = randomUUID19();
-    let link;
-    let record3;
-    let expected;
-    let observed = null;
-    let status = "uncertain";
-    let assertContext = () => {};
-    try {
-      const prepared = await this.enqueue(() => {
-        this.assertWritable(false, true);
-        const operation = readOperationStateForPublication(this.files, request3.operationId);
-        const intent = operation.intent;
-        if (operation.recovered)
-          throw new ContractError("stale");
-        if (intent.identity.kind !== "action" || intent.identity.expected.epoch !== this.lease.registration.epoch)
-          throw new ContractError("stale");
-        const identity = intent.identity, taskId2 = intent.createdTaskId ?? identity.expected.task?.id;
-        if (!taskId2)
-          throw new ContractError("conflict");
-        const current2 = this.contexts.get(identity.expected.task?.id ?? "workspace");
-        if (!current2 || current2.epoch !== identity.expected.epoch || current2.controlRev !== identity.expected.controlRev + 1)
-          throw new ContractError("stale");
-        assertContext = () => {
-          const latest = this.contexts.get(identity.expected.task?.id ?? "workspace");
-          if (!latest || canonicalJson(latest) !== canonicalJson(current2))
-            throw new ContractError("stale");
-          if (identity.action.kind === "review") {
-            const review = this.options.reviewContext?.(taskId2, this.reviews.get(request3.operationId)?.published);
-            if (!review || review.observation.identity !== identity.action.changesIdentity || review.checks.revision !== identity.action.checksRevision)
-              throw new ContractError("stale");
-          }
-        };
-        assertContext();
-        const run = intent.runId ? this.retainedRun(intent.runId) : null;
-        if (run && !run.admission)
-          throw new ContractError("conflict");
-        expected = run ? run.publicationExpected() : operation.state.publicationExpected();
-        link = {
-          epoch: identity.expected.epoch,
-          taskId: taskId2,
-          runId: intent.runId,
-          operationId: intent.operationId
-        };
-        const reader = HistoryReader.open(this.lease.coordination);
-        if (!reader)
-          throw new ContractError("unavailable");
-        record3 = publicationRecord(legacyTaskStore(this.lease.coordination), reader, intent, link, run, request3, expected, operation.facts, this.state.committedSeq);
-        this.charge(2 * Buffer.byteLength(`${JSON.stringify(record3, null, 2)}
-`), intent.runId, true);
-        return this.ownerValue({
-          link,
-          observedMs: 0,
-          events: [
-            {
-              kind: "fact",
-              fact: {
-                kind: "publication-intent",
-                publicationId,
-                expectedRevision: expected.revision,
-                expectedIdentity: expected.identity,
-                nextRevision: record3.revision,
-                nextIdentity: savedRecordIdentity(record3)
-              }
-            }
-          ]
-        });
-      }, 16384, true, undefined, false, true);
-      if (prepared.status !== "committed" || !record3 || !expected || !link) {
-        if (!link)
-          return {
-            status: "refused",
-            publicationId: null,
-            committedSeq: null,
-            observed: null
-          };
-        const failedLink = link;
-        const refused2 = await this.enqueue(() => this.ownerValue({
-          link: failedLink,
-          observedMs: 0,
-          events: [
-            {
-              kind: "fact",
-              fact: {
-                kind: "publication-settled",
-                publicationId,
-                status: "uncertain",
-                observed: null
-              }
-            }
-          ]
-        }), 1024, true, undefined, true);
-        return {
-          status: "uncertain",
-          publicationId: null,
-          committedSeq: refused2.status === "committed" ? refused2.batch.committedSeq : null,
-          observed: null
-        };
-      }
-      const selected2 = record3, before = expected, owner = link;
-      const outcome = await this.enqueue(async () => {
-        await this.options.observeWrite?.("publication-before-save");
-        this.assertWritable(false, true);
-        const store = legacyTaskStore(this.lease.coordination);
-        try {
-          if (before.revision === 0 && store.list().length >= 1000)
-            throw new ContractError("capacity");
-          assertContext();
-          store.save(selected2, before.revision, this.lease.checkout, before.identity ?? undefined);
-          syncTaskPublication(store, selected2.id);
-          const review = this.reviews.get(request3.operationId);
-          if (review)
-            review.published = {
-              revision: selected2.revision,
-              identity: savedRecordIdentity(selected2)
-            };
-          await this.options.observeWrite?.("publication-after-save");
-          this.lease.assert();
-          if (review)
-            assertContext();
-          const actual = store.loadSnapshot(selected2.id);
-          if (!actual || actual.identity !== savedRecordIdentity(selected2) || actual.record.revision !== selected2.revision)
-            throw new ContractError("conflict");
-          observed = {
-            revision: actual.record.revision,
-            identity: actual.identity
-          };
-          status = "published";
-        } catch {
-          status = "uncertain";
-          try {
-            const actual = store.loadSnapshot(selected2.id);
-            observed = actual ? {
-              revision: actual.record.revision,
-              identity: actual.identity
-            } : null;
-            if (!actual || actual.identity !== savedRecordIdentity(selected2))
-              status = "conflict";
-          } catch {
-            status = "conflict";
-          }
-        }
-        return this.ownerValue({
-          link: owner,
-          observedMs: 0,
-          events: [
-            {
-              kind: "fact",
-              fact: {
-                kind: "publication-settled",
-                publicationId,
-                status: status === "published" ? "published" : status === "conflict" ? "conflict" : "uncertain",
-                observed
-              }
-            }
-          ]
-        });
-      }, 16384, true, undefined, false, true);
-      return {
-        status: outcome.status === "committed" ? status : "uncertain",
-        publicationId,
-        committedSeq: outcome.status === "committed" ? outcome.batch.committedSeq : null,
-        observed
-      };
-    } finally {
-      this.publishing.delete(request3.operationId);
-      if (["published"].includes(status) && !this.fenced && this.pendingWrites === 0)
-        this.reviews.delete(request3.operationId);
-    }
-  }
-  retainedRun(runId) {
-    const budget = HistoryReadBudget.authority();
-    const snapshot = this.state.committedSeq;
-    this.navigation.snapshot(snapshot, budget);
-    const batches = this.navigation.runBatches(runId, snapshot, budget);
-    if (!batches)
-      return readRunState(this.files, runId, snapshot, budget);
-    const state = new RunState(runId);
-    for (const batch of batches)
-      for (const row of batch.rows)
-        state.apply(row, batch.pointer.seq);
-    return state;
-  }
-  prior(matches) {
-    for (const batch of this.files.scan(emptyScan(), false, HistoryReadBudget.authority())) {
-      if (batch.rows.some((row) => matches(row.value)))
-        return true;
-    }
-    return false;
-  }
-  childSlots() {
-    let slots = 0;
-    for (const run of this.runs.values())
-      for (const auth of run.auth.values()) {
-        const child2 = run.children.get(auth.intent.childRunId);
-        if (child2 ? child2.completion === null : auth.result === null || auth.result.outcome === "resolved" && !auth.result.admissionClosed)
-          slots++;
-      }
-    return slots;
-  }
-  authPreparation(input) {
-    const intent = decodeAuthIntent(input);
-    return this.enqueue(() => {
-      this.assertOrdinary();
-      if (intent.epoch !== this.lease.registration.epoch || this.authOpen.has(intent.operationId) || this.childSlots() >= LIMITS.childReservations || !this.reserved.has(intent.runId) || this.prior((v) => (v.kind === "auth-preparation" || v.kind === "admission") && v.intent.operationId === intent.operationId))
-        throw new ContractError("conflict");
-      return { kind: "auth-preparation", intent };
-    }, 1024, true);
-  }
-  authSettlement(input) {
-    const result = decodeAuthSettlement(input);
-    return this.enqueue(() => {
-      if (!this.authOpen.has(result.operationId))
-        throw new ContractError("conflict");
-      return { kind: "auth-settlement", result };
-    }, 1024, true, undefined, true);
-  }
-  launchIntent(input, operationId) {
-    const link = decodeRecordingLink(input);
-    decodeId(operationId);
-    return this.enqueue(() => {
-      this.assertOrdinary();
-      if (link.epoch !== this.lease.registration.epoch || this.children.has(link.childRunId) || this.children.size >= LIMITS.childReservations || !this.reserved.has(link.runId) || this.prior((v) => v.kind === "launch" && v.link.childRunId === link.childRunId))
-        throw new ContractError("conflict");
-      return { kind: "launch", link, operationId };
-    }, 1024, true);
-  }
-  processSettlement(input, value) {
-    const link = decodeRecordingLink(input), completion = decodeWorkerCompletion(value);
-    return this.enqueue(() => {
-      const child2 = this.child(link);
-      if (completion.native.outcome === "completed" && [...child2.details.values()].some((d) => !d.ended))
-        throw new ContractError("corrupt-selected");
-      if (child2.settled || completion.childRunId !== link.childRunId)
-        throw new ContractError("conflict");
-      if (completion.recording.status === "committed") {
-        const final = child2.final, retained = child2.details.get(completion.recording.detail.detailId), d = retained?.ended;
-        if (!d || completion.native.outcome === "completed" && d.coverage.observed !== "complete" || !final || canonicalJson(final) !== canonicalJson(completion.selected) || canonicalJson(d.content) !== canonicalJson(completion.recording.detail.content) || completion.recording.detail.committedSeq !== retained?.committedSeq)
-          throw new ContractError("corrupt-selected");
-        const reader = HistoryReader.open(this.lease.coordination);
-        if (!reader)
-          throw new ContractError("corrupt-selected");
-        for (const _ of reader.parts(d, completion.recording.detail.committedSeq)) {}
-      }
-      for (const d of child2.details.values())
-        if (d.descriptor?.owner.kind === "tool" && !child2.tools.has(d.descriptor.owner.callId))
-          throw new ContractError("invalid");
-      child2.settled = true;
-      return { kind: "settlement", link, completion };
-    }, 8192, true, undefined, true);
-  }
-  child(link) {
-    const child2 = this.children.get(link.childRunId);
-    if (!child2 || canonicalJson(child2.link) !== canonicalJson(link) || child2.settled)
-      throw new ContractError("conflict");
-    return child2;
-  }
-  capture(input) {
-    const link = decodeRecordingLink(input);
-    this.child(link);
-    let pool = this.pools.get(link.childRunId);
-    if (!pool) {
-      if (this.pools.size >= LIMITS.childReservations)
-        throw new ContractError("capacity");
-      pool = new CaptureBudgetPool;
-      this.pools.set(link.childRunId, pool);
-    }
-    const selected2 = pool;
-    return {
-      reserve: (budget) => {
-        try {
-          if (this.fenced)
-            throw new ContractError("quarantine");
-          const lease = selected2.reserve(budget);
-          return {
-            status: "reserved",
-            reservation: {
-              grow: (extra) => {
-                try {
-                  lease.grow(extra);
-                  return { status: "reserved" };
-                } catch {
-                  return { status: "refused", error: publicError("capacity") };
-                }
-              },
-              release: () => lease.release(),
-              commit: (value) => {
-                const decoded2 = lease.beginWorker(value);
-                if (canonicalJson(decoded2.link) !== canonicalJson(link)) {
-                  lease.settled();
-                  throw new ContractError("conflict");
-                }
-                return this.enqueue(() => this.captureValue(decoded2), Buffer.byteLength(canonicalJson(decoded2)), lease.budget.lane === "control", () => lease.settled(), false, true);
-              }
-            }
-          };
-        } catch {
-          return { status: "refused", error: publicError("capacity") };
-        }
-      }
-    };
-  }
-  owner() {
-    return this.ownerPort();
-  }
-  checkOutput(link, checkId) {
-    const selected2 = structuredClone(link);
-    const state = selected2.runId ? this.runs.get(selected2.runId) : undefined;
-    if (!state || state.check?.checkId !== checkId || state.settlement || state.admission?.operationId !== selected2.operationId || state.admission.context.epoch !== selected2.epoch || state.admission.context.task?.id !== selected2.taskId || state.gates.get(checkId)?.state !== "held")
-      throw new ContractError("conflict");
-    return this.ownerPort({ link: selected2, checkId });
-  }
-  ownerPort(check) {
-    return {
-      reserve: (budget) => {
-        try {
-          if (this.fenced && budget.lane !== "control")
-            throw new ContractError("quarantine");
-          const lease = this.pool.reserve(budget);
-          return {
-            status: "reserved",
-            reservation: {
-              grow: (extra) => {
-                try {
-                  lease.grow(extra);
-                  return { status: "reserved" };
-                } catch {
-                  return { status: "refused", error: publicError("capacity") };
-                }
-              },
-              release: () => lease.release(),
-              commit: (input) => {
-                const value = lease.beginOwner(input);
-                if (check && (canonicalJson(value.link) !== canonicalJson(check.link) || value.events.some((e) => e.kind === "fact" || e.kind === "content-begin" && (e.field !== "check" || e.owner.entity.kind !== "check" || e.owner.entity.id !== check.checkId || e.owner.runId !== check.link.runId || e.owner.childRunId !== null))))
-                  throw new ContractError("conflict");
-                const safety = lease.budget.lane === "control" && value.events.length > 0 && value.events.every((e) => e.kind === "fact" && (e.fact.kind === "admission-closed" || e.fact.kind === "assignment-state" && ["closing", "unstarted"].includes(e.fact.state) || e.fact.kind === "parent-settled" || e.fact.kind === "check-settled" || e.fact.kind === "gate" && ["released", "unknown"].includes(e.fact.state)));
-                return this.enqueue(() => this.ownerValue(value), Buffer.byteLength(canonicalJson(value)), lease.budget.lane === "control", () => lease.settled(), safety, Boolean(check));
-              }
-            }
-          };
-        } catch {
-          return { status: "refused", error: publicError("capacity") };
-        }
-      }
-    };
-  }
-  openDetail(detailId, origin, owner, descriptor, field) {
-    return {
-      detailId,
-      origin,
-      owner,
-      descriptor,
-      field,
-      recordId: randomUUID19(),
-      version: 1,
-      bytes: 0,
-      hash: createHash29("sha256"),
-      parts: 0,
-      ended: null,
-      committedSeq: null
-    };
-  }
-  chunk(detail, text2, source, runId) {
-    if (detail.ended || detail.bytes + Buffer.byteLength(text2) > LIMITS.detailBytes || !text2)
-      throw new ContractError("invalid");
-    const length = Buffer.byteLength(text2);
-    let part = this.pendingParts.get(detail.recordId);
-    if (!part || part.artifact.bytes + length > LIMITS.artifactPartBytes) {
-      part = {
-        artifact: {
-          runId,
-          artifactId: detail.recordId,
-          part: detail.parts++,
-          bytes: 0,
-          sha256: "0".repeat(64)
-        },
-        text: []
-      };
-      this.pendingParts.set(detail.recordId, part);
-      this.partWrites.push(part);
-    }
-    const start = part.artifact.bytes;
-    part.artifact.bytes += length;
-    part.text.push(text2);
-    const offset = detail.bytes;
-    detail.bytes += length;
-    detail.hash.update(text2);
-    return {
-      kind: "chunk",
-      detailId: detail.detailId,
-      artifact: part.artifact,
-      source,
-      offset,
-      start,
-      length
-    };
-  }
-  end(detail, coverage, source) {
-    if (detail.ended)
-      throw new ContractError("conflict");
-    detail.ended = {
-      detailId: detail.detailId,
-      origin: detail.origin,
-      owner: detail.owner,
-      descriptor: detail.descriptor,
-      content: {
-        recordId: detail.recordId,
-        version: detail.version,
-        field: detail.field,
-        bytes: detail.bytes,
-        sha256: detail.hash.digest("hex")
-      },
-      coverage
-    };
-    return { kind: "end", detail: detail.ended, source };
-  }
-  captureValue(input) {
-    const child2 = this.child(input.link), events = [];
-    for (const item of input.events) {
-      const { event, source } = item;
-      if (child2.final)
-        throw new ContractError("conflict");
-      if (event.kind === "ready") {
-        if (child2.ready)
-          throw new ContractError("conflict");
-        child2.ready = true;
-      } else if (!child2.ready)
-        throw new ContractError("invalid");
-      if (event.kind === "message-start") {
-        if (child2.messages.has(event.messageId))
-          throw new ContractError("conflict");
-        child2.messages.set(event.messageId, 1);
-      }
-      if (event.kind === "call-declaration" || event.kind === "tool-start" || event.kind === "tool-end")
-        child2.tools.set(event.callId, (child2.tools.get(event.callId) ?? 0) + 1);
-      if (event.kind === "detail-begin") {
-        if (child2.details.has(event.detailId))
-          throw new ContractError("conflict");
-        const o = event.descriptor.owner;
-        const entity = o.kind === "message" || o.kind === "message-final" ? {
-          kind: "message",
-          id: o.messageId,
-          version: child2.messages.get(o.messageId) ?? 0
-        } : o.kind === "tool" ? {
-          kind: "tool",
-          id: o.callId,
-          version: child2.tools.get(o.callId) ?? 1
-        } : { kind: "child", id: input.link.childRunId, version: 1 };
-        if (!entity.version)
-          throw new ContractError("invalid");
-        child2.details.set(event.detailId, this.openDetail(event.detailId, { kind: "worker", id: input.link.childRunId }, {
-          taskId: input.link.taskId,
-          runId: input.link.runId,
-          childRunId: input.link.childRunId,
-          entity
-        }, event.descriptor, event.descriptor.field));
-      }
-      if (event.kind === "stored-chunk" || event.kind === "stored-end") {
-        const d = child2.details.get(event.detailId);
-        if (!d)
-          throw new ContractError("invalid");
-        if (event.kind === "stored-chunk") {
-          if (event.text)
-            events.push(this.chunk(d, event.text, source, input.link.runId));
-        } else
-          events.push(this.end(d, event.coverage, source));
-        continue;
-      }
-      if (event.kind === "message-end")
-        child2.messages.set(event.messageId, (child2.messages.get(event.messageId) ?? 0) + 1);
-      if (event.kind === "final") {
-        const d = child2.details.get(event.detailId)?.ended;
-        if (d?.content.field !== "final-text" || d.descriptor?.owner.kind !== "message-final" || d.descriptor.owner.messageId !== event.messageId)
-          throw new ContractError("invalid");
-        child2.final = { messageId: event.messageId, detailId: event.detailId };
-      }
-      events.push({ kind: "capture", id: randomUUID19(), value: item });
-    }
-    return { kind: "capture", link: input.link, source: input.source, events };
-  }
-  assertContent(content, taskId2, runId, entity, operationId) {
-    const reader = HistoryReader.open(this.lease.coordination);
-    if (!reader)
-      throw new ContractError("corrupt-selected");
-    const detail = reader.selected({
-      storeId: reader.storeId,
-      scope: { kind: "task", id: taskId2 },
-      snapshotSeq: this.state.committedSeq,
-      recordId: content.recordId,
-      recordVersion: content.version,
-      field: content.field,
-      offset: 0,
-      query: null
-    });
-    if (canonicalJson(detail.content) !== canonicalJson(content) || detail.owner.taskId !== taskId2 || detail.owner.runId !== runId || detail.owner.entity.id !== entity.id || detail.owner.entity.kind !== entity.kind || operationId !== undefined && (detail.origin.kind !== "owner" || detail.origin.id !== operationId) || "version" in entity && detail.owner.entity.version !== entity.version)
-      throw new ContractError("corrupt-selected");
-    for (const _ of reader.parts(detail, this.state.committedSeq)) {}
-  }
-  assertHandoff(input, fact) {
-    const runId = input.link.runId;
-    if (!runId)
-      throw new ContractError("conflict");
-    const state = this.runs.get(runId) ?? this.retainedRun(runId);
-    if (!state.admission || state.admission.operationId !== input.link.operationId || state.children.has(fact.childRunId))
-      throw new ContractError("conflict");
-    const admitted = this.files.readAdmission(runId, state.admission), allocation = state.admission.assignments.find((a) => a.childRunId === fact.childRunId), graph = admitted.graph;
-    const assignment = graph?.assignments.find((a) => a.id === allocation?.assignmentId);
-    if (!graph || !assignment || fact.handoff.graphRevision !== graph.revision || fact.handoff.inputs.length !== assignment.dependencies.length)
-      throw new ContractError("conflict");
-    const reader = HistoryReader.open(this.lease.coordination);
-    if (!reader)
-      throw new ContractError("corrupt-selected");
-    for (const [i, dependency2] of assignment.dependencies.entries()) {
-      const supplied = fact.handoff.inputs[i];
-      const sourceRun = dependency2.source.kind === "current" ? runId : dependency2.source.runId;
-      const sourceChild = dependency2.source.kind === "current" ? state.admission.assignments.find((a) => a.assignmentId === (dependency2.source.kind === "current" ? dependency2.source.assignmentId : ""))?.childRunId : dependency2.source.childRunId;
-      if (!sourceChild || supplied.dependencyIndex !== i || supplied.assignmentId !== assignment.id || supplied.runId !== sourceRun || supplied.childRunId !== sourceChild || canonicalJson(supplied.range) !== canonicalJson(dependency2.range))
-        throw new ContractError("conflict");
-      const source = this.runs.get(sourceRun) ?? this.retainedRun(sourceRun), child2 = source.children.get(sourceChild), recording = child2?.completion?.recording;
-      if (!child2?.settlementSeq || child2.completion?.native.outcome !== "completed" || child2.completion.native.closure !== "direct-child-closed" || recording?.status !== "committed" || canonicalJson(recording.detail.content) !== canonicalJson(supplied.result) || dependency2.source.kind === "historical" && canonicalJson(dependency2.source.result) !== canonicalJson(supplied.result) || dependency2.requireCompleteObservation && !fact.observation.complete)
-        throw new ContractError("conflict");
-      const detail = reader.selected({
-        storeId: reader.storeId,
-        scope: { kind: "child", id: sourceChild },
-        snapshotSeq: this.state.committedSeq,
-        query: null,
-        recordId: supplied.result.recordId,
-        recordVersion: supplied.result.version,
-        field: supplied.result.field,
-        offset: 0
-      });
-      const range2 = supplied.range ?? { start: 0, end: detail.content.bytes };
-      if (range2.end - range2.start > 16 * 1024 || canonicalJson(supplied.coverage) !== canonicalJson(detail.coverage))
-        throw new ContractError("conflict");
-      const chunks = [];
-      for (const p of reader.parts(detail, this.state.committedSeq)) {
-        const start = Math.max(0, range2.start - p.offset), end = Math.min(p.bytes.length, range2.end - p.offset);
-        if (end > start)
-          chunks.push(p.bytes.subarray(start, end));
-      }
-      const text2 = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-      if (text2 !== supplied.text || Buffer.byteLength(text2) !== range2.end - range2.start)
-        throw new ContractError("conflict");
-    }
-  }
-  assertReview(input, fact) {
-    let accepted2 = null;
-    let changes = null;
-    for (const batch of this.files.scan(emptyScan(), false, HistoryReadBudget.authority()))
-      for (const row of batch.rows) {
-        const v = row.value;
-        if (v.kind === "admission" && v.intent.operationId === input.link.operationId)
-          accepted2 = v.intent;
-        if (v.kind === "owner" && v.link.operationId === input.link.operationId && v.events.some((e) => e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "review"))
-          throw new ContractError("conflict");
-        if (v.kind === "owner" && v.link.taskId === input.link.taskId && v.link.runId === fact.runId) {
-          for (const e of v.events)
-            if (e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "changes" && e.value.fact.stage === "review")
-              changes = e.value.fact;
-        }
-      }
-    const identity = accepted2?.identity;
-    if (identity?.kind !== "action" || identity.action.kind !== "review" || identity.expected.epoch !== input.link.epoch || identity.action.taskId !== input.link.taskId || identity.action.runId !== fact.runId || identity.action.changesIdentity !== fact.changesIdentity || identity.action.checksRevision !== fact.checksRevision || identity.action.acceptIssues !== fact.acceptIssues || changes?.observation.identity !== fact.changesIdentity)
-      throw new ContractError("conflict");
-    const review = this.options.reviewContext?.(input.link.taskId);
-    if (!review)
-      throw new ContractError("unavailable");
-    const checks = decodeCheckObligations(review.checks);
-    if (checks.taskId !== input.link.taskId || checks.revision !== fact.checksRevision || canonicalJson(review.observation) !== canonicalJson(changes.observation))
-      throw new ContractError("conflict");
-    const run = this.retainedRun(fact.runId);
-    if (!run.drained || run.admission?.context.task?.id !== input.link.taskId)
-      throw new ContractError("conflict");
-    const issues = reviewIssues(run, { ...review, checks }, identity.expected.task?.kind === "code", input.link.epoch);
-    if (issues.length && (fact.outcome !== "reviewed-with-issues" || !fact.acceptIssues))
-      throw new ContractError("conflict");
-  }
-  async ownerValue(input, graph = null, acceptedPlan) {
-    const value = decodeOwnerRecordingInput(input);
-    if (value.link.epoch !== this.lease.registration.epoch)
-      throw new ContractError("stale");
-    let details = this.ownerDetails.get(value.link.operationId);
-    if (!details) {
-      if (this.ownerDetails.size >= LIMITS.admissionCount)
-        throw new ContractError("capacity");
-      details = new Map;
-      this.ownerDetails.set(value.link.operationId, details);
-    }
-    const events = [];
-    for (const event of value.events) {
-      if (event.kind === "fact" && event.fact.kind === "parent-admitted") {
-        const identity = decodeRunIdentity(event.fact.identity);
-        const admission = decodeRunAdmission({
-          schema: "cadence-run-admission/2",
-          runId: event.fact.runId,
-          identity,
-          graph
-        });
-        const candidate = (this.runs.get(admission.runId) ?? this.retainedRun(admission.runId)).copy();
-        candidate.apply({
-          kind: "record",
-          seq: "1",
-          id: randomUUID19(),
-          value: {
-            kind: "owner",
-            link: value.link,
-            observedMs: value.observedMs,
-            events: [{ kind: "owner", id: randomUUID19(), value: event }]
-          }
-        }, this.state.committedSeq);
-        const children = new Set(identity.assignments.map((a) => a.childRunId));
-        if (children.size && this.prior((v) => v.kind === "owner" && v.events.some((e) => e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "parent-admitted" && e.value.fact.identity.assignments.some((a) => children.has(a.childRunId)))))
-          throw new ContractError("conflict");
-        if (admission.graph)
-          this.assertContent(admission.graph.plan, value.link.taskId, null, {
-            kind: "task",
-            id: value.link.taskId,
-            version: admission.graph.planRevision
-          });
-        this.charge(Buffer.byteLength(encoded(admission)), admission.runId, true);
-        this.files.writeAdmission(this.lease, admission);
-        await this.options.observeWrite?.("run-admission");
-      }
-      if (event.kind === "fact") {
-        const fact = event.fact;
-        if (fact.kind === "publication-settled" && fact.status === "published") {
-          const actual = legacyTaskStore(this.lease.coordination).loadSnapshot(value.link.taskId);
-          if (!actual || actual.identity !== fact.observed?.identity || actual.record.revision !== fact.observed.revision)
-            throw new ContractError("conflict");
-        }
-        if (fact.kind === "gate" && fact.reservationId && fact.lane !== "check") {
-          const run = value.link.runId ? this.runs.get(value.link.runId) ?? this.retainedRun(value.link.runId) : null;
-          if (!run?.admission)
-            throw new ContractError("conflict");
-          const selected2 = this.files.readAdmission(run.runId, run.admission);
-          const allocation = run.admission.assignments.find((a) => a.childRunId === fact.reservationId);
-          const assignment = selected2.graph?.assignments.find((a) => a.id === allocation?.assignmentId);
-          if (!allocation || (assignment?.purpose === "edit" ? "writer" : "reader") !== fact.lane)
-            throw new ContractError("conflict");
-        }
-        if (fact.kind === "handoff")
-          this.assertHandoff(value, fact);
-        if (fact.kind === "review")
-          this.assertReview(value, fact);
-        if (fact.kind === "changes") {
-          const accepted2 = readOperationStateForPublication(this.files, value.link.operationId).intent;
-          if (accepted2.identity.kind !== "action")
-            throw new ContractError("conflict");
-          const action = accepted2.identity.action;
-          const targetRun = action.kind === "review" ? action.runId : accepted2.runId;
-          if ((accepted2.createdTaskId ?? accepted2.identity.expected.task?.id) !== value.link.taskId || targetRun !== value.link.runId || fact.stage !== "review" && accepted2.identity.expected.epoch !== value.link.epoch)
-            throw new ContractError("conflict");
-        }
-        if (fact.kind === "publication-intent" && this.prior((v) => v.kind === "owner" && v.events.some((e) => e.kind === "owner" && e.value.kind === "fact" && e.value.fact.kind === "publication-intent" && e.value.fact.publicationId === fact.publicationId)))
-          throw new ContractError("conflict");
-        if (fact.kind === "changes" || fact.kind === "review")
-          this.assertContent(fact.content, value.link.taskId, value.link.runId, {
-            kind: fact.kind,
-            id: fact.kind === "changes" ? fact.observationId : fact.reviewId
-          }, value.link.operationId);
-        if (fact.kind === "check-settled" && fact.output)
-          this.assertContent(fact.output, value.link.taskId, value.link.runId, { kind: "check", id: fact.checkId }, value.link.operationId);
-      }
-      if (event.kind === "content-begin") {
-        if (details.has(event.detailId) || [...this.ownerDetails.values()].reduce((n, ds) => n + ds.size, 0) >= LIMITS.ownerQueueFrames || this.prior((v) => v.kind === "owner" && v.link.operationId === value.link.operationId && v.events.some((e) => e.kind === "owner" && e.value.kind === "content-begin" && e.value.detailId === event.detailId)))
-          throw new ContractError("conflict");
-        const opened = this.openDetail(event.detailId, { kind: "owner", id: value.link.operationId }, event.owner, null, event.field);
-        if (acceptedPlan) {
-          if (event.field !== "plan" || event.owner.entity.kind !== "task" || event.owner.entity.version !== acceptedPlan.version)
-            throw new ContractError("conflict");
-          opened.recordId = acceptedPlan.recordId;
-          opened.version = acceptedPlan.version;
-        }
-        details.set(event.detailId, opened);
-      }
-      if (event.kind === "content-chunk" || event.kind === "content-end") {
-        const d = details.get(event.detailId);
-        if (!d || d.owner.taskId !== value.link.taskId || d.owner.runId !== value.link.runId)
-          throw new ContractError("invalid");
-        if (event.kind === "content-chunk") {
-          if (event.text)
-            events.push(this.chunk(d, event.text, null, this.reviews.has(value.link.operationId) ? value.link.operationId : value.link.runId ?? value.link.operationId));
-        } else {
-          const ended = this.end(d, event.coverage, null);
-          if (acceptedPlan && canonicalJson(d.ended?.content) !== canonicalJson(acceptedPlan))
-            throw new ContractError("conflict");
-          events.push(ended);
-        }
-      } else
-        events.push({ kind: "owner", id: randomUUID19(), value: event });
-    }
-    return {
-      kind: "owner",
-      link: value.link,
-      observedMs: value.observedMs,
-      events
-    };
-  }
-}
-function readOperationStateForPublication(files, operationId) {
-  let intent;
-  let recovered = false;
-  let publication = null;
-  const state = new OperationState(operationId);
-  const facts = [];
-  for (const batch of files.scan(emptyScan(), false, HistoryReadBudget.authority()))
-    for (const row of batch.rows) {
-      const v = row.value;
-      if (v.kind === "recovery" && intent)
-        recovered = true;
-      if (v.kind === "admission" && v.intent.operationId === operationId)
-        intent = v.intent;
-      if (intent?.runId === null)
-        state.apply(row, batch.marker.last);
-      if (v.kind === "owner") {
-        for (const e of v.events) {
-          if (v.link.operationId === operationId && e.kind === "owner" && e.value.kind === "fact" && (e.value.fact.kind === "publication-intent" || e.value.fact.kind === "publication-settled"))
-            publication = e.value.fact;
-          if (e.kind === "owner" && e.value.kind === "fact" && ["review", "changes", "check-settled"].includes(e.value.fact.kind)) {
-            if (facts.length >= LIMITS.dataFrames)
-              throw new ContractError("capacity");
-            facts.push({ link: v.link, fact: e.value.fact });
-          }
-        }
-      }
-    }
-  if (!intent)
-    throw new ContractError("conflict");
-  return { intent, state, facts, recovered, publication };
 }
 
 // src/history/recovery.ts
 function digestHistory(files, exclude) {
   files.assertFormat();
-  const digest = createHash30("sha256");
+  const digest = createHash27("sha256");
   let count2 = 0;
   const walk = (path, depth) => {
     if (depth > 8 || !files.files.directory(path))
       throw new ContractError("corrupt-selected");
-    const directory2 = lstatSync22(path);
+    const directory2 = lstatSync21(path);
     digest.update(`incarnation:${directory2.dev}:${directory2.ino}
 `);
     const dir = opendirSync11(path), names3 = [];
@@ -30838,11 +29525,11 @@ function digestHistory(files, exclude) {
       dir.closeSync();
     }
     for (const name of names3.sort()) {
-      const selected2 = join36(path, name);
+      const selected2 = join34(path, name);
       if (selected2 === exclude)
         continue;
-      const rel = relative9(files.directory, selected2);
-      if (lstatSync22(selected2).isDirectory()) {
+      const rel = relative8(files.directory, selected2);
+      if (lstatSync21(selected2).isDirectory()) {
         digest.update(`directory:${Buffer.byteLength(rel)}:${rel}
 `);
         walk(selected2, depth + 1);
@@ -30864,7 +29551,7 @@ async function appendRecoveryBridge(lease, files, observeWrite) {
   const state = files.inspect();
   const bridge = {
     kind: "recovery",
-    recoveryId: randomUUID20(),
+    recoveryId: randomUUID19(),
     epoch: lease.registration.epoch,
     coordinationDigest: hash(encoded({ automatic: true, epoch: lease.registration.epoch })),
     historyDigest: digestHistory(files),
@@ -30880,7 +29567,7 @@ async function appendRecoveryBridge(lease, files, observeWrite) {
   };
   const row = {
     kind: "record",
-    id: randomUUID20(),
+    id: randomUUID19(),
     seq: String(BigInt(bridge.previous.highSeq) + 1n),
     value: bridge
   };
@@ -30899,16 +29586,16 @@ function damaged(error) {
 }
 async function healHistory(lease, log) {
   lease.assert();
-  const c = lease.coordination, directory2 = join36(c.directory, "history-v2");
+  const c = lease.coordination, directory2 = join34(c.directory, "history-v2");
   let files;
   let broken = false;
   try {
     files = HistoryFiles.open(c);
     if (files) {
       files.assertWritable();
-      if (new HistoryWriter(lease).quarantined) {
+      if (inspectHistoryQuarantine(files).fenced) {
         await appendRecoveryBridge(lease, files);
-        if (new HistoryWriter(lease).quarantined)
+        if (inspectHistoryQuarantine(files).fenced)
           throw new ContractError("quarantine");
         return { heal: "continued-history", archive: null };
       }
@@ -30931,32 +29618,32 @@ async function healHistory(lease, log) {
 
 // src/subagent-process.ts
 import { spawn as spawn6 } from "node:child_process";
-import { createHash as createHash32, randomUUID as randomUUID23 } from "node:crypto";
-import { join as join38 } from "node:path";
+import { createHash as createHash29, randomUUID as randomUUID22 } from "node:crypto";
+import { join as join36 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 // src/service/run-environment.ts
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { randomUUID as randomUUID21 } from "node:crypto";
+import { randomUUID as randomUUID20 } from "node:crypto";
 import {
   accessSync as accessSync2,
   constants as constants12,
-  lstatSync as lstatSync23,
-  mkdirSync as mkdirSync6,
-  realpathSync as realpathSync14,
+  lstatSync as lstatSync22,
+  mkdirSync as mkdirSync5,
+  realpathSync as realpathSync12,
   statfsSync as statfsSync2,
-  statSync as statSync4
+  statSync as statSync3
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { isAbsolute as isAbsolute16, join as join37, relative as relative10, resolve as resolve14, sep as sep9 } from "node:path";
+import { isAbsolute as isAbsolute15, join as join35, relative as relative9, resolve as resolve14, sep as sep8 } from "node:path";
 var RUN_TEMP_DIRECTORY = "cadence-tmp-v1";
 var RUN_ENVIRONMENT_POLICY = `Service runtime: after approval, Cadence creates private temporary directories only under the configured state home's ${RUN_TEMP_DIRECTORY}, outside Git working copies on each execution workspace's disk, and supplies TMPDIR, TEMP and TMP to its checks and workers. It never falls back to HOME or workspace siblings. Each workspace keeps its directory through recovery; parallel workspaces are isolated. Only these owned temporary directories may be removed after successful work and confirmed worker/check closure; the run stays active through cleanup, and cancellation retains remaining roots. No dependency installation, profile or credential copying, service restart or other external writes are authorized by this policy.`;
 function temporaryEnvironment(path) {
   return Object.freeze({ TMPDIR: path, TEMP: path, TMP: path });
 }
 var within = (root, path) => {
-  const tail = relative10(root, path);
-  return !tail || !isAbsolute16(tail) && tail !== ".." && !tail.startsWith(`..${sep9}`);
+  const tail = relative9(root, path);
+  return !tail || !isAbsolute15(tail) && tail !== ".." && !tail.startsWith(`..${sep8}`);
 };
 function outsideGit(path) {
   const result = spawnSync6("git", gitArguments(["rev-parse", "--absolute-git-dir"]), {
@@ -30971,14 +29658,14 @@ function outsideGit(path) {
     throw new Error("location is inside Git or Git could not establish that it is outside");
 }
 function assertTemporaryDirectory(root, path, privateMode2 = true) {
-  const entry = lstatSync23(path);
-  if (!entry.isDirectory() || entry.isSymbolicLink() || realpathSync14(path) !== path)
+  const entry = lstatSync22(path);
+  if (!entry.isDirectory() || entry.isSymbolicLink() || realpathSync12(path) !== path)
     throw new Error("temporary location must be a real canonical directory");
   if (privateMode2 && process.platform !== "win32" && ((entry.mode & 511) !== 448 || entry.uid !== process.getuid?.()))
     throw new Error("temporary directory must be private (0700) and owned by this account");
-  if (entry.dev !== statSync4(root).dev || statfsSync2(path).type === 16914836)
+  if (entry.dev !== statSync3(root).dev || statfsSync2(path).type === 16914836)
     throw new Error("temporary location must be on the workspace's disk, not tmpfs");
-  if (within(realpathSync14(root), path))
+  if (within(realpathSync12(root), path))
     throw new Error("temporary location must be outside the execution workspace");
   outsideGit(path);
 }
@@ -31000,13 +29687,13 @@ class RunEnvironment {
   }
   assertOwned(d) {
     this.assertCurrent();
-    const entry = lstatSync23(d.path);
-    if (!d.identity || d.removed || !entry.isDirectory() || entry.isSymbolicLink() || realpathSync14(d.path) !== d.path || entry.dev !== d.identity.dev || entry.ino !== d.identity.ino || entry.birthtimeMs !== d.identity.birthtimeMs || process.platform !== "win32" && (entry.uid !== process.getuid?.() || (entry.mode & 511) !== 448))
+    const entry = lstatSync22(d.path);
+    if (!d.identity || d.removed || !entry.isDirectory() || entry.isSymbolicLink() || realpathSync12(d.path) !== d.path || entry.dev !== d.identity.dev || entry.ino !== d.identity.ino || entry.birthtimeMs !== d.identity.birthtimeMs || process.platform !== "win32" && (entry.uid !== process.getuid?.() || (entry.mode & 511) !== 448))
       throw new Error("owned temporary directory changed; it was not recreated or adopted");
   }
   forWorkspace(workspace) {
     this.assertCurrent();
-    const cwd = realpathSync14(workspace);
+    const cwd = realpathSync12(workspace);
     const previous = this.directories.get(cwd);
     if (previous) {
       this.assertOwned(previous);
@@ -31014,7 +29701,7 @@ class RunEnvironment {
       return temporaryEnvironment(previous.path);
     }
     const home = resolve14(this.stateHome);
-    const parent = join37(home, RUN_TEMP_DIRECTORY);
+    const parent = join35(home, RUN_TEMP_DIRECTORY);
     try {
       if (within(this.checkout, home))
         throw new Error("state home is inside the checkout");
@@ -31025,7 +29712,7 @@ class RunEnvironment {
     }
     const directory2 = {
       workspace: cwd,
-      path: join37(parent, `cadence-run-${randomUUID21()}`),
+      path: join35(parent, `cadence-run-${randomUUID20()}`),
       identity: null,
       removed: false
     };
@@ -31034,14 +29721,14 @@ class RunEnvironment {
     this.assertCurrent();
     try {
       try {
-        mkdirSync6(parent, { mode: 448 });
+        mkdirSync5(parent, { mode: 448 });
       } catch (error) {
         if (!(error instanceof Error && ("code" in error) && error.code === "EEXIST"))
           throw error;
       }
       assertTemporaryDirectory(cwd, parent);
-      mkdirSync6(directory2.path, { mode: 448 });
-      const entry = lstatSync23(directory2.path);
+      mkdirSync5(directory2.path, { mode: 448 });
+      const entry = lstatSync22(directory2.path);
       directory2.identity = {
         dev: entry.dev,
         ino: entry.ino,
@@ -31072,8 +29759,23 @@ class RunEnvironment {
   }
 }
 
-// src/worker-capture.mjs
-import { createHash as createHash31, randomUUID as randomUUID22 } from "node:crypto";
+// src/verification-diagnostics.ts
+function diagnosticText(value, maximum = 4096, secrets = []) {
+  maximum = Math.max(0, Math.floor(maximum));
+  let clean = value;
+  for (const secret of [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length))
+    clean = clean.split(secret).join("[redacted]");
+  clean = clean.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "").replace(/(Bearer\s+)\S+/gi, "$1[redacted]").replace(/((?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]").replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@");
+  if (Buffer.byteLength(clean) <= maximum)
+    return clean;
+  const marker2 = maximum >= 12 ? `
+[truncated]` : ".".repeat(maximum);
+  const bytes = Buffer.from(clean).subarray(0, Math.max(0, maximum - Buffer.byteLength(marker2)));
+  return bytes.toString("utf8").replace(/\ufffd$/, "") + marker2;
+}
+
+// src/worker-capture.ts
+import { createHash as createHash28, randomUUID as randomUUID21 } from "node:crypto";
 var completeCoverage = () => ({
   observed: "complete",
   source: "complete",
@@ -31094,8 +29796,33 @@ function requireFact2(condition) {
   if (!condition)
     throw new ContractError;
 }
+function ownerMessageId(owner) {
+  return owner.kind === "message" || owner.kind === "message-final" ? owner.messageId : undefined;
+}
+function ownerCallId(owner) {
+  return owner.kind === "tool" ? owner.callId : undefined;
+}
+function ownerBlockId(owner) {
+  return owner.kind === "message" || owner.kind === "tool" ? owner.blockId : undefined;
+}
 
 class CaptureState {
+  position;
+  details;
+  messages;
+  calls;
+  blocks;
+  thinkingEntries;
+  dataFrames;
+  controlFrames;
+  bytes;
+  coverage;
+  selected;
+  retry;
+  failed;
+  request;
+  contexts;
+  handoffs;
   constructor(childRunId, request3) {
     this.position = {
       childRunId: decodeId(childRunId),
@@ -31124,7 +29851,10 @@ class CaptureState {
     const e = frame.event;
     const control = controlEvent(e.kind);
     this.bytes += encodedBytes ?? utf8Bytes(canonicalJson(frame)) + 1;
-    this[control ? "controlFrames" : "dataFrames"]++;
+    if (control)
+      this.controlFrames++;
+    else
+      this.dataFrames++;
     if (this.details.size + this.messages.size + this.calls.size + this.blocks.size + this.thinkingEntries > LIMITS.captureEntries)
       throw new ContractError("capacity");
     const message2 = (id) => {
@@ -31135,18 +29865,21 @@ class CaptureState {
     const detail = (id, field, ownerId) => {
       const d = this.details.get(id);
       requireFact2(d?.ended && d.descriptor.field === field);
-      if (ownerId)
-        requireFact2((d.descriptor.owner.messageId ?? d.descriptor.owner.callId) === ownerId);
+      if (ownerId) {
+        const refId = ownerMessageId(d.descriptor.owner) ?? ownerCallId(d.descriptor.owner);
+        requireFact2(refId === ownerId);
+      }
       return d;
     };
     const owner = (o) => {
       if (o.kind === "message" || o.kind === "message-final")
         requireFact2(!message2(o.messageId).ended);
-      if (o.blockId) {
-        const previous = this.blocks.get(o.blockId);
+      const blockId = ownerBlockId(o);
+      if (blockId) {
+        const previous = this.blocks.get(blockId);
         const key3 = canonicalJson(o);
         requireFact2(previous === undefined || previous === key3);
-        this.blocks.set(o.blockId, key3);
+        this.blocks.set(blockId, key3);
       }
     };
     switch (e.kind) {
@@ -31177,7 +29910,7 @@ class CaptureState {
           final: null,
           stopReason: null,
           finalIndices: new Set,
-          finalHash: createHash31("sha256"),
+          finalHash: createHash28("sha256"),
           finalBytes: 0,
           finalIndex: -1,
           thinking: new Map
@@ -31194,7 +29927,7 @@ class CaptureState {
           const o = e.descriptor.owner;
           requireFact2(!this.handoffs.has(o.dependencyIndex));
           if (this.request)
-            requireFact2(this.request.handoff.inputs.some((input2) => input2.dependencyIndex === o.dependencyIndex && canonicalJson(input2.result) === canonicalJson(o.source)));
+            requireFact2(this.request.handoff.inputs.some((entry) => entry.dependencyIndex === o.dependencyIndex && canonicalJson(entry.result) === canonicalJson(o.source)));
           this.handoffs.add(o.dependencyIndex);
         }
         if (e.descriptor.owner.kind === "message" && e.descriptor.owner.stage === "final") {
@@ -31205,7 +29938,7 @@ class CaptureState {
         }
         this.details.set(e.detailId, {
           descriptor: e.descriptor,
-          hash: createHash31("sha256"),
+          hash: createHash28("sha256"),
           bytes: 0,
           ended: false,
           preview: ""
@@ -31213,11 +29946,12 @@ class CaptureState {
         break;
       case "detail-chunk": {
         const d = this.details.get(e.detailId);
-        requireFact2(d && !d.ended && e.offset === d.bytes);
+        requireFact2(d && !d.ended && d.hash && e.offset === d.bytes);
         d.bytes += utf8Bytes(e.text);
         d.hash.update(e.text);
         if (d.descriptor.owner.kind === "message" && d.descriptor.owner.stage === "final") {
           const m = message2(d.descriptor.owner.messageId);
+          requireFact2(m.finalHash);
           m.finalHash.update(e.text);
           m.finalBytes += utf8Bytes(e.text);
         }
@@ -31227,15 +29961,15 @@ class CaptureState {
       }
       case "detail-end": {
         const d = this.details.get(e.detailId);
-        requireFact2(d && !d.ended && d.bytes === e.bytes && d.hash.digest("hex") === e.sha256);
+        requireFact2(d && !d.ended && d.hash && d.bytes === e.bytes && d.hash.digest("hex") === e.sha256);
         if (d.descriptor.owner.kind === "message-final") {
           const m = message2(d.descriptor.owner.messageId);
-          requireFact2(m.finalBytes === e.bytes && m.finalHash.copy().digest("hex") === e.sha256);
+          requireFact2(m.finalHash && m.finalBytes === e.bytes && m.finalHash.copy().digest("hex") === e.sha256);
         }
         d.hash = null;
         d.ended = true;
         this.mergeCoverage(e.coverage);
-        if (["context", "handoff"].includes(d.descriptor.owner.kind))
+        if (d.descriptor.owner.kind === "context" || d.descriptor.owner.kind === "handoff")
           this.details.delete(e.detailId);
         break;
       }
@@ -31253,7 +29987,7 @@ class CaptureState {
       case "message-text": {
         const d = this.details.get(e.detailId);
         const o = d?.descriptor.owner;
-        requireFact2(!message2(e.messageId).ended && d && o.kind === "message" && o.messageId === e.messageId && o.blockId === e.blockId);
+        requireFact2(!message2(e.messageId).ended && d && o?.kind === "message" && o.messageId === e.messageId && o.blockId === e.blockId);
         break;
       }
       case "call-declaration": {
@@ -31261,34 +29995,57 @@ class CaptureState {
         requireFact2(!m.ended && m.role === "assistant");
         const old = this.calls.get(e.callId);
         requireFact2(!old || !old.started && !old.ended && old.stage === "partial" && canonicalJson(old.declaration) === canonicalJson(e.declaration));
-        if (e.argsDetailId)
-          requireFact2(detail(e.argsDetailId, "tool-args", e.callId).descriptor.owner.stage === (e.stage === "partial" ? "arguments-partial" : "arguments-final"));
+        if (e.argsDetailId) {
+          const argOwner = detail(e.argsDetailId, "tool-args", e.callId).descriptor.owner;
+          requireFact2(argOwner.kind === "tool" && argOwner.stage === (e.stage === "partial" ? "arguments-partial" : "arguments-final"));
+        }
         if (e.stage === "final") {
           requireFact2(!m.finalIndices.has(e.index));
           m.finalIndices.add(e.index);
         }
         if (e.argsDetailId)
           this.releaseDetail(e.argsDetailId);
-        this.calls.set(e.callId, { ...e, started: false, ended: false });
+        this.calls.set(e.callId, {
+          callId: e.callId,
+          declaration: e.declaration,
+          source: e.source,
+          name: e.name,
+          stage: e.stage,
+          started: false,
+          ended: false
+        });
         break;
       }
       case "tool-start": {
         const old = this.calls.get(e.callId);
         requireFact2(!old || !old.started && !old.ended && canonicalJson(old.declaration) === canonicalJson(e.declaration) && canonicalJson(old.source) === canonicalJson(e.source) && old.name === e.name);
         requireFact2(old || e.declaration === null);
-        if (e.argsDetailId)
-          requireFact2(detail(e.argsDetailId, "tool-args", e.callId).descriptor.owner.stage === "execution-arguments");
+        if (e.argsDetailId) {
+          const argOwner = detail(e.argsDetailId, "tool-args", e.callId).descriptor.owner;
+          requireFact2(argOwner.kind === "tool" && argOwner.stage === "execution-arguments");
+        }
         if (e.argsDetailId)
           this.releaseDetail(e.argsDetailId);
         this.releaseCallDetails(e.callId);
-        this.calls.set(e.callId, { ...old, ...e, started: true, ended: false });
+        this.calls.set(e.callId, {
+          callId: e.callId,
+          declaration: e.declaration,
+          source: e.source,
+          name: e.name,
+          stage: old?.stage,
+          started: true,
+          ended: false
+        });
         break;
       }
-      case "tool-update":
-        requireFact2(this.calls.get(e.callId)?.started && !this.calls.get(e.callId)?.ended);
-        requireFact2(detail(e.detailId, "tool-update", e.callId).descriptor.owner.stage === "update-snapshot");
+      case "tool-update": {
+        const active2 = this.calls.get(e.callId);
+        requireFact2(active2?.started && !active2.ended);
+        const updateOwner = detail(e.detailId, "tool-update", e.callId).descriptor.owner;
+        requireFact2(updateOwner.kind === "tool" && updateOwner.stage === "update-snapshot");
         this.releaseDetail(e.detailId);
         break;
+      }
       case "tool-end": {
         const c = this.calls.get(e.callId);
         requireFact2(!c?.ended && e.startObserved === !!c?.started);
@@ -31296,12 +30053,16 @@ class CaptureState {
           requireFact2(c && canonicalJson(c.declaration) === canonicalJson(e.declaration));
         if (c)
           requireFact2(c.name === e.name && canonicalJson(c.source) === canonicalJson(e.source));
-        requireFact2(detail(e.resultDetailId, "tool-result", e.callId).descriptor.owner.stage === "result");
+        const resultOwner = detail(e.resultDetailId, "tool-result", e.callId).descriptor.owner;
+        requireFact2(resultOwner.kind === "tool" && resultOwner.stage === "result");
         this.releaseDetail(e.resultDetailId);
         this.releaseCallDetails(e.callId);
         this.calls.set(e.callId, {
-          ...c,
-          ...e,
+          callId: e.callId,
+          declaration: e.declaration,
+          source: e.source,
+          name: e.name,
+          stage: c?.stage,
           started: e.startObserved,
           ended: true
         });
@@ -31315,9 +30076,9 @@ class CaptureState {
           requireFact2(m.role === "assistant" && d.descriptor.owner.kind === "message-final");
         }
         for (const d of this.details.values())
-          if (d.descriptor.owner.messageId === e.messageId) {
+          if (ownerMessageId(d.descriptor.owner) === e.messageId) {
             requireFact2(d.ended);
-            if (d.descriptor.owner.stage === "final")
+            if (d.descriptor.owner.kind === "message" && d.descriptor.owner.stage === "final")
               requireFact2(d.descriptor.owner.index < e.finalBlockCount);
           }
         requireFact2(m.finalIndices.size === e.finalBlockCount && [...m.finalIndices].every((i) => i < e.finalBlockCount));
@@ -31328,7 +30089,7 @@ class CaptureState {
         m.final = e.finalDetailId;
         m.stopReason = e.stopReason;
         for (const [id, d] of this.details)
-          if (d.descriptor.owner.messageId === e.messageId && id !== e.finalDetailId)
+          if (ownerMessageId(d.descriptor.owner) === e.messageId && id !== e.finalDetailId)
             this.releaseDetail(id);
         for (const [id, key3] of this.blocks)
           if (JSON.parse(key3).messageId === e.messageId)
@@ -31384,7 +30145,7 @@ class CaptureState {
   }
   releaseCallDetails(callId) {
     for (const [id, d] of this.details)
-      if (d.descriptor.owner.callId === callId && d.ended)
+      if (ownerCallId(d.descriptor.owner) === callId && d.ended)
         this.releaseDetail(id);
     for (const [id, key3] of this.blocks)
       if (JSON.parse(key3).callId === callId)
@@ -31392,8 +30153,9 @@ class CaptureState {
   }
   releaseDetail(id) {
     const d = this.details.get(id);
-    if (d?.descriptor.owner.blockId)
-      this.blocks.delete(d.descriptor.owner.blockId);
+    const blockId = d ? ownerBlockId(d.descriptor.owner) : undefined;
+    if (blockId)
+      this.blocks.delete(blockId);
     this.details.delete(id);
   }
   mergeCoverage(c) {
@@ -31406,9 +30168,16 @@ class CaptureState {
     ];
   }
   get preview() {
-    return this.selected ? this.details.get(this.selected.detailId).preview : "";
+    return this.selected ? this.details.get(this.selected.detailId)?.preview ?? "" : "";
   }
 }
+var STOP_REASONS = new Set([
+  "stop",
+  "length",
+  "toolUse",
+  "error",
+  "aborted"
+]);
 function parseCaptureLine(line) {
   return parseWireJson(line, LIMITS.frameBytes);
 }
@@ -31714,7 +30483,7 @@ class WorkerRecording {
 // src/subagent-process.ts
 function terminateWindowsTree(pid, fallback) {
   const root = process.env.SystemRoot;
-  const taskkill = spawn6(root ? join38(root, "System32", "taskkill.exe") : "taskkill.exe", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+  const taskkill = spawn6(root ? join36(root, "System32", "taskkill.exe") : "taskkill.exe", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
   taskkill.once("error", fallback);
   taskkill.once("close", (code2) => {
     if (code2 !== 0)
@@ -32297,7 +31066,7 @@ function launchConversation(prepared, conversation, signal, options) {
   const imageInput = options.images?.length ? JSON.stringify(options.images) : undefined;
   const imageDescriptor = imageInput === undefined ? undefined : {
     bytes: Buffer.byteLength(imageInput),
-    sha256: createHash32("sha256").update(imageInput).digest("hex")
+    sha256: createHash29("sha256").update(imageInput).digest("hex")
   };
   return prepared.consume((material) => {
     encoded2 = encodeEnvelope({
@@ -32370,6 +31139,220 @@ function launchWorkflowWorker(prepared, cwd, signal, options) {
       onFrame: (frame) => options.onFrame(frame, secrets)
     }, options.temporaryDirectory);
   });
+}
+
+// src/task-store.ts
+import { createHash as createHash30, randomUUID as randomUUID23 } from "node:crypto";
+import {
+  closeSync as closeSync9,
+  fsyncSync as fsyncSync4,
+  openSync as openSync9,
+  readdirSync as readdirSync4,
+  renameSync as renameSync5,
+  unlinkSync as unlinkSync3,
+  writeFileSync as writeFileSync5
+} from "node:fs";
+import { hostname as hostname8 } from "node:os";
+import { join as join37 } from "node:path";
+// src/task-types.ts
+var TASK_SCHEMA = "cadence-workflow-assistant/1";
+var MAX_RECORD_BYTES = 128 * 1024;
+function decodeCheck(value) {
+  if (!object(value) || !boundedString(value.name, 128) || !value.name.trim() || !boundedString(value.command, 4096) || !value.command.trim() || !Number.isInteger(value.timeoutMs) || Number(value.timeoutMs) < 100 || Number(value.timeoutMs) > 1200000)
+    throw new Error("Invalid check definition");
+  const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u;
+  if (controls.test(value.command) || controls.test(value.name) || /[\n\t]/u.test(value.name))
+    throw new Error("Check commands/names must be visibly representable in the terminal");
+  return {
+    name: value.name,
+    command: value.command,
+    timeoutMs: Number(value.timeoutMs)
+  };
+}
+function decodeTask(value) {
+  if (!object(value) || value.schema !== TASK_SCHEMA || typeof value.id !== "string" || !validId(value.id) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || typeof value.kind !== "string" || !["code", "research", "diagnosis"].includes(value.kind) || typeof value.phase !== "string" || ![
+    "planning",
+    "running",
+    "review",
+    "interrupted",
+    "failed",
+    "done"
+  ].includes(value.phase) || !boundedString(value.goal, 8192) || !value.goal.trim() || !boundedString(value.plan, 32768) || !boundedString(value.cwd, 4096) || !boundedString(value.result, 16384) || !boundedString(value.baseline, 16384) || !Array.isArray(value.checks) || value.checks.length > 32 || !Array.isArray(value.activity) || value.activity.length > 64)
+    throw new Error("Unknown or corrupt task record");
+  for (const check of value.checks) {
+    decodeCheck(check);
+    if (!object(check) || !boundedString(check.cwd, 4096) || !(check.exitCode === null || Number.isInteger(check.exitCode)) || typeof check.durationMs !== "number" || !Number.isFinite(check.durationMs) || check.durationMs < 0 || typeof check.status !== "string" || !["passed", "failed", "canceled", "stale"].includes(check.status) || !boundedString(check.fingerprint, 128) || check.log !== undefined && (typeof check.log !== "string" || !/^[a-f0-9-]+\.log$/.test(check.log)))
+      throw new Error("Corrupt check record");
+  }
+  for (const entry of value.activity) {
+    if (!object(entry) || !boundedString(entry.at, 64) || !boundedString(entry.text, 512))
+      throw new Error("Corrupt activity");
+  }
+  if (value.review !== undefined && (!object(value.review) || !boundedString(value.review.fingerprint, 128) || typeof value.review.outcome !== "string" || !["reviewed", "reviewed-with-issues"].includes(value.review.outcome)))
+    throw new Error("Corrupt review");
+  const allowed = new Set([
+    "schema",
+    "id",
+    "revision",
+    "kind",
+    "goal",
+    "plan",
+    "cwd",
+    "phase",
+    "result",
+    "baseline",
+    "checks",
+    "review",
+    "activity"
+  ]);
+  if (Object.keys(value).some((key3) => !allowed.has(key3)))
+    throw new Error("Unknown task fields");
+  return structuredClone(value);
+}
+// src/task-store.ts
+function recordText(record3) {
+  return `${JSON.stringify(record3, null, 2)}
+`;
+}
+function contentIdentity(text2) {
+  return createHash30("sha256").update(text2).digest("hex");
+}
+class TaskStore extends CheckoutStore {
+  tasks;
+  constructor(root, stateHome = defaultStateHome()) {
+    super(root, stateHome);
+    this.tasks = join37(this.root, ".cadence", "assistant", "tasks");
+  }
+  recover(expected, acknowledgeEscapedProcesses) {
+    if (!acknowledgeEscapedProcesses || expected.host !== hostname8())
+      throw new Error("Recovery requires informed local-owner confirmation");
+    this.assertOwner(expected);
+    try {
+      process.kill(expected.pid, 0);
+    } catch (error) {
+      if (!object(error) || error.code !== "ESRCH")
+        throw new Error("Owner status unknown");
+      this.assertOwner(expected);
+      unlinkSync3(this.lockPath);
+      return;
+    }
+    throw new Error("Owner is live; stop it first");
+  }
+  load(id) {
+    return this.loadSnapshot(id)?.record;
+  }
+  loadSnapshot(id) {
+    if (!validId(id))
+      throw new Error("Invalid task id");
+    const directory2 = join37(this.tasks, id);
+    if (safeDirectory(directory2) && readdirSync4(directory2).some((name) => name !== "task.json"))
+      throw new Error("Unknown task directory content; preserved without reset");
+    const data2 = readBounded(join37(this.tasks, id, "task.json"), MAX_RECORD_BYTES);
+    if (!data2)
+      return;
+    const record3 = decodeTask(parseRecord(data2));
+    if (record3.id !== id)
+      throw new Error("Task identity mismatch");
+    return { record: record3, identity: contentIdentity(data2) };
+  }
+  list() {
+    if (!safeDirectory(this.tasks))
+      return [];
+    const entries3 = readdirSync4(this.tasks);
+    if (entries3.length > 1000)
+      throw new Error("Task listing limit exceeded");
+    return entries3.map((id) => {
+      const task = this.load(id);
+      if (!task)
+        throw new Error("Unknown task directory");
+      return task;
+    });
+  }
+  save(record3, expectedRevision, held, expectedIdentity) {
+    const next = decodeTask(record3);
+    if (next.revision !== expectedRevision + 1)
+      throw new Error("Revision conflict");
+    const text2 = recordText(next);
+    if (Buffer.byteLength(text2) > MAX_RECORD_BYTES)
+      throw new Error("Task record limit");
+    const lock = held ?? this.acquire();
+    if (lock.pid !== process.pid || lock.host !== hostname8())
+      throw new Error("Not the lock owner");
+    try {
+      this.assertOwner(lock);
+      const current2 = this.loadSnapshot(next.id);
+      if ((current2?.record.revision ?? 0) !== expectedRevision)
+        throw new Error("Revision conflict");
+      if (current2?.identity !== expectedIdentity)
+        throw new Error("Task content changed; reopen it");
+      const dir = join37(this.tasks, next.id);
+      safeDirectory(dir, true);
+      if (!current2 && readdirSync4(dir).length)
+        throw new Error("Unknown task directory");
+      const temporary = join37(dir, `task.${randomUUID23()}.tmp`);
+      const fd = openSync9(temporary, "wx", 384);
+      try {
+        writeFileSync5(fd, text2);
+        fsyncSync4(fd);
+      } finally {
+        closeSync9(fd);
+      }
+      this.assertOwner(lock);
+      const latest = readBounded(join37(dir, "task.json"), MAX_RECORD_BYTES);
+      if ((latest ? contentIdentity(latest) : undefined) !== expectedIdentity)
+        throw new Error("Task content changed; replacement preserved without overwrite");
+      retryWindowsFileOperation(() => renameSync5(temporary, join37(dir, "task.json")), () => {
+        this.assertOwner(lock);
+        const now = readBounded(join37(dir, "task.json"), MAX_RECORD_BYTES);
+        if ((now ? contentIdentity(now) : undefined) !== expectedIdentity)
+          throw new Error("Task content changed; replacement preserved without overwrite");
+      });
+      return next;
+    } finally {
+      if (!held)
+        this.release(lock);
+    }
+  }
+  checks() {
+    const data2 = readBounded(join37(this.root, ".cadence", "assistant", "config.json"), 32768);
+    if (!data2)
+      return [];
+    const value = parseRecord(data2);
+    if (!object(value) || value.schema !== TASK_CONFIG_SCHEMA || !Array.isArray(value.checks) || value.checks.length > 32 || Object.keys(value).some((key3) => !["schema", "checks"].includes(key3)))
+      throw new Error("Unknown check configuration");
+    const checks = value.checks.map(decodeCheck);
+    if (new Set(checks.map((check) => check.name)).size !== checks.length || checks.some((check) => check.name === "Manual command"))
+      throw new Error("Duplicate or reserved check name");
+    return checks;
+  }
+  readLog(name) {
+    if (!/^[a-f0-9-]{36}\.log$/.test(name))
+      throw new Error("Invalid diagnostic name");
+    this.inspectPrivateFile(join37(this.privateRoot, name), 65536);
+    const data2 = readBounded(join37(this.privateRoot, name), 65536);
+    return data2 ? diagnosticText(data2.toString("utf8"), 65536) : "Private diagnostic unavailable";
+  }
+  writeLog(lock, output) {
+    if (lock.pid !== process.pid || lock.host !== hostname8())
+      throw new Error("Not the lock owner");
+    this.assertOwner(lock);
+    const name = `${randomUUID23()}.log`;
+    writeFileSync5(join37(this.privateRoot, name), diagnosticText(output, 65536), {
+      flag: "wx",
+      mode: 384
+    });
+    return name;
+  }
+}
+var TASK_CONFIG_SCHEMA = "cadence-assistant-checks/1";
+var stores = new WeakMap;
+function legacyTaskStore(c) {
+  let store = stores.get(c);
+  if (!store) {
+    store = new TaskStore(c.store.root, c.stateHome);
+    stores.set(c, store);
+  }
+  return store;
 }
 
 // src/service/auth-network.ts
@@ -32629,9 +31612,9 @@ class OwnerModelChoice {
 }
 
 // src/service/model-context.ts
-import { createHash as createHash33, randomUUID as randomUUID25 } from "node:crypto";
+import { createHash as createHash31, randomUUID as randomUUID25 } from "node:crypto";
 
-// src/worker-model.mjs
+// src/worker-model.ts
 var WORKER_POLICY = Object.freeze({
   retry: { provider: { maxRetries: 0 } },
   cacheWarming: "off",
@@ -32747,18 +31730,22 @@ function decodeWorkerRuntime(value) {
     ...Object.hasOwn(retry.provider ?? {}, "timeoutMs") ? ["timeoutMs"] : []
   ]);
   const images = closed(s.images, ["autoResize", "blockImages"]);
-  const milliseconds = (v2) => integer(v2, 0, 2147483647);
-  const names3 = (v2) => {
-    const result = list(v2, 64, (name) => text(name, 128, true));
+  const milliseconds = (val) => integer(val, 0, 2147483647);
+  const names3 = (val) => {
+    const result = list(val, 64, (name) => text(name, 128, true));
     if (new Set(result).size !== result.length)
       throw new Error("Duplicate Pi tool selection");
     return result;
   };
-  const budgets = s.thinkingBudgets;
-  if (budgets !== undefined) {
-    closed(budgets, ["minimal", "low", "medium", "high"].filter((key3) => Object.hasOwn(budgets, key3)));
-    for (const value2 of Object.values(budgets))
-      integer(value2, 0);
+  let thinkingBudgets;
+  if (s.thinkingBudgets !== undefined) {
+    const rawBudgets = closed(s.thinkingBudgets, ["minimal", "low", "medium", "high"].filter((key3) => Object.hasOwn(s.thinkingBudgets ?? {}, key3)));
+    const decodedBudgets = {};
+    for (const key3 of ["minimal", "low", "medium", "high"]) {
+      if (rawBudgets[key3] !== undefined)
+        decodedBudgets[key3] = integer(rawBudgets[key3], 0);
+    }
+    thinkingBudgets = decodedBudgets;
   }
   if (s.cacheWarming !== "off" || provider.maxRetries !== 0)
     throw new Error("Invalid service policy");
@@ -32792,7 +31779,7 @@ function decodeWorkerRuntime(value) {
         "websocket",
         "websocket-cached"
       ]),
-      ...budgets === undefined ? {} : { thinkingBudgets: budgets },
+      ...thinkingBudgets === undefined ? {} : { thinkingBudgets },
       images: {
         autoResize: bool(images.autoResize),
         blockImages: bool(images.blockImages)
@@ -32941,18 +31928,18 @@ function projectModelCatalog(runtime, supportedThinking, current2, literals, val
 }
 
 // src/service/worker-settings.ts
-import { lstatSync as lstatSync24, realpathSync as realpathSync15 } from "node:fs";
-import { dirname as dirname23, join as join39 } from "node:path";
+import { lstatSync as lstatSync23, realpathSync as realpathSync13 } from "node:fs";
+import { dirname as dirname22, join as join38 } from "node:path";
 var SETTINGS_FILE_BYTES = 1024 * 1024;
 function observe(path) {
   let target2;
   try {
-    target2 = realpathSync15(path);
+    target2 = realpathSync13(path);
   } catch (error) {
     if (error.code !== "ENOENT")
       throw error;
     try {
-      lstatSync24(path);
+      lstatSync23(path);
     } catch (missing2) {
       if (missing2.code === "ENOENT")
         return;
@@ -32960,7 +31947,7 @@ function observe(path) {
     }
     throw new ContractError("corrupt-selected");
   }
-  const file = new PrivateFiles(dirname23(target2), false).read(target2, SETTINGS_FILE_BYTES);
+  const file = new PrivateFiles(dirname22(target2), false).read(target2, SETTINGS_FILE_BYTES);
   if (!file)
     throw new ContractError("stale");
   return { target: target2, ...file };
@@ -32978,7 +31965,7 @@ function readWorkerRuntime(cwd, agentDir, model2, pi) {
         throw new ContractError("corrupt-selected");
       return body;
     };
-    const global = source(join39(agentDir, "settings.json"));
+    const global = source(join38(agentDir, "settings.json"));
     const storage = (project2) => ({
       withLock(scope, use) {
         if (use(scope === "global" ? global : project2) !== undefined)
@@ -32990,10 +31977,10 @@ function readWorkerRuntime(cwd, agentDir, model2, pi) {
     });
     if (user.drainErrors().length)
       throw new ContractError("corrupt-selected");
-    const trust = source(join39(agentDir, "trust.json"));
+    const trust = source(join38(agentDir, "trust.json"));
     const decision = trust === undefined ? null : new pi.ProjectTrustStore(agentDir).get(cwd);
     const projectTrusted = decision ?? user.getDefaultProjectTrust() === "always";
-    const project = projectTrusted ? source(join39(cwd, ".pi", "settings.json")) : undefined;
+    const project = projectTrusted ? source(join38(cwd, ".pi", "settings.json")) : undefined;
     const manager = pi.SettingsManager.fromStorage(storage(project), {
       projectTrusted
     });
@@ -33194,7 +32181,7 @@ class OwnerModelContext {
     }
   }
   catalogCacheKey(snapshot) {
-    const hash3 = createHash33("sha256");
+    const hash3 = createHash31("sha256");
     hash3.update(String(this.#generation));
     hash3.update("\x00");
     hash3.update(snapshot.auth.identity);
@@ -33433,7 +32420,7 @@ class OwnerModelContext {
     original.catch(() => {});
     let trackingFailed = false;
     try {
-      if (!this.#options.accounting.lifetimeTracked)
+      if (!this.#options.accounting?.lifetimeTracked)
         this.#options.owner.trackPersistence(original);
     } catch {
       trackingFailed = true;
@@ -33454,8 +32441,14 @@ class OwnerModelContext {
       };
     ++this.#pending;
     const writes = [];
+    const requireAccounting = () => {
+      const accounting = this.#options.accounting;
+      if (!accounting)
+        throw new ContractError("unavailable");
+      return accounting;
+    };
     const retainWrite = (report2) => {
-      const original = this.#options.accounting.original?.(report2) ?? report2;
+      const original = this.#options.accounting?.original?.(report2) ?? report2;
       original.catch(() => {});
       writes.push(original);
       return report2;
@@ -33464,14 +32457,14 @@ class OwnerModelContext {
       if (input.journal)
         input.journal.preparation(intent);
       else
-        committed(await this.trackedWrite(retainWrite(this.#options.accounting.preparation(intent))));
+        committed(await this.trackedWrite(retainWrite(requireAccounting().preparation(intent))));
     };
     const recordSettlement = async (result) => {
       if (input.journal) {
         input.journal.settlement(result);
         return null;
       }
-      return retainWrite(this.#options.accounting.settlement(result));
+      return retainWrite(requireAccounting().settlement(result));
     };
     const taskResult = (result) => {
       if (result === null)
@@ -33546,7 +32539,7 @@ class OwnerModelContext {
           if (input.journal)
             input.journal.settlement(result);
           else
-            committed(await this.trackedWrite(retainWrite(this.#options.accounting.settlement(result))));
+            committed(await this.trackedWrite(retainWrite(requireAccounting().settlement(result))));
           throw error;
         }
         const runtime = this.#runtime;
@@ -33612,7 +32605,7 @@ class OwnerModelContext {
         recorded.catch(() => {});
         let trackingFailed = false;
         try {
-          this.#options.owner.trackAuth(original, input.journal || this.#options.accounting.lifetimeTracked ? undefined : recorded.then(taskResult));
+          this.#options.owner.trackAuth(original, input.journal || this.#options.accounting?.lifetimeTracked ? undefined : recorded.then(taskResult));
         } catch {
           trackingFailed = true;
         }
@@ -34001,7 +32994,7 @@ class ServiceOwner {
 
 // src/service/workbench.ts
 import { opendirSync as opendirSync17 } from "node:fs";
-import { join as join48 } from "node:path";
+import { join as join47 } from "node:path";
 
 // src/service/conversation-images.ts
 var binding = (send2) => {
@@ -34088,7 +33081,7 @@ class ConversationImages {
 
 // src/service/conversation-workflow.ts
 import { randomUUID as randomUUID26 } from "node:crypto";
-import { join as join40 } from "node:path";
+import { join as join39 } from "node:path";
 
 // src/cadence-instructions.ts
 var CADENCE_INSTRUCTIONS = `CADENCE CONVERSATION MODE — stays enabled for this entire conversation, including after a goal completes, until the user explicitly exits by typing 退出 Cadence or exit cadence. Only the user can exit; leaving never cancels accepted work. When asked how to leave, say exactly this.
@@ -34102,21 +33095,21 @@ During accepted work, report actual cadence_status observations: child failure o
 
 // src/service/project-knowledge.ts
 import { isUtf8 } from "node:buffer";
-import { createHash as createHash34 } from "node:crypto";
+import { createHash as createHash32 } from "node:crypto";
 import {
-  closeSync as closeSync13,
+  closeSync as closeSync10,
   constants as constants13,
   fstatSync as fstatSync8,
-  lstatSync as lstatSync26,
+  lstatSync as lstatSync25,
   opendirSync as opendirSync13,
-  openSync as openSync13,
-  readSync as readSync8
+  openSync as openSync10,
+  readSync as readSync7
 } from "node:fs";
-import { dirname as dirname25, posix as posix2 } from "node:path";
+import { dirname as dirname24, posix as posix2 } from "node:path";
 
 // src/service/knowledge-store.ts
-import { lstatSync as lstatSync25, opendirSync as opendirSync12, readFileSync as readFileSync6 } from "node:fs";
-import { dirname as dirname24, posix } from "node:path";
+import { lstatSync as lstatSync24, opendirSync as opendirSync12, readFileSync as readFileSync6 } from "node:fs";
+import { dirname as dirname23, posix } from "node:path";
 var KNOWLEDGE_STORE = {
   index: ".cadence/project.md",
   topics: ".cadence/knowledge",
@@ -34235,8 +33228,8 @@ function readKnowledgeStore(root) {
   let limited = false;
   let names3 = [];
   try {
-    const directory2 = dirname24(safeWorkflowFile(root, `${KNOWLEDGE_STORE.topics}/index.md`));
-    if (lstatSync25(directory2).isDirectory()) {
+    const directory2 = dirname23(safeWorkflowFile(root, `${KNOWLEDGE_STORE.topics}/index.md`));
+    if (lstatSync24(directory2).isDirectory()) {
       const dir = opendirSync12(directory2);
       try {
         for (let e = dir.readSync();e; e = dir.readSync()) {
@@ -34283,12 +33276,12 @@ function fileHas(root, path, symbol) {
     return !!file && (symbol === null || file.body.includes(symbol));
   }
   try {
-    const stat = lstatSync25(safeWorkflowFile(root, path));
-    if (!stat.isFile() && !stat.isDirectory())
+    const stat2 = lstatSync24(safeWorkflowFile(root, path));
+    if (!stat2.isFile() && !stat2.isDirectory())
       return false;
     if (symbol === null)
       return true;
-    if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
+    if (!stat2.isFile() || stat2.size > 4 * 1024 * 1024)
       return false;
     return readSource3(root, path).includes(symbol);
   } catch {
@@ -34508,7 +33501,7 @@ ${line}`;
 `);
 }
 var roots = ["engineering", "docs", ".trellis/spec", ".cadence/knowledge"];
-var digest = (s) => createHash34("sha256").update(s).digest("hex");
+var digest = (s) => createHash32("sha256").update(s).digest("hex");
 var markdown2 = (p) => /\.md$/iu.test(p) && !/^(?:\.cadence\/assistant|\.trellis\/(?:workspace|tasks))(?:\/|$)/u.test(p) && !p.split("/").some((part) => part === ".." || part === ".git" || part === "node_modules" || part.startsWith(".env") || part.startsWith(".") && part !== ".cadence" && part !== ".trellis");
 function readKnowledgeFile(root, path) {
   if (!markdown2(path))
@@ -34516,8 +33509,8 @@ function readKnowledgeFile(root, path) {
   let fd;
   try {
     const file = safeWorkflowFile(root, path);
-    const selected2 = lstatSync26(file);
-    fd = openSync13(file, constants13.O_RDONLY | (constants13.O_NOFOLLOW ?? 0) | (constants13.O_NONBLOCK ?? 0));
+    const selected2 = lstatSync25(file);
+    fd = openSync10(file, constants13.O_RDONLY | (constants13.O_NOFOLLOW ?? 0) | (constants13.O_NONBLOCK ?? 0));
     const before = fstatSync8(fd);
     if (selected2.dev !== before.dev || selected2.ino !== before.ino)
       return null;
@@ -34526,13 +33519,13 @@ function readKnowledgeFile(root, path) {
     const buffer = Buffer.alloc(Math.min(before.size, KNOWLEDGE_LIMITS.fileBytes));
     let bytes = 0;
     while (bytes < buffer.length) {
-      const n = readSync8(fd, buffer, bytes, buffer.length - bytes, bytes);
+      const n = readSync7(fd, buffer, bytes, buffer.length - bytes, bytes);
       if (!n)
         break;
       bytes += n;
     }
     const after = fstatSync8(fd);
-    const located = lstatSync26(file);
+    const located = lstatSync25(file);
     if (located.dev !== before.dev || located.ino !== before.ino)
       return null;
     if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs)
@@ -34548,7 +33541,7 @@ function readKnowledgeFile(root, path) {
     return null;
   } finally {
     if (fd !== undefined)
-      closeSync13(fd);
+      closeSync10(fd);
   }
 }
 function projectKnowledge(root, query, paths, secrets, maximum = KNOWLEDGE_LIMITS.contextBytes, named = {}) {
@@ -34613,7 +33606,7 @@ function projectKnowledge(root, query, paths, secrets, maximum = KNOWLEDGE_LIMIT
       let directory2;
       try {
         const probe2 = safeWorkflowFile(root, `${path}/index.md`);
-        directory2 = opendirSync13(dirname25(probe2));
+        directory2 = opendirSync13(dirname24(probe2));
         while (entries3 < KNOWLEDGE_LIMITS.entries && candidates.size < KNOWLEDGE_LIMITS.candidates) {
           const entry = directory2.readSync();
           if (!entry)
@@ -35058,7 +34051,7 @@ function buildCoordinatorContext(options) {
   return Buffer.byteLength(combined, "utf8") <= budget ? combined : clipUtf8Bytes(combined, budget);
 }
 
-// src/coordinator-tools.mjs
+// src/coordinator-tools.ts
 import { Type } from "typebox";
 var CHECK = Type.Object({
   name: Type.String(),
@@ -35106,49 +34099,53 @@ var RESEARCH_PARAMETERS = Type.Object({
 });
 var lookupExample = 'Use {checkout:["node_modules"]}, {checkout:[]}, {path:"docs.md"} with optional section or match, or {investigation:"<retained UUID>"}.';
 function knowledgeToolInput(input) {
-  const bad12 = (field, why) => {
+  function bad11(field, why) {
     throw new Error(`${field}: ${why}. ${lookupExample}`);
-  };
+  }
   const keys2 = Object.keys(input ?? {});
   let raw;
   try {
     raw = closed(input, keys2);
   } catch {
-    bad12("cadence_knowledge", "expected an object with named lookup fields");
+    bad11("cadence_knowledge", "expected an object with named lookup fields");
   }
   const fields3 = Object.create(null);
   for (const key3 of keys2) {
     if (!Object.hasOwn(knowledgeFields, key3))
-      bad12(JSON.stringify(key3.slice(0, 80)), "unknown field; omit it");
+      bad11(JSON.stringify(key3.slice(0, 80)), "unknown field; omit it");
     if (key3 !== "checkout" && raw[key3] === "")
       continue;
     try {
-      fields3[key3] = knowledgeFields[key3](raw[key3]);
+      const k = key3;
+      if (k === "checkout")
+        fields3.checkout = knowledgeFields.checkout(raw[k]);
+      else
+        fields3[k] = knowledgeFields[k](raw[k]);
     } catch {
-      bad12(key3, key3 === "checkout" ? "give an array of up to eight nonempty dependency paths (each at most 1024 bytes)" : key3 === "investigation" ? "give a retained investigation UUID" : "give a nonblank string within the field limit");
+      bad11(key3, key3 === "checkout" ? "give an array of up to eight nonempty dependency paths (each at most 1024 bytes)" : key3 === "investigation" ? "give a retained investigation UUID" : "give a nonblank string within the field limit");
     }
   }
   const { checkout, path, section, match, investigation } = fields3;
   if ((section || match) && !path)
-    bad12(section ? "section/path" : "match/path", "name the source file in path");
+    bad11(section ? "section/path" : "match/path", "name the source file in path");
   if (section && match)
-    bad12("section/match", "choose one selector");
+    bad11("section/match", "choose one selector");
   if (checkout?.length && (path || investigation))
-    bad12("checkout", "cannot combine dependencies with path or investigation");
+    bad11("checkout", "cannot combine dependencies with path or investigation");
   if (investigation && path)
-    bad12("investigation/path", "choose one source");
-  const relative11 = (name) => !/[\\:\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) && name.split("/").every((part) => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
-  if (path && !relative11(path))
-    bad12("path", "give a plain checkout-relative file path");
-  if (checkout?.some((name) => !relative11(name) || name.split("/").some((part) => part.startsWith("."))))
-    bad12("checkout", "give plain checkout-relative dependency names");
+    bad11("investigation/path", "choose one source");
+  const relative10 = (name) => !/[\\:\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) && name.split("/").every((part) => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+  if (path && !relative10(path))
+    bad11("path", "give a plain checkout-relative file path");
+  if (checkout?.some((name) => !relative10(name) || name.split("/").some((part) => part.startsWith("."))))
+    bad11("checkout", "give plain checkout-relative dependency names");
   if (investigation)
     return { investigation };
   if (path)
     return match ? { path, match } : section ? { path, section } : { path };
   if (checkout)
     return { checkout };
-  bad12("path/checkout/investigation", "no lookup selected");
+  bad11("path/checkout/investigation", "no lookup selected");
 }
 var KNOWLEDGE_PARAMETERS = Type.Object({
   checkout: Type.Optional(Type.Array(Type.String(), {
@@ -35623,8 +34620,8 @@ class ConversationWorkflow {
             const hasEffectiveArgs = effectiveArgs && typeof effectiveArgs === "object" && !Array.isArray(effectiveArgs) && Object.keys(effectiveArgs).length > 0;
             if (readingProposal || hasEffectiveArgs) {
               const page = readingProposal ? this.proposalPage(current2, effectiveArgs) : this.result(current2, effectiveArgs);
-              const bad12 = "refused" in page && page.refused === "invalid" && /^(offset|digest):/u.test(page.notice);
-              const key3 = bad12 ? canonicalJson(effectiveArgs) : undefined;
+              const bad11 = "refused" in page && page.refused === "invalid" && /^(offset|digest):/u.test(page.notice);
+              const key3 = bad11 ? canonicalJson(effectiveArgs) : undefined;
               if (key3 && key3 === invalidCursor) {
                 const first = readingProposal ? this.proposalPage(current2, { proposal: true }) : this.result(current2, {
                   runId: effectiveArgs.runId,
@@ -35863,7 +34860,7 @@ class ConversationWorkflow {
   approval(c, caller) {
     if (!caller)
       throw new ContractError("forbidden");
-    const evidence = join40(this.records.root, decodeSessionId(c.conversationId), "approvals", `${decodeId(c.commandId)}.json`);
+    const evidence = join39(this.records.root, decodeSessionId(c.conversationId), "approvals", `${decodeId(c.commandId)}.json`);
     let effects = true;
     try {
       effects = this.o.owner.state !== "idle";
@@ -35998,7 +34995,7 @@ class ConversationWorkflow {
 // src/service/conversations.ts
 import { randomUUID as randomUUID27 } from "node:crypto";
 import { opendirSync as opendirSync14, statfsSync as statfsSync3 } from "node:fs";
-import { dirname as dirname26, join as join41 } from "node:path";
+import { dirname as dirname25, join as join40 } from "node:path";
 var META_BYTES2 = 64 * 1024;
 var PREVIEW_BYTES = 64 * 1024;
 var RECENT_PREVIEWS = 8;
@@ -36317,7 +35314,7 @@ class Conversations {
   }
   assertSettled() {
     this.o.owner.lease.assert();
-    const sessions = join41(this.records.root, "sessions");
+    const sessions = join40(this.records.root, "sessions");
     if (!this.files.directory(sessions))
       return;
     const dir = opendirSync14(sessions);
@@ -36335,7 +35332,7 @@ class Conversations {
   }
   attempted(conversationId, commandId) {
     this.o.owner.lease.assert();
-    return this.active.has(commandId) || this.files.directory(dirname26(this.records.path(commandId, "accepted.json"))) || this.records.index(conversationId).commands.includes(commandId);
+    return this.active.has(commandId) || this.files.directory(dirname25(this.records.path(commandId, "accepted.json"))) || this.records.index(conversationId).commands.includes(commandId);
   }
   command(input, reply = false) {
     return {
@@ -36358,7 +35355,7 @@ class Conversations {
     const receipt = this.receipt(input, !!control?.reply);
     if (receipt)
       return receipt;
-    if (this.files.directory(dirname26(this.records.path(input.commandId, "state.json"))))
+    if (this.files.directory(dirname25(this.records.path(input.commandId, "state.json"))))
       throw new ContractError("corrupt-selected");
     if (this.o.owner.state !== "idle")
       throw new ContractError("quarantine");
@@ -36481,7 +35478,7 @@ class Conversations {
     const receipt = this.receipt(request3);
     if (receipt)
       return receipt;
-    if (this.files.directory(dirname26(this.records.path(request3.commandId, "state.json"))))
+    if (this.files.directory(dirname25(this.records.path(request3.commandId, "state.json"))))
       throw new ContractError("corrupt-selected");
     if (this.o.owner.state !== "idle")
       throw new ContractError("quarantine");
@@ -36610,7 +35607,7 @@ class Conversations {
     const abort = new AbortController;
     const closed2 = Promise.resolve().then(() => renameSession({
       id,
-      dir: dirname26(listed.path),
+      dir: dirname25(listed.path),
       file: listed.path,
       cwd: listed.summary.cwd,
       name: request3.name
@@ -36892,25 +35889,25 @@ import {
   chmodSync,
   copyFileSync,
   opendirSync as opendirSync16,
-  realpathSync as realpathSync17,
+  realpathSync as realpathSync15,
   rmdirSync as rmdirSync3,
-  rmSync as rmSync6,
+  rmSync as rmSync5,
   statfsSync as statfsSync4
 } from "node:fs";
-import { basename as basename7, dirname as dirname29, join as join47, relative as relative14, resolve as resolve18 } from "node:path";
+import { basename as basename7, dirname as dirname28, join as join46, relative as relative13, resolve as resolve18 } from "node:path";
 import { setTimeout as delay2 } from "node:timers/promises";
 import { fileURLToPath as fileURLToPath7 } from "node:url";
 
 // src/task-diff.ts
 import { spawnSync as spawnSync7 } from "node:child_process";
-import { createHash as createHash35 } from "node:crypto";
-import { lstatSync as lstatSync27, readdirSync as readdirSync6, readlinkSync as readlinkSync2 } from "node:fs";
-import { join as join42, relative as relative11 } from "node:path";
+import { createHash as createHash33 } from "node:crypto";
+import { lstatSync as lstatSync26, readdirSync as readdirSync5, readlinkSync as readlinkSync2 } from "node:fs";
+import { join as join41, relative as relative10 } from "node:path";
 var admin = (path) => path === ".cadence/assistant/tasks" || path.startsWith(".cadence/assistant/tasks/");
 var GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
 function captureChanges(root, outputBytes = GIT_OUTPUT_BYTES) {
   const deadline = Date.now() + 3000;
-  const hash3 = createHash35("sha256");
+  const hash3 = createHash33("sha256");
   const parts = [];
   let complete = true;
   const limits = [];
@@ -36948,8 +35945,8 @@ function captureChanges(root, outputBytes = GIT_OUTPUT_BYTES) {
       return;
     }
     try {
-      const path = join42(root, name);
-      const st = lstatSync27(path);
+      const path = join41(root, name);
+      const st = lstatSync26(path);
       add(name, `${st.mode}:${st.size}`);
       if (st.isSymbolicLink()) {
         add(name, readlinkSync2(path));
@@ -36968,7 +35965,7 @@ function captureChanges(root, outputBytes = GIT_OUTPUT_BYTES) {
       fileBytes += data2.length;
       add(name, data2);
       const binary = data2.includes(0);
-      parts.push(`${name} (${binary ? "binary" : "text"}, ${data2.length} bytes, sha256 ${createHash35("sha256").update(data2).digest("hex")})`);
+      parts.push(`${name} (${binary ? "binary" : "text"}, ${data2.length} bytes, sha256 ${createHash33("sha256").update(data2).digest("hex")})`);
     } catch {
       complete = false;
       limits.push(`Unreadable/changing: ${name}`);
@@ -37083,14 +36080,14 @@ ${data2.toString("utf8")}`);
       }
       let names3;
       try {
-        names3 = readdirSync6(dir).sort();
+        names3 = readdirSync5(dir).sort();
       } catch {
         complete = false;
         return;
       }
       for (const name of names3) {
-        const path = join42(dir, name);
-        const rel = relative11(root, path).split("\\").join("/");
+        const path = join41(dir, name);
+        const rel = relative10(root, path).split("\\").join("/");
         if (rel === ".git" || admin(rel))
           continue;
         if (++fileCount > 2000 || Date.now() >= deadline) {
@@ -37098,7 +36095,7 @@ ${data2.toString("utf8")}`);
           break;
         }
         try {
-          const st = lstatSync27(path);
+          const st = lstatSync26(path);
           if (st.isDirectory())
             walk(path, depth + 1);
           else
@@ -37123,24 +36120,24 @@ ${data2.toString("utf8")}`);
   return { fingerprint: hash3.digest("hex"), text: text2, complete, git: isGit };
 }
 
-// src/worker-workspace.mjs
-import { isAbsolute as isAbsolute17, relative as relative12, resolve as resolve15, sep as sep10 } from "node:path";
+// src/worker-workspace.ts
+import { isAbsolute as isAbsolute16, relative as relative11, resolve as resolve15, sep as sep9 } from "node:path";
 function withinRoot(root, path) {
-  const part = relative12(root, path);
-  return part === "" || !isAbsolute17(part) && part !== ".." && !part.startsWith(`..${sep10}`);
+  const part = relative11(root, path);
+  return part === "" || !isAbsolute16(part) && part !== ".." && !part.startsWith(`..${sep9}`);
 }
 var absolute2 = (value) => {
-  if (typeof value !== "string" || !isAbsolute17(value) || value.includes("\x00"))
+  if (typeof value !== "string" || !isAbsolute16(value) || value.includes("\x00"))
     throw new Error("Invalid execution directory");
   return resolve15(value);
 };
 function executionDirectory(execution, tree) {
   const origin = absolute2(execution.checkoutRoot);
   const cwd = absolute2(execution.cwd);
-  tree = absolute2(tree);
+  const resolvedTree = absolute2(tree);
   if (!withinRoot(origin, cwd))
     throw new Error("Execution cwd escaped its checkout");
-  return resolve15(tree, relative12(origin, cwd));
+  return resolve15(resolvedTree, relative11(origin, cwd));
 }
 
 // src/service/host-capacity.ts
@@ -37245,8 +36242,8 @@ class HostCapacity {
 }
 
 // src/service/investigations.ts
-import { createHash as createHash36 } from "node:crypto";
-import { readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
+import { createHash as createHash34 } from "node:crypto";
+import { readFileSync as readFileSync7, statSync as statSync4 } from "node:fs";
 var INVESTIGATIONS = {
   cited: 32,
   examined: 256,
@@ -37258,10 +36255,10 @@ function fileDigest(root, path) {
     if (!workflowBoundary(path))
       return null;
     const file = safeWorkflowFile(root, path);
-    const st = statSync5(file);
+    const st = statSync4(file);
     if (!st.isFile() || st.size > INVESTIGATIONS.fileBytes)
       return null;
-    return createHash36("sha256").update(readFileSync7(file)).digest("hex");
+    return createHash34("sha256").update(readFileSync7(file)).digest("hex");
   } catch {
     return null;
   }
@@ -37289,7 +36286,7 @@ function changedFiles(root, files) {
   return files.filter((file) => fileDigest(root, file.path) !== file.digest).map((file) => file.path);
 }
 function questionKey(question, roots2) {
-  return createHash36("sha256").update(JSON.stringify([
+  return createHash34("sha256").update(JSON.stringify([
     question.trim().replace(/\s+/gu, " "),
     [...roots2 ?? []].sort()
   ])).digest("hex");
@@ -37457,7 +36454,7 @@ class MergeQueue {
 }
 
 // src/service/workflow-controller.ts
-import { createHash as createHash37 } from "node:crypto";
+import { createHash as createHash35 } from "node:crypto";
 
 // src/service/turn-capture.ts
 var TURN_BYTES = 384 * 1024;
@@ -37773,9 +36770,9 @@ function implementationReport(reply, secrets = []) {
       return null;
     if (o.lessons !== undefined && (!Array.isArray(o.lessons) || o.lessons.length > 5 || o.lessons.some((lesson) => typeof lesson !== "string" || !lesson.trim() || lesson.length > 400)))
       return null;
-    const summary2 = sanitizeText(o.summary, secrets);
+    const summary = sanitizeText(o.summary, secrets);
     const lessons = (o.lessons ?? []).map((lesson) => sanitizeText(lesson, secrets).trim()).filter(Boolean);
-    return summary2.trim() ? { status: o.status, summary: summary2, ...lessons.length ? { lessons } : {} } : null;
+    return summary.trim() ? { status: o.status, summary, ...lessons.length ? { lessons } : {} } : null;
   } catch {
     return null;
   }
@@ -38155,10 +37152,10 @@ class AttemptFailure extends Error {
 class PartialAssignment extends AttemptFailure {
   stepId;
   summary;
-  constructor(stepId, summary2, identity2) {
-    super(`Assignment partial: ${summary2}`, [stepId], identity2);
+  constructor(stepId, summary, identity2) {
+    super(`Assignment partial: ${summary}`, [stepId], identity2);
     this.stepId = stepId;
-    this.summary = summary2;
+    this.summary = summary;
   }
 }
 
@@ -38480,7 +37477,7 @@ Starting location hints from review (not a write ceiling; update any related fil
 var OBJECTIONS = 2;
 var MAX_DIRECT_PARTIALS = 3;
 function failureFingerprint(stage, observation, attempt2, level) {
-  return createHash37("sha256").update(canonicalJson({
+  return createHash35("sha256").update(canonicalJson({
     stage,
     observation,
     failure: attempt2.identity ?? attempt2.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gu, "<step>"),
@@ -38804,8 +37801,8 @@ function settledWorkerCleanup(output) {
 }
 
 // src/service/workflow-delivery.ts
-import { lstatSync as lstatSync28, rmdirSync } from "node:fs";
-import { basename as basename6, dirname as dirname27, join as join43 } from "node:path";
+import { lstatSync as lstatSync27, rmdirSync } from "node:fs";
+import { basename as basename6, dirname as dirname26, join as join42 } from "node:path";
 function taskBranch(goal, id) {
   const slug2 = goal.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 48).replace(/-$/u, "") || "task";
   return `refs/heads/cadence/${slug2}-${decodeId(id)}`;
@@ -38814,7 +37811,7 @@ function deliveryObservation(binding2, root, id, goal) {
   return {
     binding: binding2,
     taskBranch: taskBranch(goal, id),
-    worktreeRoot: join43(root, decodeId(id), "integration"),
+    worktreeRoot: join42(root, decodeId(id), "integration"),
     preparation: "pending",
     workspace: null,
     lastCheckpoint: null,
@@ -38868,7 +37865,7 @@ class WorkflowDelivery {
     this.resources = resources;
     this.save = save;
     this.journal = journal;
-    this.home = dirname27(view.worktreeRoot);
+    this.home = dirname26(view.worktreeRoot);
     this.runId = basename6(this.home);
     this.base = view.binding.target.head;
   }
@@ -38885,11 +37882,11 @@ class WorkflowDelivery {
     assertRepository(this.view.binding.target);
     if (nested(this.view.binding.target.checkoutRoot, this.home))
       throw new ContractError("unsupported-context");
-    for (const path of [dirname27(dirname27(this.home)), dirname27(this.home)]) {
+    for (const path of [dirname26(dirname26(this.home)), dirname26(this.home)]) {
       if (!safeDirectory(path, true))
         throw new ContractError("forbidden");
-      const stat = lstatSync28(path);
-      if (process.platform !== "win32" && ((stat.mode & 63) !== 0 || process.getuid && stat.uid !== process.getuid()))
+      const stat2 = lstatSync27(path);
+      if (process.platform !== "win32" && ((stat2.mode & 63) !== 0 || process.getuid && stat2.uid !== process.getuid()))
         throw new ContractError("forbidden");
     }
     if (safeDirectory(this.home))
@@ -39061,7 +38058,7 @@ class WorkflowDelivery {
     this.save();
   }
   childPath(id) {
-    return join43(this.home, "tasks", id);
+    return join42(this.home, "tasks", id);
   }
   child(path) {
     return this.view.artifacts?.find((a) => a.path === path && this.children.has(path));
@@ -39071,7 +38068,7 @@ class WorkflowDelivery {
     const base = await this.assertTip();
     if (this.view.artifacts?.some((a) => a.path === path) || safeDirectory(path))
       throw new ContractError("conflict");
-    if (!safeDirectory(dirname27(path), true))
+    if (!safeDirectory(dirname26(path), true))
       throw new ContractError("forbidden");
     const token = this.resources.reserveWorkspace(path);
     this.children.set(path, token);
@@ -39165,7 +38162,7 @@ class WorkflowDelivery {
     }
     this.save();
     try {
-      rmdirSync(dirname27(path));
+      rmdirSync(dirname26(path));
     } catch {}
   }
   candidateBase() {
@@ -39253,7 +38250,7 @@ class WorkflowDelivery {
 }
 
 // src/service/workflow-derived.ts
-import { join as join44 } from "node:path";
+import { join as join43 } from "node:path";
 var DERIVED_FILE = ".cadence/derived.json";
 var DERIVED_BYTES = 64 * 1024;
 function readDerived(checkoutRoot) {
@@ -39262,7 +38259,7 @@ function readDerived(checkoutRoot) {
   };
   let bytes;
   try {
-    bytes = readBounded(join44(checkoutRoot, DERIVED_FILE), DERIVED_BYTES);
+    bytes = readBounded(join43(checkoutRoot, DERIVED_FILE), DERIVED_BYTES);
   } catch {
     return refuse3(`is not a plain file of at most ${DERIVED_BYTES} bytes; pass build explicitly, or [] for none`);
   }
@@ -39338,7 +38335,7 @@ function describeConflict(entry) {
 
 // src/service/workflow-history.ts
 import { randomUUID as randomUUID28 } from "node:crypto";
-import { lstatSync as lstatSync29, opendirSync as opendirSync15 } from "node:fs";
+import { lstatSync as lstatSync28, opendirSync as opendirSync15 } from "node:fs";
 class WorkflowHistoryScanner {
   path;
   directory;
@@ -39349,7 +38346,7 @@ class WorkflowHistoryScanner {
     this.directory = directory2;
   }
   incarnation() {
-    const st = lstatSync29(this.path, { bigint: true });
+    const st = lstatSync28(this.path, { bigint: true });
     if (!st.isDirectory() || st.isSymbolicLink())
       throw new ContractError("corrupt-selected");
     return `${st.dev}:${st.ino}`;
@@ -39437,8 +38434,8 @@ class WorkflowHistoryScanner {
 }
 
 // src/service/workflow-landing.ts
-import { existsSync as existsSync4, lstatSync as lstatSync30, readFileSync as readFileSync8 } from "node:fs";
-import { join as join45, resolve as resolve16 } from "node:path";
+import { existsSync as existsSync4, lstatSync as lstatSync29, readFileSync as readFileSync8 } from "node:fs";
+import { join as join44, resolve as resolve16 } from "node:path";
 function parseWorktrees(output) {
   const list4 = [];
   let current2;
@@ -39490,16 +38487,16 @@ async function observeTarget(cwd, branch) {
   const head = ref.code === 0 ? ref.stdout.trim() : null;
   let holder = null, busy = null;
   for (const tree of parseWorktrees(await gitText(cwd, ["worktree", "list", "--porcelain", "-z"]))) {
-    if (tree.prunable || !existsSync4(join45(tree.path, ".git")))
+    if (tree.prunable || !existsSync4(join44(tree.path, ".git")))
       continue;
     let gitDir;
     try {
       gitDir = (await gitText(tree.path, ["rev-parse", "--absolute-git-dir"])).trim();
     } catch (error) {
       if (tree.branch !== branch) {
-        const pointer2 = firstLine2(join45(tree.path, ".git"));
+        const pointer2 = firstLine2(join44(tree.path, ".git"));
         const linkedDir = pointer2?.startsWith("gitdir:") ? resolve16(tree.path, pointer2.slice("gitdir:".length).trim()) : null;
-        const vanished = !existsSync4(tree.path) || !existsSync4(join45(tree.path, ".git")) || linkedDir !== null && !existsSync4(join45(linkedDir, "HEAD"));
+        const vanished = !existsSync4(tree.path) || !existsSync4(join44(tree.path, ".git")) || linkedDir !== null && !existsSync4(join44(linkedDir, "HEAD"));
         if (vanished)
           continue;
         const fresh2 = parseWorktrees(await gitText(cwd, ["worktree", "list", "--porcelain", "-z"])).find((entry) => entry.path === tree.path);
@@ -39510,14 +38507,14 @@ async function observeTarget(cwd, branch) {
     }
     if (tree.branch === branch) {
       holder = tree.path;
-      const unfinished = UNFINISHED.find((name) => existsSync4(join45(gitDir, name)));
+      const unfinished = UNFINISHED.find((name) => existsSync4(join44(gitDir, name)));
       if (unfinished)
         busy = `${tree.path} has an unfinished Git operation (${unfinished})`;
       else if ((await gitText(tree.path, ["ls-files", "--unmerged", "-z"])).length)
         busy = `${tree.path} has unresolved conflicts in its index`;
     }
     for (const rebase of ["rebase-merge", "rebase-apply"])
-      if (firstLine2(join45(gitDir, rebase, "head-name")) === branch)
+      if (firstLine2(join44(gitDir, rebase, "head-name")) === branch)
         busy = `${branch} is being rebased in ${tree.path}`;
   }
   return { head, holder, busy };
@@ -39563,12 +38560,12 @@ async function hiddenChanges(worktree, paths) {
 function fingerprint2(worktree, paths) {
   return JSON.stringify([...paths].sort().map((path) => {
     try {
-      const stat = lstatSync30(join45(worktree, path), { bigint: true });
+      const stat2 = lstatSync29(join44(worktree, path), { bigint: true });
       return [
         path,
-        String(stat.size),
-        String(stat.mtimeNs),
-        String(stat.ino)
+        String(stat2.size),
+        String(stat2.mtimeNs),
+        String(stat2.ino)
       ];
     } catch {
       return [path, null];
@@ -39618,16 +38615,16 @@ function carriedNotice(worktree, carried, backup) {
 // src/service/workflow-links.ts
 import {
   existsSync as existsSync5,
-  lstatSync as lstatSync31,
-  readdirSync as readdirSync7,
+  lstatSync as lstatSync30,
+  readdirSync as readdirSync6,
   readlinkSync as readlinkSync3,
-  realpathSync as realpathSync16,
+  realpathSync as realpathSync14,
   rmdirSync as rmdirSync2,
-  statSync as statSync6,
+  statSync as statSync5,
   symlinkSync,
-  unlinkSync as unlinkSync5
+  unlinkSync as unlinkSync4
 } from "node:fs";
-import { dirname as dirname28, join as join46, relative as relative13, resolve as resolve17 } from "node:path";
+import { dirname as dirname27, join as join45, relative as relative12, resolve as resolve17 } from "node:path";
 var isEnoent = (error) => error instanceof Error && ("code" in error) && (error.code === "ENOENT" || error.code === "ENOTDIR");
 function normalizeWindowsLinkTarget(target2) {
   let normalized = target2.replace(/^\\\\\?\\/u, "");
@@ -39641,7 +38638,7 @@ function sameLinkTarget(observed, expected, platform = process.platform) {
   return normalizeWindowsLinkTarget(observed) === normalizeWindowsLinkTarget(expected);
 }
 function discoverManagedLinks(checkoutRoot, writes = []) {
-  const realRoot = realpathSync16(checkoutRoot);
+  const realRoot = realpathSync14(checkoutRoot);
   try {
     if (gitRead(realRoot, ["rev-parse", "--is-inside-work-tree"]).trim() !== "true")
       return [];
@@ -39660,7 +38657,7 @@ function discoverManagedLinks(checkoutRoot, writes = []) {
     const current2 = queue.shift();
     let entries3;
     try {
-      entries3 = readdirSync7(current2.dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      entries3 = readdirSync6(current2.dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     } catch {
       continue;
     }
@@ -39673,11 +38670,11 @@ function discoverManagedLinks(checkoutRoot, writes = []) {
         continue;
       if (!entry.isDirectory())
         continue;
-      const full = join46(current2.dir, name);
+      const full = join45(current2.dir, name);
       const rel = current2.prefix ? `${current2.prefix}/${name}` : name;
       let st;
       try {
-        st = lstatSync31(full);
+        st = lstatSync30(full);
       } catch {
         continue;
       }
@@ -39701,7 +38698,7 @@ function discoverManagedLinks(checkoutRoot, writes = []) {
         continue;
       }
       if (current2.depth < MAX_DEPTH && dirs < MAX_DIRS) {
-        if (existsSync5(join46(full, ".git")))
+        if (existsSync5(join45(full, ".git")))
           continue;
         dirs++;
         queue.push({ dir: full, prefix: rel, depth: current2.depth + 1 });
@@ -39713,7 +38710,7 @@ function discoverManagedLinks(checkoutRoot, writes = []) {
 function validateManagedLinks(checkoutRoot, links, writes) {
   if (!links.length)
     return;
-  const realRoot = realpathSync16(checkoutRoot);
+  const realRoot = realpathSync14(checkoutRoot);
   for (const link of links) {
     workflowPath(link.path, true);
     const sourceRel = link.source ?? link.path;
@@ -39735,8 +38732,8 @@ function validateManagedLinks(checkoutRoot, links, writes) {
   }
 }
 function ensurePlainParent(root, dir) {
-  const realRoot = realpathSync16(root);
-  const rel = relative13(realRoot, dir);
+  const realRoot = realpathSync14(root);
+  const rel = relative12(realRoot, dir);
   if (rel.startsWith("..") || rel.includes("\x00"))
     throw new ContractError("forbidden");
   if (!safeDirectory(dir, true))
@@ -39747,12 +38744,12 @@ function ensurePlainParent(root, dir) {
       if (!part || part === ".")
         continue;
       current2 = resolve17(current2, part);
-      const st = lstatSync31(current2);
+      const st = lstatSync30(current2);
       if (st.isSymbolicLink() || !st.isDirectory())
         throw new ContractError("forbidden");
     }
   }
-  const parentStat = lstatSync31(current2);
+  const parentStat = lstatSync30(current2);
   if (parentStat.isSymbolicLink() || !parentStat.isDirectory())
     throw new ContractError("forbidden");
   return { dev: parentStat.dev, ino: parentStat.ino };
@@ -39761,8 +38758,8 @@ function provisionManagedLinks(targetCheckoutRoot, worktreeRoot, links, placemen
   const selected2 = links.filter((l) => (l.placement ?? "worktree") === placement);
   if (!selected2.length)
     return;
-  const realTarget = realpathSync16(targetCheckoutRoot);
-  const realWorktree = realpathSync16(worktreeRoot);
+  const realTarget = realpathSync14(targetCheckoutRoot);
+  const realWorktree = realpathSync14(worktreeRoot);
   const records = [...journal.read()];
   for (const link of selected2) {
     const sourceRel = link.source ?? link.path;
@@ -39772,10 +38769,10 @@ function provisionManagedLinks(targetCheckoutRoot, worktreeRoot, links, placemen
     const linkFull = resolve17(realWorktree, link.path);
     if (!withinWorkspace(realWorktree, linkFull))
       throw new ContractError("forbidden");
-    const parent = ensurePlainParent(realWorktree, dirname28(linkFull));
+    const parent = ensurePlainParent(realWorktree, dirname27(linkFull));
     let exists = false;
     try {
-      lstatSync31(linkFull);
+      lstatSync30(linkFull);
       exists = true;
     } catch (error) {
       if (!isEnoent(error))
@@ -39795,9 +38792,9 @@ function provisionManagedLinks(targetCheckoutRoot, worktreeRoot, links, placemen
     };
     records.push(record3);
     journal.write(records);
-    const isDir = statSync6(sourceFull).isDirectory();
+    const isDir = statSync5(sourceFull).isDirectory();
     symlinkSync(sourceFull, linkFull, process.platform === "win32" ? isDir ? "junction" : "file" : undefined);
-    const st = lstatSync31(linkFull);
+    const st = lstatSync30(linkFull);
     const observedTarget = readlinkSync3(linkFull);
     if (!st.isSymbolicLink() || !sameLinkTarget(observedTarget, sourceFull))
       throw new WorkflowRefusal("stale", `Managed dependency link "${link.path}" could not be confirmed after creation.`);
@@ -39811,20 +38808,20 @@ function confirmedManagedLinkPaths(worktreeRoot, journal) {
   const records = journal.read();
   if (!records.length || !existsSync5(worktreeRoot))
     return [];
-  const realWorktree = realpathSync16(worktreeRoot);
+  const realWorktree = realpathSync14(worktreeRoot);
   const verified = [];
   for (const record3 of records) {
     if (record3.worktree !== realWorktree || record3.status !== "confirmed")
       continue;
     const linkFull = resolve17(realWorktree, record3.path);
-    const parentDir = dirname28(linkFull);
+    const parentDir = dirname27(linkFull);
     if (!withinWorkspace(realWorktree, linkFull))
       continue;
     try {
-      const parentStat = lstatSync31(parentDir);
+      const parentStat = lstatSync30(parentDir);
       if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || parentStat.dev !== record3.parentDev || parentStat.ino !== record3.parentIno)
         continue;
-      const linkStat = lstatSync31(linkFull);
+      const linkStat = lstatSync30(linkFull);
       if (!linkStat.isSymbolicLink() || linkStat.dev !== record3.linkDev || linkStat.ino !== record3.linkIno)
         continue;
       if (!sameLinkTarget(readlinkSync3(linkFull), record3.source))
@@ -39836,13 +38833,13 @@ function confirmedManagedLinkPaths(worktreeRoot, journal) {
 }
 function unlinkManagedLinks(worktreeRoot, journal) {
   const records = [...journal.read()];
-  const realWorktree = existsSync5(worktreeRoot) ? realpathSync16(worktreeRoot) : worktreeRoot;
+  const realWorktree = existsSync5(worktreeRoot) ? realpathSync14(worktreeRoot) : worktreeRoot;
   const owned = records.filter((r) => r.worktree === realWorktree && r.status === "confirmed");
   if (!owned.length)
     return;
   for (const record3 of owned) {
     const linkFull = resolve17(realWorktree, record3.path);
-    const parentDir = dirname28(linkFull);
+    const parentDir = dirname27(linkFull);
     if (!withinWorkspace(realWorktree, linkFull)) {
       record3.status = "retained";
       record3.reason = `Managed link "${record3.path}" escaped worktree root; refused unlink.`;
@@ -39851,7 +38848,7 @@ function unlinkManagedLinks(worktreeRoot, journal) {
     }
     let parentStat;
     try {
-      parentStat = lstatSync31(parentDir);
+      parentStat = lstatSync30(parentDir);
     } catch {
       record3.status = "retained";
       record3.reason = `Parent directory of managed link "${record3.path}" is unreadable; refused unlink.`;
@@ -39866,7 +38863,7 @@ function unlinkManagedLinks(worktreeRoot, journal) {
     }
     let linkStat;
     try {
-      linkStat = lstatSync31(linkFull);
+      linkStat = lstatSync30(linkFull);
     } catch (error) {
       if (isEnoent(error)) {
         record3.status = "unlinked";
@@ -39893,7 +38890,7 @@ function unlinkManagedLinks(worktreeRoot, journal) {
       throw new Error(record3.reason);
     }
     try {
-      unlinkSync5(linkFull);
+      unlinkSync4(linkFull);
     } catch (error) {
       if (process.platform === "win32" && error instanceof Error && "code" in error && error.code === "EPERM")
         rmdirSync2(linkFull);
@@ -39902,7 +38899,7 @@ function unlinkManagedLinks(worktreeRoot, journal) {
     }
     let stillPresent = false;
     try {
-      lstatSync31(linkFull);
+      lstatSync30(linkFull);
       stillPresent = true;
     } catch (error) {
       if (!isEnoent(error))
@@ -40141,9 +39138,9 @@ Not run: ${clipUtf8(r.output || "stopped early after a gating failure", 200)}`;
       const prefix = r.context ? `${header}
 ${clipUtf8(r.context, 256)}` : header;
       const bodyBudget = Math.max(0, passSummaryBudget - Buffer.byteLength(prefix) - 32);
-      const summary2 = bodyBudget >= 48 && r.output ? `
+      const summary = bodyBudget >= 48 && r.output ? `
 Summary: ${tailUtf8(r.output, bodyBudget)}` : "";
-      const block = `${prefix}${summary2}`;
+      const block = `${prefix}${summary}`;
       entries3[i] = block;
       used += Buffer.byteLength(block);
     }
@@ -40293,11 +39290,11 @@ class ReviewLedger {
       }
       const id2 = `F${String(this.nextId++).padStart(2, "0")}`;
       const source = blocker.source?.trim() || "agreement";
-      const summary2 = blocker.familySummary?.trim() || blocker.evidence.slice(0, 180).trim();
+      const summary = blocker.familySummary?.trim() || blocker.evidence.slice(0, 180).trim();
       const fam2 = {
         id: id2,
         source,
-        summary: summary2,
+        summary,
         counterexample: blocker.evidence,
         verify: blocker.verify,
         status: "open",
@@ -40370,7 +39367,7 @@ var runtimeSummary = (runtime) => `${describeWorkerRuntime(runtime)}
 ${RUN_ENVIRONMENT_POLICY}`;
 var OWNER_RUNTIME = Object.freeze({
   version: "2.3.9",
-  build: "dbb3960369a25cbf792e291f990faa8d7a9eb81a5cfd291e59df801c35fa1e44",
+  build: "0dd4fb623c4cbe8543c4e4f8dab94933c811da618bd8d718cb36741044e648ad",
   entry: fileURLToPath7(import.meta.url),
   pid: process.pid,
   node: process.versions.node,
@@ -40484,12 +39481,12 @@ class Workflows {
     this.o = o;
     this.contexts = o.contexts ?? new ConversationContexts(o);
     this.hostCapacity = o.hostCapacity ?? new HostCapacity;
-    this.root = join47(o.coordination.directory, "workflows-v1");
-    this.cwd = realpathSync17(o.coordination.store.root);
-    this.worktreeRoot = join47(o.coordination.stateHome, "cadence-worktrees-v1", basename7(o.coordination.store.privateRoot));
-    this.historyScanner = new WorkflowHistoryScanner(join47(this.root, "runs"), () => {
+    this.root = join46(o.coordination.directory, "workflows-v1");
+    this.cwd = realpathSync15(o.coordination.store.root);
+    this.worktreeRoot = join46(o.coordination.stateHome, "cadence-worktrees-v1", basename7(o.coordination.store.privateRoot));
+    this.historyScanner = new WorkflowHistoryScanner(join46(this.root, "runs"), () => {
       this.o.owner.lease.assert();
-      return this.files.directory(join47(this.root, "runs"));
+      return this.files.directory(join46(this.root, "runs"));
     });
     this.recover();
     this.expireBackups();
@@ -40498,7 +39495,7 @@ class Workflows {
     return this.o.coordination.files;
   }
   path(id, name) {
-    return join47(this.root, "runs", decodeId(id), name);
+    return join46(this.root, "runs", decodeId(id), name);
   }
   write(path, value, expected, max = RECORD_BYTES3) {
     this.o.owner.lease.assert();
@@ -40520,7 +39517,7 @@ class Workflows {
 `), 2048, this.o.secrets());
   }
   recover() {
-    const runs = join47(this.root, "runs");
+    const runs = join46(this.root, "runs");
     if (!this.files.directory(runs))
       return;
     const ids = [];
@@ -40540,7 +39537,7 @@ class Workflows {
       this.settleInterrupted(id);
   }
   expireBackups() {
-    const directory2 = join47(this.root, "wip-backups");
+    const directory2 = join46(this.root, "wip-backups");
     let names3 = [];
     try {
       if (!this.files.directory(directory2))
@@ -40557,7 +39554,7 @@ class Workflows {
       names3 = [];
     }
     for (const name of names3) {
-      const path = join47(directory2, name);
+      const path = join46(directory2, name);
       try {
         const file = this.files.read(path, RECORD_BYTES3);
         if (!file)
@@ -40744,7 +39741,7 @@ class Workflows {
     return execution.model;
   }
   cwdRelative(live2) {
-    return relative14(this.cwd, live2.execution.cwd);
+    return relative13(this.cwd, live2.execution.cwd);
   }
   executionCwd(live2, tree, cwdRelative) {
     if (live2.execution.checkoutRoot !== this.cwd)
@@ -40762,7 +39759,7 @@ class Workflows {
         throw new ContractError("stale");
       safeDirectory(cwd, true);
     }
-    if (realpathSync17(cwd) !== cwd)
+    if (realpathSync15(cwd) !== cwd)
       throw new ContractError("stale");
     return cwd;
   }
@@ -40788,7 +39785,7 @@ class Workflows {
     };
   }
   proposal(id) {
-    const file = this.files.read(join47(this.root, "proposals", `${decodeId(id)}.json`), RECORD_BYTES3);
+    const file = this.files.read(join46(this.root, "proposals", `${decodeId(id)}.json`), RECORD_BYTES3);
     if (!file)
       throw new ContractError("unavailable");
     return decodeWorkflowProposal(parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES3));
@@ -40845,7 +39842,7 @@ class Workflows {
     };
     if (sanitizeData(p, secrets) !== canonicalJson(p))
       throw new ContractError("forbidden");
-    const target2 = join47(this.root, "proposals", `${decodeId(commandId)}.json`);
+    const target2 = join46(this.root, "proposals", `${decodeId(commandId)}.json`);
     const previous = this.files.read(target2, RECORD_BYTES3);
     if (previous) {
       if (previous.bytes.toString("utf8") !== canonicalJson(p))
@@ -41104,8 +40101,8 @@ class Workflows {
     if (action === "prepare")
       return [...this.grants.values()].some((g) => g.commandId === id && g.expiresAt >= Date.now());
     if (action === "propose")
-      return !!this.files.read(join47(this.root, "proposals", `${id}.json`), RECORD_BYTES3);
-    return this.files.directory(join47(this.root, "runs", id));
+      return !!this.files.read(join46(this.root, "proposals", `${id}.json`), RECORD_BYTES3);
+    return this.files.directory(join46(this.root, "runs", id));
   }
   admit(commandId, epoch, r, effect) {
     this.current();
@@ -41154,7 +40151,7 @@ class Workflows {
         throw new ContractError("conflict");
       return { ...this.view(commandId), commandId };
     }
-    if (this.files.directory(dirname29(acceptedPath)))
+    if (this.files.directory(dirname28(acceptedPath)))
       throw new ContractError("quarantine");
     let proposal;
     let delivery;
@@ -41296,7 +40293,7 @@ class Workflows {
   assertRunning(live2) {
     this.current();
     this.floor();
-    if (live2.abort.signal.aborted || live2.execution.cwd !== this.cwd && (resolveWorkspace(live2.execution.cwd).root !== this.cwd || realpathSync17(live2.execution.cwd) !== live2.execution.cwd))
+    if (live2.abort.signal.aborted || live2.execution.cwd !== this.cwd && (resolveWorkspace(live2.execution.cwd).root !== this.cwd || realpathSync15(live2.execution.cwd) !== live2.execution.cwd))
       throw new ContractError("stale");
   }
   step(live2, id, kind, childRunId) {
@@ -41419,7 +40416,7 @@ class Workflows {
     const plan = live2.proposal?.plan;
     const baseContext = plan ? workflowContext(plan) : "Read applicable project documentation. Cite evidence and separate observations from assumptions.";
     const child2 = live2.delivery?.view.artifacts?.find((a) => a.path === cwd);
-    const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative14(cwd, runCwd) || ".", ...temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}, ...child2 && live2.delivery ? { assignment: child2.id, fork: child2.base, combinedCandidateRelativeToCheckout: relative14(cwd, live2.delivery.view.worktreeRoot) } : {} })}
+    const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative13(cwd, runCwd) || ".", ...temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}, ...child2 && live2.delivery ? { assignment: child2.id, fork: child2.base, combinedCandidateRelativeToCheckout: relative13(cwd, live2.delivery.view.worktreeRoot) } : {} })}
 Tools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot.${child2 ? " Detached assignment snapshot: inspect combinedCandidateRelativeToCheckout readonly for completed sibling outputs; finish only this assignment." : ""}`;
     const reader = await this.reader(live2, cwd, id, kind);
     const knowledge = projectKnowledge(cwd, `${live2.run.goal} ${id} ${prompt.slice(0, 1024)}`, reader.writes, this.o.secrets(), Math.max(0, Math.min(16 * 1024, WORKFLOW_LIMITS.context - Buffer.byteLength(baseContext) - 2)), reader.named);
@@ -41671,7 +40668,7 @@ Partial work is preserved.`);
       args: shell ? process.platform === "win32" ? ["/d", "/s", "/c", `"${operation.check.command}"`] : ["-c", operation.check.command] : gitArguments([
         "--no-lazy-fetch",
         "-c",
-        `core.hooksPath=${join47(this.root, "empty-hooks")}`,
+        `core.hooksPath=${join46(this.root, "empty-hooks")}`,
         "-c",
         "commit.gpgsign=false",
         "-c",
@@ -41804,13 +40801,13 @@ ${step.text}` : ""}`, step?.id);
         return result;
       };
       const value = await body((args, options) => execute(args, false, options?.index), (args) => execute(args, true));
-      const summary2 = lines.join(`
+      const summary = lines.join(`
 `) || "No Git operation was needed.";
       if (last)
-        this.finishStep(live2, step, last.outcome === "failed" ? { ...last, outcome: "completed" } : last, summary2);
+        this.finishStep(live2, step, last.outcome === "failed" ? { ...last, outcome: "completed" } : last, summary);
       else {
         step.status = "completed";
-        step.text = summary2;
+        step.text = summary;
         this.save(live2);
       }
       return value;
@@ -42139,7 +41136,7 @@ ${IMPLEMENTATION_REPORT}`, PROMPT_BYTES);
     };
   }
   investigationPath(id) {
-    return join47(this.root, "investigations", `${decodeId(id)}.json`);
+    return join46(this.root, "investigations", `${decodeId(id)}.json`);
   }
   recordedInvestigation(id) {
     try {
@@ -42197,7 +41194,7 @@ This recorded investigation is out of date: ${changed.slice(0, 8).join(", ")}${c
 ${moved}${record3.answer}`;
   }
   questionPath(question, roots2) {
-    return join47(this.root, "investigations", "questions", `${questionKey(question, roots2)}.json`);
+    return join46(this.root, "investigations", "questions", `${questionKey(question, roots2)}.json`);
   }
   answered(question, roots2) {
     try {
@@ -42777,8 +41774,8 @@ Preserve prior outputs. Write only: ${work.writes.join(", ")}`;
     const blocking = lintKnowledge(cwd, changed).findings.filter((f) => f.blocking);
     if (!blocking.length)
       return;
-    const summary2 = diagnosticText(blocking.map((f) => `${f.path}: ${f.detail}`).join("; "), 2048, this.o.secrets());
-    const message2 = `The knowledge store does not pass its checks on the combined candidate; correct it within the budget and fix dead anchors or routes: ${summary2}`;
+    const summary = diagnosticText(blocking.map((f) => `${f.path}: ${f.detail}`).join("; "), 2048, this.o.secrets());
+    const message2 = `The knowledge store does not pass its checks on the combined candidate; correct it within the budget and fix dead anchors or routes: ${summary}`;
     const stepIds = steps.map((s) => s.id);
     if (allowDirectRepair && stepIds.length) {
       const direct = DirectCheckRepair.from("knowledge store checks", message2, stepIds, "knowledge:lint", KNOWLEDGE_SCOPE, this.o.secrets());
@@ -42820,7 +41817,7 @@ Preserve prior outputs. Write only: ${work.writes.join(", ")}`;
   }
   knowledgeTurn(live2, lint) {
     const topics = lint.usage.topics.map((t) => t.path);
-    const path = join47(this.root, "knowledge-use.json");
+    const path = join46(this.root, "knowledge-use.json");
     try {
       const file = this.files.read(path, RECORD_BYTES3);
       const next = advanceKnowledgeUse(file ? decodeKnowledgeUse(parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES3)) : null, { routes: lint.routes, topics }, live2.routed ?? []);
@@ -43005,11 +42002,11 @@ ${changed.length ? markdownLiteral(changed.join(`
       if (!clean || workflowCovers(links, clean))
         continue;
       const target2 = resolve18(cwd, clean);
-      const within2 = relative14(cwd, target2);
+      const within2 = relative13(cwd, target2);
       if (!within2 || within2.startsWith("..") || target2 === cwd)
         continue;
-      rmSync6(target2, { recursive: true, force: true });
-      for (let dir = dirname29(target2);dir !== cwd && !relative14(cwd, dir).startsWith(".."); dir = dirname29(dir)) {
+      rmSync5(target2, { recursive: true, force: true });
+      for (let dir = dirname28(target2);dir !== cwd && !relative13(cwd, dir).startsWith(".."); dir = dirname28(dir)) {
         try {
           rmdirSync3(dir);
         } catch {
@@ -43506,7 +42503,7 @@ Judge every one of them against its own agreement; the full diff covers all of t
         this.success(result, step);
       return result;
     };
-    const index = join47(delivery.home, `index-${randomUUID29()}`);
+    const index = join46(delivery.home, `index-${randomUUID29()}`);
     const flagged = hidden.filter((entry) => overlap.includes(entry.path));
     const flags = async (set) => {
       for (const flag of ["assume-unchanged", "skip-worktree"]) {
@@ -43634,7 +42631,7 @@ Judge every one of them against its own agreement; the full diff covers all of t
         if (removeAdded.length)
           await git(worktree, ["update-index", "--force-remove", "--", ...removeAdded], { uninterruptible: true });
         for (const path of [...removeAdded, ...snapshot.untracked])
-          rmSync6(join47(worktree, path), { force: true });
+          rmSync5(join46(worktree, path), { force: true });
         moved = await this.move(live2, candidate, before, { kind: "fast-forward", worktree }, changed, {
           record: {
             backup: { ref, oid: snapshot.backup },
@@ -43655,7 +42652,7 @@ Judge every one of them against its own agreement; the full diff covers all of t
             uninterruptible: true
           });
         for (const path of absent3)
-          rmSync6(join47(worktree, path), { force: true });
+          rmSync5(join46(worktree, path), { force: true });
         const collapsed = new Set([
           ...inIndex.conflicts.map((entry) => entry.path),
           ...plan.landed,
@@ -43716,8 +42713,8 @@ Judge every one of them against its own agreement; the full diff covers all of t
       try {
         await flags(true);
       } finally {
-        rmSync6(index, { force: true });
-        rmSync6(`${index}.lock`, { force: true });
+        rmSync5(index, { force: true });
+        rmSync5(`${index}.lock`, { force: true });
         if (last && step.status === "running")
           this.finishStep(live2, step, failed ? {
             ...last,
@@ -43746,7 +42743,7 @@ Judge every one of them against its own agreement; the full diff covers all of t
     const created = (await git(worktree, ["stash", "create"])).output;
     const stash = created.trim() ? objectId({ output: created }) : "";
     const tree = async (base, source, add) => {
-      rmSync6(index, { force: true });
+      rmSync5(index, { force: true });
       if (base)
         await git(worktree, ["read-tree", base], { index });
       if (source && tracked.length)
@@ -43824,7 +42821,7 @@ Judge every one of them against its own agreement; the full diff covers all of t
     };
   }
   backupRecord(run) {
-    return join47(this.root, "wip-backups", `${decodeId(run)}.json`);
+    return join46(this.root, "wip-backups", `${decodeId(run)}.json`);
   }
   async reconcileUncommitted(live2, p, request3) {
     const delivery = live2.delivery;
@@ -44526,7 +43523,7 @@ ${objection}` : "", "", PROMPT_BYTES);
     const outputs = (p.plan.build ?? []).flatMap((b) => b.outputs);
     if (!(await committedPaths(cwd, base, sealed)).some((path) => workflowCovers(outputs, path)))
       return sealed;
-    const index = join47(delivery.home, `index-${randomUUID29()}`);
+    const index = join46(delivery.home, `index-${randomUUID29()}`);
     try {
       await git(["read-tree", sealed], { index });
       await git([
@@ -44561,8 +43558,8 @@ ${objection}` : "", "", PROMPT_BYTES);
         `Cadence: ${p.plan.goal} (sources)`
       ]));
     } finally {
-      rmSync6(index, { force: true });
-      rmSync6(`${index}.lock`, { force: true });
+      rmSync5(index, { force: true });
+      rmSync5(`${index}.lock`, { force: true });
     }
   }
   async absorb(live2, cwd, p, frontier, sealed) {
@@ -44732,7 +43729,7 @@ Files those commits changed: ${pathList(changed)}`, 6144, secrets));
       if (!base || !ours || !theirs)
         throw new ContractError("invalid");
       const file = safeWorkflowFile(cwd, path);
-      const scratch = join47(delivery.home, `merge-${randomUUID29()}`);
+      const scratch = join46(delivery.home, `merge-${randomUUID29()}`);
       safeDirectory(scratch, true);
       try {
         const conflicts = await this.gitStep(live2, cwd, "merge-refreshed", async (git, attempt2) => {
@@ -44753,7 +43750,7 @@ Files those commits changed: ${pathList(changed)}`, 6144, secrets));
               const { result, step } = await this.check(live2, cwd, b, `refresh: ${b.name} (${side})`);
               this.success(result, step);
             }
-            const copy = join47(scratch, String(stage));
+            const copy = join46(scratch, String(stage));
             copyFileSync(file, copy);
             sides.push(copy);
           }
@@ -44783,7 +43780,7 @@ Files those commits changed: ${pathList(changed)}`, 6144, secrets));
           residual.set(path, lines);
         }
       } finally {
-        rmSync6(scratch, { recursive: true, force: true });
+        rmSync5(scratch, { recursive: true, force: true });
       }
     }
     return residual;
@@ -44799,10 +43796,10 @@ Files those commits changed: ${pathList(changed)}`, 6144, secrets));
     const untracked = (await gitText(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\x00").filter((path) => path && !workflowCovers(links, path));
     for (const rel of untracked) {
       const target2 = resolve18(cwd, rel);
-      const within2 = relative14(cwd, target2);
+      const within2 = relative13(cwd, target2);
       if (!within2 || within2.startsWith("..") || target2 === cwd)
         continue;
-      rmSync6(target2, { recursive: true, force: true });
+      rmSync5(target2, { recursive: true, force: true });
     }
     live2.merging = undefined;
     live2.notes.push(`The merge with ${live2.delivery?.view.binding.target.branch ?? "the target branch"} was not reconciled; the work was done again on the branch's head. The earlier result is commit ${merging.sealed}.`);
@@ -45183,7 +44180,7 @@ class Workbench {
       files: this.files
     });
     this.conversations.assertSettled();
-    this.projectRoot = join48(o.coordination.files.namespace, "workbench-projects-v1");
+    this.projectRoot = join47(o.coordination.files.namespace, "workbench-projects-v1");
   }
   activityReaderScope() {
     return activityReaderScope(this.o.agentDir, this.o.sessionDir);
@@ -45367,7 +44364,7 @@ class Workbench {
       for (let e = directory2.readSync();e; e = directory2.readSync()) {
         if (!e.isFile() || !/^[a-f0-9]{64}\.json$/.test(e.name) || entries3.length > 128)
           throw new ContractError("corrupt-selected");
-        const saved = files.read(join48(this.projectRoot, e.name));
+        const saved = files.read(join47(this.projectRoot, e.name));
         if (!saved)
           throw new ContractError("corrupt-selected");
         const row = closed(parseWireJson(saved.bytes.toString("utf8")), [
@@ -45467,7 +44464,7 @@ class Workbench {
     if (this.opening.size >= 64)
       throw new ContractError("capacity");
     const path = this.files.directory(request3.path);
-    const marker2 = join48(this.o.coordination.directory, "conversations-v1", "project-commands", `${request3.commandId}.json`);
+    const marker2 = join47(this.o.coordination.directory, "conversations-v1", "project-commands", `${request3.commandId}.json`);
     const files = this.o.coordination.files;
     if (files.read(marker2))
       throw new ContractError("receipt-inconclusive");
@@ -45485,7 +44482,7 @@ class Workbench {
       }
       const opened = await openProjectDirectory(path, this.o.coordination.stateHome, this.o.agentDir, this.o.hostUrl);
       for (const root of [this.o.cwd, opened.path]) {
-        const entry = join48(this.projectRoot, `${hash(root)}.json`);
+        const entry = join47(this.projectRoot, `${hash(root)}.json`);
         const saved = files.read(entry);
         if (!saved)
           files.create(entry, canonicalJson({ path: root }));
@@ -45555,8 +44552,8 @@ function legacy(store, budget, reader) {
       decodeId(entry.name);
       if (created.has(entry.name))
         continue;
-      const path = join49(store.tasks, entry.name, "task.json");
-      const size3 = lstatSync32(path).size;
+      const path = join48(store.tasks, entry.name, "task.json");
+      const size3 = lstatSync31(path).size;
       if (size3 > 128 * 1024)
         throw new ContractError("corrupt-selected");
       budget.reserve(size3);
@@ -45609,7 +44606,7 @@ var processLifetime = {
   }
 };
 async function createServiceHost(value, sourceBuild, lifetime) {
-  const embedded = "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620";
+  const embedded = "5e8470c547ac5d0dcf6ebfca8df90ff9f4597d323b214dd684976fbb53347a99";
   if (embedded && sourceBuild)
     throw new ContractError("unsupported-context");
   const contractHash = decodeHash(embedded ?? sourceBuild?.contractHash);
@@ -45675,7 +44672,7 @@ async function createServiceHost(value, sourceBuild, lifetime) {
       AccessMaterial.reselect(c.files, c.directory, source);
       c.files.replace(c.path("host-config.json"), previous, encoded(resolved));
     } : undefined));
-    let writer, live2;
+    let retained, live2;
     let workbench = null;
     const ledger = new ProcessLedger(c.files).open(lease.registration.epoch);
     observeProcesses({
@@ -45713,10 +44710,10 @@ async function createServiceHost(value, sourceBuild, lifetime) {
       },
       quiesce: () => http.quiesce(),
       flush: async () => {
-        if (!writer)
+        if (!retained)
           throw new ContractError("unavailable");
         await workbench?.flushPreferences();
-        return writer.flush();
+        return retained.flush();
       },
       closeListener: async () => {
         workbench?.closeReads();
@@ -45741,11 +44738,11 @@ async function createServiceHost(value, sourceBuild, lifetime) {
         workers: 0,
         archive: history.archive
       });
-    writer = new HistoryWriter(lease, {
+    retained = new RetainedHistory(lease, {
       onOriginal: (original, safety) => heldOwner.trackHistory(original, safety),
       onFence: () => heldOwner.quarantine()
     });
-    const heldWriter = writer;
+    const heldHistory = retained;
     const reader = HistoryReader.open(c);
     if (!reader)
       throw new ContractError("unavailable");
@@ -45754,7 +44751,6 @@ async function createServiceHost(value, sourceBuild, lifetime) {
     const auth = new HttpAuthentication(access, native.epoch, reader.files.format.workspaceId, native.capability);
     const models2 = new OwnerModelContext({
       owner,
-      accounting: writer.auth,
       network,
       home,
       agentDir: input.config.agentDir,
@@ -45842,7 +44838,7 @@ async function createServiceHost(value, sourceBuild, lifetime) {
         return records;
       }
     });
-    live2 = new HistoryLive(writer, projection);
+    live2 = new HistoryLive(retained, projection);
     let stopRequested = false;
     http.configure({
       auth,
@@ -45869,7 +44865,7 @@ async function createServiceHost(value, sourceBuild, lifetime) {
         projection,
         live: live2,
         receipts: async (id) => {
-          const found = await heldWriter.lookup(id);
+          const found = await heldHistory.lookup(id);
           return found.status === "found" ? { status: "found", receipt: found.record.receipt } : found.status === "absent" ? found : {
             status: "inconclusive",
             error: publicError("receipt-inconclusive", "uncertain")
@@ -45899,8 +44895,8 @@ async function createServiceHost(value, sourceBuild, lifetime) {
               work: heldOwner.acceptedPending,
               actions: heldOwner.state === "idle" && !!workbench && ready2 && !!choice.snapshot().selected,
               ...operation === "diagnose" ? {
-                recording: heldWriter.quarantined ? "quarantined" : "available",
-                pendingWrites: heldWriter.pendingWrites,
+                recording: heldHistory.quarantined ? "quarantined" : "available",
+                pendingWrites: heldHistory.pendingWrites,
                 pendingPreparations: models2.pending,
                 proxyAuth: network.mode,
                 recovery: "automatic"
@@ -45934,7 +44930,7 @@ async function createServiceHost(value, sourceBuild, lifetime) {
         }
       }
     });
-    if (writer.quarantined) {
+    if (retained.quarantined) {
       owner.quarantine();
       throw new ContractError("quarantine");
     }
@@ -45953,7 +44949,7 @@ async function createServiceHost(value, sourceBuild, lifetime) {
       workbench,
       coordination: c,
       owner,
-      writer,
+      history: retained,
       reader,
       projection,
       live: live2,
@@ -45980,7 +44976,7 @@ async function createServiceHost(value, sourceBuild, lifetime) {
   }
 }
 
-// src/service-host-entry.mjs
+// src/service-host-entry.ts
 process.stdout.on("error", () => {});
 try {
   if (!process.versions.node || process.versions.bun)
@@ -45989,13 +44985,14 @@ try {
   const chunks2 = [];
   let size3 = 0;
   for await (const chunk of process.stdin) {
-    size3 += chunk.length;
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size3 += buffer.length;
     if (size3 > STARTUP_INPUT_BYTES)
       throw new Error;
-    chunks2.push(chunk);
+    chunks2.push(buffer);
   }
   const input = parseWireJson(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks2)), STARTUP_INPUT_BYTES);
-  const host = input.kind === "workbench" ? await createGateway(input, new URL("./service-host.mjs", import.meta.url)) : await createServiceHost(input, undefined, processLifetime);
+  const host = input !== null && typeof input === "object" && input.kind === "workbench" ? await createGateway(input, new URL("./service-host.mjs", import.meta.url)) : await createServiceHost(input, undefined, processLifetime);
   process.stdout.write(`${JSON.stringify({ status: "ready", epoch: "epoch" in host ? host.epoch : host.owner.lease.registration.epoch })}
 `);
 } catch (error) {

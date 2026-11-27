@@ -6,7 +6,7 @@
  *   the exact gate passes or escalates cleanly.
  * Unknown closure, cancellation, authority and storage failures never enter recovery. */
 import { createHash } from "node:crypto";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import {
   bool,
   ContractError,

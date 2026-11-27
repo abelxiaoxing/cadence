@@ -25,7 +25,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseEnvFile } from "../../skills/_shared/load-config.mjs";
-import { ensureUserConfig } from "../install-config.mjs";
+import { ensureUserConfig } from "../install-config.ts";
 import { ContractError } from "../service-contract.ts";
 import { text } from "./contracts/core.ts";
 import { type FileSnapshot, PrivateFiles } from "./private-files.ts";

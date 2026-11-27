@@ -11,8 +11,8 @@ import { encoded, hash } from "../service/private-files.ts";
 import type { RecoveryLog } from "../service/recovery-log.ts";
 import { ContractError, LIMITS } from "../service-contract.ts";
 import { HistoryFiles, type WriteObserver } from "./files.ts";
+import { inspectHistoryQuarantine } from "./retained.ts";
 import type { JournalRow, RecoveryBridge } from "./types.ts";
-import { HistoryWriter } from "./writer.ts";
 
 /** Read exact bounded safe files incrementally; includes orphan/temp/index metadata. */
 export function digestHistory(files: HistoryFiles, exclude?: string): string {
@@ -126,10 +126,10 @@ export async function healHistory(
     files = HistoryFiles.open(c);
     if (files) {
       files.assertWritable();
-      // The writer's own reconstruction decides whether it would be fenced.
-      if (new HistoryWriter(lease).quarantined) {
+      // The shared readonly scanner decides whether retained history is fenced.
+      if (inspectHistoryQuarantine(files).fenced) {
         await appendRecoveryBridge(lease, files);
-        if (new HistoryWriter(lease).quarantined)
+        if (inspectHistoryQuarantine(files).fenced)
           throw new ContractError("quarantine");
         return { heal: "continued-history", archive: null };
       }

@@ -9,22 +9,22 @@ import { randomUUID } from "node:crypto";
 import { opendirSync, statfsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { conversationContextLine } from "../coordinator-context.ts";
-import type { InputImage } from "../image-content.mjs";
+import type { InputImage } from "../image-content.ts";
 import {
   launchConversation,
   type ProcessSpec,
   renameSession,
   type WorkerInput,
 } from "../subagent-process.ts";
-import { describeWorkerRuntime, type WorkerRuntime } from "../worker-model.mjs";
+import { describeWorkerRuntime, type WorkerRuntime } from "../worker-model.ts";
 import {
   type CaptureFrame,
   type DetailDescriptor,
   decodeWorkerPublicRequest,
   LIMITS,
   type NativeSettlement,
-} from "../worker-public.mjs";
-import { DetailSanitizer, sanitizeText } from "../worker-redaction.mjs";
+} from "../worker-public.ts";
+import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
 import { resolveWorkspace } from "../workspace.ts";
 import { managedActivity } from "./contracts/activity.ts";
 import { ContractError, canonicalJson } from "./contracts/core.ts";

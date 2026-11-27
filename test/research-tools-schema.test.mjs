@@ -8,8 +8,8 @@ import {
   createReadToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
-import { createWorkerToolkit } from "../src/worker-toolkit.mjs";
-import { bindWorkerWorkspace } from "../src/worker-workspace.mjs";
+import { createWorkerToolkit } from "../src/worker-toolkit.ts";
+import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const queries = {

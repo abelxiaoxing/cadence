@@ -11,7 +11,7 @@ import {
   type ReadCursor,
   readIdentity,
 } from "../service-contract.ts";
-import { closed, integer } from "../worker-public.mjs";
+import { closed, integer } from "../worker-public.ts";
 import { HistoryReadBudget, noProgress, retryStalled } from "./files.ts";
 import { HistoryReadProof } from "./read-proof.ts";
 import type { HistoryReader } from "./reader.ts";

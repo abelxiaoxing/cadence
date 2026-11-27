@@ -55,7 +55,7 @@ Kind: pitfall
 Why: Unattended workflow workers apply `UNATTENDED_RETRY` as a floor over Pi retry settings unless retries are disabled, retrying only failed responses inside the original worker without replaying commands or steps (except one lone retry for a failed readonly research question).
 Overlapping SDK startup auth resolutions serialize through the worker auth bridge and the owner's preparation queue, which runs one at a time and does not count its waiters, rather than failing on concurrent preflight.
 
-Anchors: `src/worker-model.mjs#UNATTENDED_RETRY`, `src/service/model-context.ts#prepareTracked`, `test/worker-model.test.mjs`, `test/workflow-research.test.ts`
+Anchors: `src/worker-model.ts#UNATTENDED_RETRY`, `src/service/model-context.ts#prepareTracked`, `test/worker-model.test.mjs`, `test/workflow-research.test.ts`
 
 Source: internalized from engineering/lifetimes.md, 2026-11-22
 

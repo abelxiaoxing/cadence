@@ -2,7 +2,7 @@
  * attachment, model runtime, checkout gate or execution authority. */
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { sanitizeText } from "../worker-redaction.mjs";
+import { sanitizeText } from "../worker-redaction.ts";
 import {
   canonicalAmbientRoot,
   contains,

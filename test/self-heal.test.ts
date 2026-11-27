@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import { HistoryFiles } from "../src/history/files.ts";
 import { healHistory } from "../src/history/recovery.ts";
-import { HistoryWriter } from "../src/history/writer.ts";
+import { RetainedHistory } from "../src/history/retained.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { doctor, healAccount } from "../src/service/doctor.ts";
 import { GatewayStore } from "../src/service/gateway-store.ts";
@@ -220,10 +220,10 @@ it("a torn history tail is continued by an automatic bridge", async () => {
   crash("tail", root, state);
   await healProject(c);
   const lease = c.acquire(config);
-  expect(new HistoryWriter(lease).quarantined).toBe(true);
+  expect(new RetainedHistory(lease).quarantined).toBe(true);
   const result = await healHistory(lease, new RecoveryLog(c.files));
   expect(result.heal).toBe("continued-history");
-  expect(new HistoryWriter(lease).quarantined).toBe(false);
+  expect(new RetainedHistory(lease).quarantined).toBe(false);
   // The torn bytes stay where they were; the bridge starts a new segment.
   expect(readFileSync(HistoryFiles.open(c)!.segmentPath(1), "utf8")).toBe(
     '{"torn":',
@@ -240,7 +240,7 @@ it("unreadable history is archived and started afresh", async () => {
   const result = await healHistory(lease, new RecoveryLog(c.files));
   expect(result.heal).toBe("archived-history");
   expect(result.archive).toBeTruthy();
-  expect(new HistoryWriter(lease).quarantined).toBe(false);
+  expect(new RetainedHistory(lease).quarantined).toBe(false);
   expect(
     readdirSync(
       join(c.files.namespace, "recovery-archive-v1", result.archive as string),
