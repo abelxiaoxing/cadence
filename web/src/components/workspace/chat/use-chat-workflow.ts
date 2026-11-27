@@ -150,6 +150,7 @@ export function useChatWorkflow({
   );
   const attempted = useRef(approving);
   const decisionBusy = useRef(false);
+  const [approvalInFlight, setApprovalInFlight] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
   const [invalidatedPlan, setInvalidatedPlan] = useState("");
   const [validation, setValidation] = useState<{
@@ -172,13 +173,14 @@ export function useChatWorkflow({
     [draftKey],
   );
 
+  // Sync approval observation if the draft key changes without unmounting.
+  const priorDraftKey = useRef(draftKey);
   useEffect(() => {
-    try {
-      // 2.0.21 kept an approval lock here that could outlive its request.
-      sessionStorage.removeItem(`${draftKey}:approval`);
-    } catch {
-      /* storage is advisory */
-    }
+    if (priorDraftKey.current === draftKey) return;
+    priorDraftKey.current = draftKey;
+    const saved = stored(`${draftKey}:approval`, "");
+    attempted.current = saved;
+    setApproving(saved);
   }, [draftKey]);
 
   // The proposal is conversation-wide, not a snapshot of a historical fork.
@@ -293,6 +295,73 @@ export function useChatWorkflow({
     [activeWorkflowIds, conversation.runs, state?.runs, windows, approving],
   );
   const flows = useWorkflowRuns(reader, id, available ? watched : []);
+
+  // Reconcile a pending/restored approval once no approval command is in
+  // flight and the live owner is reachable, so an unaccepted attempt never
+  // locks the UI forever while a genuine run still settles into observation.
+  useEffect(() => {
+    if (
+      !approving ||
+      approvalInFlight ||
+      decisionBusy.current ||
+      !available ||
+      !observed ||
+      !cadenceKnown ||
+      !actionsReady ||
+      workflowError ||
+      state?.id !== id
+    )
+      return;
+    if (
+      state.runs.includes(approving) ||
+      conversation.runs.includes(approving) ||
+      flows.runs.has(approving)
+    ) {
+      rememberApproval("");
+      return;
+    }
+    const abort = new AbortController();
+    void Promise.all([
+      reader.workbenchRead({ kind: "cadence-conversation", id }, abort.signal),
+      reader.workbenchRead({ kind: "workflow", id: approving }, abort.signal),
+    ]).then(([cadenceReply, workflowReply]) => {
+      if (abort.signal.aborted || decisionBusy.current) return;
+      if (
+        cadenceReply.kind !== "ok" ||
+        cadenceReply.value.kind !== "cadence-conversation" ||
+        cadenceReply.value.state.id !== id
+      )
+        return;
+      const found =
+        cadenceReply.value.state.runs.includes(approving) ||
+        (workflowReply.kind === "ok" &&
+          workflowReply.value.kind === "workflow" &&
+          workflowReply.value.response.type === "run" &&
+          workflowReply.value.response.run.id === approving);
+      rememberApproval("");
+      if (found) {
+        workflowRefresh();
+        flows.refresh();
+      }
+    });
+    return () => abort.abort();
+  }, [
+    approving,
+    approvalInFlight,
+    available,
+    observed,
+    cadenceKnown,
+    actionsReady,
+    workflowError,
+    state,
+    id,
+    conversation.runs,
+    flows.runs,
+    flows.refresh,
+    reader,
+    rememberApproval,
+    workflowRefresh,
+  ]);
 
   // Share one verified observation with the dock; copied terminal entries
   // are not ownership, and the dock need not read these runs a second time.
@@ -463,6 +532,7 @@ export function useChatWorkflow({
     const observedState = state;
     const generation = sendGeneration.current;
     decisionBusy.current = true;
+    setApprovalInFlight(true);
     setBusy(true);
     clearError();
     try {
@@ -507,6 +577,7 @@ export function useChatWorkflow({
     } finally {
       if (alive.current && sendGeneration.current === generation) {
         decisionBusy.current = false;
+        setApprovalInFlight(false);
         setBusy(false);
         workflowRefresh();
         conversation.refresh();

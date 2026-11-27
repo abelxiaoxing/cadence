@@ -433,3 +433,30 @@ it("lint names what the route table leads to, and a reader reports which of it i
     [],
   );
 });
+
+it("strips trailing slashes in route patterns and recursively lints nested knowledge topics", () => {
+  const p = project({
+    [KNOWLEDGE_STORE.index]:
+      "# Project knowledge\n\n## Routes\n\n- `src/service/`, `agents/` -> `.cadence/knowledge/sub/nested.md` — service rules\n",
+    ".cadence/knowledge/sub/nested.md":
+      "# Nested\n\n### Rule\nAnchors: `src/service/missing.ts`\nKeep nested topics checked.\n",
+    "src/service/owner.ts": "export const ok = true;\n",
+  });
+  const store = readKnowledgeStore(p.root);
+  expect(store.index?.routes[0]?.patterns).toEqual(["src/service", "agents"]);
+  expect(
+    matchKnowledgeRoutes(store.index?.routes ?? [], ["src/service/owner.ts"]),
+  ).toHaveLength(1);
+  expect(store.topics.map((t) => t.path)).toEqual([
+    ".cadence/knowledge/sub/nested.md",
+  ]);
+  const lint = lintKnowledge(p.root, [".cadence/knowledge/sub/nested.md"]);
+  expect(
+    lint.findings.some(
+      (f) =>
+        f.kind === "dead-anchor" &&
+        f.blocking &&
+        f.path === ".cadence/knowledge/sub/nested.md",
+    ),
+  ).toBe(true);
+});

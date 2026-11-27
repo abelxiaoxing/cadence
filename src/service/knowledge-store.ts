@@ -129,7 +129,9 @@ export function knowledgeRoutes(body: string): {
       continue;
     }
     routes.push({
-      patterns: patterns.map((p) => p.replace(/\/\*{1,2}$/u, "")),
+      patterns: patterns
+        .map((p) => p.replace(/\/\*{1,2}$/u, "").replace(/\/+$/u, ""))
+        .filter(Boolean),
       target: posix.normalize(arrow[2]),
       section: arrow[3]?.trim() || null,
       summary: (arrow[4] ?? "").trim(),
@@ -207,26 +209,53 @@ export function readKnowledgeStore(root: string): KnowledgeStore {
   const topics: KnowledgeTopic[] = [];
   let limited = false;
   let names: string[] = [];
-  try {
-    // Validates every ancestor; the probe names a file inside the directory.
-    const directory = dirname(
-      safeWorkflowFile(root, `${KNOWLEDGE_STORE.topics}/index.md`),
-    );
-    if (lstatSync(directory).isDirectory()) {
-      const dir = opendirSync(directory);
-      try {
-        for (let e = dir.readSync(); e; e = dir.readSync()) {
-          if (!e.isFile() || !/\.md$/iu.test(e.name)) continue;
-          if (names.length >= KNOWLEDGE_STORE.topicFiles) {
-            limited = true;
-            break;
-          }
-          names.push(e.name);
+  const walk = (relPrefix: string, depth: number): void => {
+    if (depth > 8 || limited) return;
+    let directory: string;
+    try {
+      // Validates every ancestor; the probe names a file inside the directory.
+      directory = dirname(
+        safeWorkflowFile(
+          root,
+          relPrefix
+            ? `${KNOWLEDGE_STORE.topics}/${relPrefix}/index.md`
+            : `${KNOWLEDGE_STORE.topics}/index.md`,
+        ),
+      );
+      if (!lstatSync(directory).isDirectory()) return;
+    } catch {
+      return;
+    }
+    const entries: { name: string; file: boolean; dir: boolean }[] = [];
+    const dir = opendirSync(directory);
+    try {
+      for (let e = dir.readSync(); e; e = dir.readSync()) {
+        if (e.isSymbolicLink()) continue;
+        if (e.isFile() && /\.md$/iu.test(e.name))
+          entries.push({ name: e.name, file: true, dir: false });
+        else if (e.isDirectory())
+          entries.push({ name: e.name, file: false, dir: true });
+      }
+    } finally {
+      dir.closeSync();
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.file) {
+        if (names.length >= KNOWLEDGE_STORE.topicFiles) {
+          limited = true;
+          return;
         }
-      } finally {
-        dir.closeSync();
+        names.push(rel);
+      } else if (entry.dir) {
+        walk(rel, depth + 1);
+        if (limited) return;
       }
     }
+  };
+  try {
+    walk("", 0);
   } catch {
     names = [];
   }

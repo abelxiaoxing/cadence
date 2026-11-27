@@ -12,10 +12,11 @@ import type {
   ConversationContext,
   ConversationLocation,
 } from "../../../../../src/service/contracts/models.ts";
-import type {
-  CadenceConversation,
-  ChatPending,
-  ChatSummary,
+import {
+  type CadenceConversation,
+  type ChatPending,
+  type ChatSummary,
+  CONVERSATION_SEND_BYTES,
 } from "../../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
@@ -859,80 +860,125 @@ export function useChatSend({
     turn.current?.epoch === liveRun.epoch;
   const inputCurrent = () =>
     turnCurrent() && actionsReady && (!viewer || viewer.current());
-  const canInput = inputCurrent() && !busy && !pending && !attaching;
+  const inputBusy = useRef(false);
+  const canInput =
+    inputCurrent() && !busy && !pending && !attaching && !inputBusy.current;
 
   const sendInput = async (mode: InputMode) => {
-    if (!liveRun || !canInput || !inputCurrent() || inputBlock || !draft.trim())
+    if (
+      !liveRun ||
+      !canInput ||
+      inputBusy.current ||
+      !inputCurrent() ||
+      inputBlock ||
+      !draft.trim()
+    )
       return;
     if (cadenceApproval(draft) && !phraseCurrent()) {
       refusePhrase();
       return;
     }
-    clearError();
-    setBusy(true);
     const text = draft;
-    const command = inputCommand(id, liveRun, mode, text);
-    const reply = await client.workbenchCommand(command);
-    const outcome = liveInputOutcome(reply);
-    if (!alive.current) return;
-    setBusy(false);
-    if (outcome.kind === "accepted") {
-      if (!renderedBranch.aborted) setReceived(command.commandId);
-      sentInputs.current.set(command.commandId, text);
-      pushPromptHistory(workspaceId, text);
-      setDraft("");
-    } else if (outcome.kind === "refused")
+    if (new TextEncoder().encode(text).length > CONVERSATION_SEND_BYTES) {
       refuse(
         t(
           "The running reply did not take the message ({reason}). Your text stays here.",
-          { reason: describeError(t, outcome.code) },
+          { reason: describeError(t, "oversize") },
         ),
       );
-    // Unknown: the text stays, and the next read shows whether it waits.
-    else setError(outcome.code);
-    conversation.refresh();
+      return;
+    }
+    const generation = sendGeneration.current;
+    clearError();
+    inputBusy.current = true;
+    setBusy(true);
+    try {
+      const command = inputCommand(id, liveRun, mode, text);
+      const reply = await client.workbenchCommand(command);
+      const outcome = liveInputOutcome(reply);
+      if (!alive.current || sendGeneration.current !== generation) return;
+      if (outcome.kind === "accepted") {
+        if (!renderedBranch.aborted) setReceived(command.commandId);
+        sentInputs.current.set(command.commandId, text);
+        pushPromptHistory(workspaceId, text);
+        setDraft("");
+      } else if (outcome.kind === "refused")
+        refuse(
+          t(
+            "The running reply did not take the message ({reason}). Your text stays here.",
+            { reason: describeError(t, outcome.code) },
+          ),
+        );
+      // Unknown: the text stays, and the next read shows whether it waits.
+      else setError(outcome.code);
+      conversation.refresh();
+    } catch {
+      if (alive.current && sendGeneration.current === generation) {
+        setError("unavailable");
+        conversation.refresh();
+      }
+    } finally {
+      inputBusy.current = false;
+      if (alive.current && sendGeneration.current === generation)
+        setBusy(false);
+    }
   };
 
   const withdrawInput = async (waiting: ChatPending, recall: boolean) => {
     if (
       !liveRun ||
       busy ||
+      inputBusy.current ||
       !inputCurrent() ||
       !pendingInputs.current.some(
         (item) => item.commandId === waiting.commandId,
       )
     )
       return;
+    const generation = sendGeneration.current;
+    inputBusy.current = true;
     setBusy(true);
     const whole =
       sentInputs.current.get(waiting.commandId) ??
       (wholePendingText(waiting.text) ? waiting.text : undefined);
-    const reply = await client.workbenchCommand(
-      withdrawCommand(id, liveRun, waiting.commandId),
-    );
-    const outcome = liveInputOutcome(reply);
-    if (!alive.current) return;
-    setBusy(false);
-    if (outcome.kind === "accepted") {
-      sentInputs.current.delete(waiting.commandId);
-      // The source belongs to the live reply we withdrew from, not the one
-      // on screen when its receipt arrives. Never overwrite a newer draft.
-      if (recall && whole !== undefined && !renderedBranch.aborted)
-        setEntry((prior) =>
-          prior.text === "" ? { text: whole, source: discussionSource } : prior,
-        );
-    } else if (outcome.kind === "refused")
-      refuse(
-        outcome.code === "conflict"
-          ? t(
-              "That message has already been handed to the model and can no longer be withdrawn.",
-            )
-          : t("The message was not withdrawn ({reason}).", {
-              reason: describeError(t, outcome.code),
-            }),
+    try {
+      const reply = await client.workbenchCommand(
+        withdrawCommand(id, liveRun, waiting.commandId),
       );
-    else setError(outcome.code);
-    conversation.refresh();
+      const outcome = liveInputOutcome(reply);
+      if (!alive.current || sendGeneration.current !== generation) return;
+      if (outcome.kind === "accepted") {
+        sentInputs.current.delete(waiting.commandId);
+        // The source belongs to the live reply we withdrew from, not the one
+        // on screen when its receipt arrives. Never overwrite a newer draft.
+        if (recall && whole !== undefined && !renderedBranch.aborted)
+          setEntry((prior) =>
+            prior.text === ""
+              ? { text: whole, source: discussionSource }
+              : prior,
+          );
+      } else if (outcome.kind === "refused")
+        refuse(
+          outcome.code === "conflict"
+            ? t(
+                "That message has already been handed to the model and can no longer be withdrawn.",
+              )
+            : t("The message was not withdrawn ({reason}).", {
+                reason: describeError(t, outcome.code),
+              }),
+        );
+      else setError(outcome.code);
+      conversation.refresh();
+    } catch {
+      if (alive.current && sendGeneration.current === generation) {
+        setError("unavailable");
+        conversation.refresh();
+      }
+    } finally {
+      inputBusy.current = false;
+      if (alive.current && sendGeneration.current === generation)
+        setBusy(false);
+    }
   };
 
   const restoreUndelivered = useCallback(
@@ -945,19 +991,31 @@ export function useChatSend({
 
   const interrupt = async () => {
     const live = summary?.live;
-    if (!live || busy || !turnCurrent()) return;
+    if (!live || busy || inputBusy.current || !turnCurrent()) return;
+    const generation = sendGeneration.current;
+    inputBusy.current = true;
     setBusy(true);
-    const result = await client.workbenchCommand({
-      kind: "interrupt",
-      commandId: crypto.randomUUID(),
-      conversationId: id,
-      turnId: live.commandId,
-      epoch: live.epoch,
-    });
-    if (!alive.current) return;
-    if (result.kind === "error") setError(result.error.code);
-    setBusy(false);
-    conversation.refresh();
+    try {
+      const result = await client.workbenchCommand({
+        kind: "interrupt",
+        commandId: crypto.randomUUID(),
+        conversationId: id,
+        turnId: live.commandId,
+        epoch: live.epoch,
+      });
+      if (!alive.current || sendGeneration.current !== generation) return;
+      if (result.kind === "error") setError(result.error.code);
+      conversation.refresh();
+    } catch {
+      if (alive.current && sendGeneration.current === generation) {
+        setError("unavailable");
+        conversation.refresh();
+      }
+    } finally {
+      inputBusy.current = false;
+      if (alive.current && sendGeneration.current === generation)
+        setBusy(false);
+    }
   };
 
   const liveInputStatus =
