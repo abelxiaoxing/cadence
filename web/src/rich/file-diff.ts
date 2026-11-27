@@ -30,8 +30,8 @@ export type FileDiffData = {
   hunks: DiffHunk[];
 } & ({ isWrite: true; content: string } | { isWrite: false });
 
-/** File extension to a highlight.js language of the bundled (lowlight common)
- * set, so the same name labels a change and fences a preview. */
+/** File extension to a supported highlight.js language (core or lazy extra),
+ * so the same name labels a change and fences a preview. */
 const EXT_LANG_MAP: Readonly<Record<string, string>> = {
   ts: "typescript",
   tsx: "typescript",

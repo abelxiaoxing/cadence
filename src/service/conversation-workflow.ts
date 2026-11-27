@@ -969,76 +969,110 @@ export class ConversationWorkflow {
     c: Extract<WorkbenchCommand, { kind: "cadence-design-edit" }>,
     caller: Caller | undefined,
   ): WorkbenchResult {
-    if (!caller) throw new ContractError("forbidden");
-    if (this.o.owner.state !== "idle") throw new ContractError("quarantine");
-    const { state, file } = this.records.usable(c.conversationId);
-    if (
-      !state.enabled ||
-      !state.design ||
-      state.design.id !== c.designId ||
-      state.revision !== c.revision ||
-      this.active.has(c.conversationId)
-    )
-      throw new ContractError("stale");
-    if (
-      state.design.submitted &&
-      this.o.workflows
-        .activeRuns()
-        .runs.some(
-          (run) => run.phase !== "research" && state.runs.includes(run.id),
-        )
-    )
-      throw new ContractError("conflict");
-    const design = reviseDesign(state.design, c.answers, false);
-    const answers = design.answers;
-    if (
-      sanitizeText(canonicalJson(answers), this.o.secrets()) !==
-      canonicalJson(answers)
-    )
-      throw new ContractError("forbidden");
-    const next = {
-      ...state,
-      revision: state.revision + 1,
-      proposal: null,
-      design,
-    };
-    this.save(next, file);
-    return { kind: "cadence-conversation", state: next };
+    let effects = true;
+    try {
+      effects = this.o.owner.state !== "idle";
+      if (!caller) throw new ContractError("forbidden");
+      if (effects) throw new ContractError("quarantine");
+      const { state, file } = this.records.usable(c.conversationId);
+      if (
+        !state.enabled ||
+        !state.design ||
+        state.design.id !== c.designId ||
+        state.revision !== c.revision ||
+        this.active.has(c.conversationId)
+      )
+        throw new ContractError("stale");
+      if (
+        state.design.submitted &&
+        this.o.workflows
+          .activeRuns()
+          .runs.some(
+            (run) => run.phase !== "research" && state.runs.includes(run.id),
+          )
+      )
+        throw new ContractError("conflict");
+      const design = reviseDesign(state.design, c.answers, false);
+      const answers = design.answers;
+      if (
+        sanitizeText(canonicalJson(answers), this.o.secrets()) !==
+        canonicalJson(answers)
+      )
+        throw new ContractError("forbidden");
+      const next = {
+        ...state,
+        revision: state.revision + 1,
+        proposal: null,
+        design,
+      };
+      effects = true;
+      this.save(next, file);
+      return {
+        kind: "cadence-design-edited",
+        commandId: c.commandId,
+        state: next,
+      };
+    } catch (error) {
+      if (!effects && error instanceof ContractError)
+        throw new UnacceptedConversationCommand(error.code);
+      throw error;
+    }
   }
   revalidate(c: Revalidation, caller: Caller | undefined): WorkbenchResult {
-    if (!caller || !this.o.contexts) throw new ContractError("forbidden");
-    if (this.o.owner.state !== "idle") throw new ContractError("quarantine");
-    const { state, file, head } = this.approvalContext(c);
-    const proposal = state.proposal;
-    if (!proposal) throw new ContractError("stale");
-    const location = { id: c.context.id, cwd: c.context.cwd };
-    const { context } = this.o.contexts.records.read(location);
-    if (
-      head !== c.head ||
-      c.context.id !== c.conversationId ||
-      canonicalJson(context) !== canonicalJson(c.context) ||
-      proposal.cwd !== context.cwd
-    )
-      throw new ContractError("stale");
-    const choice = this.o.contexts.choose(location, c.expected, c.model, false);
-    const refreshed = this.o.workflows.revalidate(
-      c.commandId,
-      proposal,
-      choice.version,
-    );
-    const next: CadenceConversation = {
-      ...state,
-      revision: state.revision + 1,
-      proposal: refreshed,
-    };
-    this.save(next, file);
-    // Retire obsolete grants without transferring them to the new binding.
-    for (const [id, grant] of this.grants)
-      if (grant.conversationId === state.id) {
-        this.o.workflows.discardGrant(grant.nativeGrant);
-        this.grants.delete(id);
-      }
-    return { kind: "cadence-revalidated", commandId: c.commandId, state: next };
+    let effects = true;
+    try {
+      effects = this.o.owner.state !== "idle";
+      if (!caller || !this.o.contexts) throw new ContractError("forbidden");
+      if (this.o.owner.state !== "idle") throw new ContractError("quarantine");
+      const { state, file, head } = this.approvalContext(c);
+      const proposal = state.proposal;
+      if (!proposal) throw new ContractError("stale");
+      const location = { id: c.context.id, cwd: c.context.cwd };
+      const { context } = this.o.contexts.records.read(location);
+      if (
+        head !== c.head ||
+        c.context.id !== c.conversationId ||
+        canonicalJson(context) !== canonicalJson(c.context) ||
+        proposal.cwd !== context.cwd
+      )
+        throw new ContractError("stale");
+      const choice = this.o.contexts.choose(
+        location,
+        c.expected,
+        c.model,
+        false,
+        () => {
+          effects = true;
+        },
+      );
+      effects = true;
+      const refreshed = this.o.workflows.revalidate(
+        c.commandId,
+        proposal,
+        choice.version,
+      );
+      const next: CadenceConversation = {
+        ...state,
+        revision: state.revision + 1,
+        proposal: refreshed,
+      };
+      this.save(next, file);
+      // Retire obsolete grants without transferring them to the new binding.
+      for (const [id, grant] of this.grants)
+        if (grant.conversationId === state.id) {
+          this.o.workflows.discardGrant(grant.nativeGrant);
+          this.grants.delete(id);
+        }
+      return {
+        kind: "cadence-revalidated",
+        commandId: c.commandId,
+        state: next,
+      };
+    } catch (error) {
+      if (!effects && error instanceof ContractError)
+        throw new UnacceptedConversationCommand(error.code);
+      throw error;
+    }
   }
   approval(c: Approval, caller: Caller | undefined): WorkbenchResult {
     if (!caller) throw new ContractError("forbidden");

@@ -49,6 +49,7 @@ export function browserIdentity(root) {
       ...tuples(root, [
         "web/index.html",
         "web/vite.config.ts",
+        "web/build-katex-fonts.ts",
         "web/build-vis-style.ts",
         "scripts/build-web.mjs",
         "scripts/build-identity.mjs",

@@ -3,6 +3,7 @@
  * Cadence: finite read bridge, local pinned vendor only, paged committed facts,
  * explicit ordinal visualization (NOT wall/native timing), no clear or plugin runtime. */
 import "./timeline.css";
+import { ensureVisStylesheet } from "./vis-style";
 
 /**
  * run-trace 客户端视图 v2 —— 类 harness 轨迹分析。
@@ -264,7 +265,10 @@ export default {
       if (!visPromise) {
         visPromise = (async () => {
           try {
-            const mod = await import("vis-timeline/standalone");
+            const [mod] = await Promise.all([
+              import("vis-timeline/standalone"),
+              ensureVisStylesheet(),
+            ]);
             return { Timeline: mod.Timeline, DataSet: mod.DataSet };
           } catch {
             vendorFailed = true;

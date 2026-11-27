@@ -28,12 +28,13 @@ const fixed = new Set([
   "assets/react.js",
   "assets/rolldown-runtime.js",
   "assets/markdown.js",
+  "assets/highlight-extra.js",
   "assets/timeline-client.js",
   "assets/vis-timeline.js",
   "assets/vis-timeline.css",
 ]);
 const font =
-  /^assets\/KaTeX_(?:AMS-Regular|Caligraphic-(?:Bold|Regular)|Fraktur-(?:Bold|Regular)|Main-(?:Bold|BoldItalic|Italic|Regular)|Math-(?:BoldItalic|Italic)|SansSerif-(?:Bold|Italic|Regular)|Script-Regular|Size[1-4]-Regular|Typewriter-Regular)\.(?:woff2|woff|ttf)$/;
+  /^assets\/KaTeX_(?:AMS-Regular|Caligraphic-(?:Bold|Regular)|Fraktur-(?:Bold|Regular)|Main-(?:Bold|BoldItalic|Italic|Regular)|Math-(?:BoldItalic|Italic)|SansSerif-(?:Bold|Italic|Regular)|Script-Regular|Size[1-4]-Regular|Typewriter-Regular)\.woff2$/;
 // Package member names remain fixed and audited; only the current build's
 // public URLs are installed in each authenticated server's exact asset map.
 export const webBuildBase = (buildId: string) => `/ui/${buildId}/`;
@@ -47,9 +48,7 @@ export function assetMime(name: string): StaticAsset["contentType"] {
     return "application/manifest+json; charset=utf-8";
   if (name.endsWith(".svg")) return "image/svg+xml";
   if (name.endsWith(".png")) return "image/png";
-  if (name.endsWith(".woff2")) return "font/woff2";
-  if (name.endsWith(".woff")) return "font/woff";
-  return "font/ttf";
+  return "font/woff2";
 }
 export interface AssetManifest {
   schema: "cadence-web-assets/1";
@@ -119,9 +118,9 @@ export function decodeAssetManifest(input: unknown): AssetManifest {
   });
   if (
     [...fixed].some((name) => !names.has(name)) ||
-    // The reviewed font policy contains 20 faces in all three actual formats.
+    // The reviewed font policy contains all 20 KaTeX faces as WOFF2.
     // A self-consistent but partial manifest is not an owned published build.
-    assets.filter((a) => font.test(a.name)).length !== 60 ||
+    assets.filter((a) => font.test(a.name)).length !== 20 ||
     assets.some(
       (a) =>
         new Set(a.references).size !== a.references.length ||

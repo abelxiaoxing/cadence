@@ -187,6 +187,66 @@ it("working-copy snapshots attribute new, changed and reverted paths", async () 
   expect([...outside.paths.keys()]).toEqual(["a.txt"]);
 });
 
+it("working-copy snapshots expand directory scopes to exact leaf files without leaking parent dirs", async () => {
+  const { cwd, git } = fixture();
+  mkdirSync(join(cwd, ".cadence/knowledge"), { recursive: true });
+  writeFileSync(join(cwd, ".cadence/knowledge/card.md"), "v1\n");
+  mkdirSync(join(cwd, "web/dist"), { recursive: true });
+  mkdirSync(join(cwd, "web/src"), { recursive: true });
+  writeFileSync(join(cwd, "web/src/index.ts"), "export const x = 1;\n");
+  writeFileSync(join(cwd, "web/dist/app.js"), "console.log(1);\n");
+  // > 1 MiB file (above DIRECTORY_HASH_BYTES) stays unchanged across before/after
+  writeFileSync(join(cwd, "web/src/large.bin"), Buffer.alloc(1_200_000, 65));
+  git("add", ".");
+  git("commit", "-qm", "dir scopes");
+
+  // 1. Editing inside a directory scope (.cadence/knowledge) reports only the file, not the directory
+  const kBefore = await workingSnapshot(cwd, [
+    ".cadence/project.md",
+    ".cadence/knowledge",
+  ]);
+  writeFileSync(join(cwd, ".cadence/knowledge/card.md"), "v2\n");
+  const kAfter = await workingSnapshot(cwd, [
+    ".cadence/project.md",
+    ".cadence/knowledge",
+    ...kBefore.paths.keys(),
+  ]);
+  expect(snapshotChanges(kBefore.paths, kAfter.paths)).toEqual([
+    ".cadence/knowledge/card.md",
+  ]);
+
+  // 2. Narrow build output (web/dist) inside a broader scope directory (web) must not flag "web"
+  // or unchanged >1 MiB files inside "web".
+  const bBefore = await workingSnapshot(cwd, ["web", "web/dist"]);
+  writeFileSync(join(cwd, "web/dist/app.js"), "console.log(2);\n");
+  writeFileSync(join(cwd, "web/dist/new.js"), "export {};\n");
+  const bAfter = await workingSnapshot(cwd, [
+    "web",
+    "web/dist",
+    ...bBefore.paths.keys(),
+  ]);
+  expect(snapshotChanges(bBefore.paths, bAfter.paths)).toEqual([
+    "web/dist/app.js",
+    "web/dist/new.js",
+  ]);
+
+  // 3. Non-Git directory scopes still detect added, edited and deleted leaf files cleanly
+  const plain = mkdtempSync(join(tmpdir(), "workflow-plain-dir-"));
+  mkdirSync(join(plain, "src"), { recursive: true });
+  writeFileSync(join(plain, "src/keep.ts"), "a\n");
+  writeFileSync(join(plain, "src/remove.ts"), "b\n");
+  const pBefore = await workingSnapshot(plain, ["src"]);
+  writeFileSync(join(plain, "src/keep.ts"), "a2\n");
+  writeFileSync(join(plain, "src/added.ts"), "c\n");
+  unlinkSync(join(plain, "src/remove.ts"));
+  const pAfter = await workingSnapshot(plain, ["src", ...pBefore.paths.keys()]);
+  expect(snapshotChanges(pBefore.paths, pAfter.paths)).toEqual([
+    "src/added.ts",
+    "src/keep.ts",
+    "src/remove.ts",
+  ]);
+});
+
 it("local merge refuses ignored targets; ignored residue outside task writes is retained", async () => {
   const { cwd, git } = fixture();
   writeFileSync(join(cwd, ".gitignore"), "generated/\n");

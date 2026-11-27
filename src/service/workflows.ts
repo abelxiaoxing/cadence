@@ -3558,7 +3558,20 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       ...before.paths.keys(),
     ]);
     const changed = snapshotChanges(before.paths, after.paths);
-    const outside = changed.filter((p) => !workflowCovers(allowed, p));
+    let outside = changed.filter((p) => !workflowCovers(allowed, p));
+    const isolatedWorktree = Boolean(live.delivery && cwd !== this.cwd);
+    if (outside.length && isolatedWorktree) {
+      // In an isolated Cadence delivery worktree (which starts clean at HEAD),
+      // restoring a previously preserved out-of-scope repository file back to
+      // exact HEAD clears the breach rather than re-flagging the restoration as
+      // a new out-of-scope edit. Protected paths and still-dirty paths stay refused.
+      const dirtyAfter = new Set(
+        await changedPaths(cwd, this.confirmedLinks(live, cwd)),
+      );
+      outside = outside.filter(
+        (p) => !workflowBoundary(p) || dirtyAfter.has(p),
+      );
+    }
     for (const p of changed)
       if (workflowCovers(allowed, p)) {
         live.delivered.add(p);
@@ -3579,7 +3592,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       )
         throw new WorkflowRefusal("forbidden", detail);
       throw new AttemptFailure(
-        `${detail}. Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.${outcome.ok ? "" : ` The attempt also failed: ${(outcome.error as Error).message}`}`,
+        `${detail}. ${this.outsideScopeGuidance(isolatedWorktree)}${outcome.ok ? "" : ` The attempt also failed: ${(outcome.error as Error).message}`}`,
         steps,
       );
     }
@@ -3736,7 +3749,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             const integrated = local.filter((path) => touches(changed, path));
             if (integrated.length)
               throw new InvalidDecision(
-                `These paths changed in the combined candidate after this detached assignment forked: ${integrated.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child.id} and its other dependencies; its work will use the combined result. Finish only this assignment's own remaining work here.`,
+                `These paths changed in the combined candidate after this detached assignment forked: ${integrated.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child.id} and its other dependencies; its work will use the combined result. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item. Finish only this assignment's own remaining work here.`,
               );
           }
           // Re-observe active ownership after the asynchronous target/Git reads.
@@ -3746,7 +3759,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           const contended = local.filter((path) => touches(taken, path));
           if (contended.length)
             throw new InvalidDecision(
-              `Another assignment that is running owns these paths: ${contended.join(", ")}. Leave that work to it, or decide without them`,
+              `Another assignment that is running owns these paths: ${contended.join(", ")}. Leave that work to it, or decide without them. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item`,
             );
         }
         return decision;
@@ -3954,6 +3967,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
    * committed are a settled fact for recovery to decide about (adopt or
    * restore), recorded as their own failed step. A protected path is left to
    * the commit's own refusal. */
+  private outsideScopeGuidance(isolatedWorktree: boolean): string {
+    return isolatedWorktree
+      ? "Bring a needed path owned by no other assignment into the write scope (level replan), or restore an unneeded or sibling-owned path back to HEAD without adding it to scope (for example via work=[] continuation or an in-scope work item)."
+      : "Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.";
+  }
   private async leftOutside(
     live: Live,
     cwd: string,
@@ -3967,7 +3985,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     const detail = `Changes outside the write scope were preserved, not committed: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
     const step = this.failedStep(live, "write-scope", "check", detail);
     throw new AttemptFailure(
-      `${detail}. Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.`,
+      `${detail}. ${this.outsideScopeGuidance(Boolean(live.delivery && cwd !== this.cwd))}`,
       [step.id],
     );
   }

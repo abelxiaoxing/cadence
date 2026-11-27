@@ -1,7 +1,7 @@
 // Pure timeline/read projection and SSR. No DOM/CSP/focus or native outcome evidence.
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
 import type {
   HistoryRecord,
@@ -12,7 +12,17 @@ import { RunSummary } from "../../web/src/components/workspace/RunSummary";
 import { emptySearchWindow } from "../../web/src/history/search-summary";
 import { timelineBridge } from "../../web/src/timeline/timeline-adapter";
 import type { TimelineData } from "../../web/src/timeline/timeline-client.mjs";
+import {
+  ensureVisStylesheet,
+  resetVisStylesheetForTest,
+  visStyleHref,
+} from "../../web/src/timeline/vis-style";
 import { context, coverage, cursor, hash, id, transport } from "./fixtures";
+
+afterEach(() => {
+  resetVisStylesheetForTest();
+  vi.unstubAllGlobals();
+});
 
 it("a zero-hit window with continuation is never search completion", () => {
   const seed = { ...cursor(), query: "needle" };
@@ -261,4 +271,122 @@ it("attributes updates only to a unique named endpoint on this page for the same
     original.map((f) => f.recordId),
   );
   expect(facts).toEqual(original);
+});
+
+it("lazily mounts the same-origin vis-timeline stylesheet before cadence.css, deduplicates and retries on error", async () => {
+  const buildId = "a".repeat(64);
+  expect(visStyleHref(buildId)).toBe(`/ui/${buildId}/assets/vis-timeline.css`);
+  expect(visStyleHref(undefined)).toBeNull();
+  // SSR / non-DOM environments resolve cleanly without touching document.
+  await expect(ensureVisStylesheet(buildId)).resolves.toBeUndefined();
+
+  type StubLink = {
+    rel: string;
+    href: string;
+    sheet: object | null;
+    attrs: Record<string, string>;
+    listeners: Map<string, Set<() => void>>;
+    removed: boolean;
+    setAttribute(k: string, v: string): void;
+    getAttribute(k: string): string | null;
+    addEventListener(type: string, fn: () => void): void;
+    removeEventListener(type: string, fn: () => void): void;
+    dispatch(type: string): void;
+    remove(): void;
+  };
+  const cadenceLink = {
+    rel: "stylesheet",
+    href: `/ui/${buildId}/assets/cadence.css`,
+  };
+  const headChildren: unknown[] = [cadenceLink];
+  const created: StubLink[] = [];
+  vi.stubGlobal("document", {
+    createElement: () => {
+      const link: StubLink = {
+        rel: "",
+        href: "",
+        sheet: null,
+        attrs: {},
+        listeners: new Map(),
+        removed: false,
+        setAttribute(k, v) {
+          this.attrs[k] = v;
+        },
+        getAttribute(k) {
+          return k === "href" ? this.href : (this.attrs[k] ?? null);
+        },
+        addEventListener(type, fn) {
+          const set = this.listeners.get(type) ?? new Set();
+          set.add(fn);
+          this.listeners.set(type, set);
+        },
+        removeEventListener(type, fn) {
+          this.listeners.get(type)?.delete(fn);
+        },
+        dispatch(type) {
+          for (const fn of [...(this.listeners.get(type) ?? [])]) fn();
+        },
+        remove() {
+          this.removed = true;
+          const index = headChildren.indexOf(this);
+          if (index >= 0) headChildren.splice(index, 1);
+        },
+      };
+      created.push(link);
+      return link;
+    },
+    head: {
+      querySelector(selector: string) {
+        if (selector.includes("data-cadence-vis-style"))
+          return (
+            created.find(
+              (l) => !l.removed && "data-cadence-vis-style" in l.attrs,
+            ) ?? null
+          );
+        return headChildren[0] ?? null;
+      },
+      insertBefore(node: unknown, before: unknown) {
+        const index = headChildren.indexOf(before);
+        headChildren.splice(index >= 0 ? index : headChildren.length, 0, node);
+      },
+      appendChild(node: unknown) {
+        headChildren.push(node);
+      },
+    },
+  });
+
+  // First attempt fails -> removes link and allows retry.
+  const failed = ensureVisStylesheet(buildId);
+  expect(created).toHaveLength(1);
+  expect(headChildren[0]).toBe(created[0]);
+  expect(created[0].href).toBe(`/ui/${buildId}/assets/vis-timeline.css`);
+  created[0].dispatch("error");
+  await expect(failed).rejects.toThrow("vis-style-unavailable");
+  expect(created[0].removed).toBe(true);
+
+  // Retry succeeds and deduplicates concurrent/subsequent calls.
+  const first = ensureVisStylesheet(buildId);
+  const second = ensureVisStylesheet(buildId);
+  expect(first).toBe(second);
+  expect(created).toHaveLength(2);
+  created[1].sheet = {};
+  created[1].dispatch("load");
+  await expect(first).resolves.toBeUndefined();
+  await expect(ensureVisStylesheet(buildId)).resolves.toBeUndefined();
+  expect(created).toHaveLength(2);
+
+  // Switching buildId replaces the stale stylesheet link instead of reusing old pending state.
+  const nextBuildId = "b".repeat(64);
+  const replaced = ensureVisStylesheet(nextBuildId);
+  expect(created[1].removed).toBe(true);
+  expect(created).toHaveLength(3);
+  expect(created[2].href).toBe(`/ui/${nextBuildId}/assets/vis-timeline.css`);
+  // Attaching while an existing matching link is still loading reuses it without duplicating.
+  resetVisStylesheetForTest();
+  const attached = ensureVisStylesheet(nextBuildId);
+  expect(created).toHaveLength(3);
+  created[2].sheet = {};
+  created[2].dispatch("load");
+  await expect(replaced).resolves.toBeUndefined();
+  await expect(attached).resolves.toBeUndefined();
 });

@@ -29,13 +29,9 @@ export function extractVisStyles(code: string): { code: string; css: string } {
 }
 export function localVisStyles(): Plugin {
   let css: string | undefined;
-  let base: string;
   return {
     name: "cadence-local-vendor-style",
     apply: "build",
-    configResolved(config) {
-      base = config.base;
-    },
     transform(code, id) {
       if (
         !id
@@ -54,16 +50,6 @@ export function localVisStyles(): Plugin {
         fileName: "assets/vis-timeline.css",
         source: css,
       });
-    },
-    transformIndexHtml: {
-      order: "post",
-      handler: () => [
-        {
-          tag: "link",
-          attrs: { rel: "stylesheet", href: `${base}assets/vis-timeline.css` },
-          injectTo: "head",
-        },
-      ],
     },
   };
 }

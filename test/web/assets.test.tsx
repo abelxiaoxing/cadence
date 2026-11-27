@@ -34,6 +34,7 @@ import {
   PUBLIC_PWA_PATHS,
 } from "../../src/service-assets.ts";
 import * as store from "../../src/workspace.ts";
+import { stripLegacyKatexFonts } from "../../web/build-katex-fonts";
 import { extractVisStyles } from "../../web/build-vis-style";
 import {
   type Fixture,
@@ -86,6 +87,7 @@ it("shared plan proposal bytes participate in independently compiled build prove
     "web/src",
     "web/index.html",
     "web/vite.config.ts",
+    "web/build-katex-fonts.ts",
     "web/build-vis-style.ts",
     "scripts/build-web.mjs",
     "scripts/build-identity.mjs",
@@ -111,12 +113,13 @@ it("shared plan proposal bytes participate in independently compiled build prove
   expect(afterHelper.contractHash).not.toBe(beforeHelper.contractHash);
   expect(afterHelper.buildId).not.toBe(beforeHelper.buildId);
 });
-it("loads exact compiled closure and all 60 actual KaTeX fonts, preserving full bodies", () => {
+it("loads exact compiled closure and all 20 WOFF2 KaTeX fonts, keeping lazy assets out of initial HTML", () => {
   const { manifest, assets } = loadWebAssets(source);
   const fonts = manifest.assets.filter((a) =>
     /\.(woff2|woff|ttf)$/.test(a.name),
   );
-  expect(fonts).toHaveLength(60);
+  expect(fonts).toHaveLength(20);
+  expect(fonts.every((f) => f.name.endsWith(".woff2"))).toBe(true);
   for (const font of fonts) {
     const body = readFileSync(
       join("node_modules/katex/dist/fonts", font.name.slice("assets/".length)),
@@ -141,7 +144,10 @@ it("loads exact compiled closure and all 60 actual KaTeX fonts, preserving full 
           (url.startsWith(base) || PUBLIC_PWA_PATHS.has(url)) && paths.has(url),
       ),
   ).toBe(true);
-  expect(urls).toContain(`${base}vis-timeline.css`);
+  expect(urls).not.toContain(`${base}vis-timeline.css`);
+  expect(urls).not.toContain(`${base}highlight-extra.js`);
+  expect(paths.has(`${base}vis-timeline.css`)).toBe(true);
+  expect(paths.has(`${base}highlight-extra.js`)).toBe(true);
   expect(urls).toContain("/assets/app.webmanifest");
   expect(urls).toContain("/assets/icon.svg");
   expect(urls).toContain("/assets/apple-touch-icon.png");
@@ -171,6 +177,8 @@ it("loads exact compiled closure and all 60 actual KaTeX fonts, preserving full 
 it("refuses unknown names, collision, missing reference, size overflow, changed body, and linked root", () => {
   const { manifest } = loadWebAssets(source);
   expect(() => assetMime("assets/fonts/x.woff2")).toThrow();
+  expect(() => assetMime("assets/KaTeX_Main-Regular.ttf")).toThrow();
+  expect(() => assetMime("assets/KaTeX_Main-Regular.woff")).toThrow();
   expect(() => assetMime("../secret.js")).toThrow();
   expect(() =>
     decodeAssetManifest({
@@ -304,16 +312,31 @@ it("serves compiled flat fonts/JS/CSS behind auth with exact MIME and explicit C
   expect(
     (await request(origin, `/ui/${manifest.buildId}/assets/cadence.js`)).status,
   ).toBe(401);
-  expect((await request(origin, "/assets/KaTeX_Main-Regular.ttf")).status).toBe(
-    401,
-  );
+  expect(
+    (await request(origin, "/assets/KaTeX_Main-Regular.woff2")).status,
+  ).toBe(401);
   expect(
     (
-      await request(origin, "/assets/fonts/KaTeX_Main-Regular.ttf", {
+      await request(origin, "/assets/fonts/KaTeX_Main-Regular.woff2", {
         headers: { "x-cadence-local": f.local },
       })
     ).status,
   ).not.toBe(200);
+});
+
+it("strips legacy WOFF and TTF fallbacks from reviewed KaTeX CSS while keeping all 20 WOFF2 faces", () => {
+  const original = readFileSync(
+    "node_modules/katex/dist/katex.min.css",
+    "utf8",
+  );
+  const stripped = stripLegacyKatexFonts(original);
+  expect(stripped.match(/\.woff2\)\s*format\("woff2"\)/g)).toHaveLength(20);
+  expect(stripped).not.toMatch(
+    /\.(?:woff|ttf)\b|format\("(?:woff|truetype)"\)/,
+  );
+  expect(() => stripLegacyKatexFonts(`${original}\n`)).toThrow(
+    "unreviewed-katex-css",
+  );
 });
 
 it("externalizes all 15 pinned vendor style literals without evaluating JS", () => {
@@ -356,16 +379,16 @@ it.each(["extra", "dirty", "partial", "trimmed-manifest"])(
     if (fault === "dirty")
       writeFileSync(join(target, "assets/cadence.js"), "user bytes");
     if (fault === "partial" || fault === "trimmed-manifest")
-      unlinkSync(join(target, "assets/KaTeX_Main-Regular.ttf"));
+      unlinkSync(join(target, "assets/KaTeX_Main-Regular.woff2"));
     if (fault === "trimmed-manifest") {
       const path = join(target, "manifest.json"),
         manifest = JSON.parse(readFileSync(path, "utf8"));
       manifest.assets = manifest.assets.filter(
-        (a: { name: string }) => a.name !== "assets/KaTeX_Main-Regular.ttf",
+        (a: { name: string }) => a.name !== "assets/KaTeX_Main-Regular.woff2",
       );
       for (const asset of manifest.assets)
         asset.references = asset.references.filter(
-          (name: string) => name !== "assets/KaTeX_Main-Regular.ttf",
+          (name: string) => name !== "assets/KaTeX_Main-Regular.woff2",
         );
       writeFileSync(path, JSON.stringify(manifest));
     }

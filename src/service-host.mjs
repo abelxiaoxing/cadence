@@ -5179,11 +5179,12 @@ var fixed = new Set([
   "assets/react.js",
   "assets/rolldown-runtime.js",
   "assets/markdown.js",
+  "assets/highlight-extra.js",
   "assets/timeline-client.js",
   "assets/vis-timeline.js",
   "assets/vis-timeline.css"
 ]);
-var font = /^assets\/KaTeX_(?:AMS-Regular|Caligraphic-(?:Bold|Regular)|Fraktur-(?:Bold|Regular)|Main-(?:Bold|BoldItalic|Italic|Regular)|Math-(?:BoldItalic|Italic)|SansSerif-(?:Bold|Italic|Regular)|Script-Regular|Size[1-4]-Regular|Typewriter-Regular)\.(?:woff2|woff|ttf)$/;
+var font = /^assets\/KaTeX_(?:AMS-Regular|Caligraphic-(?:Bold|Regular)|Fraktur-(?:Bold|Regular)|Main-(?:Bold|BoldItalic|Italic|Regular)|Math-(?:BoldItalic|Italic)|SansSerif-(?:Bold|Italic|Regular)|Script-Regular|Size[1-4]-Regular|Typewriter-Regular)\.woff2$/;
 var webBuildBase = (buildId) => `/ui/${buildId}/`;
 function assetMime(name) {
   if (!fixed.has(name) && !font.test(name))
@@ -5200,11 +5201,7 @@ function assetMime(name) {
     return "image/svg+xml";
   if (name.endsWith(".png"))
     return "image/png";
-  if (name.endsWith(".woff2"))
-    return "font/woff2";
-  if (name.endsWith(".woff"))
-    return "font/woff";
-  return "font/ttf";
+  return "font/woff2";
 }
 function record(v) {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -5246,7 +5243,7 @@ function decodeAssetManifest(input) {
       references: a.references
     };
   });
-  if ([...fixed].some((name) => !names.has(name)) || assets.filter((a) => font.test(a.name)).length !== 60 || assets.some((a) => new Set(a.references).size !== a.references.length || a.references.some((r) => !names.has(r))))
+  if ([...fixed].some((name) => !names.has(name)) || assets.filter((a) => font.test(a.name)).length !== 20 || assets.some((a) => new Set(a.references).size !== a.references.length || a.references.some((r) => !names.has(r))))
     throw new Error("asset-closure-refused");
   const sourceHash = hash2(o.sourceHash), contractHash = hash2(o.contractHash), buildId = hash2(o.buildId);
   if (buildId !== createHash6("sha256").update(JSON.stringify({ sourceHash, contractHash })).digest("hex"))
@@ -7694,7 +7691,7 @@ function decodeWorkbenchResult(v) {
       throw new ContractError("invalid");
     return { kind: k, runs, links };
   }
-  if (k === "cadence-revalidated") {
+  if (k === "cadence-revalidated" || k === "cadence-design-edited") {
     const o2 = closed(v, ["kind", "commandId", "state"]);
     return {
       kind: k,
@@ -14470,6 +14467,58 @@ function workflowObservation(cwd, plan) {
   }
   return { head, branch, identity: hash(JSON.stringify({ branch })) };
 }
+async function recordSnapshotPath(cwd, name, paths, visitedDirs) {
+  const clean = name.replace(/\/+$/u, "");
+  const dirKey = clean === "." ? "" : clean;
+  const p = resolve8(cwd, clean);
+  if (relative5(cwd, p).startsWith(".."))
+    throw new ContractError("forbidden");
+  let st;
+  try {
+    st = await lstat(p);
+  } catch (e) {
+    if (absent2(e)) {
+      if (dirKey && !paths.has(dirKey))
+        paths.set(dirKey, null);
+      return;
+    }
+    throw e;
+  }
+  if (!st.isDirectory()) {
+    if (!paths.has(clean))
+      paths.set(clean, await fileIdentityAsync(p, st, HASH_BYTES));
+    return;
+  }
+  if (visitedDirs.has(dirKey))
+    return;
+  let count = 0;
+  const visit = async (directory, prefix) => {
+    visitedDirs.add(prefix);
+    for (const entry of (await readdir(directory)).sort()) {
+      if (entry === ".git")
+        continue;
+      if (++count > DIRECTORY_ENTRIES)
+        throw tooLarge(name);
+      const full = join18(directory, entry);
+      const rel = prefix ? `${prefix}/${entry}` : entry;
+      let child2;
+      try {
+        child2 = await lstat(full);
+      } catch (e) {
+        if (absent2(e))
+          continue;
+        throw e;
+      }
+      if (child2.isDirectory()) {
+        if (!visitedDirs.has(rel))
+          await visit(full, rel);
+      } else if (!paths.has(rel)) {
+        paths.set(rel, await fileIdentityAsync(full, child2, HASH_BYTES));
+      }
+    }
+  };
+  await visit(p, dirKey);
+}
 async function workingSnapshot(cwd, extra) {
   let changed = [];
   const inside = await gitRun(cwd, ["rev-parse", "--is-inside-work-tree"]);
@@ -14486,8 +14535,9 @@ async function workingSnapshot(cwd, extra) {
     changed.push(...indexHidden(await gitText(cwd, INDEX_FLAGS)));
   }
   const paths = new Map;
+  const visitedDirs = new Set;
   for (const p of new Set([...changed, ...extra]))
-    paths.set(p, await pathIdentityAsync(cwd, p));
+    await recordSnapshotPath(cwd, p, paths, visitedDirs);
   return { git, paths };
 }
 function snapshotChanges(before, after) {
@@ -17423,7 +17473,7 @@ class ConversationContexts {
       remembered = null;
     return { ...before, ...catalog, remembered };
   }
-  choose(location, expected, value, remember2 = true) {
+  choose(location, expected, value, remember2 = true, onEffect) {
     const input = decodeConversationLocation(location);
     const { context, file } = this.records.read(input);
     this.current(input.cwd);
@@ -17441,6 +17491,7 @@ class ConversationContexts {
     }) : null;
     const body = next ? canonicalJson({ schema: SCHEMA, context: next }, BYTES) : null;
     this.o.models.retainSelection(model2);
+    onEffect?.();
     this.o.coordination.files.assert(this.records.path(input.id), file, BYTES);
     if (body !== null) {
       try {
@@ -19146,7 +19197,7 @@ class ServiceHttpServer {
     let total = 0;
     for (const asset of options.assets ?? []) {
       total += asset.bytes.byteLength;
-      if (!/^\/(?:app|assets\/start\.js|ui\/[a-f0-9]{64}\/assets\/[a-zA-Z0-9_-]+\.(?:js|css|woff2|woff|ttf))$/.test(asset.path) && !PUBLIC_PWA_PATHS.has(asset.path)) {
+      if (!/^\/(?:app|assets\/start\.js|ui\/[a-f0-9]{64}\/assets\/[a-zA-Z0-9_-]+\.(?:js|css|woff2))$/.test(asset.path) && !PUBLIC_PWA_PATHS.has(asset.path)) {
         throw new ContractError("invalid");
       }
       if (this.assets.has(asset.path) || asset.bytes.byteLength > 16 * 1024 * 1024 || total > 64 * 1024 * 1024)
@@ -20277,7 +20328,7 @@ async function createGateway(value, hostUrl, source) {
   const input = decodeGatewayInput(value), store = new GatewayStore(input.serverConfig, input.stateHome);
   const web = loadWebAssets(source?.webDirectory);
   const build2 = {
-    contractHash: "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620",
+    contractHash: "77d26adbea0391dab76b5bc35d64a7e7fd5692bd03626ee00e3931c486a52999",
     assets: {
       sourceHash: web.manifest.sourceHash,
       contractHash: web.manifest.contractHash,
@@ -35810,55 +35861,83 @@ class ConversationWorkflow {
     return this.answers(this.run(id), questions.length);
   }
   editDesign(c, caller) {
-    if (!caller)
-      throw new ContractError("forbidden");
-    if (this.o.owner.state !== "idle")
-      throw new ContractError("quarantine");
-    const { state, file } = this.records.usable(c.conversationId);
-    if (!state.enabled || !state.design || state.design.id !== c.designId || state.revision !== c.revision || this.active.has(c.conversationId))
-      throw new ContractError("stale");
-    if (state.design.submitted && this.o.workflows.activeRuns().runs.some((run) => run.phase !== "research" && state.runs.includes(run.id)))
-      throw new ContractError("conflict");
-    const design = reviseDesign(state.design, c.answers, false);
-    const answers = design.answers;
-    if (sanitizeText(canonicalJson(answers), this.o.secrets()) !== canonicalJson(answers))
-      throw new ContractError("forbidden");
-    const next = {
-      ...state,
-      revision: state.revision + 1,
-      proposal: null,
-      design
-    };
-    this.save(next, file);
-    return { kind: "cadence-conversation", state: next };
+    let effects = true;
+    try {
+      effects = this.o.owner.state !== "idle";
+      if (!caller)
+        throw new ContractError("forbidden");
+      if (effects)
+        throw new ContractError("quarantine");
+      const { state, file } = this.records.usable(c.conversationId);
+      if (!state.enabled || !state.design || state.design.id !== c.designId || state.revision !== c.revision || this.active.has(c.conversationId))
+        throw new ContractError("stale");
+      if (state.design.submitted && this.o.workflows.activeRuns().runs.some((run) => run.phase !== "research" && state.runs.includes(run.id)))
+        throw new ContractError("conflict");
+      const design = reviseDesign(state.design, c.answers, false);
+      const answers = design.answers;
+      if (sanitizeText(canonicalJson(answers), this.o.secrets()) !== canonicalJson(answers))
+        throw new ContractError("forbidden");
+      const next = {
+        ...state,
+        revision: state.revision + 1,
+        proposal: null,
+        design
+      };
+      effects = true;
+      this.save(next, file);
+      return {
+        kind: "cadence-design-edited",
+        commandId: c.commandId,
+        state: next
+      };
+    } catch (error) {
+      if (!effects && error instanceof ContractError)
+        throw new UnacceptedConversationCommand(error.code);
+      throw error;
+    }
   }
   revalidate(c, caller) {
-    if (!caller || !this.o.contexts)
-      throw new ContractError("forbidden");
-    if (this.o.owner.state !== "idle")
-      throw new ContractError("quarantine");
-    const { state, file, head } = this.approvalContext(c);
-    const proposal = state.proposal;
-    if (!proposal)
-      throw new ContractError("stale");
-    const location = { id: c.context.id, cwd: c.context.cwd };
-    const { context } = this.o.contexts.records.read(location);
-    if (head !== c.head || c.context.id !== c.conversationId || canonicalJson(context) !== canonicalJson(c.context) || proposal.cwd !== context.cwd)
-      throw new ContractError("stale");
-    const choice = this.o.contexts.choose(location, c.expected, c.model, false);
-    const refreshed = this.o.workflows.revalidate(c.commandId, proposal, choice.version);
-    const next = {
-      ...state,
-      revision: state.revision + 1,
-      proposal: refreshed
-    };
-    this.save(next, file);
-    for (const [id, grant] of this.grants)
-      if (grant.conversationId === state.id) {
-        this.o.workflows.discardGrant(grant.nativeGrant);
-        this.grants.delete(id);
-      }
-    return { kind: "cadence-revalidated", commandId: c.commandId, state: next };
+    let effects = true;
+    try {
+      effects = this.o.owner.state !== "idle";
+      if (!caller || !this.o.contexts)
+        throw new ContractError("forbidden");
+      if (this.o.owner.state !== "idle")
+        throw new ContractError("quarantine");
+      const { state, file, head } = this.approvalContext(c);
+      const proposal = state.proposal;
+      if (!proposal)
+        throw new ContractError("stale");
+      const location = { id: c.context.id, cwd: c.context.cwd };
+      const { context } = this.o.contexts.records.read(location);
+      if (head !== c.head || c.context.id !== c.conversationId || canonicalJson(context) !== canonicalJson(c.context) || proposal.cwd !== context.cwd)
+        throw new ContractError("stale");
+      const choice = this.o.contexts.choose(location, c.expected, c.model, false, () => {
+        effects = true;
+      });
+      effects = true;
+      const refreshed = this.o.workflows.revalidate(c.commandId, proposal, choice.version);
+      const next = {
+        ...state,
+        revision: state.revision + 1,
+        proposal: refreshed
+      };
+      this.save(next, file);
+      for (const [id, grant] of this.grants)
+        if (grant.conversationId === state.id) {
+          this.o.workflows.discardGrant(grant.nativeGrant);
+          this.grants.delete(id);
+        }
+      return {
+        kind: "cadence-revalidated",
+        commandId: c.commandId,
+        state: next
+      };
+    } catch (error) {
+      if (!effects && error instanceof ContractError)
+        throw new UnacceptedConversationCommand(error.code);
+      throw error;
+    }
   }
   approval(c, caller) {
     if (!caller)
@@ -40370,7 +40449,7 @@ var runtimeSummary = (runtime) => `${describeWorkerRuntime(runtime)}
 ${RUN_ENVIRONMENT_POLICY}`;
 var OWNER_RUNTIME = Object.freeze({
   version: "2.3.9",
-  build: "dbb3960369a25cbf792e291f990faa8d7a9eb81a5cfd291e59df801c35fa1e44",
+  build: "a2906b66649c2540d54dcbc54600f53da9e996ddddc4439a1a75574987c3a9b6",
   entry: fileURLToPath7(import.meta.url),
   pid: process.pid,
   node: process.versions.node,
@@ -42339,7 +42418,12 @@ ${previous}` : ""
       ...before.paths.keys()
     ]);
     const changed = snapshotChanges(before.paths, after.paths);
-    const outside = changed.filter((p) => !workflowCovers(allowed, p));
+    let outside = changed.filter((p) => !workflowCovers(allowed, p));
+    const isolatedWorktree = Boolean(live2.delivery && cwd !== this.cwd);
+    if (outside.length && isolatedWorktree) {
+      const dirtyAfter = new Set(await changedPaths(cwd, this.confirmedLinks(live2, cwd)));
+      outside = outside.filter((p) => !workflowBoundary(p) || dirtyAfter.has(p));
+    }
     for (const p of changed)
       if (workflowCovers(allowed, p)) {
         live2.delivered.add(p);
@@ -42351,7 +42435,7 @@ ${previous}` : ""
       const steps = outcome.ok ? cite(outcome.value) : outcome.error instanceof AttemptFailure ? outcome.error.steps : [];
       if (!steps.length || outside.some((p) => !workflowBoundary(p)) || !outcome.ok && !(outcome.error instanceof AttemptFailure))
         throw new WorkflowRefusal("forbidden", detail);
-      throw new AttemptFailure(`${detail}. Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.${outcome.ok ? "" : ` The attempt also failed: ${outcome.error.message}`}`, steps);
+      throw new AttemptFailure(`${detail}. ${this.outsideScopeGuidance(isolatedWorktree)}${outcome.ok ? "" : ` The attempt also failed: ${outcome.error.message}`}`, steps);
     }
     if (!outcome.ok)
       throw outcome.error;
@@ -42440,12 +42524,12 @@ Previous recovery (historical, not current check evidence): ${previous ? diagnos
             } while (delivery?.view.workspace?.head !== head);
             const integrated = local.filter((path) => touches(changed, path));
             if (integrated.length)
-              throw new InvalidDecision(`These paths changed in the combined candidate after this detached assignment forked: ${integrated.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child2.id} and its other dependencies; its work will use the combined result. Finish only this assignment's own remaining work here.`);
+              throw new InvalidDecision(`These paths changed in the combined candidate after this detached assignment forked: ${integrated.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child2.id} and its other dependencies; its work will use the combined result. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item. Finish only this assignment's own remaining work here.`);
           }
           const taken = [...live2.owned ?? []].filter(([tree]) => tree !== cwd).flatMap(([, paths]) => paths);
           const contended = local.filter((path) => touches(taken, path));
           if (contended.length)
-            throw new InvalidDecision(`Another assignment that is running owns these paths: ${contended.join(", ")}. Leave that work to it, or decide without them`);
+            throw new InvalidDecision(`Another assignment that is running owns these paths: ${contended.join(", ")}. Leave that work to it, or decide without them. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item`);
         }
         return decision;
       },
@@ -42556,13 +42640,16 @@ Preserve prior outputs. Write only: ${work.writes.join(", ")}`;
       scope: lifecycle.scope
     });
   }
+  outsideScopeGuidance(isolatedWorktree) {
+    return isolatedWorktree ? "Bring a needed path owned by no other assignment into the write scope (level replan), or restore an unneeded or sibling-owned path back to HEAD without adding it to scope (for example via work=[] continuation or an in-scope work item)." : "Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.";
+  }
   async leftOutside(live2, cwd, scope) {
     const outside = (await changedPaths(cwd, this.confirmedLinks(live2, cwd))).filter((path) => !workflowCovers(scope, path));
     if (!outside.length || outside.some((path) => !workflowBoundary(path)))
       return;
     const detail = `Changes outside the write scope were preserved, not committed: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
     const step = this.failedStep(live2, "write-scope", "check", detail);
-    throw new AttemptFailure(`${detail}. Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.`, [step.id]);
+    throw new AttemptFailure(`${detail}. ${this.outsideScopeGuidance(Boolean(live2.delivery && cwd !== this.cwd))}`, [step.id]);
   }
   async editAttempt(live2, cwd, p, id, prompt, allowed, kind = "implementation") {
     const head = live2.delivery ? await gitHead(cwd) : null;
@@ -45609,7 +45696,7 @@ var processLifetime = {
   }
 };
 async function createServiceHost(value, sourceBuild, lifetime) {
-  const embedded = "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620";
+  const embedded = "77d26adbea0391dab76b5bc35d64a7e7fd5692bd03626ee00e3931c486a52999";
   if (embedded && sourceBuild)
     throw new ContractError("unsupported-context");
   const contractHash = decodeHash(embedded ?? sourceBuild?.contractHash);

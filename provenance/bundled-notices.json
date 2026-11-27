@@ -1,7 +1,7 @@
 {
   "schema": "cadence-bundled-notices/1",
   "noticeFile": "licenses/bundled-web.txt",
-  "noticeSha256": "a54614b6e451c5e3d4ba3f14697692d8528bae06db1275cdb11cb5edf0b6e60e",
+  "noticeSha256": "71648ac18371fd9e165039872d175bb0e348d109f440237a343d5bf86a2077ff",
   "families": [
     {
       "name": "@ungap/structured-clone",
@@ -348,203 +348,171 @@
     },
     {
       "name": "highlight.js",
-      "version": "11.11.2",
-      "artifactSha256": "5737fc030ac76469b797691464564cd5a88068327519078022637d7d638c7ce9",
-      "gitHead": "f273f007f85e2096de41c42bf40b870dcb5a5a05",
+      "version": "11.12.0",
       "modules": [
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/core.js",
+          "path": "node_modules/highlight.js/es/core.js",
           "sha256": "353255545aa6ffa7705728b85d94e6fe8efc66268cbd075e475daca636eab634",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/arduino.js",
-          "sha256": "872201ae76edfac293a384b150198a3052e4253b0e70e5942196b64e2e6d18cd",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/bash.js",
+          "path": "node_modules/highlight.js/es/languages/bash.js",
           "sha256": "a87e45ea33984110330c418791d33a6646ffd0ef3697183ee77d6d7e19a8040c",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/c.js",
-          "sha256": "86d1b824b1d94d69cb495f02b9237d17ed96734ae9a609f96c821c72bd3c1ffd",
+          "path": "node_modules/highlight.js/es/languages/c.js",
+          "sha256": "c0b7c4b6977d933e226367cbf630f9649eb5456b2d755609cd0e19b741b2bb04",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/cpp.js",
+          "sha256": "9707d80084ff1059340136e7bf632862e1470ec2b676ae09b9e9d424c60332d0",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/csharp.js",
+          "sha256": "c4cf3da5851d07e82f3301fdf499d14a4d28ebf955f60e26c94731ff7078dca1",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/css.js",
+          "sha256": "dfc16ac6b8fe22b584b568fd1673e033908a22b1b915b4adb8103925cc9c776e",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/cpp.js",
-          "sha256": "f14f6a6a74e5798795259eb9927e35ff4d5ecd375f8e40584939e6b61bc44159",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/csharp.js",
-          "sha256": "547d90294af1ca837b0befc238ad2c431975f827efbf91f6b06c883e5f336492",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/css.js",
-          "sha256": "e692b83a342ce600fcbe77a5477387b4473831ebc14dcdd75883e9303a3cc45b",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/diff.js",
+          "path": "node_modules/highlight.js/es/languages/diff.js",
           "sha256": "01122ec2f2382616706d5aed311cb9f56fbe6ba8b4456933c1a5263b2183b342",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/go.js",
-          "sha256": "83ce34b17e6f9af61401653287a1119ddb0cf5c88f6e31303672f90341837e41",
+          "path": "node_modules/highlight.js/es/languages/go.js",
+          "sha256": "ffdabb3c84c5f98c7d3efec1e7794a7bc6802ba0eee388e16588932618acfcd8",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/graphql.js",
+          "path": "node_modules/highlight.js/es/languages/graphql.js",
           "sha256": "2843ced97ca7c0c65b4d600440f5dfa2d412a6ed37bf8b8450f25ba239019d86",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/highlight-extra.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/ini.js",
+          "path": "node_modules/highlight.js/es/languages/ini.js",
           "sha256": "b01f2f7c70173605b5b70aa564de245d0f77b4f40d942eb526258e68ce8ef7ab",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/java.js",
-          "sha256": "78dccaefb883ff17b039d9735cc1512fb29228deb492b233b1c2e342595056e6",
+          "path": "node_modules/highlight.js/es/languages/java.js",
+          "sha256": "23b0646ab4b14a7452edb5a7264358c53f7f6a770e00edb57ca614c6d3ecee71",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/javascript.js",
+          "sha256": "d4246bd422c05dc9b566ec261bac50d91ada1cc3987169f7d3f2e583228e436e",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/javascript.js",
-          "sha256": "82615cd893b9403bc9a3d078be918d4dcd53c7f1e432ca8d661231d91e431161",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/json.js",
+          "path": "node_modules/highlight.js/es/languages/json.js",
           "sha256": "e279b6b818cc32b4493b4796a7c705952a852df06ab3b8c5b8ae184f4bb21a08",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/kotlin.js",
-          "sha256": "2faa665a5d04ce58611d29aa8355c8c1184543f38309ca52df500316c478bff9",
-          "assets": ["assets/markdown.js"]
+          "path": "node_modules/highlight.js/es/languages/kotlin.js",
+          "sha256": "10ee3610a69e6f5da7d62aaaedde85061fba372c724d8a5b20987fd35bd8f66b",
+          "assets": ["assets/highlight-extra.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/less.js",
-          "sha256": "697b24a0515e872b58ff0a61dff8bbf5c84c31ce2a0a5a89a1e1c889ecc8b823",
-          "assets": ["assets/markdown.js"]
+          "path": "node_modules/highlight.js/es/languages/less.js",
+          "sha256": "b1da2e3393ab7ea9ab1c5da7863bac9e12b4ae8396de2e2e7f5fc2999454063c",
+          "assets": ["assets/highlight-extra.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/lua.js",
-          "sha256": "c41592dd47d2f5e651bb4a7689cbf8992171f17116918991f04940de6e00aea4",
-          "assets": ["assets/markdown.js"]
+          "path": "node_modules/highlight.js/es/languages/lua.js",
+          "sha256": "cd731d02d6260f805a8930e324977968c7a4110a4078123b67d157c459576714",
+          "assets": ["assets/highlight-extra.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/makefile.js",
+          "path": "node_modules/highlight.js/es/languages/makefile.js",
           "sha256": "f4bf49ef1cc3c398cd5250c0050b8293bec42c6e7a77604acfc18e16322aa117",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/markdown.js",
-          "sha256": "f3244e507b12b4b3b5f9156efad1b74b18779b18039d522d926321c6cd87fa75",
+          "path": "node_modules/highlight.js/es/languages/markdown.js",
+          "sha256": "a3530f9c8c6f44f48c79c83244d3935396504ed459293b38e44079f783d23f04",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/objectivec.js",
-          "sha256": "03340d47bc71f4dbc420257c4cb5e63635cae55def137c9e1d7bd536cc3ea3dd",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/perl.js",
+          "path": "node_modules/highlight.js/es/languages/perl.js",
           "sha256": "9fd74a6c247ebf37ef1592afa2906e05afa324dc95debfbe86935a7213c3620c",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/highlight-extra.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/php-template.js",
-          "sha256": "001d68482f363472c3fdc38eebeb717f9bd89b1c71e91296d764c04c85686d1d",
-          "assets": ["assets/markdown.js"]
+          "path": "node_modules/highlight.js/es/languages/php.js",
+          "sha256": "36caa1afabdfa5a80cf13ea30096890d3fe793a7b62f4e3c979ec9ca528e4daf",
+          "assets": ["assets/highlight-extra.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/php.js",
-          "sha256": "7760322c6e6d4a6979e86ea702b1c905862abac84891887d2bb03c62a2b33a9d",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/plaintext.js",
+          "path": "node_modules/highlight.js/es/languages/plaintext.js",
           "sha256": "9c1a86b4ab27c18e4188dbd859df863049a3cbbca116e2a62da7c5b332ee9a74",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/python-repl.js",
-          "sha256": "a287a59f9953d3290f92bf04464302273a788e47ea1ea9fce9b985075b201db4",
+          "path": "node_modules/highlight.js/es/languages/python.js",
+          "sha256": "403d99e7cdb371f9bdff3b64035b789f01df5d9bec3b92841547645107b30f6f",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/python.js",
-          "sha256": "ef18ea13e561cecbf6a537bd2f65bccd5deadc3e85a0141825b33de9c803a4b2",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/r.js",
+          "path": "node_modules/highlight.js/es/languages/r.js",
           "sha256": "08155a5b6b400432d5c6df45d06f41d5194dd582433d04e094b38118a8f8a358",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/ruby.js",
+          "sha256": "87f4fdf449625a612bc329d85540b96ba2d22b2f7a4efea301ec3beb66a0e9be",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/rust.js",
+          "sha256": "3008746ddd4105c3ca8f7bb0d1f8ef80d8e0eda78cf67a234448f629182e90fb",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/ruby.js",
-          "sha256": "2b3aa8174ea789966c4e43aa250d161a3a9a7edd86e40be2088a7674f99bc79e",
+          "path": "node_modules/highlight.js/es/languages/scss.js",
+          "sha256": "24a808264b3d03609efd6dcf2378fa1a6d165d98fc8af592c51bdd7b4a7cff03",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/shell.js",
+          "sha256": "513ff9c865fa6c184fefcbcee39ce82a22ac0118e1f2c585ecdb023888f5c2b6",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/rust.js",
-          "sha256": "9c8509578ca1edc41255912714e2326f12f60c1fedfc5d2f28f8afda01954b54",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/scss.js",
-          "sha256": "0ad9b69e933b2d286b6d40599e58d4d39699972f77e7d42a5b03f4bf9d9dace9",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/shell.js",
-          "sha256": "3d2dc631071a18a96a51d16a7e85d68d42f811b4d950f3158a1b32d2bd624343",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/sql.js",
+          "path": "node_modules/highlight.js/es/languages/sql.js",
           "sha256": "c73d618ec9634aad1374886b5f693e3a9f695232fd1eacf15b3fd6c3e0cd273e",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/swift.js",
+          "sha256": "f6b2d02782a33030ea7a54581599d4b1bf556d09c18b99566af4146eab053ce6",
+          "assets": ["assets/highlight-extra.js"]
+        },
+        {
+          "path": "node_modules/highlight.js/es/languages/typescript.js",
+          "sha256": "780e8ab6ec8f1b2ea17ee40c9da9d5ff6aa9440864eb0317bc430646df2b1d55",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/swift.js",
-          "sha256": "866918c31b1a0b614ff81eee6b3654534131a9f623188964dd216eef713f57a2",
+          "path": "node_modules/highlight.js/es/languages/xml.js",
+          "sha256": "184baf38569e5e0687c8b7fc97f5a7db5ca45363945a291b79099bf17b8acf2b",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/typescript.js",
-          "sha256": "edc378cea2b1169115c98a447c3b2289820ab35d11426b7fa639cb8fe0b113ea",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/vbnet.js",
-          "sha256": "6b623c3e31b5f9b456072417181a3e9d305f0204bec4e8e27a5b7bdfbbd58409",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/wasm.js",
-          "sha256": "77b60cfffbdbeff14d7392d24a619f7bb39b5163c1ad538d696d8c587b3d2d37",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/xml.js",
-          "sha256": "6c04e48590d177f27f1a8274b4963b676eb49b6dcb005d68279ce80be086ebdc",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/node_modules/highlight.js/es/languages/yaml.js",
+          "path": "node_modules/highlight.js/es/languages/yaml.js",
           "sha256": "64b7373a189e745e9bf28cb70342acd623574c362aa8d813305db2f5ca96918c",
           "assets": ["assets/markdown.js"]
         },
         {
-          "path": "node_modules/lowlight/node_modules/highlight.js/lib/core.js",
-          "sha256": "7a8f471ae8fa53e87fc916d348b4fe602248e18c0a1707637756b64cf1edcc8e",
+          "path": "node_modules/highlight.js/lib/core.js",
+          "sha256": "d67da7c32959fa3391fe148feee926fcffbb0b4d46bf9364b44adbf3c55c3e30",
           "assets": ["assets/markdown.js"]
         }
       ],
@@ -635,25 +603,6 @@
       "notices": [28]
     },
     {
-      "name": "lowlight",
-      "version": "3.3.0",
-      "artifactSha256": "00d85c3f0f77f3d1214e465b8a4c41e0513add492aab373ea1a8bee5e8dbd7ad",
-      "gitHead": "0f36148072cd096ca86753d6f1ff01589d30d78f",
-      "modules": [
-        {
-          "path": "node_modules/lowlight/lib/common.js",
-          "sha256": "996ebe61fae1eb889d1dfb03609851afd9162dcefc920b620f09750b69c6eb74",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/lowlight/lib/index.js",
-          "sha256": "d15a2267c0dd6cef21afc99507a2a1e12efd2e1f789b2351c7e66ea6317a4e0e",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [29]
-    },
-    {
       "name": "markdown-table",
       "version": "3.0.4",
       "artifactSha256": "14e8b7c711b0be872cba307c2561ed991b089aa2e4dc4a8de74692a6d51bce58",
@@ -665,7 +614,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [30]
+      "notices": [29]
     },
     {
       "name": "mdast-util-find-and-replace",
@@ -679,7 +628,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [31]
+      "notices": [30]
     },
     {
       "name": "mdast-util-from-markdown",
@@ -693,7 +642,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [32]
+      "notices": [31]
     },
     {
       "name": "mdast-util-gfm",
@@ -707,7 +656,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [33]
+      "notices": [32]
     },
     {
       "name": "mdast-util-gfm-autolink-literal",
@@ -721,7 +670,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [34]
+      "notices": [33]
     },
     {
       "name": "mdast-util-gfm-footnote",
@@ -735,7 +684,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [35]
+      "notices": [34]
     },
     {
       "name": "mdast-util-gfm-strikethrough",
@@ -749,7 +698,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [36]
+      "notices": [35]
     },
     {
       "name": "mdast-util-gfm-table",
@@ -763,7 +712,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [37]
+      "notices": [36]
     },
     {
       "name": "mdast-util-gfm-task-list-item",
@@ -777,7 +726,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [38]
+      "notices": [37]
     },
     {
       "name": "mdast-util-math",
@@ -791,7 +740,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [39]
+      "notices": [38]
     },
     {
       "name": "mdast-util-newline-to-break",
@@ -805,7 +754,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [40]
+      "notices": [39]
     },
     {
       "name": "mdast-util-phrasing",
@@ -819,7 +768,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [41]
+      "notices": [40]
     },
     {
       "name": "mdast-util-to-hast",
@@ -968,7 +917,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [42]
+      "notices": [41]
     },
     {
       "name": "mdast-util-to-markdown",
@@ -1152,7 +1101,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [43]
+      "notices": [42]
     },
     {
       "name": "mdast-util-to-string",
@@ -1166,7 +1115,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [44]
+      "notices": [43]
     },
     {
       "name": "micromark",
@@ -1220,7 +1169,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [45]
+      "notices": [44]
     },
     {
       "name": "micromark-core-commonmark",
@@ -1344,7 +1293,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [46]
+      "notices": [45]
     },
     {
       "name": "micromark-extension-gfm",
@@ -1358,7 +1307,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [47]
+      "notices": [46]
     },
     {
       "name": "micromark-extension-gfm-autolink-literal",
@@ -1372,7 +1321,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [48]
+      "notices": [47]
     },
     {
       "name": "micromark-extension-gfm-footnote",
@@ -1386,7 +1335,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [49]
+      "notices": [48]
     },
     {
       "name": "micromark-extension-gfm-strikethrough",
@@ -1400,7 +1349,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [50]
+      "notices": [49]
     },
     {
       "name": "micromark-extension-gfm-table",
@@ -1424,7 +1373,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [51]
+      "notices": [50]
     },
     {
       "name": "micromark-extension-gfm-task-list-item",
@@ -1438,7 +1387,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [52]
+      "notices": [51]
     },
     {
       "name": "micromark-extension-math",
@@ -1462,7 +1411,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [53]
+      "notices": [52]
     },
     {
       "name": "micromark-factory-destination",
@@ -1476,7 +1425,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [54]
+      "notices": [53]
     },
     {
       "name": "micromark-factory-label",
@@ -1490,7 +1439,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [55]
+      "notices": [54]
     },
     {
       "name": "micromark-factory-space",
@@ -1504,7 +1453,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [56]
+      "notices": [55]
     },
     {
       "name": "micromark-factory-title",
@@ -1518,7 +1467,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [57]
+      "notices": [56]
     },
     {
       "name": "micromark-factory-whitespace",
@@ -1532,7 +1481,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [58]
+      "notices": [57]
     },
     {
       "name": "micromark-util-character",
@@ -1546,7 +1495,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [59]
+      "notices": [58]
     },
     {
       "name": "micromark-util-chunked",
@@ -1560,7 +1509,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [60]
+      "notices": [59]
     },
     {
       "name": "micromark-util-classify-character",
@@ -1574,7 +1523,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [61]
+      "notices": [60]
     },
     {
       "name": "micromark-util-combine-extensions",
@@ -1588,7 +1537,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [62]
+      "notices": [61]
     },
     {
       "name": "micromark-util-decode-numeric-character-reference",
@@ -1602,7 +1551,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [63]
+      "notices": [62]
     },
     {
       "name": "micromark-util-decode-string",
@@ -1616,7 +1565,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [64]
+      "notices": [63]
     },
     {
       "name": "micromark-util-edit-map",
@@ -1630,7 +1579,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [65]
+      "notices": [64]
     },
     {
       "name": "micromark-util-html-tag-name",
@@ -1644,7 +1593,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [66]
+      "notices": [65]
     },
     {
       "name": "micromark-util-normalize-identifier",
@@ -1658,7 +1607,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [67]
+      "notices": [66]
     },
     {
       "name": "micromark-util-resolve-all",
@@ -1672,7 +1621,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [68]
+      "notices": [67]
     },
     {
       "name": "micromark-util-sanitize-uri",
@@ -1686,7 +1635,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [69]
+      "notices": [68]
     },
     {
       "name": "micromark-util-subtokenize",
@@ -1705,7 +1654,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [70]
+      "notices": [69]
     },
     {
       "name": "parse5",
@@ -1779,7 +1728,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [71]
+      "notices": [70]
     },
     {
       "name": "property-information",
@@ -1878,7 +1827,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [72]
+      "notices": [71]
     },
     {
       "name": "react",
@@ -1907,7 +1856,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [73]
+      "notices": [72]
     },
     {
       "name": "react-dom",
@@ -1936,7 +1885,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [74]
+      "notices": [73]
     },
     {
       "name": "react-icons",
@@ -1960,7 +1909,7 @@
           "assets": ["assets/cadence.js"]
         }
       ],
-      "notices": [75]
+      "notices": [74]
     },
     {
       "name": "react-markdown",
@@ -1974,21 +1923,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [76]
-    },
-    {
-      "name": "rehype-highlight",
-      "version": "7.0.2",
-      "artifactSha256": "e60d5c6b2c84ce1eb2c56893f675a94c0cd39e25bd7760eca7cb4ceb0d44d1bb",
-      "gitHead": "86a5e9b1a5a3b43ab94416ac21f17d1d37051224",
-      "modules": [
-        {
-          "path": "node_modules/rehype-highlight/lib/index.js",
-          "sha256": "e4ac7886d983bf6dbb811d5bda8862b9cb34a72edc27816979b6d771f3e99840",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [77]
+      "notices": [75]
     },
     {
       "name": "rehype-katex",
@@ -2002,7 +1937,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [78]
+      "notices": [76]
     },
     {
       "name": "rehype-raw",
@@ -2016,7 +1951,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [79]
+      "notices": [77]
     },
     {
       "name": "rehype-sanitize",
@@ -2030,7 +1965,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [80]
+      "notices": [78]
     },
     {
       "name": "remark-breaks",
@@ -2044,7 +1979,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [81]
+      "notices": [79]
     },
     {
       "name": "remark-gfm",
@@ -2058,7 +1993,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [82]
+      "notices": [80]
     },
     {
       "name": "remark-math",
@@ -2072,7 +2007,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [83]
+      "notices": [81]
     },
     {
       "name": "remark-parse",
@@ -2086,7 +2021,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [84]
+      "notices": [82]
     },
     {
       "name": "remark-rehype",
@@ -2100,7 +2035,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [85]
+      "notices": [83]
     },
     {
       "name": "scheduler",
@@ -2119,7 +2054,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [86]
+      "notices": [84]
     },
     {
       "name": "space-separated-tokens",
@@ -2133,7 +2068,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [87]
+      "notices": [85]
     },
     {
       "name": "style-to-js",
@@ -2152,7 +2087,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [88]
+      "notices": [86]
     },
     {
       "name": "style-to-object",
@@ -2166,7 +2101,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [89]
+      "notices": [87]
     },
     {
       "name": "trim-lines",
@@ -2180,7 +2115,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [90]
+      "notices": [88]
     },
     {
       "name": "trough",
@@ -2194,7 +2129,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [91]
+      "notices": [89]
     },
     {
       "name": "unified",
@@ -2213,7 +2148,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [92]
+      "notices": [90]
     },
     {
       "name": "unist-util-find-after",
@@ -2227,7 +2162,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [93]
+      "notices": [91]
     },
     {
       "name": "unist-util-is",
@@ -2241,7 +2176,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [94]
+      "notices": [92]
     },
     {
       "name": "unist-util-position",
@@ -2255,7 +2190,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [95]
+      "notices": [93]
     },
     {
       "name": "unist-util-stringify-position",
@@ -2269,7 +2204,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [96]
+      "notices": [94]
     },
     {
       "name": "unist-util-visit",
@@ -2283,7 +2218,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [97]
+      "notices": [95]
     },
     {
       "name": "unist-util-visit-parents",
@@ -2302,7 +2237,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [98]
+      "notices": [96]
     },
     {
       "name": "vfile",
@@ -2336,7 +2271,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [99]
+      "notices": [97]
     },
     {
       "name": "vfile-location",
@@ -2350,7 +2285,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [100]
+      "notices": [98]
     },
     {
       "name": "vfile-message",
@@ -2364,7 +2299,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [101]
+      "notices": [99]
     },
     {
       "name": "vis-timeline",
@@ -2378,7 +2313,7 @@
           "assets": ["assets/vis-timeline.js"]
         }
       ],
-      "notices": [102, 103, 104]
+      "notices": [100, 101, 102]
     },
     {
       "name": "web-namespaces",
@@ -2392,7 +2327,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [105]
+      "notices": [103]
     },
     {
       "name": "zwitch",
@@ -2406,7 +2341,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [106]
+      "notices": [104]
     }
   ],
   "embeddedVis": [
@@ -2415,118 +2350,98 @@
       "version": "7.29.7",
       "artifactSha256": "27c8652c26dc2af304860834bdd410318d989b895e74b222cc65f2f72fe3b5d3",
       "matched": 55,
-      "notices": [107]
+      "notices": [105]
     },
     {
       "name": "@egjs/hammerjs",
       "version": "2.0.17",
       "artifactSha256": "d931dbb173f8028d1fe3167cd8049f4064bf268d55e9f6d374d8cea289b84cfd",
       "matched": 1,
-      "notices": [108]
+      "notices": [106]
     },
     {
       "name": "component-emitter",
       "version": "1.3.1",
       "artifactSha256": "f65c306d4a782baa8535616a4593104806fa2d0c2957d3a605366c37cd0db3c9",
       "matched": 1,
-      "notices": [109]
+      "notices": [107]
     },
     {
       "name": "core-js-pure",
       "version": "3.49.0",
       "artifactSha256": "44caa460ded23a03f172325478898b302f462c5bc5b8f8a2e3b3b10617f070b1",
       "matched": 416,
-      "notices": [110]
+      "notices": [108]
     },
     {
       "name": "cssfilter",
       "version": "0.0.10",
       "artifactSha256": "a4fdecba1f39d632846559741df519e1386fc7a2f2342071e65ac4d24a324d4f",
       "matched": 5,
-      "notices": [111]
+      "notices": [109]
     },
     {
       "name": "keycharm",
       "version": "0.4.0",
       "artifactSha256": "1dd82923d5c1d0b507d1e4e579171a4a94afe0fdfee8354062c6594b700a043b",
       "matched": 1,
-      "notices": [112, 113]
+      "notices": [110, 111]
     },
     {
       "name": "moment",
       "version": "2.30.1",
       "artifactSha256": "52219a9fee5e1faade4c72536c173c54cedd5e2619272dd0c251a30aeafcde8c",
       "matched": 11,
-      "notices": [114]
+      "notices": [112]
     },
     {
       "name": "propagating-hammerjs",
       "version": "3.0.0",
       "artifactSha256": "5a62b559ddced660af5e128b69aca61f02cf54922e09e7d3cdd97d6973f712d7",
       "matched": 1,
-      "notices": [115]
+      "notices": [113]
     },
     {
       "name": "style-inject",
       "version": "0.3.0",
       "artifactSha256": "bb015cc38bdc388fc8ead1b20311c3a351d4c4cb9595a5daa49494823adf6db8",
       "matched": 1,
-      "notices": [116]
+      "notices": [114]
     },
     {
       "name": "uuid",
       "version": "14.0.1",
       "artifactSha256": "e062c57ed120ea135478f305da04802bf69eab23fbc0ca2bae6989b6855390c4",
       "matched": 3,
-      "notices": [117]
+      "notices": [115]
     },
     {
       "name": "vis-data",
       "version": "8.0.4",
       "artifactSha256": "c74d9af6c12881436a88f2602315b6dd94084da50ee503477e1345e801df0d0c",
       "matched": 1,
-      "notices": [118, 119]
+      "notices": [116, 117]
     },
     {
       "name": "vis-util",
       "version": "6.0.0",
       "artifactSha256": "fa0b0f72a9724724310948ee8eec92be5c2de54384a85dc6140e939ab41a5e03",
       "matched": 1,
-      "notices": [120, 121]
+      "notices": [118, 119]
     },
     {
       "name": "xss",
       "version": "1.0.15",
       "artifactSha256": "2574486d507bcc7585d2e9dbd717a9710484972a8ea60b1baa3cd57bf57aa439",
       "matched": 5,
-      "notices": [122]
+      "notices": [120]
     }
   ],
   "fonts": [
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_AMS-Regular.ttf",
-      "asset": "assets/KaTeX_AMS-Regular.ttf",
-      "sha256": "68534840bcfdd2bffb6f0e8deb48684dd01e7f04ea2813267577afb906de1d13"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_AMS-Regular.woff",
-      "asset": "assets/KaTeX_AMS-Regular.woff",
-      "sha256": "30da91e84c893f875e252689faebdc590b2871145e8adc7f9a9d4dbd8ce0b251"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_AMS-Regular.woff2",
       "asset": "assets/KaTeX_AMS-Regular.woff2",
       "sha256": "0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.ttf",
-      "asset": "assets/KaTeX_Caligraphic-Bold.ttf",
-      "sha256": "07d8e303ce4fc12b4bb54f1004170dd190a1f3db45d400fe68060df3e0897268"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.woff",
-      "asset": "assets/KaTeX_Caligraphic-Bold.woff",
-      "sha256": "1ae6bd7475590e97e7f145a89e09ccde322f7a6bc0b91607b1c8b8ee28290fed"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.woff2",
@@ -2534,29 +2449,9 @@
       "sha256": "de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Regular.ttf",
-      "asset": "assets/KaTeX_Caligraphic-Regular.ttf",
-      "sha256": "ed0b74372feefcbb9c0666b2e210da37b7e49fa7fbbf3eeb11db5f693dacfbb7"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Regular.woff",
-      "asset": "assets/KaTeX_Caligraphic-Regular.woff",
-      "sha256": "3398dd02302557a793f2863f88e02d96ce10df2abffa07c8e9fa90775116e65c"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Caligraphic-Regular.woff2",
       "asset": "assets/KaTeX_Caligraphic-Regular.woff2",
       "sha256": "5d53e70ad607c2352162dec9e0923fb54ecdafaccbf604cd8dcf7d00facb989b"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Bold.ttf",
-      "asset": "assets/KaTeX_Fraktur-Bold.ttf",
-      "sha256": "9163df9c7122432e6495b4229fa9071cf9ae86a758ae5efc4924ec2e1a6dbce1"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Bold.woff",
-      "asset": "assets/KaTeX_Fraktur-Bold.woff",
-      "sha256": "9be7ceb88004ab8ad124082246fbfcca4091e36385d4ec6ed1df67375dad50fb"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Bold.woff2",
@@ -2564,29 +2459,9 @@
       "sha256": "74444efd593c005e3f4573b44524704c0af0a937fe911cca9e94068d0d140d3f"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Regular.ttf",
-      "asset": "assets/KaTeX_Fraktur-Regular.ttf",
-      "sha256": "1e6f9579e90e2cac37f8f60a597c436e075c114385652b7cbeb0dec0421291b3"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Regular.woff",
-      "asset": "assets/KaTeX_Fraktur-Regular.woff",
-      "sha256": "5e28753be717dac97f559f49bc10be9cf3c124ddcabda6659d11cb68febc6463"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Fraktur-Regular.woff2",
       "asset": "assets/KaTeX_Fraktur-Regular.woff2",
       "sha256": "51814d270d06ff0255dba0799994fa4d8c84d11f09951d47595f4abb1f3602dc"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-Bold.ttf",
-      "asset": "assets/KaTeX_Main-Bold.ttf",
-      "sha256": "138ac28d1663b3037e9c5f52371fa5c63d8324f4a38d22cd573e6ea3a3fd0cf8"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-Bold.woff",
-      "asset": "assets/KaTeX_Main-Bold.woff",
-      "sha256": "c76c5d696297d51b9cb1639c7da4334f0e7dec81b42b11213b5e25ef671bb822"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Main-Bold.woff2",
@@ -2594,29 +2469,9 @@
       "sha256": "0f60d1b897938ec918c8ce073092411baf9438f6739465693ff18b0f9d20b021"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-BoldItalic.ttf",
-      "asset": "assets/KaTeX_Main-BoldItalic.ttf",
-      "sha256": "70ee1f64a20f2048c21940ef46d0144fd215baa953ca69afd1e31e98544f708f"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-BoldItalic.woff",
-      "asset": "assets/KaTeX_Main-BoldItalic.woff",
-      "sha256": "a6f7ec0d846ac7ad975adb8959c37ed49b94acbc4ae436db9ce9e20287e4a64c"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Main-BoldItalic.woff2",
       "asset": "assets/KaTeX_Main-BoldItalic.woff2",
       "sha256": "99cd42a3c072d918f2f44984a807cf7aa16e13545fd0875fc07c6c65f99e715b"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-Italic.ttf",
-      "asset": "assets/KaTeX_Main-Italic.ttf",
-      "sha256": "0d85ae7cc30f23790a7f1a58c4a112fdca8aae769b6ba11429af1d98b1b6cb3a"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-Italic.woff",
-      "asset": "assets/KaTeX_Main-Italic.woff",
-      "sha256": "f1d6ef86f3b11a528bd5185199bd2443ecb2b0dead96d88674b5a2c12be24bdf"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Main-Italic.woff2",
@@ -2624,29 +2479,9 @@
       "sha256": "97479ca6cce906abc961ecac96faa5f9ca2e61b8e7670d475826bcdee9a7c267"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-Regular.ttf",
-      "asset": "assets/KaTeX_Main-Regular.ttf",
-      "sha256": "d0332f52868370fd83ae7fa46470f90c8f2eab2fcf12bc4f88080b340c95a830"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff",
-      "asset": "assets/KaTeX_Main-Regular.woff",
-      "sha256": "c6368d87e8a1a3a5d337623d83d8dc4b868f242a9ad476237d6f8d1e0f168cdc"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff2",
       "asset": "assets/KaTeX_Main-Regular.woff2",
       "sha256": "c2342cd8b869e01752a9321dc17213fc40d4d04c79688c1d43f2cf316abd7866"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Math-BoldItalic.ttf",
-      "asset": "assets/KaTeX_Math-BoldItalic.ttf",
-      "sha256": "f9377ab0271cda59af24bcffbd46a4d0c8a3572ffafdbb38de2ad5ea7b0d5ee5"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Math-BoldItalic.woff",
-      "asset": "assets/KaTeX_Math-BoldItalic.woff",
-      "sha256": "850c0af5c2238497febaf5e461d880bf458c341f42f4f330f1b1ab5698b1998e"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Math-BoldItalic.woff2",
@@ -2654,29 +2489,9 @@
       "sha256": "dc47344dbb6cb5b655c8460d561f4df5f501b90c804ad3c6cec65fe322351ab1"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Math-Italic.ttf",
-      "asset": "assets/KaTeX_Math-Italic.ttf",
-      "sha256": "08ce98e51b04d58945a301e639e02b6998af29fdfd61a7b8afdd07bbfc479d4a"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Math-Italic.woff",
-      "asset": "assets/KaTeX_Math-Italic.woff",
-      "sha256": "8a8d244581371912b8f3f5a23e2437cb2a59cd9bcaebb0346e722c05737a2571"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Math-Italic.woff2",
       "asset": "assets/KaTeX_Math-Italic.woff2",
       "sha256": "7af58c5ec8f132a2ddde9027c6d7814decce4d3b822a11192a42a20e2e973264"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Bold.ttf",
-      "asset": "assets/KaTeX_SansSerif-Bold.ttf",
-      "sha256": "1ece03f79f95277d57dc7f6b435a74e1379b0d46104a8530286b60ff49369ea0"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Bold.woff",
-      "asset": "assets/KaTeX_SansSerif-Bold.woff",
-      "sha256": "ece03cfd83e22c212cdef66feb8442d25a083beb988db3f1883f3f9738d750ba"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Bold.woff2",
@@ -2684,29 +2499,9 @@
       "sha256": "e99ae51144bf1232efcc1bfe5add36262c6866b0faab24fa75740e1b98577a62"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Italic.ttf",
-      "asset": "assets/KaTeX_SansSerif-Italic.ttf",
-      "sha256": "3931dd81faed86ba021bb2bbdc36f5bed9a38d6b4f4077aca59b265aa1b02083"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Italic.woff",
-      "asset": "assets/KaTeX_SansSerif-Italic.woff",
-      "sha256": "91ee67500cc0129aa0ace3ac5c61ff1692102f0f31d02b69347fba35dcb75bf2"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Italic.woff2",
       "asset": "assets/KaTeX_SansSerif-Italic.woff2",
       "sha256": "00b26ac825e2095056396e0553b8ac26d3f8ad158c3826e28b4c45b385c4714a"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Regular.ttf",
-      "asset": "assets/KaTeX_SansSerif-Regular.ttf",
-      "sha256": "f36ea897e19f4a2e571d1e900e4e3710e438deb05a842486045ba0a3e616a4ad"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Regular.woff",
-      "asset": "assets/KaTeX_SansSerif-Regular.woff",
-      "sha256": "11e4dc8a6471ff6d6ee561d53d10fde8f7489e798257ff449c5d37c197435605"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_SansSerif-Regular.woff2",
@@ -2714,29 +2509,9 @@
       "sha256": "68e8c73ef42afd3ccec58bf0fba302cce448938e7fc020a5e31f8a952eee1342"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Script-Regular.ttf",
-      "asset": "assets/KaTeX_Script-Regular.ttf",
-      "sha256": "1c67f068fea8bb09bf099c088b1cf64bd27516a6e07f4684344873564bb66a67"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Script-Regular.woff",
-      "asset": "assets/KaTeX_Script-Regular.woff",
-      "sha256": "d96cdf2b3bdd4d64a8fd5f74a4c467f123a8a73931cd435889f08ffaf9bf947a"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Script-Regular.woff2",
       "asset": "assets/KaTeX_Script-Regular.woff2",
       "sha256": "036d4e95149b69ff9bcc0cd55771efeb25ffa3947293e69acd78d5ac328c684b"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size1-Regular.ttf",
-      "asset": "assets/KaTeX_Size1-Regular.ttf",
-      "sha256": "95b6d2f1a50173bfedb8c63e1d1c99b10427d0a4df4201cb44513b226951a22b"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size1-Regular.woff",
-      "asset": "assets/KaTeX_Size1-Regular.woff",
-      "sha256": "c943cc986384f59e86bea5fd7dc50a9c4dfe567a7c05eb40d6790720dead97c9"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Size1-Regular.woff2",
@@ -2744,29 +2519,9 @@
       "sha256": "6b47c40166b6dbe21a5dfca7718413f2147fd2399be1ba605d8ad39cedf25dfe"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size2-Regular.ttf",
-      "asset": "assets/KaTeX_Size2-Regular.ttf",
-      "sha256": "a6b2099fb555c60e3a0db3a08842ebf1d732c6eb4e4bf44913613bed4fc4e39b"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size2-Regular.woff",
-      "asset": "assets/KaTeX_Size2-Regular.woff",
-      "sha256": "2014c523c3210bcc166648c4d4cc57f05b747df07a24277bf71c51e67dc79e3d"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Size2-Regular.woff2",
       "asset": "assets/KaTeX_Size2-Regular.woff2",
       "sha256": "d04c54219f9eaec6d4d4fd42dfb28785975a4794d6b2fc71e566b9cd6db842dd"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size3-Regular.ttf",
-      "asset": "assets/KaTeX_Size3-Regular.ttf",
-      "sha256": "500e04d54f0d51666332c9d2089aa803be22aa878eca539e59fa53c6e522b082"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size3-Regular.woff",
-      "asset": "assets/KaTeX_Size3-Regular.woff",
-      "sha256": "6ab6b62e9b62dae2c00dd90f791bd10950be0ecc3490d7d6045f51c2e8fe0949"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Size3-Regular.woff2",
@@ -2774,29 +2529,9 @@
       "sha256": "73d591271b1604960cb10bb90fee021670af7297017e0e98480b332d11f51995"
     },
     {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size4-Regular.ttf",
-      "asset": "assets/KaTeX_Size4-Regular.ttf",
-      "sha256": "c647367d1dd4e162468717d020e1fc0f1dc5c26ebfdffbe55261713bf88c5877"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Size4-Regular.woff",
-      "asset": "assets/KaTeX_Size4-Regular.woff",
-      "sha256": "99f9c6750b489c9462bf04900bd3f939df9b829339daaaaa99ef5495cdddea58"
-    },
-    {
       "source": "node_modules/katex/dist/fonts/KaTeX_Size4-Regular.woff2",
       "asset": "assets/KaTeX_Size4-Regular.woff2",
       "sha256": "a4af7d414440a1c1790825cfb700cf9cf43b0f2c4b04f0ebc523011ad9853ec0"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Typewriter-Regular.ttf",
-      "asset": "assets/KaTeX_Typewriter-Regular.ttf",
-      "sha256": "f01f3e87d9c6a61c0c081ceb577abd864eb00a612f7ac1620dd6915fad2ef5aa"
-    },
-    {
-      "source": "node_modules/katex/dist/fonts/KaTeX_Typewriter-Regular.woff",
-      "asset": "assets/KaTeX_Typewriter-Regular.woff",
-      "sha256": "e14fed02b1aba7ce9f5afd5844b5d0321b22351febc720e0de8b8723527609f7"
     },
     {
       "source": "node_modules/katex/dist/fonts/KaTeX_Typewriter-Regular.woff2",
@@ -2822,7 +2557,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 868,
+      "offset": 869,
       "bytes": 1099
     },
     {
@@ -2832,7 +2567,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 2011,
+      "offset": 2013,
       "bytes": 1099
     },
     {
@@ -2842,7 +2577,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 3170,
+      "offset": 3173,
       "bytes": 1099
     },
     {
@@ -2852,7 +2587,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 4339,
+      "offset": 4343,
       "bytes": 1094
     },
     {
@@ -2862,7 +2597,7 @@
         "member": "package/license"
       },
       "sha256": "6f296a5eccc1dc96714bb94ebaa9cac25b0a1467d74cc5263ac4d0646ab01f62",
-      "offset": 5477,
+      "offset": 5482,
       "bytes": 1099
     },
     {
@@ -2872,7 +2607,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164",
-      "offset": 6622,
+      "offset": 6628,
       "bytes": 1260
     },
     {
@@ -2882,7 +2617,7 @@
         "member": "package/license"
       },
       "sha256": "5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3",
-      "offset": 7940,
+      "offset": 7947,
       "bytes": 1117
     },
     {
@@ -2892,7 +2627,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 9125,
+      "offset": 9133,
       "bytes": 1099
     },
     {
@@ -2902,7 +2637,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "97af7428f93afbab9bf79cd09254da1357161794f4255eb1b4599f04dd2d2e7c",
-      "offset": 10268,
+      "offset": 10277,
       "bytes": 1081
     },
     {
@@ -2912,7 +2647,7 @@
         "member": "package/license"
       },
       "sha256": "c01b44788e1829e81cb20d621c93c07a08ea010063118b956739f2ab050d17ca",
-      "offset": 11405,
+      "offset": 11415,
       "bytes": 760
     },
     {
@@ -2922,7 +2657,7 @@
         "member": "package/license"
       },
       "sha256": "fb5678944a6345b1d30a8fe006aef2be2f6bb1c22431a7cc92674fb0944a7578",
-      "offset": 12233,
+      "offset": 12244,
       "bytes": 1101
     },
     {
@@ -2932,7 +2667,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 13393,
+      "offset": 13405,
       "bytes": 1094
     },
     {
@@ -2942,7 +2677,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 14545,
+      "offset": 14558,
       "bytes": 1099
     },
     {
@@ -2952,7 +2687,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 15706,
+      "offset": 15720,
       "bytes": 1099
     },
     {
@@ -2962,7 +2697,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 16856,
+      "offset": 16871,
       "bytes": 1094
     },
     {
@@ -2972,7 +2707,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 18006,
+      "offset": 18022,
       "bytes": 1094
     },
     {
@@ -2982,7 +2717,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 19162,
+      "offset": 19179,
       "bytes": 1094
     },
     {
@@ -2992,7 +2727,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 20313,
+      "offset": 20331,
       "bytes": 1094
     },
     {
@@ -3002,7 +2737,7 @@
         "member": "package/license"
       },
       "sha256": "691115fe0234b1f05cb52a9c4aded367e389784a6501af824e85a7e54ca47d38",
-      "offset": 21462,
+      "offset": 21481,
       "bytes": 1099
     },
     {
@@ -3012,7 +2747,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 22619,
+      "offset": 22639,
       "bytes": 1099
     },
     {
@@ -3022,17 +2757,17 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 23766,
+      "offset": 23787,
       "bytes": 1094
     },
     {
-      "label": "highlight.js@11.11.2 / package/LICENSE",
+      "label": "highlight.js@11.12.0 / package/LICENSE",
       "source": {
-        "artifactSha256": "5737fc030ac76469b797691464564cd5a88068327519078022637d7d638c7ce9",
+        "package": "highlight.js@11.12.0",
         "member": "package/LICENSE"
       },
       "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
-      "offset": 24912,
+      "offset": 24934,
       "bytes": 1514
     },
     {
@@ -3042,7 +2777,7 @@
         "member": "package/license"
       },
       "sha256": "e18cf5173e928f808f0cd208097fee8fbec9d28fc0255213938e4c559e29ff58",
-      "offset": 26483,
+      "offset": 26506,
       "bytes": 1070
     },
     {
@@ -3052,7 +2787,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 27609,
+      "offset": 27633,
       "bytes": 1099
     },
     {
@@ -3062,7 +2797,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "395c95f20598da653ff1eb1cb9d74947c7fac689697147f1d192fd0242a0e635",
-      "offset": 28765,
+      "offset": 28790,
       "bytes": 1098
     },
     {
@@ -3072,7 +2807,7 @@
         "member": "package/license"
       },
       "sha256": "5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3",
-      "offset": 29913,
+      "offset": 29939,
       "bytes": 1117
     },
     {
@@ -3082,7 +2817,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
-      "offset": 31075,
+      "offset": 31102,
       "bytes": 1107
     },
     {
@@ -3092,18 +2827,8 @@
         "member": "package/license"
       },
       "sha256": "9f084fac69d8cf1e6ce983ba5a3499c7695ed74a26ec625c38f0fd19fddd5e10",
-      "offset": 32234,
+      "offset": 32262,
       "bytes": 1106
-    },
-    {
-      "label": "lowlight@3.3.0 / package/license",
-      "source": {
-        "artifactSha256": "00d85c3f0f77f3d1214e465b8a4c41e0513add492aab373ea1a8bee5e8dbd7ad",
-        "member": "package/license"
-      },
-      "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 33386,
-      "bytes": 1094
     },
     {
       "label": "markdown-table@3.0.4 / package/license",
@@ -3112,7 +2837,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 34532,
+      "offset": 33421,
       "bytes": 1094
     },
     {
@@ -3122,7 +2847,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 35691,
+      "offset": 34581,
       "bytes": 1094
     },
     {
@@ -3132,7 +2857,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 36847,
+      "offset": 35738,
       "bytes": 1094
     },
     {
@@ -3142,7 +2867,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 37993,
+      "offset": 36885,
       "bytes": 1094
     },
     {
@@ -3152,7 +2877,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 39156,
+      "offset": 38049,
       "bytes": 1099
     },
     {
@@ -3162,7 +2887,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 40316,
+      "offset": 39210,
       "bytes": 1094
     },
     {
@@ -3172,7 +2897,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 41476,
+      "offset": 40371,
       "bytes": 1094
     },
     {
@@ -3182,7 +2907,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 42628,
+      "offset": 41524,
       "bytes": 1099
     },
     {
@@ -3192,7 +2917,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 43794,
+      "offset": 42691,
       "bytes": 1099
     },
     {
@@ -3202,7 +2927,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 44946,
+      "offset": 43844,
       "bytes": 1099
     },
     {
@@ -3212,7 +2937,7 @@
         "member": "package/license"
       },
       "sha256": "d8fc337aaf98fc7a0f5498edc18b47a9df8cdfcc1a0f013519105905722c7a4c",
-      "offset": 46110,
+      "offset": 45009,
       "bytes": 1099
     },
     {
@@ -3222,7 +2947,7 @@
         "member": "package/license"
       },
       "sha256": "b6d1a4e1831b177acc96f22a817d4f0f4c18419355badc3125754445fc69e3a7",
-      "offset": 47266,
+      "offset": 46166,
       "bytes": 1150
     },
     {
@@ -3232,7 +2957,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 48473,
+      "offset": 47374,
       "bytes": 1099
     },
     {
@@ -3242,7 +2967,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 49632,
+      "offset": 48534,
       "bytes": 1094
     },
     {
@@ -3252,7 +2977,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 50784,
+      "offset": 49687,
       "bytes": 1099
     },
     {
@@ -3262,7 +2987,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 51930,
+      "offset": 50834,
       "bytes": 1094
     },
     {
@@ -3272,7 +2997,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 53087,
+      "offset": 51992,
       "bytes": 1094
     },
     {
@@ -3282,7 +3007,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 54242,
+      "offset": 53148,
       "bytes": 1099
     },
     {
@@ -3292,7 +3017,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 55419,
+      "offset": 54326,
       "bytes": 1099
     },
     {
@@ -3302,7 +3027,7 @@
         "member": "package/license"
       },
       "sha256": "807a88522a850092aece49486207c17c313c4d5708ac276524840fe1caa0b0fa",
-      "offset": 56588,
+      "offset": 55496,
       "bytes": 1099
     },
     {
@@ -3312,7 +3037,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 57762,
+      "offset": 56671,
       "bytes": 1099
     },
     {
@@ -3322,7 +3047,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 58928,
+      "offset": 57838,
       "bytes": 1094
     },
     {
@@ -3332,7 +3057,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 60098,
+      "offset": 59009,
       "bytes": 1099
     },
     {
@@ -3342,7 +3067,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 61259,
+      "offset": 60171,
       "bytes": 1099
     },
     {
@@ -3352,7 +3077,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 62425,
+      "offset": 61338,
       "bytes": 1094
     },
     {
@@ -3362,7 +3087,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 63580,
+      "offset": 62494,
       "bytes": 1094
     },
     {
@@ -3372,7 +3097,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 64735,
+      "offset": 63650,
       "bytes": 1094
     },
     {
@@ -3382,7 +3107,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 65890,
+      "offset": 64806,
       "bytes": 1094
     },
     {
@@ -3392,7 +3117,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 67050,
+      "offset": 65967,
       "bytes": 1094
     },
     {
@@ -3402,7 +3127,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 68206,
+      "offset": 67124,
       "bytes": 1094
     },
     {
@@ -3412,7 +3137,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 69360,
+      "offset": 68279,
       "bytes": 1094
     },
     {
@@ -3422,7 +3147,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 70525,
+      "offset": 69445,
       "bytes": 1094
     },
     {
@@ -3432,7 +3157,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 71690,
+      "offset": 70611,
       "bytes": 1094
     },
     {
@@ -3442,7 +3167,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 72871,
+      "offset": 71793,
       "bytes": 1094
     },
     {
@@ -3452,7 +3177,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 74031,
+      "offset": 72954,
       "bytes": 1094
     },
     {
@@ -3462,7 +3187,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 75186,
+      "offset": 74110,
       "bytes": 1094
     },
     {
@@ -3472,7 +3197,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 76346,
+      "offset": 75271,
       "bytes": 1094
     },
     {
@@ -3482,7 +3207,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 77513,
+      "offset": 76439,
       "bytes": 1094
     },
     {
@@ -3492,7 +3217,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 78671,
+      "offset": 77598,
       "bytes": 1094
     },
     {
@@ -3502,7 +3227,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 79830,
+      "offset": 78758,
       "bytes": 1094
     },
     {
@@ -3512,7 +3237,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 80988,
+      "offset": 79917,
       "bytes": 1094
     },
     {
@@ -3522,7 +3247,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "8c535800331e1e4439835555b3f9edc7fe9dee2fab0d8bbbd5a982e8b8343d4d",
-      "offset": 82126,
+      "offset": 81056,
       "bytes": 1109
     },
     {
@@ -3532,7 +3257,7 @@
         "member": "package/license"
       },
       "sha256": "5d0698266086f217bb11ea0499d33453e401fe479fb9126ad04e625e63d3557b",
-      "offset": 83293,
+      "offset": 82224,
       "bytes": 1101
     },
     {
@@ -3542,7 +3267,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
-      "offset": 84438,
+      "offset": 83370,
       "bytes": 1088
     },
     {
@@ -3552,7 +3277,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
-      "offset": 85574,
+      "offset": 84507,
       "bytes": 1088
     },
     {
@@ -3562,7 +3287,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "a0c1e5484fb4c79e2a683834253864e640e1ca57cb57b807bd5bddb72bbbf74f",
-      "offset": 86711,
+      "offset": 85645,
       "bytes": 4807
     },
     {
@@ -3572,18 +3297,8 @@
         "member": "package/license"
       },
       "sha256": "f6196c64e144f9a6fa9154c3a80bc8b89615a9567934b83a8951879f06ba2aef",
-      "offset": 91571,
+      "offset": 90506,
       "bytes": 1079
-    },
-    {
-      "label": "rehype-highlight@7.0.2 / package/license",
-      "source": {
-        "artifactSha256": "e60d5c6b2c84ce1eb2c56893f675a94c0cd39e25bd7760eca7cb4ceb0d44d1bb",
-        "member": "package/license"
-      },
-      "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 92704,
-      "bytes": 1094
     },
     {
       "label": "rehype-katex@7.0.1 / official license",
@@ -3592,7 +3307,7 @@
         "path": "/tmp/cadence-w1-provision-ar5oshfh/licenses/rehype-katex-7.0.1.full-license.txt"
       },
       "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9",
-      "offset": 93849,
+      "offset": 91637,
       "bytes": 1098
     },
     {
@@ -3602,7 +3317,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 94995,
+      "offset": 92784,
       "bytes": 1099
     },
     {
@@ -3612,7 +3327,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 96147,
+      "offset": 93937,
       "bytes": 1099
     },
     {
@@ -3622,7 +3337,7 @@
         "member": "package/license"
       },
       "sha256": "d8fc337aaf98fc7a0f5498edc18b47a9df8cdfcc1a0f013519105905722c7a4c",
-      "offset": 97297,
+      "offset": 95088,
       "bytes": 1099
     },
     {
@@ -3632,7 +3347,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 98444,
+      "offset": 96236,
       "bytes": 1094
     },
     {
@@ -3642,7 +3357,7 @@
         "path": "/tmp/cadence-w1-provision-ar5oshfh/licenses/remark-math-6.0.0.full-license.txt"
       },
       "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9",
-      "offset": 99588,
+      "offset": 97381,
       "bytes": 1098
     },
     {
@@ -3652,7 +3367,7 @@
         "member": "package/license"
       },
       "sha256": "413654b0a78b98661dce96d2aff2e4d075603d220b8483e28b1aa010ccc138b4",
-      "offset": 100737,
+      "offset": 98531,
       "bytes": 1099
     },
     {
@@ -3662,7 +3377,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 101888,
+      "offset": 99683,
       "bytes": 1094
     },
     {
@@ -3672,7 +3387,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
-      "offset": 103030,
+      "offset": 100826,
       "bytes": 1088
     },
     {
@@ -3682,7 +3397,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 104178,
+      "offset": 101975,
       "bytes": 1099
     },
     {
@@ -3692,7 +3407,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "bbb380e5c1a717079378d6ea4d33c8a5a81655d4612b749f882e34e46712aab5",
-      "offset": 105327,
+      "offset": 103125,
       "bytes": 1110
     },
     {
@@ -3702,7 +3417,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "896c9fd6b5fc48ac31800b9d29a6e3ffcb0c2d534ed077ebfa5c2fa388cc38b7",
-      "offset": 106491,
+      "offset": 104290,
       "bytes": 1110
     },
     {
@@ -3712,7 +3427,7 @@
         "member": "package/license"
       },
       "sha256": "9f084fac69d8cf1e6ce983ba5a3499c7695ed74a26ec625c38f0fd19fddd5e10",
-      "offset": 107649,
+      "offset": 105449,
       "bytes": 1106
     },
     {
@@ -3722,7 +3437,7 @@
         "member": "package/license"
       },
       "sha256": "6c03fd41cfd7c92d8aa8a2fa521b94b2683f059123281dcf921ddea9216b6254",
-      "offset": 108799,
+      "offset": 106600,
       "bytes": 1099
     },
     {
@@ -3732,7 +3447,7 @@
         "member": "package/license"
       },
       "sha256": "05811400116ed61f1a7693b78fe8ca6598c155a12f3978e609db4df648a4cb3d",
-      "offset": 109944,
+      "offset": 107746,
       "bytes": 1099
     },
     {
@@ -3742,7 +3457,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 111102,
+      "offset": 108905,
       "bytes": 1099
     },
     {
@@ -3752,7 +3467,7 @@
         "member": "package/license"
       },
       "sha256": "82974dbf2639d13edab95c32ed9cb6c0867ede272cd2e07ce47ce8548fe55c05",
-      "offset": 112252,
+      "offset": 110056,
       "bytes": 1099
     },
     {
@@ -3762,7 +3477,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 113408,
+      "offset": 111213,
       "bytes": 1099
     },
     {
@@ -3772,7 +3487,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 114574,
+      "offset": 112380,
       "bytes": 1099
     },
     {
@@ -3782,7 +3497,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 115727,
+      "offset": 113534,
       "bytes": 1099
     },
     {
@@ -3792,7 +3507,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 116888,
+      "offset": 114696,
       "bytes": 1099
     },
     {
@@ -3802,7 +3517,7 @@
         "member": "package/license"
       },
       "sha256": "05811400116ed61f1a7693b78fe8ca6598c155a12f3978e609db4df648a4cb3d",
-      "offset": 118030,
+      "offset": 115839,
       "bytes": 1099
     },
     {
@@ -3812,7 +3527,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 119181,
+      "offset": 116991,
       "bytes": 1099
     },
     {
@@ -3822,7 +3537,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 120331,
+      "offset": 118142,
       "bytes": 1094
     },
     {
@@ -3832,7 +3547,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "535036cac87eaf62b4460a592c2d12e349d6b1135f0203e77eab1b23ad08bc55",
-      "offset": 121478,
+      "offset": 119290,
       "bytes": 315
     },
     {
@@ -3842,7 +3557,7 @@
         "member": "package/LICENSE.Apache-2.0.txt"
       },
       "sha256": "1509904280a272780fd69c04b858f512cf216f8e3464a0dd98d8f34416feced9",
-      "offset": 121858,
+      "offset": 119671,
       "bytes": 10171
     },
     {
@@ -3852,7 +3567,7 @@
         "member": "package/LICENSE.MIT.txt"
       },
       "sha256": "507e7e91e0a385c9de0464889068fada0620e327d23f1d64605a7d046490ec97",
-      "offset": 132087,
+      "offset": 129901,
       "bytes": 1145
     },
     {
@@ -3862,7 +3577,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 133284,
+      "offset": 131099,
       "bytes": 1099
     },
     {
@@ -3872,7 +3587,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 134427,
+      "offset": 132243,
       "bytes": 1099
     },
     {
@@ -3882,7 +3597,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "117da2af0d4ce0fe1c8e19b5cff9dcd806adf973d328d27b11d4448c4ff24f76",
-      "offset": 135600,
+      "offset": 133417,
       "bytes": 1106
     },
     {
@@ -3892,7 +3607,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "68e3fbc87924b2ca7f6a10d52be2ee83e86f7d2f28e74f343795e8f9e58f3ec1",
-      "offset": 136775,
+      "offset": 134593,
       "bytes": 1143
     },
     {
@@ -3902,7 +3617,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "0f0b408b8b871d983e767528c6dc51e0ad7efaa022890c449fe2b2e1ee24dbb7",
-      "offset": 137986,
+      "offset": 135805,
       "bytes": 1104
     },
     {
@@ -3912,7 +3627,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "b87653fff2d44426ab5cd4723cee3b1364dc8d35a0acdf098c54689543123bf8",
-      "offset": 139154,
+      "offset": 136974,
       "bytes": 1134
     },
     {
@@ -3922,7 +3637,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "6b16a2f12f0ebe66e6940b7cc7fc0100bde0e5738b1f2007d6147950019dbe56",
-      "offset": 140349,
+      "offset": 138170,
       "bytes": 1074
     },
     {
@@ -3932,7 +3647,7 @@
         "member": "package/LICENSE-MIT"
       },
       "sha256": "7909cb1efaa8bd800a6d33d73cb9538bfe56a7da61c1fd8b4afb9ddd557ec044",
-      "offset": 141486,
+      "offset": 139308,
       "bytes": 1102
     },
     {
@@ -3942,7 +3657,7 @@
         "member": "package/LICENSE-APACHE-2.0"
       },
       "sha256": "7a1da246f5e03ea6f987021848a3ff9d9e9a86a54adf96a216f2ee57a9a762d6",
-      "offset": 142658,
+      "offset": 140481,
       "bytes": 10347
     },
     {
@@ -3952,7 +3667,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "8f38f320bbf5eb84c08e08676f7ee1d2204ebe5797f6a090d077329cf212fca3",
-      "offset": 153063,
+      "offset": 150887,
       "bytes": 1075
     },
     {
@@ -3962,7 +3677,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "ac9579e0acfe1f27d342adb5c61fe3dafe7bff388e0200d6d3f951a3e37f42dd",
-      "offset": 154209,
+      "offset": 152034,
       "bytes": 1084
     },
     {
@@ -3972,7 +3687,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "4043c740a6b6749d1f706cacae941ddfaff6f882b66fce5df99b7f36176ae112",
-      "offset": 155356,
+      "offset": 153182,
       "bytes": 1091
     },
     {
@@ -3982,7 +3697,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332",
-      "offset": 156506,
+      "offset": 154333,
       "bytes": 1109
     },
     {
@@ -3992,7 +3707,7 @@
         "member": "package/LICENSE-MIT"
       },
       "sha256": "1f65085e54c036645082257618db2c7b787e68c3b02485e214ecd09e0834ee8f",
-      "offset": 157678,
+      "offset": 155506,
       "bytes": 1084
     },
     {
@@ -4002,7 +3717,7 @@
         "member": "package/LICENSE-APACHE-2.0"
       },
       "sha256": "1509904280a272780fd69c04b858f512cf216f8e3464a0dd98d8f34416feced9",
-      "offset": 158832,
+      "offset": 156661,
       "bytes": 10171
     },
     {
@@ -4012,7 +3727,7 @@
         "member": "package/LICENSE-MIT"
       },
       "sha256": "b88d2c1898485a909bfd92d1a2a676c266db5384d7153f3bdb80caebb7038351",
-      "offset": 169066,
+      "offset": 166896,
       "bytes": 1121
     },
     {
@@ -4022,7 +3737,7 @@
         "member": "package/LICENSE-APACHE-2.0"
       },
       "sha256": "1509904280a272780fd69c04b858f512cf216f8e3464a0dd98d8f34416feced9",
-      "offset": 170257,
+      "offset": 168088,
       "bytes": 10171
     },
     {
@@ -4032,7 +3747,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "93dbf94b858812876168fbd4de2da2251ad21d9856a09347ecdbb0aaa56a6e89",
-      "offset": 180483,
+      "offset": 178315,
       "bytes": 1127
     },
     {
@@ -4042,7 +3757,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee",
-      "offset": 181655,
+      "offset": 179488,
       "bytes": 1082
     },
     {
@@ -4052,7 +3767,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "8b70dc6bc125ed6de8dbd8374f5dfd11c6ebcf0f6c55a5251d169a57faf361ae",
-      "offset": 182785,
+      "offset": 180619,
       "bytes": 7990
     },
     {
@@ -4062,7 +3777,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "1d361a8f8e8ce6e68457dcd93fb56e162e6baa3bbb7e7573a290d44399f6b57e",
-      "offset": 190804,
+      "offset": 188639,
       "bytes": 4599
     },
     {
@@ -4072,7 +3787,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "6a5c4c6839081b0308ff7544e3801146974e7e3a6826ea13e5b1868618b315bd",
-      "offset": 195453,
+      "offset": 193289,
       "bytes": 789
     },
     {
@@ -4082,7 +3797,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "387dd7baa307083401a27c58c362c30832f5ba1dba84f10cc22c33401523f45c",
-      "offset": 196303,
+      "offset": 194140,
       "bytes": 112425
     },
     {
@@ -4092,7 +3807,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734",
-      "offset": 308791,
+      "offset": 306629,
       "bytes": 1302
     }
   ],
@@ -4101,7 +3816,7 @@
       "name": "vite",
       "version": "8.3.0",
       "artifactSha256": "8341c0e40cf1700c68998ce5e7b1c715b9f89d700abf6c41f5d8af067a270a72",
-      "notices": [127],
+      "notices": [125],
       "modules": [
         {
           "id": "\u0000vite/modulepreload-polyfill.js",
@@ -4109,7 +3824,7 @@
         },
         {
           "id": "\u0000vite/preload-helper.js",
-          "assets": ["assets/cadence.js"]
+          "assets": ["assets/markdown.js"]
         }
       ]
     },
@@ -4117,7 +3832,7 @@
       "name": "rolldown",
       "version": "1.2.14",
       "artifactSha256": "9c142fca1d5bfb9c9a6b58a3da16db75d9d30f3e6f8778d94a75b976c806e53d",
-      "notices": [128],
+      "notices": [126],
       "modules": [
         {
           "id": "\u0000rolldown/runtime.js",

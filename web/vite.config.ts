@@ -2,9 +2,9 @@
  * Fixed local outputs; the builder independently audits names, bodies and closure. */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { woff2OnlyKatexFonts } from "./build-katex-fonts.ts";
 import { localVisStyles } from "./build-vis-style.ts";
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
@@ -14,7 +14,7 @@ export default defineConfig({
   publicDir: false,
   envDir: false,
   plugins: [
-    tailwindcss(),
+    woff2OnlyKatexFonts(),
     react(),
     localVisStyles(),
     {
@@ -103,8 +103,12 @@ export default defineConfig({
               test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
             },
             {
+              name: "highlight-extra",
+              test: /(?:web[\\/]src[\\/]rich[\\/]highlight-extra\.ts|node_modules[\\/]highlight\.js[\\/](?:es|lib)[\\/]languages[\\/](?:c|cpp|csharp|graphql|java|kotlin|less|lua|perl|php|r|ruby|scss|sql|swift)\.js)$/,
+            },
+            {
               name: "markdown",
-              test: /node_modules[\\/](react-markdown|remark-gfm|remark-math|remark-breaks|rehype-katex|rehype-highlight|rehype-raw|rehype-sanitize|katex|highlight\.js)[\\/]/,
+              test: /(?:web[\\/]src[\\/]rich[\\/]code-highlight\.ts$|node_modules[\\/](react-markdown|remark-gfm|remark-math|remark-breaks|rehype-katex|rehype-raw|rehype-sanitize|katex|highlight\.js)[\\/])/,
             },
             {
               name: "vis-timeline",

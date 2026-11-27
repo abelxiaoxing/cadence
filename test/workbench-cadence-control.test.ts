@@ -45,6 +45,7 @@ import { Workbench } from "../src/service/workbench.ts";
 import { WorkbenchFiles } from "../src/service/workbench-files.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
 import { workflowResultDetail } from "../src/service/workflow-result.ts";
+import { ServiceClient } from "../src/service-client.ts";
 import {
   canonicalJson,
   decodeWorkerPublicRequest,
@@ -1256,11 +1257,12 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
   const edit = (
     state: typeof first,
     answers: NonNullable<typeof first.design>["answers"],
+    commandId = randomUUID(),
   ) =>
     f.cw.editDesign(
       {
         kind: "cadence-design-edit",
-        commandId: randomUUID(),
+        commandId,
         conversationId: id,
         revision: state.revision,
         designId: state.design!.id,
@@ -1268,17 +1270,54 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
       },
       caller,
     );
-  edit(first, [
-    { question: "surface", option: "everywhere" },
-    { question: "blur", option: "heavy" },
-    { question: "motion", other: "Keep keyboard focus still" },
-  ]);
+  const firstEditId = randomUUID();
+  const firstEdited = edit(
+    first,
+    [
+      { question: "surface", option: "everywhere" },
+      { question: "blur", option: "heavy" },
+      { question: "motion", other: "Keep keyboard focus still" },
+    ],
+    firstEditId,
+  );
+  expect(decodeWorkbenchResult(firstEdited)).toMatchObject({
+    kind: "cadence-design-edited",
+    commandId: firstEditId,
+    state: { id, revision: first.revision + 1 },
+  });
+  expect(() => edit(first, [])).toThrow(UnacceptedConversationCommand);
   expect(() => edit(first, [])).toThrow("stale");
   const before = read();
-  edit(before, [
-    { question: "surface", option: "frames" },
-    ...before.design!.answers.slice(1),
-  ]);
+  // Verify through ServiceClient.workbenchCommand so commandId correlation is enforced end-to-end.
+  const client = new ServiceClient({
+    workbenchCommand: async (request: WorkbenchCommand) => ({
+      kind: "ok",
+      value: f.cw.editDesign(
+        request as Extract<WorkbenchCommand, { kind: "cadence-design-edit" }>,
+        caller,
+      ),
+    }),
+  } as never);
+  const clientEditId = randomUUID();
+  const clientReply = await client.workbenchCommand({
+    kind: "cadence-design-edit",
+    commandId: clientEditId,
+    conversationId: id,
+    revision: before.revision,
+    designId: before.design!.id,
+    answers: [
+      { question: "surface", option: "frames" },
+      ...before.design!.answers.slice(1),
+    ],
+  });
+  expect(clientReply).toMatchObject({
+    kind: "ok",
+    value: {
+      kind: "cadence-design-edited",
+      commandId: clientEditId,
+      state: { id, revision: before.revision + 1 },
+    },
+  });
   const changed = read().design!;
   expect(changed.answers).toEqual([
     { question: "surface", option: "frames" },

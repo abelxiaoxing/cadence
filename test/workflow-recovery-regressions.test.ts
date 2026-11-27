@@ -3,7 +3,13 @@
 
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -1044,3 +1050,91 @@ it.each(["removed", "pending", "retained"] as const)(
       );
   },
 );
+
+it("scoped allows restoring preserved out-of-scope files to HEAD in an isolated delivery worktree without widening scope, while still protecting user checkouts and dirty/protected paths", async () => {
+  const { owner, live } = fixture();
+  const git = (cwd: string, args: string[]) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+    if (r.status !== 0)
+      throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+  };
+  const checkout = owner.cwd;
+  git(checkout, ["init", "-q"]);
+  git(checkout, ["config", "user.name", "Fixture"]);
+  git(checkout, ["config", "user.email", "fixture@example.invalid"]);
+  writeFileSync(join(checkout, "mine.txt"), "base\n");
+  writeFileSync(join(checkout, "tracked-sibling.txt"), "base-sibling\n");
+  git(checkout, ["add", "."]);
+  git(checkout, ["commit", "-qm", "base"]);
+
+  const worktree = join(mkdtempSync(join(tmpdir(), "scoped-wt-")), "child");
+  git(checkout, ["worktree", "add", "--detach", "-q", worktree, "HEAD"]);
+  (live as Record<string, unknown>).delivery = { confirmedLinks: () => [] };
+  owner.confirmedLinks = () => [];
+
+  // 1. Isolated delivery worktree: preserved out-of-scope untracked + modified tracked files
+  //    restored back to exact HEAD clear scoped() without widening allowed scope.
+  writeFileSync(join(worktree, "sibling.test.ts"), "stale duplicate\n");
+  writeFileSync(join(worktree, "tracked-sibling.txt"), "accidental edit\n");
+  await expect(
+    owner.scoped(
+      live,
+      ["mine.txt"],
+      async () => {
+        rmSync(join(worktree, "sibling.test.ts"));
+        writeFileSync(join(worktree, "tracked-sibling.txt"), "base-sibling\n");
+        writeFileSync(join(worktree, "mine.txt"), "updated\n");
+        return "ok";
+      },
+      worktree,
+      () => ["step-restore"],
+    ),
+  ).resolves.toBe("ok");
+
+  // 2. Isolated delivery worktree: non-HEAD out-of-scope edits are still caught,
+  //    with guidance explaining restoration without widening scope.
+  await expect(
+    owner.scoped(
+      live,
+      ["mine.txt"],
+      async () => {
+        writeFileSync(join(worktree, "sibling.test.ts"), "still dirty\n");
+        return "ok";
+      },
+      worktree,
+      () => ["step-dirty"],
+    ),
+  ).rejects.toThrow(/restore an unneeded or sibling-owned path back to HEAD/);
+
+  // 3. Isolated delivery worktree: protected paths (!workflowBoundary) remain
+  //    forbidden even when removed back to HEAD.
+  writeFileSync(join(worktree, "credentials.json"), '{"secret":1}\n');
+  await expect(
+    owner.scoped(
+      live,
+      ["mine.txt"],
+      async () => {
+        rmSync(join(worktree, "credentials.json"));
+        return "ok";
+      },
+      worktree,
+      () => ["step-protected"],
+    ),
+  ).rejects.toThrow(workflowGit.WorkflowRefusal);
+
+  // 4. User checkout (working-copy, cwd === owner.cwd): deleting a pre-existing
+  //    dirty user file is NEVER exempted.
+  writeFileSync(join(checkout, "user-wip.txt"), "user dirty file\n");
+  await expect(
+    owner.scoped(
+      live,
+      ["mine.txt"],
+      async () => {
+        rmSync(join(checkout, "user-wip.txt"));
+        return "ok";
+      },
+      checkout,
+      () => ["step-user-checkout"],
+    ),
+  ).rejects.toThrow(AttemptFailure);
+});

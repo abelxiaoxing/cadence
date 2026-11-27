@@ -5,6 +5,7 @@ import { usePage } from "../history/use-page";
 import { useT } from "../i18n/locale";
 import type { HistoryRecord, ListRequest, ServiceClient } from "../types";
 import { timelineBridge } from "./timeline-adapter";
+import { ensureVisStylesheet } from "./vis-style";
 export function TimelineView({
   client,
   seed,
@@ -57,6 +58,9 @@ function MountedTimeline({
   useEffect(() => {
     let disposed = false,
       cleanup: (() => void) | undefined;
+    // Start loading the externalized vis-timeline vendor stylesheet in parallel
+    // with the client bundle; ensureVis() awaits completion before constructing.
+    void ensureVisStylesheet().catch(() => {});
     void import("./timeline-client.mjs")
       .then((module) => {
         if (disposed || !ref.current) return;

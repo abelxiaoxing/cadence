@@ -62,10 +62,20 @@ export function auditNotices(root, emitted) {
     )
       refuse();
   }
+  const emittedFonts = emitted
+    ? new Map(
+        emitted
+          .filter((a) => a.type === "asset" && typeof a.sha256 === "string")
+          .map((a) => [a.name, a.sha256]),
+      )
+    : null;
   for (const font of policy.fonts) {
     if (
       hash(readFileSync(join(root, font.source))) !== font.sha256 ||
-      hash(readFileSync(join(root, "web/dist", font.asset))) !== font.sha256
+      (emittedFonts
+        ? emittedFonts.get(font.asset) !== font.sha256
+        : hash(readFileSync(join(root, "web/dist", font.asset))) !==
+          font.sha256)
     )
       refuse();
   }

@@ -10,6 +10,11 @@ import { MarkdownBody } from "../../web/src/components/rich/Markdown";
 import { StreamMarkdown as WorkflowStreamMarkdown } from "../../web/src/components/rich/StreamMarkdown";
 import { StreamMarkdown } from "../../web/src/components/StreamMarkdown";
 import {
+  CORE_LANGUAGES,
+  isExtraLanguage,
+  loadExtraLanguages,
+} from "../../web/src/rich/code-highlight";
+import {
   segmentStream,
   stepSmoothStream,
 } from "../../web/src/rich/stream-markdown.ts";
@@ -411,6 +416,58 @@ it("exposes the recorded fence language and separate keyboard fold/copy actions 
   expect(html.match(/data-field-chrome="" class="code-num"/g)).toHaveLength(2);
   expect(html).not.toMatch(/<(pre|code)[^>]*data-field-chrome/);
   expect(html.indexOf("code-caption")).toBeLessThan(html.indexOf("<pre"));
+});
+
+it("highlights core languages synchronously and loads secondary languages on demand", async () => {
+  expect(CORE_LANGUAGES).toContain("typescript");
+  expect(CORE_LANGUAGES).toContain("python");
+  expect(CORE_LANGUAGES).not.toContain("arduino");
+  expect(CORE_LANGUAGES).not.toContain("vbnet");
+  expect(isExtraLanguage("swift")).toBe(true);
+  expect(isExtraLanguage("rb")).toBe(true);
+  expect(isExtraLanguage("sql")).toBe(true);
+  expect(isExtraLanguage("arduino")).toBe(false);
+
+  // Core languages highlight synchronously on first render, including sublanguage classes.
+  const coreHtml = renderToStaticMarkup(
+    <MarkdownBody text={"```ts\nconst answer: number = 42;\n```"} />,
+  );
+  expect(coreHtml).toContain('<span class="hljs-keyword">const</span>');
+  const xmlSubHtml = renderToStaticMarkup(
+    <MarkdownBody text={"```html\n<script>const x = 1;</script>\n```"} />,
+  );
+  expect(xmlSubHtml).toContain('<span class="language-javascript">');
+
+  // Secondary languages degrade cleanly as plain code before lazy registration,
+  // then highlight after loadExtraLanguages() resolves.
+  const sqlSample = "```sql\nSELECT id FROM runs;\n```";
+  const before = renderToStaticMarkup(<MarkdownBody text={sqlSample} />);
+  expect(before).toContain("SELECT id FROM runs;");
+  expect(before).not.toContain("hljs-keyword");
+
+  await expect(loadExtraLanguages()).resolves.toBe(true);
+  const after = renderToStaticMarkup(<MarkdownBody text={sqlSample} />);
+  expect(after).toContain('<span class="hljs-keyword">SELECT</span>');
+
+  // Every canonical name and highlight.js alias in highlight-extra stays in sync with isExtraLanguage.
+  const [{ default: hljsCore }, { extraLanguages }] = await Promise.all([
+    import("highlight.js/lib/core"),
+    import("../../web/src/rich/highlight-extra"),
+  ]);
+  const probe = hljsCore.newInstance();
+  for (const [name, grammar] of Object.entries(extraLanguages)) {
+    probe.registerLanguage(name, grammar);
+    expect(isExtraLanguage(name), `missing extra language ${name}`).toBe(true);
+    for (const alias of probe.getLanguage(name)?.aliases ?? [])
+      expect(isExtraLanguage(alias), `missing extra alias ${alias}`).toBe(true);
+  }
+
+  // Unknown and opted-out languages never throw or invent tokens.
+  const unknown = renderToStaticMarkup(
+    <MarkdownBody text={"```not-a-real-lang\nplain text\n```"} />,
+  );
+  expect(unknown).toContain("plain text");
+  expect(unknown).not.toContain("hljs-keyword");
 });
 
 // Markup ownership only. The CDP probe searches the mounted Inspector and

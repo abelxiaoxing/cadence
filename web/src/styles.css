@@ -1,8 +1,7 @@
-@import "tailwindcss" source(none);
+@import "./base.css";
 @import "./optical-tokens.css";
 @import "./reference.css";
 @import "./components/workspace/design.css";
-@source "./**/*.{ts,tsx}";
 /* Cadence task-workspace chrome restyled from pi-web-ui web/src/styles.css
  * e8bab487af208bc9a1ab60a821652323f598127f (base, topbar/chip/tb-tab/panel-toggle,
  * data-tip, panel/lp-section/session-item, resize handle, statusbar, msg-meta/body,
@@ -45,6 +44,19 @@ body {
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
 }
 #root {
   position: relative;

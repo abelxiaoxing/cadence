@@ -47,9 +47,9 @@ it("current execution and emitted owner have no retired task engine", () => {
 });
 it("full emitted dependency, embedded vendor, font and notice policy is exact, not a root MIT assertion", () => {
   expect(auditNotices(root)).toMatchObject({
-    families: 105,
-    notices: 129,
-    fonts: 60,
+    families: 103,
+    notices: 127,
+    fonts: 20,
   });
   expect(() => auditNotices(root, [])).toThrow("bundled-notice-drift");
   const notices = readFileSync(join(root, "licenses/bundled-web.txt"), "utf8");
