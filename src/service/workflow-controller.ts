@@ -1189,9 +1189,10 @@ export class VerificationGate {
         return await gate();
       } catch (error) {
         if (!(error instanceof AttemptFailure)) throw error;
-        if (!repair.length) original = error;
+        const inBatch = repair.length > 0;
+        if (!inBatch) original = error;
         const attempt =
-          repair.length && original
+          inBatch && original
             ? new AttemptFailure(
                 error.message,
                 [...new Set([...original.steps, ...error.steps])],
@@ -1270,7 +1271,9 @@ export class VerificationGate {
             `Delivery blocked${decision.blocker ? ` (${decision.blocker})` : ""}: ${decision.cause}\n${decision.strategy}`,
           );
         repair = [...decision.work];
-        repairLevel = decision.level;
+        repairLevel = inBatch
+          ? maxLevel(repairLevel, decision.level)
+          : decision.level;
       }
     }
   }

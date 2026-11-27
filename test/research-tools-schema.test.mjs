@@ -123,7 +123,7 @@ it.each([undefined, false, true])(
       ).result();
       expect(fetch).not.toHaveBeenCalled();
       expect(payload, result.errorMessage).toBeDefined();
-      expect(payload.tools).toHaveLength(5);
+      expect(payload.tools).toHaveLength(6);
       for (const wire of payload.tools) {
         expect(wire.parameters.type).toBe("object");
         expect(wire.parameters.anyOf).toBeUndefined();
@@ -142,6 +142,21 @@ it.each([undefined, false, true])(
             close: true,
           };
           expect(validate({ ...wire, parameters }, args)).toEqual(args);
+        } else if (wire.name === "cadence_review") {
+          const input = wire.strict
+            ? {
+                approved: true,
+                summary: "Looks good",
+                blockingIssues: [],
+                closedFamilies: null,
+                pendingBrowser: null,
+              }
+            : {
+                approved: true,
+                summary: "Looks good",
+                blockingIssues: [],
+              };
+          expect(() => validate(wire, input)).not.toThrow();
         } else {
           expect(wire.parameters.properties).not.toHaveProperty("cursor");
           expect(wire.parameters.properties).not.toHaveProperty("close");

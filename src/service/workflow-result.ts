@@ -222,7 +222,7 @@ export interface StepEvidenceRow {
 }
 
 const FAILURE_ANCHOR =
-  /(?:^|\s)(?:FAIL\b|AssertionError|Error:|SyntaxError|TypeError|ReferenceError|RangeError|Expected[:\s]|Received[:\s]|❯|×|✖|error TS\d+|Traceback\b|panic:|npm ERR!|ELIFECYCLE|Command failed)/u;
+  /(?:^|\s)(?:FAIL\b|AssertionError|Error:|SyntaxError|TypeError|ReferenceError|RangeError|Expected[:\s]|Received[:\s]|❯|×|✖|✗|Found \d+ error|verify FAILED|error TS\d+|Traceback\b|panic:|npm ERR!|ELIFECYCLE|Command failed)/u;
 
 function clipUtf8(value: string, maximum: number): string {
   if (maximum <= 0) return "";

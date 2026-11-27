@@ -12,17 +12,22 @@ import {
   RECOVERY_BYTES,
   ROUTE_PLAN_BYTES,
 } from "../src/service/workflow-controller.ts";
-import { WorkflowTranscript } from "../src/service/workflow-report.ts";
+import {
+  reviewReport,
+  reviewVerdict,
+  WorkflowTranscript,
+} from "../src/service/workflow-report.ts";
 import { sanitizedJsonChunks } from "../src/worker-redaction.ts";
 import {
   createSubmissionTools,
   RECOVERY_PARAMETERS,
+  REVIEW_PARAMETERS,
   ROUTE_PLAN_PARAMETERS,
   SUBMISSION_LIMITS,
 } from "../src/worker-toolkit.ts";
 import { frame } from "./helpers/capture-frames.ts";
 
-const [route, recovery] = createSubmissionTools();
+const [route, recovery, review] = createSubmissionTools();
 const task = (id, extra = {}) => ({
   id,
   title: "Title",
@@ -425,5 +430,112 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
     reason: "External constraint",
     delivered: "Closest Y",
     waives: [],
+  });
+});
+
+it("cadence_review validates bounds, strips optional nulls/blanks, rejects contradictory approval, and survives capture sanitization", async () => {
+  const props = REVIEW_PARAMETERS.properties;
+  expect(props.blockingIssues.maxItems).toBe(SUBMISSION_LIMITS.reviewIssues);
+  expect(props.closedFamilies.maxItems).toBe(
+    SUBMISSION_LIMITS.reviewClosedFamilies,
+  );
+  expect(props.pendingBrowser.maxItems).toBe(
+    SUBMISSION_LIMITS.reviewPendingBrowser,
+  );
+  const rawReview = {
+    approved: false,
+    summary: "Guard missing on workbench",
+    blockingIssues: [
+      {
+        id: "workbench-workers",
+        source: "",
+        family: null,
+        familySummary: "  ",
+        evidence: 'src/service/doctor.ts:337 skips workers when token="abc"',
+        verify: "Add test asserting workbench workers-running guard",
+        writes: ["src/service/doctor.ts"],
+      },
+    ],
+    closedFamilies: null,
+    pendingBrowser: null,
+  };
+  const prepared = review.prepareArguments(rawReview);
+  const validated = call(review, prepared);
+  expect(validated.blockingIssues[0]).toEqual({
+    id: "workbench-workers",
+    evidence: 'src/service/doctor.ts:337 skips workers when token="abc"',
+    verify: "Add test asserting workbench workers-running guard",
+    writes: ["src/service/doctor.ts"],
+  });
+  const res = await review.execute("c-review", rawReview);
+  expect(reviewVerdict(JSON.stringify(res.details))).toMatchObject({
+    approved: false,
+    summary: "Guard missing on workbench",
+    blockingIssues: [
+      {
+        id: "workbench-workers",
+        writes: ["src/service/doctor.ts"],
+      },
+    ],
+  });
+  // Contradictory approved: true with blockingIssues is refused in-session with field name.
+  await expect(
+    review.execute("c-contradict", {
+      approved: true,
+      summary: "Looks fine",
+      blockingIssues: [
+        {
+          id: "still-broken",
+          evidence: "src/a.ts:1 fails",
+          verify: "run unit",
+          writes: ["src/a.ts"],
+        },
+      ],
+    }),
+  ).rejects.toThrow(/review\.approved/);
+
+  // Survives capture sanitization through WorkflowTranscript.submission("cadence_review").
+  const envelope = [
+    ...sanitizedJsonChunks(
+      { content: res.content, details: res.details },
+      [],
+      () => ({ grow() {}, release() {} }),
+    ),
+  ].join("");
+  const recorder = new WorkflowTranscript(
+    {
+      id: randomUUID(),
+      epoch: randomUUID(),
+      status: "running",
+      items: [],
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+    },
+    () => [],
+  );
+  const callId = randomUUID(),
+    detailId = randomUUID();
+  for (const event of [
+    { kind: "tool-start", callId, name: "cadence_review" },
+    {
+      kind: "detail-begin",
+      detailId,
+      descriptor: {
+        owner: { kind: "tool", callId, stage: "result" },
+        field: "tool-result",
+        encoding: "canonical-json",
+      },
+    },
+    { kind: "detail-chunk", detailId, text: envelope },
+    { kind: "detail-end", detailId },
+    { kind: "tool-end", callId, name: "cadence_review", isError: false },
+  ])
+    recorder.accept(frame(event));
+  const retained = recorder.submission("cadence_review");
+  expect(retained).toBeDefined();
+  const parsed = reviewVerdict(reviewReport(retained, []).text);
+  expect(parsed).toMatchObject({
+    approved: false,
+    blockingIssues: [{ id: "workbench-workers" }],
   });
 });

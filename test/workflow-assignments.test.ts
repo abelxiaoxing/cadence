@@ -413,3 +413,101 @@ it("an assignment added while others run side by side starts without waiting for
     g: "completed",
   });
 });
+
+it("48-char task continuations keep canonical assignmentId and task.reads, and zero-edit children acquire repo mutation lease", async () => {
+  const longId = `a${"b".repeat(47)}`;
+  expect(longId).toHaveLength(48);
+  const t = {
+    ...task(longId, ["src/long.ts"]),
+    reads: [{ path: "AGENTS.md", reason: "House rules" }],
+  };
+  const sibling = task("sibling", ["src/sib.ts"]);
+  const f = fixture([t, sibling]);
+  const mutateCalls: string[] = [];
+  (f.live.delivery as Record<string, unknown>).resources = {
+    mutate: async (
+      repo: string,
+      _signal: AbortSignal,
+      op: () => Promise<unknown>,
+    ) => {
+      mutateCalls.push(repo);
+      return op();
+    },
+  };
+  (f.live.delivery as { view: Record<string, unknown> }).view.binding = {
+    target: { repository: "/controlled/repo" },
+  };
+  // Zero-edit sibling returns null from commit -> must acquire delivery.resources.mutate!
+  const stack = createWorkflowStack({
+    cwd: "/controlled/checkout",
+    root: "/controlled/state",
+    o: { owner: { state: "idle" }, secrets: () => [] },
+  });
+  stack.store.save = () => {};
+  stack.store.assertRunning = () => {};
+  const captured: { id: string; stepLabel?: string; reads: unknown[] }[] = [];
+  f.live.proposal.plan.tasks = [t, sibling];
+  stack.verifier.runAssignment = async (_l, cwd, _p, _s, lifecycle) => {
+    await lifecycle.continueWork({
+      revision: 1,
+      reason: "partial",
+      priorSteps: [],
+      summary: "half done",
+    });
+    expect(cwd).toBeTruthy();
+  };
+  stack.verifier.editAttempt = async (
+    live,
+    cwd,
+    _p,
+    id,
+    _prompt,
+    _writes,
+    kind = "implementation",
+    _ro,
+    stepLabel,
+  ) => {
+    const reader = await stack.research.reader(live, cwd, id, kind);
+    captured.push({ id, stepLabel, reads: [...(reader.named.reads ?? [])] });
+    return { id: `${stepLabel ?? id}-${randomUUID()}` } as never;
+  };
+  stack.runner.setup = async () => {};
+  stack.runner.commit = async (_l, cwd) =>
+    cwd.endsWith("sibling") ? null : "d".repeat(40);
+  stack.runner.gitStep = (async (_l, _c, _t, body) =>
+    body(
+      async () => ({
+        outcome: "completed",
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 0,
+        text: "",
+        output: "",
+        truncated: false,
+      }),
+      async () => ({
+        outcome: "completed",
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 0,
+        text: "",
+        output: "",
+        truncated: false,
+      }),
+    )) as typeof stack.runner.gitStep;
+  await stack.planner.assignments(
+    f.live as unknown as Live,
+    CANDIDATE,
+    f.live.proposal as unknown as WorkflowProposal,
+  );
+  const longAttempt = captured.find((c) => c.id === longId);
+  expect(longAttempt).toBeDefined();
+  expect(longAttempt?.id).toHaveLength(48);
+  expect(longAttempt?.stepLabel).toBe(`continue-${longId}-1`);
+  expect(longAttempt?.reads).toEqual([
+    { path: "AGENTS.md", reason: "House rules" },
+  ]);
+  expect(mutateCalls).toEqual(["/controlled/repo"]);
+});

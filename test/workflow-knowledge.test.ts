@@ -18,6 +18,7 @@ import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 const git = vi.hoisted(() => ({
   ignored: false,
   head: "1".repeat(40),
+  checkIgnoreCwds: [] as string[],
 }));
 vi.mock("../src/service/workflow-git.ts", async (original) => {
   const real =
@@ -25,15 +26,19 @@ vi.mock("../src/service/workflow-git.ts", async (original) => {
   return {
     ...real,
     gitHead: async () => git.head,
-    gitRun: async (_cwd: string, args: string[]) => ({
-      code: args[0] === "check-ignore" ? (git.ignored ? 0 : 1) : 0,
-      stdout: "",
-    }),
+    gitRun: async (cwd: string, args: string[]) => {
+      if (args[0] === "check-ignore") git.checkIgnoreCwds.push(cwd);
+      return {
+        code: args[0] === "check-ignore" ? (git.ignored ? 0 : 1) : 0,
+        stdout: "",
+      };
+    },
   };
 });
 afterEach(() => {
   git.ignored = false;
   git.head = "1".repeat(40);
+  git.checkIgnoreCwds.length = 0;
 });
 
 const TABLE = `# Project knowledge\n\n## Routes\n\n- \`a.txt\` -> \`.cadence/knowledge/outputs.md#Files\` — what the outputs hold\n`;
@@ -524,4 +529,202 @@ it("lessons a worker proposes in its report are kept for the curator, from block
     {} as never,
   );
   expect(f.live.knowledge.lessons).toHaveLength(32);
+});
+
+it("Stage 6 knowledge curation checks worktree gitignore, escalates stalled continuations, locks scope, and cites latest knowledge step", async () => {
+  const f = fixture(() => {});
+  const worktreeCwd = mkdtempSync(join(tmpdir(), "workflow-knowledge-wt-"));
+  mkdirSync(join(worktreeCwd, ".cadence", "knowledge"), { recursive: true });
+  writeFileSync(join(worktreeCwd, "a.txt"), "implemented\n");
+  f.live.delivery = { view: { worktreeRoot: worktreeCwd } };
+  f.live.verification.c0Checks = {
+    candidate: "1".repeat(40),
+    tree: "2".repeat(40),
+    source: "src",
+    revision: 0,
+    scope: ["a.txt"],
+    steps: [
+      {
+        id: "check-1",
+        kind: "check",
+        status: "completed",
+        text: "",
+        exitCode: 0,
+        truncated: false,
+      },
+    ],
+    expected: 1,
+    waived: new Set(),
+  };
+  // Use real verifier.runAssignment + AssignmentRunner, mocking only worker execution & scoped.
+  const seenWork: {
+    id: string;
+    stepLabel?: string;
+    prompt: string;
+    allowed: string[];
+  }[] = [];
+  const diagDecisions: string[] = [];
+  let attempt = 0;
+  let triedSrcWiden = false;
+  let diagCalls = 0;
+  f.verifier.editAttempt = async (
+    _l,
+    _c,
+    _p,
+    id,
+    prompt,
+    allowed,
+    kind = "knowledge",
+    _ro,
+    stepLabel,
+  ) => {
+    seenWork.push({ id, stepLabel, prompt, allowed: [...allowed] });
+    attempt++;
+    return await f.runner.implementation(
+      f.live as unknown as Live,
+      worktreeCwd,
+      id,
+      prompt,
+      {} as never,
+      kind,
+      stepLabel,
+    );
+  };
+  f.runner.attemptResult = () => {};
+  f.runner.worker = async (
+    _l,
+    _c,
+    id,
+    prompt,
+    _ro,
+    _v,
+    _r,
+    kind,
+    stepLabel,
+  ) => {
+    const step = {
+      id: `${stepLabel ?? id}-${randomUUID()}`,
+      kind,
+      status: "completed" as const,
+      text: "",
+      exitCode: 0,
+      truncated: false,
+    };
+    f.live.run.steps.push(step);
+    if (id === "diagnose") {
+      diagCalls++;
+      diagDecisions.push(prompt);
+      const lastKnowledgeId = f.live.run.steps
+        .filter((s) => (s as { kind?: string }).kind === "knowledge")
+        .at(-1)!.id;
+      if (!triedSrcWiden) {
+        triedSrcWiden = true;
+        return {
+          result: {
+            outcome: "completed",
+            closed: true,
+            exitCode: 0,
+            signal: null,
+            durationMs: 1,
+            truncated: false,
+            output: "",
+            text: JSON.stringify({
+              action: "continue",
+              level: "replan",
+              cause: "Try widening into src",
+              evidence: [lastKnowledgeId],
+              strategy: "Edit src/a.ts",
+              work: [
+                {
+                  title: "Edit src",
+                  instructions: "Edit src",
+                  writes: ["src/a.ts"],
+                },
+              ],
+              scope: ["src/a.ts"],
+            }),
+          },
+          step: step as never,
+          report: null,
+        };
+      }
+      const floorMatch = /Least level for this decision: (\w+)/u.exec(prompt);
+      const level = (floorMatch?.[1] ?? "repair") as
+        | "repair"
+        | "replan"
+        | "deviate";
+      return {
+        result: {
+          outcome: "completed",
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 1,
+          truncated: false,
+          output: "",
+          text: JSON.stringify({
+            action: "continue",
+            level,
+            cause: "Still stalled",
+            evidence: [lastKnowledgeId],
+            strategy: `Try ${level}`,
+            work: [],
+            ...(level === "deviate"
+              ? {
+                  deviation: {
+                    item: "knowledge",
+                    reason: "stalled",
+                    delivered: "none",
+                  },
+                }
+              : {}),
+          }),
+        },
+        step: step as never,
+        report: null,
+      };
+    }
+    return {
+      result: {
+        outcome: "completed",
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        truncated: false,
+        output: "",
+        text: "",
+      },
+      step: step as never,
+      report: { status: "partial", summary: "x".repeat(6000) } as never,
+    };
+  };
+  await expect(
+    f.knowledge.learn(
+      f.live as unknown as Live,
+      worktreeCwd,
+      f.proposal,
+      f.verifier,
+    ),
+  ).rejects.toThrow(
+    /No new evidence or strategy for project knowledge at any level/u,
+  );
+  // storeDeliverable checked the isolated worktree cwd, not this.store.cwd.
+  expect(git.checkIgnoreCwds).toContain(worktreeCwd);
+  // Widening into src/ was refused by Stage 6 locked knowledge scope.
+  expect(
+    diagDecisions.some((p) =>
+      p.includes("Stage 6 knowledge curation cannot widen write scope"),
+    ),
+  ).toBe(true);
+  // Continuations stayed within PROMPT_BYTES, omitted the zero-edit hint, and escalated instead of looping.
+  expect(attempt).toBeLessThanOrEqual(8);
+  expect(diagCalls).toBeLessThanOrEqual(8);
+  const cont = seenWork.find((w) =>
+    w.stepLabel?.startsWith("project-knowledge-"),
+  );
+  expect(cont).toBeDefined();
+  expect(cont?.id).toBe("project-knowledge");
+  expect(Buffer.byteLength(cont!.prompt)).toBeLessThanOrEqual(32768);
+  expect(cont?.prompt).not.toContain("make zero edits");
 });

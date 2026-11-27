@@ -41,13 +41,27 @@ const ISSUE_KEYS = new Set([
 const FAMILY_REF = /^(?:new|F[0-9]{2,4})$/u;
 const EXISTING_FAMILY_REF = /^F[0-9]{2,4}$/u;
 
-function isBlocker(value: unknown): value is Blocker {
-  if (typeof value === "string") return true;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const issue = value as Partial<ReviewIssue>;
-  const keys = Object.keys(issue);
-  if (keys.some((k) => !ISSUE_KEYS.has(k))) return false;
-  return (
+function normalizeBlocker(value: unknown): Blocker | null {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const keys = Object.keys(raw);
+  if (keys.some((k) => !ISSUE_KEYS.has(k))) return null;
+  const issue: Partial<ReviewIssue> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (
+      (k === "source" || k === "family" || k === "familySummary") &&
+      (v === null || v === undefined || (typeof v === "string" && !v.trim()))
+    )
+      continue;
+    if (k === "writes" && (v === null || v === undefined)) {
+      issue.writes = [];
+      continue;
+    }
+    (issue as Record<string, unknown>)[k] = v;
+  }
+  if (issue.writes === undefined) issue.writes = [];
+  const valid =
     typeof issue.id === "string" &&
     /^[a-z][a-z0-9-]{0,47}$/.test(issue.id) &&
     typeof issue.evidence === "string" &&
@@ -65,8 +79,8 @@ function isBlocker(value: unknown): value is Blocker {
     (issue.familySummary === undefined ||
       (typeof issue.familySummary === "string" &&
         !!issue.familySummary.trim() &&
-        Buffer.byteLength(issue.familySummary) <= 256))
-  );
+        Buffer.byteLength(issue.familySummary) <= 256));
+  return valid ? (issue as ReviewIssue) : null;
 }
 
 /** Accepts the requested JSON verdict alone, fenced, or embedded in prose. */
@@ -78,7 +92,18 @@ export function reviewVerdict(reply: string): {
   pendingBrowser?: string[];
 } | null {
   let malformed = false;
-  const decode = (raw: string) => {
+  const decode = (
+    raw: string,
+  ): {
+    json: boolean;
+    verdict: {
+      approved: boolean;
+      summary: string;
+      blockingIssues: Blocker[];
+      closedFamilies?: string[];
+      pendingBrowser?: string[];
+    } | null;
+  } => {
     let v: unknown;
     try {
       v = parseWireJson(raw, RECORD_BYTES);
@@ -96,18 +121,31 @@ export function reviewVerdict(reply: string): {
       } catch {
         /* Prose surrounding a verdict is not itself JSON. */
       }
-      return null;
+      return { json: false, verdict: null };
     }
-    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    if (!v || typeof v !== "object" || Array.isArray(v))
+      return { json: true, verdict: null };
     const o = v as Record<string, unknown>;
-    if (typeof o.approved !== "boolean") return null;
-    const issues = o.blockingIssues === undefined ? [] : o.blockingIssues;
-    if (!Array.isArray(issues) || !issues.every(isBlocker)) {
+    if (typeof o.approved !== "boolean") return { json: true, verdict: null };
+    const rawIssues =
+      o.blockingIssues === undefined || o.blockingIssues === null
+        ? []
+        : o.blockingIssues;
+    if (!Array.isArray(rawIssues)) {
       malformed = true;
-      return null;
+      return { json: true, verdict: null };
+    }
+    const issues: Blocker[] = [];
+    for (const item of rawIssues) {
+      const normalized = normalizeBlocker(item);
+      if (normalized === null) {
+        malformed = true;
+        return { json: true, verdict: null };
+      }
+      issues.push(normalized);
     }
     let closedFamilies: string[] | undefined;
-    if (o.closedFamilies !== undefined) {
+    if (o.closedFamilies !== undefined && o.closedFamilies !== null) {
       if (
         !Array.isArray(o.closedFamilies) ||
         o.closedFamilies.length > 64 ||
@@ -116,12 +154,12 @@ export function reviewVerdict(reply: string): {
         )
       ) {
         malformed = true;
-        return null;
+        return { json: true, verdict: null };
       }
       closedFamilies = [...new Set(o.closedFamilies)];
     }
     let pendingBrowser: string[] | undefined;
-    if (o.pendingBrowser !== undefined) {
+    if (o.pendingBrowser !== undefined && o.pendingBrowser !== null) {
       if (
         !Array.isArray(o.pendingBrowser) ||
         o.pendingBrowser.length > 32 ||
@@ -133,35 +171,39 @@ export function reviewVerdict(reply: string): {
         )
       ) {
         malformed = true;
-        return null;
+        return { json: true, verdict: null };
       }
       pendingBrowser = [...o.pendingBrowser];
     }
     return {
-      approved: o.approved && issues.length === 0,
-      summary: typeof o.summary === "string" ? o.summary : "",
-      blockingIssues: issues,
-      ...(closedFamilies ? { closedFamilies } : {}),
-      ...(pendingBrowser ? { pendingBrowser } : {}),
+      json: true,
+      verdict: {
+        approved: o.approved && issues.length === 0,
+        summary: typeof o.summary === "string" ? o.summary : "",
+        blockingIssues: issues,
+        ...(closedFamilies ? { closedFamilies } : {}),
+        ...(pendingBrowser ? { pendingBrowser } : {}),
+      },
     };
   };
   const body = reply.trim();
-  const direct = decode(body);
-  if (direct) return direct;
+  const unwrapped = body
+    .replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/u, "$1")
+    .trim();
+  const direct = decode(unwrapped);
+  if (direct.verdict) return direct.verdict;
   if (malformed) return null;
   // Every parseable verdict object in the reply must agree; an example and a
   // contrary answer side by side is ambiguous, never an approval.
-  const found: NonNullable<ReturnType<typeof decode>>[] = [];
+  const found: NonNullable<ReturnType<typeof decode>["verdict"]>[] = [];
   let starts = 0,
     start = body.indexOf("{");
-  for (
-    ;
-    start >= 0 && starts < 64;
-    start = body.indexOf("{", start + 1), starts++
-  ) {
+  while (start >= 0 && starts < 64) {
+    starts++;
     let depth = 0,
       quoted = false,
-      escaped = false;
+      escaped = false,
+      advanceTo = start + 1;
     for (let i = start; i < body.length; i++) {
       const c = body[i];
       if (quoted) {
@@ -171,11 +213,15 @@ export function reviewVerdict(reply: string): {
       } else if (c === '"') quoted = true;
       else if (c === "{") depth++;
       else if (c === "}" && --depth === 0) {
-        const verdict = decode(body.slice(start, i + 1));
-        if (verdict) found.push(verdict);
+        const decoded = decode(body.slice(start, i + 1));
+        if (decoded.verdict) found.push(decoded.verdict);
+        // Skip interior braces of a complete valid JSON object so nested
+        // blockingIssues objects never exhaust the 64 top-level start cap.
+        if (decoded.json) advanceTo = i + 1;
         break;
       }
     }
+    start = body.indexOf("{", advanceTo);
   }
   if (
     malformed ||
@@ -243,24 +289,66 @@ export function reviewReport(
   };
   if (Buffer.byteLength(JSON.stringify(complete)) <= 16384)
     return { text: canonicalJson(complete, 16384), truncated: false };
-  // Oversize results retain their verdict and readable evidence, never a partially retained repair instruction.
+  // Oversize results retain their verdict and structured ReviewIssue objects
+  // (so ReviewLedger family tracking survives) within the 16 KiB wire bound.
+  const compactIssue = (
+    issue: Blocker,
+    evMax: number,
+    verMax: number,
+    maxWrites: number,
+  ): Blocker => {
+    if (typeof issue === "string") return diagnosticText(issue, evMax);
+    const ev = diagnosticText(issue.evidence, evMax) || "truncated";
+    const ver = diagnosticText(issue.verify, verMax) || "verify";
+    return {
+      id: issue.id,
+      ...(issue.source !== undefined
+        ? { source: diagnosticText(issue.source, 96) }
+        : {}),
+      ...(issue.family !== undefined ? { family: issue.family } : {}),
+      ...(issue.familySummary !== undefined
+        ? { familySummary: diagnosticText(issue.familySummary, 160) }
+        : {}),
+      evidence: ev,
+      verify: ver,
+      writes: issue.writes.slice(0, maxWrites),
+    };
+  };
+  for (const [summaryMax, count, evMax, verMax, maxWrites] of [
+    [2048, 16, 256, 160, 8],
+    [1024, 16, 128, 96, 4],
+    [512, 8, 96, 64, 2],
+  ] as const) {
+    const projected = {
+      approved: verdict.approved,
+      summary: diagnosticText(cleanSummary, summaryMax),
+      blockingIssues: cleanIssues
+        .slice(0, count)
+        .map((issue) => compactIssue(issue, evMax, verMax, maxWrites)),
+      ...(cleanClosed?.length ? { closedFamilies: cleanClosed } : {}),
+      ...(cleanPending?.length
+        ? {
+            pendingBrowser: cleanPending
+              .slice(0, 16)
+              .map((item) => diagnosticText(item, 128)),
+          }
+        : {}),
+    };
+    try {
+      return { text: canonicalJson(projected, 16384), truncated: true };
+    } catch {
+      /* Retry with tighter field caps until within 16 KiB. */
+    }
+  }
   return {
-    // At most 6KiB of fields; even JSON escaping fits the 16KiB reply allowance.
     text: canonicalJson(
       {
         approved: verdict.approved,
-        summary: diagnosticText(cleanSummary, 2048),
+        summary: diagnosticText(cleanSummary, 256),
         blockingIssues: cleanIssues
-          .slice(0, 16)
-          .map((issue) => diagnosticText(issueText(issue), 256)),
+          .slice(0, 8)
+          .map((issue) => diagnosticText(issueText(issue), 128)),
         ...(cleanClosed?.length ? { closedFamilies: cleanClosed } : {}),
-        ...(cleanPending?.length
-          ? {
-              pendingBrowser: cleanPending
-                .slice(0, 16)
-                .map((item) => diagnosticText(item, 128)),
-            }
-          : {}),
       },
       16384,
     ),
@@ -326,6 +414,7 @@ export const SUBMISSION_TOOLS = [
   "cadence_report",
   "cadence_route",
   "cadence_recovery",
+  "cadence_review",
 ] as const;
 /** The retained result wraps the tool's serialized submission in a JSON
  * envelope: escaping quotes and backslashes can double its bytes, and the

@@ -1113,3 +1113,246 @@ it("scoped allows restoring preserved out-of-scope files to HEAD in an isolated 
     ),
   ).rejects.toThrow(AttemptFailure);
 });
+
+it("serial candidate assignment recovery enforces and widens owned.get(cwd), while locked knowledge recovery refuses widening", async () => {
+  const { store, runner, verifier, live, proposal } = fixture();
+  live.run.scope = ["src/a.ts", "src/b.ts"];
+  const step = {
+    id: "step-fail",
+    kind: "implementation" as const,
+    status: "failed" as const,
+    text: "failed",
+    exitCode: 1,
+    truncated: false,
+  };
+  live.run.steps = [step];
+  runner.evidence = () => "step-fail evidence";
+  const owned = new Map<string, string[]>([[store.cwd, ["src/a.ts"]]]);
+  live.routing.owned = owned;
+
+  // 1. Assignment policy on cwd === candidate reads owned.get(cwd) (not whole run scope)
+  //    and widens owned.get(cwd) on replan.
+  const prompts: string[] = [];
+  runner.worker = async (_l, _c, _id, prompt) => {
+    prompts.push(prompt);
+    return {
+      result: {
+        ...success,
+        outcome: "completed" as const,
+        text: JSON.stringify({
+          action: "continue",
+          level: "replan",
+          cause: "Need helper",
+          evidence: ["step-fail"],
+          strategy: "Add src/c.ts",
+          scope: ["src/c.ts"],
+          work: [
+            {
+              title: "Edit",
+              instructions: "Update",
+              writes: ["src/a.ts", "src/c.ts"],
+            },
+          ],
+        }),
+      },
+      step: { id: "diag-1" } as never,
+      report: null,
+    };
+  };
+  const ports = (
+    verifier as unknown as {
+      recoveryPorts: (
+        l: Live,
+        cwd: string,
+        p: WorkflowProposal,
+        kind?: "implementation" | "knowledge",
+        policy?: { mode: "assignment" | "locked"; read: () => string[] },
+      ) => {
+        diagnose: (
+          f: AttemptFailure,
+          prev: undefined,
+          floor: "repair" | "replan",
+        ) => Promise<{ scope: string[]; level: string }>;
+        record: (r: {
+          stage: string;
+          observation: string;
+          failure: string;
+          decision: unknown;
+        }) => number;
+      };
+    }
+  ).recoveryPorts(live, store.cwd, proposal, "implementation", {
+    mode: "assignment",
+    read: () => owned.get(store.cwd) ?? [],
+  });
+  const dec = await ports.diagnose(
+    new AttemptFailure("failed", ["step-fail"]),
+    undefined,
+    "repair",
+  );
+  expect(prompts[0]).toContain("Current write scope: src/a.ts");
+  expect(prompts[0]).not.toContain("Current write scope: src/a.ts, src/b.ts");
+  ports.record({
+    stage: "a",
+    observation: "obs",
+    failure: "failed",
+    decision: dec,
+  });
+  expect(owned.get(store.cwd)).toEqual(["src/a.ts", "src/c.ts"]);
+  expect(live.run.scope).toContain("src/c.ts");
+
+  // 2. Locked scope policy (Stage 6 knowledge curation) refuses src/ widening.
+  runner.worker = async () => ({
+    result: {
+      ...success,
+      outcome: "completed" as const,
+      text: JSON.stringify({
+        action: "continue",
+        level: "replan",
+        cause: "Try editing source",
+        evidence: ["step-fail"],
+        strategy: "Widen to src/c.ts",
+        scope: ["src/c.ts"],
+        work: [
+          { title: "Edit", instructions: "Edit src", writes: ["src/c.ts"] },
+        ],
+      }),
+    },
+    step: { id: "diag-2" } as never,
+    report: null,
+  });
+  const lockedPorts = (
+    verifier as unknown as {
+      recoveryPorts: (
+        l: Live,
+        cwd: string,
+        p: WorkflowProposal,
+        kind?: "implementation" | "knowledge",
+        policy?: { mode: "assignment" | "locked"; read: () => string[] },
+      ) => {
+        diagnose: (
+          f: AttemptFailure,
+          prev: undefined,
+          floor: "repair" | "replan",
+        ) => Promise<unknown>;
+      };
+    }
+  ).recoveryPorts(live, store.cwd, proposal, "knowledge", {
+    mode: "locked",
+    read: () => [".cadence/project.md", ".cadence/knowledge"],
+  });
+  await expect(
+    lockedPorts.diagnose(
+      new AttemptFailure("failed", ["step-fail"]),
+      undefined,
+      "repair",
+    ),
+  ).rejects.toThrow(/Stage 6 knowledge curation cannot widen write scope/);
+});
+
+it("parallel child recovery refuses TOCTOU sibling claim or candidate drift between diagnose and record", async () => {
+  const { store, runner, verifier, live, proposal } = fixture();
+  const childA = join(store.cwd, "child-a");
+  const childB = join(store.cwd, "child-b");
+  const candidate = join(store.cwd, "candidate");
+  const step = {
+    id: "step-race",
+    kind: "implementation" as const,
+    status: "failed" as const,
+    text: "failed",
+    exitCode: 1,
+    truncated: false,
+  };
+  live.run.steps = [step];
+  runner.evidence = () => "step-race evidence";
+  const owned = new Map<string, string[]>([
+    [childA, ["src/a.ts"]],
+    [childB, ["src/b.ts"]],
+  ]);
+  live.routing.owned = owned;
+  const view = {
+    worktreeRoot: candidate,
+    workspace: { head: "1".repeat(40), state: "ready" },
+    artifacts: [{ id: "a", path: childA, base: "1".repeat(40) }],
+  };
+  (live as unknown as Record<string, unknown>).delivery = {
+    view,
+    confirmedLinks: () => [],
+  };
+  runner.worker = async () => ({
+    result: {
+      ...success,
+      outcome: "completed" as const,
+      text: JSON.stringify({
+        action: "continue",
+        level: "replan",
+        cause: "Claim shared",
+        evidence: ["step-race"],
+        strategy: "Add src/shared.ts",
+        scope: ["src/shared.ts"],
+        work: [
+          {
+            title: "Edit",
+            instructions: "Edit shared",
+            writes: ["src/shared.ts"],
+          },
+        ],
+      }),
+    },
+    step: { id: "diag-race" } as never,
+    report: null,
+  });
+  const ports = (
+    verifier as unknown as {
+      recoveryPorts: (
+        l: Live,
+        cwd: string,
+        p: WorkflowProposal,
+        kind?: "implementation" | "knowledge",
+        policy?: { mode: "assignment" | "locked"; read: () => string[] },
+      ) => {
+        diagnose: (
+          f: AttemptFailure,
+          prev: undefined,
+          floor: "repair" | "replan",
+        ) => Promise<unknown>;
+        record: (r: {
+          stage: string;
+          observation: string;
+          failure: string;
+          decision: unknown;
+        }) => number;
+      };
+    }
+  ).recoveryPorts(live, childA, proposal, "implementation", {
+    mode: "assignment",
+    read: () => owned.get(childA) ?? [],
+  });
+  const dec = await ports.diagnose(
+    new AttemptFailure("failed", ["step-race"]),
+    undefined,
+    "repair",
+  );
+  // Sibling claims src/shared.ts before record() mutates owned -> refused!
+  owned.get(childB)?.push("src/shared.ts");
+  expect(() =>
+    ports.record({
+      stage: "a",
+      observation: "obs",
+      failure: "failed",
+      decision: dec,
+    }),
+  ).toThrow(/claimed these paths before recording/);
+
+  // Reset sibling claim; candidate HEAD advances before record() -> refused!
+  owned.set(childB, ["src/b.ts"]);
+  view.workspace.head = "2".repeat(40);
+  expect(() =>
+    ports.record({
+      stage: "a",
+      observation: "obs",
+      failure: "failed",
+      decision: dec,
+    }),
+  ).toThrow(/integrated into the combined candidate before recording/);
+});

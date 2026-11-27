@@ -309,6 +309,7 @@ export class WorkflowRunner {
     version: ChoiceVersion,
     roots: string[] | undefined,
     kind: WorkflowStep["kind"],
+    stepLabel?: string,
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
@@ -425,7 +426,7 @@ export class WorkflowRunner {
       prompt: text(prompt, 32768, true),
       handoff: { graphRevision: 1, inputs: [] },
     });
-    const step = this.step(live, id, kind, childRunId);
+    const step = this.step(live, stepLabel ?? id, kind, childRunId);
     const current = () => {
       try {
         this.store.assertRunning(live);
@@ -613,6 +614,10 @@ export class WorkflowRunner {
               ...credentials,
             ])
           : undefined;
+      const reviewSubmitted =
+        completed.outcome === "completed" && kind === "review"
+          ? recorder.submission("cadence_review")
+          : undefined;
       if (completed.outcome === "completed") {
         // The runner's preview may cut through an owner literal before it is
         // sanitized: use the sanitized complete message, then bound it.
@@ -623,6 +628,11 @@ export class WorkflowRunner {
           // Structured roles never fall back to final prose (or FINAL_UNAVAILABLE):
           // an empty string triggers the caller's missing-submission objection.
           completed.text = structured;
+        } else if (reviewSubmitted !== undefined) {
+          const secrets = [...this.store.secrets(), ...credentials];
+          const review = reviewReport(reviewSubmitted, secrets);
+          completed.text = review.text;
+          completed.truncated ||= review.truncated;
         } else if (selected === undefined) {
           completed.text = report
             ? canonicalJson(report, RECORD_BYTES)
@@ -1501,6 +1511,7 @@ Write only these exact files: ${task.writes.join(", ")} (a declared directory in
     prompt: string,
     version: ChoiceVersion,
     kind: WorkflowStep["kind"] = "implementation",
+    stepLabel?: string,
   ): Promise<WorkflowStep> {
     const fullPrompt = this.boundedPrompt(
       prompt,
@@ -1517,6 +1528,7 @@ Write only these exact files: ${task.writes.join(", ")} (a declared directory in
       version,
       undefined,
       kind,
+      stepLabel,
     );
     this.attemptResult(live, result, step);
     // A blocked attempt may have learned as much as a completed one.
@@ -1535,17 +1547,19 @@ Write only these exact files: ${task.writes.join(", ")} (a declared directory in
         this.store.secrets(),
       );
       this.store.save(live);
+      const canonicalId = id.replace(/^(?:repair|continue-.*)-\d+$/u, "repair");
+      const displayId = stepLabel ?? id;
       if (report?.status === "partial" && report.summary.trim()) {
         throw new PartialAssignment(
           step.id,
           report.summary,
-          `assignment:${id.replace(/^(?:repair|continue-.*)-\d+$/u, "repair")}:partial`,
+          `assignment:${canonicalId}:partial`,
         );
       }
       throw new AttemptFailure(
-        `${id}: ${step.text}`,
+        `${displayId}: ${step.text}`,
         [step.id],
-        `assignment:${id.replace(/^(?:repair|continue-.*)-\d+$/u, "repair")}:${report?.status ?? "invalid-report"}`,
+        `assignment:${canonicalId}:${report?.status ?? "invalid-report"}`,
       );
     }
     step.text = diagnosticText(report.summary, 1024, this.store.secrets());

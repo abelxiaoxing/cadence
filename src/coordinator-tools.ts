@@ -173,7 +173,7 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
   path: Type.Optional(
     Type.String({
       description:
-        "One checkout-relative document, or the exact project source file containing a known fact.",
+        "One checkout-relative document (.cadence/knowledge/*.md, AGENTS.md, docs/, package.json) or one exact source file for a single known literal.",
     }),
   ),
   section: Type.Optional(
@@ -184,7 +184,7 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
   match: Type.Optional(
     Type.String({
       description:
-        "A literal on a line of this source file (such as a token, assertion or build script). Return matching line numbers with short previews and context at the first occurrence, without a research worker.",
+        "A literal on a line of this file (e.g. a build script or constant). Do not use repeated match calls to read source/test files piece-by-piece — use one cadence_research call or leave file details to Stage 2 route planning.",
     }),
   ),
   investigation: Type.Optional(

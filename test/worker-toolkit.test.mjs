@@ -46,7 +46,9 @@ it.each(["research", "diagnosis", "review"])(
     expect(kit.sessionOptions.tools).toEqual(
       purpose === "diagnosis"
         ? ["read", "grep", "find", "ls", "cadence_recovery"]
-        : ["read", "grep", "find", "ls"],
+        : purpose === "review"
+          ? ["read", "grep", "find", "ls", "cadence_review"]
+          : ["read", "grep", "find", "ls"],
     );
     expect(kit.sessionOptions.cwd).toBe(root);
     expect(kit.sessionOptions.tools).toEqual(
@@ -495,7 +497,7 @@ it("configured implementation tools never grant writes to independent readonly w
   const root = await mkdtemp(join(tmpdir(), "pi-readonly-selection-"));
   const runtime = fixtureRuntime({ defaultTools: ["read", "bash", "write"] });
   const kit = toolkit("review", root, { runtime });
-  expect(kit.sessionOptions.tools).toEqual(["read"]);
+  expect(kit.sessionOptions.tools).toEqual(["read", "cadence_review"]);
   expect(() =>
     toolkit("research", root, {
       runtime: { ...runtime, tools: { ...runtime.tools, readonly: ["bash"] } },

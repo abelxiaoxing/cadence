@@ -29,12 +29,14 @@ Do not mutate Git, install software, copy profiles or credentials, delete consum
 A local-delivery agreement authorizes the service to commit and integrate; those are the owner's actions, not this editing assignment's.
 Leave your changes uncommitted and unstaged, then submit `cadence_report`; do not run `git add`, `commit`, `reset`, `cherry-pick` or other Git mutations even when the plan discusses commit scope or delivery commits.
 The owner checks that its recorded HEAD is unchanged before it creates and verifies the candidate commit; a worker-created commit cannot be adopted as delivery.
-Run checks through the checkout's existing package scripts or explicit installed executables.
+Run checks through the checkout's existing package scripts or explicit installed executables (inspect `package.json` scripts rather than guessing a test runner such as `bun test` in a Vitest repo).
 Do not use package runners such as `bunx`, `bun x`, `npx` or `pnpm dlx`: after changing to a scratch directory they may fetch a missing tool into a shared cache, even when the checkout already has it installed.
 Verify the local executable exists and keep its absolute path when a command must change directories; report missing dependencies to the owner instead of fetching them.
-Preserve each check's actual exit status and file coverage; piping output through `tail` or finding no test files does not establish success.
+Pass a reasonable `timeout` parameter on exploratory or focused test `bash` calls so a hung child process cannot stall the assignment indefinitely.
+Preserve each check's actual exit status and file coverage; piping output through `head` or `tail` or finding no test files can hang or mask failures and does not establish success.
 Run a check as its own command, without a following `echo $?` or output-filter pipeline that replaces its exit status.
 If retaining output, redirect that command to a unique file under `TMPDIR` and inspect the file in a separate tool call; the original check must still return its own exit status.
+Before calling `cadence_report`, run the repository's local formatter/linter (e.g. `node_modules/.bin/biome check` when present) on every file you edited so formatting or import-order issues do not fail combined verification.
 Do not spawn workers or retry the whole work session.
 The service owns delegation and recovery.
 A detached assignment worktree is a snapshot, not the combined result: completed sibling outputs and later build outputs may be absent here.

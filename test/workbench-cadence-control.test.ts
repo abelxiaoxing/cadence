@@ -1736,16 +1736,28 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
     LIMITS.publicRequestBytes,
   );
 
-  // Tight context budget clips route table safely without throwing or breaking UTF-8.
+  // Tight context budget clips route table safely without throwing or breaking UTF-8,
+  // independent of ambient TMPDIR path length (e.g. inside Cadence RunEnvironment).
+  const withoutRouteBytes = Buffer.byteLength(
+    buildCoordinatorContext({
+      execution: { cwd, checkoutRoot: cwd },
+      runs: [randomUUID()],
+      proposal: null,
+      projectRoot: join(cwd, "no-cadence-subdir"),
+      secrets: [],
+    }),
+    "utf8",
+  );
+  const tightLimit = Math.max(900, withoutRouteBytes + 320);
   const tight = buildCoordinatorContext({
     execution: { cwd, checkoutRoot: cwd },
     runs: [randomUUID()],
     proposal: null,
     projectRoot: cwd,
     secrets: [],
-    maxBytes: 900,
+    maxBytes: tightLimit,
   });
-  expect(Buffer.byteLength(tight, "utf8")).toBeLessThanOrEqual(900);
+  expect(Buffer.byteLength(tight, "utf8")).toBeLessThanOrEqual(tightLimit);
   expect(tight).toContain("[Route table truncated to context budget.]");
   expect(tight).not.toContain("\uFFFD");
 });

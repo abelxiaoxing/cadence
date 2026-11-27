@@ -350,7 +350,7 @@ export class WorkflowPlanner {
             live,
             cwd,
             p,
-            `continue-${task.id}-${handoff.revision}`,
+            task.id,
             this.runner.assignmentContinuation(
               live,
               task,
@@ -360,6 +360,9 @@ export class WorkflowPlanner {
               allowed,
             ),
             allowed,
+            "implementation",
+            undefined,
+            `continue-${task.id}-${handoff.revision}`,
           );
         },
         scope: () => owned.get(cwd) ?? task.writes,
@@ -499,6 +502,17 @@ export class WorkflowPlanner {
           delivery.applied(child, picked);
           await delivery.pinCheckpoint(picked, "dev", git, integration);
         },
+      );
+    else if (delivery.resources?.mutate)
+      await delivery.resources.mutate(
+        delivery.view.binding.target.repository,
+        live.abort.signal,
+        async () => {
+          delivery.applied(child, await delivery.assertTip());
+        },
+        () =>
+          this.store.o.owner.state === "idle" ||
+          this.store.o.owner.state === "stopping",
       );
     else delivery.applied(child, await delivery.assertTip());
     await delivery.removeChild(

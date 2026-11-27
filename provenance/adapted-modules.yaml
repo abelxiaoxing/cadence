@@ -4,13 +4,13 @@
 agents:
   - path: agents/design-explorer.md
     role: design-explorer
-    sha256: 22ff724700efcae2b3c27330c1be93eb6595650c8fffedc00e580b486fe1d8a1
+    sha256: 33170b060e9720979763a813c567a6b79db4c3940df6806e49803b064a406a11
   - path: agents/diagnosis-worker.md
     role: diagnosis-worker
     sha256: 6341010f09c7a2d9c7de51b50d265f9c7200be9cce0edb63375335589cca8fad
   - path: agents/implementation-worker.md
     role: implementation-worker
-    sha256: 06f52fdd56c176ef3835c4849b6e6ab73c91d122356428977d7197c966644e7a
+    sha256: cf5a16bfd672764d31380f18bda46b33926e74610672d609fec8ce6b845780a0
   - path: agents/route-planner.md
     role: route-planner
     sha256: 72fd9edfb8a935e8bc9b8cf423287ee7b5000565e5a7e126ae306b9dba9adffc

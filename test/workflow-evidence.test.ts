@@ -174,3 +174,27 @@ it("retained results without context explicitly report it unrecorded instead of 
     "No permission to inspect private records or invent missing prerequisites",
   );
 });
+
+it("failure-focused evidence preserves verify-gate ✗ lint diagnostics amidst verbose passing output", () => {
+  const f = fixture(),
+    step = f.step({ id: `check-verify-${randomUUID()}` });
+  const filler = Array.from(
+    { length: 120 },
+    (_, i) => `warning line ${i} ${"w".repeat(60)}`,
+  ).join("\n");
+  f.record(step, {
+    output: [
+      "✓ types (1200ms)",
+      filler,
+      "✗ lint (1400ms)",
+      "test/service-private-files.test.ts:1:1 lint/correctness/organizeImports",
+      "Found 1 error.",
+      filler,
+      "verify FAILED: lint",
+    ].join("\n"),
+  });
+  const text = f.evidence([step]);
+  expect(text).toContain("✗ lint");
+  expect(text).toContain("organizeImports");
+  expect(text).toContain("Found 1 error.");
+});

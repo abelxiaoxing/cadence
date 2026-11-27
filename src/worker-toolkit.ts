@@ -27,6 +27,7 @@ import type { WorkerWorkspace } from "./worker-workspace.ts";
 const SUBMISSION: Partial<Record<Purpose, string>> = Object.freeze({
   plan: "cadence_route",
   diagnosis: "cadence_recovery",
+  review: "cadence_review",
 });
 
 export interface WorkerToolkitOptions {
@@ -328,6 +329,15 @@ export const SUBMISSION_LIMITS = Object.freeze({
   strategy: 4096,
   deviationField: 4096,
   recoveryBytes: 32768,
+  reviewSummary: 8192,
+  reviewIssues: 32,
+  reviewEvidence: 4096,
+  reviewVerify: 2048,
+  reviewSource: 128,
+  reviewFamilySummary: 256,
+  reviewClosedFamilies: 64,
+  reviewPendingBrowser: 32,
+  reviewBytes: 32768,
 });
 
 const ID = Type.String({
@@ -642,6 +652,101 @@ export const RECOVERY_PARAMETERS = Type.Object(
   { additionalProperties: false },
 );
 
+export const REVIEW_PARAMETERS = Type.Object(
+  {
+    approved: Type.Boolean({
+      description:
+        "True only when every agreed requirement, decision and acceptance check holds with zero blocking issues.",
+    }),
+    summary: Type.String({
+      minLength: 1,
+      maxLength: SUBMISSION_LIMITS.reviewSummary,
+      description:
+        "Concise summary of verified evidence, non-blocking notes, or why the candidate is rejected.",
+    }),
+    blockingIssues: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            id: ID,
+            source: Type.Optional(
+              Type.String({
+                minLength: 1,
+                maxLength: SUBMISSION_LIMITS.reviewSource,
+                description:
+                  "Acceptance item or invariant this finding violates (e.g. AC-1).",
+              }),
+            ),
+            family: Type.Optional(
+              Type.String({
+                pattern: "^(?:new|F[0-9]{2,4})$",
+                description:
+                  'Existing ledger family ID (e.g. "F01") or "new" for a newly found behavior family.',
+              }),
+            ),
+            familySummary: Type.Optional(
+              Type.String({
+                minLength: 1,
+                maxLength: SUBMISSION_LIMITS.reviewFamilySummary,
+                description:
+                  "Short behavior description when reporting a new family.",
+              }),
+            ),
+            evidence: text(
+              SUBMISSION_LIMITS.reviewEvidence,
+              "Which agreed requirement fails, under what condition, and exact file/symbol evidence.",
+            ),
+            verify: text(
+              SUBMISSION_LIMITS.reviewVerify,
+              "Observable closing condition that proves this issue is fixed.",
+            ),
+            writes: Type.Optional(
+              Type.Array(PATH, {
+                maxItems: SUBMISSION_LIMITS.writes,
+                description:
+                  "Checkout-relative starting file hints for repair; empty [] when unclear.",
+              }),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          maxItems: SUBMISSION_LIMITS.reviewIssues,
+          description:
+            "Blocking agreement violations only. Must be empty when approved is true.",
+        },
+      ),
+    ),
+    closedFamilies: Type.Optional(
+      Type.Array(
+        Type.String({
+          pattern: "^F[0-9]{2,4}$",
+          description: "Previously open ledger family ID confirmed fixed.",
+        }),
+        {
+          maxItems: SUBMISSION_LIMITS.reviewClosedFamilies,
+          description:
+            "Previously open family IDs verified fixed in this round.",
+        },
+      ),
+    ),
+    pendingBrowser: Type.Optional(
+      Type.Array(
+        Type.String({
+          minLength: 1,
+          maxLength: 256,
+        }),
+        {
+          maxItems: SUBMISSION_LIMITS.reviewPendingBrowser,
+          description:
+            "Pre-review only: behaviors awaiting real heavy/browser verification.",
+        },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
 const only = (
   input: Record<string, unknown>,
   label: string,
@@ -946,6 +1051,191 @@ export function prepareRecoveryArguments(input: unknown): unknown {
   if (isRecord(out.deviation))
     out.deviation = omitNullishKeys(out.deviation, ["waives"]);
   return out;
+}
+
+export function prepareReviewArguments(input: unknown): unknown {
+  if (!isRecord(input)) return input;
+  const out = omitNullishKeys(input, [
+    "blockingIssues",
+    "closedFamilies",
+    "pendingBrowser",
+  ]);
+  if (Array.isArray(out.blockingIssues))
+    out.blockingIssues = out.blockingIssues.map((entry) => {
+      if (!isRecord(entry)) return entry;
+      const clean: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(entry)) {
+        if (
+          ["source", "family", "familySummary"].includes(key) &&
+          (value === null ||
+            value === undefined ||
+            (typeof value === "string" && !value.trim()))
+        )
+          continue;
+        if (key === "writes" && (value === null || value === undefined)) {
+          clean.writes = [];
+          continue;
+        }
+        clean[key] = value;
+      }
+      if (!("writes" in clean)) clean.writes = [];
+      return clean;
+    });
+  return out;
+}
+
+const REVIEW_FAMILY_PATTERN = /^(?:new|F[0-9]{2,4})$/u;
+const REVIEW_CLOSED_FAMILY_PATTERN = /^F[0-9]{2,4}$/u;
+
+/** The review verdict as the owner will decode it, or a field-named error. */
+export function reviewSubmission(input: unknown): Record<string, unknown> {
+  const normalized = prepareReviewArguments(input);
+  if (!isRecord(normalized)) throw shapeError("review", "expected one object");
+  only(normalized, "review", [
+    "approved",
+    "summary",
+    "blockingIssues",
+    "closedFamilies",
+    "pendingBrowser",
+  ]);
+  if (typeof normalized.approved !== "boolean")
+    throw shapeError("review.approved", "must be true or false");
+  boundedText(
+    normalized.summary,
+    "review.summary",
+    SUBMISSION_LIMITS.reviewSummary,
+  );
+  const rawIssues = normalized.blockingIssues ?? [];
+  if (!Array.isArray(rawIssues))
+    throw shapeError("review.blockingIssues", "must be a list");
+  if (rawIssues.length > SUBMISSION_LIMITS.reviewIssues)
+    throw shapeError(
+      "review.blockingIssues",
+      `at most ${SUBMISSION_LIMITS.reviewIssues} issues`,
+    );
+  const blockingIssues = rawIssues.map((entry, i) => {
+    const label = `review.blockingIssues[${i}]`;
+    if (!isRecord(entry)) throw shapeError(label, "expected an object");
+    only(entry, label, [
+      "id",
+      "source",
+      "family",
+      "familySummary",
+      "evidence",
+      "verify",
+      "writes",
+    ]);
+    const id = checkTaskId(entry.id, `${label}.id`);
+    const evidence = boundedText(
+      entry.evidence,
+      `${label}.evidence`,
+      SUBMISSION_LIMITS.reviewEvidence,
+    );
+    const verify = boundedText(
+      entry.verify,
+      `${label}.verify`,
+      SUBMISSION_LIMITS.reviewVerify,
+    );
+    const rawWrites = entry.writes ?? [];
+    if (!Array.isArray(rawWrites))
+      throw shapeError(`${label}.writes`, "must be a list of paths");
+    if (rawWrites.length > SUBMISSION_LIMITS.writes)
+      throw shapeError(
+        `${label}.writes`,
+        `at most ${SUBMISSION_LIMITS.writes} paths`,
+      );
+    const writes = rawWrites.map((p, j) =>
+      checkRepoPath(p, `${label}.writes[${j}]`),
+    );
+    const source =
+      entry.source === undefined
+        ? undefined
+        : boundedText(
+            entry.source,
+            `${label}.source`,
+            SUBMISSION_LIMITS.reviewSource,
+          );
+    let family: string | undefined;
+    if (entry.family !== undefined) {
+      if (
+        typeof entry.family !== "string" ||
+        !REVIEW_FAMILY_PATTERN.test(entry.family)
+      )
+        throw shapeError(
+          `${label}.family`,
+          'must be an existing family ID (e.g. "F01") or "new"',
+        );
+      family = entry.family;
+    }
+    const familySummary =
+      entry.familySummary === undefined
+        ? undefined
+        : boundedText(
+            entry.familySummary,
+            `${label}.familySummary`,
+            SUBMISSION_LIMITS.reviewFamilySummary,
+          );
+    return {
+      id,
+      ...(source !== undefined ? { source } : {}),
+      ...(family !== undefined ? { family } : {}),
+      ...(familySummary !== undefined ? { familySummary } : {}),
+      evidence,
+      verify,
+      writes,
+    };
+  });
+  if (normalized.approved && blockingIssues.length > 0)
+    throw shapeError(
+      "review.approved",
+      "cannot be true while blockingIssues is non-empty; set approved to false or remove non-blocking items",
+    );
+  let closedFamilies: string[] | undefined;
+  if (normalized.closedFamilies !== undefined) {
+    if (!Array.isArray(normalized.closedFamilies))
+      throw shapeError("review.closedFamilies", "must be a list");
+    if (
+      normalized.closedFamilies.length > SUBMISSION_LIMITS.reviewClosedFamilies
+    )
+      throw shapeError(
+        "review.closedFamilies",
+        `at most ${SUBMISSION_LIMITS.reviewClosedFamilies} family IDs`,
+      );
+    closedFamilies = [
+      ...new Set(
+        normalized.closedFamilies.map((id, i) => {
+          if (typeof id !== "string" || !REVIEW_CLOSED_FAMILY_PATTERN.test(id))
+            throw shapeError(
+              `review.closedFamilies[${i}]`,
+              'must be an existing family ID such as "F01"',
+            );
+          return id;
+        }),
+      ),
+    ];
+  }
+  let pendingBrowser: string[] | undefined;
+  if (normalized.pendingBrowser !== undefined) {
+    if (!Array.isArray(normalized.pendingBrowser))
+      throw shapeError("review.pendingBrowser", "must be a list");
+    if (
+      normalized.pendingBrowser.length > SUBMISSION_LIMITS.reviewPendingBrowser
+    )
+      throw shapeError(
+        "review.pendingBrowser",
+        `at most ${SUBMISSION_LIMITS.reviewPendingBrowser} items`,
+      );
+    pendingBrowser = normalized.pendingBrowser.map((item, i) =>
+      boundedText(item, `review.pendingBrowser[${i}]`, 256),
+    );
+  }
+  return {
+    approved: normalized.approved,
+    summary: normalized.summary,
+    blockingIssues,
+    ...(closedFamilies !== undefined ? { closedFamilies } : {}),
+    ...(pendingBrowser !== undefined ? { pendingBrowser } : {}),
+  };
 }
 
 /** The route plan as the owner will decode it, or a field-named error. */
@@ -1283,6 +1573,35 @@ export function createSubmissionTools(
         );
         return {
           content: [{ type: "text", text: "Recovery decision submitted." }],
+          details: JSON.parse(text),
+        };
+      },
+    } as ToolDefinition,
+    {
+      name: "cadence_review",
+      label: "Submit the automatic review verdict",
+      description:
+        "Submit the automatic Agent review verdict once, after inspecting the candidate diff, agreed acceptance and check evidence. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
+      parameters: REVIEW_PARAMETERS,
+      prepareArguments: prepareReviewArguments,
+      async execute(_id, input) {
+        const prepared = prepareReviewArguments(input);
+        if (
+          Buffer.byteLength(JSON.stringify(prepared)) >
+          SUBMISSION_LIMITS.reviewBytes
+        )
+          throw shapeError(
+            "review",
+            `the submission exceeds ${SUBMISSION_LIMITS.reviewBytes} bytes; keep evidence concise and cite files instead of pasting large excerpts`,
+          );
+        const text = serialize(
+          reviewSubmission(prepared),
+          "review",
+          SUBMISSION_LIMITS.reviewBytes,
+          secrets,
+        );
+        return {
+          content: [{ type: "text", text: "Review verdict submitted." }],
           details: JSON.parse(text),
         };
       },

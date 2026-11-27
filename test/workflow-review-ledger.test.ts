@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
-import { AttemptFailure } from "../src/service/workflow-controller.ts";
+import {
+  AttemptFailure,
+  type RecoveryDecision,
+  type RecoveryLevel,
+  VerificationGate,
+} from "../src/service/workflow-controller.ts";
 import { reviewReport, reviewVerdict } from "../src/service/workflow-report.ts";
 import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
 import type { Live } from "../src/service/workflows/types.ts";
@@ -458,4 +463,273 @@ it("settleAttempt allows check timeout recovery ONLY when POSIX process group is
   expect(caught).toBeInstanceOf(AttemptFailure);
   expect((caught as AttemptFailure).escalateTo).toBe("replan");
   expect(timeoutErr).toBeDefined();
+});
+
+it("VerificationGate preserves outer replan level when a mid-batch repair item fails and recovers at repair level", async () => {
+  const completedLevels: RecoveryLevel[] = [];
+  let gateCalls = 0;
+  let execCalls = 0;
+  let diagCalls = 0;
+  const gate = new VerificationGate({
+    assertRunning() {},
+    observe: async () => `obs-${execCalls}`,
+    diagnose: async (failure, _prev, floor): Promise<RecoveryDecision> => {
+      diagCalls++;
+      if (diagCalls === 1) {
+        expect(floor).toBe("replan");
+        return {
+          action: "continue",
+          level: "replan",
+          cause: "Architectural review escalation",
+          evidence: failure.steps,
+          strategy: "Two-step replan",
+          work: [
+            { title: "Step 1", instructions: "Do 1", writes: ["src/a.ts"] },
+            { title: "Step 2", instructions: "Do 2", writes: ["src/b.ts"] },
+          ],
+          scope: [],
+          route: null,
+          deviation: null,
+          blocker: null,
+        };
+      }
+      // Mid-batch failure recovered at lower "repair" level.
+      return {
+        action: "continue",
+        level: "repair",
+        cause: "Minor typo during step 1",
+        evidence: failure.steps,
+        strategy: "Fix typo",
+        work: [
+          { title: "Fix typo", instructions: "Fix", writes: ["src/a.ts"] },
+        ],
+        scope: [],
+        route: null,
+        deviation: null,
+        blocker: null,
+      };
+    },
+    record: () => diagCalls,
+    execute: async () => {
+      execCalls++;
+      if (execCalls === 1)
+        throw new AttemptFailure("Mid-batch failure", ["repair-1"], "typo");
+    },
+    onRepairBatchComplete: (level) => completedLevels.push(level),
+  });
+  await gate.verify("verification", async () => {
+    gateCalls++;
+    if (gateCalls === 1)
+      throw new AttemptFailure(
+        "Review escalated",
+        ["review-1"],
+        "review:F01",
+        "replan",
+      );
+  });
+  expect(completedLevels).toEqual(["replan"]);
+});
+
+it("reviewVerdict parses fenced and brace-heavy verdicts with optional nulls/blanks, and reviewReport keeps structured issues within 16 KiB", () => {
+  // Fenced verdict + >64 interior '{' inside blockingIssues + optional null/blank fields.
+  const braceyEvidence = Array.from(
+    { length: 70 },
+    (_, i) => `fn${i}() { return ${i}; }`,
+  ).join(" ");
+  const fenced = `Here is the verdict:\n\`\`\`json\n${JSON.stringify({
+    approved: false,
+    summary: "Brace-heavy review",
+    blockingIssues: [
+      {
+        id: "brace-heavy",
+        source: "",
+        family: null,
+        familySummary: "  ",
+        evidence: braceyEvidence,
+        verify: "Check braces",
+        writes: null,
+      },
+    ],
+    closedFamilies: null,
+    pendingBrowser: null,
+  })}\n\`\`\`\nDone.`;
+  const parsed = reviewVerdict(fenced);
+  expect(parsed).toMatchObject({
+    approved: false,
+    summary: "Brace-heavy review",
+    blockingIssues: [
+      {
+        id: "brace-heavy",
+        writes: [],
+      },
+    ],
+  });
+  expect(
+    (parsed?.blockingIssues[0] as { family?: string } | undefined)?.family,
+  ).toBeUndefined();
+
+  // Still refuses 64+ separate non-verdict JSON objects in prose.
+  const manySeparate = `${Array.from({ length: 65 }, () => '{"a":1}').join(" ")} {"approved":true,"summary":"late","blockingIssues":[]}`;
+  expect(reviewVerdict(manySeparate)).toBeNull();
+
+  // Oversize (>16 KiB) reviewReport preserves structured ReviewIssue objects (id/family/source/writes) within 16 KiB.
+  const oversize = reviewReport(
+    JSON.stringify({
+      approved: false,
+      summary: "Large review payload",
+      blockingIssues: Array.from({ length: 12 }, (_, i) => ({
+        id: `issue-${i}`,
+        source: `AC-${i + 1}`,
+        family: i === 0 ? "F01" : "new",
+        familySummary: `Family summary ${i}`,
+        evidence: `Detailed evidence ${i}: ${"x".repeat(1600)}`,
+        verify: `Verify ${i}: ${"y".repeat(400)}`,
+        writes: [`src/file-${i}.ts`],
+      })),
+    }),
+    [],
+  );
+  expect(Buffer.byteLength(oversize.text)).toBeLessThanOrEqual(16384);
+  const kept = reviewVerdict(oversize.text);
+  expect(kept).not.toBeNull();
+  expect(kept?.blockingIssues).toHaveLength(12);
+  for (let i = 0; i < 12; i++) {
+    const entry = kept?.blockingIssues[i] as {
+      id: string;
+      source?: string;
+      family?: string;
+      writes: string[];
+    };
+    expect(entry.id).toBe(`issue-${i}`);
+    expect(entry.source).toBe(`AC-${i + 1}`);
+    expect(entry.family).toBe(i === 0 ? "F01" : "new");
+    expect(entry.writes).toEqual([`src/file-${i}.ts`]);
+  }
+});
+
+it("diagnose omits ARCHITECTURAL REPLAN REQUIRED brief when floor is repair (Round-1 review rejection)", async () => {
+  const { store, runner, verifier } = createWorkflowStack({
+    cwd: "/fixture",
+    root: "/fixture/state",
+    o: { owner: { state: "idle" }, secrets: () => [] },
+  });
+  store.save = () => {};
+  const ledger = new ReviewLedger();
+  ledger.recordReview({
+    approved: false,
+    blockers: [
+      issue("r1-bug", { source: "AC-1", family: "new", familySummary: "Bug" }),
+    ],
+    candidate: "1".repeat(40),
+    reviewStep: "review-1",
+  });
+  const step = {
+    id: "review-1",
+    kind: "review" as const,
+    status: "failed" as const,
+    text: "rejected",
+    exitCode: 0,
+    truncated: false,
+  };
+  const live = {
+    abort: new AbortController(),
+    ...livePhases({
+      verification: {
+        reviewLedger: ledger,
+        pendingReviewFamilies: ["F01"],
+      },
+    }),
+    run: {
+      id: randomUUID(),
+      phase: "verifying",
+      steps: [step],
+      scope: ["src/a.ts"],
+      notice: "",
+    },
+  } as unknown as Live;
+  runner.evidence = () => "review-1 evidence";
+  const prompts: string[] = [];
+  runner.worker = async (_l, _c, _id, prompt) => {
+    prompts.push(prompt);
+    return {
+      result: {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: JSON.stringify({
+          action: "continue",
+          level: "repair",
+          cause: "Fix r1-bug",
+          evidence: ["review-1"],
+          strategy: "Patch src/a.ts",
+          work: [{ title: "Fix", instructions: "Patch", writes: ["src/a.ts"] }],
+        }),
+        output: "",
+        truncated: false,
+      },
+      step: { id: "diagnose-1" } as never,
+      report: null,
+    };
+  };
+  const ports = (
+    verifier as unknown as {
+      recoveryPorts: (
+        l: Live,
+        cwd: string,
+        p: WorkflowProposal,
+      ) => {
+        diagnose: (
+          f: AttemptFailure,
+          prev: undefined,
+          floor: RecoveryLevel,
+        ) => Promise<RecoveryDecision>;
+      };
+    }
+  ).recoveryPorts(live, "/fixture", {
+    plan: plan(),
+    model: {},
+  } as unknown as WorkflowProposal);
+
+  await ports.diagnose(
+    new AttemptFailure("Review rejected", ["review-1"], "review"),
+    undefined,
+    "repair",
+  );
+  expect(prompts[0]).not.toContain("ARCHITECTURAL REPLAN REQUIRED");
+
+  // When escalated to floor "replan", briefForReplan IS included.
+  runner.worker = async (_l, _c, _id, prompt) => {
+    prompts.push(prompt);
+    return {
+      result: {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: JSON.stringify({
+          action: "continue",
+          level: "replan",
+          cause: "Repeated r1-bug",
+          evidence: ["review-1"],
+          strategy: "Different design",
+          work: [
+            { title: "Replan", instructions: "Redo", writes: ["src/a.ts"] },
+          ],
+        }),
+        output: "",
+        truncated: false,
+      },
+      step: { id: "diagnose-2" } as never,
+      report: null,
+    };
+  };
+  await ports.diagnose(
+    new AttemptFailure("Review escalated", ["review-1"], "review", "replan"),
+    undefined,
+    "replan",
+  );
+  expect(prompts[1]).toContain("ARCHITECTURAL REPLAN REQUIRED");
 });

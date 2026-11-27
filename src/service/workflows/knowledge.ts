@@ -17,6 +17,7 @@ import {
 } from "../knowledge-store.ts";
 import { curationInstructions } from "../project-knowledge.ts";
 import {
+  type AssignmentContinuation,
   type AssignmentLifecycle,
   AttemptFailure,
   DirectCheckRepair,
@@ -48,6 +49,8 @@ interface KnowledgeAssignmentPort {
     prompt: string,
     allowed: string[],
     kind?: WorkflowStep["kind"],
+    restoreOnly?: ReadonlySet<string>,
+    stepLabel?: string,
   ): Promise<WorkflowStep>;
 }
 
@@ -94,9 +97,9 @@ export class WorkflowKnowledge {
 
   /** Whether this delivery can carry edits to the knowledge store: a commit
    * cannot deliver ignored paths. Skipped maintenance is said, never silent. */
-  async storeDeliverable(live: Live): Promise<boolean> {
+  async storeDeliverable(live: Live, cwd = this.store.cwd): Promise<boolean> {
     if (!live.delivery) return true;
-    const ignored = await gitRun(this.store.cwd, [
+    const ignored = await gitRun(cwd, [
       "check-ignore",
       "-q",
       "--",
@@ -210,7 +213,7 @@ export class WorkflowKnowledge {
     ];
     const managed =
       (p.plan.version === 3 || p.plan.version === 4 || p.plan.version === 5) &&
-      (await this.storeDeliverable(live));
+      (await this.storeDeliverable(live, cwd));
     if (!documents.length && !managed) return;
     live.knowledge.managed = managed;
     const paths = [...(managed ? KNOWLEDGE_SCOPE : []), ...documents];
@@ -219,7 +222,7 @@ export class WorkflowKnowledge {
       ? this.knowledgeTurn(live, lintKnowledge(cwd, [...live.delivered]))
       : { rotation: null, idle: [] };
     let lastKnowledgeStep = "";
-    const knowledgeBrief = () => {
+    const knowledgeBrief = (continuation?: AssignmentContinuation) => {
       const before = lintKnowledge(cwd, [...live.delivered]);
       const facts = live.verification.c0Checks?.steps.length
         ? live.verification.c0Checks.steps
@@ -244,6 +247,9 @@ export class WorkflowKnowledge {
         history: this.revisionHistory(live),
         deviations: this.store.deviationBrief(live, "work").trim(),
       });
+      const continuationSuffix = continuation
+        ? `\nContinue remaining knowledge curation from prior progress:\n${diagnosticText(continuation.summary, 4096, this.store.secrets())}`
+        : "";
       const reserve =
         Buffer.byteLength(IMPLEMENTATION_REPORT) +
         Buffer.byteLength(this.store.deviationBrief(live, "work")) +
@@ -252,12 +258,14 @@ export class WorkflowKnowledge {
         return this.runner.boundedPrompt(
           lead,
           "",
-          "\nFinal candidate checks and independent review are pending. Base knowledge on the implemented files and their sources.",
+          `\nFinal candidate checks and independent review are pending. Base knowledge on the implemented files and their sources.${continuationSuffix}`,
           PROMPT_BYTES - reserve,
         );
-      const heading = `\n${live.verification.c0Checks?.steps.length ? "Stage 5 behavior check evidence on exact C0 (make zero edits if nothing worth curating was learned):" : "Prior verification evidence (historical):"}\n`;
+      const heading = `\n${live.verification.c0Checks?.steps.length ? (continuation ? "Stage 5 behavior check evidence on exact C0:" : "Stage 5 behavior check evidence on exact C0 (make zero edits if nothing worth curating was learned):") : "Prior verification evidence (historical):"}\n`;
       const budget = this.runner.evidenceBudget(
-        Buffer.byteLength(lead) + Buffer.byteLength(heading),
+        Buffer.byteLength(lead) +
+          Buffer.byteLength(heading) +
+          Buffer.byteLength(continuationSuffix),
         reserve,
         8192,
       );
@@ -266,7 +274,7 @@ export class WorkflowKnowledge {
       return this.runner.boundedPrompt(
         lead,
         ev ? `${heading}${ev}` : "",
-        "",
+        continuationSuffix,
         PROMPT_BYTES - reserve,
       );
     };
@@ -297,10 +305,12 @@ export class WorkflowKnowledge {
             live,
             cwd,
             p,
-            `project-knowledge-${handoff.revision}`,
-            `${knowledgeBrief()}\nContinue remaining knowledge curation from prior progress:\n${handoff.summary}`,
+            "project-knowledge",
+            knowledgeBrief(handoff),
             paths,
             "knowledge",
+            undefined,
+            `project-knowledge-${handoff.revision}`,
           );
           lastKnowledgeStep = step.id;
         },
@@ -310,11 +320,29 @@ export class WorkflowKnowledge {
           const blocking = lintKnowledge(cwd, [
             ...live.delivered,
           ]).findings.filter((f) => f.blocking);
-          if (blocking.length)
-            throw new AttemptFailure(
-              `The knowledge store does not pass its checks; correct it within the budget: ${diagnosticText(blocking.map((f) => `${f.path}: ${f.detail}`).join("; "), 2048, this.store.secrets())}`,
-              lastKnowledgeStep ? [lastKnowledgeStep] : [],
+          if (blocking.length) {
+            const detail = diagnosticText(
+              blocking.map((f) => `${f.path}: ${f.detail}`).join("; "),
+              2048,
+              this.store.secrets(),
             );
+            const latest =
+              [...live.run.steps].reverse().find((s) => s.kind === "knowledge")
+                ?.id ?? lastKnowledgeStep;
+            const stepId =
+              latest ||
+              this.runner.failedStep(
+                live,
+                "knowledge-lint",
+                "knowledge",
+                detail,
+              ).id;
+            throw new AttemptFailure(
+              `The knowledge store does not pass its checks; correct it within the budget: ${detail}`,
+              [stepId],
+              "knowledge:lint",
+            );
+          }
         },
         scope: () => paths,
       },

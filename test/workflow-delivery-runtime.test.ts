@@ -522,7 +522,11 @@ function fixture(
                   title: "Fix remaining behavior",
                   instructions: "Use preserved output",
                   writes: [
-                    mode === "baseline-scope" ? "test/fixture.ts" : "a.txt",
+                    failed.kind === "knowledge"
+                      ? "knowledge.md"
+                      : mode === "baseline-scope"
+                        ? "test/fixture.ts"
+                        : "a.txt",
                   ],
                 },
               ],
@@ -1589,14 +1593,15 @@ it("learn() recovery repairs preserve kind 'knowledge' (shell-free isolation)", 
     version,
     roots,
     kind,
+    stepLabel,
   ) => {
     if (name.startsWith("project-knowledge") || name.startsWith("repair-")) {
-      kinds.push(`${name}:${kind}`);
+      kinds.push(`${stepLabel ?? name}:${kind}`);
       knowledgeAttempts++;
       if (knowledgeAttempts === 1) {
         const step = f.engine.runner.step(
           live,
-          name,
+          stepLabel ?? name,
           kind ?? "knowledge",
           randomUUID(),
         );
@@ -1615,7 +1620,17 @@ it("learn() recovery repairs preserve kind 'knowledge' (shell-free isolation)", 
         return { result, step, report };
       }
     }
-    return origWorker(live, cwd, name, prompt, readonly, version, roots, kind);
+    return origWorker(
+      live,
+      cwd,
+      name,
+      prompt,
+      readonly,
+      version,
+      roots,
+      kind,
+      stepLabel,
+    );
   };
   await f.execute();
   const repairEntries = kinds.filter((k) => k.startsWith("repair-"));
