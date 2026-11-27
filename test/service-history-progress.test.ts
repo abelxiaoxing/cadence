@@ -509,31 +509,39 @@ describe("new-only format3 and private read proof primitive", () => {
       chmodSync(manifest, 0o400);
       chmodSync(f.files.directory, 0o500);
     }
-    // Pin after the deliberately changed permissions, then require stability.
-    const files = HistoryFiles.open(f.c)!,
-      beforeKey = readFileSync(key),
-      beforeFormat = readFileSync(manifest);
-    const beforeKeyStat = lstatSync(key),
-      beforeFormatStat = lstatSync(manifest);
-    const proof = new HistoryReadProof(files),
-      context = {
-        purpose: "search" as const,
-        request: { ...cursor(), storeId: files.format.storeId },
-      };
-    const token = proof.seal(
-      context,
-      Buffer.from("private proof"),
-      new HistoryReadBudget(),
-    );
-    expect(
-      new HistoryReadProof(HistoryFiles.open(f.c)!)
-        .open(context, token, new HistoryReadBudget())
-        .toString(),
-    ).toBe("private proof");
-    expect(readFileSync(key)).toEqual(beforeKey);
-    expect(readFileSync(manifest)).toEqual(beforeFormat);
-    expect(lstatSync(key).mtimeMs).toBe(beforeKeyStat.mtimeMs);
-    expect(lstatSync(manifest).mtimeMs).toBe(beforeFormatStat.mtimeMs);
+    try {
+      // Pin after the deliberately changed permissions, then require stability.
+      const files = HistoryFiles.open(f.c)!,
+        beforeKey = readFileSync(key),
+        beforeFormat = readFileSync(manifest);
+      const beforeKeyStat = lstatSync(key),
+        beforeFormatStat = lstatSync(manifest);
+      const proof = new HistoryReadProof(files),
+        context = {
+          purpose: "search" as const,
+          request: { ...cursor(), storeId: files.format.storeId },
+        };
+      const token = proof.seal(
+        context,
+        Buffer.from("private proof"),
+        new HistoryReadBudget(),
+      );
+      expect(
+        new HistoryReadProof(HistoryFiles.open(f.c)!)
+          .open(context, token, new HistoryReadBudget())
+          .toString(),
+      ).toBe("private proof");
+      expect(readFileSync(key)).toEqual(beforeKey);
+      expect(readFileSync(manifest)).toEqual(beforeFormat);
+      expect(lstatSync(key).mtimeMs).toBe(beforeKeyStat.mtimeMs);
+      expect(lstatSync(manifest).mtimeMs).toBe(beforeFormatStat.mtimeMs);
+    } finally {
+      if (process.platform !== "win32") {
+        chmodSync(f.files.directory, 0o700);
+        chmodSync(key, 0o600);
+        chmodSync(manifest, 0o600);
+      }
+    }
   });
   it.each([
     "same-key",
