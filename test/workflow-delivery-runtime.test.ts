@@ -3,10 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  CheckoutGate,
-  type CheckoutPermit,
-} from "../src/service/checkout-gate.ts";
+import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import type { ExecutionContext } from "../src/service/contracts/models.ts";
 import {
   decodeDeliveryObservation,
@@ -14,19 +11,21 @@ import {
   type WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import { HostCapacity } from "../src/service/host-capacity.ts";
-import {
-  LandingLog,
-  laneKey,
-  MergeQueue,
-  type QueueTurn,
-} from "../src/service/merge-queue.ts";
+import { LandingLog, laneKey, MergeQueue } from "../src/service/merge-queue.ts";
 import type { RepositoryCoordination } from "../src/service/repository-coordination.ts";
 import {
   deliveryObservation,
   WorkflowDelivery,
 } from "../src/service/workflow-delivery.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import { WorkflowRunner } from "../src/service/workflows/runner.ts";
+import type {
+  Landed,
+  Live,
+  Offer,
+  Taken,
+} from "../src/service/workflows/types.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const BRANCH = "refs/heads/main";
 const seam = vi.hoisted(() => ({
@@ -162,7 +161,14 @@ function latch() {
   return { promise, resolve };
 }
 
-function fixture(mode = "pass") {
+function fixture(
+  mode = "pass",
+  shared?: {
+    gate?: CheckoutGate;
+    queue?: MergeQueue<Offer, Taken>;
+    landings?: LandingLog<Landed>;
+  },
+) {
   const root = resolve("/controlled-delivery-fixture"),
     base = "1".repeat(40),
     id = randomUUID(),
@@ -265,7 +271,7 @@ function fixture(mode = "pass") {
   vi.spyOn(delivery, "prepareHome").mockImplementation(() => {});
   const cleanup = vi.spyOn(delivery, "cleanup");
   const owner = { state: "idle" as const, lease: { assert() {} } };
-  const gate = new CheckoutGate(owner);
+  const gate = shared?.gate ?? new CheckoutGate(owner);
   const live = {
     run,
     execution,
@@ -274,32 +280,11 @@ function fixture(mode = "pass") {
     delivered: new Set<string>(),
     notes: [] as string[],
     delivery,
-    rules: undefined as
-      | { from: string; to: string; paths: string[] }
-      | undefined,
-    barrier: undefined as CheckoutPermit | undefined,
-    turn: undefined as QueueTurn | undefined,
-    knowledgeWrote: false,
-    managed: undefined as boolean | undefined,
-    lastReviewedCandidate: undefined as string | undefined,
-    c0Checks: undefined as
-      | {
-          candidate: string;
-          tree: string;
-          source: string;
-          revision: number;
-          scope: string[];
-          steps: unknown[];
-          expected: number;
-          waived: Set<string>;
-        }
-      | undefined,
-    merging: undefined as
-      | { sealed: string; frontier: string; discard?: boolean }
-      | undefined,
-    accepted: undefined as { candidate: string } | undefined,
-    landed: 0,
-  };
+    ...livePhases({
+      knowledge: { wrote: false },
+      landing: { landed: 0 },
+    }),
+  } as unknown as Live;
   let serial = 2,
     implementations = 0,
     candidateChecks = 0,
@@ -308,7 +293,7 @@ function fixture(mode = "pass") {
   const prompts: string[] = [];
   const oid = () => (serial++).toString(16).padStart(40, "0");
   const ok = {
-    outcome: "completed",
+    outcome: "completed" as const,
     closed: true,
     exitCode: 0,
     signal: null,
@@ -330,53 +315,55 @@ function fixture(mode = "pass") {
     seam.trees.get(cwd)!.files.set(path, text);
     seam.trees.get(cwd)!.dirty.add(path);
   };
-  const engine = Object.assign(Object.create(Workflows.prototype), {
+  const o: Record<string, any> = {
+    owner,
+    gate,
+    secrets: () => [],
+    coordination: {
+      files: {
+        read: (path: string) =>
+          records.has(path)
+            ? { bytes: Buffer.from(JSON.stringify(records.get(path))) }
+            : undefined,
+        create: (path: string, body: string) => {
+          records.set(path, body.startsWith("{") ? JSON.parse(body) : body);
+        },
+        replace: (path: string, _expected: unknown, body: string) => {
+          records.set(path, body.startsWith("{") ? JSON.parse(body) : body);
+        },
+      },
+    },
+  };
+  const stack = createWorkflowStack({
     cwd: root,
     root: resolve("/controlled-records"),
     active: new Map([[run.id, live]]),
     hostCapacity: new HostCapacity(),
-    queue: new MergeQueue(),
-    landings: new LandingLog(),
-    // What Git wrote into a conflicting file, as the seam says it did.
-    conflictText: (_cwd: string, path: string) => seam.marked.get(path) ?? "",
-    o: {
-      owner,
-      gate,
-      secrets: () => [],
-      coordination: {
-        files: {
-          read: (path: string) =>
-            records.has(path)
-              ? { bytes: Buffer.from(JSON.stringify(records.get(path))) }
-              : undefined,
-          create: (path: string, body: string) => {
-            records.set(path, body.startsWith("{") ? JSON.parse(body) : body);
-          },
-          replace: (path: string, _expected: unknown, body: string) => {
-            records.set(path, body.startsWith("{") ? JSON.parse(body) : body);
-          },
-        },
-      },
-    },
-    executionCwd: (_live: unknown, cwd: string) => cwd,
-    assertRunning: () => {
-      if (live.abort.signal.aborted) throw new Error("canceled");
-    },
-    save: () => {
-      expect(decodeDeliveryObservation(d)).toEqual(d);
-    },
-    write: (path: string, value: unknown) => records.set(path, value),
+    queue: shared?.queue ?? new MergeQueue<Offer, Taken>(),
+    landings: shared?.landings ?? new LandingLog<Landed>(),
+    o,
   });
-  engine.pause = async () => {
+  const { workflows: engine, store, runner, merge, lander } = stack;
+  // What Git wrote into a conflicting file, as the seam says it did.
+  merge.conflictText = (_cwd: string, path: string) =>
+    seam.marked.get(path) ?? "";
+  store.executionCwd = (_live: Live, cwd: string) => cwd;
+  store.assertRunning = () => {
+    if (live.abort.signal.aborted) throw new Error("canceled");
+  };
+  store.save = () => {
+    expect(decodeDeliveryObservation(d)).toEqual(d);
+  };
+  store.write = (path: string, value: unknown) => {
+    records.set(path, value);
+    return {} as never;
+  };
+  lander.pause = async () => {
     events.push("wait");
     seam.busy = null;
   };
-  engine.run = async (
-    _live: unknown,
-    cwd: string,
-    operation: { git?: string[]; check?: { name: string } },
-  ) => {
-    if (operation.check) {
+  runner.run = async (_live, cwd, operation) => {
+    if ("check" in operation) {
       // Nothing is ever checked in the user's checkout.
       expect(cwd).not.toBe(root);
       candidateChecks++;
@@ -390,7 +377,7 @@ function fixture(mode = "pass") {
         exitCode: failed ? 1 : 0,
       };
     }
-    const args = operation.git!;
+    const args = operation.git;
     const tree = seam.trees.get(cwd)!;
     if (args[0] === "worktree" && args[1] === "add") {
       expect(args).toContain("--detach");
@@ -487,26 +474,29 @@ function fixture(mode = "pass") {
     else expect(args[0]).toBe("add");
     return { ...ok };
   };
-  engine.worker = async (
-    _live: unknown,
-    cwd: string,
-    name: string,
-    prompt: string,
-    readonly: boolean,
-    _version: unknown,
-    _roots: unknown,
-    kind?: string,
+  runner.worker = async (
+    _live,
+    cwd,
+    name,
+    prompt,
+    readonly,
+    _version,
+    _roots,
+    kind,
   ) => {
     expect(cwd).toBe(d.worktreeRoot);
     prompts.push(prompt);
-    const step = engine.step(
+    const step = runner.step(
       live,
       name,
       kind ?? "implementation",
       randomUUID(),
     );
     let text = "",
-      report = null;
+      report: {
+        status: "completed" | "partial" | "blocked";
+        summary: string;
+      } | null = null;
     if (kind === "diagnosis") {
       events.push("diagnosis");
       const failed = [...run.steps]
@@ -541,7 +531,7 @@ function fixture(mode = "pass") {
       events.push("knowledge");
       if (mode !== "zero-edit-learn" && mode !== "tiers") {
         put(cwd, "knowledge.md", "Verified project fact with evidence");
-        live.knowledgeWrote = true;
+        live.knowledge.wrote = true;
       }
       report = { status: "completed", summary: "Curated knowledge" };
     } else if (readonly) {
@@ -590,7 +580,7 @@ function fixture(mode = "pass") {
     }
     if (report) text = JSON.stringify(report);
     const result = { ...ok, text };
-    engine.finishStep(
+    runner.finishStep(
       live,
       step,
       result,
@@ -604,6 +594,8 @@ function fixture(mode = "pass") {
     run,
     d,
     engine,
+    o,
+    gate,
     events,
     records,
     workspaces,
@@ -617,7 +609,7 @@ function fixture(mode = "pass") {
         return await engine.implement(live, p);
       } finally {
         live.barrier?.release();
-        live.turn?.release();
+        live.landing.turn?.release();
       }
     },
     counts: () => ({ implementations, candidateChecks, reviews }),
@@ -704,8 +696,8 @@ it.each([false, true])(
   "reuses only an unchanged accepted verification in its original revision (revised=%s)",
   async (revised) => {
     const f = fixture();
-    const verify = f.engine.verifyAndRepair.bind(f.engine);
-    f.engine.verifyAndRepair = async (...args: unknown[]) => {
+    const verify = f.engine.verifier.verifyAndRepair.bind(f.engine.verifier);
+    f.engine.verifier.verifyAndRepair = async (...args) => {
       await verify(...args);
       const exact = f.run.verification;
       if (revised) f.run.revision = (f.run.revision ?? 0) + 1;
@@ -719,32 +711,34 @@ it.each([false, true])(
 
 it("isolated implementations overlap and optimistic Stage 5 runs while holding neither the checkout nor a landing turn", async () => {
   const first = fixture();
-  const second = fixture();
-  const gate = first.engine.o.gate;
-  second.engine.o.gate = gate;
-  second.engine.queue = first.engine.queue;
-  first.engine.active.set(second.run.id, second.live);
+  const gate = first.gate;
+  const second = fixture("pass", { gate, queue: first.engine.merge.queue });
+  first.engine.store.active.set(second.run.id, second.live);
   const enteredFirst = latch();
   const enteredSecond = latch();
   const finishFirst = latch();
   const finishSecond = latch();
-  const assignments = first.engine.assignments.bind(first.engine);
-  vi.spyOn(first.engine, "assignments").mockImplementation(async () => {
+  const assignments = first.engine.planner.assignments.bind(
+    first.engine.planner,
+  );
+  vi.spyOn(first.engine.planner, "assignments").mockImplementation(async () => {
     enteredFirst.resolve();
     await finishFirst.promise;
-    await assignments(first.live, first.d.worktreeRoot, first.live.proposal);
+    await assignments(first.live, first.d.worktreeRoot, first.live.proposal!);
   });
-  vi.spyOn(second.engine, "assignments").mockImplementation(async () => {
-    enteredSecond.resolve();
-    await finishSecond.promise;
-    throw new Error("second assignment settled unsuccessfully");
-  });
+  vi.spyOn(second.engine.planner, "assignments").mockImplementation(
+    async () => {
+      enteredSecond.resolve();
+      await finishSecond.promise;
+      throw new Error("second assignment settled unsuccessfully");
+    },
+  );
   const a = first.execute();
   let b: Promise<unknown> | undefined;
   try {
     await enteredFirst.promise;
     expect(() => gate.assertQuiescent()).not.toThrow();
-    expect(first.engine.queue.busy).toBe(false);
+    expect(first.engine.merge.queue.busy).toBe(false);
     b = expect(second.execute()).rejects.toThrow("second assignment settled");
     await enteredSecond.promise;
     expect(first.events.some((e) => e.startsWith("land"))).toBe(false);
@@ -754,7 +748,7 @@ it("isolated implementations overlap and optimistic Stage 5 runs while holding n
     expect(second.d.integration.status).toBe("pending");
     // Nothing told the second run: the branch itself says where it is now.
     expect(seam.refs.get(BRANCH)).toBe(first.run.mergedCommit);
-    expect(await second.engine.branchHead(second.live)).toBe(
+    expect(await second.engine.merge.branchHead(second.live)).toBe(
       first.run.mergedCommit,
     );
   } finally {
@@ -763,20 +757,20 @@ it("isolated implementations overlap and optimistic Stage 5 runs while holding n
     await Promise.allSettled([a, ...(b ? [b] : [])]);
   }
   gate.assertQuiescent();
-  expect(first.engine.queue.busy).toBe(false);
+  expect(first.engine.merge.queue.busy).toBe(false);
 });
 
 it("canceling a run that waits for the checkout leaves its holder intact", async () => {
   const f = fixture();
-  const gate = f.engine.o.gate;
+  const gate = f.gate;
   const holder = await gate.acquire(
-    f.engine.cwd,
+    f.engine.store.cwd,
     randomUUID(),
     new AbortController().signal,
   );
-  const waiting = expect(f.engine.checkoutAccess(f.live, true)).rejects.toThrow(
-    "stale",
-  );
+  const waiting = expect(
+    f.engine.runner.checkoutAccess(f.live, true),
+  ).rejects.toThrow("stale");
   f.live.abort.abort();
   await waiting;
   expect(f.live.barrier).toBeUndefined();
@@ -788,26 +782,27 @@ it("canceling a run that waits for the checkout leaves its holder intact", async
 
 it("deliveries to one branch land in arrival order; canceling a waiting one leaves the holder's turn intact", async () => {
   const first = fixture();
-  const second = fixture();
-  const third = fixture();
-  second.engine.queue = third.engine.queue = first.engine.queue;
-  await first.engine.landingTurn(first.live);
+  const second = fixture("pass", { queue: first.engine.merge.queue });
+  const third = fixture("pass", { queue: first.engine.merge.queue });
+  await first.engine.merge.landingTurn(first.live, first.live.proposal!);
   const order: string[] = [];
-  const b = second.engine.landingTurn(second.live).then(() => order.push("b"));
-  const c = expect(third.engine.landingTurn(third.live)).rejects.toThrow(
-    "stale",
-  );
+  const b = second.engine.merge
+    .landingTurn(second.live, second.live.proposal!)
+    .then(() => order.push("b"));
+  const c = expect(
+    third.engine.merge.landingTurn(third.live, third.live.proposal!),
+  ).rejects.toThrow("stale");
   expect(second.run.notice).toContain("1 delivery ahead");
   expect(third.run.notice).toContain("2 deliveries ahead");
   third.live.abort.abort();
   await c;
   expect(order).toEqual([]);
-  expect(third.live.turn).toBeUndefined();
-  first.live.turn?.release();
+  expect(third.live.landing.turn).toBeUndefined();
+  first.live.landing.turn?.release();
   await b;
   expect(order).toEqual(["b"]);
-  second.live.turn?.release();
-  expect(first.engine.queue.busy).toBe(false);
+  second.live.landing.turn?.release();
+  expect(first.engine.merge.queue.busy).toBe(false);
 });
 
 it("a branch that moved is taken in by replaying the sealed commit onto it, and that exact commit is verified again before it lands", async () => {
@@ -828,14 +823,14 @@ it("a branch that moved is taken in by replaying the sealed commit onto it, and 
   expect(seam.refs.get(BRANCH)).toBe(f.run.mergedCommit);
   // Evidence taken on the old head was not reused for the new commit.
   expect(f.d.acceptance?.candidate).toBe(f.run.mergedCommit);
-  expect(f.live.rules).toBeUndefined();
+  expect(f.live.landing.rules).toBeUndefined();
 });
 
 it("rule files the branch changed are put before the review instead of refusing the delivery", async () => {
   const f = fixture("moved");
   seam.changed = ["AGENTS.md", "docs/AGENTS.md", "src/AGENTS.md.bak"];
   await f.execute();
-  expect(f.live.rules).toEqual({
+  expect(f.live.landing.rules).toEqual({
     from: f.base,
     to: "f".repeat(40),
     paths: ["AGENTS.md", "docs/AGENTS.md"],
@@ -882,7 +877,7 @@ it("lines Git cannot merge go to a worker without a diagnosis; what it reconcile
     "Git could not merge a.txt; a worker reconciled them by hand.",
   );
   expect(review.at(-1)).toContain('scope:"frontier"');
-  expect(f.live.merging).toBeUndefined();
+  expect(f.live.landing.merging).toBeUndefined();
   expect(seam.trees.get(f.d.worktreeRoot)!.parent).toBe("f".repeat(40));
   expect(f.d.integration).toMatchObject({
     status: "applied",
@@ -920,7 +915,7 @@ it("a replan gives the unfinished merge up and does the work again on the branch
   expect(at("diagnosis")).toBeLessThan(at("discard"));
   expect(at("discard")).toBeLessThan(at("implementation"));
   expect(f.events).not.toContain("stage");
-  expect(f.live.merging).toBeUndefined();
+  expect(f.live.landing.merging).toBeUndefined();
   expect(f.live.notes.join("\n")).toContain(
     "was not reconciled; the work was done again on the branch's head",
   );
@@ -931,7 +926,7 @@ it("a replan gives the unfinished merge up and does the work again on the branch
 it("when nothing that merges can be verified, the last accepted candidate is delivered on the task branch and the run completes", async () => {
   const f = fixture("conflict-stuck");
   await f.execute();
-  const accepted = f.live.accepted?.candidate;
+  const accepted = f.live.verification.accepted?.candidate;
   expect(accepted).toBeTruthy();
   // The target branch is where its own history left it.
   expect(seam.refs.get(BRANCH)).toBe("f".repeat(40));
@@ -996,14 +991,15 @@ it("uncommitted changes to other files do not stop a fast-forward; changes to th
   const attempts: [string[], string | undefined][] = [];
   const during: unknown[] = [];
   // The mechanics against a real checkout are in merge-queue-delivery.test.ts.
-  same.engine.carryOver = async (
-    _live: unknown,
-    _p: unknown,
-    candidate: string,
-    landing: { worktree: string; paths: string[] },
-    changed: string[],
-    _hidden: unknown,
-    reconciled?: { key: string },
+  same.engine.carryOver.carryOver = async (
+    _live,
+    _p,
+    candidate,
+    landing,
+    changed,
+    _hidden,
+    _callbacks,
+    reconciled,
   ) => {
     attempts.push([landing.paths, reconciled?.key]);
     // Text both changed: asked for first, then stale once, then used.
@@ -1019,22 +1015,18 @@ it("uncommitted changes to other files do not stop a fast-forward; changes to th
         },
       };
     return {
-      kind: await same.engine.move(
+      kind: await same.engine.lander.move(
         same.live,
         candidate,
         same.base,
         { kind: "fast-forward", worktree: landing.worktree },
         changed,
       ),
-    };
+    } as never;
   };
-  same.engine.reconcileUncommitted = async (
-    _live: unknown,
-    _p: unknown,
-    request: { key: string },
-  ) => {
+  same.engine.carryOver.reconcileUncommitted = async (_live, _p, request) => {
     // The branch is kept still while the worker works.
-    during.push(same.live.turn);
+    during.push(same.live.landing.turn);
     return { key: request.key, files: new Map() };
   };
   await same.execute();
@@ -1054,12 +1046,12 @@ it("uncommitted changes to other files do not stop a fast-forward; changes to th
 });
 
 it("a delivery waiting behind another that is ready too is landed with it: one commit each, one verification, and each run's own record", async () => {
-  const first = fixture("zero-edit-learn"),
-    second = fixture("zero-edit-learn");
-  // One owner: one landing order and one record of what landed.
-  second.engine.queue = first.engine.queue;
-  second.engine.landings = first.engine.landings;
-  const queue = first.engine.queue;
+  const first = fixture("zero-edit-learn");
+  const queue = first.engine.merge.queue;
+  const second = fixture("zero-edit-learn", {
+    queue,
+    landings: first.engine.merge.landings,
+  });
   // Both arrive while somebody else has the turn.
   const ahead = await queue.enter(
     laneKey("a".repeat(64), BRANCH),
@@ -1114,10 +1106,10 @@ it("a delivery waiting behind another that is ready too is landed with it: one c
 it("a branch that cannot take a landing just now is waited for, without holding its turn, and then landed", async () => {
   const f = fixture("zero-edit-learn");
   seam.busy = `${BRANCH} is being rebased in ${f.root}`;
-  const pause = f.engine.pause;
+  const pause = f.engine.lander.pause.bind(f.engine.lander);
   let turnWhileWaiting: unknown = "unset";
-  f.engine.pause = async (...args: unknown[]) => {
-    turnWhileWaiting = f.live.turn;
+  f.engine.lander.pause = async (...args) => {
+    turnWhileWaiting = f.live.landing.turn;
     expect(f.run.notice).toContain("is being rebased");
     expect(f.run.phase).toBe("integrating");
     await pause(...args);
@@ -1131,11 +1123,13 @@ it("a branch that cannot take a landing just now is waited for, without holding 
 
 it("a deleted branch is never recreated: the verified result is delivered on the task branch", async () => {
   const f = fixture("zero-edit-learn");
-  const learn = f.engine.learn.bind(f.engine);
-  vi.spyOn(f.engine, "learn").mockImplementation(async (live, cwd, p) => {
-    await learn(live, cwd, p);
-    seam.refs.delete(BRANCH);
-  });
+  const learn = f.engine.knowledge.learn.bind(f.engine.knowledge);
+  vi.spyOn(f.engine.knowledge, "learn").mockImplementation(
+    async (live, cwd, p, port) => {
+      await learn(live, cwd, p, port);
+      seam.refs.delete(BRANCH);
+    },
+  );
   await f.execute();
   expect(seam.refs.has(BRANCH)).toBe(false);
   expect(f.run.mergedCommit).toBeNull();
@@ -1156,7 +1150,7 @@ it("a fast-forward Git refuses is waited on with Git's own words, and tried agai
   // Something saved after the checkout was looked at: Git refuses over it.
   seam.trees.get(f.root)!.dirty.add("blocked.txt");
   const waits: string[] = [];
-  f.engine.pause = async () => {
+  f.engine.lander.pause = async () => {
     waits.push(f.run.notice);
     // Nothing moved, and nothing is reported as merged meanwhile.
     expect(seam.refs.get(BRANCH)).toBe(f.base);
@@ -1189,9 +1183,11 @@ it("a cancellation or an unknown outcome is reported as what it is, never as a d
   seam.missing = false;
   const canceled = fixture("zero-edit-learn");
   seam.trees.get(canceled.root)!.dirty.add("a.txt");
-  const integrate = canceled.engine.integrate.bind(canceled.engine);
-  vi.spyOn(canceled.engine, "integrate").mockImplementation(
-    async (...args: unknown[]) => {
+  const integrate = canceled.engine.lander.integrate.bind(
+    canceled.engine.lander,
+  );
+  vi.spyOn(canceled.engine.lander, "integrate").mockImplementation(
+    async (...args) => {
       canceled.live.abort.abort();
       return integrate(...args);
     },
@@ -1293,9 +1289,9 @@ it("delivery read projections redact current secrets without rewriting retained 
   const f = fixture(),
     secret = "newly-known-private-literal";
   f.d.integration.reason = `Retained diagnostic ${secret}`;
-  f.engine.o.secrets = () => [secret];
-  const projected = f.engine.projectDelivery(f.run);
-  expect(projected.delivery.integration.reason).toContain("[redacted]");
+  f.o.secrets = () => [secret];
+  const projected = f.engine.queries.projectDelivery(f.run);
+  expect(projected.delivery?.integration.reason).toContain("[redacted]");
   expect(JSON.stringify(projected)).not.toContain(secret);
   expect(f.d.integration.reason).toContain(secret);
 });
@@ -1323,7 +1319,7 @@ it("crash recovery settleInterrupted marks unknown, distinguishes confirmed chec
       },
     ],
   });
-  f.engine.settleInterrupted(f.run.id);
+  f.engine.store.settleInterrupted(f.run.id);
   const settled = f.records.get(at("state.json")) as WorkflowRun;
   expect(settled.status).toBe("unknown");
   expect(settled.notice).toContain("Confirmed checkpoints: 1");
@@ -1346,7 +1342,7 @@ it("crash recovery settleInterrupted marks unknown, distinguishes confirmed chec
     worktree: null,
     status: "intent",
   });
-  g.engine.settleInterrupted(g.run.id);
+  g.engine.store.settleInterrupted(g.run.id);
   expect((g.records.get(of("state.json")) as WorkflowRun).notice).toContain(
     `A landing had started: ${BRANCH} may already be at 444444444444 (it was at 111111111111).`,
   );
@@ -1366,7 +1362,7 @@ it("crash recovery settleInterrupted marks unknown, distinguishes confirmed chec
     backup: { ref: backup, oid: "5".repeat(40) },
     status: "carrying",
   });
-  c.engine.settleInterrupted(c.run.id);
+  c.engine.store.settleInterrupted(c.run.id);
   expect((c.records.get(in_("state.json")) as WorkflowRun).notice).toContain(
     `${BRANCH} was moved to 444444444444, and the uncommitted changes in ${c.root} to files that landing changed were being carried over when Cadence stopped: a file that was not written back yet shows the delivered version. As they were before: ${backup}`,
   );
@@ -1377,7 +1373,7 @@ it("crash recovery settleInterrupted marks unknown, distinguishes confirmed chec
     resolve("/controlled-records", "runs", h.run.id, name);
   h.records.set(on("state.json"), h.run);
   h.records.set(on("landing.json"), { status: "intent", branch: BRANCH });
-  h.engine.settleInterrupted(h.run.id);
+  h.engine.store.settleInterrupted(h.run.id);
   expect((h.records.get(on("state.json")) as WorkflowRun).notice).toContain(
     `The record of this run's landing could not be read: ${BRANCH} may or may not have been moved.`,
   );
@@ -1385,9 +1381,9 @@ it("crash recovery settleInterrupted marks unknown, distinguishes confirmed chec
 
 it("zero-edit learn() STILL reuses exact C0 check evidence when managed knowledge store (live.managed) is enabled", async () => {
   const f = fixture("zero-edit-learn");
-  vi.spyOn(f.engine, "storeDeliverable").mockResolvedValue(true);
+  vi.spyOn(f.engine.knowledge, "storeDeliverable").mockResolvedValue(true);
   await f.execute();
-  expect(f.live.managed).toBe(true);
+  expect(f.live.knowledge.managed).toBe(true);
   // Even though scope expanded with KNOWLEDGE_SCOPE in learn(), zero-edit C0
   // reuse succeeds and the review's source identity matches the full scope.
   expect(f.counts().candidateChecks).toBe(1);
@@ -1399,10 +1395,12 @@ it("zero-edit learn() STILL reuses exact C0 check evidence when managed knowledg
 it("Stage 4 pre-review checkpoint never leaks onto target branch; Stage 5 seals a real delivery commit with the goal message", async () => {
   const f = fixture("tiers");
   await f.execute();
-  expect(seam.trees.get(f.engine.cwd)?.message).toBe(
-    `Cadence: ${f.live.proposal.plan.goal}`,
+  expect(seam.trees.get(f.engine.store.cwd)?.message).toBe(
+    `Cadence: ${f.live.proposal!.plan.goal}`,
   );
-  expect(seam.trees.get(f.engine.cwd)?.message).not.toContain("pre-review");
+  expect(seam.trees.get(f.engine.store.cwd)?.message).not.toContain(
+    "pre-review",
+  );
   const cpRecord = f.records.get(
     resolve("/controlled-records", "runs", f.run.id, "checkpoints.json"),
   ) as { checkpoints: { kind: string; oid: string; status: string }[] };
@@ -1420,9 +1418,9 @@ it("boundedPrompt guarantees worker prompts stay within 32 KiB even with huge pr
   const prefix = `Header\n${"P".repeat(28000)}`;
   const evidence = `Evidence\n${"E".repeat(12000)}`;
   const suffix = `\nSuffix\n${"S".repeat(6000)}`;
-  const result = f.engine.boundedPrompt(prefix, evidence, suffix);
+  const result = f.engine.runner.boundedPrompt(prefix, evidence, suffix);
   expect(Buffer.byteLength(result)).toBeLessThanOrEqual(32768);
-  expect(f.engine.evidenceBudget(32000, 1000)).toBe(0);
+  expect(f.engine.runner.evidenceBudget(32000, 1000)).toBe(0);
 });
 
 it("a replay clears the review's delta base and the C0 evidence, so neither spans the commits the branch gained", async () => {
@@ -1434,16 +1432,20 @@ it("a replay clears the review's delta base and the C0 evidence, so neither span
     branch: "",
     detached: true,
     parent: f.base,
-    message: `Cadence: ${f.live.proposal.plan.goal}`,
+    message: `Cadence: ${f.live.proposal!.plan.goal}`,
     files: new Map([["a.txt", "mine"]]),
     dirty: new Set(),
   });
   f.d.workspace = { head: sealed, state: "ready", mode: "detached" };
   f.d.candidate = sealed;
   seam.refs.set(`refs/cadence/runs/${f.run.id}/checkpoints/1`, sealed);
-  await f.live.delivery.pinCheckpoint(sealed, "delivery", async () => ({}));
-  f.live.lastReviewedCandidate = sealed;
-  f.live.c0Checks = {
+  await f.live.delivery!.pinCheckpoint(
+    sealed,
+    "delivery",
+    async () => ({}) as never,
+  );
+  f.live.verification.lastReviewedCandidate = sealed;
+  f.live.verification.c0Checks = {
     candidate: sealed,
     tree: "a".repeat(40),
     source: "old-source",
@@ -1455,14 +1457,17 @@ it("a replay clears the review's delta base and the C0 evidence, so neither span
   };
   const frontier = "9".repeat(40);
   seam.refs.set(BRANCH, frontier);
-  const head = await f.engine.candidate(f.live, candidateCwd, f.live.proposal, [
-    "a.txt",
-  ]);
+  const head = await f.engine.merge.candidate(
+    f.live,
+    candidateCwd,
+    f.live.proposal!,
+    ["a.txt"],
+  );
   expect(head).not.toBe(sealed);
   expect(f.d.candidate).toBe(head);
-  expect(f.live.delivery.candidateBase()).toBe(frontier);
-  expect(f.live.lastReviewedCandidate).toBeUndefined();
-  expect(f.live.c0Checks).toBeUndefined();
+  expect(f.live.delivery!.candidateBase()).toBe(frontier);
+  expect(f.live.verification.lastReviewedCandidate).toBeUndefined();
+  expect(f.live.verification.c0Checks).toBeUndefined();
   // What the replay staged on the branch's head is committed and sealed
   // there like any other candidate.
   expect(f.events).toEqual(["onto", "replay", "commit", "seal"]);
@@ -1472,20 +1477,20 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
   const f = fixture();
   let diagnoses = 0;
   let reviewRound = 0;
-  const origWorker = f.engine.worker.bind(f.engine);
-  f.engine.worker = async (
-    live: unknown,
-    cwd: string,
-    name: string,
-    prompt: string,
-    readonly: boolean,
-    version: unknown,
-    roots: unknown,
-    kind?: string,
+  const origWorker = f.engine.runner.worker.bind(f.engine.runner);
+  f.engine.runner.worker = async (
+    live,
+    cwd,
+    name,
+    prompt,
+    readonly,
+    version,
+    roots,
+    kind,
   ) => {
     if (kind === "diagnosis") {
       diagnoses++;
-      const step = f.engine.step(live, name, "diagnosis", randomUUID());
+      const step = f.engine.runner.step(live, name, "diagnosis", randomUUID());
       const failed = [...f.run.steps]
         .reverse()
         .find((s) => ["failed", "rejected"].includes(s.status))!;
@@ -1504,7 +1509,7 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
         ],
       });
       const result = {
-        outcome: "completed",
+        outcome: "completed" as const,
         closed: true,
         exitCode: 0,
         signal: null,
@@ -1513,12 +1518,12 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
         output: "",
         truncated: false,
       };
-      f.engine.finishStep(live, step, result);
+      f.engine.runner.finishStep(live, step, result);
       return { result, step, report: null };
     }
     if (kind === "review") {
       reviewRound++;
-      const step = f.engine.step(live, name, "review", randomUUID());
+      const step = f.engine.runner.step(live, name, "review", randomUUID());
       const text = JSON.stringify({
         approved: false,
         summary: `Still broken round ${reviewRound}`,
@@ -1535,7 +1540,7 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
         ],
       });
       const result = {
-        outcome: "completed",
+        outcome: "completed" as const,
         closed: true,
         exitCode: 0,
         signal: null,
@@ -1544,7 +1549,7 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
         output: "",
         truncated: false,
       };
-      f.engine.finishStep(live, step, result);
+      f.engine.runner.finishStep(live, step, result);
       return { result, step, report: null };
     }
     return origWorker(live, cwd, name, prompt, readonly, version, roots, kind);
@@ -1560,11 +1565,11 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
 
 it("persist throws on journal write failure instead of silently mutating without intent", () => {
   const f = fixture();
-  f.engine.write = () => {
+  f.engine.store.write = () => {
     throw new Error("disk full");
   };
   expect(() =>
-    f.engine.persist("/controlled-records/runs/x/checkpoints.json", {
+    f.engine.store.persist("/controlled-records/runs/x/checkpoints.json", {
       checkpoints: [],
     }),
   ).toThrow("disk full");
@@ -1574,22 +1579,22 @@ it("learn() recovery repairs preserve kind 'knowledge' (shell-free isolation)", 
   const f = fixture("zero-edit-learn");
   const kinds: string[] = [];
   let knowledgeAttempts = 0;
-  const origWorker = f.engine.worker.bind(f.engine);
-  f.engine.worker = async (
-    live: unknown,
-    cwd: string,
-    name: string,
-    prompt: string,
-    readonly: boolean,
-    version: unknown,
-    roots: unknown,
-    kind?: string,
+  const origWorker = f.engine.runner.worker.bind(f.engine.runner);
+  f.engine.runner.worker = async (
+    live,
+    cwd,
+    name,
+    prompt,
+    readonly,
+    version,
+    roots,
+    kind,
   ) => {
     if (name.startsWith("project-knowledge") || name.startsWith("repair-")) {
       kinds.push(`${name}:${kind}`);
       knowledgeAttempts++;
       if (knowledgeAttempts === 1) {
-        const step = f.engine.step(
+        const step = f.engine.runner.step(
           live,
           name,
           kind ?? "knowledge",
@@ -1597,7 +1602,7 @@ it("learn() recovery repairs preserve kind 'knowledge' (shell-free isolation)", 
         );
         const report = { status: "blocked" as const, summary: "Need retry" };
         const result = {
-          outcome: "completed",
+          outcome: "completed" as const,
           closed: true,
           exitCode: 0,
           signal: null,
@@ -1606,7 +1611,7 @@ it("learn() recovery repairs preserve kind 'knowledge' (shell-free isolation)", 
           output: "",
           truncated: false,
         };
-        f.engine.finishStep(live, step, result, undefined, report);
+        f.engine.runner.finishStep(live, step, result, undefined, report);
         return { result, step, report };
       }
     }
@@ -1625,20 +1630,17 @@ it("a held follower canceled during the leader's landing still records its carri
   const acceptance = {
     candidate: commit,
     tree: "b".repeat(40),
-    planDigest: f.live.proposal.digest,
+    planDigest: f.live.proposal!.digest,
     contextDigest: "a".repeat(64),
     checks: ["c1"],
     review: "r1",
     group: { run: randomUUID(), tip: commit },
   };
-  await f.engine.gitStep(
-    f.live,
-    f.root,
-    "worktree-integration",
-    (run: (args: string[]) => Promise<unknown>) => f.live.delivery.create(run),
+  await f.engine.runner.gitStep(f.live, f.root, "worktree-integration", (run) =>
+    f.live.delivery!.create(run),
   );
   f.live.abort.abort({ source: "user", reason: "late-cancel" });
-  await f.engine.adoptLanding(f.live, f.d.worktreeRoot, {
+  await f.engine.lander.adoptLanding(f.live, f.d.worktreeRoot, {
     commit,
     parent,
     acceptance,
@@ -1654,21 +1656,17 @@ it("Workflows.run honors uninterruptible:true even when live.abort already fired
   const f = fixture("zero-edit-learn");
   let currentChecks = 0;
   let runningChecks = 0;
-  f.engine.current = () => {
+  f.engine.store.current = () => {
     currentChecks++;
   };
-  f.engine.assertRunning = () => {
+  f.engine.store.assertRunning = () => {
     runningChecks++;
     throw new Error("aborted");
   };
-  const runMethod = (
-    Workflows.prototype as unknown as {
-      run: (...args: unknown[]) => Promise<unknown>;
-    }
-  ).run;
+  const runMethod = WorkflowRunner.prototype.run;
   f.live.abort.abort();
   await expect(
-    runMethod.call(f.engine, f.live, f.root, { git: ["--version"] }),
+    runMethod.call(f.engine.runner, f.live, f.root, { git: ["--version"] }),
   ).rejects.toThrow("aborted");
   expect(runningChecks).toBe(1);
   expect(currentChecks).toBe(0);
@@ -1676,7 +1674,7 @@ it("Workflows.run honors uninterruptible:true even when live.abort already fired
   // verify it passes the guard (fails later only because the mock lacks owner.trackCheck).
   await expect(
     runMethod.call(
-      f.engine,
+      f.engine.runner,
       f.live,
       f.root,
       { git: ["--version"] },
@@ -1689,14 +1687,11 @@ it("Workflows.run honors uninterruptible:true even when live.abort already fired
 
 it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outcome:'failed', closed:true, exitCode:N) as settled answers while rejecting timeout/unknown", async () => {
   const f = fixture("zero-edit-learn");
-  await f.engine.gitStep(
-    f.live,
-    f.root,
-    "worktree-integration",
-    (run: (args: string[]) => Promise<unknown>) => f.live.delivery.create(run),
+  await f.engine.runner.gitStep(f.live, f.root, "worktree-integration", (run) =>
+    f.live.delivery!.create(run),
   );
   // 1. recordGitStep attempt() must accept outcome:"failed", closed:true, exitCode:1 (e.g. git cherry-pick conflict)
-  f.engine.run = async () => ({
+  f.engine.runner.run = async () => ({
     outcome: "failed",
     closed: true,
     exitCode: 1,
@@ -1706,14 +1701,11 @@ it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outc
     output: "CONFLICT (content): Merge conflict in a.txt",
     truncated: false,
   });
-  const got = await f.engine.gitStep(
+  const got = await f.engine.runner.gitStep(
     f.live,
     f.d.worktreeRoot,
     "conflict-attempt",
-    async (
-      _git: unknown,
-      attempt: (args: string[]) => Promise<{ exitCode: number | null }>,
-    ) => {
+    async (_git, attempt) => {
       const picked = await attempt(["cherry-pick", "--no-commit", "HEAD"]);
       return picked.exitCode;
     },
@@ -1722,7 +1714,7 @@ it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outc
   expect(f.run.steps.at(-1)?.status).toBe("completed");
 
   // 2. recordGitStep attempt() must still reject non-settled outcomes like timeout
-  f.engine.run = async () => ({
+  f.engine.runner.run = async () => ({
     outcome: "timeout",
     closed: true,
     exitCode: null,
@@ -1733,20 +1725,19 @@ it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outc
     truncated: false,
   });
   await expect(
-    f.engine.gitStep(
+    f.engine.runner.gitStep(
       f.live,
       f.d.worktreeRoot,
       "timeout-attempt",
-      async (_git: unknown, attempt: (args: string[]) => Promise<unknown>) =>
-        attempt(["cherry-pick", "--no-commit", "HEAD"]),
+      async (_git, attempt) => attempt(["cherry-pick", "--no-commit", "HEAD"]),
     ),
   ).rejects.toThrow(/timeout/i);
 
   // 3. move() must return { refused } when git merge --ff-only exits nonzero with outcome:"failed"
   const head = f.base;
   const candidate = "c".repeat(40);
-  f.engine.branchHead = async () => head;
-  f.engine.run = async () => ({
+  f.engine.merge.branchHead = async () => head;
+  f.engine.runner.run = async () => ({
     outcome: "failed",
     closed: true,
     exitCode: 128,
@@ -1757,7 +1748,7 @@ it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outc
       "error: Your local changes to the following files would be overwritten by merge",
     truncated: false,
   });
-  const moved = await f.engine.move(
+  const moved = await f.engine.lander.move(
     f.live,
     candidate,
     head,

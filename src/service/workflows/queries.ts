@@ -1,0 +1,868 @@
+/** Proposal publication, revalidation, approval grants, run admission, cancellation, active roster, history, and view projections. */
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
+import { captureChanges } from "../../task-diff.ts";
+import { diagnosticText } from "../../verification-diagnostics.ts";
+import {
+  describeWorkerRuntime,
+  unattendedRuntime,
+  type WorkerRuntime,
+} from "../../worker-model.ts";
+import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
+import { managedActivity } from "../contracts/activity.ts";
+import {
+  ContractError,
+  canonicalJson,
+  decodeId,
+  parseWireJson,
+} from "../contracts/core.ts";
+import type { ChoiceVersion } from "../contracts/models.ts";
+import {
+  decodeChatTurn,
+  type WorkbenchResult,
+} from "../contracts/workbench.ts";
+import {
+  clipUnits,
+  type DeliveryPlacement,
+  decodeDeliveryObservation,
+  decodeWorkflowPlan,
+  decodeWorkflowRun,
+  WORKFLOW_LIMITS,
+  WorkflowInputError,
+  type WorkflowPlan,
+  type WorkflowProposal,
+  type WorkflowRequest,
+  type WorkflowRun,
+  workflowWrites,
+} from "../contracts/workflow.ts";
+import type { AcceptedWorkResult } from "../owner.ts";
+import { hash } from "../private-files.ts";
+import { RepositoryCoordination } from "../repository-coordination.ts";
+import { RUN_ENVIRONMENT_POLICY } from "../run-environment.ts";
+import { UnacceptedConversationCommand } from "../workbench-send-refusal.ts";
+import { deliveryObservation, WorkflowDelivery } from "../workflow-delivery.ts";
+import { DERIVED_FILE, readDerived } from "../workflow-derived.ts";
+import {
+  contentsIdentity,
+  deliveryTarget,
+  WorkflowRefusal,
+  workflowObservation,
+} from "../workflow-git.ts";
+import { WorkflowHistoryScanner } from "../workflow-history.ts";
+import {
+  discoverManagedLinks,
+  validateManagedLinks,
+} from "../workflow-links.ts";
+import { workflowResultDetail } from "../workflow-result.ts";
+import type { WorkflowMerge } from "./merge.ts";
+import type { WorkflowResearch } from "./research.ts";
+import type { WorkflowStore } from "./store.ts";
+import {
+  clipBytes,
+  type Live,
+  MAX_STEPS,
+  OWNER_RUNTIME,
+  RECORD_BYTES,
+  runtimeSummary,
+  UnacceptedWorkflowCommand,
+} from "./types.ts";
+
+export class WorkflowQueries {
+  private readonly historyScanner: WorkflowHistoryScanner;
+  private readonly grants = new Map<
+    string,
+    { commandId: string; proposalId: string; digest: string; expiresAt: number }
+  >();
+
+  constructor(
+    private readonly store: WorkflowStore,
+    private readonly research: WorkflowResearch,
+    private readonly merge: WorkflowMerge,
+    private readonly onExecute: (
+      live: Live,
+      request: WorkflowRequest,
+    ) => Promise<AcceptedWorkResult>,
+  ) {
+    this.historyScanner = new WorkflowHistoryScanner(
+      join(store.root, "runs"),
+      () => {
+        store.o.owner.lease.assert();
+        return store.files.directory(join(store.root, "runs"));
+      },
+    );
+  }
+
+  private observation(plan: WorkflowPlan, runtime: WorkerRuntime) {
+    const source = workflowObservation(this.store.cwd, plan);
+    if (plan.delivery === "local-merge" && plan.links?.length)
+      validateManagedLinks(this.store.cwd, plan.links, workflowWrites(plan));
+    // The agreement binds where the delivery lands, not the commit it starts
+    // from: the branch's head is taken when the run is admitted.
+    const placement = (): DeliveryPlacement => {
+      const { head: _head, ...target } = deliveryTarget(this.store.cwd, source);
+      return { policy: "task-branch-v3", target };
+    };
+    const delivery = plan.delivery === "local-merge" ? placement() : undefined;
+    return {
+      source,
+      delivery,
+      digest: hash(
+        canonicalJson({
+          runtime,
+          environment: RUN_ENVIRONMENT_POLICY,
+          source: { branch: source.branch, identity: source.identity },
+          delivery: delivery ?? null,
+          working:
+            plan.delivery === "working-copy"
+              ? captureChanges(this.store.cwd).fingerprint
+              : null,
+        }),
+      ),
+    };
+  }
+
+  proposal(id: string): WorkflowProposal {
+    return this.store.readProposal(id);
+  }
+
+  /** Rebind the exact retained agreement, not its old authority. The original
+   * stays immutable and the new snapshot must be displayed and confirmed. */
+  revalidate(
+    commandId: string,
+    previous: WorkflowProposal,
+    model: ChoiceVersion,
+  ): WorkflowProposal {
+    this.store.current();
+    const kept = this.proposal(previous.id);
+    if (canonicalJson(kept) !== canonicalJson(previous))
+      throw new ContractError("stale");
+    if (
+      previous.digest !==
+        hash(
+          canonicalJson(
+            previous.delivery
+              ? { plan: previous.plan, delivery: previous.delivery }
+              : previous.plan,
+          ),
+        ) ||
+      previous.cwd !== this.store.contexts.capture(model).cwd ||
+      (previous.checkoutRoot !== undefined &&
+        previous.checkoutRoot !== this.store.cwd)
+    )
+      throw new ContractError("stale");
+    // Revalidation cannot silently redact/rewrite the agreement under new sources.
+    if (
+      sanitizeData(previous.plan, this.store.secrets()) !==
+      canonicalJson(previous.plan)
+    )
+      throw new ContractError("forbidden");
+    return this.publishProposal(
+      commandId,
+      previous.plan,
+      model,
+      () => {},
+      previous.id,
+    );
+  }
+
+  private publishProposal(
+    commandId: string,
+    input: WorkflowPlan,
+    model: ChoiceVersion,
+    effect: () => void,
+    revalidatedFrom?: string,
+  ): WorkflowProposal {
+    this.store.floor();
+    const secrets = this.store.secrets();
+    const sanitized = decodeWorkflowPlan(
+      JSON.parse(sanitizeData(input, secrets)),
+      {
+        strict: true,
+      },
+    );
+    if (!revalidatedFrom) {
+      for (const [i, id] of (sanitized.investigations ?? []).entries()) {
+        if (!this.research.investigated(id))
+          throw new WorkflowRefusal(
+            "invalid",
+            `investigations[${i}]: "${id}" is not a recorded investigation in this project`,
+          );
+      }
+    }
+    const built =
+      sanitized.version === 5 && sanitized.build === undefined
+        ? this.withDerived(sanitized, secrets)
+        : sanitized;
+    const plan: WorkflowPlan =
+      built.version === 5 && built.links === undefined
+        ? {
+            ...built,
+            links:
+              built.delivery === "local-merge" && !built.policy?.installs
+                ? discoverManagedLinks(
+                    this.store.cwd,
+                    workflowWrites(built),
+                  ).filter((l) => sanitizeText(l.path, secrets) === l.path)
+                : [],
+          }
+        : built;
+    const selected = this.store.model(model);
+    const cwd = this.store.contexts.capture(model).cwd;
+    const runtime = unattendedRuntime(
+      this.store.o.models.workerSettings(cwd, selected),
+    );
+    const { source, digest, delivery } = this.observation(plan, runtime);
+    const p: WorkflowProposal = {
+      ...(revalidatedFrom ? { revalidatedFrom } : {}),
+      ...(delivery ? { delivery } : {}),
+      id: commandId,
+      epoch: this.store.o.owner.lease.registration.epoch,
+      model,
+      plan,
+      cwd,
+      checkoutRoot: this.store.cwd,
+      observation: digest,
+      display: {
+        runtime: runtimeSummary(runtime),
+        model: `${selected.provider}/${selected.model} · ${selected.thinking}`,
+        branch: source.branch,
+        // An agreement binds its branch, not a commit of it.
+        baseCommit: "",
+      },
+      digest: hash(canonicalJson(delivery ? { plan, delivery } : plan)),
+    };
+    if (sanitizeData(p, secrets) !== canonicalJson(p))
+      throw new ContractError("forbidden");
+    const target = join(
+      this.store.root,
+      "proposals",
+      `${decodeId(commandId)}.json`,
+    );
+    const previous = this.store.files.read(target, RECORD_BYTES);
+    if (previous) {
+      if (previous.bytes.toString("utf8") !== canonicalJson(p))
+        throw new ContractError("conflict");
+    } else {
+      effect();
+      this.store.write(target, p);
+    }
+    return p;
+  }
+
+  /** An agreement that leaves `build` out takes the repository's own
+   * declaration; it is shown and approved with the rest of the agreement. */
+  private withDerived(
+    plan: WorkflowPlan,
+    secrets: readonly string[],
+  ): WorkflowPlan {
+    const build = readDerived(this.store.cwd);
+    if (!build.length) return { ...plan, build };
+    if (sanitizeData(build, secrets) !== canonicalJson(build))
+      throw new WorkflowRefusal(
+        "invalid",
+        `${DERIVED_FILE}: holds text that matches a known secret; pass build explicitly`,
+      );
+    try {
+      return decodeWorkflowPlan({ ...plan, build }, { strict: true });
+    } catch (error) {
+      if (!(error instanceof WorkflowInputError)) throw error;
+      throw new WorkflowRefusal("invalid", `${DERIVED_FILE}: ${error.message}`);
+    }
+  }
+
+  /** Release an unused owner grant when its browser binding is retired. This
+   * is owner-internal and never cancels already admitted work. */
+  discardGrant(grant: string): void {
+    this.store.o.owner.lease.assert();
+    this.grants.delete(grant);
+  }
+
+  /** Full consent observation at prepare/execute admission. */
+  private assertProposal(p: WorkflowProposal, digest: string) {
+    this.store.current();
+    // Retained proposals still read; executing one needs the current rules.
+    try {
+      decodeWorkflowPlan(p.plan, { strict: true });
+    } catch {
+      throw new WorkflowRefusal(
+        "invalid",
+        "This retained proposal predates self-revising delivery. Publish a current delivery agreement; nothing was started.",
+      );
+    }
+    const selected = this.store.model(p.model);
+    const runtime = unattendedRuntime(
+      this.store.o.models.workerSettings(
+        this.store.contexts.capture(p.model).cwd,
+        selected,
+      ),
+    );
+    const observed = this.observation(p.plan, runtime);
+    if (p.plan.delivery === "local-merge" && !p.delivery)
+      throw new WorkflowRefusal(
+        "invalid",
+        "Publish a new delivery agreement with explicit named-branch placement before execution.",
+      );
+    if (
+      p.epoch !== this.store.o.owner.lease.registration.epoch ||
+      p.digest !== digest ||
+      p.cwd !== this.store.contexts.capture(p.model).cwd ||
+      (p.checkoutRoot !== undefined && p.checkoutRoot !== this.store.cwd) ||
+      observed.digest !== p.observation ||
+      p.display?.runtime !== runtimeSummary(runtime) ||
+      canonicalJson(observed.delivery ?? null) !==
+        canonicalJson(p.delivery ?? null) ||
+      p.digest !==
+        hash(
+          canonicalJson(
+            p.delivery ? { plan: p.plan, delivery: p.delivery } : p.plan,
+          ),
+        )
+    )
+      throw new ContractError("stale");
+    return { source: observed.source, runtime };
+  }
+
+  projectDelivery(run: WorkflowRun): WorkflowRun {
+    return run.delivery
+      ? {
+          ...run,
+          delivery: decodeDeliveryObservation(
+            JSON.parse(sanitizeData(run.delivery, this.store.secrets())),
+          ),
+        }
+      : run;
+  }
+
+  activity() {
+    return [...this.store.active.values()].map((live) =>
+      managedActivity({
+        id: live.run.id,
+        source: "workflow",
+        execution: live.execution,
+        root: this.store.o.coordination.store.root,
+        epoch: live.run.epoch,
+        now: Date.now(),
+        executionCwd: live.run.delivery?.worktreeRoot ?? null,
+        phase: live.abort.signal.aborted
+          ? "stopping"
+          : live.run.status === "queued"
+            ? "queued"
+            : live.run.phase === "finished"
+              ? "settling"
+              : live.run.phase,
+      }),
+    );
+  }
+
+  activeRuns(): WorkbenchResult & { kind: "workflow-active" } {
+    this.store.o.owner.lease.assert();
+    return {
+      kind: "workflow-active",
+      // Identity, attribution and state only: the list must stay complete
+      // however many runs are live (a missing run reads as never accepted),
+      // so each entry is small. `view` gives the whole run.
+      runs: [...this.store.active.values()].map(({ run }) => ({
+        ...(run.execution ? { execution: run.execution } : {}),
+        ...(run.diagnostics ? { diagnostics: run.diagnostics } : {}),
+        id: run.id,
+        epoch: run.epoch,
+        goal: clipUnits(run.goal, 320),
+        status: run.status,
+        phase: run.phase,
+        steps: [],
+        notice: clipUnits(this.store.notice(run.notice), 320),
+        mergedCommit: run.mergedCommit,
+        humanReviewed: false as const,
+      })),
+    };
+  }
+
+  /** Bounded readonly listing. Progress is not an empty or complete page. */
+  history(
+    after: string | null,
+    scan?: string,
+  ): Extract<
+    WorkbenchResult,
+    { kind: "workflow-history" | "workflow-history-progress" }
+  > {
+    const selected = this.historyScanner.read(after, scan);
+    if (selected.kind === "workflow-history-progress") return selected;
+    const remaining = selected.ids;
+    const entries = remaining
+      .slice(0, WORKFLOW_LIMITS.historyPage)
+      .map((id) => {
+        try {
+          const view = this.view(id);
+          if (view.kind !== "workflow" || view.response.type !== "run")
+            throw new ContractError("invalid");
+          const run = view.response.run;
+          return {
+            id,
+            run: {
+              ...run,
+              goal: clipUnits(
+                sanitizeText(run.goal, this.store.secrets()),
+                320,
+              ),
+              notice: this.store.notice(run.notice),
+              steps: [],
+            },
+          };
+        } catch {
+          return { id, run: null };
+        }
+      });
+    return {
+      kind: "workflow-history",
+      entries,
+      next: selected.next,
+    };
+  }
+
+  closeHistory(): void {
+    this.historyScanner.close();
+  }
+
+  async join(id: string): Promise<void> {
+    await this.store.active.get(id)?.original;
+  }
+
+  view(id: string, before?: number): WorkbenchResult {
+    this.store.o.owner.lease.assert();
+    const live = this.store.active.get(id);
+    const file = live
+      ? undefined
+      : this.store.files.read(this.store.path(id, "state.json"), RECORD_BYTES);
+    if (!live && !file) throw new ContractError("unavailable");
+    const run = decodeWorkflowRun(
+      live
+        ? live.run
+        : parseWireJson(
+            file ? file.bytes.toString("utf8") : "null",
+            RECORD_BYTES,
+          ),
+    );
+    if (run.id !== id) throw new ContractError("corrupt-selected");
+    if (before !== undefined) {
+      const end = run.stepsBefore ?? 0;
+      if (!Number.isSafeInteger(before) || before < 1 || before > end)
+        throw new ContractError("invalid");
+      const offset =
+        Math.floor((before - 1) / (MAX_STEPS / 2)) * (MAX_STEPS / 2);
+      const page = this.store.stepPage(id, offset);
+      run.steps = page;
+      run.stepsBefore = offset;
+    }
+    if (!live && ["running", "queued"].includes(run.status))
+      run.status = "unknown";
+    // Like detail/transcript reads, previews must use today's known secrets,
+    // including archived pages written before a literal became sensitive.
+    const secrets = this.store.secrets();
+    run.goal = diagnosticText(run.goal, 8192, secrets);
+    run.notice = this.store.notice(run.notice);
+    for (const step of run.steps) {
+      const clean = sanitizeText(step.text, secrets);
+      step.text = diagnosticText(clean, 65536);
+      step.truncated ||= Buffer.byteLength(clean) > 65536;
+      if (step.runtime)
+        step.runtime.sdkVersion = diagnosticText(
+          step.runtime.sdkVersion,
+          128,
+          secrets,
+        );
+    }
+    return {
+      kind: "workflow",
+      commandId: null,
+      response: { type: "run", run: this.projectDelivery(run) },
+    };
+  }
+
+  transcript(id: string, stepId: string): WorkbenchResult {
+    const view = this.view(id);
+    if (view.kind !== "workflow" || view.response.type !== "run")
+      throw new ContractError("unavailable");
+    const run = view.response.run,
+      step = this.store.findStep(run, stepId);
+    if (!step?.childRunId) throw new ContractError("unavailable");
+    const file = this.store.files.read(
+      this.store.path(id, `transcripts/${step.childRunId}.json`),
+      RECORD_BYTES,
+    );
+    const turn = file
+      ? decodeChatTurn(parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES))
+      : null;
+    if (turn && (turn.id !== step.childRunId || turn.epoch !== run.epoch))
+      throw new ContractError("corrupt-selected");
+    if (turn) {
+      // Like detail(): currently known literals are filtered on every read,
+      // including records retained before they were known. Never rewritten.
+      const secrets = this.store.secrets();
+      const clean = (value: string, maximum: number) =>
+        clipBytes(sanitizeText(value, secrets), maximum);
+      turn.notice = clean(turn.notice, 1024);
+      for (const item of turn.items) {
+        item.text = clean(item.text, 256 * 1024);
+        item.name = clean(item.name, 128);
+        item.args = clean(item.args, 64 * 1024);
+      }
+      if (turn.status === "running" && step.status !== "running") {
+        turn.status = "unknown";
+        turn.notice =
+          "Retained transcript is incomplete; original activity is not inferred.";
+      }
+      if (turn.status !== "running" || run.status !== "running")
+        delete turn.retry;
+    }
+    return { kind: "workflow-transcript", runId: id, stepId, turn };
+  }
+
+  detail(id: string, stepId: string): WorkbenchResult {
+    const view = this.view(id);
+    if (
+      view.kind !== "workflow" ||
+      view.response.type !== "run" ||
+      !this.store.findStep(view.response.run, stepId)
+    )
+      throw new ContractError("invalid");
+    const file = this.store.files.read(
+      this.store.path(id, `results/${hash(stepId)}.json`),
+      RECORD_BYTES,
+    );
+    if (!file) throw new ContractError("unavailable");
+    // Read projection protects pre-fix records and newly known literals, and
+    // budgets their encoded size again after redaction. Never rewrite history.
+    return {
+      kind: "file",
+      path: `workflow/${id}/${stepId}`,
+      ...workflowResultDetail(
+        parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+        this.store.secrets(),
+      ),
+    };
+  }
+
+  /** Cancel is an observation plus a stop request; it stays available while the
+   * owner is quarantined or stopping (which have already requested stops). */
+  private cancel(commandId: string, epoch: string, runId: string) {
+    this.store.o.owner.lease.assert();
+    if (epoch !== this.store.o.owner.lease.registration.epoch)
+      throw new ContractError("stale");
+    this.store.active
+      .get(runId)
+      ?.abort.abort({ source: "user", reason: "cancel", target: runId });
+    return { ...this.view(runId), commandId } as WorkbenchResult;
+  }
+
+  /** `definite` is for callers whose own command identity is this one (the
+   * native workflow route): a refusal is then reported as having had no effect
+   * only when that is provable. Callers that already recorded evidence for
+   * this identity (browser approval) must not request it. */
+  command(
+    commandId: string,
+    epoch: string,
+    r: WorkflowRequest,
+    options: {
+      definite?: boolean;
+      /** Owner-only consent recording, after every admission check and before
+       * grant consumption or registering work. Never called on receipt lookup. */
+      beforeAdmission?(): void;
+    } = {},
+  ): WorkbenchResult {
+    if (r.action === "cancel") return this.cancel(commandId, epoch, r.runId);
+    if (!options.definite)
+      return this.admit(
+        commandId,
+        epoch,
+        r,
+        options.beforeAdmission ?? (() => {}),
+      );
+    let effects = true;
+    try {
+      effects =
+        this.store.o.owner.state !== "idle" ||
+        this.attempted(commandId, r.action);
+      return this.admit(commandId, epoch, r, () => {
+        effects = true;
+        options.beforeAdmission?.();
+      });
+    } catch (error) {
+      if (
+        !effects &&
+        error instanceof ContractError &&
+        !(error instanceof UnacceptedConversationCommand) &&
+        this.store.o.owner.state === "idle"
+      )
+        throw new UnacceptedWorkflowCommand(
+          error.code,
+          error instanceof WorkflowRefusal ? error.detail : undefined,
+        );
+      throw error;
+    }
+  }
+
+  /** Any earlier record of this command identity makes a refusal uncertain:
+   * a retry must observe the original, never be reported as unattempted. */
+  private attempted(commandId: string, action: WorkflowRequest["action"]) {
+    const id = decodeId(commandId);
+    if (this.store.active.has(id)) return true;
+    if (action === "prepare")
+      // A prepare leaves only an in-memory grant; an unexpired one is its record.
+      return [...this.grants.values()].some(
+        (g) => g.commandId === id && g.expiresAt >= Date.now(),
+      );
+    if (action === "propose")
+      return !!this.store.files.read(
+        join(this.store.root, "proposals", `${id}.json`),
+        RECORD_BYTES,
+      );
+    return this.store.files.directory(join(this.store.root, "runs", id));
+  }
+
+  private admit(
+    commandId: string,
+    epoch: string,
+    r: Exclude<WorkflowRequest, { action: "cancel" }>,
+    effect: () => void,
+  ): WorkbenchResult {
+    this.store.current();
+    if (epoch !== this.store.o.owner.lease.registration.epoch)
+      throw new ContractError("stale");
+    const secrets = this.store.secrets();
+    if (r.action === "propose") {
+      const proposal = this.publishProposal(commandId, r.plan, r.model, effect);
+      return {
+        kind: "workflow",
+        commandId,
+        response: { type: "proposal", proposal },
+      };
+    }
+    if (r.action === "prepare") {
+      const p = this.proposal(r.proposalId);
+      this.assertProposal(p, r.digest);
+      for (const [key, v] of this.grants)
+        if (v.expiresAt < Date.now()) this.grants.delete(key);
+      const grant = randomUUID(),
+        expiresAt = Date.now() + 120000;
+      effect();
+      this.grants.set(grant, {
+        commandId,
+        proposalId: p.id,
+        digest: p.digest,
+        expiresAt,
+      });
+      return {
+        kind: "workflow",
+        commandId,
+        response: { type: "grant", proposal: p, grant, expiresAt },
+      };
+    }
+    if (
+      r.action === "research" &&
+      r.roots?.some((p) => sanitizeText(p, secrets) !== p)
+    )
+      throw new ContractError("forbidden");
+    const request: WorkflowRequest =
+      r.action === "research"
+        ? {
+            ...r,
+            goal: clipBytes(sanitizeText(r.goal, secrets), 8192),
+            questions: r.questions.map((q) =>
+              clipBytes(sanitizeText(q, secrets), 8192),
+            ),
+          }
+        : r;
+    // A receipt lookup observes the same admitted original, never starts it again.
+    const acceptedPath = this.store.path(commandId, "accepted.json");
+    const prior = this.store.files.read(acceptedPath, RECORD_BYTES);
+    if (prior) {
+      if (prior.bytes.toString("utf8") !== canonicalJson({ epoch, request }))
+        throw new ContractError("conflict");
+      return { ...this.view(commandId), commandId } as WorkbenchResult;
+    }
+    if (this.store.files.directory(dirname(acceptedPath)))
+      throw new ContractError("quarantine");
+    let proposal: WorkflowProposal | undefined;
+    let delivery: WorkflowRun["delivery"];
+    let declared: string | undefined;
+    let runtime: WorkerRuntime;
+    if (request.action === "execute") {
+      proposal = this.proposal(request.proposalId);
+      const observed = this.assertProposal(proposal, request.digest);
+      const source = observed.source;
+      runtime = observed.runtime;
+      // Independent conversations can work in isolated candidates. One
+      // conversation still has only one accepted implementation.
+      const conversation = proposal.model.conversation?.id;
+      if (
+        [...this.store.active.values()].some(
+          (live) =>
+            live.proposal &&
+            live.execution.version.conversation?.id === conversation,
+        )
+      )
+        throw new WorkflowRefusal(
+          "conflict",
+          "This conversation already has an approved workflow queued or running. Start a separate conversation for another task.",
+        );
+      this.store.floor();
+      // Validated before use: a refusal leaves the grant (or another
+      // proposal's grant) exactly as it was. Only use consumes it.
+      const grant = this.grants.get(request.grant);
+      if (grant && grant.expiresAt < Date.now())
+        this.grants.delete(request.grant);
+      if (
+        !grant ||
+        grant.expiresAt < Date.now() ||
+        grant.proposalId !== proposal.id ||
+        grant.digest !== proposal.digest
+      )
+        throw new ContractError("expired-grant");
+      const writes = workflowWrites(proposal.plan);
+      if (proposal.delivery) {
+        delivery = deliveryObservation(
+          {
+            policy: proposal.delivery.policy,
+            // The baseline: the target branch as it stands at admission.
+            target: { ...proposal.delivery.target, head: source.head },
+          },
+          this.store.worktreeRoot,
+          commandId,
+          proposal.plan.goal,
+        );
+        if (sanitizeData(delivery, secrets) !== canonicalJson(delivery))
+          throw new ContractError("forbidden");
+      }
+      if (proposal.plan.delivery === "working-copy")
+        declared = contentsIdentity(this.store.cwd, writes);
+    } else if (request.action === "research") {
+      const selected = this.store.model(request.model);
+      runtime = unattendedRuntime(
+        this.store.o.models.workerSettings(
+          this.store.contexts.capture(request.model).cwd,
+          selected,
+        ),
+      );
+      this.store.floor();
+    } else throw new ContractError("invalid");
+    const execution = this.store.contexts.capture(
+      proposal?.model ??
+        (request.action === "research"
+          ? request.model
+          : (() => {
+              throw new ContractError("invalid");
+            })()),
+    );
+    const run: WorkflowRun = {
+      ...(delivery ? { delivery } : {}),
+      execution,
+      id: commandId,
+      epoch,
+      goal:
+        proposal?.plan.goal ??
+        (request.action === "research" ? request.goal : ""),
+      diagnostics: {
+        acceptedAt: Date.now(),
+        acquiredAt: null,
+        settledAt: null,
+        owner: {
+          ...OWNER_RUNTIME,
+          entry: diagnosticText(OWNER_RUNTIME.entry, 4096, secrets),
+        },
+      },
+      status: "queued",
+      phase:
+        request.action === "research"
+          ? "research"
+          : proposal?.plan.version === 5 && !proposal.plan.tasks.length
+            ? "planning"
+            : "implementing",
+      steps: [],
+      stepsBefore: 0,
+      revision: 0,
+      notice: "",
+      mergedCommit: null,
+      humanReviewed: false,
+    };
+    const abort = new AbortController();
+    let begin!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const live: Live = {
+      runtime,
+      execution,
+      run,
+      abort,
+      original: ready.then(() => this.onExecute(live, request)),
+      proposal,
+      declared,
+      delivered: new Set(),
+      notes: [],
+      routing: {},
+      verification: {},
+      knowledge: {},
+      landing: {},
+    };
+    effect();
+    if (request.action === "execute") this.grants.delete(request.grant);
+    // Construction reserves no Git or filesystem resources.
+    if (live.run.delivery) {
+      live.landing.landed = this.merge.markLane(live.run.delivery);
+      live.delivery = new WorkflowDelivery(
+        live.run.delivery,
+        new RepositoryCoordination(
+          this.store.o.coordination,
+          this.store.cwd,
+          live.run.epoch,
+          live.run.id,
+          () => this.store.o.owner.lease.assert(),
+          () => this.store.o.owner.quarantine(),
+        ),
+        () => this.store.save(live),
+        {
+          recordCheckpoints: (entries) => {
+            this.store.persist(
+              this.store.path(live.run.id, "checkpoints.json"),
+              {
+                checkpoints: entries,
+              },
+            );
+          },
+          recordBranchUpdate: (entry) => {
+            this.store.persist(
+              this.store.path(live.run.id, "branch-update.json"),
+              entry,
+            );
+          },
+          managedLinks: (cwd) => this.store.confirmedLinks(live, cwd),
+        },
+      );
+    }
+    this.store.active.set(commandId, live);
+    this.store.o.owner.trackConversation(live.original, () =>
+      abort.abort({ source: "service", reason: "stop", target: commandId }),
+    );
+    try {
+      this.store.write(acceptedPath, { epoch, request });
+      this.store.write(this.store.path(commandId, "runtime.json"), {
+        identity: hash(canonicalJson(runtime)),
+        summary: describeWorkerRuntime(runtime),
+      });
+      live.file = this.store.write(
+        this.store.path(commandId, "state.json"),
+        run,
+      );
+    } catch (e) {
+      abort.abort();
+      begin();
+      throw e;
+    }
+    begin();
+    return {
+      kind: "workflow",
+      commandId,
+      response: { type: "run", run: structuredClone(run) },
+    };
+  }
+}

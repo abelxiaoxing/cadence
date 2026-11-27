@@ -138,7 +138,7 @@ it("rule files the branch changed are remembered for every later review", async 
   r.git("commit", "-qm", "new rule");
   const frontier = r.git("rev-parse", "HEAD");
   await x.land();
-  expect(x.live.rules).toEqual({
+  expect(x.live.landing.rules).toEqual({
     from: x.base,
     to: frontier,
     paths: ["AGENTS.md"],
@@ -147,7 +147,9 @@ it("rule files the branch changed are remembered for every later review", async 
   expect(r.git("show", `${x.live.run.mergedCommit}:AGENTS.md`)).toContain(
     "No shouting.",
   );
-  expect(await x.engine.rulesBrief(x.live, r.root)).toContain("+No shouting.");
+  expect(await x.engine.verifier.rulesBrief(x.live, r.root)).toContain(
+    "+No shouting.",
+  );
 });
 
 it("a target whose history was rewritten is followed like any other move", async () => {
@@ -216,7 +218,7 @@ it("the same line changed on both sides goes to a worker with both versions mark
   expect(review).toContain(
     "Git could not merge a.txt; a worker reconciled them by hand.",
   );
-  expect(x.live.merging).toBeUndefined();
+  expect(x.live.landing.merging).toBeUndefined();
   expect(r.queue.busy).toBe(false);
 });
 
@@ -616,7 +618,7 @@ it("a branch the user is rebasing is waited for; landing in between would strand
   r.git("commit", "-qam", "main");
   expect(() => r.git("rebase", "upstream")).toThrow();
   const waits: string[] = [];
-  x.engine.pause = async () => {
+  x.engine.lander.pause = async () => {
     waits.push(x.live.run.notice);
     // The user finishes the rebase.
     writeFileSync(join(r.root, "a.txt"), "one\nboth\nthree\nfour\nfive\n");
@@ -815,16 +817,18 @@ it("files that are written while the landing looks at them are waited for, not o
   const { r, x, put, read } = await ready();
   put("a.txt", "one\ntwo\nthree\nfour\nFIVE, mine\n");
   // Somebody saves the file again between the snapshot and the landing.
-  const snapshot = x.engine.snapshotUncommitted.bind(x.engine);
+  const snapshot = x.engine.carryOver.snapshotUncommitted.bind(
+    x.engine.carryOver,
+  );
   let snapshots = 0;
-  x.engine.snapshotUncommitted = async (...args: unknown[]) => {
+  x.engine.carryOver.snapshotUncommitted = async (...args) => {
     const taken = await snapshot(...args);
     if (++snapshots === 1)
       put("a.txt", "one\ntwo\nthree\nfour\nFIVE, mine, and more\n");
     return taken;
   };
   const waits: string[] = [];
-  x.engine.pause = async () => {
+  x.engine.lander.pause = async () => {
     waits.push(x.live.run.notice);
   };
   await x.land();
@@ -838,15 +842,15 @@ it("files that are written while the landing looks at them are waited for, not o
 it("a file saved in the checkout after it was looked at makes Git refuse the fast-forward: nothing is touched, and the next look carries it over", async () => {
   const { r, x, put, read, status } = await ready();
   // Saved between the look at the checkout and the fast-forward.
-  const move = x.engine.move.bind(x.engine);
+  const move = x.engine.lander.move.bind(x.engine.lander);
   let moves = 0;
-  x.engine.move = async (...args: unknown[]) => {
+  x.engine.lander.move = async (...args) => {
     if (++moves === 1)
       put("a.txt", "one\ntwo\nthree\nfour\nFIVE, just saved\n");
     return move(...args);
   };
   const waits: string[] = [];
-  x.engine.pause = async () => {
+  x.engine.lander.pause = async () => {
     waits.push(x.live.run.notice);
     // Git refused: the branch and the file are exactly as they were.
     expect(r.git("rev-parse", "HEAD")).toBe(x.base);
@@ -1292,7 +1296,7 @@ it("a batch waiting while the branch is being rebased does not rebuild or review
   ).length;
   let pauses = 0;
   for (const d of [x, y]) {
-    d.engine.pause = async () => {
+    d.engine.lander.pause = async () => {
       if (++pauses === 2) {
         writeFileSync(join(r.root, "a.txt"), "one\ntwo\nthree\nfour\nBOTH\n");
         r.git("add", "a.txt");
@@ -1325,7 +1329,7 @@ it("a batch waiting while the branch is being rebased does not rebuild or review
   await fast.accept();
   await Promise.all([fast.land(), slow.land()]);
   expect(slow.view.acceptance?.group).toBeUndefined();
-  expect(slow.live.rules?.paths).toEqual(["AGENTS.md"]);
+  expect(slow.live.landing.rules?.paths).toEqual(["AGENTS.md"]);
 }, 25_000);
 
 it("files with glob brackets like src/[id]/page.tsx commit and land cleanly", async () => {

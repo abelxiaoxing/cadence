@@ -1,0 +1,777 @@
+/** Workflow durable storage, owner-health guards, crash recovery, WIP backup expiry, managed links, and private reports. */
+import {
+  opendirSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  statfsSync,
+} from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { diagnosticText } from "../../verification-diagnostics.ts";
+import { LIMITS } from "../../worker-public.ts";
+import { executionDirectory } from "../../worker-workspace.ts";
+import {
+  resolveWorkspace,
+  safeDirectory,
+  withinWorkspace,
+} from "../../workspace.ts";
+import {
+  ContractError,
+  canonicalJson,
+  closed,
+  decodeId,
+  parseWireJson,
+} from "../contracts/core.ts";
+import type { ChoiceVersion } from "../contracts/models.ts";
+import {
+  decodeWorkflowProposal,
+  decodeWorkflowRequest,
+  decodeWorkflowRun,
+  readableWorkflowPlan,
+  type WorkflowPlan,
+  type WorkflowProposal,
+  type WorkflowRun,
+  type WorkflowStep,
+  workflowCovers,
+  workflowWrites,
+} from "../contracts/workflow.ts";
+import { ConversationContexts } from "../conversation-contexts.ts";
+import { KNOWLEDGE_SCOPE } from "../knowledge-store.ts";
+import { type FileSnapshot, hash } from "../private-files.ts";
+import { RecoveryLog } from "../recovery-log.ts";
+import type { CheckpointEntry } from "../workflow-delivery.ts";
+import { gitAnswer, gitRead, worktreeResidue } from "../workflow-git.ts";
+import { wipBackupRef } from "../workflow-landing.ts";
+import {
+  confirmedManagedLinkPaths,
+  type ManagedLinkJournal,
+  type ManagedLinkRecord,
+  provisionManagedLinks,
+  unlinkManagedLinks,
+} from "../workflow-links.ts";
+import {
+  clipBytes,
+  type Live,
+  markdownLiteral,
+  OBJECT,
+  RECORD_BYTES,
+  RESTARTED,
+  WIP_BACKUP_MS,
+  type WorkflowOptions,
+} from "./types.ts";
+
+export class WorkflowStore {
+  readonly root: string;
+  readonly cwd: string;
+  readonly contexts: ConversationContexts;
+  readonly worktreeRoot: string;
+  readonly active = new Map<string, Live>();
+
+  constructor(readonly o: WorkflowOptions) {
+    this.contexts = o.contexts ?? new ConversationContexts(o);
+    this.root = join(o.coordination.directory, "workflows-v1");
+    this.cwd = realpathSync(o.coordination.store.root);
+    // Outside the private service namespace (access material, journals): a
+    // worker's relative path from its worktree cannot land on them.
+    this.worktreeRoot = join(
+      o.coordination.stateHome,
+      "cadence-worktrees-v1",
+      basename(o.coordination.store.privateRoot),
+    );
+  }
+
+  get files() {
+    return this.o.coordination.files;
+  }
+
+  secrets(): readonly string[] {
+    return this.o.secrets();
+  }
+
+  path(id: string, name: string): string {
+    return join(this.root, "runs", decodeId(id), name);
+  }
+
+  /** Where the record of a run's backup reference is kept; startup reads
+   * these to let old backups go. */
+  backupRecord(run: string): string {
+    return join(this.root, "wip-backups", `${decodeId(run)}.json`);
+  }
+
+  readProposal(id: string): WorkflowProposal {
+    const file = this.files.read(
+      join(this.root, "proposals", `${decodeId(id)}.json`),
+      RECORD_BYTES,
+    );
+    if (!file) throw new ContractError("unavailable");
+    return decodeWorkflowProposal(
+      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+    );
+  }
+
+  write(
+    path: string,
+    value: unknown,
+    expected?: FileSnapshot,
+    max = RECORD_BYTES,
+  ): FileSnapshot {
+    this.o.owner.lease.assert();
+    const body = canonicalJson(value, max);
+    try {
+      return expected
+        ? this.files.replace(path, expected, body, max)
+        : this.files.create(path, body, max);
+    } catch (e) {
+      this.o.owner.quarantine();
+      throw e;
+    }
+  }
+
+  /** Durable overwrite-or-create write for intent-before-mutation journals
+   * (checkpoints, branch updates, managed links). Never swallows failures. */
+  persist(path: string, value: unknown): void {
+    this.o.owner.lease.assert();
+    const existing = this.files.read(path, RECORD_BYTES);
+    this.write(path, value, existing ?? undefined);
+  }
+
+  /** Advisory private records (which question an investigation answered, how
+   * the knowledge store was used): losing one costs a repeated read, so a
+   * failure to keep it never fails the work or the owner. */
+  keep(path: string, value: unknown): boolean {
+    try {
+      this.o.owner.lease.assert();
+      const body = canonicalJson(value, RECORD_BYTES);
+      const existing = this.files.read(path, RECORD_BYTES);
+      if (existing) this.files.replace(path, existing, body, RECORD_BYTES);
+      else this.files.create(path, body, RECORD_BYTES);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  notice(...parts: string[]): string {
+    return diagnosticText(
+      parts.filter(Boolean).join("\n"),
+      2048,
+      this.o.secrets(),
+    );
+  }
+
+  /** Interrupted runs settle as `unknown`: never a startup fence, never a replay. */
+  recover(): void {
+    const runs = join(this.root, "runs");
+    if (!this.files.directory(runs)) return;
+    const ids: string[] = [];
+    const dir = opendirSync(runs);
+    try {
+      for (let e = dir.readSync(); e; e = dir.readSync()) {
+        if (!e.isDirectory()) continue;
+        try {
+          ids.push(decodeId(e.name));
+        } catch {
+          /* Unexpected entries are retained, not interpreted. */
+        }
+      }
+    } finally {
+      dir.closeSync();
+    }
+    for (const id of ids) this.settleInterrupted(id);
+  }
+
+  /** Lets go of backups of uncommitted changes whose run settled long ago.
+   * A reference is deleted only while it still holds exactly the commit
+   * recorded for it. One that holds something else is not this owner's to
+   * delete: it is left, and its record says so. A record that cannot be read
+   * goes to the recovery archive; it is never deleted. Nothing here stops a
+   * start. */
+  expireBackups(): void {
+    const directory = join(this.root, "wip-backups");
+    let names: string[] = [];
+    try {
+      if (!this.files.directory(directory)) return;
+      const dir = opendirSync(directory);
+      try {
+        for (let e = dir.readSync(); e; e = dir.readSync())
+          if (e.isFile() && e.name.endsWith(".json")) names.push(e.name);
+      } finally {
+        dir.closeSync();
+      }
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      const path = join(directory, name);
+      try {
+        const file = this.files.read(path, RECORD_BYTES);
+        if (!file) continue;
+        let record: {
+          ref: string;
+          oid: string;
+          at: number;
+          settledAt?: number;
+          left?: string;
+        };
+        try {
+          const o = parseWireJson(
+            file.bytes.toString("utf8"),
+            RECORD_BYTES,
+          ) as Record<string, unknown>;
+          if (
+            o.ref !== wipBackupRef(decodeId(name.slice(0, -5))) ||
+            typeof o.oid !== "string" ||
+            !OBJECT.test(o.oid) ||
+            typeof o.at !== "number"
+          )
+            throw new Error("Unexpected backup record");
+          record = o as typeof record;
+        } catch {
+          const log = new RecoveryLog(this.files);
+          const archive = log.archive();
+          archive.keep(path);
+          log.record({
+            scope: "project",
+            path: this.cwd,
+            cause: "storage",
+            actions: ["archived-state"],
+            workers: 0,
+            archive: archive.name,
+          });
+          continue;
+        }
+        if (
+          record.left ||
+          Date.now() < (record.settledAt ?? record.at) + WIP_BACKUP_MS
+        )
+          continue;
+        const current = gitAnswer(this.cwd, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          record.ref,
+        ])?.trim();
+        if (current && current !== record.oid) {
+          this.files.replace(
+            path,
+            file,
+            canonicalJson({ ...record, left: "holds another commit" }),
+            RECORD_BYTES,
+          );
+          continue;
+        }
+        if (current)
+          gitRead(this.cwd, ["update-ref", "-d", record.ref, current]);
+        this.files.remove(path, file, RECORD_BYTES);
+      } catch {
+        /* Looked at again at the next start. */
+      }
+    }
+  }
+
+  /** A settled run's backup, if it took one, starts ageing now. */
+  settleBackup(live: Live): void {
+    const path = this.backupRecord(live.run.id);
+    try {
+      const file = this.files.read(path, RECORD_BYTES);
+      if (!file) return;
+      this.files.replace(
+        path,
+        file,
+        canonicalJson({
+          ...(parseWireJson(
+            file.bytes.toString("utf8"),
+            RECORD_BYTES,
+          ) as object),
+          settledAt: Date.now(),
+        }),
+        RECORD_BYTES,
+      );
+    } catch {
+      /* Its own time of writing is used instead. */
+    }
+  }
+
+  /** Unreadable retained bytes are left untouched and refused on selection; only
+   * a failed write of the settled snapshot (storage) stops startup. */
+  retained(path: string): FileSnapshot | null | undefined {
+    try {
+      return this.files.read(path, RECORD_BYTES);
+    } catch {
+      return null;
+    }
+  }
+
+  settleInterrupted(id: string): void {
+    const path = this.path(id, "state.json");
+    const file = this.retained(path);
+    if (file === null) return;
+    if (!file) {
+      const accepted = this.retained(this.path(id, "accepted.json"));
+      if (!accepted) return;
+      let run: WorkflowRun;
+      try {
+        const o = closed(
+          parseWireJson(accepted.bytes.toString("utf8"), RECORD_BYTES),
+          ["epoch", "request"],
+        );
+        const request = decodeWorkflowRequest(o.request);
+        let goal = request.action === "research" ? request.goal : "";
+        if (request.action === "execute")
+          try {
+            goal = this.readProposal(request.proposalId).plan.goal;
+          } catch {
+            /* The run identity still settles honestly without a goal. */
+          }
+        run = {
+          id,
+          epoch: decodeId(o.epoch),
+          goal,
+          status: "unknown",
+          phase: "finished",
+          steps: [],
+          notice: RESTARTED,
+          mergedCommit: null,
+          humanReviewed: false,
+        };
+      } catch {
+        return; // Corrupt retained bytes stay as they are; selection refuses them.
+      }
+      this.write(path, run);
+      return;
+    }
+    let run: WorkflowRun;
+    try {
+      run = decodeWorkflowRun(
+        parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+      );
+    } catch {
+      return;
+    }
+    if (
+      run.id !== id ||
+      (!["queued", "running"].includes(run.status) && run.phase === "finished")
+    )
+      return;
+    run.status = "unknown";
+    run.phase = "finished";
+    if (run.delivery) {
+      if (run.delivery.preparation === "pending")
+        run.delivery.preparation = "unknown";
+      if (run.delivery.integration.status === "applying") {
+        run.delivery.integration.status = "unknown";
+        run.delivery.integration.reason =
+          "Owner restarted during integration; observe the target, never replay.";
+      }
+      // A crash during later finalization cannot resurrect an already removed
+      // worktree, just as it cannot undo an independently confirmed merge.
+      if (run.delivery.cleanup.status !== "removed")
+        run.delivery.cleanup = {
+          status: "retained",
+          reason:
+            "Owner restarted; artifacts retained without replay or cleanup.",
+        };
+      if (run.delivery.workspace && run.delivery.workspace.state !== "removed")
+        run.delivery.workspace.state = "retained";
+      for (const child of run.delivery.artifacts ?? [])
+        if (child.state !== "removed") child.state = "retained";
+    }
+    for (const task of run.tasks ?? [])
+      if (task.state === "running") task.state = "failed";
+    for (const step of run.steps)
+      if (step.status === "running") step.status = "unknown";
+    // Startup runs before model sources load: no secret projection here. The
+    // retained notice was sanitized when written; the additions are fixed text.
+    let checkpointNote = "";
+    const checkpointFile = this.retained(this.path(id, "checkpoints.json"));
+    if (checkpointFile) {
+      try {
+        const raw = parseWireJson(
+          checkpointFile.bytes.toString("utf8"),
+          RECORD_BYTES,
+        ) as { checkpoints?: CheckpointEntry[] };
+        const entries = Array.isArray(raw?.checkpoints) ? raw.checkpoints : [];
+        const confirmed = entries.filter((c) => c.status === "confirmed");
+        const unconfirmed = entries.filter((c) => c.status === "intent");
+        if (confirmed.length || unconfirmed.length) {
+          const parts = [
+            confirmed.length
+              ? `Confirmed checkpoints: ${confirmed.length} (latest ${confirmed.at(-1)?.oid.slice(0, 12)})`
+              : "",
+            unconfirmed.length
+              ? `Unconfirmed private ref intent(s): ${unconfirmed.map((u) => u.ref).join(", ")} (retained without adoption, replay or deletion)`
+              : "",
+          ].filter(Boolean);
+          checkpointNote = parts.join("; ");
+        }
+      } catch {
+        /* Unreadable checkpoint journal stays untouched. */
+      }
+    }
+    // Only a recorded intent means the branch may have been touched: a run
+    // that was still waiting its turn or verifying had moved nothing.
+    let landingNote = "";
+    const landingFile = this.retained(this.path(id, "landing.json"));
+    if (landingFile !== undefined) {
+      let landing: Record<string, unknown> | undefined;
+      try {
+        if (landingFile)
+          landing = parseWireJson(
+            landingFile.bytes.toString("utf8"),
+            RECORD_BYTES,
+          ) as Record<string, unknown>;
+      } catch {
+        /* Said below; the journal stays as it is. */
+      }
+      if (
+        typeof landing?.branch !== "string" ||
+        typeof landing.before !== "string" ||
+        typeof landing.after !== "string"
+      )
+        landingNote = `The record of this run's landing could not be read: ${run.delivery?.binding.target.branch ?? "its target branch"} may or may not have been moved. Read the branch before acting; nothing is replayed.`;
+      else if (landing.status === "carrying") {
+        const backup = (landing.backup as { ref?: unknown } | undefined)?.ref;
+        landingNote = `${landing.branch} was moved to ${landing.after.slice(0, 12)}, and the uncommitted changes in ${String(landing.worktree)} to files that landing changed were being carried over when Cadence stopped: a file that was not written back yet shows the delivered version. As they were before: ${String(backup)} (git show ${String(backup)}:<file> prints one; git stash apply --index ${String(backup)} puts them back once those files have no uncommitted changes).`;
+      } else if (landing.status === "intent") {
+        const backup = (landing.backup as { ref?: unknown } | undefined)?.ref;
+        landingNote = `A landing had started: ${landing.branch} may already be at ${landing.after.slice(0, 12)} (it was at ${landing.before.slice(0, 12)}). Read the branch before acting; nothing is replayed.${typeof backup === "string" && typeof landing.worktree === "string" ? ` Uncommitted changes in ${landing.worktree} to files that landing changes were saved first and may have been set aside: they are in ${backup} (git stash apply --index ${backup}).` : ""}`;
+      }
+    }
+    run.notice = diagnosticText(
+      [run.notice, RESTARTED, landingNote, checkpointNote]
+        .filter(Boolean)
+        .join("\n"),
+      2048,
+    );
+    this.write(path, run, file);
+  }
+
+  current(allowStopping = false): void {
+    this.o.owner.lease.assert();
+    const healthy = allowStopping
+      ? this.o.owner.state === "idle" || this.o.owner.state === "stopping"
+      : this.o.owner.state === "idle";
+    if (
+      !healthy ||
+      resolveWorkspace(this.o.coordination.store.root).root !== this.cwd
+    )
+      throw new ContractError("quarantine");
+  }
+
+  /** Free space only: neither the number of live runs nor retained history
+   * refuses a new one. */
+  floor(): void {
+    const space = statfsSync(this.o.coordination.directory);
+    if (space.bavail * space.bsize < LIMITS.freeSpaceFloorBytes)
+      throw new ContractError("capacity");
+  }
+
+  /** Fresh conversation choice is checked only at admission. Accepted work uses
+   * its own snapshot through implementation, review, repairs and publication. */
+  model(version: ChoiceVersion) {
+    const execution = this.contexts.capture(version);
+    if (!execution.model) throw new ContractError("stale");
+    return execution.model;
+  }
+
+  cwdRelative(live: Live): string {
+    return relative(this.cwd, live.execution.cwd);
+  }
+
+  executionCwd(live: Live, tree: string, cwdRelative?: string): string {
+    if (live.execution.checkoutRoot !== this.cwd)
+      throw new ContractError("stale");
+    let cwd: string;
+    try {
+      cwd =
+        cwdRelative !== undefined
+          ? cwdRelative
+            ? resolve(tree, cwdRelative)
+            : tree
+          : executionDirectory(live.execution, tree);
+    } catch {
+      throw new ContractError("stale");
+    }
+    if (!withinWorkspace(tree, cwd)) throw new ContractError("stale");
+    // Git does not track empty/untracked directories. Recreate only their
+    // empty location in an existing isolated tree, never copy source profiles
+    // or recreate a missing user checkout/worktree root.
+    if (tree !== this.cwd) {
+      if (!safeDirectory(tree)) throw new ContractError("stale");
+      safeDirectory(cwd, true);
+    }
+    if (realpathSync(cwd) !== cwd) throw new ContractError("stale");
+    return cwd;
+  }
+
+  save(live: Live): void {
+    if (!live.file) throw new ContractError("corrupt-selected");
+    live.file = this.write(
+      this.path(live.run.id, "state.json"),
+      live.run,
+      live.file,
+    );
+  }
+
+  /** Persist closure checkpoints and terminal outcomes without losing them to
+   * oversized previews. The caller, not this writer, decides terminality. */
+  saveSettlement(live: Live): void {
+    const cause = live.abort.signal.reason;
+    if (live.abort.signal.aborted && cause?.source)
+      live.run.notice = this.notice(
+        live.run.notice,
+        `${cause.source}: ${cause.reason} (${live.run.id})`,
+      );
+    try {
+      canonicalJson(live.run, RECORD_BYTES);
+    } catch {
+      live.run.steps = live.run.steps.map((s) => ({
+        ...s,
+        text: clipBytes(s.text, 256),
+        truncated: true,
+      }));
+      live.run.notice = this.notice(
+        clipBytes(live.run.notice, 1024),
+        "Run snapshot exceeded its bound; step previews were clipped.",
+      );
+    }
+    this.save(live);
+  }
+
+  assertRunning(live: Live): void {
+    this.current();
+    this.floor();
+    // current() already resolved the canonical checkout. Most conversations
+    // use that same cwd: do not spawn a second Git lookup at every worker,
+    // check and publication boundary. Distinct conversation paths still need
+    // their own fresh membership/identity check, even within one checkout.
+    if (
+      live.abort.signal.aborted ||
+      (live.execution.cwd !== this.cwd &&
+        (resolveWorkspace(live.execution.cwd).root !== this.cwd ||
+          realpathSync(live.execution.cwd) !== live.execution.cwd))
+    )
+      throw new ContractError("stale");
+  }
+
+  /** The run's current write scope: the agreement's, plus what revisions added. */
+  scope(live: Live, p: WorkflowProposal): string[] {
+    return [
+      ...new Set([
+        ...workflowWrites(p.plan),
+        ...(live.run.scope ?? []),
+        ...(live.knowledge.managed ? KNOWLEDGE_SCOPE : []),
+      ]),
+    ];
+  }
+
+  /** Recorded deviations, for the worker that must honour or judge them. */
+  deviationBrief(live: Live, reader: "work" | "review"): string {
+    const deviations = live.run.deviations ?? [];
+    if (!deviations.length) return "";
+    const lines = deviations.map(
+      (d) =>
+        `- Revision ${d.revision}: "${d.item}" cannot be met (${d.reason}). Delivered instead: ${d.delivered}${d.waives.length ? ` Checks set aside: ${d.waives.join(", ")}.` : ""}`,
+    );
+    return `\n${
+      reader === "review"
+        ? "Recorded deviations from the agreement. Judge each one: approve only if the evidence shows the item could not be met and what is delivered is the closest result; a deviation that is unnecessary or larger than needed is a blocking issue."
+        : "The owner recorded these deviations from the agreement; implement the delivered variant, not the original item:"
+    }\n${diagnosticText(lines.join("\n"), 8192, this.o.secrets())}`;
+  }
+
+  stepPage(id: string, offset: number): WorkflowStep[] {
+    const file = this.files.read(
+      this.path(id, `pages/${offset}.json`),
+      RECORD_BYTES,
+    );
+    if (!file) throw new ContractError("unavailable");
+    const page = closed(
+      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+      ["offset", "steps"],
+    );
+    if (page.offset !== offset) throw new ContractError("corrupt-selected");
+    // Reuse the public step decoder without fabricating execution observations.
+    return decodeWorkflowRun({
+      id,
+      epoch: id,
+      goal: "",
+      status: "completed",
+      phase: "finished",
+      steps: page.steps,
+      notice: "",
+      mergedCommit: null,
+      humanReviewed: false,
+    }).steps;
+  }
+
+  findStep(run: WorkflowRun, id: string): WorkflowStep | undefined {
+    const current = run.steps.find((s) => s.id === id);
+    if (current) return current;
+    const file = this.files.read(
+      this.path(run.id, `members/${hash(id)}.json`),
+      RECORD_BYTES,
+    );
+    if (!file) return;
+    const member = closed(
+      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+      ["id", "offset"],
+    );
+    if (
+      member.id !== id ||
+      !Number.isSafeInteger(member.offset) ||
+      (member.offset as number) < 0 ||
+      (member.offset as number) >= (run.stepsBefore ?? 0)
+    )
+      throw new ContractError("corrupt-selected");
+    return this.stepPage(run.id, member.offset as number).find(
+      (s) => s.id === id,
+    );
+  }
+
+  private linkJournal(live: Live): ManagedLinkJournal {
+    const filePath = this.path(live.run.id, "managed-links.json");
+    return {
+      read: () => {
+        const snap = this.files.read(filePath, RECORD_BYTES);
+        if (!snap) return [];
+        try {
+          const parsed = parseWireJson(
+            snap.bytes.toString("utf8"),
+            RECORD_BYTES,
+          ) as { links?: ManagedLinkRecord[] };
+          return Array.isArray(parsed?.links) ? parsed.links : [];
+        } catch {
+          return [];
+        }
+      },
+      write: (records) => {
+        this.persist(filePath, { links: records });
+      },
+    };
+  }
+
+  provisionLinks(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    placement: "candidate" | "worktree",
+  ): void {
+    if (!live.delivery || !p.plan.links?.length) return;
+    provisionManagedLinks(
+      this.cwd,
+      cwd,
+      p.plan.links,
+      placement,
+      this.linkJournal(live),
+    );
+  }
+
+  confirmedLinks(live: Live, cwd: string): string[] {
+    if (!live.delivery || !live.proposal?.plan.links?.length) return [];
+    return confirmedManagedLinkPaths(cwd, this.linkJournal(live));
+  }
+
+  unlinkLinks(live: Live, cwd: string): void {
+    if (!live.delivery || !live.proposal?.plan.links?.length) return;
+    unlinkManagedLinks(cwd, this.linkJournal(live));
+  }
+
+  /** Render V4 private Markdown report preserving literal agreement text and passing rumdl. */
+  privateReportMarkdown(
+    live: Live,
+    plan: WorkflowPlan,
+    changed: string[],
+    merged = false,
+  ): string {
+    return `${this.notesBody(live, plan, changed, merged)}\n## Plan\n\n${markdownLiteral(readableWorkflowPlan(plan))}`;
+  }
+
+  /** Write V4 process & delivery reports strictly inside private run storage
+   * (`workflows-v1/runs/<id>/report.{json,md}`), never polluting the user repository. */
+  writePrivateReport(
+    live: Live,
+    plan: WorkflowPlan,
+    changed: string[],
+    merged = false,
+  ): void {
+    const reportData = {
+      version: 4,
+      runId: live.run.id,
+      goal: plan.goal,
+      status: live.run.status ?? "running",
+      phase: live.run.phase ?? "finished",
+      merged,
+      mergedCommit: live.run.mergedCommit ?? null,
+      delivery: live.run.delivery ?? null,
+      deviations: live.run.deviations ?? [],
+      changed,
+      reviewLedger: live.verification.reviewLedger?.snapshot() ?? null,
+      steps: live.run.steps.map((s) => ({
+        id: s.id,
+        kind: s.kind,
+        status: s.status,
+        exitCode: s.exitCode ?? null,
+      })),
+      at: Date.now(),
+    };
+    this.keep(this.path(live.run.id, "report.json"), reportData);
+    try {
+      const mdPath = this.path(live.run.id, "report.md");
+      const mdBody = this.privateReportMarkdown(live, plan, changed, merged);
+      const existing = this.files.read(mdPath, RECORD_BYTES);
+      if (existing) this.files.replace(mdPath, existing, mdBody, RECORD_BYTES);
+      else this.files.create(mdPath, mdBody, RECORD_BYTES);
+    } catch {
+      /* Advisory private Markdown report never fails a settled delivery. */
+    }
+  }
+
+  /** Pre-delivery notes body for private run reports. */
+  private notesBody(
+    live: Live,
+    plan: WorkflowPlan,
+    changed: string[],
+    merged = false,
+  ): string {
+    const delivery = merged
+      ? "after the delivery landed on its target branch"
+      : plan.delivery === "local-merge"
+        ? "in private service storage (never committed into the user repository)"
+        : "in private service storage for working-copy delivery";
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes, review ledger and any merge commit.\n\nAutomatic Agent review, not human review.\n\n## Steps recorded\n\n${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+  }
+
+  /** Removes untracked or ignored files created inside a private candidate
+   * worktree during an aborted speculation (batch replay, failed group check,
+   * or discarded merge), without touching pre-existing residue or owner-managed
+   * dependency links. */
+  async cleanAddedResidue(
+    live: Live,
+    cwd: string,
+    baseline: ReadonlySet<string>,
+  ): Promise<void> {
+    const links = this.confirmedLinks(live, cwd);
+    const now = await worktreeResidue(cwd);
+    for (const rel of now) {
+      if (baseline.has(rel)) continue;
+      const clean = rel.replace(/\/$/u, "");
+      if (!clean || workflowCovers(links, clean)) continue;
+      const target = resolve(cwd, clean);
+      const within = relative(cwd, target);
+      if (!within || within.startsWith("..") || target === cwd) continue;
+      rmSync(target, { recursive: true, force: true });
+      for (
+        let dir = dirname(target);
+        dir !== cwd && !relative(cwd, dir).startsWith("..");
+        dir = dirname(dir)
+      ) {
+        try {
+          rmdirSync(dir);
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+}

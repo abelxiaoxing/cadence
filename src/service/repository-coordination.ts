@@ -5,8 +5,8 @@
  * turns in arrival order, and another process is waited for only while it is
  * provably running. */
 import { randomUUID } from "node:crypto";
-import { lstatSync, opendirSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { lstatSync, opendirSync, rmdirSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readBounded } from "../workspace.ts";
 import {
@@ -17,7 +17,7 @@ import {
   text,
 } from "./contracts/core.ts";
 import type { ServiceCoordination } from "./coordination.ts";
-import { holderState, selfMark, stampTime } from "./liveness.ts";
+import { type Holder, holderState, selfMark, stampTime } from "./liveness.ts";
 import {
   encoded,
   type FileSnapshot,
@@ -210,9 +210,9 @@ export class RepositoryCoordination {
         "code" in error &&
         error.code === "EEXIST"
       ) {
-        this.write(() =>
-          this.c.files.remove(indexPath(this.c.files, row), index),
-        );
+        const idxPath = indexPath(this.c.files, row);
+        this.write(() => this.c.files.remove(idxPath, index));
+        pruneEmpty(dirname(idxPath));
         return null;
       }
       this.fault();
@@ -330,13 +330,17 @@ export class RepositoryCoordination {
     return held;
   }
   release(token: string): void {
-    this.assertOwner();
     const held = this.require(token);
+    const index = indexPath(this.c.files, held.row);
     this.write(() => {
+      this.assertOwner();
       this.c.files.remove(resourcePath(this.c.files, held.row), held.file);
-      this.c.files.remove(indexPath(this.c.files, held.row), held.index);
+      this.c.files.remove(index, held.index);
     });
     this.owned.delete(token);
+    // Only prune the epoch directory on live release; leaving owners/<rootHash>
+    // avoids racing concurrent mkdir/opendir from other starts or doctor runs.
+    pruneEmpty(dirname(index));
   }
   finish(): void {
     for (const held of [...this.owned.values()])
@@ -359,7 +363,8 @@ export function recoverDeliveryResources(
 ): number {
   const home = ownerDirectory(files, root, epoch);
   if (!files.directory(home)) return 0;
-  const dir = opendirSync(home);
+  const dir = openDirIfPresent(home);
+  if (!dir) return 0;
   const actions: (() => void)[] = [];
   let count = 0;
   const read = (path: string) => {
@@ -412,8 +417,20 @@ export function recoverDeliveryResources(
         !index.row ||
         !matches(index.row) ||
         !ownerMatches(index.row);
+      // When the index cannot vouch for the shared lock (badIndex without an
+      // explicit expectedOwner), require proof that shared.row's own holder is
+      // dead before touching it without takeOver.
+      const unverifiedShared =
+        !options.expectedOwner &&
+        badIndex &&
+        !!shared.row &&
+        !!shared.snapshot &&
+        matches(shared.row) &&
+        holderState(shared.row.holder, stampTime(shared.snapshot.stamp))
+          .state !== "dead";
       const badShared =
         shared.broken ||
+        unverifiedShared ||
         (shared.row &&
           (shared.row.kind !== kind ||
             hash(shared.row.resource) !== key ||
@@ -445,6 +462,161 @@ export function recoverDeliveryResources(
   } finally {
     dir.closeSync();
   }
-  if (!options.inspect) for (const action of actions) action();
+  if (!options.inspect) {
+    for (const action of actions) action();
+    pruneEmpty(home);
+    pruneEmpty(dirname(home));
+  }
   return count;
+}
+
+function openDirIfPresent(path: string): ReturnType<typeof opendirSync> | null {
+  try {
+    return opendirSync(path);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    )
+      return null;
+    throw error;
+  }
+}
+
+function pruneEmpty(path: string): void {
+  try {
+    rmdirSync(path);
+  } catch {
+    /* Only remove an already empty directory. */
+  }
+}
+
+export interface ProjectDeliveryEpoch {
+  epoch: string;
+  holders: Holder[];
+  pids: number[];
+  marks: Resource["holder"][];
+  corrupt: boolean;
+  count: number;
+}
+
+/** Non-empty delivery-resource owner epochs left on disk for one project root.
+ * Readonly: classifies every recorded holder without modifying state. */
+export function projectDeliveryResourceEpochs(
+  files: PrivateFiles,
+  root: string,
+): ProjectDeliveryEpoch[] {
+  const projectOwners = join(directory(files), "owners", hash(root));
+  if (!files.directory(projectOwners)) return [];
+  const out: ProjectDeliveryEpoch[] = [];
+  const dir = openDirIfPresent(projectOwners);
+  if (!dir) return [];
+  try {
+    for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+      const epochDir = join(projectOwners, entry.name);
+      if (!files.directory(epochDir)) continue;
+      let epoch: string;
+      try {
+        epoch = decodeId(entry.name);
+      } catch {
+        continue;
+      }
+      const holders: Holder[] = [];
+      const pids: number[] = [];
+      const marks: Resource["holder"][] = [];
+      let corrupt = false;
+      let count = 0;
+      const sub = openDirIfPresent(epochDir);
+      if (!sub) continue;
+      try {
+        for (let file = sub.readSync(); file; file = sub.readSync()) {
+          const full = join(epochDir, file.name);
+          const match = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u.exec(
+            file.name,
+          );
+          if (!match) {
+            count++;
+            corrupt = true;
+            continue;
+          }
+          const [, kind, key] = match;
+          try {
+            const snapshot = files.read(full);
+            // Vanished concurrently while a live owner released its lease:
+            // never count a disappeared entry as a dead epoch.
+            if (!snapshot) continue;
+            count++;
+            const row = decode(json(snapshot));
+            if (
+              row.kind !== kind ||
+              hash(row.resource) !== key ||
+              row.root !== root ||
+              row.epoch !== epoch
+            ) {
+              corrupt = true;
+              continue;
+            }
+            holders.push(holderState(row.holder, stampTime(snapshot.stamp)));
+            marks.push(row.holder);
+            if (!pids.includes(row.holder.pid)) pids.push(row.holder.pid);
+          } catch {
+            count++;
+            corrupt = true;
+          }
+        }
+      } finally {
+        sub.closeSync();
+      }
+      if (count > 0) out.push({ epoch, holders, pids, marks, corrupt, count });
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return out;
+}
+
+/** Distinct project roots that still have delivery resources indexed on disk. */
+export function deliveryResourceRoots(files: PrivateFiles): string[] {
+  const ownersRoot = join(directory(files), "owners");
+  if (!files.directory(ownersRoot)) return [];
+  const roots = new Set<string>();
+  const top = openDirIfPresent(ownersRoot);
+  if (!top) return [];
+  try {
+    for (let proj = top.readSync(); proj; proj = top.readSync()) {
+      if (!/^[a-f0-9]{64}$/u.test(proj.name)) continue;
+      const projDir = join(ownersRoot, proj.name);
+      if (!files.directory(projDir)) continue;
+      const epochs = openDirIfPresent(projDir);
+      if (!epochs) continue;
+      try {
+        for (let ep = epochs.readSync(); ep; ep = epochs.readSync()) {
+          const epDir = join(projDir, ep.name);
+          if (!files.directory(epDir)) continue;
+          const entries = openDirIfPresent(epDir);
+          if (!entries) continue;
+          try {
+            for (let f = entries.readSync(); f; f = entries.readSync()) {
+              try {
+                const snapshot = files.read(join(epDir, f.name));
+                if (!snapshot) continue;
+                const row = decode(json(snapshot));
+                if (hash(row.root) === proj.name) roots.add(row.root);
+              } catch {
+                /* Damaged entries are handled when that project heals. */
+              }
+            }
+          } finally {
+            entries.closeSync();
+          }
+        }
+      } finally {
+        epochs.closeSync();
+      }
+    }
+  } finally {
+    top.closeSync();
+  }
+  return [...roots];
 }

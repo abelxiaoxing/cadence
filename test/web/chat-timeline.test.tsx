@@ -45,6 +45,9 @@ import {
   ChatWorkspace,
   READING_GRACE_MS,
 } from "../../web/src/components/workspace/ChatWorkspace";
+import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
+import { ChatHeader } from "../../web/src/components/workspace/chat/ChatHeader";
+import { ChatTranscript } from "../../web/src/components/workspace/chat/ChatTranscript";
 import {
   DesignBar,
   DesignDialog,
@@ -538,9 +541,15 @@ function elements<P = { children?: ReactNode }>(
   if (Array.isArray(node))
     return node.flatMap((item) => elements<P>(item, type));
   if (!isValidElement<{ children?: ReactNode }>(node)) return [];
+  const expanded =
+    node.type === ChatHeader ||
+    node.type === ChatTranscript ||
+    node.type === ChatComposerDock
+      ? elements<P>((node.type as (p: unknown) => ReactNode)(node.props), type)
+      : elements<P>(node.props.children, type);
   return [
     ...(node.type === type ? [node as ReactElement<P>] : []),
-    ...elements<P>(node.props.children, type),
+    ...expanded,
   ];
 }
 it("presents one batch after settlement, preserves dismissal across edits, only submits on click and keeps the modal open while revising submitted choices", () => {

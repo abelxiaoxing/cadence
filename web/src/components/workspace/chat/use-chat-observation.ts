@@ -1,0 +1,595 @@
+/** Conversation/context/model/cadence-mode observation hooks and activity/diagnostic projections. */
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { abortScope } from "../../../../../src/abort-scope.ts";
+import type { ConversationLocation } from "../../../../../src/service/contracts/models.ts";
+import type {
+  CadenceConversation,
+  ChatSummary,
+} from "../../../../../src/service/contracts/workbench.ts";
+import type { WorkflowProposal } from "../../../../../src/service/contracts/workflow.ts";
+import type { ServiceClient } from "../../../../../src/service-client.ts";
+import { publicError } from "../../../../../src/service-contract.ts";
+import { contextUsage } from "../../../client/context-usage";
+import { IDLE_MS, unsettled } from "../../../client/conversation-reader";
+import type { PreviewModels } from "../../../client/model-preview";
+import { refusedAccess } from "../../../client/observation-read";
+import type { ObservationAccess } from "../../../client/observer";
+import { activityRoute, chatFromLocation } from "../../../client/project-route";
+import { useConversation } from "../../../client/use-conversation";
+import {
+  type CatalogClient,
+  type ModelAvailability,
+  useModelCatalog,
+} from "../../../client/use-model-catalog";
+import { useWorkbench } from "../../../client/use-workbench";
+import {
+  type ChatDiagnostics,
+  type ConversationActivity,
+  observedReplyClock,
+  READING_GRACE_MS,
+  type ViewerTicket,
+} from "./types";
+
+export function useChatReaders({
+  client,
+  id,
+  initialCwd,
+  initialLeaf,
+  freshNew,
+  available,
+  actionsReady,
+  viewer,
+  access,
+  readSelected,
+  modelAvailability,
+  previewModels,
+  observe,
+  preparing,
+  pending,
+  onLocation,
+}: {
+  client: ServiceClient;
+  id: string;
+  initialCwd?: string;
+  initialLeaf: string | null;
+  freshNew: boolean;
+  available: boolean;
+  actionsReady: boolean;
+  viewer?: ViewerTicket;
+  access?: ObservationAccess;
+  readSelected?(): boolean;
+  modelAvailability: ModelAvailability;
+  previewModels?: PreviewModels;
+  observe: number;
+  preparing: boolean;
+  pending: string;
+  onLocation?(location: ConversationLocation): void;
+}) {
+  const replacedHeads = useRef(new WeakSet<ChatSummary>());
+  const [modelReads, setModelReads] = useState(0);
+  const [syncedContext, setSyncedContext] = useState<{
+    epoch: string;
+    from: number | "unobserved";
+    min: number;
+    max: number;
+  } | null>(null);
+
+  // History GETs do not borrow an execution attachment. Attribute a denial
+  // only to the project/conversation that issued this read.
+  const reader = useMemo<Pick<ServiceClient, "workbenchRead">>(
+    () => ({
+      async workbenchRead(request, signal) {
+        const wait = abortScope([signal, access?.signal]);
+        try {
+          if (wait.signal.aborted || readSelected?.() === false)
+            return { kind: "error", error: publicError("stale") };
+          const reply = await client.workbenchRead(request, wait.signal);
+          if (wait.signal.aborted || readSelected?.() === false)
+            return { kind: "error", error: publicError("stale") };
+          if (
+            reply.kind === "ok" &&
+            reply.value.kind === "conversation" &&
+            !reply.value.continues &&
+            reply.value.summary
+          )
+            replacedHeads.current.add(reply.value.summary);
+          if (reply.kind === "error" && refusedAccess(reply.error.code))
+            access?.refuse("viewer", reply.error.code);
+          return reply;
+        } finally {
+          wait.dispose();
+        }
+      },
+    }),
+    [client, readSelected, access],
+  );
+
+  // Once a fresh empty conversation is confirmed clean, back off context/mode
+  // polls to the same idle cadence as the head reader until activity begins.
+  const [idlePoll, setIdlePoll] = useState(false);
+  const pollInterval = idlePoll ? IDLE_MS : 1000;
+  const contextRead = useWorkbench(
+    reader,
+    available && initialCwd
+      ? { kind: "conversation-context", location: { id, cwd: initialCwd } }
+      : null,
+    pollInterval,
+  );
+  const context =
+    contextRead.value?.kind === "conversation-context"
+      ? contextRead.value.context
+      : undefined;
+  const contextKnown = !!context && !contextRead.error;
+  const locationCwd = context?.cwd ?? initialCwd;
+
+  const modelClient = useMemo<CatalogClient>(
+    () => ({
+      models: (signal, reload) =>
+        locationCwd
+          ? client.models(signal, { id, cwd: locationCwd }, reload)
+          : Promise.resolve({
+              kind: "error",
+              error: publicError("unavailable"),
+            }),
+    }),
+    [client, id, locationCwd],
+  );
+
+  const modelChoiceClient = useMemo<Pick<ServiceClient, "chooseModel">>(
+    () => ({
+      chooseModel: (request) =>
+        locationCwd &&
+        actionsReady &&
+        (!viewer ||
+          (viewer.current() && request.expected.epoch === viewer.epoch))
+          ? client.chooseModel(request, { id, cwd: locationCwd })
+          : Promise.resolve({ kind: "error", error: publicError("stale") }),
+    }),
+    [client, actionsReady, locationCwd, viewer, id],
+  );
+
+  // On a freshly minted new conversation with an already-ready owner, fetch
+  // live models in parallel with contextRead and avoid spawning an offline
+  // preview child while the live owner is merely completing a routine read.
+  const readyForFreshModels =
+    freshNew && available && !contextRead.error && !!locationCwd;
+  const availability: ModelAvailability = preparing
+    ? { status: "preparing" }
+    : modelAvailability.status === "ready" &&
+        (!available || (!contextKnown && !readyForFreshModels))
+      ? { status: contextRead.error ? "unavailable" : "connecting" }
+      : modelAvailability;
+  const latestAvailability = useRef(availability);
+  latestAvailability.current = availability;
+
+  const observedContextRev: number | "unobserved" =
+    context?.revision ?? (readyForFreshModels ? 0 : "unobserved");
+  const catalogContextRev =
+    syncedContext &&
+    availability.status === "ready" &&
+    syncedContext.epoch === availability.epoch &&
+    typeof observedContextRev === "number" &&
+    observedContextRev >= syncedContext.min &&
+    observedContextRev <= syncedContext.max
+      ? syncedContext.from
+      : observedContextRev;
+  const modelRead = useModelCatalog(
+    modelClient,
+    availability,
+    `${modelReads}:${catalogContextRev}`,
+    (modelAvailability.status === "ready" && available && !contextRead.error) ||
+      availability.status === "connecting"
+      ? undefined
+      : previewModels,
+  );
+
+  const onLocationRef = useRef(onLocation);
+  onLocationRef.current = onLocation;
+  useEffect(() => {
+    if (contextKnown && locationCwd)
+      onLocationRef.current?.({ id, cwd: locationCwd });
+  }, [contextKnown, id, locationCwd]);
+
+  // The address names the branch shown (`rememberBranch` keeps it current),
+  // so a remount or a refresh opens on it again.
+  const [entryLeaf] = useState(() =>
+    typeof window !== "undefined" && chatFromLocation() === id
+      ? activityRoute(window.location.hash, id).leaf
+      : initialLeaf,
+  );
+  const conversation = useConversation(
+    reader,
+    id,
+    available,
+    modelAvailability.status === "ready" ? modelAvailability : null,
+    entryLeaf,
+  );
+  const { turns } = conversation;
+  // Undefined until observed; null is a conversation not started yet.
+  const observed = conversation.summary !== undefined;
+
+  const workflow = useWorkbench(
+    reader,
+    available ? { kind: "cadence-conversation", id } : null,
+    pollInterval,
+  );
+  const [editedState, setEditedState] = useState<CadenceConversation>();
+  const polledState =
+    workflow.value?.kind === "cadence-conversation"
+      ? workflow.value.state
+      : undefined;
+  const state =
+    polledState &&
+    editedState?.id === id &&
+    editedState.revision > polledState.revision
+      ? editedState
+      : polledState;
+  const cadence = state?.enabled === true;
+  // Ordinary chat never depends on the Cadence record: a failed mode read
+  // still allows an ordinary Send, which the owner refuses if Cadence is on.
+  const modeObserved = !!state || !!workflow.error;
+  // A degraded record (notice) is shown but takes no Cadence action.
+  const cadenceKnown = !!state && !workflow.error && !state.notice;
+  const latestState = useRef(state);
+  latestState.current = state;
+
+  const summary = conversation.summary ?? undefined;
+  const status = summary?.status;
+  const running = unsettled(status);
+  const liveRun = running ? summary?.live : undefined;
+  const lastTurn = turns.at(-1)?.header;
+  const replyClock = observedReplyClock(conversation, id, !!pending);
+
+  // The branch's context size beside the window of the model that reported
+  // it, from the catalog already read here; each head read is a new object.
+  const {
+    tokens: usedTokens,
+    provider: usedProvider,
+    model: usedModel,
+  } = conversation.context ?? {};
+  const modelEntries = modelRead.catalog?.entries ?? modelRead.preview?.entries;
+  const usage = useMemo(
+    () =>
+      usedTokens === undefined ||
+      usedProvider === undefined ||
+      usedModel === undefined
+        ? undefined
+        : contextUsage(
+            { tokens: usedTokens, provider: usedProvider, model: usedModel },
+            modelEntries,
+          ),
+    [usedTokens, usedProvider, usedModel, modelEntries],
+  );
+
+  // Each head read is a new object; the totals themselves change rarely.
+  const {
+    input: cacheInput,
+    read: cacheRead,
+    write: cacheWrite,
+  } = conversation.cache ?? {};
+  const cache = useMemo(
+    () =>
+      cacheInput === undefined ||
+      cacheRead === undefined ||
+      cacheWrite === undefined
+        ? undefined
+        : { input: cacheInput, read: cacheRead, write: cacheWrite },
+    [cacheInput, cacheRead, cacheWrite],
+  );
+
+  const observeConversation = conversation.refresh;
+  useEffect(() => {
+    // Readonly: the header shows a new name once the head read states it.
+    if (observe) observeConversation();
+  }, [observe, observeConversation]);
+
+  return {
+    replacedHeads,
+    reader,
+    setIdlePoll,
+    contextRead,
+    context,
+    contextKnown,
+    modelChoiceClient,
+    setModelReads,
+    setSyncedContext,
+    observedContextRev,
+    availability,
+    latestAvailability,
+    modelRead,
+    conversation,
+    turns,
+    observed,
+    workflow,
+    setEditedState,
+    state,
+    cadence,
+    modeObserved,
+    cadenceKnown,
+    latestState,
+    summary,
+    status,
+    running,
+    liveRun,
+    lastTurn,
+    replyClock,
+    usage,
+    cache,
+  };
+}
+
+export function useChatPresence({
+  id,
+  available,
+  freshNew,
+  activitySelected,
+  draft,
+  imageCount,
+  received,
+  pending,
+  busy,
+  preparing,
+  approving,
+  revalidating,
+  activeWorkflowIds,
+  runs,
+  proposal,
+  liveWorkflow,
+  flowsError,
+  flowsRefresh,
+  canPrepareOnly,
+  alive,
+  access,
+  onDiagnostics,
+  onActivity,
+  readers,
+}: {
+  id: string;
+  available: boolean;
+  freshNew: boolean;
+  activitySelected: boolean;
+  draft: string;
+  imageCount: number;
+  received: string;
+  pending: string;
+  busy: boolean;
+  preparing: boolean;
+  approving: string;
+  revalidating: boolean;
+  activeWorkflowIds: readonly string[];
+  runs: readonly string[];
+  proposal: WorkflowProposal | null | undefined;
+  liveWorkflow: boolean;
+  flowsError?: string;
+  flowsRefresh(): void;
+  canPrepareOnly: boolean;
+  alive: RefObject<boolean>;
+  access?: ObservationAccess;
+  onDiagnostics?(diagnostics: ChatDiagnostics): void;
+  onActivity?(activity: ConversationActivity): void;
+  readers: ReturnType<typeof useChatReaders>;
+}) {
+  const {
+    contextRead,
+    contextKnown,
+    conversation,
+    turns,
+    observed,
+    workflow,
+    state,
+    cadence,
+    modeObserved,
+    cadenceKnown,
+    summary,
+    running,
+    replyClock,
+    usage,
+    cache,
+    modelRead,
+    setIdlePoll,
+  } = readers;
+
+  const contextError = available ? contextRead.error : undefined;
+  const headError = available ? conversation.error || undefined : undefined;
+  const workflowError = available ? workflow.error : undefined;
+  const runsError = available ? flowsError : undefined;
+
+  const retryRead = useRef(() => {});
+  retryRead.current = () => {
+    if (!alive.current || access?.signal.aborted) return;
+    if (contextError) contextRead.refresh();
+    if (headError) conversation.refresh();
+    if (workflow.error) workflow.refresh();
+    if (runsError) flowsRefresh();
+  };
+
+  useEffect(() => {
+    onDiagnostics?.({
+      context: contextError,
+      head: headError,
+      prepareOnly: canPrepareOnly,
+      workflow: workflowError,
+      runs: runsError,
+      retry: () => retryRead.current(),
+    });
+  }, [
+    contextError,
+    headError,
+    workflowError,
+    runsError,
+    canPrepareOnly,
+    onDiagnostics,
+  ]);
+
+  const hasRecord =
+    !!summary ||
+    conversation.count > 0 ||
+    turns.length > 0 ||
+    !!conversation.attempt ||
+    conversation.pending.length > 0 ||
+    conversation.undelivered.length > 0 ||
+    conversation.commands.length > 0 ||
+    runs.length > 0 ||
+    activeWorkflowIds.length > 0 ||
+    !!proposal ||
+    !!state?.design ||
+    !!state?.head ||
+    !!state?.notice;
+
+  const observedEmpty =
+    available &&
+    conversation.summary === null &&
+    !conversation.error &&
+    !hasRecord &&
+    !activitySelected;
+
+  // An explicitly clicked "New conversation" (never URL/history navigation)
+  // presents the centered welcome layout immediately while background reads
+  // verify it; any read error or record retires this fast path at once.
+  const freshEntry =
+    freshNew &&
+    available &&
+    !received &&
+    !hasRecord &&
+    !activitySelected &&
+    !conversation.error &&
+    !contextRead.error &&
+    !workflow.error &&
+    !state?.notice;
+
+  // Keep an already-observed first draft in place across preparation or a
+  // failed read. Never infer a new conversation from an unread history.
+  const wasEmpty = useRef(false);
+  useLayoutEffect(() => {
+    if (observedEmpty || hasRecord) wasEmpty.current = observedEmpty;
+  }, [observedEmpty, hasRecord]);
+
+  const centerEntry =
+    !received &&
+    !hasRecord &&
+    !activitySelected &&
+    (observedEmpty || wasEmpty.current || freshEntry);
+
+  const emptyConversation =
+    centerEntry &&
+    !pending &&
+    !received &&
+    !hasRecord &&
+    draft === "" &&
+    imageCount === 0;
+
+  const waitingInitialRead =
+    available &&
+    !conversation.error &&
+    !contextRead.error &&
+    !workflow.error &&
+    (!observed ||
+      !contextKnown ||
+      !modeObserved ||
+      (turns.length === 0 && conversation.count > 0));
+
+  const [readingShown, setReadingShown] = useState(false);
+  useEffect(() => {
+    if (!waitingInitialRead) {
+      setReadingShown(false);
+      return;
+    }
+    const timer = setTimeout(() => setReadingShown(true), READING_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [waitingInitialRead]);
+
+  const slowReading = readingShown && waitingInitialRead;
+  const replyReading =
+    available && !conversation.error && !observed && !readingShown;
+  const observedModel =
+    modelRead.catalog?.selected ?? modelRead.catalog?.remembered ?? undefined;
+
+  const onActivityRef = useRef(onActivity);
+  onActivityRef.current = onActivity;
+  const summaryTitle = summary?.title;
+  useLayoutEffect(() => {
+    onActivityRef.current?.({
+      id,
+      ...(summaryTitle ? { title: summaryTitle } : {}),
+      turns: conversation.count,
+      replyClock,
+      ...(replyReading ? { reading: true } : {}),
+      ...(emptyConversation ? { empty: true } : {}),
+      ...(usage ? { context: usage } : {}),
+      ...(cache ? { cache } : {}),
+      ...(observedModel ? { model: observedModel } : {}),
+    });
+  }, [
+    id,
+    summaryTitle,
+    conversation.count,
+    replyClock,
+    replyReading,
+    emptyConversation,
+    usage,
+    cache,
+    observedModel,
+  ]);
+
+  const settledIdle =
+    observed &&
+    !conversation.error &&
+    !running &&
+    !unsettled(summary?.status) &&
+    !conversation.pending.length &&
+    !activeWorkflowIds.length &&
+    !liveWorkflow;
+  const canIdlePoll =
+    (observedEmpty || settledIdle) &&
+    contextKnown &&
+    cadenceKnown &&
+    !cadence &&
+    !busy &&
+    !pending &&
+    !preparing &&
+    !approving &&
+    !revalidating;
+  const prevIdlePoll = useRef(false);
+  useEffect(() => {
+    const leavingIdle = prevIdlePoll.current && !canIdlePoll && available;
+    prevIdlePoll.current = canIdlePoll;
+    setIdlePoll(canIdlePoll);
+    if (leavingIdle) {
+      contextRead.refresh();
+      workflow.refresh();
+    }
+  }, [
+    canIdlePoll,
+    available,
+    contextRead.refresh,
+    workflow.refresh,
+    setIdlePoll,
+  ]);
+
+  const showTranscriptReading =
+    readingShown &&
+    available &&
+    !conversation.error &&
+    !centerEntry &&
+    (!observed || (turns.length === 0 && conversation.count > 0));
+
+  return {
+    headError,
+    hasRecord,
+    observedEmpty,
+    freshEntry,
+    wasEmpty,
+    centerEntry,
+    waitingInitialRead,
+    readingShown,
+    slowReading,
+    showTranscriptReading,
+  };
+}

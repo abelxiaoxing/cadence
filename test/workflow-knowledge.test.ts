@@ -6,12 +6,14 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import { INVESTIGATIONS, questionKey } from "../src/service/investigations.ts";
 import { KNOWLEDGE_STORE } from "../src/service/knowledge-store.ts";
 import { hash } from "../src/service/private-files.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const git = vi.hoisted(() => ({
   ignored: false,
@@ -44,7 +46,10 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
   };
   put("a.txt", "implemented a.txt\n");
   const definition = plan();
-  const proposal = { plan: definition, model: {} };
+  const proposal = {
+    plan: definition,
+    model: {},
+  } as unknown as WorkflowProposal;
   const records = new Map<string, unknown>();
   const prompts: {
     id: string;
@@ -61,11 +66,7 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
     delivery: { view: { worktreeRoot: cwd } } as
       | { view: { worktreeRoot: string } }
       | undefined,
-    managed: undefined as boolean | undefined,
-    knowledgeDone: undefined as boolean | undefined,
-    owned: undefined as Map<string, string[]> | undefined,
-    routed: undefined as Set<string> | undefined,
-    lessons: undefined as { from: string; text: string }[] | undefined,
+    ...livePhases(),
     run: {
       id: randomUUID(),
       status: "running",
@@ -77,7 +78,7 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
       verification: undefined,
     },
   };
-  const owner = Object.assign(Object.create(Workflows.prototype), {
+  const { store, research, runner, knowledge, verifier } = createWorkflowStack({
     cwd,
     root: join(cwd, ".state"),
     o: {
@@ -99,14 +100,19 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
         },
       },
     },
-    save() {},
-    assertRunning() {},
-    evidence: () => "native evidence",
-    write: (p: string, v: unknown) => records.set(p, v),
+  });
+  store.save = () => {};
+  store.assertRunning = () => {};
+  runner.evidence = () => "native evidence";
+  store.write = (p: string, v: unknown) => {
+    records.set(p, v);
+    return {} as never;
+  };
+  const assignmentPort = {
     runAssignment: async (
-      _l: unknown,
+      _l: Live,
       _c: string,
-      _p: unknown,
+      _p: WorkflowProposal,
       _stage: string,
       lifecycle: { initial(): Promise<void>; postCheck?(): Promise<void> },
     ) => {
@@ -114,13 +120,13 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
       await lifecycle.postCheck?.();
     },
     editAttempt: async (
-      _l: unknown,
+      _l: Live,
       _c: string,
-      _p: unknown,
+      _p: WorkflowProposal,
       id: string,
       prompt: string,
       paths: string[],
-      kind: string,
+      kind = "implementation",
     ) => {
       prompts.push({ id, prompt, paths: [...paths], kind });
       curate((path, text) => {
@@ -129,10 +135,25 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
       });
       const step = { id: `${id}-${randomUUID()}` };
       live.run.steps.push(step);
-      return step;
+      return step as never;
     },
-  });
-  return { owner, live, proposal, records, prompts, cwd, put };
+  };
+  const learn = () =>
+    knowledge.learn(live as unknown as Live, cwd, proposal, assignmentPort);
+  return {
+    store,
+    research,
+    runner,
+    knowledge,
+    verifier,
+    learn,
+    live,
+    proposal,
+    records,
+    prompts,
+    cwd,
+    put,
+  };
 }
 
 it("every delivery of a current agreement curates the store; the first one is asked to create the route table", async () => {
@@ -140,7 +161,7 @@ it("every delivery of a current agreement curates the store; the first one is as
     put(KNOWLEDGE_STORE.index, TABLE);
     put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
   });
-  await f.owner.learn(f.live, f.cwd, f.proposal);
+  await f.learn();
   expect(f.prompts).toHaveLength(1);
   expect(f.prompts[0]).toMatchObject({
     id: "project-knowledge",
@@ -152,9 +173,9 @@ it("every delivery of a current agreement curates the store; the first one is as
   expect(f.prompts[0].prompt).toContain(
     "Final candidate checks and independent review are pending",
   );
-  expect(f.live.knowledgeDone).toBe(true);
+  expect(f.live.knowledge.done).toBe(true);
   // From now on the store belongs to what this run commits and reviews.
-  expect(f.owner.scope(f.live, f.proposal)).toEqual([
+  expect(f.store.scope(f.live as unknown as Live, f.proposal)).toEqual([
     "a.txt",
     "b.txt",
     ".cadence/project.md",
@@ -170,18 +191,14 @@ it("a store the curator leaves over budget or with a broken reference fails its 
       `${TOPIC}\n${"x".repeat(KNOWLEDGE_STORE.topicBytes)}\n`,
     );
   });
-  const failed = oversized.owner.learn(
-    oversized.live,
-    oversized.cwd,
-    oversized.proposal,
-  );
+  const failed = oversized.learn();
   await expect(failed).rejects.toBeInstanceOf(AttemptFailure);
   await failed.catch((error: AttemptFailure) => {
     expect(error.steps).toEqual([oversized.live.run.steps[0].id]);
     expect(error.message).toContain("does not pass its checks");
     expect(error.message).toContain("budget");
   });
-  expect(oversized.live.knowledgeDone).toBeUndefined();
+  expect(oversized.live.knowledge.done).toBeUndefined();
 
   const dangling = fixture((put) => {
     put(KNOWLEDGE_STORE.index, TABLE);
@@ -190,36 +207,36 @@ it("a store the curator leaves over budget or with a broken reference fails its 
       TOPIC.replace("`a.txt`", "`a.txt#noSuchSymbol`"),
     );
   });
-  await expect(
-    dangling.owner.learn(dangling.live, dangling.cwd, dangling.proposal),
-  ).rejects.toThrow("a.txt#noSuchSymbol does not resolve");
+  await expect(dangling.learn()).rejects.toThrow(
+    "a.txt#noSuchSymbol does not resolve",
+  );
 });
 
 it("a delivery that cannot carry the store says so and maintains only the documents the agreement named", async () => {
   // Nothing named and the store ignored by Git: no curating step at all.
   git.ignored = true;
   const silent = fixture(() => {});
-  await silent.owner.learn(silent.live, silent.cwd, silent.proposal);
+  await silent.learn();
   expect(silent.prompts).toEqual([]);
-  expect(silent.live.knowledgeDone).toBeUndefined();
+  expect(silent.live.knowledge.done).toBeUndefined();
   expect(silent.live.notes.join(" ")).toContain(
     "Project knowledge was not maintained in this delivery",
   );
   // An ignored store and a named document: the named document only.
   const named = fixture(() => {});
   named.proposal.plan.documents = ["docs/guide.md"];
-  await named.owner.learn(named.live, named.cwd, named.proposal);
+  await named.learn();
   expect(named.prompts[0].paths).toEqual(["docs/guide.md"]);
   expect(named.prompts[0].prompt).toContain("not maintained in this delivery");
-  expect(named.owner.scope(named.live, named.proposal)).not.toContain(
-    ".cadence/project.md",
-  );
+  expect(
+    named.store.scope(named.live as unknown as Live, named.proposal),
+  ).not.toContain(".cadence/project.md");
   // A direct working-copy delivery edits in place: ignored or not, it can.
   const direct = fixture((put) => put(KNOWLEDGE_STORE.index, TABLE));
   direct.live.delivery = undefined;
   direct.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  await direct.owner.learn(direct.live, direct.cwd, direct.proposal);
-  expect(direct.live.managed).toBe(true);
+  await direct.learn();
+  expect(direct.live.knowledge.managed).toBe(true);
 });
 
 it("the curator is given what failed along the way, and each worker what the agreement names for it", async () => {
@@ -228,7 +245,7 @@ it("the curator is given what failed along the way, and each worker what the agr
   f.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
   f.live.run.revision = 1;
   f.records.set(
-    join(f.owner.root, "runs", f.live.run.id, "revisions", "1.json"),
+    join(f.store.root, "runs", f.live.run.id, "revisions", "1.json"),
     {
       revision: 1,
       stage: "assignment a",
@@ -240,7 +257,7 @@ it("the curator is given what failed along the way, and each worker what the agr
       },
     },
   );
-  await f.owner.learn(f.live, f.cwd, f.proposal);
+  await f.learn();
   const prompt = f.prompts[0].prompt;
   expect(prompt).toContain("the output lacked its trailing newline");
   expect(prompt).toContain("write the text unchanged");
@@ -252,7 +269,7 @@ it("the curator is given what failed along the way, and each worker what the agr
   const investigation = randomUUID(),
     researchRun = randomUUID(),
     step = `research-1-${randomUUID()}`;
-  f.records.set(join(f.owner.root, "investigations", `${investigation}.json`), {
+  f.records.set(join(f.store.root, "investigations", `${investigation}.json`), {
     run: researchRun,
     step,
     question: "Where are outputs written?",
@@ -260,7 +277,7 @@ it("the curator is given what failed along the way, and each worker what the agr
     at: 1,
   });
   f.records.set(
-    join(f.owner.root, "runs", researchRun, "results", `${hash(step)}.json`),
+    join(f.store.root, "runs", researchRun, "results", `${hash(step)}.json`),
     { result: { text: "Outputs are written by write.ts." } },
   );
   f.proposal.plan.tasks[0].reads = [
@@ -273,34 +290,47 @@ it("the curator is given what failed along the way, and each worker what the agr
     { research: randomUUID(), reason: "Never recorded" },
   ];
   f.proposal.plan.reviewReads = [{ path: "AGENTS.md", reason: "Rules" }];
-  const worker = await f.owner.reader(f.live, f.cwd, "a", "implementation");
+  const worker = await f.research.reader(
+    f.live as unknown as Live,
+    f.cwd,
+    "a",
+    "implementation",
+  );
   expect(worker.writes).toEqual(["a.txt"]);
   expect(worker.named.reads).toHaveLength(3);
   expect(worker.named.extra).toHaveLength(2);
+  const extra = worker.named.extra!;
   // Named but never recorded: the worker is told, not left guessing.
-  expect(worker.named.extra[1]).toMatchObject({
+  expect(extra[1]).toMatchObject({
     reason: "Recorded investigation, named by the agreement: Never recorded",
     body: expect.stringContaining("No investigation is recorded"),
   });
-  expect(worker.named.extra[0]).toMatchObject({
+  expect(extra[0]).toMatchObject({
     label: `investigation ${investigation}`,
     reason: "Recorded investigation, named by the agreement: Where to edit",
   });
-  expect(worker.named.extra[0].body).toContain(
-    "Outputs are written by write.ts.",
-  );
-  expect(worker.named.extra[0].body).toContain("Where are outputs written?");
+  expect(extra[0].body).toContain("Outputs are written by write.ts.");
+  expect(extra[0].body).toContain("Where are outputs written?");
   // The checkout moved since it was recorded: it says so.
-  expect(worker.named.extra[0].body).toContain(
-    "the checkout has changed since",
+  expect(extra[0].body).toContain("the checkout has changed since");
+  const review = await f.research.reader(
+    f.live as unknown as Live,
+    f.cwd,
+    "review-x",
+    "review",
   );
-  const review = await f.owner.reader(f.live, f.cwd, "review-x", "review");
   expect(review.named.reads).toEqual([{ path: "AGENTS.md", reason: "Rules" }]);
   expect(review.writes).toContain("b.txt");
   // A repair or a diagnosis gets no assignment list, only routes and discovery.
   expect(
-    (await f.owner.reader(f.live, f.cwd, "repair-1", "implementation")).named
-      .reads,
+    (
+      await f.research.reader(
+        f.live as unknown as Live,
+        f.cwd,
+        "repair-1",
+        "implementation",
+      )
+    ).named.reads,
   ).toEqual([]);
 });
 
@@ -312,12 +342,12 @@ it("the store's usage is counted once per delivery and decides what the curator 
   const label = ".cadence/knowledge/outputs.md#Files";
   const f = fixture(stored);
   stored(f.put);
-  const use = join(f.owner.root, "knowledge-use.json");
-  f.live.routed = new Set([label]);
-  f.live.lessons = [
+  const use = join(f.store.root, "knowledge-use.json");
+  f.live.routing.routed = new Set([label]);
+  f.live.knowledge.lessons = [
     { from: "a", text: "write.ts must not trim: outputs end with a newline" },
   ];
-  await f.owner.learn(f.live, f.cwd, f.proposal);
+  await f.learn();
   expect(f.records.get(use)).toEqual({
     deliveries: 1,
     routes: { [label]: { first: 1, used: 1 } },
@@ -336,33 +366,33 @@ it("the store's usage is counted once per delivery and decides what the curator 
   // Many deliveries later nothing has been routed there: the curator is told.
   const idle = fixture(stored);
   stored(idle.put);
-  idle.records.set(join(idle.owner.root, "knowledge-use.json"), {
+  idle.records.set(join(idle.store.root, "knowledge-use.json"), {
     deliveries: 20,
     routes: { [label]: { first: 3, used: 9 } },
     topics: { ".cadence/knowledge/outputs.md": { reviewed: 20 } },
   });
-  await idle.owner.learn(idle.live, idle.cwd, idle.proposal);
+  await idle.learn();
   expect(idle.prompts[0].prompt).toContain(
     `No worker of the last 8 deliveries was routed to these; keep one only if it still earns its place: ${label}`,
   );
   expect(
-    idle.records.get(join(idle.owner.root, "knowledge-use.json")),
+    idle.records.get(join(idle.store.root, "knowledge-use.json")),
   ).toMatchObject({ deliveries: 21, routes: { [label]: { used: 9 } } });
 
   // A record that cannot be read is left exactly as it is and said to be so.
   const broken = fixture(stored);
   stored(broken.put);
   const damaged = { deliveries: "many" };
-  broken.records.set(join(broken.owner.root, "knowledge-use.json"), damaged);
-  await broken.owner.learn(broken.live, broken.cwd, broken.proposal);
+  broken.records.set(join(broken.store.root, "knowledge-use.json"), damaged);
+  await broken.learn();
   expect(
-    broken.records.get(join(broken.owner.root, "knowledge-use.json")),
+    broken.records.get(join(broken.store.root, "knowledge-use.json")),
   ).toBe(damaged);
   expect(broken.live.notes.join(" ")).toContain(
     "usage record could not be read or kept",
   );
   expect(broken.prompts[0].prompt).toContain("Also look over");
-  expect(broken.live.knowledgeDone).toBe(true);
+  expect(broken.live.knowledge.done).toBe(true);
 });
 
 it("a recorded investigation is given only while the files it cites read as they did, and the same question is answered from it without another worker", async () => {
@@ -380,14 +410,14 @@ it("a recorded investigation is given only while the files it cites read as they
     at: Date.now() - 1000,
     files: [{ path: "a.txt", digest: digest("implemented a.txt\n") }],
   };
-  f.records.set(join(f.owner.root, "investigations", `${id}.json`), record);
+  f.records.set(join(f.store.root, "investigations", `${id}.json`), record);
   f.records.set(
-    join(f.owner.root, "runs", run, "results", `${hash(step)}.json`),
+    join(f.store.root, "runs", run, "results", `${hash(step)}.json`),
     { result: { text: "Outputs are written by write.ts into a.txt." } },
   );
   f.records.set(
     join(
-      f.owner.root,
+      f.store.root,
       "investigations",
       "questions",
       `${questionKey(record.question, undefined)}.json`,
@@ -395,43 +425,45 @@ it("a recorded investigation is given only while the files it cites read as they
     { id },
   );
   // The checkout moved, but what the answer rests on did not: no caution.
-  expect(f.owner.investigationSummary(id)).toMatchObject({
+  expect(f.research.investigationSummary(id)).toMatchObject({
     sources: record.files,
     answer: expect.stringContaining("write.ts"),
   });
-  const current = await f.owner.investigation(id, f.cwd);
+  const current = await f.research.investigation(id, f.cwd);
   expect(current).toContain("Outputs are written by write.ts");
   expect(current).not.toContain("changed since");
-  expect(f.owner.answered(" Where are  outputs written? ", undefined)).toEqual({
+  expect(
+    f.research.answered(" Where are  outputs written? ", undefined),
+  ).toEqual({
     id,
     at: record.at,
     answer: "Outputs are written by write.ts into a.txt.",
   });
   // Another question, or the same one about other directories, is not it.
-  expect(f.owner.answered("Where are inputs read?", undefined)).toBeNull();
-  expect(f.owner.answered(record.question, ["src"])).toBeNull();
+  expect(f.research.answered("Where are inputs read?", undefined)).toBeNull();
+  expect(f.research.answered(record.question, ["src"])).toBeNull();
   // Too old to be given again without a look.
-  f.records.set(join(f.owner.root, "investigations", `${id}.json`), {
+  f.records.set(join(f.store.root, "investigations", `${id}.json`), {
     ...record,
     at: Date.now() - INVESTIGATIONS.reuseMs - 1000,
   });
-  expect(f.owner.answered(record.question, undefined)).toBeNull();
-  f.records.set(join(f.owner.root, "investigations", `${id}.json`), record);
+  expect(f.research.answered(record.question, undefined)).toBeNull();
+  f.records.set(join(f.store.root, "investigations", `${id}.json`), record);
   // An answer that cites nothing cannot be checked, so it is asked again.
-  f.records.set(join(f.owner.root, "investigations", `${id}.json`), {
+  f.records.set(join(f.store.root, "investigations", `${id}.json`), {
     ...record,
     files: [],
   });
-  expect(f.owner.answered(record.question, undefined)).toBeNull();
-  f.records.set(join(f.owner.root, "investigations", `${id}.json`), record);
+  expect(f.research.answered(record.question, undefined)).toBeNull();
+  f.records.set(join(f.store.root, "investigations", `${id}.json`), record);
   // The cited file changed: a worker gets a pointer, not the stale answer.
   f.put("a.txt", "rewritten\n");
-  expect(f.owner.investigationSummary(id)).not.toHaveProperty("answer");
-  const stale = await f.owner.investigation(id, f.cwd);
+  expect(f.research.investigationSummary(id)).not.toHaveProperty("answer");
+  const stale = await f.research.investigation(id, f.cwd);
   expect(stale).toContain("out of date: a.txt changed since it was made");
   expect(stale).toContain("Where are outputs written?");
   expect(stale).not.toContain("write.ts");
-  expect(f.owner.answered(record.question, undefined)).toBeNull();
+  expect(f.research.answered(record.question, undefined)).toBeNull();
 });
 
 it("lessons a worker proposes in its report are kept for the curator, from blocked attempts too, up to a bound", async () => {
@@ -441,20 +473,36 @@ it("lessons a worker proposes in its report are kept for the curator, from block
     { status: "blocked", summary: "stuck", lessons: ["a trap"] },
     { status: "completed", summary: "done" },
   ];
-  Object.assign(f.owner, {
-    attemptResult() {},
-    worker: async () => ({
-      result: {},
-      step: { id: randomUUID(), status: "completed", text: "" },
-      report: reports.shift(),
-    }),
+  f.runner.attemptResult = () => {};
+  f.runner.worker = async () => ({
+    result: {} as never,
+    step: { id: randomUUID(), status: "completed", text: "" } as never,
+    report: reports.shift() as never,
   });
-  await f.owner.implementation(f.live, f.cwd, "a", "Do a", {});
+  await f.runner.implementation(
+    f.live as unknown as Live,
+    f.cwd,
+    "a",
+    "Do a",
+    {} as never,
+  );
   await expect(
-    f.owner.implementation(f.live, f.cwd, "b", "Do b", {}),
+    f.runner.implementation(
+      f.live as unknown as Live,
+      f.cwd,
+      "b",
+      "Do b",
+      {} as never,
+    ),
   ).rejects.toBeInstanceOf(AttemptFailure);
-  await f.owner.implementation(f.live, f.cwd, "c", "Do c", {});
-  expect(f.live.lessons).toEqual([
+  await f.runner.implementation(
+    f.live as unknown as Live,
+    f.cwd,
+    "c",
+    "Do c",
+    {} as never,
+  );
+  expect(f.live.knowledge.lessons).toEqual([
     { from: "a", text: "first" },
     { from: "a", text: "second" },
     { from: "b", text: "a trap" },
@@ -464,10 +512,16 @@ it("lessons a worker proposes in its report are kept for the curator, from block
     summary: "done",
     lessons: Array.from({ length: 5 }, (_, n) => `more ${n}`),
   });
-  f.live.lessons = Array.from({ length: 30 }, (_, n) => ({
+  f.live.knowledge.lessons = Array.from({ length: 30 }, (_, n) => ({
     from: "x",
     text: `earlier ${n}`,
   }));
-  await f.owner.implementation(f.live, f.cwd, "d", "Do d", {});
-  expect(f.live.lessons).toHaveLength(32);
+  await f.runner.implementation(
+    f.live as unknown as Live,
+    f.cwd,
+    "d",
+    "Do d",
+    {} as never,
+  );
+  expect(f.live.knowledge.lessons).toHaveLength(32);
 });

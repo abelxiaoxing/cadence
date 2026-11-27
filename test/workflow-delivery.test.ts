@@ -4,8 +4,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { Workflows } from "../src/service/workflows.ts";
+import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 vi.mock("../src/service/workflow-git.ts", async (original) => {
   const actual =
@@ -27,13 +29,17 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
   let implementations = 0,
     checks = 0,
     reviews = 0;
-  const proposal = { plan: definition, model: {} };
+  const proposal = {
+    plan: definition,
+    model: {},
+  } as unknown as WorkflowProposal;
   const live = {
     execution: {},
     abort: new AbortController(),
     proposal,
-    delivered: new Set(),
-    notes: [],
+    delivered: new Set<string>(),
+    notes: [] as string[],
+    ...livePhases(),
     run: {
       id: randomUUID(),
       epoch: randomUUID(),
@@ -43,8 +49,8 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
       steps: [],
       revision: 0,
     },
-  };
-  const owner = Object.assign(Object.create(Workflows.prototype), {
+  } as unknown as Live;
+  const { workflows, store, runner } = createWorkflowStack({
     cwd,
     root: cwd,
     o: {
@@ -65,117 +71,115 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
         },
       },
     },
-    assertRunning: () => {
-      if (live.abort.signal.aborted) throw new Error("canceled");
-    },
-    save: () => phases.push(live.run.phase),
-    write: (path: string, value: unknown) => {
-      records.set(path, value);
-      return { bytes: Buffer.from(JSON.stringify(value)) };
-    },
-    setup: vi.fn(async () => {}),
-    publish: vi.fn(),
-    check: async (
-      _live: unknown,
-      _cwd: string,
-      _check: unknown,
-      title: string,
-    ) => {
-      checks++;
-      const step = owner.step(live, title, "check");
-      const result = {
-        outcome: "completed",
-        closed: true,
-        exitCode: 0,
-        text: "",
-        output: "real fixture check evidence",
-        durationMs: 1,
-        truncated: false,
-        signal: null,
-      };
-      owner.finishStep(live, step, result);
-      return { result, step };
-    },
-    worker: async (
-      _live: unknown,
-      _cwd: string,
-      id: string,
-      prompt: string,
-      readonly: boolean,
-      _version: unknown,
-      _roots: unknown,
-      kind: string,
-    ) => {
-      const step = owner.step(
-        live,
-        id,
-        kind ?? (readonly ? "review" : "implementation"),
-        randomUUID(),
-      );
-      let text: string,
-        report = null;
-      if (kind === "diagnosis") {
-        const failed = live.run.steps.find((s: { status: string }) =>
-          ["failed", "partial", "blocked"].includes(s.status),
-        )! as { id: string };
-        expect(readFileSync(join(cwd, "partial.txt"), "utf8")).toBe(
-          "preserved",
-        );
-        text = JSON.stringify({
-          action: "continue",
-          cause: "report after partial output",
-          evidence: [failed.id],
-          strategy: "finish the missing assignment using preserved output",
-          work: [],
-        });
-        expect(prompt).toContain("native facts");
-      } else if (kind === "knowledge") {
-        expect(prompt).toContain(
-          "Final candidate checks and independent review are pending",
-        );
-        writeFileSync(
-          join(cwd, "knowledge.md"),
-          "Verified fixture fact, with test reference.",
-        );
-        report = {
-          status: "completed",
-          summary: "Updated existing topic using evidence",
-        };
-        text = JSON.stringify(report);
-      } else if (readonly) {
-        expect(prompt).toContain("real fixture check evidence");
-        reviews++;
-        text = '{"approved":true,"summary":"inspected","blockingIssues":[]}';
-      } else {
-        implementations++;
-        writeFileSync(join(cwd, "partial.txt"), "preserved");
-        report =
-          implementations === 1
-            ? {
-                status: "blocked",
-                summary: "Partial output retained; remaining behavior needed",
-              }
-            : {
-                status: "completed",
-                summary: "Remaining behavior implemented",
-              };
-        text = JSON.stringify(report);
-      }
-      const result = {
-        outcome: "completed",
-        closed: true,
-        exitCode: 0,
-        text,
-        output: "",
-        durationMs: 1,
-        truncated: false,
-        signal: null,
-      };
-      owner.finishStep(live, step, result);
-      return { result, step, report };
-    },
   });
-  await owner.implement(live, proposal);
+  store.assertRunning = () => {
+    if (live.abort.signal.aborted) throw new Error("canceled");
+  };
+  store.save = () => {
+    phases.push(live.run.phase);
+  };
+  store.write = (path: string, value: unknown) => {
+    records.set(path, value);
+    return { bytes: Buffer.from(JSON.stringify(value)) } as never;
+  };
+  const setup = vi.fn(async () => {});
+  runner.setup = setup;
+  runner.check = async (_live, _cwd, _check, title) => {
+    checks++;
+    const step = runner.step(live, title, "check");
+    const result = {
+      outcome: "completed" as const,
+      closed: true,
+      exitCode: 0,
+      text: "",
+      output: "real fixture check evidence",
+      durationMs: 1,
+      truncated: false,
+      signal: null,
+    };
+    runner.finishStep(live, step, result);
+    return { result, step };
+  };
+  runner.worker = async (
+    _live,
+    _cwd,
+    id,
+    prompt,
+    readonly,
+    _version,
+    _roots,
+    kind,
+  ) => {
+    const step = runner.step(
+      live,
+      id,
+      kind ?? (readonly ? "review" : "implementation"),
+      randomUUID(),
+    );
+    let text: string,
+      report: {
+        status: "completed" | "partial" | "blocked";
+        summary: string;
+      } | null = null;
+    if (kind === "diagnosis") {
+      const failed = live.run.steps.find((s: { status: string }) =>
+        ["failed", "partial", "blocked"].includes(s.status),
+      )! as { id: string };
+      expect(readFileSync(join(cwd, "partial.txt"), "utf8")).toBe("preserved");
+      text = JSON.stringify({
+        action: "continue",
+        cause: "report after partial output",
+        evidence: [failed.id],
+        strategy: "finish the missing assignment using preserved output",
+        work: [],
+      });
+      expect(prompt).toContain("native facts");
+    } else if (kind === "knowledge") {
+      expect(prompt).toContain(
+        "Final candidate checks and independent review are pending",
+      );
+      writeFileSync(
+        join(cwd, "knowledge.md"),
+        "Verified fixture fact, with test reference.",
+      );
+      report = {
+        status: "completed",
+        summary: "Updated existing topic using evidence",
+      };
+      text = JSON.stringify(report);
+    } else if (readonly) {
+      expect(prompt).toContain("real fixture check evidence");
+      reviews++;
+      text = '{"approved":true,"summary":"inspected","blockingIssues":[]}';
+    } else {
+      implementations++;
+      writeFileSync(join(cwd, "partial.txt"), "preserved");
+      report =
+        implementations === 1
+          ? {
+              status: "blocked",
+              summary: "Partial output retained; remaining behavior needed",
+            }
+          : {
+              status: "completed",
+              summary: "Remaining behavior implemented",
+            };
+      text = JSON.stringify(report);
+    }
+    const result = {
+      outcome: "completed" as const,
+      closed: true,
+      exitCode: 0,
+      text,
+      output: "",
+      durationMs: 1,
+      truncated: false,
+      signal: null,
+    };
+    runner.finishStep(live, step, result);
+    return { result, step, report };
+  };
+  await workflows.implement(live, proposal);
   expect(implementations).toBe(2);
   expect(live.run.revision).toBe(1);
   expect(phases).toContain("recovering");
@@ -183,7 +187,7 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
   expect(checks).toBe(1);
   expect(reviews).toBe(1);
   expect(readFileSync(join(cwd, "knowledge.md"), "utf8")).toContain("Verified");
-  expect(owner.setup).toHaveBeenCalledTimes(2); // candidate, then per-worktree preparation
+  expect(setup).toHaveBeenCalledTimes(2); // candidate, then per-worktree preparation
   expect([...records.keys()].some((p) => p.endsWith("report.json"))).toBe(true);
   expect([...records.keys()].some((p) => p.includes("revisions/1.json"))).toBe(
     true,

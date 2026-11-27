@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import type { WorkflowStep } from "../src/service/contracts/workflow.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import type { RunResult } from "../src/task-types.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 // Unit boundary only: retained-record reads, not fabricated process success.
 function fixture() {
@@ -12,8 +13,12 @@ function fixture() {
   >();
   const reads: string[] = [];
   const secret = "fixture-private-literal";
-  const live = { run: { id: randomUUID() } };
-  const workflow = Object.assign(Object.create(Workflows.prototype), {
+  const live = {
+    run: { id: randomUUID() },
+    ...livePhases(),
+  } as unknown as Live;
+  const { runner } = createWorkflowStack({
+    cwd: "unused",
     root: "unused",
     o: {
       secrets: () => [secret],
@@ -30,13 +35,7 @@ function fixture() {
         },
       },
     },
-  }) as {
-    evidence(
-      context: typeof live,
-      steps: WorkflowStep[],
-      operations?: boolean,
-    ): string;
-  };
+  });
   const step = (overrides: Partial<WorkflowStep> = {}): WorkflowStep => ({
     id: `check-${randomUUID()}`,
     kind: "check",
@@ -74,7 +73,7 @@ function fixture() {
   };
   return {
     evidence: (steps: WorkflowStep[], operations = false) =>
-      workflow.evidence(live, steps, operations),
+      runner.evidence(live, steps, operations),
     reads,
     secret,
     step,

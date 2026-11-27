@@ -1,0 +1,1028 @@
+/* Composer dock, textarea resize grip, mention menu, model picker, mode switch, and image drafts/lightbox. */
+
+.main.main-minimal-empty .composer-resize {
+  display: none;
+}
+/* The native composer determines the dock's height. Its backing casts the
+ * shadow; only the glass below the form is clipped. Don't group the editor,
+ * range and toolbar into another full-width painted layer over the glass. */
+.composer-dock {
+  --capsule-radius: 24px;
+  flex: none;
+  position: relative;
+  z-index: 1;
+  margin: 0 max(8px, calc(var(--chat-inset) - 16px)) 12px;
+  background-color: var(--dock-platform, transparent);
+  border-radius: var(--capsule-radius);
+  box-shadow:
+    0 12px 40px var(--glass-shadow),
+    0 0 24px var(--primary-glow);
+}
+.composer-dock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  clip-path: inset(0 round var(--capsule-radius));
+  backdrop-filter: var(--glass-filter);
+  background: var(--glass-surface);
+  background-image: var(--grain-image);
+  background-size: var(--grain-size);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-border-top);
+}
+.chat-composer {
+  position: relative;
+  border-radius: inherit;
+  border: 1px solid transparent;
+}
+.composer-dock:focus-within {
+  box-shadow:
+    0 0 0 3px var(--accent-soft),
+    0 12px 40px var(--glass-shadow);
+}
+.chat-composer:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-color: var(--focus);
+}
+.chat-composer::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -1px 7% auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--prism-a),
+    var(--prism-b),
+    transparent
+  );
+  opacity: 0;
+}
+.chat-composer:focus-within::before,
+.chat-composer:has(.mode-toggle.on)::before,
+.chat-composer[data-flow]::before {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-composer[data-flow]::before {
+    animation: prism-flow 2.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes prism-flow {
+  from {
+    transform: scaleX(0.5);
+  }
+  to {
+    transform: scaleX(0.96);
+  }
+}
+/* The text area grows with its text (ChatComposer sets its height); the
+ * handle on the card's top edge sets a fixed height instead of a native
+ * resize corner. */
+.chat-composer textarea {
+  display: block;
+  width: 100%;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  resize: none;
+  min-height: 64px;
+  max-height: 320px;
+  padding: 14px 16px 8px;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.6;
+}
+/* The height handle (pi .composer-resize), as a keyboard-operable range input
+ * like the pane sashes: a short bar on the top edge, shown on hover or focus
+ * and always on touch screens. Keep the wide drag target stable; change only
+ * the short mark rather than fading a layer spanning the toolbar. */
+.composer-resize {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  top: -7px;
+  left: 24px;
+  right: 24px;
+  z-index: 1;
+  width: auto;
+  height: 14px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: transparent;
+  background:
+    linear-gradient(currentColor, currentColor) center / 48px 4px no-repeat;
+  cursor: ns-resize;
+  touch-action: none;
+  transition: none;
+  box-shadow: none;
+}
+:where(.chat-composer:hover) > .composer-resize {
+  color: var(--control-fg);
+}
+.composer-resize:hover,
+.composer-resize:focus-visible,
+.composer-resize:active {
+  color: var(--accent);
+  background-size: 56px 4px;
+  outline: none;
+}
+/* A fixed height is said by the bar's shape too, not only its colour. */
+.composer-resize.is-manual {
+  background-size:
+    48px 4px,
+    8px 8px;
+  background-image:
+    linear-gradient(currentColor, currentColor),
+    radial-gradient(circle, currentColor 60%, transparent 62%);
+}
+.composer-resize::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+  border: 0;
+}
+.composer-resize::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+  border: 0;
+}
+.composer-resize::-moz-range-track {
+  height: 100%;
+  background: transparent;
+  border: 0;
+}
+.composer-resize::-moz-range-thumb {
+  width: 0;
+  height: 0;
+  background: transparent;
+  border: 0;
+}
+.composer-resize::-moz-range-progress {
+  background: transparent;
+}
+/* Where the next message continues, when that is not simply the end of the
+ * latest branch: what is being rewritten or continued, and Cancel. */
+.composer-anchor {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 8px 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-left-width: 3px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.composer-anchor > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent-text);
+}
+.composer-anchor-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-dim);
+}
+.composer-anchor-text strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.composer-anchor-quote {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-anchor-quote::before {
+  content: "“";
+}
+.composer-anchor-quote::after {
+  content: "”";
+}
+.composer-anchor > button {
+  flex: none;
+  font-size: 12px;
+}
+.composer-anchor.quiet {
+  border-color: var(--border-soft);
+  background: transparent;
+}
+.composer-anchor.quiet > svg {
+  color: var(--text-faint);
+}
+/* The `@` popup (pi .slash-menu): the folder's listing above the composer,
+ * so it never covers the text being typed. */
+.mention-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  max-height: min(320px, 45vh);
+  border-radius: 14px;
+}
+/* Only the stationary plate samples the backdrop. The list scrolls and
+ * paints its changing keyboard selection above it, without a filter. */
+.mention-list {
+  position: relative;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+  padding: 6px;
+  border-radius: inherit;
+}
+.mention-menu-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 12px;
+  margin-bottom: 6px;
+  padding: 4px 10px 8px;
+  border-bottom: 1px dashed var(--border);
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+.mention-menu-folder {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+}
+.mention-menu-note {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+.mention-item > svg {
+  flex: none;
+  color: var(--text-faint);
+}
+/* The picked row is marked by its rule as well as its tint. */
+.mention-item.active {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+.mention-name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  color: var(--accent-text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  margin: 0 8px;
+  padding: 7px 2px 8px 4px;
+  border-top: 1px solid var(--border-soft);
+}
+.composer-mobile-sep {
+  display: none;
+}
+.model-popover-backdrop {
+  display: none;
+}
+.composer-toolbar select {
+  width: auto;
+  max-width: 180px;
+  font-size: 11px;
+  background: transparent;
+}
+.composer-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.composer-toolbar > .primary,
+.composer-toolbar > .danger {
+  flex: none;
+  width: 34px;
+  min-height: 34px;
+  height: 34px;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 50%;
+}
+.composer-toolbar > .primary > svg {
+  width: 16px;
+  height: 16px;
+}
+.composer-toolbar > .primary:enabled {
+  background: var(--action-fill);
+  border-color: transparent;
+  color: var(--on-action);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--action-fill) 26%, transparent);
+}
+.composer-toolbar > .primary:enabled:hover {
+  background: color-mix(in srgb, var(--action-fill) 93%, black);
+}
+.composer-toolbar > .primary:disabled {
+  background: var(--bg-elev2);
+  border-color: transparent;
+  color: var(--text-faint);
+  box-shadow: none;
+  opacity: 1;
+}
+.composer-toolbar > .danger {
+  position: relative;
+  border: 1px solid color-mix(in srgb, var(--stop-glass-tint) 45%, transparent);
+  background: color-mix(in srgb, var(--stop-glass-tint) 14%, transparent);
+  color: light-dark(
+    var(--red-text),
+    color-mix(in srgb, var(--stop-glass-tint) 15%, var(--on-action))
+  );
+}
+.composer-toolbar > .danger > svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+.composer-toolbar > .danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--stop-glass-tint) 22%, transparent);
+}
+/* Only a confirmed active node (or the enabled Stop) breathes. Animate the
+   small halo, not the glyph, the transcript or the composer surface. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .composer-toolbar > .danger:enabled::after,
+  .chat-turn .run .chead-icon::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    box-shadow: 0 0 6px 1px currentColor;
+    animation: optical-breath 3s ease-in-out infinite alternate;
+  }
+  .composer-toolbar > .danger:enabled::after {
+    color: var(--stop-glass-tint);
+    box-shadow:
+      0 0 0 2px currentColor,
+      0 0 8px 1px currentColor;
+  }
+}
+/* Beside Stop while a reply runs: queue behind it, or steer it. */
+.composer-split {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  border: 1px solid var(--accent);
+  border-radius: 17px;
+  overflow: hidden;
+}
+.composer-split > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--accent-text);
+}
+.composer-split > .composer-queue {
+  border-radius: 16px 0 0 16px;
+}
+.composer-split > .composer-steer {
+  border-radius: 0 16px 16px 0;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.composer-split > button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+.composer-split > button > svg {
+  width: 16px;
+  height: 16px;
+}
+.composer-split + .danger {
+  margin-left: 0;
+}
+
+/* ---- Composer model control: current model on the button, an anchored
+ * searchable panel, thinking level apart from the model ---- */
+.model-picker {
+  position: relative;
+  min-width: 0;
+}
+.model-trigger {
+  max-width: 260px;
+  min-width: 0;
+  /* Commit the catalog caption and its face together. Animating the old
+   * button fill during that replacement can erase adjacent composer ink. */
+  transition: none;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.model-trigger:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bg-elev2);
+}
+.model-trigger[aria-expanded="true"] {
+  background: var(--bg-elev2);
+  color: var(--text);
+}
+.model-trigger-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The small reasoning caption needs primary ink even for a thin em dash. */
+.model-trigger .model-trigger-level {
+  color: var(--text-primary);
+}
+.model-trigger.remembered .model-trigger-text {
+  color: var(--text-faint);
+}
+.model-trigger.empty {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.model-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  max-height: min(440px, 60vh);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.model-popover:focus {
+  outline: none;
+}
+.model-popover::before,
+.mention-menu::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.model-popover-lead {
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--glow-025);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.model-popover-lead.accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.model-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  contain: layout style;
+}
+.model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.model-group + .model-group {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.model-group-label {
+  padding: 2px 10px 4px;
+  float: none;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.model-item {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  contain: layout style;
+}
+.model-item.current {
+  background: var(--accent-soft);
+}
+.model-item.current.expanded {
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.model-item.expanded:not(.current) {
+  border-color: var(--border-soft);
+  background: var(--bg-elev2);
+}
+.model-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+}
+.model-option:disabled {
+  opacity: 1;
+}
+.model-option:hover:not(:disabled),
+.model-option:focus-visible {
+  background: var(--bg-elev2);
+}
+.model-item.current > .model-option:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.model-item.expanded:not(.current) > .model-option:hover:not(:disabled) {
+  background: var(--glow-04);
+}
+.model-option[aria-selected="true"] {
+  color: var(--accent-text);
+}
+.model-option[aria-busy="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.model-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-option[aria-selected="true"] .model-option-name {
+  font-weight: 550;
+}
+.model-option-note {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.model-option-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.model-option-chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-faint);
+  transform: rotate(-90deg);
+  transition:
+    transform 140ms ease,
+    color 120ms ease;
+}
+.model-option-chevron.open {
+  color: var(--text-dim);
+  transform: rotate(0deg);
+}
+.model-empty {
+  margin: 0;
+  padding: 12px 10px;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.model-thinking {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px 10px 9px;
+  border: 0;
+}
+.model-thinking-label {
+  margin-right: 2px;
+  color: var(--text-faint);
+  font-size: 11px;
+  user-select: none;
+}
+.model-thinking button {
+  min-height: 23px;
+  padding: 2px 8px;
+  border-color: var(--border-soft);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.model-thinking button:disabled {
+  opacity: 1;
+}
+.model-thinking button:hover:not(:disabled):not([aria-pressed="true"]) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.model-thinking button[aria-pressed="true"],
+.model-thinking button[aria-busy="true"] {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.model-popover-notes {
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--glow-025);
+}
+.model-popover-notes p {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.model-popover-notes p + p {
+  margin-top: 6px;
+}
+.model-popover-notes p[role="alert"] {
+  color: var(--amber-text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-option-chevron {
+    transition: none;
+  }
+}
+
+/* ---- Cadence mode switch: binary lit (on) vs dim (off) for next Send ---- */
+.mode-toggle {
+  flex: none;
+  gap: 6px;
+  padding-inline: 10px 8px;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+}
+.mode-toggle-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.mode-toggle-label {
+  line-height: 1;
+}
+.mode-switch {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.mode-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+/* Off (ordinary or pending exit): dim neutral outline, hollow bolt, thumb left. */
+.mode-toggle.off {
+  border: 1px solid var(--border-soft);
+  color: var(--text-faint);
+}
+/* On (active or pending enter): lit accent fill, solid bolt, glow, thumb right. */
+.mode-toggle.on {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.mode-toggle.on .mode-toggle-icon {
+  fill: currentColor;
+}
+.mode-toggle.on .mode-switch {
+  background: color-mix(in srgb, var(--on-accent) 28%, transparent);
+}
+.mode-toggle.on .mode-switch::after {
+  background: var(--on-accent);
+  transform: translateX(10px);
+}
+@media (hover: hover) {
+  .mode-toggle.off:hover:not(:disabled) {
+    border-color: var(--border);
+    background: var(--bg-elev2);
+    color: var(--text-secondary);
+  }
+  .mode-toggle.on:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mode-toggle {
+    transition:
+      background-color 0.16s ease,
+      border-color 0.16s ease,
+      color 0.16s ease,
+      box-shadow 0.16s ease,
+      transform 0.12s ease;
+  }
+  .mode-toggle:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .mode-switch {
+    transition:
+      background-color 0.18s ease,
+      border-color 0.18s ease;
+  }
+  .mode-switch::after {
+    transition:
+      transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 0.18s ease;
+  }
+}
+
+/* The label still reports mode state when the switch cannot be changed. */
+.mode-toggle:disabled {
+  opacity: 1;
+  border-style: solid;
+  border-color: var(--border);
+  background: var(--chip-bg, var(--bg-elev2));
+  color: var(--text-primary);
+  box-shadow: none;
+}
+.mode-toggle:disabled .mode-switch {
+  background: color-mix(in srgb, var(--text-primary) 18%, transparent);
+}
+.mode-toggle:disabled .mode-switch::after {
+  background: var(--text-secondary);
+}
+
+/* Image drafts and lazy, authenticated session images share a bounded layout. */
+.chat-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0.5rem 0;
+}
+.chat-images img {
+  display: block;
+  width: auto;
+  max-width: min(240px, 100%);
+  height: 140px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+/* A thumbnail is a button that opens its image enlarged. */
+.chat-image-open {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  line-height: 0;
+  cursor: zoom-in;
+}
+.chat-image-draft {
+  position: relative;
+  max-width: 160px;
+  min-width: 0;
+}
+.chat-image-draft img {
+  max-width: 100%;
+  height: 90px;
+}
+.chat-image-draft span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}
+.chat-image-draft .chat-image-remove {
+  position: absolute;
+  right: 0;
+  top: 0;
+  min-width: 26px;
+  min-height: 26px;
+}
+
+/* Image lightbox (pi .img-lightbox): a native modal dialog filling the
+ * viewport, its panel sized to the image. A press outside the panel closes it;
+ * a zoomed image scrolls inside the panel, and pinch zoom stays the browser's. */
+.img-lightbox {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: clamp(10px, 2.4vmin, 28px);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  overscroll-behavior: contain;
+}
+.img-lightbox[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.img-lightbox::backdrop {
+  background: var(--scrim);
+}
+.img-lightbox-panel {
+  --lb-image-max-w: min(78vw, 880px);
+  --lb-image-max-h: min(62dvh, 620px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 6px;
+  border-radius: 14px;
+}
+.img-lightbox-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 0 0 8px;
+}
+.img-lightbox-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.img-lightbox-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.img-lightbox-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+}
+.img-lightbox-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+.img-lightbox-image {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 10px;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+/* A placeholder while the image loads, so the panel does not grow from a line. */
+.img-lightbox-image[data-pending="true"] {
+  min-width: min(300px, 56vw);
+  min-height: min(160px, 28dvh);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.img-lightbox-image img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: var(--lb-image-max-w);
+  max-height: var(--lb-image-max-h);
+  object-fit: contain;
+  border-radius: 10px;
+}
+.img-lightbox-image-zoomed {
+  display: block;
+  max-width: min(92vw, 1200px);
+  max-height: 72dvh;
+  text-align: center;
+}
+.img-lightbox-image-zoomed img {
+  max-width: none;
+  max-height: none;
+}
+.img-lightbox-image > p {
+  margin: 0;
+  padding: 24px;
+  color: var(--red-text);
+  font-size: 12.5px;
+}
+.img-lightbox-view-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.img-lightbox-view-controls .img-lightbox-btn {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+.img-lightbox-dims,
+.img-lightbox-zoom {
+  font-variant-numeric: tabular-nums;
+}
+.img-lightbox-dims {
+  margin: 0 6px 0 4px;
+}
+.img-lightbox-zoom {
+  min-width: 34px;
+  color: var(--text);
+  text-align: center;
+}
+.composer-status {
+  margin: 0;
+  padding: 10px 16px 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}

@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   readableWorkflowPlan,
+  type WorkflowProposal,
   type WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import { HostCapacity } from "../src/service/host-capacity.ts";
@@ -17,8 +18,12 @@ import { RunEnvironment } from "../src/service/run-environment.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import { deliveryObservation } from "../src/service/workflow-delivery.ts";
 import * as workflowGit from "../src/service/workflow-git.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import { WorkflowRunner } from "../src/service/workflows/runner.ts";
+import { WorkflowStore } from "../src/service/workflows/store.ts";
+import type { Live } from "../src/service/workflows/types.ts";
+import { WorkflowVerifier } from "../src/service/workflows/verifier.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 vi.mock("../src/service/workflow-git.ts", async (original) => ({
   ...(await original<typeof import("../src/service/workflow-git.ts")>()),
@@ -44,12 +49,13 @@ function fixture() {
       setup: [],
       baselineChecks: [],
     },
-  };
+  } as unknown as WorkflowProposal;
   const live = {
     proposal,
     abort: new AbortController(),
     notes: [] as string[],
-    delivered: new Set(),
+    delivered: new Set<string>(),
+    ...livePhases(),
     run: {
       id: randomUUID(),
       status: "running",
@@ -58,74 +64,69 @@ function fixture() {
       mergedCommit: null as string | null,
       verification: { source: "source" },
     },
-  };
+  } as unknown as Live;
   const records = new Map<string, unknown>();
-  const owner = Object.assign(Object.create(Workflows.prototype), {
+  const o: Record<string, any> = {
+    owner: { state: "idle" },
+    secrets: () => [],
+    coordination: {
+      files: {
+        read: (p: string) =>
+          records.has(p)
+            ? { bytes: Buffer.from(JSON.stringify(records.get(p))) }
+            : null,
+      },
+    },
+  };
+  const stack = createWorkflowStack({
     cwd,
     root: join(cwd, "state"),
     active: new Map(),
     hostCapacity: new HostCapacity(),
     queue: new MergeQueue(),
-    o: {
-      owner: { state: "idle" },
-      secrets: () => [],
-      coordination: {
-        files: {
-          read: (p: string) =>
-            records.has(p)
-              ? { bytes: Buffer.from(JSON.stringify(records.get(p))) }
-              : null,
-        },
-      },
-    },
-    save() {},
-    assertRunning() {},
-    assertStartable: async () => {},
-    write: (p: string, v: unknown) => records.set(p, v),
-    planRoute: vi.fn(async () => {}),
-    learn: vi.fn(async () => {}),
-    publish: vi.fn(),
-    verifyAndRepair: vi.fn(async () => {}),
-    check: async (
-      _live: unknown,
-      _cwd: string,
-      _check: unknown,
-      title: string,
-    ) => {
-      const step = owner.step(live, title, "check");
-      owner.finishStep(live, step, success);
-      return { result: success, step };
-    },
-    runGate: async (
-      _live: unknown,
-      _cwd: string,
-      _proposal: unknown,
-      _stage: string,
-      action: () => Promise<unknown>,
-    ) => action(),
-    runAssignment: async (
-      _live: unknown,
-      _cwd: string,
-      _proposal: unknown,
-      _stage: string,
-      lifecycle: { initial(): Promise<void>; postCheck?(): Promise<void> },
-    ) => {
-      await lifecycle.initial();
-      await lifecycle.postCheck?.();
-    },
+    o,
   });
-  return { owner, live, proposal };
+  const { workflows, store, runner, verifier, planner, knowledge } = stack;
+  store.save = () => {};
+  store.assertRunning = () => {};
+  workflows.assertStartable = async () => {};
+  store.write = (p: string, v: unknown) => {
+    records.set(p, v);
+    return {} as never;
+  };
+  planner.planRoute = vi.fn(async () => {});
+  knowledge.learn = vi.fn(async () => {});
+  verifier.verifyAndRepair = vi.fn(async () => {});
+  runner.check = async (_live, _cwd, _check, title) => {
+    const step = runner.step(live, title, "check");
+    const ok = { ...success, outcome: "completed" as const };
+    runner.finishStep(live, step, ok);
+    return { result: ok, step };
+  };
+  verifier.runGate = (async (_live, _cwd, _proposal, _stage, action) =>
+    action()) as typeof verifier.runGate;
+  verifier.runAssignment = async (
+    _live,
+    _cwd,
+    _proposal,
+    _stage,
+    lifecycle,
+  ) => {
+    await lifecycle.initial();
+    await lifecycle.postCheck?.();
+  };
+  return { ...stack, o, live, proposal };
 }
 it("generated delivery documents preserve literal agreement text and pass the real Markdown gate", () => {
-  const { owner, live } = fixture();
+  const { store, live } = fixture();
   const definition = plan();
   definition.design =
     "Keep <style> and <script> out of the page. Preserve both paths.\n" +
     "owner | gateway\n" +
     "````````html\n<script>example only</script>\n````````\n";
   const changed = ["src/<literal>.ts", "a|b.md", "a`b.md"];
-  const reportBody = owner.privateReportMarkdown(live, definition, changed);
-  writeFileSync(join(owner.cwd, "report.md"), reportBody);
+  const reportBody = store.privateReportMarkdown(live, definition, changed);
+  writeFileSync(join(store.cwd, "report.md"), reportBody);
   const lint = spawnSync(
     process.execPath,
     [
@@ -133,9 +134,9 @@ it("generated delivery documents preserve literal agreement text and pass the re
       "check",
       "--config",
       resolve(import.meta.dirname, "../.rumdl.toml"),
-      owner.cwd,
+      store.cwd,
     ],
-    { cwd: owner.cwd, encoding: "utf8" },
+    { cwd: store.cwd, encoding: "utf8" },
   );
   expect(lint.error).toBeUndefined();
   expect(lint.status, lint.stdout + lint.stderr).toBe(0);
@@ -145,7 +146,7 @@ it("generated delivery documents preserve literal agreement text and pass the re
   expect(reportBody).toContain("stored privately in Cadence service state");
 });
 it("setup recovery retries only the failed command, never preceding successful effects", async () => {
-  const { owner, live, proposal } = fixture();
+  const { workflows, runner, verifier, live, proposal } = fixture();
   Object.assign(proposal.plan, {
     setup: ["create-private-root", "prepare-environment"].map((name) => ({
       name,
@@ -155,33 +156,28 @@ it("setup recovery retries only the failed command, never preceding successful e
   });
   const calls: string[] = [];
   let failure = true;
-  owner.check = async (
-    _l: unknown,
-    _c: string,
-    _definition: unknown,
-    title: string,
-  ) => {
+  runner.check = async (_l, _c, _definition, title) => {
     calls.push(title);
     if (title.endsWith("prepare-environment") && failure) {
       failure = false;
-      return { result: { ...success, outcome: "failed", exitCode: 1 } };
+      return {
+        result: { ...success, outcome: "failed" as const, exitCode: 1 },
+        step: { id: title } as never,
+      };
     }
-    return { result: success };
+    return {
+      result: { ...success, outcome: "completed" as const },
+      step: { id: title } as never,
+    };
   };
-  owner.runGate = async (
-    _l: unknown,
-    _c: string,
-    _p: unknown,
-    _s: string,
-    action: () => Promise<unknown>,
-  ) => {
+  verifier.runGate = (async (_l, _c, _p, _s, action) => {
     try {
       return await action();
     } catch {
       return action();
     }
-  };
-  await owner.implement(live, proposal);
+  }) as typeof verifier.runGate;
+  await workflows.implement(live, proposal);
   expect(calls).toEqual([
     "setup: create-private-root",
     "setup: prepare-environment",
@@ -189,7 +185,7 @@ it("setup recovery retries only the failed command, never preceding successful e
   ]);
 });
 it("baseline recovery cites only the failed checks of the current round", async () => {
-  const { owner, live, proposal } = fixture();
+  const { workflows, runner, verifier, live, proposal } = fixture();
   Object.assign(proposal.plan, {
     baselineChecks: ["first", "second"].map((name) => ({
       name,
@@ -199,28 +195,17 @@ it("baseline recovery cites only the failed checks of the current round", async 
   });
   let number = 0;
   const failures: string[][] = [];
-  owner.check = async (
-    _l: unknown,
-    _c: string,
-    _definition: unknown,
-    title: string,
-  ) => {
-    const step = owner.step(live, title, "check");
+  runner.check = async (_l, _c, _definition, title) => {
+    const step = runner.step(live, title, "check");
     // Round 1 fails `first` (fail-fast marks `second` not-run);
     // Round 2 passes `first` (call 1) and fails `second` (call 2).
     const result = [0, 2].includes(number++)
-      ? { ...success, outcome: "failed", exitCode: 1 }
-      : success;
-    owner.finishStep(live, step, result);
+      ? { ...success, outcome: "failed" as const, exitCode: 1 }
+      : { ...success, outcome: "completed" as const };
+    runner.finishStep(live, step, result);
     return { result, step };
   };
-  owner.runGate = async (
-    _l: unknown,
-    _c: string,
-    _p: unknown,
-    stage: string,
-    action: () => Promise<unknown>,
-  ) => {
+  verifier.runGate = (async (_l, _c, _p, stage, action) => {
     if (stage !== "baseline") return action();
     for (let round = 0; round < 2; round++) {
       try {
@@ -231,71 +216,66 @@ it("baseline recovery cites only the failed checks of the current round", async 
       }
     }
     throw new Error("fixture stop");
-  };
-  await expect(owner.implement(live, proposal)).rejects.toThrow("fixture stop");
+  }) as typeof verifier.runGate;
+  await expect(workflows.implement(live, proposal)).rejects.toThrow(
+    "fixture stop",
+  );
   // Round 1 recorded [first(failed), second(not-run)]; round 2 recorded [first(ok), second(failed)].
   expect(live.run.steps[1].status).toBe("not-run");
   expect(failures).toEqual([[live.run.steps[0].id], [live.run.steps[3].id]]);
 });
 it("cleanup quarantine cannot be overwritten by a completed workflow status", async () => {
-  const { owner, live } = fixture();
+  const { workflows, store, o, live } = fixture();
   const release = vi.fn();
-  owner.o.gate = { acquire: async () => ({ assertHeld() {}, release }) };
-  owner.implement = async () => {
-    owner.o.owner.state = "quarantined";
+  o.gate = { acquire: async () => ({ assertHeld() {}, release }) };
+  workflows.implement = async () => {
+    o.owner.state = "quarantined";
   };
-  owner.saveSettlement = vi.fn();
-  const result = await owner.execute(live, { action: "execute" });
+  store.saveSettlement = vi.fn();
+  const result = await workflows.execute(live, { action: "execute" } as never);
   expect(result.status).toBe("uncertain");
   expect(live.run.status).toBe("unknown");
   expect(release).not.toHaveBeenCalled();
 });
 it("a stage failure is attributed to the step it settled, not the newest step of the run", async () => {
-  const { owner, live } = fixture();
+  const { store, runner, verifier, live } = fixture();
   const cited: string[][] = [];
   // Stand in for the gate: note what recovery would be asked to diagnose.
-  owner.gate = () => ({
-    verify: async (_stage: string, action: () => Promise<unknown>) => {
-      try {
-        return await action();
-      } catch (error) {
-        if (error instanceof AttemptFailure) cited.push(error.steps);
-        throw error;
-      }
-    },
-  });
-  const failure = { ...success, outcome: "failed", exitCode: 1 };
+  verifier.gate = () =>
+    ({
+      verify: async (_stage: string, action: () => Promise<unknown>) => {
+        try {
+          return await action();
+        } catch (error) {
+          if (error instanceof AttemptFailure) cited.push(error.steps);
+          throw error;
+        }
+      },
+    }) as never;
+  const failure = { ...success, outcome: "failed" as const, exitCode: 1 };
   // Exercise the owner's own runGate.
-  const runGate = (
-    Workflows.prototype as unknown as {
-      runGate(...args: unknown[]): Promise<unknown>;
-    }
-  ).runGate.bind(owner);
+  const runGate = WorkflowVerifier.prototype.runGate.bind(verifier);
   await expect(
-    runGate(live, owner.cwd, live.proposal, "setup: tool", () => {
-      const failed = owner.step(live, "setup: tool", "check");
-      owner.finishStep(live, failed, failure);
+    runGate(live, store.cwd, live.proposal!, "setup: tool", async () => {
+      const failed = runner.step(live, "setup: tool", "check");
+      runner.finishStep(live, failed, failure);
       // Another assignment records a step before this failure surfaces.
-      owner.step(live, "sibling", "implementation");
-      owner.success(failure, failed);
+      runner.step(live, "sibling", "implementation");
+      runner.success(failure, failed);
     }),
   ).rejects.toBeInstanceOf(AttemptFailure);
   expect(cited).toEqual([[live.run.steps[0].id]]);
   // A failure that settled no step is not turned into a repair.
   await expect(
-    runGate(live, owner.cwd, live.proposal, "setup: tool", () => {
-      owner.success(failure);
+    runGate(live, store.cwd, live.proposal!, "setup: tool", async () => {
+      runner.success(failure);
     }),
   ).rejects.not.toBeInstanceOf(AttemptFailure);
 });
 
 it("target preflight, candidate preparation and detached-child setup have separate placements", async () => {
-  const { owner, live, proposal } = fixture();
-  const setup = (
-    Workflows.prototype as unknown as {
-      setup(...args: unknown[]): Promise<void>;
-    }
-  ).setup.bind(owner);
+  const { runner, verifier, live, proposal } = fixture();
+  const setup = WorkflowRunner.prototype.setup.bind(runner);
   Object.assign(proposal.plan, {
     setup: [
       {
@@ -308,20 +288,20 @@ it("target preflight, candidate preparation and detached-child setup have separa
     ],
   });
   const calls: string[] = [];
-  owner.check = async (
-    _live: unknown,
-    cwd: string,
-    command: { name: string },
-  ) => {
+  runner.check = async (_live, cwd, command) => {
     calls.push(`${cwd}:${command.name}`);
     if (command.name === "branch") expect(cwd).toBe("target");
-    return { result: success };
+    return {
+      result: { ...success, outcome: "completed" as const },
+      step: { id: command.name } as never,
+    };
   };
-  await setup(live, "target", proposal, "target");
-  await setup(live, "candidate", proposal, "candidate");
-  await setup(live, "candidate", proposal);
-  await setup(live, "detached-a", proposal);
-  await setup(live, "detached-b", proposal);
+  const runGate = verifier.runGate.bind(verifier);
+  await setup(live, "target", proposal, runGate, "target");
+  await setup(live, "candidate", proposal, runGate, "candidate");
+  await setup(live, "candidate", proposal, runGate, "worktree");
+  await setup(live, "detached-a", proposal, runGate, "worktree");
+  await setup(live, "detached-b", proposal, runGate, "worktree");
   expect(calls).toEqual([
     "target:branch",
     "candidate:once",
@@ -331,32 +311,30 @@ it("target preflight, candidate preparation and detached-child setup have separa
   ]);
 });
 it("failed target preflight never dispatches an editor into the target or replays setup", async () => {
-  const { owner, live, proposal } = fixture();
-  const setup = (
-    Workflows.prototype as unknown as {
-      setup(...args: unknown[]): Promise<void>;
-    }
-  ).setup.bind(owner);
+  const { runner, live, proposal } = fixture();
+  const setup = WorkflowRunner.prototype.setup.bind(runner);
   Object.assign(proposal.plan, {
     setup: [{ name: "target", command: "false", placement: "target" }],
   });
-  owner.runGate = vi.fn();
-  owner.check = vi.fn(async () => ({
-    result: { ...success, outcome: "failed", exitCode: 1 },
+  const runGate = vi.fn();
+  const checkSpy = vi.fn(async () => ({
+    result: { ...success, outcome: "failed" as const, exitCode: 1 },
+    step: { id: "target" } as never,
   }));
-  await expect(setup(live, "target", proposal, "target")).rejects.toThrow(
-    "Operation failed",
-  );
-  expect(owner.check).toHaveBeenCalledTimes(1);
-  expect(owner.runGate).not.toHaveBeenCalled();
+  runner.check = checkSpy;
+  await expect(
+    setup(live, "target", proposal, runGate, "target"),
+  ).rejects.toThrow("Operation failed");
+  expect(checkSpy).toHaveBeenCalledTimes(1);
+  expect(runGate).not.toHaveBeenCalled();
 });
 
 it("the owner passes original check context to both diagnosis and repair, without requiring private-record access", async () => {
-  const { owner, live, proposal } = fixture();
+  const { store, runner, verifier, live, proposal } = fixture();
   Object.assign(live.run, { revision: 0 });
   Object.assign(proposal.plan, { tasks: plan().tasks });
-  const failed = owner.step(live, "setup: branch", "check");
-  owner.finishStep(
+  const failed = runner.step(live, "setup: branch", "check");
+  runner.finishStep(
     live,
     failed,
     { ...success, outcome: "failed", exitCode: 1, output: "" },
@@ -367,21 +345,17 @@ it("the owner passes original check context to both diagnosis and repair, withou
       cwd: "/child",
       placement: "child",
       environment: { TMPDIR: null, TEMP: null, TMP: null },
-    },
+    } as never,
   );
   const prompts: string[] = [];
-  owner.worker = async (
-    _l: unknown,
-    _c: string,
-    _id: string,
-    prompt: string,
-  ) => {
+  runner.worker = async (_l, _c, _id, prompt) => {
     prompts.push(prompt);
-    const step = owner.step(live, "diagnose", "diagnosis");
+    const step = runner.step(live, "diagnose", "diagnosis");
     return {
       step,
       result: {
         ...success,
+        outcome: "completed" as const,
         text: JSON.stringify({
           action: "continue",
           cause: "wrong placement",
@@ -396,18 +370,14 @@ it("the owner passes original check context to both diagnosis and repair, withou
           ],
         }),
       },
+      report: null,
     };
   };
-  owner.editAttempt = async (
-    _l: unknown,
-    _c: string,
-    _p: unknown,
-    _id: string,
-    prompt: string,
-  ) => {
+  verifier.editAttempt = async (_l, _c, _p, _id, prompt) => {
     prompts.push(prompt);
+    return { id: _id } as never;
   };
-  const gate = owner.gate(live, owner.cwd, proposal);
+  const gate = verifier.gate(live, store.cwd, proposal);
   let attempt = 0;
   await gate.verify("setup", async () => {
     if (++attempt === 1)
@@ -425,9 +395,9 @@ it("the owner passes original check context to both diagnosis and repair, withou
 it.each(["web", "README.md", "test/socket.test.ts"])(
   "detached recovery keeps new %s scope usable but routes integrated sibling output through a follow-up",
   async (path) => {
-    const { owner, live, proposal } = fixture();
+    const { store, runner, verifier, live, proposal } = fixture();
     const collides = path !== "test/socket.test.ts";
-    const child = join(owner.cwd, "tasks", "server");
+    const child = join(store.cwd, "tasks", "server");
     const base = "a".repeat(40),
       first = "b".repeat(40),
       latest = "c".repeat(40);
@@ -445,7 +415,7 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
     Object.assign(proposal.plan, { tasks });
     const delivery = {
       view: {
-        worktreeRoot: owner.cwd,
+        worktreeRoot: store.cwd,
         workspace: { head: first },
         artifacts: [{ id: "server", path: child, base }],
       },
@@ -455,7 +425,9 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
       (_route: { add: { id: string }[] }, _revision: number) =>
         "Queued a combined repair",
     );
-    Object.assign(live, { delivery, owned, route: { tasks, revise } });
+    Object.assign(live, { delivery });
+    live.routing.owned = owned;
+    live.routing.route = { tasks, revise: revise as never };
     Object.assign(live.run, {
       revision: 0,
       tasks: tasks.map((t) => ({
@@ -471,19 +443,14 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
         return [];
       })
       .mockResolvedValue(["web/observer.ts", "README.md"]);
-    const failed = owner.step(live, "server", "implementation");
-    owner.finishStep(live, failed, {
+    const failed = runner.step(live, "server", "implementation");
+    runner.finishStep(live, failed, {
       ...success,
       outcome: "failed",
       exitCode: 1,
     });
     const prompts: string[] = [];
-    owner.worker = async (
-      _live: unknown,
-      _cwd: string,
-      _id: string,
-      prompt: string,
-    ) => {
+    runner.worker = async (_live, _cwd, _id, prompt) => {
       prompts.push(prompt);
       const decision = {
         action: "continue",
@@ -516,15 +483,20 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
               },
             }),
       };
-      const step = owner.step(live, "diagnose", "diagnosis");
-      const result = { ...success, text: JSON.stringify(decision) };
-      owner.finishStep(live, step, result);
-      return { step, result };
+      const step = runner.step(live, "diagnose", "diagnosis");
+      const result = {
+        ...success,
+        outcome: "completed" as const,
+        text: JSON.stringify(decision),
+      };
+      runner.finishStep(live, step, result);
+      return { step, result, report: null };
     };
-    owner.editAttempt = vi.fn();
+    const editSpy = vi.fn();
+    verifier.editAttempt = editSpy as never;
     let attempt = 0;
     try {
-      await owner
+      await verifier
         .gate(live, child, proposal)
         .verify("assignment server", async () => {
           if (++attempt === 1)
@@ -535,20 +507,20 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
         "completed means integrated into the combined candidate",
       );
       expect(observed.mock.calls).toEqual([
-        [owner.cwd, base, first],
-        [owner.cwd, base, latest],
+        [store.cwd, base, first],
+        [store.cwd, base, latest],
       ]);
       if (collides) {
         expect(prompts[1]).toContain("after this detached assignment forked");
         expect(prompts[1]).toContain(
           "add a queued route assignment after server",
         );
-        expect(owner.editAttempt).not.toHaveBeenCalled();
+        expect(editSpy).not.toHaveBeenCalled();
         expect(owned.get(child)).toEqual(["src/auth.ts"]);
         expect(revise).toHaveBeenCalledTimes(1);
         expect(revise.mock.calls[0][0].add[0].id).toBe("combined-repair");
       } else {
-        expect(owner.editAttempt).toHaveBeenCalledTimes(1);
+        expect(editSpy).toHaveBeenCalledTimes(1);
         expect(owned.get(child)).toEqual(["src/auth.ts", path]);
         expect(revise).not.toHaveBeenCalled();
       }
@@ -563,14 +535,15 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
 );
 
 it("a Git precheck refusal records its actual reason without inventing a native result", async () => {
-  const { owner, live } = fixture();
-  owner.run = vi.fn();
+  const { store, runner, live } = fixture();
+  const runSpy = vi.fn();
+  runner.run = runSpy;
   await expect(
-    owner.recordGitStep(live, owner.cwd, "worktree-remove", async () => {
+    runner.recordGitStep(live, store.cwd, "worktree-remove", async () => {
       throw new Error("Ignored dependency link retained");
     }),
   ).rejects.toThrow("Ignored dependency link retained");
-  expect(owner.run).not.toHaveBeenCalled();
+  expect(runSpy).not.toHaveBeenCalled();
   expect(live.run.steps[0]).toMatchObject({
     kind: "git",
     status: "failed",
@@ -580,32 +553,29 @@ it("a Git precheck refusal records its actual reason without inventing a native 
 });
 
 it("check context is captured before launch, contains only named environment values and is sanitized before retention", async () => {
-  const { owner, live } = fixture();
-  owner.o.checkEnvironment = {
+  const { store, runner, o, live } = fixture();
+  o.checkEnvironment = {
     TMPDIR: "/declared-temp",
     TEMP: "/declared-temp",
     TMP: "/declared-temp",
     API_KEY: "not-for-workers",
   };
-  owner.o.secrets = () => ["secret-fixture"];
+  o.secrets = () => ["secret-fixture"];
   let settled = false;
-  owner.executionCwd = () => {
+  store.executionCwd = () => {
     expect(settled).toBe(false);
     return "/candidate/subdir";
   };
-  owner.run = async () => {
+  runner.run = async () => {
     settled = true;
-    return { ...success, outcome: "failed", exitCode: 1, output: "" };
+    return { ...success, outcome: "failed" as const, exitCode: 1, output: "" };
   };
   const writes: unknown[] = [];
-  owner.write = (_p: string, value: unknown) => {
+  store.write = (_p: string, value: unknown) => {
     writes.push(value);
+    return {} as never;
   };
-  const check = (
-    Workflows.prototype as unknown as {
-      check(...args: unknown[]): Promise<unknown>;
-    }
-  ).check.bind(owner);
+  const check = WorkflowRunner.prototype.check.bind(runner);
   await check(
     live,
     "/candidate",
@@ -632,7 +602,7 @@ it("check context is captured before launch, contains only named environment val
 
 it("target prerequisite failure names preparation, retains the original outcome and never creates a candidate", async () => {
   for (const outcome of ["failed", "timeout", "unknown", "canceled"] as const) {
-    const { owner, live, proposal } = fixture();
+    const { workflows, store, runner, verifier, o, live, proposal } = fixture();
     proposal.plan.setup = [
       {
         name: "temporary directory",
@@ -651,8 +621,13 @@ it("target prerequisite failure names preparation, retains the original outcome 
       kind: "check",
       text: "original command and output",
     };
-    owner.check = vi.fn(async () => ({ result: native, step }));
-    owner.runGate = vi.fn();
+    const checkSpy = vi.fn(async () => ({
+      result: native,
+      step: step as never,
+    }));
+    runner.check = checkSpy;
+    const runGateSpy = vi.fn();
+    verifier.runGate = runGateSpy as never;
     const create = vi.fn(),
       prepareHome = vi.fn();
     Object.assign(live, {
@@ -668,9 +643,9 @@ it("target prerequisite failure names preparation, retains the original outcome 
     // A target-placement command is the one part of an isolated delivery's
     // start that runs in the user's checkout, so it holds that checkout.
     const acquire = vi.fn(async () => ({ assertHeld() {}, release() {} }));
-    owner.o.gate = { acquire };
+    o.gate = { acquire };
     proposal.plan.delivery = "local-merge";
-    await expect(owner.implement(live, proposal)).rejects.toMatchObject({
+    await expect(workflows.implement(live, proposal)).rejects.toMatchObject({
       outcome,
       step: "target-check",
       message: expect.stringContaining(
@@ -678,14 +653,14 @@ it("target prerequisite failure names preparation, retains the original outcome 
       ),
     });
     expect(acquire).toHaveBeenCalledExactlyOnceWith(
-      owner.cwd,
+      store.cwd,
       live.run.id,
       live.abort.signal,
     );
-    expect(owner.runGate).not.toHaveBeenCalled();
+    expect(runGateSpy).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     expect(prepareHome).not.toHaveBeenCalled();
-    expect(owner.check).toHaveBeenCalledTimes(1);
+    expect(checkSpy).toHaveBeenCalledTimes(1);
     expect(native).toEqual({
       ...success,
       outcome,
@@ -698,31 +673,27 @@ it("target prerequisite failure names preparation, retains the original outcome 
 it("a real check gets a compliant owner temporary environment even when the service inherited none", {
   skip: process.platform === "win32",
 }, async () => {
-  const { owner, live } = fixture();
+  const { store, runner, o, live } = fixture();
   const { RunEnvironment } = await import("../src/service/run-environment.ts");
   const { dirname } = await import("node:path");
   const { existsSync } = await import("node:fs");
   const environment = new RunEnvironment(
-    dirname(owner.cwd),
-    owner.cwd,
+    dirname(store.cwd),
+    store.cwd,
     () => {},
     () => {},
   );
   Object.assign(live, { environment });
-  owner.executionCwd = () => owner.cwd;
-  owner.o.checkEnvironment = { PATH: process.env.PATH };
-  owner.o.owner.lease = { assert() {} };
+  store.executionCwd = () => store.cwd;
+  o.checkEnvironment = { PATH: process.env.PATH };
+  o.owner.lease = { assert() {} };
   const native: Promise<unknown>[] = [];
-  owner.o.owner.trackCheck = (p: Promise<unknown>) => native.push(p);
-  const check = (
-    Workflows.prototype as unknown as {
-      check(...args: unknown[]): Promise<{ result: typeof success }>;
-    }
-  ).check.bind(owner);
+  o.owner.trackCheck = (p: Promise<unknown>) => native.push(p);
+  const check = WorkflowRunner.prototype.check.bind(runner);
   const command = `set -eu\n: "\${TMPDIR:?a compliant TMPDIR is required}"\ntest "$TMPDIR" = "$TEMP"\ntest "$TMPDIR" = "$TMP"\nprintf 'owner-temporary-environment-ready'`;
   const result = await check(
     live,
-    owner.cwd,
+    store.cwd,
     { name: "environment", command },
     "environment",
   );
@@ -733,30 +704,31 @@ it("a real check gets a compliant owner temporary environment even when the serv
     output: "owner-temporary-environment-ready",
   });
   await Promise.all(native);
-  const directory = environment.forWorkspace(owner.cwd).TMPDIR;
+  const directory = environment.forWorkspace(store.cwd).TMPDIR;
   expect(existsSync(directory)).toBe(true);
-  expect(owner.o.checkEnvironment).not.toHaveProperty("TMPDIR");
+  expect(o.checkEnvironment).not.toHaveProperty("TMPDIR");
   expect(await environment.finish(true)).toEqual([]);
 });
 
 it.each(["completed", "failed", "canceled", "unknown", "storage"])(
   "run scratch follows original settlement and retains evidence for %s",
   async (outcome) => {
-    const { owner, live } = fixture();
+    const { workflows, store, o, live } = fixture();
     const { dirname } = await import("node:path");
     const { existsSync } = await import("node:fs");
     const released = vi.fn();
-    owner.o.gate = {
+    o.gate = {
       acquire: async () => ({ assertHeld() {}, release: released }),
     };
-    owner.o.owner.lease = { assert() {} };
-    owner.o.owner.quarantine = () => {
-      owner.o.owner.state = "quarantined";
+    o.owner.lease = { assert() {} };
+    o.owner.quarantine = () => {
+      o.owner.state = "quarantined";
     };
-    owner.o.coordination.stateHome = dirname(owner.cwd);
-    owner.saveSettlement = vi.fn(() => {
+    o.coordination.stateHome = dirname(store.cwd);
+    const saveSettlement = vi.fn(() => {
       if (outcome === "storage") throw new Error("final record failed");
     });
+    store.saveSettlement = saveSettlement;
     let markReady!: () => void, markClosed!: () => void;
     const ready = new Promise<void>((resolve) => {
       markReady = resolve;
@@ -765,15 +737,15 @@ it.each(["completed", "failed", "canceled", "unknown", "storage"])(
       markClosed = resolve;
     });
     let directory = "";
-    owner.implement = async (run: any) => {
-      directory = run.environment.forWorkspace(owner.cwd).TMPDIR;
+    workflows.implement = async (run) => {
+      directory = run.environment!.forWorkspace(store.cwd).TMPDIR;
       markReady();
       await closed; // Original, not a cancellation observer.
-      if (outcome === "unknown") owner.o.owner.quarantine();
+      if (outcome === "unknown") o.owner.quarantine();
       if (outcome === "failed")
         throw new Error("fixture implementation failure");
     };
-    const original = owner.execute(live, { action: "execute" });
+    const original = workflows.execute(live, { action: "execute" } as never);
     await ready;
     expect(existsSync(directory)).toBe(true);
     if (outcome === "canceled") live.abort.abort();
@@ -786,24 +758,25 @@ it.each(["completed", "failed", "canceled", "unknown", "storage"])(
     if (outcome === "unknown" || outcome === "storage")
       expect(released).not.toHaveBeenCalled();
     else expect(released).toHaveBeenCalledTimes(1);
-    expect(owner.saveSettlement).toHaveBeenCalled();
+    expect(saveSettlement).toHaveBeenCalled();
   },
 );
 
 it("successful delivery does not release its checkout permit before temporary cleanup settles", async () => {
-  const { owner, live } = fixture();
+  const { workflows, store, o, live } = fixture();
   const { RunEnvironment } = await import("../src/service/run-environment.ts");
   const { dirname } = await import("node:path");
   const release = vi.fn();
-  owner.o.gate = { acquire: async () => ({ assertHeld() {}, release }) };
-  owner.o.owner.lease = { assert() {} };
-  owner.o.owner.quarantine = () => {
-    owner.o.owner.state = "quarantined";
+  o.gate = { acquire: async () => ({ assertHeld() {}, release }) };
+  o.owner.lease = { assert() {} };
+  o.owner.quarantine = () => {
+    o.owner.state = "quarantined";
   };
-  owner.o.coordination.stateHome = dirname(owner.cwd);
-  owner.saveSettlement = vi.fn();
-  owner.implement = async (run: any) => {
-    run.environment.forWorkspace(owner.cwd);
+  o.coordination.stateHome = dirname(store.cwd);
+  const saveSettlement = vi.fn();
+  store.saveSettlement = saveSettlement;
+  workflows.implement = async (run) => {
+    run.environment!.forWorkspace(store.cwd);
   };
   let entered!: () => void, close!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -819,14 +792,14 @@ it("successful delivery does not release its checkout permit before temporary cl
       this: InstanceType<typeof RunEnvironment>,
       remove,
     ) {
-      expect(owner.saveSettlement).toHaveBeenCalled();
+      expect(saveSettlement).toHaveBeenCalled();
       expect(remove).toBe(true);
       entered();
       await wait;
       return finish.call(this, remove);
     });
   try {
-    const original = owner.execute(live, { action: "execute" });
+    const original = workflows.execute(live, { action: "execute" } as never);
     await ready;
     expect(release).not.toHaveBeenCalled();
     close();
@@ -854,13 +827,13 @@ function settlementFixture() {
   Object.assign(f.live, { run });
   const snapshots: WorkflowRun[] = [];
   const release = vi.fn();
-  f.owner.o.gate = { acquire: async () => ({ assertHeld() {}, release }) };
-  f.owner.o.owner.lease = { assert() {} };
-  f.owner.o.owner.quarantine = () => {
-    f.owner.o.owner.state = "quarantined";
+  f.o.gate = { acquire: async () => ({ assertHeld() {}, release }) };
+  f.o.owner.lease = { assert() {} };
+  f.o.owner.quarantine = () => {
+    f.o.owner.state = "quarantined";
   };
-  f.owner.o.coordination.stateHome = dirname(f.owner.cwd);
-  f.owner.save = (live: { run: WorkflowRun }) => {
+  f.o.coordination.stateHome = dirname(f.store.cwd);
+  f.store.save = (live: Live) => {
     snapshots.push(structuredClone(live.run));
   };
   return { ...f, run, snapshots, release };
@@ -868,8 +841,8 @@ function settlementFixture() {
 
 it("cleanup stays nonterminal in memory and on disk, so a crash during it is recovered as interrupted", async () => {
   const f = settlementFixture();
-  f.owner.implement = async (live: any) => {
-    live.environment.forWorkspace(f.owner.cwd);
+  f.workflows.implement = async (live) => {
+    live.environment!.forWorkspace(f.store.cwd);
   };
   let entered!: () => void, close!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -886,7 +859,7 @@ it("cleanup stays nonterminal in memory and on disk, so a crash during it is rec
       await wait;
       return finish.call(this, remove);
     });
-  const original = f.owner.execute(f.live, { action: "execute" });
+  const original = f.workflows.execute(f.live, { action: "execute" } as never);
   try {
     await ready;
     const checkpoint = f.snapshots.at(-1)!;
@@ -895,13 +868,16 @@ it("cleanup stays nonterminal in memory and on disk, so a crash during it is rec
     expect(checkpoint.phase).not.toBe("finished");
     expect(f.release).not.toHaveBeenCalled();
     let recovered: WorkflowRun | undefined;
-    const successor = Object.assign(Object.create(Workflows.prototype), {
-      root: f.owner.root,
-      retained: () => ({ bytes: Buffer.from(JSON.stringify(checkpoint)) }),
-      write: (_path: string, value: WorkflowRun) => {
-        recovered = value;
+    const successor = Object.assign(
+      Object.create(WorkflowStore.prototype) as WorkflowStore,
+      {
+        root: f.store.root,
+        retained: () => ({ bytes: Buffer.from(JSON.stringify(checkpoint)) }),
+        write: (_path: string, value: WorkflowRun) => {
+          recovered = value;
+        },
       },
-    });
+    );
     successor.settleInterrupted(checkpoint.id);
     expect(recovered).toMatchObject({ status: "unknown", phase: "finished" });
     expect(recovered?.notice).toContain("Interrupted");
@@ -917,28 +893,25 @@ it.each(["cancel", "stop", "quarantine"])(
   "%s during cleanup retains later roots and updates the final outcome without erasing delivery",
   async (action) => {
     const f = settlementFixture();
-    const child = join(dirname(f.owner.cwd), `child-${randomUUID()}`);
+    const child = join(dirname(f.store.cwd), `child-${randomUUID()}`);
     mkdirSync(child);
     let paths: string[] = [];
-    f.owner.implement = async (live: any) => {
+    f.workflows.implement = async (live) => {
       paths = [
-        live.environment.forWorkspace(f.owner.cwd).TMPDIR,
-        live.environment.forWorkspace(child).TMPDIR,
+        live.environment!.forWorkspace(f.store.cwd).TMPDIR,
+        live.environment!.forWorkspace(child).TMPDIR,
       ];
       f.run.mergedCommit = "a".repeat(40);
       f.live.delivered.add("delivered.txt");
     };
-    const write = f.owner.write;
-    f.owner.write = (
-      path: string,
-      value: { directories?: { removed: boolean }[] },
-      ...args: unknown[]
-    ) => {
-      const result = write(path, value, ...args);
-      if (path.endsWith("environment.json") && value.directories?.[0].removed) {
-        if (action === "quarantine") f.owner.o.owner.quarantine();
+    const write = f.store.write.bind(f.store);
+    f.store.write = (path: string, value: unknown) => {
+      const result = write(path, value);
+      const env = value as { directories?: { removed: boolean }[] };
+      if (path.endsWith("environment.json") && env.directories?.[0].removed) {
+        if (action === "quarantine") f.o.owner.quarantine();
         else {
-          if (action === "stop") f.owner.o.owner.state = "stopping";
+          if (action === "stop") f.o.owner.state = "stopping";
           f.live.abort.abort({
             source: action === "stop" ? "service" : "user",
             reason: action,
@@ -948,7 +921,7 @@ it.each(["cancel", "stop", "quarantine"])(
       }
       return result;
     };
-    await f.owner.execute(f.live, { action: "execute" });
+    await f.workflows.execute(f.live, { action: "execute" } as never);
     expect(paths).toHaveLength(2);
     expect(existsSync(paths[0])).toBe(false); // A completed removal is not rolled back.
     expect(existsSync(paths[1])).toBe(true);
@@ -967,7 +940,7 @@ it.each(["cancel", "stop", "quarantine"])(
 
 it("the final successful notice leads with actual reviewed deviations instead of overwriting them", async () => {
   const f = settlementFixture();
-  f.owner.implement = async () => {
+  f.workflows.implement = async () => {
     f.run.deviations = [
       {
         revision: 1,
@@ -979,7 +952,7 @@ it("the final successful notice leads with actual reviewed deviations instead of
     ];
     f.live.delivered.add("delivered.txt");
   };
-  await f.owner.execute(f.live, { action: "execute" });
+  await f.workflows.execute(f.live, { action: "execute" } as never);
   expect(f.run.status).toBe("completed");
   expect(f.run.notice).toMatch(/^Delivered with 1 recorded deviation/);
   expect(f.run.notice).toContain("original acceptance → reviewed alternative");
@@ -996,14 +969,14 @@ it.each(["removed", "pending", "retained"] as const)(
       {
         policy: "task-branch-v1",
         target: {
-          checkoutRoot: f.owner.cwd,
-          repository: join(f.owner.cwd, ".git"),
+          checkoutRoot: f.store.cwd,
+          repository: join(f.store.cwd, ".git"),
           repositoryIdentity: "b".repeat(64),
           branch: "refs/heads/main",
           head,
         },
       },
-      f.owner.cwd,
+      f.store.cwd,
       f.run.id,
       "goal",
     );
@@ -1023,11 +996,11 @@ it.each(["removed", "pending", "retained"] as const)(
       mergedCommit: head,
       phase: "integrating",
     });
-    const path = join(f.owner.root, "runs", f.run.id, "state.json");
-    f.owner.write(path, f.run);
-    f.owner.settleInterrupted(f.run.id);
+    const path = join(f.store.root, "runs", f.run.id, "state.json");
+    f.store.write(path, f.run);
+    f.store.settleInterrupted(f.run.id);
     const restored = JSON.parse(
-      f.owner.o.coordination.files.read(path).bytes.toString("utf8"),
+      f.o.coordination.files.read(path).bytes.toString("utf8"),
     );
     expect(restored).toMatchObject({
       status: "unknown",

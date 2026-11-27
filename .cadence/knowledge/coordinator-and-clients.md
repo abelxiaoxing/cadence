@@ -25,7 +25,7 @@ The browser presents one folder-first conversation shell with lower-right direct
 Switching directories never sends a draft or alters admitted work; ordinary Send or explicit plan revalidation prepares and associates independent project owners behind one authenticated origin within `SEND_PREPARATION_MS`.
 Each admitted run pins its conversation `cwd`, model preferences and `CURRENT_WORKFLOW_PLAN_VERSION` so later navigation detaches without cancelling active work.
 
-Anchors: `web/src/components/workspace/ChatWorkspace.tsx#CURRENT_WORKFLOW_PLAN_VERSION`, `web/src/client/conversation-send.ts#SEND_PREPARATION_MS`
+Anchors: `web/src/components/workspace/chat/use-chat-workflow.ts#CURRENT_WORKFLOW_PLAN_VERSION`, `web/src/client/conversation-send.ts#SEND_PREPARATION_MS`
 
 ### Streaming renderId vs readId and semantic Markdown
 

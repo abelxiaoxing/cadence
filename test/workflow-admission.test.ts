@@ -127,7 +127,7 @@ it("execution checks resolve a shared checkout/cwd once but still validate an in
   execFileSync("git", ["init", "-q"], { cwd: root });
   const cwd = join(root, "scoped");
   mkdirSync(cwd);
-  const check = workflows as unknown as {
+  const check = workflows.store as unknown as {
     assertRunning(live: {
       abort: AbortController;
       execution: { cwd: string };
@@ -465,11 +465,7 @@ it("queued admission retains its Pi snapshot rather than consulting later prefer
   const f = owner();
   const id = randomUUID();
   f.workflows.command(id, f.epoch, f.research());
-  const live = (
-    f.workflows as unknown as {
-      active: Map<string, { runtime: ReturnType<typeof fixtureRuntime> }>;
-    }
-  ).active.get(id);
+  const live = f.workflows.store.active.get(id);
   const original = canonicalJson(live?.runtime);
   f.setRuntime(
     fixtureRuntime({ defaultTools: ["read"], compaction: { enabled: false } }),

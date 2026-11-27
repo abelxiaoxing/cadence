@@ -14,6 +14,7 @@ import {
   type ChatComposerProps,
 } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
+import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
 import {
   FilePreview,
   FilesPanel,
@@ -184,11 +185,20 @@ it.each(["en", "zh"] as const)(
 );
 
 function composer(tree: ReturnType<typeof ChatWorkspace>) {
-  const dock = Children.toArray(tree.props.children).find(
-    (el) =>
-      isValidElement<{ className?: string }>(el) &&
-      el.props.className === "composer-dock",
-  );
+  const dock = Children.toArray(tree.props.children)
+    .flatMap((el) => {
+      if (!isValidElement(el) || el.type !== ChatComposerDock) return [el];
+      const out = (el.type as (p: unknown) => React.ReactNode)(el.props);
+      return isValidElement<{ children?: React.ReactNode }>(out) &&
+        typeof out.type === "symbol"
+        ? Children.toArray(out.props.children)
+        : [out];
+    })
+    .find(
+      (el) =>
+        isValidElement<{ className?: string }>(el) &&
+        el.props.className === "composer-dock",
+    );
   if (!isValidElement<{ children: React.ReactNode }>(dock))
     throw Error("missing dock");
   const editor = Children.toArray(dock.props.children).find(

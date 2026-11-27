@@ -294,6 +294,11 @@ export function createUserFilesClient(
   };
 }
 
+export function fileErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
 export function isHiddenName(name: string): boolean {
   return name.startsWith(".") && name !== "..";
 }

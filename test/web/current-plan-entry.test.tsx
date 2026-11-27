@@ -34,6 +34,9 @@ import {
   ChatTurnView,
   ChatWorkspace,
 } from "../../web/src/components/workspace/ChatWorkspace";
+import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
+import { ChatHeader } from "../../web/src/components/workspace/chat/ChatHeader";
+import { ChatTranscript } from "../../web/src/components/workspace/chat/ChatTranscript";
 import { MessageAction } from "../../web/src/components/workspace/MessageActions";
 import { WaitingMessages } from "../../web/src/components/workspace/WaitingMessages";
 import { currentToasts } from "../../web/src/layout/toasts";
@@ -133,10 +136,26 @@ const proposal = (goal: string) => ({
   plan: { ...plan(), goal },
 });
 
+function expandSection(el: ReactNode): ReactNode[] {
+  if (!isValidElement<{ children?: ReactNode }>(el)) return [el];
+  if (
+    el.type === ChatHeader ||
+    el.type === ChatTranscript ||
+    el.type === ChatComposerDock
+  ) {
+    const out = (el.type as (p: unknown) => ReactNode)(el.props);
+    return isValidElement<{ children?: ReactNode }>(out) &&
+      typeof out.type === "symbol"
+      ? Children.toArray(out.props.children)
+      : [out];
+  }
+  return [el];
+}
+
 function titleButton(tree: ReturnType<typeof ChatWorkspace>) {
-  const header = Children.toArray(tree.props.children).find(
-    (el) => isValidElement(el) && el.type === "header",
-  );
+  const header = Children.toArray(tree.props.children)
+    .flatMap(expandSection)
+    .find((el) => isValidElement(el) && el.type === "header");
   if (!isValidElement<{ children: React.ReactNode }>(header))
     throw Error("missing header");
   const trigger = Children.toArray(header.props.children).find(
@@ -383,11 +402,13 @@ it.each([2, 3, 4, undefined, 5] as const)(
 );
 
 function composer(tree: ReturnType<typeof ChatWorkspace>) {
-  const dock = Children.toArray(tree.props.children).find(
-    (el) =>
-      isValidElement<{ className?: string }>(el) &&
-      el.props.className === "composer-dock",
-  );
+  const dock = Children.toArray(tree.props.children)
+    .flatMap(expandSection)
+    .find(
+      (el) =>
+        isValidElement<{ className?: string }>(el) &&
+        el.props.className === "composer-dock",
+    );
   if (!isValidElement<{ children: React.ReactNode }>(dock))
     throw Error("missing dock");
   const editor = Children.toArray(dock.props.children).find(
@@ -1029,7 +1050,7 @@ function descendant<P>(
   children: ReactNode,
   match: (e: ReactElement<P>) => boolean,
 ): P | undefined {
-  for (const child of Children.toArray(children)) {
+  for (const child of Children.toArray(children).flatMap(expandSection)) {
     if (!isValidElement<P & { children?: ReactNode }>(child)) continue;
     if (match(child)) return child.props;
     const nested = descendant<P>(child.props.children, match);
@@ -1944,6 +1965,91 @@ it("approving a plan clears pending exit, and toggling off refuses a stale appro
         text: "Check status",
       }),
     ]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    f.catalog = undefined;
+  }
+});
+
+it("refuses a stale onApprove callback captured before a newer proposal or phraseSource rendered", async () => {
+  const model = {
+    configRev: 1,
+    accessGeneration: 1,
+    epoch: crypto.randomUUID(),
+    catalogId: crypto.randomUUID(),
+    conversation: { id: "chat", cwd: "/fixture" },
+  };
+  const p1 = decodeWorkflowProposal({
+    ...proposal("First plan"),
+    epoch: model.epoch,
+    model,
+  });
+  const p2 = decodeWorkflowProposal({
+    ...proposal("Second plan"),
+    epoch: model.epoch,
+    model,
+  });
+  f.state = {
+    id: "chat",
+    revision: 1,
+    enabled: true,
+    head: "turn-1",
+    proposal: p1,
+    runs: [],
+  };
+  f.catalog = model;
+  const grant = crypto.randomUUID();
+  const prepare = vi.fn(async () => {});
+  const command = vi.fn(async (cmd: WorkbenchCommand) =>
+    cmd.kind === "cadence-prepare"
+      ? {
+          kind: "ok" as const,
+          value: {
+            kind: "cadence-grant" as const,
+            commandId: cmd.commandId,
+            revision: f.state?.revision ?? 0,
+            proposal: f.state?.proposal ?? p1,
+            expiresAt: Date.now() + 60_000,
+            grant,
+          },
+        }
+      : {
+          kind: "ok" as const,
+          value: { kind: "accepted" as const, commandId: cmd.commandId },
+        },
+  );
+  const client = new ServiceClient(transport({ workbenchCommand: command }));
+  const root = recoveryRoot();
+  let tree!: ReturnType<typeof ChatWorkspace>;
+  function Probe() {
+    tree = usePhraseWorkspace(client, prepare, prepare);
+    return null;
+  }
+  const draw = () => act(async () => root.render(<Probe />));
+  try {
+    await draw();
+    await act(async () => toggleTitle(tree));
+    const staleCard = descendant<{ onApprove(): void; canApprove?: boolean }>(
+      tree,
+      (e) => typeof e.props.onApprove === "function",
+    );
+    if (!staleCard?.canApprove) throw Error("missing approvable PlanCard");
+    const staleApprove = staleCard.onApprove;
+
+    // A newer proposal arrives on Render 2; invoking Render 1's captured
+    // onApprove must fail closed rather than approving Render 2's plan.
+    f.state = {
+      id: "chat",
+      revision: 2,
+      enabled: true,
+      head: "turn-2",
+      proposal: p2,
+      runs: [],
+    };
+    await draw();
+    await act(async () => staleApprove());
+    expect(command).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

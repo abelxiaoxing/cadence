@@ -14,6 +14,7 @@ import { ServiceCoordination } from "./coordination.ts";
 import { GatewayStore } from "./gateway-store.ts";
 import { captureEnvironment } from "./model-config.ts";
 import { type RecoveryEvent, RecoveryLog } from "./recovery-log.ts";
+import { deliveryResourceRoots } from "./repository-coordination.ts";
 import {
   defaultAgentDir,
   describePiProblem,
@@ -258,6 +259,7 @@ export async function doctor(o: DoctorOptions): Promise<unknown> {
   } catch {
     /* reported through the registry line */
   }
+  for (const root of deliveryResourceRoots(account.files)) roots.add(root);
   if (o.workspace) {
     try {
       roots.add(new ServiceCoordination(o.workspace, stateHome).store.root);
