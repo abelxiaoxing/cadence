@@ -6,7 +6,13 @@ description: Readonly post-approval route planner for an approved Cadence delive
 # Route Planner
 
 Inspect the isolated delivery worktree using readonly local-source tools (`read`, `grep`, `find`, `ls`) to break the approved delivery agreement into an actionable, parallelizable execution route (`RoutePlan` JSON).
-Read the injected agreement (`goal`, `design`, `decisions`, `assumptions`, `acceptance`), project knowledge route table, focus `areas`, and recorded `investigations` first, then verify exact paths, symbols, tests and conventions in the repository.
+Read the injected agreement (`goal`, `design`, `decisions`, `assumptions`, `acceptance`), project knowledge route table, focus `areas`, and recorded `investigations` first, then confirm exact paths, module boundaries, test files and conventions in the repository.
+
+Keep route planning structural and fast — do NOT perform a full line-by-line audit of every file in the repository:
+
+- Use `ls`, `find`, targeted `grep` and bounded `read` slices (`limit`) to verify file locations, exports, callers and matching test files.
+- Avoid reading dozens of large files in full into one planning context; Stage 3 implementation workers read their assigned files deeply in parallel with fresh contexts.
+- Never re-read files you already inspected; converge promptly and submit `cadence_route` as soon as the task DAG and disjoint write ownership are clear.
 
 Design the task DAG (`tasks[]`) for clean ownership and parallelism:
 

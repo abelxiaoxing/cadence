@@ -976,16 +976,43 @@ export function decodeWorkflowPlan(
   if (investigations && new Set(investigations).size !== investigations.length)
     issue("investigations", "lists an investigation twice");
   const areas = v5
-    ? entries("areas", o.areas, 32, (entry, path) =>
-        at(path, () => {
-          const p = workflowPath(entry, strict);
-          if (!workflowBoundary(p))
-            throw new Error(
-              "cannot name credentials, keys, .env, .git or paths outside the repository",
+    ? (() => {
+        if (o.areas === undefined) return issue("areas", "is missing");
+        if (!Array.isArray(o.areas)) return issue("areas", "must be a list");
+        const rawAreas = o.areas;
+        const errors: string[] = [];
+        if (rawAreas.length > 32)
+          errors.push(`areas: has ${rawAreas.length} entries; at most 32`);
+        const valid: string[] = [];
+        for (let i = 0; i < rawAreas.length; i++) {
+          const item = rawAreas[i];
+          try {
+            const p = at(`areas[${i}]`, () => {
+              const normalized = workflowPath(item, strict);
+              if (!workflowBoundary(normalized))
+                throw new Error(
+                  "cannot name credentials, keys, .env, .git or paths outside the repository",
+                );
+              return normalized;
+            });
+            valid.push(p);
+          } catch (error) {
+            errors.push(
+              error instanceof Error
+                ? error.message
+                : `areas[${i}]: is not valid`,
             );
-          return p;
-        }),
-      )
+            if (errors.length >= 8) break;
+          }
+        }
+        if (errors.length)
+          throw new WorkflowInputError(
+            errors.length === 1
+              ? errors[0]
+              : `multiple area errors — ${errors.join("; ")}`,
+          );
+        return valid;
+      })()
     : undefined;
   if (areas && new Set(areas).size !== areas.length)
     issue("areas", "lists an area twice");
@@ -1207,8 +1234,17 @@ export function workflowPlanInput(v: unknown): WorkflowPlan {
     const deduped: unknown[] = [];
     for (const entry of plan.areas) {
       if (typeof entry === "string") {
-        if (seen.has(entry)) continue;
-        seen.add(entry);
+        // Normalize benign trailing slashes on directory routes (e.g. "src/service/" -> "src/service")
+        // matching .cadence/project.md notation, while leaving "/" or unsafe paths rejected downstream.
+        const trimmed =
+          entry.length > 1 && entry.endsWith("/")
+            ? entry.replace(/\/+$/u, "")
+            : entry;
+        const normalized = trimmed || entry;
+        if (seen.has(normalized)) continue;
+        seen.add(normalized);
+        deduped.push(normalized);
+        continue;
       }
       deduped.push(entry);
     }
@@ -1811,7 +1847,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
             return {
               id: decodeId(evidence.id),
               source: decodeHash(evidence.source),
-              steps: list(evidence.steps, 32, (v) => text(v, 160, true)),
+              steps: list(evidence.steps, ACCEPTANCE_CHECKS + 1, (v) =>
+                text(v, 160, true),
+              ),
             };
           })(),
         }),

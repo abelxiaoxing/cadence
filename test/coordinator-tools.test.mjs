@@ -197,3 +197,47 @@ it("the browser SDK knowledge tool rejects wrong types before SDK coercion", asy
     await f.close();
   }
 });
+
+it("invokes process.send bound to process so Node 24 native IPC never throws unbound receiver TypeError", async () => {
+  const listeners = new Map();
+  vi.spyOn(process, "on").mockImplementation((event, listener) => {
+    listeners.set(event, listener);
+    return process;
+  });
+  let receivedThis;
+  let capturedRequest;
+  const strictProcess = {
+    ...process,
+    connected: true,
+    send(request, callback) {
+      receivedThis = this;
+      if (this !== strictProcess || !this.connected)
+        throw new TypeError(
+          "Cannot read properties of undefined (reading 'connected')",
+        );
+      capturedRequest = request;
+      callback(null);
+      return true;
+    },
+    removeListener: vi.fn((event, _listener) => {
+      listeners.delete(event);
+    }),
+  };
+  vi.stubGlobal("process", strictProcess);
+  const kit = createCoordinatorTools();
+  try {
+    const status = kit.tools.find((t) => t.name === "cadence_status");
+    const pending = status.execute("call-1", {});
+    await Promise.resolve();
+    expect(receivedThis).toBe(strictProcess);
+    expect(capturedRequest.name).toBe("cadence_status");
+    listeners.get("message")({
+      id: capturedRequest.id,
+      ok: true,
+      text: "ok",
+    });
+    expect((await pending).content[0].text).toBe("ok");
+  } finally {
+    await kit.close();
+  }
+});

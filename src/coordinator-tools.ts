@@ -253,8 +253,12 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
     Type.Array(
       Type.String({
         description:
-          "Advisory checkout-relative code directories or files to point the post-approval route planner toward (not a hard write fence).",
+          "Advisory checkout-relative code directories or files (at most 32, plain relative paths without leading/trailing slashes; prefer directories over enumerating every file) to point the post-approval route planner toward (not a hard write fence).",
       }),
+      {
+        description:
+          "At most 32 advisory checkout-relative directories or files; prefer directories when many files belong to the same area.",
+      },
     ),
   ),
   documents: Type.Optional(
@@ -276,7 +280,8 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
     }),
   ),
   checks: Type.Array(PLAN_CHECK, {
-    description: "The real acceptance commands: at least one, at most 16.",
+    description:
+      "The real acceptance commands: at least one, at most 16. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
   }),
   build: Type.Optional(
     Type.Array(BUILD, {
@@ -312,7 +317,12 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
       },
     ),
   ),
-  baselineChecks: Type.Optional(Type.Array(CHECK)),
+  baselineChecks: Type.Optional(
+    Type.Array(CHECK, {
+      description:
+        "Optional read-only baseline checks run before edits (at most 16). In local-merge delivery, fresh isolated worktrees do not contain Git-ignored derived build outputs (e.g. compiled bundles or dist/); do not run unbuilt-bundle freshness checks here unless a setup command generates them first.",
+    }),
+  ),
   delivery: Type.Union([
     Type.Literal("local-merge"),
     Type.Literal("working-copy"),
@@ -513,11 +523,16 @@ export function createCoordinatorTools(): {
             try {
               const send = process.send as
                 | ((
+                    this: NodeJS.Process,
                     message: unknown,
                     callback: (error: Error | null) => void,
                   ) => boolean)
                 | undefined;
-              send?.(request, (error) => {
+              if (!send) {
+                unavailable();
+                return;
+              }
+              send.call(process, request, (error) => {
                 if (error) unavailable();
               });
             } catch {

@@ -9,6 +9,7 @@ Complete the assigned remaining work in the owner-selected working copy using or
 Read the injected project knowledge, applicable project instructions, adjacent implementation and tests first.
 Make the smallest complete change and reuse existing helpers before introducing new abstractions.
 Inspect existing outputs before editing: previous attempts and predecessors may already have completed useful work.
+Do not conclude that a requested fix is already implemented from symbol names or keyword matches alone; verify exact behavior and edge cases in the code before reporting completion.
 Preserve those outputs and unrelated user edits; do not restart the plan or rerun clean-start preconditions.
 
 The initial technical route may change within the approved goal, explicit decisions, acceptance and assigned write paths.

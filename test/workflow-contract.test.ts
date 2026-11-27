@@ -890,3 +890,19 @@ it("decodeRoutePlan validates Stage 2 DAGs, blocked replies and rejects unsafe o
     expect(() => decodeRoutePlan(reply), String(match)).toThrow(match);
   }
 });
+
+it("normalizes trailing slashes in v5 plan areas and reports multiple invalid area items together", () => {
+  const p = plan();
+  const { version: _v, setup: _s, links: _l, tasks: _t, ...partial } = p;
+  const normalized = workflowPlanInput({
+    ...partial,
+    areas: ["src/service/", "src/service", "agents/"],
+  });
+  expect(normalized.areas).toEqual(["src/service", "agents"]);
+  expect(() =>
+    workflowPlanInput({
+      ...partial,
+      areas: ["../escape", ".env", "src/ok.ts"],
+    }),
+  ).toThrow(/areas\[0\].*areas\[1\]/s);
+});
