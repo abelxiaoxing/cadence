@@ -106,6 +106,7 @@ Cadence benötigt Pi 1.5.0 oder einen kompatiblen 1.x-Host; Entwicklungs-Pins un
 
 ```sh
 bun install
+bun run build
 bun run verify
 ```
 

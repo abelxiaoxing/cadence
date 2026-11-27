@@ -196,13 +196,27 @@ function readArchive(directory, name, expectedSha256) {
   };
 }
 
-/** Reuse the independently enumerated member/body/pin/notice audit, on both jobs. */
-export function releaseArchive(root, directory, version, expectedSha256) {
+/** Reuse the independently enumerated member/body/pin/notice audit, on both jobs.
+ * The OIDC publish job runs without builds (`sourceOnly: true`), requiring a
+ * bound transport digest from `prepare` while still auditing all tracked source
+ * bodies, pins, notices, fonts, web asset manifest/identity and native build. */
+export function releaseArchive(
+  root,
+  directory,
+  version,
+  expectedSha256,
+  options = {},
+) {
+  const sourceOnly = options?.sourceOnly === true;
+  if (sourceOnly && expectedSha256 === undefined)
+    refuse("transport-digest-required");
   const artifact = readArchive(directory, archiveName(version), expectedSha256);
   auditPackage(
     artifact.archive,
     root,
     json(join(root, "provenance/package-members.json")),
+    root,
+    { sourceOnly },
   );
   return artifact;
 }
@@ -298,16 +312,20 @@ export function confirmationReport(outcome, version, sha256, result) {
 }
 
 async function main() {
-  const [command, directory, expectedSha256, ...extra] = process.argv.slice(2);
+  const [command, directory, expectedSha256, flag, ...extra] =
+    process.argv.slice(2);
+  const sourceOnly = flag === "--source-only";
   if (
     extra.length ||
+    (flag !== undefined &&
+      (!sourceOnly || command !== "audit" || !expectedSha256)) ||
     !["preflight", "audit", "confirm", "check"].includes(command) ||
     (command === "preflight" && directory !== undefined) ||
     (command !== "preflight" && !directory) ||
     (command === "confirm" && !expectedSha256)
   )
     throw new Error(
-      "Usage: npm-release.mjs preflight | audit <directory> [sha256] | confirm <directory> <sha256> | check <directory> [sha256]",
+      "Usage: npm-release.mjs preflight | audit <directory> [sha256 [--source-only]] | confirm <directory> <sha256> | check <directory> [sha256]",
     );
   const env = process.env;
   if (command === "check") {
@@ -362,7 +380,9 @@ async function main() {
     );
     return;
   }
-  const artifact = releaseArchive(root, directory, version, expectedSha256);
+  const artifact = releaseArchive(root, directory, version, expectedSha256, {
+    sourceOnly,
+  });
   if (env.GITHUB_OUTPUT)
     appendFileSync(
       env.GITHUB_OUTPUT,

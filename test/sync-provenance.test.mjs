@@ -172,25 +172,19 @@ it("this repository's own record has the layout the refresher edits, and its dec
     readFileSync(join(root, ".cadence/derived.json"), "utf8"),
   ).build;
   expect(declared.map((b) => b.command)).toEqual([
-    "bun scripts/build-operator.mjs",
-    "bun scripts/build-service.mjs",
-    "node scripts/build-web.mjs",
     "node scripts/sync-provenance.mjs",
   ]);
-  // The refresher comes last: it pins what the builds before it wrote.
   expect(declared.at(-1)).toMatchObject({
     refreshes: ["provenance/webui-reuse.json"],
   });
   expect(declared.at(-1).outputs).toBeUndefined();
-  // Every derived output it pins is declared by a build before it.
-  const outputs = declared.flatMap((b) => b.outputs ?? []);
+  // Gitignored derived bundles are rebuilt by `build` / `verify`, never pinned here.
+  const destinations = Object.keys(JSON.parse(text).destinations);
   for (const path of [
     "web/dist/index.html",
     "src/service-host.mjs",
+    "src/model-preview.mjs",
     "src/native-build.ts",
   ])
-    expect(
-      outputs.some((o) => path === o || path.startsWith(`${o}/`)),
-      path,
-    ).toBe(true);
+    expect(destinations.includes(path), path).toBe(false);
 });

@@ -106,6 +106,7 @@ Cadence nécessite Pi 1.5.0 ou un hôte 1.x compatible ; les versions épinglée
 
 ```sh
 bun install
+bun run build
 bun run verify
 ```
 

@@ -108,10 +108,11 @@ Cadence requires Pi 1.5.0 or a compatible 1.x host; development pins and tested 
 
 ```sh
 bun install
+bun run build
 bun run verify
 ```
 
-Guidance by area is routed from [.cadence/project.md](.cadence/project.md) and [AGENTS.md](AGENTS.md). `verify` is the single fast gate; it needs an official Node build and a private temporary directory ([verification](.cadence/knowledge/verification-and-builds.md)).
+Guidance by area is routed from [.cadence/project.md](.cadence/project.md) and [AGENTS.md](AGENTS.md). `verify` is the single fast gate; `build` and `verify` need an official Node build and a private temporary directory ([verification](.cadence/knowledge/verification-and-builds.md)).
 
 ## License
 

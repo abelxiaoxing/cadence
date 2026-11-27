@@ -6,6 +6,12 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { localVisStyles } from "./build-vis-style.ts";
+
+const KATEX_CSS =
+  /[\\/]node_modules[\\/]katex[\\/]dist[\\/]katex\.min\.css(?:$|\?)/;
+const KATEX_LEGACY_FONTS =
+  /,url\(fonts\/KaTeX_[A-Za-z0-9-]+\.woff\)\s*format\("woff"\),url\(fonts\/KaTeX_[A-Za-z0-9-]+\.ttf\)\s*format\("truetype"\)/g;
+
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
   // Worktree development may explicitly reuse installed dependencies via links.
@@ -14,6 +20,21 @@ export default defineConfig({
   publicDir: false,
   envDir: false,
   plugins: [
+    {
+      name: "cadence-katex-woff2-only",
+      enforce: "pre",
+      apply: "build",
+      transform(code, id) {
+        if (!KATEX_CSS.test(id)) return null;
+        const matches = code.match(KATEX_LEGACY_FONTS);
+        if (matches?.length !== 20)
+          throw new Error("unexpected-katex-font-rules");
+        const out = code.replace(KATEX_LEGACY_FONTS, "");
+        if (/\.(?:woff|ttf)(?!2)/.test(out))
+          throw new Error("unexpected-katex-font-fallback");
+        return { code: out, map: null };
+      },
+    },
     tailwindcss(),
     react(),
     localVisStyles(),

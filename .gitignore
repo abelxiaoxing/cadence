@@ -6,3 +6,12 @@ node_modules
 .pi/
 .cache/
 design/
+# Derived build outputs (rebuilt by `bun run build` / `bun run verify`; shipped in npm tarballs)
+src/operator-cli.mjs
+src/native-build.ts
+src/service-cli.mjs
+src/service-host.mjs
+src/model-preview.mjs
+src/sdk-worker.mjs
+src/session-rename.mjs
+web/dist/

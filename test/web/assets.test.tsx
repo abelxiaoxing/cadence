@@ -109,12 +109,11 @@ it("shared plan proposal bytes participate in independently compiled build prove
   expect(afterHelper.contractHash).not.toBe(beforeHelper.contractHash);
   expect(afterHelper.buildId).not.toBe(beforeHelper.buildId);
 });
-it("loads exact compiled closure and all 60 actual KaTeX fonts, preserving full bodies", () => {
+it("loads exact compiled closure and all 20 actual KaTeX WOFF2 fonts, preserving full bodies", () => {
   const { manifest, assets } = loadWebAssets(source);
-  const fonts = manifest.assets.filter((a) =>
-    /\.(woff2|woff|ttf)$/.test(a.name),
-  );
-  expect(fonts).toHaveLength(60);
+  const fonts = manifest.assets.filter((a) => /\.woff2$/.test(a.name));
+  expect(fonts).toHaveLength(20);
+  expect(manifest.assets.some((a) => /\.(woff|ttf)$/.test(a.name))).toBe(false);
   for (const font of fonts) {
     const body = readFileSync(
       join("node_modules/katex/dist/fonts", font.name.slice("assets/".length)),
@@ -169,6 +168,8 @@ it("loads exact compiled closure and all 60 actual KaTeX fonts, preserving full 
 it("refuses unknown names, collision, missing reference, size overflow, changed body, and linked root", () => {
   const { manifest } = loadWebAssets(source);
   expect(() => assetMime("assets/fonts/x.woff2")).toThrow();
+  expect(() => assetMime("assets/KaTeX_Main-Regular.woff")).toThrow();
+  expect(() => assetMime("assets/KaTeX_Main-Regular.ttf")).toThrow();
   expect(() => assetMime("../secret.js")).toThrow();
   expect(() =>
     decodeAssetManifest({
@@ -302,12 +303,12 @@ it("serves compiled flat fonts/JS/CSS behind auth with exact MIME and explicit C
   expect(
     (await request(origin, `/ui/${manifest.buildId}/assets/cadence.js`)).status,
   ).toBe(401);
-  expect((await request(origin, "/assets/KaTeX_Main-Regular.ttf")).status).toBe(
-    401,
-  );
+  expect(
+    (await request(origin, "/assets/KaTeX_Main-Regular.woff2")).status,
+  ).toBe(401);
   expect(
     (
-      await request(origin, "/assets/fonts/KaTeX_Main-Regular.ttf", {
+      await request(origin, "/assets/fonts/KaTeX_Main-Regular.woff2", {
         headers: { "x-cadence-local": f.local },
       })
     ).status,
@@ -354,16 +355,16 @@ it.each(["extra", "dirty", "partial", "trimmed-manifest"])(
     if (fault === "dirty")
       writeFileSync(join(target, "assets/cadence.js"), "user bytes");
     if (fault === "partial" || fault === "trimmed-manifest")
-      unlinkSync(join(target, "assets/KaTeX_Main-Regular.ttf"));
+      unlinkSync(join(target, "assets/KaTeX_Main-Regular.woff2"));
     if (fault === "trimmed-manifest") {
       const path = join(target, "manifest.json"),
         manifest = JSON.parse(readFileSync(path, "utf8"));
       manifest.assets = manifest.assets.filter(
-        (a: { name: string }) => a.name !== "assets/KaTeX_Main-Regular.ttf",
+        (a: { name: string }) => a.name !== "assets/KaTeX_Main-Regular.woff2",
       );
       for (const asset of manifest.assets)
         asset.references = asset.references.filter(
-          (name: string) => name !== "assets/KaTeX_Main-Regular.ttf",
+          (name: string) => name !== "assets/KaTeX_Main-Regular.woff2",
         );
       writeFileSync(path, JSON.stringify(manifest));
     }

@@ -1,6 +1,6 @@
-// Real Vite outputs, private double build, exact body/reference closure. No installs.
+// Real Vite outputs, private parallel double build, exact body/reference closure. No installs.
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assetMime,
@@ -28,6 +28,67 @@ const root = resolve(import.meta.dirname, "..");
 const inputs = (at) => inputFiles(root, at);
 const sourceIdentity = () => browserIdentity(root);
 const identity = sourceIdentity();
+const MAX_LOG_BYTES = 4 * 1024 * 1024;
+
+function runProduce(run, name) {
+  return new Promise((resolveRun) => {
+    const env = Object.fromEntries(
+      ["PATH", "SystemRoot", "WINDIR"]
+        .filter((key) => process.env[key] !== undefined)
+        .map((key) => [key, process.env[key]]),
+    );
+    const home = join(run, `${name}-home`);
+    const buildTemp = join(run, `${name}-tmp`);
+    mkdirSync(home, { mode: 0o700 });
+    mkdirSync(buildTemp, { mode: 0o700 });
+    Object.assign(env, {
+      HOME: home,
+      USERPROFILE: home,
+      TMPDIR: buildTemp,
+      TMP: buildTemp,
+      TEMP: buildTemp,
+      NODE_ENV: "production",
+      NO_COLOR: "1",
+      TZ: "UTC",
+    });
+    const args = [fileURLToPath(import.meta.url), "--produce", join(run, name)];
+    const child = spawn(process.execPath, args, {
+      cwd: root,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const chunks = [];
+    let bytes = 0;
+    let overflow = false;
+    const capture = (chunk) => {
+      bytes += chunk.length;
+      if (bytes <= MAX_LOG_BYTES) chunks.push(chunk);
+      else if (!overflow) {
+        overflow = true;
+        child.kill();
+      }
+    };
+    child.stdout.on("data", capture);
+    child.stderr.on("data", capture);
+    let settled = false;
+    const finish = (exit, signal, extra = "") => {
+      if (settled) return;
+      settled = true;
+      const log = `${Buffer.concat(chunks).toString("utf8")}${extra}`;
+      writeFileSync(join(run, `${name}.log`), log, { mode: 0o600 });
+      resolveRun({
+        name,
+        executable: process.execPath,
+        args,
+        exit: overflow ? 1 : exit,
+        signal,
+      });
+    };
+    child.on("error", (error) => finish(1, null, `\n${error}`));
+    child.on("close", (code, signal) => finish(code, signal));
+  });
+}
+
 if (process.argv[2] === "--produce") {
   const outDir = process.argv[3];
   if (!outDir || existsSync(outDir)) throw new Error("fresh-output-required");
@@ -37,7 +98,7 @@ if (process.argv[2] === "--produce") {
     ...config,
     configFile: false,
     base: webBuildBase(identity.buildId),
-    cacheDir: join(dirname(outDir), "vite-cache"),
+    cacheDir: join(dirname(outDir), `${basename(outDir)}-vite-cache`),
     define: { __CADENCE_BUILD__: JSON.stringify(identity) },
     build: { ...config.build, outDir, write: false },
   });
@@ -55,8 +116,6 @@ if (process.argv[2] === "--produce") {
             .sort()
         : [],
   }));
-  auditNotices(root, emitted);
-  console.log(JSON.stringify({ emitted }));
   const bodies = new Map();
   const references = new Map();
   for (const output of outputs.output) {
@@ -104,6 +163,8 @@ if (process.argv[2] === "--produce") {
     }
     references.set(name, [...refs].sort());
   }
+  auditNotices(root, emitted, bodies);
+  console.log(JSON.stringify({ emitted }));
   const manifest = decodeAssetManifest({
     schema: "cadence-web-assets/1",
     ...identity,
@@ -116,14 +177,16 @@ if (process.argv[2] === "--produce") {
         references: references.get(name),
       })),
   });
-  // Every emitted KaTeX font, not just browser-preferred WOFF2, must survive.
+  // Every emitted KaTeX WOFF2 face must survive with exact bytes.
   const fonts = readdirSync(
     fileURLToPath(
       new URL("../node_modules/katex/dist/fonts/", import.meta.url),
     ),
-  ).sort();
+  )
+    .filter((name) => name.endsWith(".woff2"))
+    .sort();
   if (
-    fonts.length !== 60 ||
+    fonts.length !== 20 ||
     fonts.some((name) => !bodies.has(`assets/${name}`))
   )
     throw new Error("font-closure-incomplete");
@@ -157,55 +220,22 @@ if (process.argv[2] === "--produce") {
   // for unknown/dirty/partial bytes. Check again after both builds, before rename.
   const prior = publishedWebIdentity(target);
   const run = mkdtempSync(join(temp, "web-build-"));
-  // Successful checks leave no build temp; failures retain referenced evidence.
-  if (process.argv[2] === "--check")
-    process.on("exit", (code) => {
-      if (code === 0) rmSync(run, { recursive: true, force: true });
-    });
-  const commands = [];
-  for (const name of ["first", "second"]) {
-    const env = Object.fromEntries(
-      ["PATH", "SystemRoot", "WINDIR"]
-        .filter((key) => process.env[key] !== undefined)
-        .map((key) => [key, process.env[key]]),
-    );
-    const home = join(run, `${name}-home`);
-    mkdirSync(home, { mode: 0o700 });
-    Object.assign(env, {
-      HOME: home,
-      USERPROFILE: home,
-      TMPDIR: run,
-      TMP: run,
-      TEMP: run,
-      NODE_ENV: "production",
-      NO_COLOR: "1",
-      TZ: "UTC",
-    });
-    const args = [fileURLToPath(import.meta.url), "--produce", join(run, name)];
-    const result = spawnSync(process.execPath, args, {
-      cwd: root,
-      env,
-      encoding: "utf8",
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    writeFileSync(
-      join(run, `${name}.log`),
-      `${result.stdout ?? ""}${result.stderr ?? ""}`,
-      { mode: 0o600 },
-    );
-    commands.push({
-      executable: process.execPath,
-      args,
-      exit: result.status,
-      signal: result.signal,
-    });
-    writeFileSync(
-      join(run, "commands.json"),
-      JSON.stringify(commands, null, 2),
-    );
-    if (result.status !== 0)
-      throw new Error(`web-build-failed: ${run}/${name}.log`);
-  }
+  // Successful builds/checks leave no temp; failures retain referenced evidence.
+  process.on("exit", (code) => {
+    if (code === 0) rmSync(run, { recursive: true, force: true });
+  });
+  const results = await Promise.all(
+    ["first", "second"].map((name) => runProduce(run, name)),
+  );
+  const commands = results.map(({ executable, args, exit, signal }) => ({
+    executable,
+    args,
+    exit,
+    signal,
+  }));
+  writeFileSync(join(run, "commands.json"), JSON.stringify(commands, null, 2));
+  const failed = results.find((result) => result.exit !== 0);
+  if (failed) throw new Error(`web-build-failed: ${run}/${failed.name}.log`);
   const first = join(run, "first"),
     second = join(run, "second");
   const a = inputs(first),
