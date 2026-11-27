@@ -376,7 +376,7 @@ export class WorkflowResearch {
             live,
             this.store.cwd,
             `research-${i + 1}`,
-            `Goal: ${request.goal}\nInvestigation: ${question}\nRead only. Batch independent grep/find/ls and targeted read slices in parallel to answer this specific question quickly — do not audit unrelated modules or re-read files unnecessarily. Cite exact checkout-relative paths and symbols, distinguish verified evidence from assumptions, user decisions and environment prerequisites, and return concisely once answered.`,
+            `Goal: ${request.goal}\nInvestigation: ${question}\nRead only. Batch independent grep/find/ls and targeted read slices in parallel to answer this specific question quickly — do not audit unrelated modules or re-read files unnecessarily. Cite exact checkout-relative file:line references, symbol names, contracts and key findings concisely (target under ~4 KiB; do NOT paste long verbatim source-code dumps or full test fixtures, since Stage 2/3 workers read exact code directly). Distinguish verified evidence from assumptions, user decisions and environment prerequisites, and return concisely once answered.`,
             true,
             request.model,
             request.roots,

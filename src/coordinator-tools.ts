@@ -73,7 +73,7 @@ export const RESEARCH_PARAMETERS: TSchema = Type.Object({
     }),
     {
       description:
-        "Keep Stage 1 research cohesive (typically 1–4 focused questions informing design, acceptance and checks; leave line-by-line file mapping to Stage 2 route planning). The service runs up to 4 questions concurrently.",
+        "Keep Stage 1 research to ONE cohesive batch of 1–4 concise design/contract/check questions. Never ask workers to quote verbatim code blocks or full test fixtures — Stage 2 route planning and Stage 3 workers read exact source lines directly. The service runs up to 4 questions concurrently.",
     },
   ),
   roots: Type.Optional(

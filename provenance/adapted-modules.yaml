@@ -4,7 +4,7 @@
 agents:
   - path: agents/design-explorer.md
     role: design-explorer
-    sha256: 33170b060e9720979763a813c567a6b79db4c3940df6806e49803b064a406a11
+    sha256: d5668ec28940c57e783f2f2694411ba3baf910beaa1e334bb62cbfb7de69fb88
   - path: agents/diagnosis-worker.md
     role: diagnosis-worker
     sha256: 6341010f09c7a2d9c7de51b50d265f9c7200be9cce0edb63375335589cca8fad

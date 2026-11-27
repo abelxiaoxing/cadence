@@ -361,6 +361,7 @@ it("subdirectory research isolates cache keys, normalizes citations, and reports
   };
   let activeCwd = subA;
   const instructionsSeen: string[] = [];
+  const promptsSeen: string[] = [];
   const owner = {
     state: "idle" as "idle" | "quarantined",
     lease: { assert() {}, registration: { epoch } },
@@ -397,8 +398,11 @@ it("subdirectory research isolates cache keys, normalizes citations, and reports
     models: {
       workerSettings: () => fixtureRuntime(),
       assertCurrent() {},
-      prepareTracked: (input: { request: { instructions: string } }) => {
+      prepareTracked: (input: {
+        request: { instructions: string; prompt?: string };
+      }) => {
         instructionsSeen.push(input.request.instructions);
+        promptsSeen.push(input.request.prompt ?? "");
         return {
           result: Promise.resolve({ status: "prepared", prepared: {} }),
           settled: Promise.resolve(),
@@ -463,6 +467,7 @@ it("subdirectory research isolates cache keys, normalizes citations, and reports
     // Custom roots different from runCwd expose relativeToolRoot in placement.
     worker.mockClear();
     instructionsSeen.length = 0;
+    promptsSeen.length = 0;
     const customId = randomUUID();
     workflows.command(customId, epoch, {
       action: "research",
@@ -475,6 +480,9 @@ it("subdirectory research isolates cache keys, normalizes citations, and reports
     expect(instructionsSeen[0]).toContain('"relativeToolRoot":"apps/a"');
     expect(instructionsSeen[0]).toContain(
       "Readonly tools resolve relative paths from relativeToolRoot",
+    );
+    expect(promptsSeen[0]).toContain(
+      "do NOT paste long verbatim source-code dumps",
     );
   } finally {
     workflows.closeHistory();
