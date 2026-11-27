@@ -9,7 +9,11 @@ import {
   type NativeSettlement,
   type WorkerCompletion,
 } from "../service-contract.ts";
-import type { OwnerLease, OwnerPhase } from "./coordination.ts";
+import {
+  type OwnerLease,
+  type OwnerPhase,
+  waitForRegistry,
+} from "./coordination.ts";
 import type { PersistenceResult } from "./ports.ts";
 
 /** Mandatory composition, not permissive defaults. Quiesce closes W4
@@ -211,13 +215,15 @@ export class ServiceOwner {
   }
   trackCheck(
     original: Promise<CheckNativeSettlement>,
-    requestStop: () => void | Promise<void>,
+    requestStop?: () => void | Promise<void>,
+    continuation = false,
   ): void {
     this.track(
       "process",
       original,
       (value) => decodeCheckNativeSettlement(value).closure !== "unconfirmed",
       requestStop,
+      continuation,
     );
   }
   /** Auth adapter registers getAuth itself, not an early-rejecting observer. Normal
@@ -376,7 +382,14 @@ export class ServiceOwner {
         this.persistPhase("quarantined");
         return;
       }
-      this.lease.release();
+      const release = () => {
+        if (this.reportingExpired || this.uncertain)
+          throw new ContractError("quarantine");
+        this.lease.release();
+      };
+      if ("coordination" in this.lease && this.lease.coordination)
+        await waitForRegistry(this.lease.coordination, release);
+      else release();
       this.phase = "stopped";
     } catch {
       this.quarantine();

@@ -113,6 +113,7 @@ import { RecoveryLog } from "./recovery-log.ts";
 import { healWorkbench, RegistryHealer } from "./self-heal.ts";
 import { readServerConfig } from "./server-config.ts";
 import {
+  cadenceFilePolicy,
   handleUserFilesHttp,
   USER_FILES_PREFIX,
   UserFilesLimiter,
@@ -200,6 +201,11 @@ export async function createGateway(
   const connections = new Set<Socket>(),
     relays = new Set<() => void>();
   const userFiles = new UserFilesLimiter();
+  const userFilesPolicy = cadenceFilePolicy({
+    stateHome: input.stateHome,
+    agentDir: input.agentDir,
+    serverConfig: input.serverConfig,
+  });
   const shutdown = new AbortController();
   const inFlightPreparations = new Map<
     string,
@@ -244,7 +250,7 @@ export async function createGateway(
     {
       maxHeaderSize: LIMITS.headerBytes,
       headersTimeout: 10000,
-      requestTimeout: 30000,
+      requestTimeout: 0,
       keepAliveTimeout: 5000,
     },
     (req, res) => {
@@ -686,7 +692,9 @@ export async function createGateway(
           .associatedProjects()
           .some((p) => p.id === project.id && p.epoch === project.epoch)
       ) {
-        bindings.delete(project.id);
+        const existing = bindings.get(project.id);
+        if (existing && existing.epoch !== project.epoch)
+          bindings.delete(project.id);
         return project;
       }
       return undefined;
@@ -1541,6 +1549,11 @@ export async function createGateway(
         const onClose = () => {
           if (!res.writableEnded) abort.abort();
         };
+        const idleTimer = setTimeout(() => {
+          abort.abort();
+          res.destroy();
+        }, LIMITS.downloadIdleMs);
+        const resetIdle = () => idleTimer.refresh();
         relays.add(cancel);
         res.once("close", onClose);
         try {
@@ -1550,11 +1563,14 @@ export async function createGateway(
               auth.current(caller);
               assert();
             },
+            resetIdle,
             signal: abort.signal,
             shutdownSignal: shutdown.signal,
             limiter: userFiles,
+            policy: userFilesPolicy,
           });
         } finally {
+          clearTimeout(idleTimer);
           relays.delete(cancel);
           res.off("close", onClose);
         }

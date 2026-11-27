@@ -497,7 +497,6 @@ export class ServiceCoordination {
     ) => T,
   ): T {
     this.files.directory(this.registryDirectory, true);
-    names(this.registryDirectory, registryNames);
     const lockPath = this.registryPath("registry.lock");
     let lock: FileSnapshot;
     try {
@@ -520,6 +519,10 @@ export class ServiceCoordination {
     }
     let dirty = false;
     try {
+      // Check directory membership only while holding registry.lock so another
+      // process's short-lived pending-*.json replacement file is never mistaken
+      // for corruption before lock admission.
+      names(this.registryDirectory, registryNames);
       let format = this.files.read(this.registryPath("format.json"));
       const roots = this.files.read(
         this.registryPath("roots.json"),
@@ -703,7 +706,12 @@ export class ServiceCoordination {
   }
   /** Private direct-native client material; never a public status projection. */
   localAccess(): { endpoint: string; epoch: string; capability: string } {
-    if (this.files.read(this.registryPath("registry.lock"))) refused();
+    if (this.files.read(this.registryPath("registry.lock"))) {
+      const diag = this.registryLockDiagnostic();
+      if (!diag || diag.owner === "live")
+        throw new ContractError("registry-locked");
+      refused();
+    }
     const selected = this.selected(),
       registry = this.registry();
     if (

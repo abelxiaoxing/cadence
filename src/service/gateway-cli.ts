@@ -76,62 +76,67 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
       env = hostEnvironment(process.env);
     if (!seen.has("--server-config")) ensureServerConfig(homedir());
     const server = readServerConfig(config).config;
-    const selectedFile = store.files.read(store.path("input.json"));
-    const selected = selectedFile
-      ? decodeGatewayInput(json(selectedFile))
-      : undefined;
-    let policy =
-      selected?.policy ??
-      decodeHttpPolicy({
-        schema: "cadence-service-http/1",
-        host: "127.0.0.1",
-        port: server.port,
-        proxy: null,
-      });
+    let overridePolicy: ReturnType<typeof decodeHttpPolicy> | undefined;
     if (policyFile) {
       const file = new PrivateFiles(dirname(policyFile)).read(policyFile);
       if (!file) throw new ContractError("invalid");
-      policy = decodeHttpPolicy(json(file));
+      overridePolicy = decodeHttpPolicy(json(file));
     }
-    const input = decodeGatewayInput({
-      kind: "workbench",
-      serverConfig: config,
-      stateHome: store.stateHome,
-      agentDir:
-        agentDir ??
-        selected?.agentDir ??
-        resolve(
-          process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"),
-        ),
-      policy: { ...policy, port: server.port },
-    });
-    // Whatever a dead predecessor left behind is reclaimed before observing.
+    // Reclaim whatever a dead predecessor left behind BEFORE decoding stored
+    // input.json so damaged state from a crash can be archived cleanly.
     const blocked = await healWorkbenchForStart(store, () =>
       ownerResponsive(store),
     );
-    const status = blocked ? null : await serviceStatus(store);
     if (blocked) {
       process.stderr.write(blocked);
       result = { status: "refused", error: "quarantine", stage: "service" };
-    } else if (
-      status &&
-      typeof status === "object" &&
-      "status" in status &&
-      status.status === "alive"
-    ) {
-      if (!selected || encoded(selected) !== encoded(input))
-        throw new ContractError("conflict");
-      result = status;
-    } else
-      result = await launchHost(
-        input,
-        store,
-        foreground,
-        hostUrl,
-        dirname(dirname(fileURLToPath(hostUrl))),
-        env,
-        network,
-      );
+    } else {
+      const selectedFile = store.files.read(store.path("input.json"));
+      const selected = selectedFile
+        ? decodeGatewayInput(json(selectedFile))
+        : undefined;
+      const policy =
+        overridePolicy ??
+        selected?.policy ??
+        decodeHttpPolicy({
+          schema: "cadence-service-http/1",
+          host: "127.0.0.1",
+          port: server.port,
+          proxy: null,
+        });
+      const input = decodeGatewayInput({
+        kind: "workbench",
+        serverConfig: config,
+        stateHome: store.stateHome,
+        agentDir:
+          agentDir ??
+          selected?.agentDir ??
+          resolve(
+            process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"),
+          ),
+        policy: { ...policy, port: server.port },
+      });
+      const status = await serviceStatus(store);
+      if (
+        status &&
+        typeof status === "object" &&
+        "status" in status &&
+        status.status === "alive"
+      ) {
+        if (!selected || encoded(selected) !== encoded(input))
+          throw new ContractError("conflict");
+        result = status;
+      } else
+        result = await launchHost(
+          input,
+          store,
+          foreground,
+          hostUrl,
+          dirname(dirname(fileURLToPath(hostUrl))),
+          env,
+          network,
+        );
+    }
     if (
       !foreground &&
       result &&

@@ -88,6 +88,7 @@ export class HostCapacity {
     if (signal.aborted) throw new ContractError("stale");
     let waiter!: Waiter;
     let started: RunningStep | undefined;
+    let removeAbort = () => {};
     const admitted = new Promise<RunningStep>((resolve, reject) => {
       const abort = () => {
         const at = this.waiting.indexOf(waiter);
@@ -97,10 +98,11 @@ export class HostCapacity {
         // The step behind it may be the one that fits.
         this.pump();
       };
+      removeAbort = () => signal.removeEventListener("abort", abort);
       waiter = {
         cost,
         start: () => {
-          signal.removeEventListener("abort", abort);
+          removeAbort();
           const running: RunningStep = {
             bytes: cost.bytes,
             until: this.now() + HOST_WARMUP_MS,
@@ -115,7 +117,22 @@ export class HostCapacity {
     });
     this.pump();
     const ahead = this.waiting.indexOf(waiter);
-    if (!started && ahead >= 0) queued?.(ahead);
+    if (!started && ahead >= 0 && queued) {
+      try {
+        queued(ahead);
+      } catch (error) {
+        removeAbort();
+        const at = this.waiting.indexOf(waiter);
+        if (at >= 0) this.waiting.splice(at, 1);
+        if (started) {
+          this.cores -= cost.cores;
+          this.active.delete(started);
+        }
+        void admitted.catch(() => {});
+        this.pump();
+        throw error;
+      }
+    }
     return admitted;
   }
 

@@ -1132,11 +1132,13 @@ export async function openProjectDirectory(
     throw new ContractError("forbidden");
   effectiveWorkspace(workspace, stateHome);
   const c = new ServiceCoordination(workspace, stateHome);
-  // A registry lock left by a dead process is released before deciding
-  // whether this is a new selection.
+  // Reclaim what a dead predecessor left in both the shared registry and this
+  // project BEFORE decoding host-config.json.
+  let blocked: string | null = null;
   try {
     await waitForRegistry(c, async () => {
-      await healAccount(new ServiceCoordination(null, stateHome));
+      blocked = await healProjectForStart(c, () => ownerResponsive(c));
+      if (blocked) return;
       if (c.registryLockDiagnostic())
         throw new ContractError("registry-locked");
     });
@@ -1145,6 +1147,7 @@ export async function openProjectDirectory(
       throw new ProjectOpenRefusal(true, "registry-locked");
     throw error;
   }
+  if (blocked) throw new ProjectOpenRefusal(false, "unavailable");
   const kept = readHostConfig(c);
   const options: StartOptions = {
     workspace,
@@ -1218,19 +1221,32 @@ async function projectMain(argv: string[], hostUrl: URL): Promise<void> {
   }
   effectiveWorkspace(options.workspace, options.stateHome);
   const c = new ServiceCoordination(options.workspace, options.stateHome);
+  let blocked: string | null = null;
   await waitForRegistry(c, async () => {
-    await healAccount(new ServiceCoordination(null, options.stateHome));
+    blocked = await healProjectForStart(c, () => ownerResponsive(c));
+    if (blocked) return;
     if (c.registryLockDiagnostic()?.owner === "live")
       throw new ContractError("registry-locked");
   }).catch((error) => {
     if (!(error instanceof ContractError && error.code === "registry-locked"))
       throw error;
   });
-  const kept = c.registryLockDiagnostic() ? undefined : readHostConfig(c);
-  // Port 0 is requested only for a genuinely new selection. An existing owner
-  // keeps its exact persisted port/cwd/config; an inconclusive read is not new.
-  if (!kept) options.port = 0;
-  const result = await startService(options, false, hostUrl);
+  let kept: ReturnType<typeof readHostConfig> | undefined;
+  let result: unknown;
+  if (blocked) {
+    process.stderr.write(blocked);
+    result = {
+      status: "refused",
+      error: "quarantine",
+      stage: "service",
+    } satisfies StartupReport;
+  } else {
+    kept = c.registryLockDiagnostic() ? undefined : readHostConfig(c);
+    // Port 0 is requested only for a genuinely new selection. An existing owner
+    // keeps its exact persisted port/cwd/config; an inconclusive read is not new.
+    if (!kept) options.port = 0;
+    result = await startService(options, false, hostUrl);
+  }
   const alive =
     result &&
     typeof result === "object" &&
@@ -1249,6 +1265,20 @@ async function projectMain(argv: string[], hostUrl: URL): Promise<void> {
     process.stderr.write(
       `Native entry: open Pi in this project and use /cadence. Stop only this project: cadence stop --workspace ${JSON.stringify(c.store.root)}${options.stateHome ? ` --state-home ${JSON.stringify(options.stateHome)}` : ""}\n`,
     );
+  } else if (
+    kept &&
+    result &&
+    typeof result === "object" &&
+    "status" in result &&
+    result.status === "refused" &&
+    "stage" in result &&
+    result.stage === "service" &&
+    "error" in result &&
+    result.error === "unavailable"
+  ) {
+    process.stderr.write(
+      `Project owner could not bind its saved port (${kept.http.host}:${kept.http.port}). Another process (such as the Unified Workbench or an older owner) may already occupy that port; run \`cadence doctor\` or start with a separate --port / --state-home.\n`,
+    );
   }
   if (failedStatus(result)) process.exitCode = 1;
 }
@@ -1266,7 +1296,7 @@ function refusalHint(code: string): string {
     case "recording-exhausted":
       return "The disk is too full for Cadence's history. Free some space and try again.\n";
     case "unsupported-context":
-      return "Run Cadence's management command with Node.js 22.19 or newer (not Bun), without NODE_OPTIONS.\n";
+      return "Run Cadence's management command with Node.js 22.19 or newer (not Bun), without NODE_OPTIONS or unsupported proxy variables (NO_PROXY, ALL_PROXY, or mismatched HTTP_PROXY/HTTPS_PROXY).\n";
     default:
       return "Cadence could not complete the command. Details: cadence doctor\n";
   }

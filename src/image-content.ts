@@ -4,6 +4,11 @@
 export const IMAGE_LIMITS = Object.freeze({
   chunkChars: 256 * 1024,
   idleMs: 10 * 60 * 1000,
+  /** Host-staging safety ceilings to bound ephemeral in-memory uploads without
+   * imposing a narrow per-image quota (runtime/provider limits still apply). */
+  maxStagedEntries: 256,
+  maxStagedChars: 256 * 1024 * 1024,
+  maxStagedBytes: 192 * 1024 * 1024,
 } as const);
 export const IMAGE_TYPES: readonly string[] = Object.freeze([
   "image/png",

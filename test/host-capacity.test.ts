@@ -179,3 +179,22 @@ it("holds warmup memory for newly admitted bursts without double-counting once l
   for (const name of ["h1", "h2", "h3", "h4"]) await f.finish(name);
   await Promise.all(steps);
 });
+
+it("cleans up queued waiter, abort listener and capacity when queued() throws", async () => {
+  const f = fixture(1);
+  const first = f.step("first", HOST_COST.light);
+  await f.settle();
+  const controller = new AbortController();
+  await expect(
+    f.step("bad", HOST_COST.light, controller.signal, () => {
+      throw new Error("queued-hook-failed");
+    }),
+  ).rejects.toThrow("queued-hook-failed");
+  // Aborting after failure must not trigger unhandled rejections or corrupt state.
+  controller.abort();
+  const next = f.step("next", HOST_COST.light);
+  await f.finish("first");
+  expect(f.started).toEqual(["first", "next"]);
+  await f.finish("next");
+  await Promise.all([first, next]);
+});

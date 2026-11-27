@@ -88,7 +88,7 @@ const PLAN_REFUSALS: Partial<Record<string, string>> = {
   conflict:
     "The current project state conflicts with this plan (for example uncommitted changes in a declared target or its project context). No plan card was published; explain this to the user.",
   forbidden:
-    "The plan contains a protected value or an unsafe path and cannot be shown for approval. No plan card was published.",
+    "The plan contains a protected value or an unsafe path and cannot be shown for approval. No plan card was published. Do not retry blindly; explain this notice to the user.",
   capacity: "Workflow storage is unavailable. No plan card was published.",
   invalid:
     "The plan cannot use this delivery policy here (for example local-merge outside an existing Git branch). No plan card was published.",
@@ -154,6 +154,29 @@ export class ConversationWorkflow {
       conversations: o.conversations.records,
       assertCurrent: () => o.owner.lease.assert(),
     });
+  }
+  /** Revoke every pending browser approval grant bound to `attachmentId`,
+   * releasing its paired owner-side workflow grant without affecting running work. */
+  detach(attachmentId: string): void {
+    for (const [key, entry] of [...this.grants.entries()]) {
+      try {
+        const caller = JSON.parse(entry.caller) as { attachmentId?: unknown };
+        if (caller.attachmentId === attachmentId) {
+          this.grants.delete(key);
+          this.o.workflows.discardGrant(entry.nativeGrant);
+        }
+      } catch {
+        this.grants.delete(key);
+        this.o.workflows.discardGrant(entry.nativeGrant);
+      }
+    }
+  }
+  /** Revoke all pending browser approval grants (e.g. on quiesce or token rotation). */
+  revokeGrants(): void {
+    for (const [key, entry] of [...this.grants.entries()]) {
+      this.grants.delete(key);
+      this.o.workflows.discardGrant(entry.nativeGrant);
+    }
   }
   private save(state: CadenceConversation, file?: FileSnapshot) {
     this.o.owner.lease.assert();

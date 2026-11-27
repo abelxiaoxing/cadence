@@ -32,6 +32,7 @@ import {
   clonePrivate,
   data,
   environment,
+  isHeuristicEnvSecret,
   type LaunchEnvironment,
   type PiSnapshot,
   type PiSource,
@@ -307,7 +308,9 @@ export class OwnerModelContext {
       ...strings(selected.model.headers),
       ...Object.values(selected.env),
       ...Object.entries(this.#launch).flatMap(([key, value]) =>
-        /(?:KEY|TOKEN|SECRET|PASS|AUTH|COOKIE)/i.test(key) && value
+        /(?:KEY|TOKEN|SECRET|PASS|AUTH|COOKIE)/i.test(key) &&
+        value &&
+        isHeuristicEnvSecret(value)
           ? [value]
           : [],
       ),
@@ -483,30 +486,72 @@ export class OwnerModelContext {
     if (sameModels(installed, before)) return;
     this.#reload = (async () => {
       const runtime = await this.createRuntime(source);
-      this.alive();
-      const after = readPiSnapshot(source);
-      if (
-        !sameModels(before, after) ||
-        before.auth.stamp !== after.auth.stamp ||
-        before.auth.identity !== after.auth.identity ||
-        this.#snapshot !== installed
-      )
-        throw new ContractError("stale");
-      // Keep earlier known literals protected in retained text. snapshotLiterals
-      // deduplicates and bounds the union before installing either change.
-      const previous = snapshotLiterals(
-        installed,
-        this.#launch,
-        this.#previousLiterals,
-      );
-      snapshotLiterals(after, this.#launch, previous);
-      this.#previousLiterals = previous;
-      this.#runtime = runtime;
-      this.#snapshot = after;
-      this.#catalogCache = undefined;
-      this.#selected.clear();
-      this.#retained.clear();
-      ++this.#generation;
+      // Chain the swap behind any in-flight auth preparation so active
+      // prepareTracked() calls settle against their pinned snapshot first.
+      let finishSwap!: () => void;
+      const swapDone = new Promise<void>((resolve) => {
+        finishSwap = resolve;
+      });
+      const previous = this.#tail;
+      this.#tail = swapDone;
+      try {
+        await previous;
+        this.alive();
+        const after = readPiSnapshot(source);
+        if (
+          !sameModels(before, after) ||
+          before.auth.stamp !== after.auth.stamp ||
+          before.auth.identity !== after.auth.identity ||
+          this.#snapshot !== installed
+        )
+          throw new ContractError("stale");
+        // Keep earlier known literals protected in retained text. snapshotLiterals
+        // deduplicates and bounds the union before installing either change.
+        const previousLiterals = snapshotLiterals(
+          installed,
+          this.#launch,
+          this.#previousLiterals,
+        );
+        snapshotLiterals(after, this.#launch, previousLiterals);
+        this.#previousLiterals = previousLiterals;
+        this.#runtime = runtime;
+        this.#snapshot = after;
+        this.#catalogCache = undefined;
+        // Preserve retained conversation/run selections whose pinned provider,
+        // credential, and model definition remain unchanged in the new catalog
+        // so unrelated model-picker reloads never break in-flight workers'
+        // refreshAuth() calls.
+        const keptSelected = new Map<string, Selected>();
+        const keptRetained = new Set<string>();
+        for (const id of this.#retained) {
+          const entry = this.#selected.get(id);
+          if (!entry) continue;
+          const provider = entry.selection.provider;
+          const model =
+            runtime.getError() ||
+            runtime.getRegisteredNativeProvider(provider) ||
+            runtime.getRegisteredProviderConfig(provider)
+              ? undefined
+              : runtime.getModel(provider, entry.selection.model);
+          if (
+            model &&
+            sourceIdentity(after, provider) === entry.sourceIdentity &&
+            stablePrivate(after.credentials[provider] ?? null) ===
+              entry.credentialIdentity &&
+            JSON.stringify(clonePrivate(model)) === JSON.stringify(entry.model)
+          ) {
+            keptSelected.set(id, entry);
+            keptRetained.add(id);
+          }
+        }
+        this.#selected.clear();
+        for (const [id, entry] of keptSelected) this.#selected.set(id, entry);
+        this.#retained.clear();
+        for (const id of keptRetained) this.#retained.add(id);
+        ++this.#generation;
+      } finally {
+        finishSwap();
+      }
     })();
     try {
       await this.#reload;

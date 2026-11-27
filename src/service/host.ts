@@ -57,6 +57,7 @@ import {
 } from "./runtime.ts";
 import { healProject, RegistryHealer } from "./self-heal.ts";
 import { readServerConfig } from "./server-config.ts";
+import { cadenceFilePolicy } from "./user-files-http.ts";
 import { Workbench } from "./workbench.ts";
 
 /** A restarted owner waits this long for the process it replaces to exit. */
@@ -353,11 +354,11 @@ export async function createServiceHost(
         clearTimeout(timer);
         // Only a worker whose start identity still matches is ours to stop.
         for (const worker of ledger.workers)
-          if (!worker.started || processStart(worker.pid) === worker.started)
+          if (worker.started && processStart(worker.pid) === worker.started)
             await stopProcessGroup(worker.pid).catch(() => false);
         if (restart) {
           ledger.requestRestart();
-          lifetime.successor(input);
+          lifetime.successor({ ...input, config: resolved });
         }
         lifetime.exit(restart ? 75 : 1);
       })();
@@ -527,8 +528,19 @@ export async function createServiceHost(
     http.configure({
       auth,
       build,
+      userFilesPolicy: cadenceFilePolicy({
+        stateHome: c.stateHome,
+        agentDir: input.config.agentDir,
+        tokenFile: input.config.tokenFile ?? undefined,
+      }),
       adapters: {
         workbench: workbench ?? undefined,
+        attachments: workbench
+          ? {
+              detach: (id) => workbench.detach(id),
+              revokeGrants: () => workbench.revokeGrants(),
+            }
+          : undefined,
         models: choice,
         modelChoice: workbench ? choice : undefined,
         current: {

@@ -440,7 +440,7 @@ it("separates owner liveness from session association and recovers a failed same
       });
     }
     expect([...allocations]).toEqual([attachment]);
-    expect(bootstraps).toBe(3); // explicit preparation retires the prior routing binding
+    expect(bootstraps).toBe(2); // warm preparation preserves a healthy same-epoch binding and its CSRF history
   } finally {
     c.release(lease);
     if (gateway) {

@@ -105,6 +105,14 @@ export class Workbench implements WorkbenchPort {
     this.workflows.closeHistory();
     this.conversations.records.closeReads();
   }
+  detach(attachmentId: string): void {
+    this.cadence.detach(attachmentId);
+    this.images.detach(attachmentId);
+  }
+  revokeGrants(): void {
+    this.cadence.revokeGrants();
+    this.images.clear();
+  }
   flushPreferences(): Promise<void> {
     return this.contexts.flushPreferences();
   }

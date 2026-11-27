@@ -16,6 +16,7 @@ type Upload = Extract<WorkbenchCommand, { kind: "image-upload" }>;
 interface Staged {
   binding: string;
   caller: string;
+  attachmentId: string | null;
   mimeType: string;
   size: number;
   data: string;
@@ -34,22 +35,60 @@ const identity = (caller?: Caller) => {
  * Uploading cannot admit a turn, select a model or enable Cadence. */
 export class ConversationImages {
   private readonly staged = new Map<string, Staged>();
+  private stagedChars = 0;
+  private idleTimer: ReturnType<typeof setInterval> | undefined;
   constructor(private readonly now = Date.now) {}
+  private deleteEntry(id: string): void {
+    const existing = this.staged.get(id);
+    if (!existing) return;
+    this.stagedChars = Math.max(0, this.stagedChars - existing.data.length);
+    this.staged.delete(id);
+    if (!this.staged.size && this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+  private ensureTimer(): void {
+    if (this.idleTimer || !this.staged.size) return;
+    this.idleTimer = setInterval(
+      () => this.sweep(),
+      Math.min(60_000, IMAGE_LIMITS.idleMs),
+    );
+    this.idleTimer.unref?.();
+  }
+  sweep(now = this.now()): void {
+    for (const [id, value] of this.staged)
+      if (now - value.at > IMAGE_LIMITS.idleMs) this.deleteEntry(id);
+  }
+  detach(attachmentId: string): void {
+    for (const [id, value] of this.staged)
+      if (value.attachmentId === attachmentId) this.deleteEntry(id);
+  }
   clear(): void {
     this.staged.clear();
+    this.stagedChars = 0;
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+    }
   }
   upload(c: Upload, caller?: Caller): WorkbenchResult {
     const who = identity(caller),
       key = binding(c.send),
       now = this.now();
-    for (const [id, value] of this.staged)
-      if (now - value.at > IMAGE_LIMITS.idleMs) this.staged.delete(id);
+    this.sweep(now);
+    if (c.size > IMAGE_LIMITS.maxStagedBytes)
+      throw new ContractError("capacity");
     let row = this.staged.get(c.imageId);
+    const isNew = !row;
     if (!row) {
       if (c.offset !== 0) throw new ContractError("stale");
+      if (this.staged.size >= IMAGE_LIMITS.maxStagedEntries)
+        throw new ContractError("capacity");
       row = {
         binding: key,
         caller: who,
+        attachmentId: caller?.attachmentId ?? null,
         mimeType: c.mimeType,
         size: c.size,
         data: "",
@@ -74,6 +113,8 @@ export class ConversationImages {
       (c.offset + c.data.length < total && c.data.includes("="))
     )
       throw new ContractError("invalid");
+    if (this.stagedChars + c.data.length > IMAGE_LIMITS.maxStagedChars)
+      throw new ContractError("capacity");
     const data = row.data + c.data;
     if (data.length === total) {
       try {
@@ -81,12 +122,15 @@ export class ConversationImages {
         if (bytes.length !== row.size) throw new Error("size");
         validateImageBytes(bytes, row.mimeType);
       } catch {
-        this.staged.delete(c.imageId);
+        this.deleteEntry(c.imageId);
         throw new ContractError("invalid");
       }
     }
+    if (!isNew) this.stagedChars -= row.data.length;
     Object.assign(row, { data, at: now, ready: data.length === total });
     this.staged.set(c.imageId, row);
+    this.stagedChars += data.length;
+    this.ensureTimer();
     return {
       kind: "image-upload",
       commandId: c.commandId,
@@ -97,6 +141,8 @@ export class ConversationImages {
   /** Called once at admission, after receipt/freshness checks. A live turn owns
    * its immutable bytes thereafter, independently of viewer departure/rotation. */
   claim(send: ImageSend, caller?: Caller): InputImage[] {
+    const now = this.now();
+    this.sweep(now);
     if (!send.images?.length) return [];
     const who = identity(caller),
       key = binding(send);
@@ -108,12 +154,12 @@ export class ConversationImages {
         !row?.ready ||
         row.caller !== who ||
         row.binding !== key ||
-        this.now() - row.at > IMAGE_LIMITS.idleMs
+        now - row.at > IMAGE_LIMITS.idleMs
       )
         throw new ContractError("stale");
       return { type: "image", data: row.data, mimeType: row.mimeType };
     });
-    for (const id of send.images) this.staged.delete(id);
+    for (const id of send.images) this.deleteEntry(id);
     return images;
   }
 }

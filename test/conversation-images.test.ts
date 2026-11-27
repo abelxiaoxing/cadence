@@ -251,3 +251,24 @@ it("retained image descriptors decode without a count or content-index quota", (
     }),
   ).toMatchObject({ images });
 });
+
+it("detaching an attachment purges its staged images and host-staging capacity ceilings reject unbounded uploads", () => {
+  const store = new ConversationImages(),
+    command = send(),
+    c = upload(command);
+  store.upload(c, caller);
+  store.detach(caller.attachmentId);
+  expect(() =>
+    store.claim({ ...command, images: [c.imageId] }, caller),
+  ).toThrow("stale");
+  expect(() =>
+    store.upload(
+      { ...upload(command), size: IMAGE_LIMITS.maxStagedBytes + 1 },
+      caller,
+    ),
+  ).toThrow("capacity");
+  for (let i = 0; i < IMAGE_LIMITS.maxStagedEntries; i++)
+    store.upload(upload(command), caller);
+  expect(() => store.upload(upload(command), caller)).toThrow("capacity");
+  store.clear();
+});

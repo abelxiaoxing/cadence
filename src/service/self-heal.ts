@@ -546,10 +546,24 @@ function holders(s: ProjectSnapshot): {
     pid ??= mark.pid;
     found.push(holderState(mark, at));
   };
-  if (s.owner && s.owner !== "unreadable" && s.owner.value) {
-    epoch = s.owner.value.epoch;
-    consider(s.owner.value, stampTime(s.owner.snapshot.stamp));
+  const ownerEntry = s.owner && s.owner !== "unreadable" ? s.owner : null;
+  const ownerMark = ownerEntry?.value ?? null;
+  if (ownerMark && ownerEntry) {
+    epoch = ownerMark.epoch;
+    consider(ownerMark, stampTime(ownerEntry.snapshot.stamp));
   }
+  const sameOwnerIdentity = (
+    otherEpoch: string | null | undefined,
+    otherPid: number,
+    otherHost: string,
+  ): boolean =>
+    !!ownerMark &&
+    !!(ownerMark.boot || ownerMark.started) &&
+    ownerMark.epoch === otherEpoch &&
+    ownerMark.pid === otherPid &&
+    ownerMark.host === otherHost;
+  let registrationAt: number | undefined;
+  let registrationEpoch: string | null = null;
   if (
     s.registration &&
     s.registration !== "unreadable" &&
@@ -558,12 +572,26 @@ function holders(s: ProjectSnapshot): {
     const r = s.registration.value;
     if (r.phase !== "stopped") {
       epoch ??= r.epoch;
-      consider(r, stampTime(s.registration.snapshot.stamp));
+      registrationEpoch = r.epoch;
+      registrationAt = stampTime(s.registration.snapshot.stamp);
+      // Do not let an identity-less registration record override an exact
+      // owner.lock proof (boot/started) for the exact same epoch/pid/host.
+      if (!sameOwnerIdentity(r.epoch, r.pid, r.host))
+        consider(r, registrationAt);
     }
   }
   if (s.row) {
     epoch ??= s.row.epoch;
-    consider(s.row, s.rowWrittenAt);
+    if (!sameOwnerIdentity(s.row.epoch, s.row.pid, s.row.host)) {
+      // roots.json is shared across all projects, so its mtime can be newer
+      // than a dead project's own lock/registration; prefer the project's own
+      // registration timestamp when it matches this row's epoch.
+      const rowAt =
+        registrationEpoch === s.row.epoch && registrationAt !== undefined
+          ? registrationAt
+          : s.rowWrittenAt;
+      consider(s.row, rowAt);
+    }
   }
   if (s.checkout && s.checkout !== "unreadable" && s.checkout.value)
     consider(s.checkout.value, stampTime(s.checkout.snapshot.stamp));
@@ -603,10 +631,13 @@ export async function healProjectAt(
     if (holder.state === "live") {
       if (!options.responsive || (await options.responsive()))
         return { status: "live" };
-      // Running but silent. Only a process whose start identity matches the
-      // owner lock is provably ours to stop, and only when asked to.
+      // Running but silent. Only a process whose start identity still matches
+      // the owner lock right now is provably ours to stop, and only when asked.
       const mark = s.owner && s.owner !== "unreadable" ? s.owner.value : null;
-      const ours = !!mark?.started;
+      const ours =
+        !!mark?.started &&
+        mark.pid === pid &&
+        holderState(mark).state === "live";
       if (!options.stopUnresponsive || !ours || options.inspect || pid === null)
         return { status: "blocked", reason: "owner-unresponsive", pid };
       if (!(await stopOwnerProcess(pid)))
@@ -642,7 +673,10 @@ export async function healProjectAt(
     if (extraHolder.state === "live") {
       if (!options.responsive || (await options.responsive()))
         return { status: "live" };
-      const ours = !!uniformMark?.started;
+      const ours =
+        !!uniformMark?.started &&
+        uniformMark.pid === extraPid &&
+        holderState(uniformMark).state === "live";
       if (
         !options.stopUnresponsive ||
         !ours ||
@@ -992,22 +1026,32 @@ export async function healWorkbench(
   if (!activeNow && !temporaries.length && !damaged) return { status: "clean" };
   const found: Holder[] = [];
   let pid: number | null = null;
-  if (lock && lock !== "unreadable" && lock.value?.pid) {
-    pid = lock.value.pid;
-    found.push(
-      holderState(lock.value as ProcessMark, stampTime(lock.snapshot.stamp)),
-    );
+  const lockEntry = lock && lock !== "unreadable" ? lock : null;
+  const lockMark = lockEntry?.value?.pid
+    ? (lockEntry.value as ProcessMark)
+    : null;
+  if (lockMark && lockEntry) {
+    pid = lockMark.pid;
+    found.push(holderState(lockMark, stampTime(lockEntry.snapshot.stamp)));
   }
   if (value && value.phase !== "stopped") {
     pid ??= value.pid;
-    found.push(
-      holderState(
-        { pid: value.pid, host: value.host ?? hostname() },
-        registration && registration !== "unreadable"
-          ? stampTime(registration.snapshot.stamp)
-          : undefined,
-      ),
-    );
+    const valueHost = value.host ?? hostname();
+    const sameLockIdentity =
+      !!lockMark &&
+      !!(lockMark.boot || lockMark.started) &&
+      lockMark.pid === value.pid &&
+      lockMark.host === valueHost;
+    if (!sameLockIdentity) {
+      found.push(
+        holderState(
+          { pid: value.pid, host: valueHost },
+          registration && registration !== "unreadable"
+            ? stampTime(registration.snapshot.stamp)
+            : undefined,
+        ),
+      );
+    }
   }
   // Older locks name no process: only a lock left alone for a minute (its
   // writer publishes the registration immediately) counts as abandoned.
@@ -1033,7 +1077,11 @@ export async function healWorkbench(
     if (holder.state === "live") {
       if (!options.responsive || (await options.responsive()))
         return { status: "live" };
-      const ours = !!(lock && lock !== "unreadable" && lock.value?.started);
+      const ours = !!(
+        lockMark?.started &&
+        lockMark.pid === pid &&
+        holderState(lockMark).state === "live"
+      );
       if (!options.stopUnresponsive || !ours || options.inspect || pid === null)
         return { status: "blocked", reason: "owner-unresponsive", pid };
       if (!(await stopOwnerProcess(pid)))
