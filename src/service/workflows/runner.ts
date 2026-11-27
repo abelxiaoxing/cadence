@@ -733,8 +733,15 @@ export class WorkflowRunner {
       ...temporary,
       CADENCE_SUBAGENT_CHILD: "1",
     };
-    const running = Promise.resolve().then(() =>
-      runProcess({
+    let startRun!: () => void;
+    let cancelUnadmitted!: () => void;
+    const admitted = new Promise<boolean>((resolve) => {
+      startRun = () => resolve(true);
+      cancelUnadmitted = () => resolve(false);
+    });
+    const running = admitted.then((ok): Promise<RunResult> => {
+      if (!ok) return new Promise<RunResult>(() => {});
+      return runProcess({
         command: shell
           ? process.platform === "win32"
             ? ((environment as NodeJS.ProcessEnv).COMSPEC ?? "cmd.exe")
@@ -790,20 +797,32 @@ export class WorkflowRunner {
           native = v;
         },
         onGroupSettled: options.onGroupSettled,
-      }),
-    );
-    this.store.o.owner.trackCheck(
-      running.then(() => {
-        if (!native) throw new ContractError("quarantine");
-        return native;
-      }),
-      () =>
-        live.abort.abort({
-          source: "service",
-          reason: "stop",
-          target: live.run.id,
-        }),
-    );
+      });
+    });
+    const tracked = running.then(() => {
+      if (!native) throw new ContractError("quarantine");
+      return native;
+    });
+    void running.catch(() => {});
+    void tracked.catch(() => {});
+    try {
+      this.store.o.owner.trackCheck(
+        tracked,
+        options.uninterruptible
+          ? undefined
+          : () =>
+              live.abort.abort({
+                source: "service",
+                reason: "stop",
+                target: live.run.id,
+              }),
+        Boolean(options.uninterruptible),
+      );
+    } catch (error) {
+      cancelUnadmitted();
+      throw error;
+    }
+    startRun();
     let raw: RunResult;
     try {
       raw = await running;

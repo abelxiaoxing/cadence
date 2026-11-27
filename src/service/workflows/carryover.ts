@@ -22,6 +22,7 @@ import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
+  CONFLICT_BYTES,
   type LandingOutcome,
   type LandingSync,
   type Live,
@@ -184,6 +185,70 @@ export class WorkflowCarryOver {
         inWorktree.conflicts,
         p.plan.build ?? [],
       );
+      // Binary files and files larger than CONFLICT_BYTES (8 MiB) cannot be
+      // text-reconciled with conflict markers; classify them as `kept` so the
+      // user's uncommitted version is preserved rather than overwritten.
+      const blobNotTextReconcilable = async (oid: string): Promise<boolean> => {
+        const sizeRes = await gitRun(worktree, ["cat-file", "-s", oid]);
+        if (sizeRes.code !== 0) return true;
+        const size = Number(sizeRes.stdout.trim());
+        if (!Number.isFinite(size) || size > CONFLICT_BYTES) return true;
+        const blobRes = await gitRun(worktree, ["cat-file", "blob", oid]);
+        if (blobRes.code !== 0) return true;
+        return blobRes.stdout.includes("\0");
+      };
+      const worktreeConflicts = new Map(
+        inWorktree.conflicts.map((entry) => [entry.path, entry]),
+      );
+      if (plan.reconcile.length) {
+        const textReconcile: string[] = [];
+        for (const path of plan.reconcile) {
+          const entry = worktreeConflicts.get(path);
+          if (
+            !entry?.ours ||
+            !entry?.theirs ||
+            (await blobNotTextReconcilable(entry.ours.oid)) ||
+            (await blobNotTextReconcilable(entry.theirs.oid))
+          ) {
+            plan.kept.push(path);
+          } else {
+            textReconcile.push(path);
+          }
+        }
+        plan.reconcile = textReconcile;
+        plan.kept.sort();
+      }
+      // Handle paths where the staged index conflicted with the candidate while
+      // the worktree merge did not conflict (e.g., staged edits with a clean
+      // worktree or distinct unstaged edits). Never silently drop staged edits.
+      const keptFromIndex = new Set<string>();
+      const stagedOnlyLost: string[] = [];
+      for (const entry of inIndex.conflicts) {
+        if (worktreeConflicts.has(entry.path)) continue;
+        const [wtEntry, baseEntry, idxEntry] = await Promise.all([
+          treeEntry(worktree, snapshot.worktreeTree, entry.path),
+          treeEntry(worktree, before, entry.path),
+          treeEntry(worktree, snapshot.indexTree, entry.path),
+        ]);
+        const wtUnchangedFromBase =
+          wtEntry?.mode === baseEntry?.mode && wtEntry?.oid === baseEntry?.oid;
+        const idxChangedFromBase =
+          idxEntry?.mode !== baseEntry?.mode ||
+          idxEntry?.oid !== baseEntry?.oid;
+        if (wtUnchangedFromBase && idxChangedFromBase) {
+          plan.merged = plan.merged.filter((item) => item !== entry.path);
+          if (!plan.kept.includes(entry.path)) {
+            plan.kept.push(entry.path);
+            plan.kept.sort();
+          }
+          keptFromIndex.add(entry.path);
+        } else if (
+          wtEntry?.mode !== idxEntry?.mode ||
+          wtEntry?.oid !== idxEntry?.oid
+        ) {
+          stagedOnlyLost.push(entry.path);
+        }
+      }
       if (plan.submodules.length)
         throw new Unlandable(
           `${worktree} and this delivery both moved a submodule pointer: ${pathList(plan.submodules)}`,
@@ -227,7 +292,14 @@ export class WorkflowCarryOver {
       for (const path of plan.landed)
         await place(path, await treeEntry(worktree, candidate, path));
       for (const path of plan.kept)
-        await place(path, await treeEntry(worktree, snapshot.merge, path));
+        await place(
+          path,
+          await treeEntry(
+            worktree,
+            keptFromIndex.has(path) ? snapshot.indexTree : snapshot.merge,
+            path,
+          ),
+        );
       for (const path of plan.reconcile) {
         const file = reconciled?.files.get(path);
         const mode = (await treeEntry(worktree, candidate, path))?.mode;
@@ -397,6 +469,10 @@ export class WorkflowCarryOver {
           status: "confirmed",
         });
         live.notes.push(carriedNotice(worktree, carried, ref));
+        if (stagedOnlyLost.length)
+          live.notes.push(
+            `${worktree}: separate staged index changes to ${pathList(stagedOnlyLost)} conflicted with the delivery while worktree edits merged cleanly; the merged worktree version is in place and the original staged index content is preserved in ${ref} (git show ${ref}^2:<file>).`,
+          );
         this.store.save(live);
         await callbacks.settleLanding(
           live,
@@ -408,8 +484,15 @@ export class WorkflowCarryOver {
         settled = true;
         return { kind: "landed" };
       } catch (error) {
-        if (delivery.view.integration.status !== "applied") await undo();
-        else if (!settled) {
+        if (delivery.view.integration.status !== "applied") {
+          await undo();
+          // Pre-move failure never moved the branch: restore integration status
+          // from "applying" back to "pending" so deliverOnBranch is not blocked.
+          if (delivery.view.integration.status === "applying") {
+            delivery.view.integration.status = "pending";
+            this.store.save(live);
+          }
+        } else if (!settled) {
           delivery.view.integration.sync = wipSync;
           live.notes.push(
             `${worktree}: the branch moved to ${candidate.slice(0, 12)}, but writing back uncommitted changes to ${pathList(overlap)} did not finish. As they were before: ${ref} (git stash apply --index ${ref}).`,
@@ -480,7 +563,7 @@ export class WorkflowCarryOver {
     if (!delivery) throw new ContractError("stale");
     const { worktree, before, index, overlap } = at;
     const still = fingerprint(worktree, overlap);
-    const untracked = (
+    const others = (
       await gitText(worktree, [
         "ls-files",
         "--others",
@@ -492,6 +575,16 @@ export class WorkflowCarryOver {
     )
       .split("\0")
       .filter(Boolean);
+    // Files removed from the index with `git rm --cached` remain on disk and
+    // appear in `ls-files --others`, yet exist in `before` (HEAD). Keep them in
+    // `tracked` so their staged deletion AND on-disk bytes are both preserved.
+    const untracked: string[] = [];
+    const stagedDeletedOnDisk: string[] = [];
+    for (const path of others) {
+      if (await treeEntry(worktree, before, path))
+        stagedDeletedOnDisk.push(path);
+      else untracked.push(path);
+    }
     const tracked = overlap.filter((path) => !untracked.includes(path));
     // Nothing when no tracked file has changed.
     const created = (await git(worktree, ["stash", "create"])).output;
@@ -502,6 +595,7 @@ export class WorkflowCarryOver {
       base: string | null,
       source: string | null,
       add: readonly string[],
+      remove: readonly string[] = [],
     ) => {
       rmSync(index, { force: true });
       if (base) await git(worktree, ["read-tree", base], { index });
@@ -524,6 +618,14 @@ export class WorkflowCarryOver {
             { index },
           );
         }
+      if (remove.length)
+        await git(
+          worktree,
+          ["update-index", "--force-remove", "--", ...remove],
+          {
+            index,
+          },
+        );
       if (add.length)
         await git(worktree, ["add", "--force", "--", ...add.map(literal)], {
           index,
@@ -533,12 +635,13 @@ export class WorkflowCarryOver {
     const worktreeTree = await tree(
       before,
       stash ? `${stash}^{tree}` : null,
-      [],
+      stagedDeletedOnDisk,
     );
     const indexTree = await tree(
       before,
       stash ? `${stash}^2^{tree}` : null,
       [],
+      stagedDeletedOnDisk,
     );
     const untrackedTree = untracked.length
       ? await tree(null, null, untracked)
@@ -707,9 +810,11 @@ Write only: ${request.paths.join(", ")}`;
           const now = new Set(
             conflictMarkers(this.merge.conflictText(child, path)),
           );
+          const expected = marked.get(path) ?? [];
           files.set(path, {
             oid: objectId(await git(["hash-object", "-w", "--", path])),
-            settled: !(marked.get(path) ?? []).some((line) => now.has(line)),
+            settled:
+              expected.length > 0 && !expected.some((line) => now.has(line)),
           });
         }
         // Nothing of this is kept here: what counts is in the objects above.

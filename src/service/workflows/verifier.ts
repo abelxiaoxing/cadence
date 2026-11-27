@@ -1,5 +1,6 @@
 /** Stage 4/5 verification rounds, adaptive recovery gates, review ledger, scoped edit attribution, and C0 sealing. */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import {
@@ -38,6 +39,7 @@ import {
   changedPaths,
   committedPaths,
   gitHead,
+  gitRun,
   gitText,
   overlapping,
   snapshotChanges,
@@ -457,7 +459,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
               siblingDirtyBrief = `\nDirty out-of-scope paths in this detached checkout are owned by a completed or running sibling (${diagnosticText(pathList(siblingDirty), 2048, this.store.secrets())}). They cannot be adopted or kept here: include each exact path in scope and in a work item that restores it to HEAD (or removes it if untracked, leaving clean git status for that path). If follow-up edits on the combined candidate are still needed, add a queued route assignment after ${initialChild.id}.`;
           }
         }
-        const prefix = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${siblingDirtyBrief}\nLeast level for this decision: ${floor}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
+        const preRouteBrief =
+          !live.routing.planned && !p.plan.tasks.length
+            ? "\nStage context: pre-route setup/baseline check (Stage 2 route planning has NOT run yet). Repair ONLY the failing setup/baseline prerequisite here — do NOT start implementing agreement deliverables or editing agreement documents before Stage 2 route planning. Never add Git-ignored derived build outputs to committed delivery scope; a build command can regenerate ignored outputs without expanding delivery scope."
+            : "";
+        const prefix = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}\nLeast level for this decision: ${floor}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
         const suffix = `\nPrevious recovery (historical, not current check evidence): ${previous ? diagnosticText(canonicalJson(previous), 2048, this.store.secrets()) : "none"}`;
         const evBudget = this.runner.evidenceBudget(
           Buffer.byteLength(prefix),
@@ -515,6 +521,45 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         const nextRestoreOnly = new Set<string>();
         const added = decision.scope.filter((p) => !workflowCovers(scope(), p));
         if (added.length) {
+          const linkPaths = (p.plan.links ?? []).map((l) => l.path);
+          if (linkPaths.length) {
+            const linkOverlap = added.filter(
+              (path) =>
+                workflowCovers(linkPaths, path) ||
+                linkPaths.some((l) => workflowCovers([path], l)),
+            );
+            if (linkOverlap.length)
+              throw new InvalidDecision(
+                `Added scope paths overlap owner-managed dependency links (${linkPaths.join(", ")}): ${linkOverlap.join(", ")}`,
+              );
+          }
+          if (p.plan.delivery === "local-merge" && existsSync(cwd)) {
+            const inside = await gitRun(cwd, [
+              "rev-parse",
+              "--is-inside-work-tree",
+            ]);
+            if (inside.code === 0 && inside.stdout.trim() === "true") {
+              const ignored = await gitRun(cwd, [
+                "check-ignore",
+                "--",
+                ...added,
+              ]);
+              if (ignored.code === 0) {
+                const matched = ignored.stdout
+                  .split("\n")
+                  .map((line) => line.trim())
+                  .filter(Boolean);
+                if (matched.length)
+                  throw new InvalidDecision(
+                    `Added scope paths are ignored by Git and cannot be delivered by local merge: ${matched.slice(0, 16).join(", ")}. Regenerate Git-ignored derived outputs via build commands without adding ignored paths to scope.`,
+                  );
+              } else if (ignored.code !== 1)
+                throw new WorkflowRefusal(
+                  "unavailable",
+                  `Could not check Git ignore rules for added scope paths (git check-ignore exited ${ignored.code}).`,
+                );
+            }
+          }
           const local = mine(decision, added);
           const child = childArtifact();
           const hasWorkFor = (path: string) =>
