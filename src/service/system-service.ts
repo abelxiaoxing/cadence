@@ -14,6 +14,7 @@ import {
   serviceConfigPath,
   serviceEnvironment,
   settle,
+  unitActiveState,
   unitEnvironment,
   unitPath,
   unitWorkspace,
@@ -138,14 +139,10 @@ export async function configureSystemService(
   });
   if (previous && !sameStateEnvironment(s, previous))
     return { status: "environment-changed", ...result };
-  const active = s.systemctl(["is-active", "--quiet", s.unit]);
-  if (
-    active.status !== 0 &&
-    active.status !== 3 &&
-    !(active.status === 4 && previous === undefined)
-  )
+  const active = unitActiveState(s);
+  if (!active.known || (active.status === 4 && previous !== undefined))
     return { status: "unavailable", ...result };
-  if (active.status === 0 && previous === undefined)
+  if (active.active && previous === undefined)
     return { status: "foreign", ...result };
   if (
     (selected.workspace === null || selectedReal) &&
@@ -156,14 +153,13 @@ export async function configureSystemService(
   }
   const workspace = unitWorkspace(previous);
   if (workspace !== undefined) {
-    const refused = await ownerBoundary(s, workspace, active.status === 0);
+    const refused = await ownerBoundary(s, workspace, active.active);
     if (refused) return { ...refused, ...result };
   }
   // For an inactive unit, never Stop an owner that could have appeared after
   // the observation above. A concurrent detached launch must collide with the
   // new owner's reservation instead, not be stopped/adopted by this command.
-  const unsettled =
-    active.status === 0 ? await settle(s, workspace) : undefined;
+  const unsettled = active.active ? await settle(s, workspace) : undefined;
   if (unsettled) return { ...unsettled, ...result };
   if (readGenerated(path, MARKER) !== previous)
     return { status: "foreign", ...result };
@@ -177,7 +173,7 @@ export async function configureSystemService(
   }
   // Stop with the loaded definition, but only after exact native Stop has
   // settled. systemctl's timeout/SIGKILL must never become our safety proof.
-  if (active.status === 0 && s.systemctl(["stop", s.unit]).status !== 0)
+  if (active.active && s.systemctl(["stop", s.unit]).status !== 0)
     return {
       status: "unconfirmed",
       workspace: unitWorkspace(previous),
@@ -216,21 +212,20 @@ export async function stopSystemService(
   const workspace = unitWorkspace(previous);
   if (!sameStateEnvironment(s, previous))
     return { status: "environment-changed", workspace, ...result };
-  const active = s.systemctl(["is-active", "--quiet", s.unit]);
-  if (active.status !== 0 && active.status !== 3)
+  const active = unitActiveState(s);
+  if (!active.known || active.status === 4)
     return { status: "unavailable", workspace, ...result };
   const owner = await ownerBoundary(
     s,
     workspace as string | null,
-    active.status === 0,
+    active.active,
   );
   if (owner) return { ...owner, ...result };
-  const unsettled =
-    active.status === 0 ? await settle(s, workspace) : undefined;
+  const unsettled = active.active ? await settle(s, workspace) : undefined;
   if (unsettled) return { ...unsettled, ...result };
   if (readGenerated(path, MARKER) !== previous)
     return { status: "foreign", ...result };
-  if (active.status === 0 && s.systemctl(["stop", s.unit]).status !== 0)
+  if (active.active && s.systemctl(["stop", s.unit]).status !== 0)
     return { status: "unconfirmed", workspace, ...result };
   if (!remove) return { status: "stopped", workspace, ...result };
   if (s.systemctl(["disable", s.unit]).status !== 0)

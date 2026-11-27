@@ -68,6 +68,7 @@ describe("@abelxiaoxing/cadence standalone package contract", () => {
     expect(pkg.optionalDependencies).toEqual({
       "@earendil-works/pi-ai": "1.5.0",
       "@earendil-works/pi-coding-agent": "1.5.0",
+      typebox: "1.3.7",
     });
     for (const name of Object.keys(pkg.optionalDependencies))
       expect(pkg.devDependencies?.[name]).toBeUndefined();

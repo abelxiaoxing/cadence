@@ -261,9 +261,9 @@ function fake(
 
 // systemd user units are Linux-only; the generated file uses Linux paths/PATH.
 describe.skipIf(process.platform !== "linux")("systemd user service", () => {
-  it("install writes the unit, enables it, starts a project-less workbench on the default route and lingers without a prompt", () => {
+  it("install writes the unit, enables it, starts a project-less workbench on the default route and lingers without a prompt", async () => {
     const f = fake();
-    expect(configureAutostart(f.s, "install", undefined, true)).toEqual({
+    expect(await configureAutostart(f.s, "install", undefined, true)).toEqual({
       status: "started",
       unit: f.unit,
       workspace: null,
@@ -274,7 +274,7 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     expect(f.calls).toEqual([
       "show-environment",
       "is-enabled cadence.service",
-      "is-active --quiet cadence.service",
+      "is-active cadence.service",
       "daemon-reload",
       "enable cadence.service",
       "reset-failed cadence.service",
@@ -313,11 +313,11 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     expect(text).not.toContain("--port");
   });
 
-  it("linger asks for a password only when logind needs authorization, after the start; opt-outs and an existing linger attempt nothing", () => {
+  it("linger asks for a password only when logind needs authorization, after the start; opt-outs and an existing linger attempt nothing", async () => {
     const prompted = fake({ lingerAllowed: false });
     prompted.state.active = true;
     expect(
-      configureAutostart(prompted.s, "install", undefined, true),
+      await configureAutostart(prompted.s, "install", undefined, true),
     ).toMatchObject({ status: "started", linger: "enabled" });
     expect(prompted.lingerAttempts).toEqual([false, true]);
     // An interrupted password prompt must not leave the stopped owner down.
@@ -329,31 +329,33 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     ]);
     const refused = fake({ lingerAllowed: false, lingerPrompt: false });
     expect(
-      configureAutostart(refused.s, "install", undefined, true).linger,
+      (await configureAutostart(refused.s, "install", undefined, true)).linger,
     ).toBe("refused");
     const off = fake();
-    expect(configureAutostart(off.s, "install", undefined, false).linger).toBe(
-      "off",
-    );
+    expect(
+      (await configureAutostart(off.s, "install", undefined, false)).linger,
+    ).toBe("off");
     const on = fake();
     on.state.linger = true;
-    expect(configureAutostart(on.s, "install", undefined, true).linger).toBe(
-      "on",
-    );
+    expect(
+      (await configureAutostart(on.s, "install", undefined, true)).linger,
+    ).toBe("on");
     // No logind answer: nothing is reported or attempted.
     const unknown = fake();
     unknown.state.linger = undefined;
     expect(
-      configureAutostart(unknown.s, "install", undefined, true),
+      await configureAutostart(unknown.s, "install", undefined, true),
     ).not.toHaveProperty("linger");
     for (const g of [off, on, unknown]) expect(g.lingerAttempts).toEqual([]);
   });
 
-  it("without Pi's auth.json the unit is enabled with boot start but not started, avoiding a quarantined first owner", () => {
+  it("without Pi's auth.json the unit is enabled with boot start but not started, avoiding a quarantined first owner", async () => {
     const f = fake({ auth: false });
     const project = join(f.home, "project");
     mkdirSync(project);
-    expect(configureAutostart(f.s, "install", project, true)).toMatchObject({
+    expect(
+      await configureAutostart(f.s, "install", project, true),
+    ).toMatchObject({
       status: "waiting-for-pi-login",
       linger: "enabled",
     });
@@ -361,14 +363,14 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     expect(f.calls).not.toContain("start cadence.service");
   });
 
-  it("restart rewrites the unit with the current Node, stopping with the old definition first, and keeps workspace, enablement and linger", () => {
+  it("restart rewrites the unit with the current Node, stopping with the old definition first, and keeps workspace, enablement and linger", async () => {
     const f = fake();
     const ws = join(f.home, "projects", "kept");
     mkdirSync(ws, { recursive: true });
-    configureAutostart(f.s, "install", ws);
+    await configureAutostart(f.s, "install", ws);
     f.calls.length = 0;
     f.s.node = "/opt/node-24/bin/node";
-    expect(configureAutostart(f.s, "restart")).toEqual({
+    expect(await configureAutostart(f.s, "restart")).toEqual({
       status: "started",
       unit: f.unit,
       workspace: ws,
@@ -376,7 +378,8 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     expect(f.calls).toEqual([
       "show-environment",
       "is-enabled cadence.service",
-      "is-active --quiet cadence.service",
+      "is-active cadence.service",
+      `stop-owner ${ws}`,
       "stop cadence.service",
       "daemon-reload",
       "reset-failed cadence.service",
@@ -388,43 +391,43 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     );
   });
 
-  it("restart needs an installed unit and keeps disable and mask; install re-enables a disabled unit, never a masked one", () => {
+  it("restart needs an installed unit and keeps disable and mask; install re-enables a disabled unit, never a masked one", async () => {
     const fresh = fake();
-    expect(configureAutostart(fresh.s, "restart")).toEqual({
+    expect(await configureAutostart(fresh.s, "restart")).toEqual({
       status: "absent",
     });
     expect(fresh.calls).toEqual(["show-environment"]);
     expect(existsSync(fresh.unit)).toBe(false);
     expect(existsSync(join(fresh.home, "cadence"))).toBe(false);
     const f = fake();
-    configureAutostart(f.s, "install");
+    await configureAutostart(f.s, "install");
     f.state.enabled = "disabled";
     f.state.active = false;
     f.calls.length = 0;
-    expect(configureAutostart(f.s, "restart").status).toBe("started");
+    expect((await configureAutostart(f.s, "restart")).status).toBe("started");
     expect(f.calls).not.toContain("enable cadence.service");
     expect(f.state.enabled).toBe("disabled");
     f.state.enabled = "masked";
     f.state.active = false;
     f.calls.length = 0;
-    expect(configureAutostart(f.s, "restart").status).toBe("masked");
+    expect((await configureAutostart(f.s, "restart")).status).toBe("masked");
     expect(f.calls.at(-1)).toBe("daemon-reload");
-    const masked = configureAutostart(f.s, "install", undefined, true);
+    const masked = await configureAutostart(f.s, "install", undefined, true);
     expect(masked.status).toBe("masked");
     expect(masked).not.toHaveProperty("linger");
     expect(f.lingerAttempts).toEqual([]);
     f.state.enabled = "disabled";
-    expect(configureAutostart(f.s, "install").status).toBe("started");
+    expect((await configureAutostart(f.s, "install")).status).toBe("started");
     expect(f.state.enabled).toBe("enabled");
   });
 
-  it("a custom Pi agent directory is followed and baked for the service", () => {
+  it("a custom Pi agent directory is followed and baked for the service", async () => {
     const f = fake();
     const custom = join(f.home, "pi-agent");
     mkdirSync(custom, { recursive: true });
     writeFileSync(join(custom, "auth.json"), "{}");
     f.s.env.PI_CODING_AGENT_DIR = "~/pi-agent";
-    expect(configureAutostart(f.s, "install").status).toBe("started");
+    expect((await configureAutostart(f.s, "install")).status).toBe("started");
     const text = readFileSync(f.unit, "utf8");
     expect(text).toContain(`Environment="PI_CODING_AGENT_DIR=${custom}"`);
     expect(text).not.toContain(
@@ -432,11 +435,11 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     );
   });
 
-  it("without a resolvable Pi SDK nothing is written", () => {
+  it("without a resolvable Pi SDK nothing is written", async () => {
     const f = fake({ sdk: false });
     const project = join(f.home, "project");
     mkdirSync(project);
-    expect(configureAutostart(f.s, "install", project)).toEqual({
+    expect(await configureAutostart(f.s, "install", project)).toEqual({
       status: "missing-pi-sdk",
     });
     expect(f.calls).toEqual(["show-environment"]);
@@ -444,15 +447,15 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     expect(existsSync(join(f.home, "cadence"))).toBe(false);
   });
 
-  it("foreign unit files and missing user managers are reported without effects", () => {
+  it("foreign unit files and missing user managers are reported without effects", async () => {
     const f = fake();
     mkdirSync(join(f.unit, ".."), { recursive: true });
     writeFileSync(f.unit, "[Unit]\nDescription=mine\n");
     for (const result of [
-      configureAutostart(f.s, "install"),
-      configureAutostart(f.s, "restart"),
-      stopAutostart(f.s),
-      removeAutostart(f.s),
+      await configureAutostart(f.s, "install"),
+      await configureAutostart(f.s, "restart"),
+      await stopAutostart(f.s),
+      await removeAutostart(f.s),
     ])
       expect(result).toEqual({ status: "foreign", unit: f.unit });
     expect(readFileSync(f.unit, "utf8")).toBe("[Unit]\nDescription=mine\n");
@@ -462,29 +465,31 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
       g.calls.push(args.join(" "));
       return { status: 1, stdout: "" };
     };
-    expect(configureAutostart(g.s, "install")).toEqual({
+    expect(await configureAutostart(g.s, "install")).toEqual({
       status: "unavailable",
     });
     expect(existsSync(g.unit)).toBe(false);
   });
 
-  it("explicit workspaces must be existing absolute directories", () => {
+  it("explicit workspaces must be existing absolute directories", async () => {
     const f = fake();
-    expect(() => configureAutostart(f.s, "install", "relative/dir")).toThrow();
-    expect(() =>
+    await expect(
+      configureAutostart(f.s, "install", "relative/dir"),
+    ).rejects.toThrow();
+    await expect(
       configureAutostart(f.s, "install", join(f.home, "missing")),
-    ).toThrow();
+    ).rejects.toThrow();
     expect(existsSync(f.unit)).toBe(false);
   });
 
-  it("refuses a private-state ancestor without redirecting, and never creates a default workspace", () => {
+  it("refuses a private-state ancestor without redirecting, and never creates a default workspace", async () => {
     const f = fake();
-    expect(() => configureAutostart(f.s, "install", "~")).toThrow();
+    await expect(configureAutostart(f.s, "install", "~")).rejects.toThrow();
     expect(existsSync(join(f.home, "cadence"))).toBe(false);
     expect(existsSync(f.unit)).toBe(false);
     const g = fake();
     g.s.env.XDG_STATE_HOME = join(g.home, "..", "state");
-    expect(configureAutostart(g.s, "install", "~")).toMatchObject({
+    expect(await configureAutostart(g.s, "install", "~")).toMatchObject({
       workspace: g.home,
     });
   });
@@ -524,9 +529,9 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
     expect(servicePath(undefined)).toBe("/usr/local/bin:/usr/bin:/bin");
   });
 
-  it("stop goes through ExecStop and keeps the unit enabled; uninstall disables through ExecStop and deletes only the generated unit", () => {
+  it("stop settles orderly before systemctl stop and keeps the unit enabled; uninstall settles and deletes only the generated unit", async () => {
     const f = fake();
-    configureAutostart(f.s, "install");
+    await configureAutostart(f.s, "install");
     expect(autostartStatus(f.s)).toEqual({
       status: "active",
       enabled: "enabled",
@@ -535,26 +540,60 @@ describe.skipIf(process.platform !== "linux")("systemd user service", () => {
       linger: "off",
     });
     f.calls.length = 0;
-    expect(stopAutostart(f.s)).toEqual({
+    expect(await stopAutostart(f.s)).toEqual({
       status: "stopped",
       unit: f.unit,
       workspace: null,
     });
-    expect(f.calls).toEqual(["show-environment", "stop cadence.service"]);
-    expect(f.state.enabled).toBe("enabled");
-    f.calls.length = 0;
-    expect(removeAutostart(f.s)).toEqual({ status: "removed", unit: f.unit });
     expect(f.calls).toEqual([
       "show-environment",
+      "is-active cadence.service",
+      "stop-owner null",
+      "stop cadence.service",
+    ]);
+    expect(f.state.enabled).toBe("enabled");
+    f.calls.length = 0;
+    expect(await removeAutostart(f.s)).toEqual({
+      status: "removed",
+      unit: f.unit,
+    });
+    expect(f.calls).toEqual([
+      "show-environment",
+      "is-active cadence.service",
       "disable --now cadence.service",
       "daemon-reload",
       "reset-failed cadence.service",
     ]);
     expect(existsSync(f.unit)).toBe(false);
     expect(existsSync(join(f.home, "cadence"))).toBe(false);
-    expect(removeAutostart(f.s)).toEqual({ status: "absent" });
-    expect(stopAutostart(f.s)).toEqual({ status: "absent" });
+    expect(await removeAutostart(f.s)).toEqual({ status: "absent" });
+    expect(await stopAutostart(f.s)).toEqual({ status: "absent" });
     expect(autostartStatus(f.s)).toEqual({ status: "absent" });
+  });
+
+  it("refuses user stop/restart/uninstall when orderly owner stop is unsettled and treats activating/deactivating as active", async () => {
+    const f = fake();
+    await configureAutostart(f.s, "install");
+    f.stop.reply = "quarantined";
+    f.calls.length = 0;
+    expect((await stopAutostart(f.s)).status).toBe("quarantined");
+    expect(f.calls).not.toContain("stop cadence.service");
+    expect((await removeAutostart(f.s)).status).toBe("quarantined");
+    expect(f.calls).not.toContain("disable --now cadence.service");
+    expect(existsSync(f.unit)).toBe(true);
+    f.stop.reply = "stopped";
+    for (const transient of ["activating", "deactivating"]) {
+      const base = f.s.systemctl;
+      f.s.systemctl = (args) =>
+        args[0] === "is-active"
+          ? { status: 3, stdout: `${transient}\n` }
+          : base(args);
+      f.calls.length = 0;
+      expect((await stopAutostart(f.s)).status).toBe("stopped");
+      expect(f.calls).toContain("stop-owner null");
+      expect(f.calls).toContain("stop cadence.service");
+      f.s.systemctl = base;
+    }
   });
 
   it("the management CLI exposes the server commands and refuses others without effects", {

@@ -14,6 +14,7 @@ import {
   type AutostartSystem,
   generatedUnit,
   serviceName,
+  unitActiveState,
   unitEnvironment,
   unitWorkspace,
 } from "./autostart.ts";
@@ -181,7 +182,7 @@ export function launchJob(
 }
 
 export function jobRunning(s: AutostartSystem): boolean {
-  return s.systemctl(["is-active", "--quiet", maintenanceUnit(s)]).status === 0;
+  return unitActiveState(s, maintenanceUnit(s)).active;
 }
 
 type Run = { status: number | null; stdout: string };

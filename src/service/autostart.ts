@@ -504,16 +504,32 @@ function bootStart(
       s.enableLinger(false) || s.enableLinger(true) ? "enabled" : "refused",
   };
 }
+/** Observe systemd unit state without `--quiet`, because exit code 3 covers
+ * `activating` and `deactivating` in addition to `inactive` and `failed`. */
+export function unitActiveState(
+  s: AutostartSystem,
+  unit = s.unit,
+): { status: number | null; state: string; active: boolean; known: boolean } {
+  const result = s.systemctl(["is-active", unit]);
+  const state = result.stdout.trim();
+  const active =
+    result.status === 0 ||
+    state === "activating" ||
+    state === "deactivating" ||
+    state === "reloading";
+  const known = active || result.status === 3 || result.status === 4;
+  return { status: result.status, state, active, known };
+}
 /** install: registers from any package location, enables unless masked (also
  * a disabled unit) and enables linger for boot start unless `linger` is false.
  * restart: rewrites an existing unit with the current Node and package paths,
  * keeping its workspace, enablement and linger, and starts it unless masked. */
-export function configureAutostart(
+export async function configureAutostart(
   s: AutostartSystem,
   mode: "install" | "restart",
   requested?: string,
   linger = false,
-): AutostartResult {
+): Promise<AutostartResult> {
   if (s.platform !== "linux" || s.scope === "system")
     return { status: "unsupported" };
   if (s.systemctl(["show-environment"]).status !== 0)
@@ -543,15 +559,21 @@ export function configureAutostart(
     environment: serviceEnvironment(s),
   });
   const enabled = s.systemctl(["is-enabled", s.unit]).stdout.trim();
-  const active = s.systemctl(["is-active", "--quiet", s.unit]).status === 0;
-  // Stop with the loaded definition, so a changed workspace or Node path still
-  // reaches the old owner's orderly ExecStop before the file is replaced.
-  if (active && s.systemctl(["stop", s.unit]).status !== 0)
-    return {
-      status: "unconfirmed",
-      unit: path,
-      workspace: unitWorkspace(previous),
-    };
+  const active = unitActiveState(s);
+  if (!active.known || (active.status === 4 && previous !== undefined))
+    return { status: "unavailable", unit: path };
+  // Settle the old owner orderly before systemctl stop (ExecStop=- ignores
+  // non-zero exits), and stop with the loaded definition before rewriting it.
+  if (active.active) {
+    const unsettled = await settle(s, unitWorkspace(previous));
+    if (unsettled) return { ...unsettled, unit: path };
+    if (s.systemctl(["stop", s.unit]).status !== 0)
+      return {
+        status: "unconfirmed",
+        unit: path,
+        workspace: unitWorkspace(previous),
+      };
+  }
   write(path, content);
   s.systemctl(["daemon-reload"]);
   const result = {
@@ -575,8 +597,10 @@ export function configureAutostart(
   const started = s.systemctl(["start", s.unit]).status === 0;
   return { status: started ? "started" : "failed", ...result, ...boot() };
 }
-/** ExecStop is the authenticated orderly Stop; the unit stays enabled. */
-export function stopAutostart(s: AutostartSystem): AutostartResult {
+/** Settle orderly before stopping the unit; ExecStop=- must not mask failure. */
+export async function stopAutostart(
+  s: AutostartSystem,
+): Promise<AutostartResult> {
   if (s.platform !== "linux" || s.scope === "system")
     return { status: "unsupported" };
   const path = unitPath(s);
@@ -585,15 +609,25 @@ export function stopAutostart(s: AutostartSystem): AutostartResult {
   if (previous === undefined) return { status: "absent" };
   if (s.systemctl(["show-environment"]).status !== 0)
     return { status: "unavailable", unit: path };
+  const workspace = unitWorkspace(previous);
+  const active = unitActiveState(s);
+  if (!active.known || active.status === 4)
+    return { status: "unavailable", unit: path, workspace };
+  if (active.active) {
+    const unsettled = await settle(s, workspace);
+    if (unsettled) return { ...unsettled, unit: path };
+  }
   return {
     status: s.systemctl(["stop", s.unit]).status === 0 ? "stopped" : "failed",
     unit: path,
-    workspace: unitWorkspace(previous),
+    workspace,
   };
 }
-/** Disable through ExecStop's orderly route, then delete only our own file.
+/** Settle orderly before disabling, then delete only our own file.
  * Workspace, state home, linger and Pi sources stay untouched. */
-export function removeAutostart(s: AutostartSystem): AutostartResult {
+export async function removeAutostart(
+  s: AutostartSystem,
+): Promise<AutostartResult> {
   if (s.platform !== "linux" || s.scope === "system")
     return { status: "unsupported" };
   const path = unitPath(s);
@@ -602,6 +636,14 @@ export function removeAutostart(s: AutostartSystem): AutostartResult {
   if (previous === undefined) return { status: "absent" };
   if (s.systemctl(["show-environment"]).status !== 0)
     return { status: "unavailable", unit: path };
+  const workspace = unitWorkspace(previous);
+  const active = unitActiveState(s);
+  if (!active.known || active.status === 4)
+    return { status: "unavailable", unit: path, workspace };
+  if (active.active) {
+    const unsettled = await settle(s, workspace);
+    if (unsettled) return { ...unsettled, unit: path };
+  }
   if (s.systemctl(["disable", "--now", s.unit]).status !== 0)
     return { status: "failed", unit: path };
   rmSync(path);

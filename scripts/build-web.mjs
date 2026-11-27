@@ -2,6 +2,7 @@
 
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -193,15 +194,22 @@ if (process.argv[2] === "--produce") {
     fonts.some((name) => !bodies.has(`assets/${name}`))
   )
     throw new Error("font-closure-incomplete");
-  mkdirSync(outDir, { mode: 0o700 });
-  mkdirSync(join(outDir, "assets"), { mode: 0o700 });
-  for (const [name, body] of bodies)
-    writeFileSync(join(outDir, name), body, { flag: "wx", mode: 0o600 });
-  writeFileSync(
-    join(outDir, "manifest.json"),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-    { flag: "wx", mode: 0o600 },
-  );
+  mkdirSync(outDir, { mode: 0o755 });
+  chmodSync(outDir, 0o755);
+  const assetsDir = join(outDir, "assets");
+  mkdirSync(assetsDir, { mode: 0o755 });
+  chmodSync(assetsDir, 0o755);
+  for (const [name, body] of bodies) {
+    const dest = join(outDir, name);
+    writeFileSync(dest, body, { flag: "wx", mode: 0o644 });
+    chmodSync(dest, 0o644);
+  }
+  const manifestPath = join(outDir, "manifest.json");
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, {
+    flag: "wx",
+    mode: 0o644,
+  });
+  chmodSync(manifestPath, 0o644);
   loadWebAssets(outDir);
 } else {
   if (
