@@ -144,9 +144,7 @@ export function AppShell({
   const toggleLocale = () => setLocale(locale === "zh" ? "en" : "zh");
   const titleText = mobileTitle || "Cadence";
   return (
-    <div
-      className={`app${panels.className}${mobile ? " is-mobile" : ""} antialiased`}
-    >
+    <div className={`app${panels.className}${mobile ? " is-mobile" : ""}`}>
       <header
         className={`topbar${mobile ? " mobile-topbar" : ""}`}
         inert={mobile && detailsOpen}

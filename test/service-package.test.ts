@@ -132,8 +132,8 @@ it("keeps production sources typed without hand-written .d.mts shims or dead web
 });
 it("full emitted dependency, embedded vendor, font and notice policy is exact, not a root MIT assertion", () => {
   expect(auditNotices(root)).toMatchObject({
-    families: 105,
-    notices: 129,
+    families: 103,
+    notices: 127,
     fonts: 20,
   });
   expect(() => auditNotices(root, [])).toThrow("bundled-notice-drift");

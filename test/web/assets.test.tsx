@@ -34,6 +34,7 @@ import {
   PUBLIC_PWA_PATHS,
 } from "../../src/service-assets.ts";
 import * as store from "../../src/workspace.ts";
+import { stripLegacyKatexFonts } from "../../web/build-katex-fonts";
 import { extractVisStyles } from "../../web/build-vis-style";
 import {
   type Fixture,
@@ -84,6 +85,7 @@ it("shared plan proposal bytes participate in independently compiled build prove
     "web/src",
     "web/index.html",
     "web/vite.config.ts",
+    "web/build-katex-fonts.ts",
     "web/build-vis-style.ts",
     "scripts/build-web.mjs",
     "scripts/build-identity.mjs",
@@ -109,11 +111,13 @@ it("shared plan proposal bytes participate in independently compiled build prove
   expect(afterHelper.contractHash).not.toBe(beforeHelper.contractHash);
   expect(afterHelper.buildId).not.toBe(beforeHelper.buildId);
 });
-it("loads exact compiled closure and all 20 actual KaTeX WOFF2 fonts, preserving full bodies", () => {
+it("loads exact compiled closure and all 20 WOFF2 KaTeX fonts, keeping lazy assets out of initial HTML", () => {
   const { manifest, assets } = loadWebAssets(source);
-  const fonts = manifest.assets.filter((a) => /\.woff2$/.test(a.name));
+  const fonts = manifest.assets.filter((a) =>
+    /\.(woff2|woff|ttf)$/.test(a.name),
+  );
   expect(fonts).toHaveLength(20);
-  expect(manifest.assets.some((a) => /\.(woff|ttf)$/.test(a.name))).toBe(false);
+  expect(fonts.every((f) => f.name.endsWith(".woff2"))).toBe(true);
   for (const font of fonts) {
     const body = readFileSync(
       join("node_modules/katex/dist/fonts", font.name.slice("assets/".length)),
@@ -138,7 +142,10 @@ it("loads exact compiled closure and all 20 actual KaTeX WOFF2 fonts, preserving
           (url.startsWith(base) || PUBLIC_PWA_PATHS.has(url)) && paths.has(url),
       ),
   ).toBe(true);
-  expect(urls).toContain(`${base}vis-timeline.css`);
+  expect(urls).not.toContain(`${base}vis-timeline.css`);
+  expect(urls).not.toContain(`${base}highlight-extra.js`);
+  expect(paths.has(`${base}vis-timeline.css`)).toBe(true);
+  expect(paths.has(`${base}highlight-extra.js`)).toBe(true);
   expect(urls).toContain("/assets/app.webmanifest");
   expect(urls).toContain("/assets/icon.svg");
   expect(urls).toContain("/assets/apple-touch-icon.png");
@@ -313,6 +320,21 @@ it("serves compiled flat fonts/JS/CSS behind auth with exact MIME and explicit C
       })
     ).status,
   ).not.toBe(200);
+});
+
+it("strips legacy WOFF and TTF fallbacks from reviewed KaTeX CSS while keeping all 20 WOFF2 faces", () => {
+  const original = readFileSync(
+    "node_modules/katex/dist/katex.min.css",
+    "utf8",
+  );
+  const stripped = stripLegacyKatexFonts(original);
+  expect(stripped.match(/\.woff2\)\s*format\("woff2"\)/g)).toHaveLength(20);
+  expect(stripped).not.toMatch(
+    /\.(?:woff|ttf)\b|format\("(?:woff|truetype)"\)/,
+  );
+  expect(() => stripLegacyKatexFonts(`${original}\n`)).toThrow(
+    "unreviewed-katex-css",
+  );
 });
 
 it("externalizes all 15 pinned vendor style literals without evaluating JS", () => {

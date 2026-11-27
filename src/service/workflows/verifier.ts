@@ -59,6 +59,7 @@ import {
   type C0CheckEvidence,
   IMPLEMENTATION_REPORT,
   type Live,
+  outsideScopeGuidance,
   PROMPT_BYTES,
   pathList,
   RECORD_BYTES,
@@ -278,7 +279,20 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       ...before.paths.keys(),
     ]);
     const changed = snapshotChanges(before.paths, after.paths);
-    const outside = changed.filter((p) => !workflowCovers(allowed, p));
+    let outside = changed.filter((p) => !workflowCovers(allowed, p));
+    const isolatedWorktree = Boolean(live.delivery && cwd !== this.store.cwd);
+    if (outside.length && isolatedWorktree) {
+      // In an isolated Cadence delivery worktree (which starts clean at HEAD),
+      // restoring a previously preserved out-of-scope repository file back to
+      // exact HEAD clears the breach rather than re-flagging the restoration as
+      // a new out-of-scope edit. Protected paths and still-dirty paths stay refused.
+      const dirtyAfter = new Set(
+        await changedPaths(cwd, this.store.confirmedLinks(live, cwd)),
+      );
+      outside = outside.filter(
+        (p) => !workflowBoundary(p) || dirtyAfter.has(p),
+      );
+    }
     for (const p of changed)
       if (workflowCovers(allowed, p) && !restoreOnly?.has(p)) {
         live.delivered.add(p);
@@ -302,7 +316,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       )
         throw new WorkflowRefusal("forbidden", detail);
       throw new AttemptFailure(
-        `${detail}. Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.${outcome.ok ? "" : ` The attempt also failed: ${(outcome.error as Error).message}`}`,
+        `${detail}. ${outsideScopeGuidance(isolatedWorktree)}${outcome.ok ? "" : ` The attempt also failed: ${(outcome.error as Error).message}`}`,
         steps,
       );
     }
@@ -526,7 +540,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
                 );
               if (blocked.length)
                 throw new InvalidDecision(
-                  `These paths changed in the combined candidate after this detached assignment forked: ${blocked.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child.id} and its other dependencies; its work will use the combined result. Finish only this assignment's own remaining work here.`,
+                  `These paths changed in the combined candidate after this detached assignment forked: ${blocked.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child.id} and its other dependencies; its work will use the combined result. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item. Finish only this assignment's own remaining work here.`,
                 );
             }
           }
@@ -548,7 +562,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
               );
             if (blocked.length)
               throw new InvalidDecision(
-                `Another assignment that is running owns these paths: ${blocked.join(", ")}. Leave that work to it, or decide without them`,
+                `Another assignment that is running owns these paths: ${blocked.join(", ")}. Leave that work to it, or decide without them. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item`,
               );
           }
         }

@@ -552,7 +552,7 @@ export function useChatWorkflow({
         throw new Error(response.error.code);
       }
       if (
-        response.value.kind !== "cadence-conversation" ||
+        response.value.kind !== "cadence-design-edited" ||
         response.value.state.id !== id
       )
         throw new Error("stale");

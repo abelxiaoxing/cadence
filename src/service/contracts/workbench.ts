@@ -667,6 +667,11 @@ export type WorkbenchResult =
     }
   | { kind: "cadence-conversation"; state: CadenceConversation }
   | {
+      kind: "cadence-design-edited";
+      commandId: string;
+      state: CadenceConversation;
+    }
+  | {
       kind: "cadence-revalidated";
       commandId: string;
       state: CadenceConversation;
@@ -1664,7 +1669,7 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
       throw new ContractError("invalid");
     return { kind: k, runs, links };
   }
-  if (k === "cadence-revalidated") {
+  if (k === "cadence-revalidated" || k === "cadence-design-edited") {
     const o = closed(v, ["kind", "commandId", "state"]);
     return {
       kind: k,

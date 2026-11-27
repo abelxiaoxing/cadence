@@ -921,6 +921,9 @@ it("ships the design input's resting border in the canonical browser stylesheet"
       });
   });
   expect(borders).toContain(declaration(selector, "border-color"));
+  expect(css).not.toContain("--tw-");
+  expect(css).toContain(".sr-only");
+  expect(css).toContain("@layer base");
 });
 
 it("applies the reading budget to shared Markdown prose, not all controls", () => {

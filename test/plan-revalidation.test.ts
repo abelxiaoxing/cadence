@@ -338,18 +338,20 @@ it.each([
     if (changed === "epoch") command.expected.epoch = randomUUID();
     if (changed === "unknown") f.unsettled();
     if (changed === "stopping") live.owner.state = "stopping";
-    expect(() =>
+    const call = () =>
       live.control.revalidate(
         command,
         changed === "caller" ? undefined : f.caller,
-      ),
-    ).toThrow(
+      );
+    expect(call).toThrow(
       changed === "caller"
         ? "forbidden"
         : changed === "stopping"
           ? "quarantine"
           : "stale",
     );
+    if (changed !== "stopping")
+      expect(call).toThrow(UnacceptedConversationCommand);
     expect(live.models.retainSelection).not.toHaveBeenCalled();
     expect(live.control.records.state(f.location.id)).toEqual(f.state);
     expect(f.gate.acquire).not.toHaveBeenCalled();
@@ -459,9 +461,9 @@ it("unavailable selected model never substitutes a default, and a newly sensitiv
   const live = f.boot();
   const command = f.request(live);
   command.model.model = "missing";
-  expect(() => live.control.revalidate(command, f.caller)).toThrow(
-    "unavailable",
-  );
+  const unavailableCall = () => live.control.revalidate(command, f.caller);
+  expect(unavailableCall).toThrow("unavailable");
+  expect(unavailableCall).toThrow(UnacceptedConversationCommand);
   expect(live.control.records.state(f.location.id)).toEqual(f.state);
   f.redact(f.original.plan.goal);
   expect(() => live.control.revalidate(f.request(live), f.caller)).toThrow(

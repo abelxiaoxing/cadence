@@ -3,6 +3,7 @@
  * Cadence: finite read bridge, local pinned vendor only, paged committed facts,
  * explicit ordinal visualization (NOT wall/native timing), no clear or plugin runtime. */
 import "./timeline.css";
+import { ensureVisStylesheet } from "./vis-style";
 
 export interface TimelineSegment {
   key: string;
@@ -371,10 +372,12 @@ const timeline = {
       if (!visPromise) {
         visPromise = (async (): Promise<VisApi | null> => {
           try {
-            const mod = (await import(
-              "vis-timeline/standalone"
-            )) as unknown as VisApi;
-            return { Timeline: mod.Timeline, DataSet: mod.DataSet };
+            const [mod] = await Promise.all([
+              import("vis-timeline/standalone") as Promise<unknown>,
+              ensureVisStylesheet(),
+            ]);
+            const vis = mod as VisApi;
+            return { Timeline: vis.Timeline, DataSet: vis.DataSet };
           } catch {
             vendorFailed = true;
             return null;

@@ -1,10 +1,15 @@
 /* Adapted from pi-web-ui web/src/components/Markdown.tsx (e8bab487af208bc9a1ab60a821652323f598127f).
  * Copyright (c) 2026 xing-shuyin. MIT; see licenses/pi-web-ui-MIT.txt.
  * Cadence removes plugin fences, file-path access and automatic external resources. */
-import { type JSX, memo, type ReactNode, useState } from "react";
+import {
+  type JSX,
+  memo,
+  type ReactNode,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 import ReactMarkdown from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -15,6 +20,11 @@ import type { PluggableList } from "unified";
 import "katex/dist/katex.min.css";
 import { useT } from "../../i18n/locale";
 import "./reading.css";
+import {
+  getHighlighterRevision,
+  rehypeCodeHighlight,
+  subscribeHighlighter,
+} from "../../rich/code-highlight";
 import { splitCodeLines } from "../../rich/code-lines";
 import remarkBackslashMath from "../../rich/remark-backslash-math";
 import { CopyButton } from "./CopyButton";
@@ -37,7 +47,7 @@ const rehypePlugins: PluggableList = [
       maxExpand: 1000,
     },
   ],
-  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+  rehypeCodeHighlight,
 ];
 /** Even explicit raw HTML is sanitized before math/highlighting. No resource loading. */
 export function safeLink(href: string): string | undefined {
@@ -66,6 +76,11 @@ export function MarkdownBody({
   rawHtml?: boolean;
   hardBreaks?: boolean;
 }) {
+  useSyncExternalStore(
+    subscribeHighlighter,
+    getHighlighterRevision,
+    getHighlighterRevision,
+  );
   return (
     <ReactMarkdown
       remarkPlugins={hardBreaks ? remarkPluginsHardBreaks : remarkPlugins}

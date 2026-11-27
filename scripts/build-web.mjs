@@ -107,6 +107,7 @@ if (process.argv[2] === "--produce") {
   const emitted = outputs.output.map((o) => ({
     name: o.fileName,
     type: o.type,
+    sha256: o.type === "asset" ? digest(Buffer.from(o.source)) : undefined,
     imports: o.type === "chunk" ? o.imports : [],
     modules:
       o.type === "chunk"
@@ -150,6 +151,8 @@ if (process.argv[2] === "--produce") {
               .map((icon) => icon?.src)
               .filter((src) => typeof src === "string")
           : [];
+    if (name.endsWith(".js") && text.includes("assets/vis-timeline.css"))
+      refs.add("assets/vis-timeline.css");
     for (const ref of raw) {
       if (/^(?:data:|https?:|\/\/|#)/.test(ref))
         throw new Error("nonlocal-asset-reference");
@@ -177,7 +180,7 @@ if (process.argv[2] === "--produce") {
         references: references.get(name),
       })),
   });
-  // Every emitted KaTeX WOFF2 face must survive with exact bytes.
+  // Every KaTeX WOFF2 face must survive; legacy WOFF/TTF fallbacks are stripped.
   const fonts = readdirSync(
     fileURLToPath(
       new URL("../node_modules/katex/dist/fonts/", import.meta.url),

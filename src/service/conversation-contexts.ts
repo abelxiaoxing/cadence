@@ -302,6 +302,7 @@ export class ConversationContexts {
     expected: ChoiceVersion,
     value: ModelSelector,
     remember = true,
+    onEffect?: () => void,
   ): ModelChoiceState {
     const input = decodeConversationLocation(location);
     const { context, file } = this.records.read(input);
@@ -330,6 +331,7 @@ export class ConversationContexts {
       ? canonicalJson({ schema: SCHEMA, context: next }, BYTES)
       : null;
     this.o.models.retainSelection(model);
+    onEffect?.();
     this.o.coordination.files.assert(this.records.path(input.id), file, BYTES);
     if (body !== null) {
       try {

@@ -650,7 +650,60 @@ export function workflowObservation(
   }
   return { head, branch, identity: hash(JSON.stringify({ branch })) };
 }
+async function recordSnapshotPath(
+  cwd: string,
+  name: string,
+  paths: Map<string, string | null>,
+  visitedDirs: Set<string>,
+): Promise<void> {
+  const clean = name.replace(/\/+$/u, "");
+  const dirKey = clean === "." ? "" : clean;
+  const p = resolve(cwd, clean);
+  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  let st: Stats;
+  try {
+    st = await lstat(p);
+  } catch (e) {
+    if (absent(e)) {
+      if (dirKey && !paths.has(dirKey)) paths.set(dirKey, null);
+      return;
+    }
+    throw e;
+  }
+  if (!st.isDirectory()) {
+    if (!paths.has(clean))
+      paths.set(clean, await fileIdentityAsync(p, st, HASH_BYTES));
+    return;
+  }
+  if (visitedDirs.has(dirKey)) return;
+  let count = 0;
+  const visit = async (directory: string, prefix: string): Promise<void> => {
+    visitedDirs.add(prefix);
+    for (const entry of (await readdir(directory)).sort()) {
+      if (entry === ".git") continue;
+      if (++count > DIRECTORY_ENTRIES) throw tooLarge(name);
+      const full = join(directory, entry);
+      const rel = prefix ? `${prefix}/${entry}` : entry;
+      let child: Stats;
+      try {
+        child = await lstat(full);
+      } catch (e) {
+        if (absent(e)) continue;
+        throw e;
+      }
+      if (child.isDirectory()) {
+        if (!visitedDirs.has(rel)) await visit(full, rel);
+      } else if (!paths.has(rel)) {
+        paths.set(rel, await fileIdentityAsync(full, child, HASH_BYTES));
+      }
+    }
+  };
+  await visit(p, dirKey);
+}
 /** Working-copy scope evidence: identity of every changed path plus `extra`.
+ * Directories in `extra` are expanded to leaf paths so changes are attributed
+ * to exact files rather than leaking ancestor directories into `delivered` or
+ * falsely failing narrower scopes (such as a build output inside a scope dir).
  * Outside a Git work tree only `extra` (the declared targets) is observable. */
 export async function workingSnapshot(
   cwd: string,
@@ -676,8 +729,9 @@ export async function workingSnapshot(
     changed.push(...indexHidden(await gitText(cwd, INDEX_FLAGS)));
   }
   const paths = new Map<string, string | null>();
+  const visitedDirs = new Set<string>();
   for (const p of new Set([...changed, ...extra]))
-    paths.set(p, await pathIdentityAsync(cwd, p));
+    await recordSnapshotPath(cwd, p, paths, visitedDirs);
   return { git, paths };
 }
 export function snapshotChanges(

@@ -87,6 +87,7 @@ import {
   literal,
   MAX_STEPS,
   ModelRequestFailure,
+  outsideScopeGuidance,
   PROMPT_BYTES,
   RECORD_BYTES,
   STEP_UNITS,
@@ -1259,7 +1260,7 @@ export class WorkflowRunner {
     const detail = `Changes outside the write scope were preserved, not committed: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
     const step = this.failedStep(live, "write-scope", "check", detail);
     throw new AttemptFailure(
-      `${detail}. Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.`,
+      `${detail}. ${outsideScopeGuidance(Boolean(live.delivery && cwd !== this.store.cwd))}`,
       [step.id],
     );
   }

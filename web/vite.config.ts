@@ -2,15 +2,10 @@
  * Fixed local outputs; the builder independently audits names, bodies and closure. */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { woff2OnlyKatexFonts } from "./build-katex-fonts.ts";
 import { localVisStyles } from "./build-vis-style.ts";
-
-const KATEX_CSS =
-  /[\\/]node_modules[\\/]katex[\\/]dist[\\/]katex\.min\.css(?:$|\?)/;
-const KATEX_LEGACY_FONTS =
-  /,url\(fonts\/KaTeX_[A-Za-z0-9-]+\.woff\)\s*format\("woff"\),url\(fonts\/KaTeX_[A-Za-z0-9-]+\.ttf\)\s*format\("truetype"\)/g;
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
@@ -20,22 +15,7 @@ export default defineConfig({
   publicDir: false,
   envDir: false,
   plugins: [
-    {
-      name: "cadence-katex-woff2-only",
-      enforce: "pre",
-      apply: "build",
-      transform(code, id) {
-        if (!KATEX_CSS.test(id)) return null;
-        const matches = code.match(KATEX_LEGACY_FONTS);
-        if (matches?.length !== 20)
-          throw new Error("unexpected-katex-font-rules");
-        const out = code.replace(KATEX_LEGACY_FONTS, "");
-        if (/\.(?:woff|ttf)(?!2)/.test(out))
-          throw new Error("unexpected-katex-font-fallback");
-        return { code: out, map: null };
-      },
-    },
-    tailwindcss(),
+    woff2OnlyKatexFonts(),
     react(),
     localVisStyles(),
     {
@@ -124,8 +104,12 @@ export default defineConfig({
               test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
             },
             {
+              name: "highlight-extra",
+              test: /(?:web[\\/]src[\\/]rich[\\/]highlight-extra\.ts|node_modules[\\/]highlight\.js[\\/](?:es|lib)[\\/]languages[\\/](?:c|cpp|csharp|graphql|java|kotlin|less|lua|perl|php|r|ruby|scss|sql|swift)\.js)$/,
+            },
+            {
               name: "markdown",
-              test: /node_modules[\\/](react-markdown|remark-gfm|remark-math|remark-breaks|rehype-katex|rehype-highlight|rehype-raw|rehype-sanitize|katex|highlight\.js)[\\/]/,
+              test: /(?:web[\\/]src[\\/]rich[\\/]code-highlight\.ts$|node_modules[\\/](react-markdown|remark-gfm|remark-math|remark-breaks|rehype-katex|rehype-raw|rehype-sanitize|katex|highlight\.js)[\\/])/,
             },
             {
               name: "vis-timeline",

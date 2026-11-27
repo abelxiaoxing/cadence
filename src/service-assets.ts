@@ -28,6 +28,7 @@ const fixed = new Set([
   "assets/react.js",
   "assets/rolldown-runtime.js",
   "assets/markdown.js",
+  "assets/highlight-extra.js",
   "assets/timeline-client.js",
   "assets/vis-timeline.js",
   "assets/vis-timeline.css",

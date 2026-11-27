@@ -1637,6 +1637,34 @@ it("a stale choice refreshes the open design without resubmitting or requiring a
   expect(dialog()).toMatchObject({ draft: updated, disabled: false });
   await displayed.onEdit([]); // an event retained from the previous render
   expect(f.client.workbenchCommand).toHaveBeenCalledTimes(1);
+
+  // Success path accepts cadence-design-edited with matching commandId and updates draft immediately.
+  const nextDraft = reviseDesign(
+    updated,
+    [
+      { question: "surface", option: "everywhere" },
+      { question: "blur", option: "heavy" },
+    ],
+    false,
+  );
+  f.client.workbenchCommand.mockImplementationOnce(async (cmd) => ({
+    kind: "ok",
+    value: {
+      kind: "cadence-design-edited",
+      commandId: cmd.commandId,
+      state: {
+        id: "chat",
+        revision: nextDraft.revision,
+        enabled: true,
+        head: null,
+        proposal: null,
+        runs: [],
+        design: nextDraft,
+      },
+    },
+  }));
+  await dialog().onEdit(nextDraft.answers);
+  expect(dialog()).toMatchObject({ draft: nextDraft, disabled: false });
 });
 
 it("places pending design above the composer, anchors submitted design in history and clears it after retirement", () => {

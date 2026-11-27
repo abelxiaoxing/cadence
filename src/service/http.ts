@@ -254,7 +254,7 @@ export class ServiceHttpServer {
     for (const asset of options.assets ?? []) {
       total += asset.bytes.byteLength;
       if (
-        !/^\/(?:app|assets\/start\.js|ui\/[a-f0-9]{64}\/assets\/[a-zA-Z0-9_-]+\.(?:js|css|woff2|woff|ttf))$/.test(
+        !/^\/(?:app|assets\/start\.js|ui\/[a-f0-9]{64}\/assets\/[a-zA-Z0-9_-]+\.(?:js|css|woff2))$/.test(
           asset.path,
         ) &&
         !PUBLIC_PWA_PATHS.has(asset.path)

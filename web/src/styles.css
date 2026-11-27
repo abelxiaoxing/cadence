@@ -1,8 +1,8 @@
 /* Cadence task-workspace stylesheet manifest.
  * Restyled from pi-web-ui web/src/styles.css (MIT (c) 2026 xing-shuyin);
  * reference.css overlaps are merged into domain stylesheets below. */
-@import "tailwindcss" source(none);
 @import "./optical-tokens.css";
+@import "./base.css";
 @import "./styles/base.css";
 @import "./styles/shell.css";
 @import "./styles/layout.css";
@@ -12,4 +12,3 @@
 @import "./styles/workflow.css";
 @import "./components/workspace/design.css";
 @import "./styles/responsive.css";
-@source "./**/*.{ts,tsx}";

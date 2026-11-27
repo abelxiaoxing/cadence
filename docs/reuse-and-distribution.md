@@ -11,7 +11,7 @@ Controlled capture/reader tests, semantic HTML SSR comparisons and component-tre
 The browser adaptation sources ship inside the canonical browser assets, not as new standalone package members.
 
 `licenses/bundled-web.txt` contains full original notices with stable labeled boundaries: React/DOM/scheduler; react-icons and the selected Feather family; unified/Markdown/HTML utilities; highlight.js; KaTeX code; vis-timeline and the versions actually embedded by its standalone build.
-KaTeX's 20 emitted WOFF2 fonts retain their original bytes and separate SIL OFL1.1 plus reserved-family copyright notices.
+KaTeX's 20 emitted WOFF2 fonts retain their original bytes and separate SIL OFL1.1 plus reserved-family copyright notices; legacy WOFF/TTF fallbacks are stripped at build time.
 The vis bundle includes its own Babel/core-js/moment/vis-data/vis-util and other dependencies; project-resolved package versions are not substituted for those embedded versions.
 Both offered license texts are retained where supplied; extra notices do not imply extra runtime dependencies.
 

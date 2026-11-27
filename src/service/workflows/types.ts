@@ -97,6 +97,12 @@ export const FINAL_UNAVAILABLE =
 export const literal = (path: string) => `:(literal)${path}`;
 export const pathList = (paths: readonly string[]) =>
   `${paths.slice(0, 32).join(", ")}${paths.length > 32 ? ` and ${paths.length - 32} more` : ""}`;
+
+export function outsideScopeGuidance(isolatedWorktree: boolean): string {
+  return isolatedWorktree
+    ? "Bring a needed path owned by no other assignment into the write scope (level replan), or restore an unneeded or sibling-owned path back to HEAD without adding it to scope (for example via work=[] continuation or an in-scope work item)."
+    : "Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.";
+}
 export const OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 /** The object a plumbing command printed, after whatever it warned about. */
