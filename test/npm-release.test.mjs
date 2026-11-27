@@ -312,6 +312,20 @@ it("audits exact source bytes and the transport digest, not only a tarball filen
     "archive-file-set",
   );
 });
+it("sourceOnly release audits require the bound transport digest from prepare", () => {
+  const f = archiveFixture();
+  expect(() =>
+    releaseArchive(f.root, f.directory, version, undefined, {
+      sourceOnly: true,
+    }),
+  ).toThrow("transport-digest-required");
+  const expected = digest("sha256", f.bytes);
+  expect(
+    releaseArchive(f.root, f.directory, version, expected, {
+      sourceOnly: true,
+    }).sha256,
+  ).toBe(expected);
+});
 it("confirmation reads the version and digests of one already audited tarball", () => {
   const f = archiveFixture();
   const sha256 = digest("sha256", f.bytes);
@@ -695,7 +709,9 @@ it("the parsed workflow isolates OIDC, pins actions and transports only the audi
   expect(publish.env.RELEASE_SHA256).toBe(
     `\${{ needs.prepare.outputs.sha256 }}`,
   );
-  expect(runs(publish)).toContain('audit "$TMPDIR/release" "$RELEASE_SHA256"');
+  expect(runs(publish)).toContain(
+    'audit "$TMPDIR/release" "$RELEASE_SHA256" --source-only',
+  );
   const index = (job, text) =>
     job.steps.findIndex((s) => (s.run ?? s.uses ?? "").includes(text));
   expect(index(prepare, "preflight")).toBeLessThan(

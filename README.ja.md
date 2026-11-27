@@ -114,6 +114,7 @@ Cadence は Pi 1.5.0 または互換の 1.x ホストを必要とします。
 
 ```sh
 bun install
+bun run build
 bun run verify
 ```
 

@@ -15,7 +15,7 @@ Keep it short.
 - `src/coordinator-context.ts`, `src/cadence-mode.ts`, `src/native-command-input.ts`, `web/src/components/workspace`, `web/src/rich/stream-markdown.ts` -> `.cadence/knowledge/coordinator-and-clients.md` — coordinator memory, approval binding and streaming timelines
 - `src/service/knowledge-store.ts`, `src/service/project-knowledge.ts`, `src/service/investigations.ts` -> `.cadence/knowledge/project-knowledge-store.md` — store limits, reading budget, investigations and Stage 6 curation
 - `src/worker-public.mjs`, `src/worker-model.mjs`, `src/service/contracts/workflow.ts` -> `.cadence/knowledge/resource-ceilings.md` — no Agent deadlines, workflow ceilings and storage floor
-- `scripts/verify.mjs`, `scripts/build-web.mjs`, `scripts/qualify-optical.mjs`, `test/no-fsync.mjs` -> `.cadence/knowledge/verification-and-builds.md` — verify gate, disk TMPDIR, Node-only web builds and slow tags
+- `scripts/verify.mjs`, `scripts/build-web.mjs`, `test/no-fsync.mjs` -> `.cadence/knowledge/verification-and-builds.md` — verify gate, disk TMPDIR, Node-only web builds and slow tags
 - `test/workflow-v5-planning.test.ts`, `test/gateway-prepare.test.ts`, `test/web/chat-timeline.test.tsx`, `test/service-package.test.ts` -> `.cadence/knowledge/regression-owners.md` — targeted regression suites across workflow, gateway, Web and packaging
 - `provenance/webui-reuse.json`, `provenance/package-members.json`, `scripts/sync-provenance.mjs`, `.cadence/derived.json` -> `.cadence/knowledge/provenance-pins.md` — content vs membership pins, declared builds
 - `test/research-tools.test.mjs`, `test/service-autostart.test.ts` -> `.cadence/knowledge/controlled-fixtures.md` — long socket paths, manager and cgroup fixtures

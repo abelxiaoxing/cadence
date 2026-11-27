@@ -17,6 +17,7 @@ import {
 import {
   archiveBodies,
   auditPackage,
+  isDerivedPackageMember,
   sha256,
 } from "../scripts/package-audit.mjs";
 import { header } from "./helpers/tar-fixture.mjs";
@@ -222,4 +223,87 @@ it.each([
   expect(() => assertImportClosure(packed(rest))).toThrow(
     `package-import-missing:\n  ${edge}`,
   );
+});
+
+it("sourceOnly audits tracked source bodies and pins when gitignored derived outputs are absent on disk", () => {
+  expect(isDerivedPackageMember("package/src/service-host.mjs")).toBe(true);
+  expect(isDerivedPackageMember("package/web/dist/index.html")).toBe(true);
+  expect(isDerivedPackageMember("package/src/index.ts")).toBe(false);
+
+  const f = sourceFixture();
+  const entries = [
+    ...f.expected.map((member) =>
+      header(member, 48, readFileSync(path.join(f.root, member.slice(8)))),
+    ),
+    header("package/src/service-host.mjs", 48, "built-host"),
+  ];
+  const expected = [...f.expected, "package/src/service-host.mjs"];
+  const file = archive(entries);
+  // Default full-tree audit refuses absent derived outputs on disk.
+  expect(() => auditPackage(file, f.root, expected)).toThrow();
+  // Source-only audit accepts absent derived bundles while still auditing all tracked sources and pins.
+  expect(
+    auditPackage(file, f.root, expected, f.root, { sourceOnly: true }).members,
+  ).toHaveLength(expected.length);
+  // Tampering a tracked source file still fails in sourceOnly mode.
+  writeFileSync(path.join(f.root, "notice.txt"), "tampered");
+  expect(() =>
+    auditPackage(file, f.root, expected, f.root, { sourceOnly: true }),
+  ).toThrow("body-drift");
+  // Tampered web manifest or native-build inside the archive is refused in sourceOnly mode.
+  const f2 = sourceFixture();
+  const baseEntries = f2.expected.map((member) =>
+    header(member, 48, readFileSync(path.join(f2.root, member.slice(8)))),
+  );
+  const badWeb = archive([
+    ...baseEntries,
+    header("package/web/dist/manifest.json", 48, "{}"),
+  ]);
+  expect(() =>
+    auditPackage(
+      badWeb,
+      f2.root,
+      [...f2.expected, "package/web/dist/manifest.json"],
+      f2.root,
+      { sourceOnly: true },
+    ),
+  ).toThrow("package-audit-web-manifest");
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const repoMembers = JSON.parse(
+    readFileSync(
+      path.join(repoRoot, "provenance/package-members.json"),
+      "utf8",
+    ),
+  );
+  const badNativeEntries = repoMembers.map((member) =>
+    header(
+      member,
+      48,
+      member === "package/src/native-build.ts"
+        ? "export const nativeBuild = {};\n"
+        : readFileSync(path.join(repoRoot, member.slice(8))),
+    ),
+  );
+  expect(() =>
+    auditPackage(archive(badNativeEntries), repoRoot, repoMembers, repoRoot, {
+      sourceOnly: true,
+    }),
+  ).toThrow("package-audit-native-build-drift");
+  const badWebAssetEntries = repoMembers.map((member) =>
+    header(
+      member,
+      48,
+      member === "package/web/dist/assets/cadence.js"
+        ? "// tampered\n"
+        : readFileSync(path.join(repoRoot, member.slice(8))),
+    ),
+  );
+  expect(() =>
+    auditPackage(archive(badWebAssetEntries), repoRoot, repoMembers, repoRoot, {
+      sourceOnly: true,
+    }),
+  ).toThrow("package-audit-web-body-drift");
+  expect(() =>
+    auditPackage(file, f.root, expected, repoRoot, { sourceOnly: true }),
+  ).toThrow("package-audit-source-only-root");
 });

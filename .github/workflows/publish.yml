@@ -104,7 +104,7 @@ jobs:
           digest-mismatch: error
       - name: Bind downloaded bytes to the verified candidate and clean source
         id: candidate
-        run: node scripts/npm-release.mjs audit "$TMPDIR/release" "$RELEASE_SHA256"
+        run: node scripts/npm-release.mjs audit "$TMPDIR/release" "$RELEASE_SHA256" --source-only
       # No dependency installation, builds or lifecycle scripts in this OIDC job.
       - name: Publish the audited tarball using OIDC
         id: publish

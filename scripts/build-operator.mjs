@@ -1,5 +1,11 @@
 // Canonical ordinary JavaScript operator for installed node_modules.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -24,10 +30,8 @@ if (process.argv.includes("--check")) {
       mode: 0o600,
       flag: "wx",
     });
-    if (readFileSync(target, "utf8") !== bytes)
-      throw new Error(
-        "operator-bundle-stale: run bun scripts/build-operator.mjs",
-      );
+    if (!existsSync(target) || readFileSync(target, "utf8") !== bytes)
+      throw new Error("operator-bundle-stale: run bun run build");
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

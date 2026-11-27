@@ -124,6 +124,7 @@
     "check:agents": "node scripts/check-agents.mjs",
     "doctor": "node src/operator-cli.mjs doctor",
     "runs": "node src/operator-cli.mjs runs",
+    "build": "bun scripts/build-operator.mjs && bun scripts/build-service.mjs && node scripts/build-web.mjs",
     "build:operator": "bun scripts/build-operator.mjs",
     "build:service": "bun scripts/build-service.mjs",
     "check:web": "node scripts/tsc-check.mjs web -p web/tsconfig.json && node scripts/tsc-check.mjs web-config -p web/tsconfig.config.json",

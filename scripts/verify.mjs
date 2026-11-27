@@ -1,4 +1,5 @@
-// The single development/release gate: independent fast checks run together.
+// The single development/release gate: builds derived outputs cleanly and runs
+// independent fast checks concurrently as soon as their prerequisites settle.
 // Any failure fails verification; there is no additional release lane.
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -31,54 +32,6 @@ const slowFiles = readdirSync(path.join(root, "test"), { recursive: true })
   )
   .flatMap((name) => ["--exclude", `test/${name.split(path.sep).join("/")}`]);
 
-/** Each stage runs its commands in order; stages run concurrently. */
-const gate = [
-  { name: "syntax", run: [[node, "scripts/check-syntax.mjs"]] },
-  {
-    name: "bundles",
-    run: [
-      ["bun", "scripts/build-operator.mjs", "--check"],
-      ["bun", "scripts/build-service.mjs", "--check"],
-    ],
-  },
-  { name: "types", run: [tsc("root", "--noEmit")] },
-  {
-    name: "web types",
-    run: [
-      tsc("web", "-p", "web/tsconfig.json"),
-      tsc("web-config", "-p", "web/tsconfig.config.json"),
-    ],
-  },
-  { name: "web build", run: [[node, "scripts/build-web.mjs", "--check"]] },
-  {
-    name: "lint",
-    run: [
-      [bin("biome"), "check", "."],
-      [bin("rumdl"), "check", "."],
-    ],
-  },
-  { name: "agents", run: [[node, "scripts/check-agents.mjs"]] },
-  // Without the slow tests the unit files are short; two cores stay free for
-  // the concurrent stages.
-  {
-    name: "unit",
-    run: [
-      vitest(
-        "--tags-filter=!slow",
-        `--maxWorkers=${Math.max(1, availableParallelism() - 2)}`,
-        ...slowFiles,
-      ),
-    ],
-    counts,
-  },
-  {
-    name: "web unit",
-    run: [vitest("--config", "web/vitest.config.ts")],
-    counts,
-  },
-  { name: "pack", run: [[node, "scripts/pack-check.mjs"]] },
-];
-
 function command([file, ...args]) {
   return new Promise((resolve) => {
     let output = "";
@@ -101,15 +54,24 @@ function command([file, ...args]) {
   });
 }
 
-async function stage({ name, run, counts }) {
+async function stage({ name, run, parallel = false, counts }) {
   const started = performance.now();
   let output = "";
   let ok = true;
-  for (const step of run) {
-    const result = await command(step);
-    output += result.output;
-    ok = result.ok;
-    if (!ok) break;
+  if (parallel) {
+    const results = await Promise.all(run.map(command));
+    output = results
+      .map((r) => r.output.trimEnd())
+      .filter(Boolean)
+      .join("\n");
+    ok = results.every((r) => r.ok);
+  } else {
+    for (const step of run) {
+      const result = await command(step);
+      output += result.output;
+      ok = result.ok;
+      if (!ok) break;
+    }
   }
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   const lines = output.split("\n");
@@ -123,8 +85,76 @@ async function stage({ name, run, counts }) {
   return ok;
 }
 
+async function after(deps, spec) {
+  const ready = await Promise.all(deps);
+  if (!ready.every(Boolean)) {
+    console.log(`⊘ ${spec.name} skipped (prerequisite build failed)`);
+    return false;
+  }
+  return stage(spec);
+}
+
 const started = performance.now();
-const ok = (await Promise.all(gate.map(stage))).every(Boolean);
+// Tier 0: builds (writing only gitignored derived outputs) + build-independent checks.
+const bundles = stage({
+  name: "bundles",
+  parallel: true,
+  run: [
+    ["bun", "scripts/build-operator.mjs"],
+    ["bun", "scripts/build-service.mjs"],
+  ],
+});
+const webBuild = stage({
+  name: "web build",
+  run: [[node, "scripts/build-web.mjs"]],
+});
+const gate = [
+  bundles,
+  webBuild,
+  stage({
+    name: "web types",
+    run: [
+      tsc("web", "-p", "web/tsconfig.json"),
+      tsc("web-config", "-p", "web/tsconfig.config.json"),
+    ],
+  }),
+  stage({
+    name: "lint",
+    run: [
+      [bin("biome"), "check", "."],
+      [bin("rumdl"), "check", "."],
+    ],
+  }),
+  stage({ name: "agents", run: [[node, "scripts/check-agents.mjs"]] }),
+  after([bundles], { name: "types", run: [tsc("root", "--noEmit")] }),
+  after([bundles], {
+    name: "syntax",
+    run: [[node, "scripts/check-syntax.mjs"]],
+  }),
+  after([webBuild], {
+    name: "web unit",
+    run: [vitest("--config", "web/vitest.config.ts")],
+    counts,
+  }),
+  // Without the slow tests the unit files are short; two cores stay free for
+  // the concurrent stages.
+  after([bundles, webBuild], {
+    name: "unit",
+    run: [
+      vitest(
+        "--tags-filter=!slow",
+        `--maxWorkers=${Math.max(1, availableParallelism() - 2)}`,
+        ...slowFiles,
+      ),
+    ],
+    counts,
+  }),
+  after([bundles, webBuild], {
+    name: "pack",
+    run: [[node, "scripts/pack-check.mjs"]],
+  }),
+];
+const ok = (await Promise.all(gate)).every(Boolean);
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
 console.log(`${ok ? "verify passed" : "verify FAILED"} in ${seconds}s`);
 process.exit(ok ? 0 : 1);

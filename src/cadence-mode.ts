@@ -1,5 +1,6 @@
 /** Persistent, branch-aware conversation mode. No execution owner lives in Pi. */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   type ExtensionAPI,
@@ -423,17 +424,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
     // service-cli needs Node; a compiled or Bun-run Pi has no Node execPath.
     const bun = !!process.versions.bun;
+    const cli = fileURLToPath(new URL("./service-cli.mjs", import.meta.url));
+    if (!existsSync(cli))
+      throw new Error(
+        `Cadence build output is missing (${cli}). If running from a local checkout, build it first with: bun run build`,
+      );
     // Explicit mode entry/current user Send only. No install or boot registration.
     const launched = await pi.exec(
       bun ? "node" : process.execPath,
-      [
-        fileURLToPath(new URL("./service-cli.mjs", import.meta.url)),
-        "project",
-        "open",
-        ctx.cwd,
-        "--agent-dir",
-        agentDir(),
-      ],
+      [cli, "project", "open", ctx.cwd, "--agent-dir", agentDir()],
       { timeout: 20000 },
     );
     // A signal (including the timeout) reports code 0 from Pi's exec.

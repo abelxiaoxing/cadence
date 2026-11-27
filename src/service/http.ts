@@ -124,8 +124,6 @@ export interface StaticAsset {
     | "text/css; charset=utf-8"
     | "application/manifest+json; charset=utf-8"
     | "font/woff2"
-    | "font/woff"
-    | "font/ttf"
     | "image/svg+xml"
     | "image/png";
   bytes: Uint8Array;

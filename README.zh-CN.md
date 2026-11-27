@@ -108,11 +108,12 @@ Cadence 需要 Pi 1.5.0 或兼容的 1.x 宿主；开发固定版本和测试过
 
 ```sh
 bun install
+bun run build
 bun run verify
 ```
 
 按领域划分的说明见 [.cadence/project.md](.cadence/project.md) 与 [AGENTS.md](AGENTS.md)。
-`verify` 是唯一的快速门禁，需要官方 Node 构建和私有临时目录（[验证](.cadence/knowledge/verification-and-builds.md)）。
+`verify` 是唯一的快速门禁，`build` 与 `verify` 均需要官方 Node 构建和私有临时目录（[验证](.cadence/knowledge/verification-and-builds.md)）。
 
 ## 许可证
 

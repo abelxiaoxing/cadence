@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-export function auditNotices(root, emitted) {
+export function auditNotices(root, emitted, emittedBodies) {
   const policy = JSON.parse(
     readFileSync(join(root, "provenance/bundled-notices.json"), "utf8"),
   );
@@ -63,9 +63,13 @@ export function auditNotices(root, emitted) {
       refuse();
   }
   for (const font of policy.fonts) {
+    const assetBytes = emittedBodies
+      ? emittedBodies.get(font.asset)
+      : readFileSync(join(root, "web/dist", font.asset));
     if (
+      !assetBytes ||
       hash(readFileSync(join(root, font.source))) !== font.sha256 ||
-      hash(readFileSync(join(root, "web/dist", font.asset))) !== font.sha256
+      hash(assetBytes) !== font.sha256
     )
       refuse();
   }

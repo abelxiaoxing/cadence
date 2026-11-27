@@ -614,7 +614,7 @@ it("v5 plans express build outputs, check tiers and managed links without extra 
       },
       {
         name: "optical",
-        command: "node scripts/qualify-optical.mjs",
+        command: "bun run check:heavy",
         tier: "heavy",
         target: "skip",
       },

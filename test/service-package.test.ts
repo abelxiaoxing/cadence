@@ -49,7 +49,7 @@ it("full emitted dependency, embedded vendor, font and notice policy is exact, n
   expect(auditNotices(root)).toMatchObject({
     families: 105,
     notices: 129,
-    fonts: 60,
+    fonts: 20,
   });
   expect(() => auditNotices(root, [])).toThrow("bundled-notice-drift");
   const notices = readFileSync(join(root, "licenses/bundled-web.txt"), "utf8");
@@ -96,11 +96,11 @@ it("one fast development/release gate keeps static, unit, web and real-pack chec
   const verify = readFileSync(join(root, "scripts/verify.mjs"), "utf8");
   for (const stage of [
     '"scripts/check-syntax.mjs"',
-    '"scripts/build-operator.mjs", "--check"',
-    '"scripts/build-service.mjs", "--check"',
+    '"scripts/build-operator.mjs"',
+    '"scripts/build-service.mjs"',
     'tsc("root", "--noEmit")',
     '"web/tsconfig.json"',
-    '"scripts/build-web.mjs", "--check"',
+    '"scripts/build-web.mjs"',
     '[bin("biome"), "check", "."]',
     '[bin("rumdl"), "check", "."]',
     '"scripts/check-agents.mjs"',
@@ -109,7 +109,7 @@ it("one fast development/release gate keeps static, unit, web and real-pack chec
     '"scripts/pack-check.mjs"',
   ])
     expect(verify).toContain(stage);
-  expect(verify).toContain("Promise.all(gate.map(stage))");
+  expect(verify).toContain("Promise.all(gate)");
   expect(verify).not.toMatch(/--full|--tags-filter=slow|browser\.config/);
   expect(pkg.devDependencies["playwright-core"]).toBeUndefined();
   expect(existsSync(join(root, "web/browser.config.ts"))).toBe(false);
