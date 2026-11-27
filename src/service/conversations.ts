@@ -730,8 +730,10 @@ export class Conversations {
     const abort = new AbortController();
     // Register original work before the first durable acceptance or asynchronous effect.
     let begin!: () => void;
-    const ready = new Promise<void>((resolve) => {
+    let fail!: (error: unknown) => void;
+    const ready = new Promise<void>((resolve, reject) => {
       begin = resolve;
+      fail = reject;
     });
     const live: LiveTurn = {
       coordinator: !!control,
@@ -763,13 +765,23 @@ export class Conversations {
     // Beyond this point even a failed registration/control write is uncertain.
     beforeAccept?.();
     this.active.set(input.commandId, live);
-    this.o.owner.trackConversation(live.original, () =>
-      abort.abort({
-        source: "service",
-        reason: "stop",
-        target: input.commandId,
-      }),
-    );
+    try {
+      this.o.owner.trackConversation(live.original, () =>
+        abort.abort({
+          source: "service",
+          reason: "stop",
+          target: input.commandId,
+        }),
+      );
+    } catch (error) {
+      // A refused registration is not an effect: roll back the admission and
+      // settle the original as a rejection so run() is never scheduled and the
+      // owner's observation of it deletes its activity.
+      this.active.delete(input.commandId);
+      fail(error);
+      void live.original.catch(() => {});
+      throw error;
+    }
     try {
       this.write(this.records.path(input.commandId, "accepted.json"), accepted);
       live.stateFile = this.write(

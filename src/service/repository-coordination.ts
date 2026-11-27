@@ -5,7 +5,7 @@
  * turns in arrival order, and another process is waited for only while it is
  * provably running. */
 import { randomUUID } from "node:crypto";
-import { lstatSync, opendirSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, opendirSync, rmdirSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readBounded } from "../workspace.ts";
@@ -571,7 +571,15 @@ export function projectDeliveryResourceEpochs(
             holders.push(holderState(row.holder, stampTime(snapshot.stamp)));
             marks.push(row.holder);
             if (!pids.includes(row.holder.pid)) pids.push(row.holder.pid);
-          } catch {
+          } catch (error) {
+            // A refused selection whose file is already gone is the same
+            // concurrent release as the undefined read above: never corrupt.
+            if (
+              error instanceof ContractError &&
+              error.code === "corrupt-selected" &&
+              !existsSync(full)
+            )
+              continue;
             count++;
             corrupt = true;
           }

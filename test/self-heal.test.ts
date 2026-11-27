@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -25,7 +25,7 @@ import {
   processStart,
   selfMark,
 } from "../src/service/liveness.ts";
-import { hash } from "../src/service/private-files.ts";
+import { encoded, hash } from "../src/service/private-files.ts";
 import { ProcessLedger } from "../src/service/process-ledger.ts";
 import { RecoveryLog } from "../src/service/recovery-log.ts";
 import {
@@ -72,6 +72,17 @@ function crash(mode: string, root: string, state: string) {
   });
   expect(result.status, result.stderr).toBe(77);
   return result.stdout;
+}
+/** A live idle child whose boot/start identity the caller can record. */
+async function spawnIdle(): Promise<number> {
+  const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  for (let n = 0; p.pid === undefined || !processStart(p.pid); n++) {
+    if (n > 200) throw new Error("idle child did not start");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return p.pid as number;
 }
 const events = (c: ServiceCoordination) => new RecoveryLog(c.files).events();
 
@@ -183,6 +194,96 @@ it("a dead short registry lock is released and a damaged registry rebuilt", asyn
   live.release();
 });
 
+it("a live registry lock released while we wait still heals stray state", async () => {
+  const { c } = fixture();
+  const lockPath = join(c.registryDirectory, "registry.lock");
+  c.files.create(
+    lockPath,
+    encoded({
+      schema: "cadence-service-registry-lock/1",
+      token: randomUUID(),
+      ...selfMark(),
+    }),
+  );
+  const stray = join(c.registryDirectory, `pending-${randomUUID()}.json`);
+  writeFileSync(stray, "{}", { mode: 0o600 });
+  // The live holder finishes and releases the lock while the healer waits.
+  setTimeout(() => rmSync(lockPath), 50);
+  const healed = await new RegistryHealer(c).heal();
+  expect(healed).toMatchObject({
+    status: "healed",
+    event: {
+      scope: "registry",
+      cause: "storage",
+      actions: ["removed-temporaries"],
+    },
+  });
+  expect(existsSync(stray)).toBe(false);
+});
+
+it("a rebuilt registry drops live registrations failing the registry invariants", async () => {
+  const { dir, c } = fixture();
+  const live = c.acquire(config);
+  // A second project whose owner is alive but whose endpoint the registry
+  // would refuse.
+  const otherRoot = join(dir, "other");
+  const otherDir = join(c.files.namespace, hash(otherRoot), "service-v1");
+  mkdirSync(otherDir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(otherDir, "registration.json"),
+    encoded({
+      schema: "cadence-service-registration/1",
+      root: otherRoot,
+      stateHome: c.stateHome,
+      configIdentity: "a".repeat(64),
+      endpoint: "http://example.com:8080",
+      epoch: randomUUID(),
+      pid: process.pid,
+      host: hostname(),
+      ownerToken: randomUUID(),
+      checkoutToken: randomUUID(),
+      phase: "idle",
+    }),
+    { mode: 0o600 },
+  );
+  // Damaged registry: the rebuild keeps the valid reservation only.
+  writeFileSync(join(c.registryDirectory, "roots.json"), "{", {
+    mode: 0o600,
+  });
+  const rebuilt = await new RegistryHealer(c).heal();
+  expect(rebuilt).toMatchObject({ status: "healed" });
+  expect(rebuilt.status === "healed" && rebuilt.event.actions).toContain(
+    "rebuilt-registry",
+  );
+  expect(c.registryView()?.value.entries.map((r) => r.root)).toEqual([
+    c.store.root,
+  ]);
+  live.release();
+});
+
+it("healProject passes takeOver to the registry lock", async () => {
+  const { c } = fixture();
+  c.files.create(
+    join(c.registryDirectory, "registry.lock"),
+    encoded({
+      schema: "cadence-service-registry-lock/1",
+      token: randomUUID(),
+      pid: 1,
+      host: `${hostname()}-elsewhere`,
+    }),
+  );
+  expect(await new RegistryHealer(c).heal()).toMatchObject({
+    status: "blocked",
+    reason: "foreign-host",
+    pid: 1,
+  });
+  // With takeOver the registry step proceeds and the project heal runs.
+  expect(await healProject(c, { takeOver: true })).toEqual({
+    status: "clean",
+  });
+  expect(existsSync(join(c.registryDirectory, "registry.lock"))).toBe(false);
+});
+
 it("leftover workers of a dead owner are stopped by exact identity", async () => {
   const { root, state, c } = fixture();
   const out = crash("owner-worker", root, state);
@@ -214,6 +315,83 @@ it("leftover workers of a dead owner are stopped by exact identity", async () =>
         .epoch,
     ),
   ).toEqual([]);
+});
+
+it("a stopped owner is named in the final event after the heal re-runs", async () => {
+  const { root, state, c } = fixture();
+  crash("owner", root, state);
+  // The crashed owner's lock now names a live, silent child of ours.
+  const child = await spawnIdle();
+  rmSync(join(c.directory, "owner.lock"));
+  c.files.create(
+    join(c.directory, "owner.lock"),
+    encoded({
+      schema: "cadence-service-owner-lock/1",
+      epoch: randomUUID(),
+      token: randomUUID(),
+      pid: child,
+      host: hostname(),
+      boot: bootId(),
+      started: processStart(child),
+    }),
+  );
+  // A second live, silent child holds a delivery resource of another epoch.
+  const other = await spawnIdle();
+  const repo = join(c.store.root, ".git");
+  const repoKey = hash(repo);
+  const extraEpoch = randomUUID();
+  const row = JSON.stringify({
+    schema: "cadence-delivery-resource/1",
+    kind: "mutation",
+    resource: repo,
+    root: c.store.root,
+    epoch: extraEpoch,
+    run: randomUUID(),
+    token: randomUUID(),
+    identity: null,
+    holder: {
+      pid: other,
+      host: hostname(),
+      boot: bootId(),
+      started: processStart(other),
+    },
+  });
+  const ownersDir = join(
+    c.files.namespace,
+    "delivery-resources-v1",
+    "owners",
+    hash(c.store.root),
+    extraEpoch,
+  );
+  const mutationDir = join(
+    c.files.namespace,
+    "delivery-resources-v1",
+    "mutation",
+  );
+  mkdirSync(ownersDir, { recursive: true, mode: 0o700 });
+  mkdirSync(mutationDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(ownersDir, `mutation-${repoKey}.json`), row, {
+    mode: 0o600,
+  });
+  writeFileSync(join(mutationDir, `${repoKey}.json`), row, { mode: 0o600 });
+  const healed = await healProject(c, {
+    responsive: async () => false,
+    stopUnresponsive: true,
+  });
+  expect(healed).toMatchObject({ status: "healed" });
+  expect(healed.status === "healed" && healed.event.actions).toContain(
+    "stopped-owner",
+  );
+  expect(
+    (() => {
+      try {
+        process.kill(child, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    })(),
+  ).toBe(true);
 });
 
 it("a torn history tail is continued by an automatic bridge", async () => {

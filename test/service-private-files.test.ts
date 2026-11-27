@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { ContractError } from "../src/service/contracts/core.ts";
 import {
   DirectoryWalks,
   PrivateFiles,
@@ -337,6 +338,31 @@ it.each(["open", "read"])(
     expect(f.files.read(f.path)).toBeUndefined();
   },
 );
+
+it("selected disappearance after the read refuses with corrupt-selected, not raw ENOENT", () => {
+  const f = fixture();
+  reset();
+  let injected = false;
+  io.after = (op) => {
+    if (!injected && op === "read") {
+      injected = true;
+      renameSync(f.path, `${f.path}.preserved`);
+    }
+  };
+  let error: unknown;
+  try {
+    f.files.read(f.path);
+  } catch (thrown) {
+    error = thrown;
+  }
+  io.after = undefined;
+  expect(injected).toBe(true);
+  expect(error).toBeInstanceOf(ContractError);
+  expect((error as ContractError).code).toBe("corrupt-selected");
+  expect(io.opens).toBe(io.closes);
+  expect(readFileSync(`${f.path}.preserved`, "utf8")).toBe(f.body);
+  expect(f.files.read(f.path)).toBeUndefined();
+});
 
 it("segment-aware namespace rejects sibling prefixes and escapes before descendant creation", () => {
   const f = fixture();

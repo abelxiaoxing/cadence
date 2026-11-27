@@ -336,13 +336,13 @@ export async function doctor(o: DoctorOptions): Promise<unknown> {
     let outcome = await healWorkbench(store, { ...options, responsive });
     if (o.fix && outcome.status === "blocked") {
       const stop = outcome.reason === "owner-unresponsive";
-      if (
-        await decide(
-          stop
+      const question =
+        outcome.reason === "workers-running"
+          ? null
+          : stop
             ? "The workbench is running but not responding. Stop it and recover?"
-            : "The previous workbench cannot be observed from here. Take its state over?",
-        )
-      )
+            : "The previous workbench cannot be observed from here. Take its state over?";
+      if (question && (await decide(question)))
         outcome = await healWorkbench(store, {
           responsive,
           stopUnresponsive: stop,

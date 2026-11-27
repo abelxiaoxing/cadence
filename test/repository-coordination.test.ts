@@ -4,14 +4,17 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { ContractError } from "../src/service/contracts/core.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { hash } from "../src/service/private-files.ts";
 import {
+  projectDeliveryResourceEpochs,
   RepositoryCoordination,
   recoverDeliveryResources,
 } from "../src/service/repository-coordination.ts";
@@ -240,4 +243,52 @@ it("resource identity rejects replacement even if another .git marker names the 
   writeFileSync(join(path, ".git"), "gitdir: substituted\n");
   expect(() => f.resources.assertWorkspace(token)).toThrow("stale");
   f.resources.finish();
+});
+it("projectDeliveryResourceEpochs never marks a concurrently deleted entry corrupt", () => {
+  const f = deliveryFixture();
+  const repository = f.binding.target.repository;
+  const epoch = randomUUID();
+  const epochDir = join(
+    f.c.files.namespace,
+    "delivery-resources-v1",
+    "owners",
+    hash(f.root),
+    epoch,
+  );
+  mkdirSync(epochDir, { recursive: true, mode: 0o700 });
+  const rowPath = join(epochDir, `mutation-${hash(repository)}.json`);
+  writeFileSync(
+    rowPath,
+    JSON.stringify({
+      schema: "cadence-delivery-resource/1",
+      kind: "mutation",
+      resource: repository,
+      root: f.root,
+      epoch,
+      run: randomUUID(),
+      token: randomUUID(),
+      identity: null,
+      holder: { pid: 4242, host: hostname(), boot: null, started: null },
+    }),
+    { mode: 0o600 },
+  );
+  const read = f.c.files.read.bind(f.c.files);
+  // A refused read while the entry still exists is real corruption.
+  vi.spyOn(f.c.files, "read").mockImplementation((path, max, walks) => {
+    if (path === rowPath) throw new ContractError("corrupt-selected");
+    return read(path, max, walks);
+  });
+  expect(projectDeliveryResourceEpochs(f.c.files, f.root)).toEqual([
+    { epoch, holders: [], pids: [], marks: [], corrupt: true, count: 1 },
+  ]);
+  vi.restoreAllMocks();
+  // The same refusal after the entry vanished is a concurrent release.
+  vi.spyOn(f.c.files, "read").mockImplementation((path, max, walks) => {
+    if (path === rowPath) {
+      unlinkSync(path);
+      throw new ContractError("corrupt-selected");
+    }
+    return read(path, max, walks);
+  });
+  expect(projectDeliveryResourceEpochs(f.c.files, f.root)).toEqual([]);
 });

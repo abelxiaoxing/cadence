@@ -1,6 +1,8 @@
 // The owner's Pi source checks: the pinned SDK's models.json fields (closed),
 // diagnosable refusals that carry no value, and doctor running the same checks.
+import { spawn, spawnSync } from "node:child_process";
 import {
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -12,8 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { doctor } from "../src/service/doctor.ts";
+import { GatewayStore } from "../src/service/gateway-store.ts";
+import { bootId } from "../src/service/liveness.ts";
 import {
   checkPiSources,
   type FieldCheck,
@@ -23,6 +27,8 @@ import {
   piSource,
   sdkRefusal,
 } from "../src/service/model-config.ts";
+import { encoded } from "../src/service/private-files.ts";
+import { ProcessLedger } from "../src/service/process-ledger.ts";
 import {
   decodeStartupReport,
   describePiProblem,
@@ -31,6 +37,24 @@ import {
   type StartupReport,
   startupReport,
 } from "../src/service/runtime.ts";
+
+let child: string;
+beforeAll(() => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-sources-build-"));
+  child = join(dir, "child.mjs");
+  const built = spawnSync(
+    "bun",
+    [
+      "build",
+      "./test/helpers/self-heal-child.ts",
+      "--target=node",
+      "--packages=external",
+      `--outfile=${child}`,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(built.status, built.stderr).toBe(0);
+});
 
 /** Fabricated; no refusal, report or doctor line may ever contain it. */
 const SECRET = "FABRICATED_cadence_secret_DO_NOT_REPORT_514";
@@ -720,6 +744,81 @@ describe("the startup report carries the problem; doctor runs the owner's checks
     expect(text).toContain(
       "the SDK's model loading runs only when an owner starts",
     );
+  });
+  it("doctor --fix keeps a workbench with a leftover live worker blocked, without taking it over", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-sources-workbench-"));
+    const state = join(dir, "state");
+    mkdirSync(state, { mode: 0o700 });
+    const crash = spawnSync(
+      process.execPath,
+      [child, "workbench", dir, state],
+      {
+        encoding: "utf8",
+        timeout: 15000,
+      },
+    );
+    expect(crash.status, crash.stderr).toBe(77);
+    const store = new GatewayStore(join(dir, "server.env"), state);
+    const epoch = store.read()?.epoch;
+    expect(epoch).toBeTruthy();
+    // A leftover live worker whose start identity cannot be verified is fenced,
+    // never stopped: healWorkbench reports workers-running and stays blocked.
+    const worker = spawn(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1000)"],
+      { stdio: "ignore" },
+    );
+    await new Promise((resolve) => worker.once("spawn", resolve));
+    worker.unref();
+    try {
+      store.files.create(
+        new ProcessLedger(store.files).path(epoch as string),
+        encoded({
+          schema: "cadence-process-ledger/1",
+          epoch: epoch as string,
+          boot: bootId(),
+          restart: false,
+          workers: [{ pid: worker.pid as number, started: null }],
+        }),
+        64 * 1024,
+      );
+      const agentDir = join(dir, "agent");
+      mkdirSync(agentDir);
+      writeFileSync(join(agentDir, "auth.json"), "{}");
+      const { result } = await quietly(() =>
+        doctor({
+          fix: true,
+          yes: true,
+          stateHome: state,
+          serverConfig: join(dir, "server.env"),
+          agentDir,
+          probeProject: async () => false,
+          probeWorkbench: async () => false,
+        }),
+      );
+      const checks = (
+        result as {
+          checks: { target: string; status: string; reason?: string }[];
+        }
+      ).checks;
+      expect(checks).toContainEqual(
+        expect.objectContaining({
+          target: "Workbench",
+          status: "blocked",
+          reason: "workers-running",
+        }),
+      );
+      let alive = true;
+      try {
+        process.kill(worker.pid as number, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(true);
+      expect(existsSync(store.path("gateway.lock"))).toBe(true);
+    } finally {
+      worker.kill("SIGKILL");
+    }
   });
   // The pinned SDK's own messages, as an owner meets them at pi-runtime: their
   // format is the contract sdkRefusal reduces, so check it against the real SDK.

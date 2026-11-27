@@ -588,6 +588,45 @@ it.each(["A's auth settlement", "B's native close"] as const)(
   },
 );
 
+it("a refused track rolls back the admission: the original rejects, run never starts and the owner still drains", async () => {
+  const f = fixture();
+  const error = new ContractError("quarantine");
+  const track = vi.spyOn(f.owner, "trackConversation");
+  // Register the activity and its observer like a real track, then throw as
+  // the owner does when it refuses: the activity must be released by the
+  // original's rejection, not left pending.
+  track.mockImplementation((original, requestStop) => {
+    ServiceOwner.prototype.trackConversation.call(
+      f.owner,
+      original,
+      requestStop,
+    );
+    throw error;
+  });
+  const command = f.message(randomUUID());
+  const attempt = Promise.resolve().then(() => f.workbench.command(command));
+  await expect(attempt).rejects.toBeInstanceOf(ContractError);
+  await expect(attempt).rejects.toMatchObject({ code: "quarantine" });
+  const [original] = track.mock.calls.at(-1)!;
+  await expect(original).rejects.toBe(error);
+  // run() was never scheduled: the worker is never launched.
+  expect(child.launch).not.toHaveBeenCalled();
+  expect(
+    (f.conversations as unknown as { active: Map<string, unknown> }).active.get(
+      command.commandId,
+    ),
+  ).toBeUndefined();
+  // The owner's observation of the rejected original deletes its activity,
+  // so idle and stop drain to completion instead of waiting on a pending
+  // original forever.
+  await f.owner.idle();
+  await expect(f.owner.stop()).resolves.toMatchObject({
+    state: "quarantined",
+    settlement: "uncertain",
+    pending: { process: 0, auth: 0, storage: 0, work: 0 },
+  });
+});
+
 it("a message for a running reply is recorded before its worker hears of it, and is handed over only once the worker listens", async () => {
   const f = fixture(),
     secret = "fabricated-input-credential";

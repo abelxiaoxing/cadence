@@ -211,12 +211,17 @@ export class PrivateFiles {
         size += n;
       }
       const bytes = buffer.subarray(0, size);
-      if (
-        size !== opened.size ||
-        !same(opened, fstatSync(fd)) ||
-        !same(opened, lstatSync(path))
-      )
-        refused();
+      if (size !== opened.size || !same(opened, fstatSync(fd))) refused();
+      // A concurrent unlink between the descriptor checks and this path
+      // observation is a refused selection, not an absent file.
+      let current: Stats;
+      try {
+        current = lstatSync(path);
+      } catch (error) {
+        if (!missing(error)) throw error;
+        return refused();
+      }
+      if (!same(opened, current)) refused();
       return { bytes, identity: hash(bytes), stamp: stamp(opened) };
     } finally {
       closeSync(fd);

@@ -7,10 +7,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, opendirSync, type Stats } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { canonicalAmbientRoot } from "../workspace.ts";
 import {
   ContractError,
   closed,
+  decodeHash,
   decodeId,
   integer,
   text,
@@ -21,6 +23,7 @@ import {
   decodeRegistryLock,
   markedKeys,
   type Registration,
+  rootsOverlap,
   type ServiceCoordination,
   waitForRegistry,
 } from "./coordination.ts";
@@ -34,7 +37,12 @@ import {
   stampTime,
   stopProcessGroup,
 } from "./liveness.ts";
-import { encoded, type FileSnapshot, json } from "./private-files.ts";
+import {
+  encoded,
+  type FileSnapshot,
+  json,
+  REGISTRY_ENTRIES,
+} from "./private-files.ts";
 import { ProcessLedger } from "./process-ledger.ts";
 import {
   type RecoveryEvent,
@@ -74,6 +82,9 @@ export interface HealOptions {
   /** The user confirmed that a holder Cadence cannot observe (another host,
    * or an unidentifiable PID) is gone: reclaim without touching processes. */
   takeOver?: boolean;
+  /** Internal: an earlier pass of this recovery already stopped the owner,
+   * so the final event keeps the action. */
+  stoppedOwner?: boolean;
 }
 
 interface Read<T> {
@@ -273,8 +284,9 @@ export class RegistryHealer {
       }
     }
     if (lock) {
-      const mark = attempt(() => decodeRegistryLock(lock));
-      const writtenAt = stampTime(lock.stamp) ?? Date.now();
+      const lockSnapshot = lock;
+      const mark = attempt(() => decodeRegistryLock(lockSnapshot));
+      const writtenAt = stampTime(lockSnapshot.stamp) ?? Date.now();
       let holder: Holder;
       if (mark) holder = holderState(mark, writtenAt);
       // A torn lock: its writer died while creating it (registry operations
@@ -290,11 +302,29 @@ export class RegistryHealer {
           reason: "foreign-host",
           pid: mark?.pid ?? null,
         };
+      let lockGone = false;
       if (holder.state === "live") {
         // A live holder finishes within milliseconds; give it a moment.
         await new Promise((resolve) => setTimeout(resolve, 250));
-        if (!this.c.files.read(lockPath)) return { status: "clean" };
-        return { status: "live" };
+        let current: FileSnapshot | undefined;
+        try {
+          current = this.c.files.read(lockPath);
+        } catch (error) {
+          if (
+            !(
+              error instanceof ContractError &&
+              error.code === "corrupt-selected"
+            )
+          )
+            throw error;
+          // The lock was deleted while it was being read.
+        }
+        if (current) return { status: "live" };
+        // The holder released the lock while we waited: heal whatever it
+        // left (stray temporaries, a damaged registry) instead of calling
+        // the registry clean. The stale snapshot no longer names the file,
+        // so its removal is skipped.
+        lockGone = true;
       }
       if (holder.state === "unknown" && !options.takeOver)
         return {
@@ -302,10 +332,13 @@ export class RegistryHealer {
           reason: "holder-unknown",
           pid: mark?.pid ?? null,
         };
-      cause = holder.reboot ? "reboot" : "crash";
-      if (options.inspect) return { status: "reclaimable", cause, workers: 0 };
-      this.c.files.remove(lockPath, lock);
-      actions.add("released-locks");
+      if (!lockGone) {
+        cause = holder.reboot ? "reboot" : "crash";
+        if (options.inspect)
+          return { status: "reclaimable", cause, workers: 0 };
+        this.c.files.remove(lockPath, lockSnapshot);
+        actions.add("released-locks");
+      }
     }
     if (options.inspect) {
       if (!this.valid()) return { status: "reclaimable", cause, workers: 0 };
@@ -421,9 +454,57 @@ export class RegistryHealer {
     return out;
   }
 }
-/** Reservations rebuilt from registrations whose owner is alive. */
-function liveReservations(c: ServiceCoordination): unknown[] {
-  const out: unknown[] = [];
+/** One rebuilt roots.json row. */
+interface LiveReservation {
+  root: string;
+  stateHome: string;
+  configIdentity: string;
+  endpoint: string;
+  epoch: string;
+  pid: number;
+  host: string;
+  ownerToken: string;
+}
+/** The same invariants ServiceCoordination.registry() applies to every
+ * roots.json row: a rebuild must never write a row the registry refuses. */
+function liveReservation(value: unknown): LiveReservation {
+  const o = closed(value, [
+    "root",
+    "stateHome",
+    "configIdentity",
+    "endpoint",
+    "epoch",
+    "pid",
+    "host",
+    "ownerToken",
+  ]);
+  const path = (v: unknown): string => {
+    const p = text(v, 4096, true);
+    if (!isAbsolute(p)) throw new ContractError("corrupt-selected");
+    return p;
+  };
+  const endpoint = text(o.endpoint, 128, true);
+  const match = /^http:\/\/(127\.0\.0\.1|\[::1\]):(0|[1-9][0-9]{0,4})$/.exec(
+    endpoint,
+  );
+  if (!match || Number(match[2]) > 65535 || match[2] === "0")
+    throw new ContractError("corrupt-selected");
+  return {
+    root: path(o.root),
+    stateHome: path(o.stateHome),
+    configIdentity: decodeHash(o.configIdentity),
+    endpoint,
+    epoch: decodeId(o.epoch),
+    pid: integer(o.pid, 1),
+    host: text(o.host, 255, true),
+    ownerToken: decodeId(o.ownerToken),
+  };
+}
+/** Reservations rebuilt from registrations whose owner is alive. A row that
+ * fails the registry's invariants is dropped: writing it would leave the
+ * rebuilt registry damaged again. */
+function liveReservations(c: ServiceCoordination): LiveReservation[] {
+  const out: LiveReservation[] = [];
   const dir = opendirSync(c.files.namespace);
   try {
     for (let e = dir.readSync(); e; e = dir.readSync()) {
@@ -449,16 +530,34 @@ function liveReservations(c: ServiceCoordination): unknown[] {
         "live"
       )
         continue;
-      out.push({
-        root: r.root,
-        stateHome: r.stateHome,
-        configIdentity: r.configIdentity,
-        endpoint: r.endpoint,
-        epoch: r.epoch,
-        pid: r.pid,
-        host: r.host,
-        ownerToken: r.ownerToken,
-      });
+      let row: LiveReservation;
+      try {
+        row = liveReservation({
+          root: r.root,
+          stateHome: r.stateHome,
+          configIdentity: r.configIdentity,
+          endpoint: r.endpoint,
+          epoch: r.epoch,
+          pid: r.pid,
+          host: r.host,
+          ownerToken: r.ownerToken,
+        });
+      } catch {
+        continue;
+      }
+      // The registry's cross-row invariants, applied to the rebuilt set.
+      if (
+        row.stateHome !== c.stateHome ||
+        canonicalAmbientRoot(row.root) !== row.root ||
+        out.length >= REGISTRY_ENTRIES ||
+        out.some(
+          (other) =>
+            rootsOverlap(row.root, other.root) ||
+            row.endpoint === other.endpoint,
+        )
+      )
+        continue;
+      out.push(row);
     }
   } finally {
     dir.closeSync();
@@ -627,7 +726,7 @@ export async function healProjectAt(
   if (!active(s) && !s.temporaries.length && !s.deliveryEpochs.length)
     return { status: "clean" };
   let { holder, epoch, pid } = holders(s);
-  let stoppedOwner = false;
+  let stoppedOwner = options.stoppedOwner ?? false;
   const takenOver =
     !!options.takeOver &&
     (holder.state === "foreign" || holder.state === "unknown");
@@ -705,8 +804,13 @@ export async function healProjectAt(
           reason: "owner-unresponsive",
           pid: extraPid,
         };
-      // Re-run from scratch on fresh state after stopping the unresponsive holder.
-      return healProjectAt(c, root, { ...options, stopUnresponsive: false });
+      // Re-run from scratch on fresh state after stopping the unresponsive holder,
+      // keeping the owner-stop the first pass already performed.
+      return healProjectAt(c, root, {
+        ...options,
+        stopUnresponsive: false,
+        stoppedOwner: true,
+      });
     }
     if (!options.takeOver) {
       if (extraHolder.state === "foreign")
@@ -994,6 +1098,7 @@ export async function healProject(
 ): Promise<HealOutcome> {
   const registry = await new RegistryHealer(c).heal({
     inspect: options.inspect,
+    takeOver: options.takeOver,
   });
   if (registry.status === "blocked") return registry;
   return healProjectAt(c, c.store.root, options);

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
+import { ContractError } from "../src/service/contracts/core.ts";
 import {
   WORKFLOW_LIMITS,
   workflowContext,
@@ -267,6 +268,98 @@ it.each([
     }
   },
 );
+
+it("admission rolls back when the owner refuses to track the conversation", async () => {
+  const home = mkdtempSync(join(tmpdir(), "workflow-track-rollback-"));
+  const cwd = join(home, "project");
+  mkdirSync(cwd, { mode: 0o700 });
+  const coordination = new ServiceCoordination(cwd, join(home, "state"));
+  coordination.files.directory(coordination.directory, true);
+  const epoch = randomUUID();
+  const version = {
+    epoch,
+    accessGeneration: 1,
+    configRev: 1,
+    catalogId: randomUUID(),
+  };
+  const error = new ContractError("quarantine");
+  let tracked: Promise<unknown> | undefined;
+  const owner = {
+    state: "idle" as "idle" | "quarantined",
+    lease: { assert() {}, registration: { epoch } },
+    quarantine() {
+      owner.state = "quarantined";
+    },
+    trackConversation(p: Promise<unknown>) {
+      tracked = p;
+      throw error;
+    },
+    trackConversationProcess(p: Promise<unknown>) {
+      void p.catch(() => {});
+    },
+  };
+  const gate = new CheckoutGate(owner);
+  const workflows = new Workflows({
+    coordination,
+    owner,
+    gate,
+    cwd,
+    secrets: () => [],
+    models: {
+      workerSettings: () => fixtureRuntime(),
+      assertCurrent() {},
+      prepareTracked: () => ({
+        result: Promise.resolve({ status: "prepared", prepared: {} }),
+        settled: Promise.resolve(),
+      }),
+    },
+    choice: {
+      snapshot: () => ({
+        version,
+        selected: {
+          sourceSelectionId: randomUUID(),
+          provider: "fixture",
+          model: "fixed",
+          api: "openai-completions",
+          thinking: "off",
+        },
+      }),
+    },
+  } as unknown as ConstructorParameters<typeof Workflows>[0]);
+  const callsBefore = worker.mock.calls.length;
+  try {
+    const id = randomUUID();
+    let thrown: unknown;
+    try {
+      workflows.command(id, epoch, {
+        action: "research",
+        goal: "Bounded observation",
+        questions: ["q"],
+        model: version,
+      });
+    } catch (e) {
+      thrown = e;
+    }
+    // The refusal keeps the owner's own code; no run was admitted for it.
+    expect(thrown).toBeInstanceOf(ContractError);
+    expect((thrown as ContractError).code).toBe("quarantine");
+    // The admitted original settles as that rejection instead of pending
+    // forever, so the owner drain cannot wait on it.
+    expect(tracked).toBeDefined();
+    await expect(tracked!).rejects.toBe(error);
+    // The admission is rolled back: no active entry, no run record, and the
+    // executor never started.
+    expect(workflows.store.active.has(id)).toBe(false);
+    expect(existsSync(join(workflows.store.root, "runs", id))).toBe(false);
+    expect(worker.mock.calls.length).toBe(callsBefore);
+    // The rollback attaches a defensive observer and the assertion above
+    // observes the rejection, so nothing may surface as unhandled.
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    workflows.closeHistory();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it.each([
   ["implementation", false, "short"],

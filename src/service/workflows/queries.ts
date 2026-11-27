@@ -799,8 +799,10 @@ export class WorkflowQueries {
     };
     const abort = new AbortController();
     let begin!: () => void;
-    const ready = new Promise<void>((resolve) => {
+    let fail!: (error: unknown) => void;
+    const ready = new Promise<void>((resolve, reject) => {
       begin = resolve;
+      fail = reject;
     });
     const live: Live = {
       runtime,
@@ -853,9 +855,18 @@ export class WorkflowQueries {
       );
     }
     this.store.active.set(commandId, live);
-    this.store.o.owner.trackConversation(live.original, () =>
-      abort.abort({ source: "service", reason: "stop", target: commandId }),
-    );
+    try {
+      this.store.o.owner.trackConversation(live.original, () =>
+        abort.abort({ source: "service", reason: "stop", target: commandId }),
+      );
+    } catch (error) {
+      // The owner refused the conversation: roll the admission back so the
+      // original settles as a rejection instead of pending forever.
+      this.store.active.delete(commandId);
+      fail(error);
+      void live.original.catch(() => {});
+      throw error;
+    }
     try {
       this.store.write(acceptedPath, { epoch, request });
       this.store.write(this.store.path(commandId, "runtime.json"), {
