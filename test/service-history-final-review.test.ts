@@ -208,7 +208,7 @@ it("final review: metadata-only omissions survive search/export before a later c
   expect((await reserved.reservation.commit(input)).status).toBe("committed");
   const p = readProjection(f),
     scope = { kind: "child" as const, id: f.link.childRunId };
-  const page = await p.search({
+  let page = await p.search({
     storeId: f.files.format.storeId,
     scope,
     snapshotSeq: f.writer.committedSeq,
@@ -218,6 +218,7 @@ it("final review: metadata-only omissions survive search/export before a later c
     field: null,
     offset: 0,
   });
+  while (page.next) page = await p.search(page.next);
   expect(page.coverage).toMatchObject({
     source: "limited",
     omissions: ["binary"],
