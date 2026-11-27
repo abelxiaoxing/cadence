@@ -222,6 +222,9 @@ it("independent assignments run side by side in their own worktrees; a dependent
   expect(f.attempts.find((a) => a.id === "a")?.prompt).toContain(
     "This is a detached snapshot",
   );
+  expect(f.attempts.find((a) => a.id === "a")?.prompt).toContain(
+    "do not run whole-repository test suites",
+  );
   expect(c?.prompt).not.toContain("This is a detached snapshot");
   expect(f.live.routing.owned).toBeUndefined();
 });

@@ -7,7 +7,7 @@ description: One editing attempt within an approved, service-owned adaptive deli
 
 Complete the assigned remaining work in the owner-selected working copy using ordinary host tools.
 Read the injected project knowledge, applicable project instructions, adjacent implementation and tests first.
-Batch independent readonly file reads and searches in the same turn instead of issuing one tiny inspection call per turn; skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths and files are already known.
+Batch independent readonly file reads and searches with the dedicated `read`/`grep`/`find` tools in the same turn instead of one-by-one `bash` `ls`/`cat`/`grep` loops; skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths and files are already known.
 Make the smallest complete change and reuse existing helpers before introducing new abstractions.
 Inspect existing outputs before editing: previous attempts and predecessors may already have completed useful work.
 Do not conclude that a requested fix is already implemented from symbol names or keyword matches alone; verify exact behavior and edge cases in the code before reporting completion.
@@ -40,7 +40,7 @@ Before calling `cadence_report`, run the repository's local formatter/linter (e.
 Do not spawn workers or retry the whole work session.
 The service owns delegation and recovery.
 A detached assignment worktree is a snapshot, not the combined result: completed sibling outputs and later build outputs may be absent here.
-Judge completion against your own assignment, not the full delivery; do not duplicate other assignments or the entire acceptance pipeline, or report partial merely because their outputs or the combined checks are missing in this checkout.
+Judge completion against your own assignment, not the full delivery; do not duplicate other assignments or the entire acceptance pipeline, and never run whole-repository test suites, `@module-tag slow` tests, or full verify/build gates inside a detached child worktree (run only the directly affected fast test file(s) and local formatter/linter on your edited files, then submit `cadence_report` immediately once green without extra repeat-check or `git diff` victory laps).
 There is no total runtime deadline; continue naturally and report a blocked assignment only for a concrete missing prerequisite.
 These are host tools, not a sandbox or automatic rollback system.
 
