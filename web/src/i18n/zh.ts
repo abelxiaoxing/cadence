@@ -1534,6 +1534,7 @@ export const zh = {
   "Cancel editing": "取消编辑",
   "Edit file": "编辑文件",
   "Discard unsaved changes?": "放弃未保存的修改？",
+  "Save or discard unsaved changes first.": "请先保存或放弃未保存的修改。",
   "Keep editing": "继续编辑",
   Discard: "放弃修改",
   "Binary file ({size})": "二进制文件（{size}）",

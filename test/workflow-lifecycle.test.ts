@@ -21,9 +21,11 @@ import {
   reviewVerdict,
   WorkflowTranscript,
 } from "../src/service/workflow-report.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const worker = vi.hoisted(() => vi.fn());
 vi.mock("../src/subagent-process.ts", async (original) => ({
@@ -387,14 +389,9 @@ it.each([
       });
     const requests: { request: { context: string; instructions: string } }[] =
       [];
-    const owner = Object.assign(Object.create(Workflows.prototype), {
+    const { store, research, runner } = createWorkflowStack({
       cwd: executionRoot,
       root: cwd,
-      assertRunning() {},
-      executionCwd: () => executionCwd,
-      reader: async () => ({ writes: [], named: {} }),
-      save() {},
-      write: () => ({}),
       o: {
         secrets: () => [],
         owner: {
@@ -418,6 +415,15 @@ it.each([
         },
       },
     });
+    store.assertRunning = () => {};
+    store.executionCwd = () => executionCwd;
+    research.reader = async () => ({
+      writes: [],
+      named: { reads: [], extra: [] },
+    });
+    store.save = () => {};
+    store.write = () => ({}) as never;
+    Object.assign(live, livePhases());
     worker.mockImplementationOnce(async (_prepared, _cwd, _signal, options) => {
       const placementLine = requests[0].request.instructions
         .split("\n")
@@ -465,8 +471,8 @@ it.each([
       };
     });
     try {
-      const { result, step } = await owner.worker(
-        live,
+      const { result, step } = await runner.worker(
+        live as unknown as Live,
         executionRoot,
         "assignment",
         "Inspect fixture",
@@ -568,6 +574,7 @@ it.each([
     const live = {
       execution: { version, model },
       abort: new AbortController(),
+      ...livePhases(),
       run: {
         id: randomUUID(),
         epoch,
@@ -576,14 +583,9 @@ it.each([
         steps: [],
       },
     };
-    const owner = Object.assign(Object.create(Workflows.prototype), {
+    const { store, research, runner } = createWorkflowStack({
       cwd,
       root: cwd,
-      assertRunning() {},
-      executionCwd: () => cwd,
-      reader: async () => ({ writes: [], named: {} }),
-      save() {},
-      write: () => ({}),
       o: {
         secrets: () => [],
         owner: {
@@ -602,6 +604,14 @@ it.each([
         },
       },
     });
+    store.assertRunning = () => {};
+    store.executionCwd = () => cwd;
+    research.reader = async () => ({
+      writes: [],
+      named: { reads: [], extra: [] },
+    });
+    store.save = () => {};
+    store.write = () => ({}) as never;
     worker.mockImplementationOnce(async (_prepared, _cwd, _signal, options) => {
       options.onNative({
         outcome: "completed",
@@ -631,8 +641,8 @@ it.each([
       };
     });
     try {
-      const { result } = await owner.worker(
-        live,
+      const { result } = await runner.worker(
+        live as unknown as Live,
         cwd,
         kind === "planning" ? "route-plan" : "diagnose",
         "Inspect fixture",

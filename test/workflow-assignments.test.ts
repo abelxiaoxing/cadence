@@ -3,10 +3,14 @@
  * only; workers, Git and the delivery owner are controlled stand-ins. */
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import type { WorkflowTask } from "../src/service/contracts/workflow.ts";
+import type {
+  WorkflowProposal,
+  WorkflowTask,
+} from "../src/service/contracts/workflow.ts";
 import { InvalidDecision } from "../src/service/workflow-controller.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 vi.mock("../src/service/workflow-git.ts", async (original) => ({
   ...(await original<typeof import("../src/service/workflow-git.ts")>()),
@@ -49,16 +53,7 @@ function fixture(
     proposal,
     abort: new AbortController(),
     delivered: new Set<string>(),
-    owned: undefined as Map<string, string[]> | undefined,
-    route: undefined as
-      | {
-          tasks: WorkflowTask[];
-          revise(
-            route: { drop: string[]; add: WorkflowTask[] },
-            revision: number,
-          ): string;
-        }
-      | undefined,
+    ...livePhases(),
     delivery:
       options.delivery === false
         ? undefined
@@ -92,74 +87,78 @@ function fixture(
         | undefined,
     },
   };
-  const owner = Object.assign(Object.create(Workflows.prototype), {
+  const { store, runner, verifier, planner } = createWorkflowStack({
     cwd: "/controlled/checkout",
+    root: "/controlled/state",
     o: {
       owner: { state: "idle" },
       secrets: () => [],
     },
-    save() {},
-    assertRunning() {
-      if (live.abort.signal.aborted) throw new Error("canceled");
-    },
-    runAssignment: async (
-      _live: unknown,
-      _cwd: string,
-      _p: unknown,
-      _stage: string,
-      lifecycle: { initial(): Promise<void>; postCheck?(): Promise<void> },
-    ) => {
-      await lifecycle.initial();
-      await lifecycle.postCheck?.();
-    },
-    setup: async (_live: unknown, cwd: string) => {
-      events.push(`setup ${cwd}`);
-    },
-    editAttempt: async (
-      _live: unknown,
-      cwd: string,
-      _p: unknown,
-      id: string,
-      prompt: string,
-      writes: string[],
-    ) => {
-      attempts.push({ id, cwd, writes: [...writes], prompt });
-      events.push(`start ${id}`);
-      peak = Math.max(peak, ++active);
-      try {
-        await (gates.get(id) ?? new Promise((r) => setImmediate(r)));
-        if (options.fail?.includes(id)) throw new Error(`terminal ${id}`);
-      } finally {
-        active--;
-        events.push(`end ${id}`);
-      }
-    },
-    commit: async (
-      _live: unknown,
-      cwd: string,
-      _allowed: string[],
-      _message: string,
-      _before: string,
-      title: string,
-    ) => {
-      events.push(`${title} in ${cwd}`);
-      return title === "commit-assignments" ? null : "d".repeat(40);
-    },
-    gitStep: async (
-      _live: unknown,
-      _cwd: string,
-      title: string,
-      body: (git: (args: string[]) => Promise<unknown>) => Promise<unknown>,
-    ) =>
-      body(async (args) => {
-        events.push(`${title}: git ${args.slice(0, 2).join(" ")}`);
-      }),
   });
-  const run = () => owner.assignments(live, CANDIDATE, proposal);
+  store.save = () => {};
+  store.assertRunning = () => {
+    if (live.abort.signal.aborted) throw new Error("canceled");
+  };
+  verifier.runAssignment = async (_live, _cwd, _p, _stage, lifecycle) => {
+    await lifecycle.initial();
+    await lifecycle.postCheck?.();
+  };
+  runner.setup = async (_live, cwd) => {
+    events.push(`setup ${cwd}`);
+  };
+  verifier.editAttempt = async (_live, cwd, _p, id, prompt, writes) => {
+    attempts.push({ id, cwd, writes: [...writes], prompt });
+    events.push(`start ${id}`);
+    peak = Math.max(peak, ++active);
+    try {
+      await (gates.get(id) ?? new Promise((r) => setImmediate(r)));
+      if (options.fail?.includes(id)) throw new Error(`terminal ${id}`);
+    } finally {
+      active--;
+      events.push(`end ${id}`);
+    }
+    return { id } as never;
+  };
+  runner.commit = async (_live, cwd, _allowed, _message, _before, title) => {
+    events.push(`${title} in ${cwd}`);
+    return title === "commit-assignments" ? null : "d".repeat(40);
+  };
+  runner.gitStep = (async (_live, _cwd, title, body) =>
+    body(
+      async (args) => {
+        events.push(`${title}: git ${args.slice(0, 2).join(" ")}`);
+        return {
+          outcome: "completed",
+          closed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 0,
+          text: "",
+          output: "",
+          truncated: false,
+        };
+      },
+      async () => ({
+        outcome: "completed",
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 0,
+        text: "",
+        output: "",
+        truncated: false,
+      }),
+    )) as typeof runner.gitStep;
+  const run = () =>
+    planner.assignments(
+      live as unknown as Live,
+      CANDIDATE,
+      proposal as unknown as WorkflowProposal,
+    );
   const states = () =>
     Object.fromEntries((live.run.tasks ?? []).map((t) => [t.id, t.state]));
   return {
-    owner,
+    planner,
     live,
     events,
     gates,
@@ -224,7 +223,7 @@ it("independent assignments run side by side in their own worktrees; a dependent
     "This is a detached snapshot",
   );
   expect(c?.prompt).not.toContain("This is a detached snapshot");
-  expect(f.live.owned).toBeUndefined();
+  expect(f.live.routing.owned).toBeUndefined();
 });
 
 it("a plan with no two assignments able to start together runs exactly as before: one at a time in the candidate", async () => {
@@ -340,7 +339,7 @@ it("a plan revision changes the assignments that have not started: a dropped one
   const running = f.run();
   await settle();
   expect(f.states()).toMatchObject({ a: "running", c: "queued" });
-  const note = f.live.route?.revise(
+  const note = f.live.routing.route?.revise(
     {
       drop: ["d"],
       add: [
@@ -367,9 +366,9 @@ it("a plan revision changes the assignments that have not started: a dropped one
     { id: "e", title: "E", after: ["c"], state: "queued", revision: 3 },
   ]);
   // What already started stays as it is.
-  expect(() => f.live.route?.revise({ drop: ["a"], add: [] }, 4)).toThrow(
-    InvalidDecision,
-  );
+  expect(() =>
+    f.live.routing.route?.revise({ drop: ["a"], add: [] }, 4),
+  ).toThrow(InvalidDecision);
   held.open();
   await running;
   expect(f.states()).toEqual({
@@ -383,7 +382,7 @@ it("a plan revision changes the assignments that have not started: a dropped one
   expect(f.attempts.find((a) => a.id === "c")?.writes).toEqual(["src/c2.ts"]);
   expect(f.attempts.find((a) => a.id === "e")?.prompt).toContain("Do e");
   // The route exists only while assignments are scheduled.
-  expect(f.live.route).toBeUndefined();
+  expect(f.live.routing.route).toBeUndefined();
 });
 
 it("an assignment added while others run side by side starts without waiting for one of them to end", async () => {
@@ -396,7 +395,7 @@ it("an assignment added while others run side by side starts without waiting for
   await settle();
   await settle();
   expect(f.states()).toEqual({ a: "running", b: "running" });
-  f.live.route?.revise(
+  f.live.routing.route?.revise(
     { drop: [], add: [task("e", ["src/e.ts"]), task("g", ["src/a.ts"])] },
     1,
   );

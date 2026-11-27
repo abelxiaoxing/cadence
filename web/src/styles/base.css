@@ -1,0 +1,384 @@
+/* Base resets, scrollbars, generic zero-specificity controls, and syntax highlighting. */
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+}
+body {
+  position: relative;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.6;
+}
+#root {
+  position: relative;
+  z-index: 1;
+}
+input::placeholder,
+textarea::placeholder {
+  opacity: 1;
+  color: var(--text-secondary);
+}
+button > svg {
+  min-width: 1em;
+  min-height: 1em;
+  flex-shrink: 0;
+}
+a {
+  color: var(--link);
+  overflow-wrap: anywhere;
+}
+a:hover {
+  color: var(--link-hover);
+}
+pre,
+code {
+  font-family: var(--mono);
+}
+:where(code) {
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+:where(pre) {
+  margin: 6px 0;
+  padding: var(--code-pad);
+  max-width: 100%;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-bg);
+  color: var(--code-text);
+  border: 1px solid var(--code-border);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+:where(p, dd, small, li) {
+  overflow-wrap: anywhere;
+}
+:where(small) {
+  display: block;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+:where(h1, h2, h3, h4) {
+  margin: 10px 0 6px;
+  line-height: 1.35;
+  font-weight: 600;
+}
+:where(h2) {
+  font-size: 15px;
+}
+:where(h3) {
+  font-size: 13px;
+  color: var(--text);
+}
+:where(h4) {
+  font-size: 12.5px;
+}
+:where(dl) {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 6px 0;
+  font-size: 12.5px;
+}
+:where(dt) {
+  color: var(--text-faint);
+}
+:where(dd) {
+  margin: 0;
+  min-width: 0;
+}
+:where(details) {
+  margin: 6px 0;
+  font-size: 12.5px;
+}
+:where(summary) {
+  cursor: pointer;
+  color: var(--text-dim);
+}
+:where(summary:hover) {
+  color: var(--text);
+}
+
+/* ---- Generic controls: zero specificity so every pi family class wins ---- */
+:where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--chip-bg, var(--bg-elev2));
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    color 0.15s;
+}
+:where(button:hover:not(:disabled)) {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+:where(button:disabled) {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+:where(button:active:not(:disabled)) {
+  transform: translateY(1px);
+}
+:where(button.primary) {
+  border-color: var(--accent-strong);
+  background: var(--primary-gradient);
+  color: var(--on-accent);
+  box-shadow: 0 6px 20px var(--primary-glow);
+}
+:where(button.primary:hover:not(:disabled)) {
+  border-color: var(--accent);
+  background: var(--primary-hover);
+  color: var(--on-accent);
+  box-shadow: 0 8px 26px var(--primary-glow);
+}
+:where(button.primary:active:not(:disabled)) {
+  box-shadow: 0 3px 10px var(--primary-glow);
+}
+:where(button.danger) {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+:where(button.danger:hover:not(:disabled)) {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 22%, transparent);
+  color: var(--red-text);
+}
+:where(button.ghost) {
+  border-color: transparent;
+  background: transparent;
+}
+:where(button.ghost:hover:not(:disabled)) {
+  border-color: transparent;
+  background: var(--bg-elev2);
+}
+:where(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--inputbox-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+:where(input:focus, select:focus, textarea:focus) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+/* Error state: the same red the alerts use, on the field border and ring. */
+:where(
+  input[aria-invalid="true"],
+  select[aria-invalid="true"],
+  textarea[aria-invalid="true"]
+) {
+  border-color: var(--red);
+}
+:where(
+  input[aria-invalid="true"]:focus,
+  select[aria-invalid="true"]:focus,
+  textarea[aria-invalid="true"]:focus
+) {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px var(--red-soft);
+}
+:where(textarea) {
+  width: 100%;
+  resize: vertical;
+}
+:where(select) {
+  cursor: pointer;
+}
+:where(input[type="checkbox"]) {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+:where(label) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+:where(label:has(input[type="checkbox"])) {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+}
+input:focus-visible,
+select:focus-visible,
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:where([role="alert"]) {
+  color: var(--err-text);
+}
+:where([role="status"]) {
+  color: var(--text-dim);
+}
+/* Syntax highlighting: highlight.js's GitHub theme selectors over the --hl-*
+ * tokens, so one rule set serves both schemes. */
+.hljs {
+  color: var(--code-text);
+}
+.hljs-doctag,
+.hljs-keyword,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+  color: var(--hl-keyword);
+}
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.class_.inherited__,
+.hljs-title.function_ {
+  color: var(--hl-title);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--hl-constant);
+}
+.hljs-regexp,
+.hljs-string,
+.hljs-meta .hljs-string {
+  color: var(--hl-string);
+}
+.hljs-built_in,
+.hljs-symbol {
+  color: var(--hl-builtin);
+}
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+  color: var(--hl-comment);
+}
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+  color: var(--hl-tag);
+}
+.hljs-subst {
+  color: var(--code-text);
+}
+.hljs-section {
+  color: var(--hl-section);
+  font-weight: bold;
+}
+.hljs-bullet {
+  color: var(--hl-bullet);
+}
+.hljs-emphasis {
+  color: var(--code-text);
+  font-style: italic;
+}
+.hljs-strong {
+  color: var(--code-text);
+  font-weight: bold;
+}
+.hljs-addition {
+  color: var(--hl-addition);
+  background-color: var(--hl-addition-bg);
+}
+.hljs-deletion {
+  color: var(--hl-deletion);
+  background-color: var(--hl-deletion-bg);
+}
+::highlight(cadence-page) {
+  background: color-mix(in srgb, var(--amber) 28%, transparent);
+  color: var(--md-strong);
+}
+::highlight(cadence-page-active) {
+  background: color-mix(in srgb, var(--amber) 80%, transparent);
+  color: var(--search-active-fg);
+}
+/* Read by assistive technology where the visible item is a figure alone. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+button.link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: inherit;
+}
+button.link:hover:not(:disabled) {
+  border: 0;
+  background: none;
+  text-decoration: underline;
+}

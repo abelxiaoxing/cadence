@@ -40,7 +40,12 @@ import {
   RecoveryLog,
   strayTemporaries,
 } from "./recovery-log.ts";
-import { recoverDeliveryResources } from "./repository-coordination.ts";
+import {
+  deliveryResourceRoots,
+  type ProjectDeliveryEpoch,
+  projectDeliveryResourceEpochs,
+  recoverDeliveryResources,
+} from "./repository-coordination.ts";
 
 export type HealBlock =
   /** The recorded holder runs on another host (shared or copied state). */
@@ -383,18 +388,21 @@ export class RegistryHealer {
       this.c.files.remove(lockPath, lock);
     }
   }
-  /** Every registry reservation whose owner is provably dead is released. */
+  /** Every registry reservation (and any project with leftover delivery
+   * resources) whose owner is provably dead is released. */
   async sweep(options: HealOptions = {}): Promise<HealOutcome[]> {
-    let rows: { root: string }[];
+    const roots = new Set<string>();
     try {
-      rows = this.c.registryView()?.value.entries ?? [];
+      for (const row of this.c.registryView()?.value.entries ?? [])
+        roots.add(row.root);
     } catch {
-      return [];
+      /* continue to delivery resources below */
     }
+    for (const root of deliveryResourceRoots(this.c.files)) roots.add(root);
     const out: HealOutcome[] = [];
-    for (const row of rows)
+    for (const root of roots)
       out.push(
-        await healProjectAt(this.c, row.root, {
+        await healProjectAt(this.c, root, {
           ...options,
           responsive: undefined,
         }),
@@ -473,12 +481,16 @@ interface ProjectSnapshot {
   row?: ProcessMark & { root: string; epoch: string };
   rowWrittenAt?: number;
   temporaries: string[];
+  deliveryEpochs: ProjectDeliveryEpoch[];
 }
 function snapshotProject(
   c: ServiceCoordination,
   p: ProjectFiles,
 ): ProjectSnapshot {
-  const s: ProjectSnapshot = { temporaries: [] };
+  const s: ProjectSnapshot = {
+    temporaries: [],
+    deliveryEpochs: projectDeliveryResourceEpochs(c.files, p.root),
+  };
   s.registration = readFile(
     c.files,
     join(p.service, "registration.json"),
@@ -571,8 +583,10 @@ export async function healProjectAt(
     ledger = new ProcessLedger(c.files);
   let s = snapshotProject(c, p);
   // A project nobody owns keeps whatever selection it has: only state a dead
-  // owner left half-written (or interrupted temporaries) is set aside.
-  if (!active(s) && !s.temporaries.length) return { status: "clean" };
+  // owner left half-written (or interrupted temporaries / orphaned delivery
+  // resources) is set aside.
+  if (!active(s) && !s.temporaries.length && !s.deliveryEpochs.length)
+    return { status: "clean" };
   let { holder, epoch, pid } = holders(s);
   let stoppedOwner = false;
   const takenOver =
@@ -604,11 +618,86 @@ export async function healProjectAt(
         return { status: "blocked", reason: "owner-unresponsive", pid };
     }
   }
+  const extraEpochs = s.deliveryEpochs
+    .filter((e) => e.epoch !== epoch && (e.corrupt || e.holders.length > 0))
+    .map((extra) => {
+      const extraHolder: Holder = extra.corrupt
+        ? { state: "unknown", reboot: false }
+        : combine(extra.holders);
+      const extraPid = extra.pids[0] ?? null;
+      const uniformMark =
+        !extra.corrupt &&
+        extra.marks.length > 0 &&
+        extra.marks.every((m) => encoded(m) === encoded(extra.marks[0]))
+          ? extra.marks[0]
+          : undefined;
+      return { extra, holder: extraHolder, pid: extraPid, uniformMark };
+    });
+  for (const {
+    extra,
+    holder: extraHolder,
+    pid: extraPid,
+    uniformMark,
+  } of extraEpochs) {
+    if (extraHolder.state === "live") {
+      if (!options.responsive || (await options.responsive()))
+        return { status: "live" };
+      const ours = !!uniformMark?.started;
+      if (
+        !options.stopUnresponsive ||
+        !ours ||
+        options.inspect ||
+        extraPid === null
+      )
+        return {
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: extraPid,
+        };
+      if (!(await stopOwnerProcess(extraPid)))
+        return {
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: extraPid,
+        };
+      // Re-run from scratch on fresh state after stopping the unresponsive holder.
+      return healProjectAt(c, root, { ...options, stopUnresponsive: false });
+    }
+    if (!options.takeOver) {
+      if (extraHolder.state === "foreign")
+        return { status: "blocked", reason: "foreign-host", pid: extraPid };
+      if (extraHolder.state === "unknown")
+        return { status: "blocked", reason: "holder-unknown", pid: extraPid };
+    }
+    void extra;
+  }
   const workers = takenOver
     ? { stopped: 0, running: 0 }
     : await stopWorkers(ledger, epoch, holder.reboot, !!options.inspect);
   if (workers.running)
     return { status: "blocked", reason: "workers-running", pid };
+  let extraStoppedWorkers = 0;
+  for (const { extra, holder: extraHolder, pid: extraPid } of extraEpochs) {
+    const extraTakenOver =
+      !!options.takeOver &&
+      (extraHolder.state === "foreign" || extraHolder.state === "unknown");
+    const w = extraTakenOver
+      ? { stopped: 0, running: 0 }
+      : await stopWorkers(
+          ledger,
+          extra.epoch,
+          extraHolder.reboot,
+          !!options.inspect,
+        );
+    if (w.running)
+      return {
+        status: "blocked",
+        reason: "workers-running",
+        pid: extraPid ?? pid,
+      };
+    extraStoppedWorkers += w.stopped;
+  }
+  const totalStoppedWorkers = workers.stopped + extraStoppedWorkers;
   const selectedOwner = [
     s.owner && s.owner !== "unreadable" ? s.owner.value : null,
     s.registration && s.registration !== "unreadable"
@@ -639,19 +728,45 @@ export async function healProjectAt(
       return { status: "blocked", reason: "holder-unknown", pid };
     }
   }
-  const restarted = epoch ? ledger.restartRequested(epoch) : false;
-  const cause: RecoveryEvent["cause"] = !active(s)
-    ? "storage"
-    : holder.reboot
-      ? "reboot"
-      : restarted
-        ? "restart"
-        : "crash";
+  for (const { extra, pid: extraPid, uniformMark } of extraEpochs) {
+    try {
+      recoverDeliveryResources(c.files, root, extra.epoch, {
+        inspect: true,
+        takeOver: options.takeOver,
+        expectedOwner: uniformMark,
+      });
+    } catch {
+      return {
+        status: "blocked",
+        reason: "holder-unknown",
+        pid: extraPid ?? pid,
+      };
+    }
+  }
+  const restarted =
+    (epoch ? ledger.restartRequested(epoch) : false) ||
+    extraEpochs.some(({ extra }) => ledger.restartRequested(extra.epoch));
+  const decodableHolders: Holder[] = [
+    ...(active(s) && pid !== null ? [holder] : []),
+    ...extraEpochs
+      .filter(({ extra }) => !extra.corrupt)
+      .flatMap(({ extra }) => extra.holders),
+  ];
+  const allReboot =
+    decodableHolders.length > 0 && decodableHolders.every((h) => h.reboot);
+  const cause: RecoveryEvent["cause"] =
+    !active(s) && !extraEpochs.length
+      ? "storage"
+      : allReboot
+        ? "reboot"
+        : restarted
+          ? "restart"
+          : "crash";
   if (options.inspect)
-    return { status: "reclaimable", cause, workers: workers.stopped };
+    return { status: "reclaimable", cause, workers: totalStoppedWorkers };
   const actions = new Set<RecoveryEvent["actions"][number]>();
   if (stoppedOwner) actions.add("stopped-owner");
-  if (workers.stopped) actions.add("stopped-workers");
+  if (totalStoppedWorkers) actions.add("stopped-workers");
   const archive = log.archive();
   if (
     epoch &&
@@ -662,6 +777,16 @@ export async function healProjectAt(
     })
   )
     actions.add("released-locks");
+  for (const { extra, uniformMark } of extraEpochs) {
+    if (
+      recoverDeliveryResources(c.files, root, extra.epoch, {
+        takeOver: options.takeOver,
+        expectedOwner: uniformMark,
+        archive: (path) => archive.keep(path),
+      })
+    )
+      actions.add("released-locks");
+  }
   if (active(s)) {
     await waitForRegistry(c, () => reclaim(c, p, s, archive));
     actions.add("released-locks");
@@ -678,14 +803,16 @@ export async function healProjectAt(
     actions.add("archived-state");
   }
   if (epoch) ledger.remove(epoch);
+  for (const { extra } of extraEpochs) ledger.remove(extra.epoch);
+  if (!actions.size) return { status: "clean" };
   return {
     status: "healed",
     event: log.record({
       scope: "project",
       path: root,
-      cause: actions.has("archived-state") && !active(s) ? "storage" : cause,
+      cause,
       actions: [...actions],
-      workers: workers.stopped,
+      workers: totalStoppedWorkers,
       archive: archive.used() ? archive.name : null,
     }),
   };

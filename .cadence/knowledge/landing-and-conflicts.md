@@ -11,7 +11,7 @@ Why: Local delivery runs detached in `<stateHome>/cadence-worktrees-v1/<project-
 The merge base is the sealed commit's parent, so a rewritten history is followed too.
 Checkpoint refs delete by exact OID only after the landing and residue-free worktree removal; `taskBranch` always stays.
 
-Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows.ts#candidate`, `src/service/workflows.ts#absorb`, `test/task-worktree.test.ts`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows/merge.ts#candidate`, `src/service/workflows/merge.ts#absorb`, `test/task-worktree.test.ts`, `test/merge-queue-delivery.test.ts`
 
 Source: this delivery, 2026-11-24
 
@@ -23,7 +23,7 @@ Why: An agreement binds its target branch, not a commit or uncommitted bytes, so
 In its `MergeQueue` turn `land` re-reads the branch: unchanged lands the accepted commit as is, moved gets one replay-and-verify attempt in the turn, and a failure there steps aside to repair with the same ticket.
 `planLanding` picks compare-and-swap of the ref when no worktree has the branch checked out, Git's fast-forward where one has, and a wait while the branch is being rebased; `AGENTS.md` changes taken in are put before later reviews.
 
-Anchors: `src/service/workflows.ts#land`, `src/service/workflow-landing.ts#planLanding`, `src/service/workflow-landing.ts#observeTarget`, `test/workflow-landing.test.ts`
+Anchors: `src/service/workflows/lander.ts#land`, `src/service/workflow-landing.ts#planLanding`, `src/service/workflow-landing.ts#observeTarget`, `test/workflow-landing.test.ts`
 
 Source: this delivery, 2026-11-24
 
@@ -35,7 +35,7 @@ Why: A waiter offers itself with `MergeQueue.join`; the holder's `landTogether` 
 `landGroup` runs the members' checks once and one review at the last commit, halving on failure; `move` holds the followers against cancellation, writes each record, and ends their wait with their own commit.
 Every member keeps its own commit, task branch and `acceptance.group`.
 
-Anchors: `src/service/workflows.ts#landTogether`, `src/service/workflows.ts#takeAlong`, `src/service/workflows.ts#landGroup`, `src/service/merge-queue.ts#MergeQueue`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflows/lander.ts#landTogether`, `src/service/workflows/lander.ts#takeAlong`, `src/service/workflows/lander.ts#landGroup`, `src/service/merge-queue.ts#MergeQueue`, `test/merge-queue-delivery.test.ts`
 
 Source: this delivery, 2026-11-24
 
@@ -49,7 +49,7 @@ Why: `twin` replays the sealed commit with every declared `outputs` path as its 
 A `refreshes` file both sides changed is put in place once per side, its declared commands run, and the three results are merged: equal values leave only entries both sides changed.
 That merge uses the file form of `git merge-file` on private copies, because `--object-id` aborts inside a linked worktree (Git 2.53).
 
-Anchors: `src/service/workflows.ts#twin`, `src/service/workflows.ts#mergeRefreshed`, `src/service/workflow-derived.ts#classifyConflicts`, `test/workflow-derived.test.ts`
+Anchors: `src/service/workflows/merge.ts#twin`, `src/service/workflows/merge.ts#mergeRefreshed`, `src/service/workflow-derived.ts#classifyConflicts`, `test/workflow-derived.test.ts`
 
 Source: this delivery, 2026-11-24
 
@@ -60,7 +60,7 @@ Kind: contract
 Why: `settleMerge` hands marked text files to a worker through `ConflictRepair`, whose first answer needs no diagnosis, and paths no marker settles (deleted on one side, links, submodules) to a decision; a file is staged only when every labelled line Git wrote is gone.
 The failure text tells whoever decides that `repair` reconciles in place while `replan` or `deviate` gives the merge up: `discardMerge` puts the worktree back on the branch's head before that work starts.
 
-Anchors: `src/service/workflows.ts#settleMerge`, `src/service/workflow-controller.ts#ConflictRepair`, `src/service/workflows.ts#discardMerge`, `src/service/workflow-derived.ts#conflictMarkers`
+Anchors: `src/service/workflows/merge.ts#settleMerge`, `src/service/workflow-controller.ts#ConflictRepair`, `src/service/workflows/merge.ts#discardMerge`, `src/service/workflow-derived.ts#conflictMarkers`
 
 Source: this delivery, 2026-11-24
 
@@ -71,7 +71,7 @@ Kind: contract
 Why: `live.accepted` remembers the last candidate that passed checks and review; when the landing ends in a settled failure (branch deleted, recovery exhausted or blocked, uncommitted overlap) `deliverOnBranch` moves the task branch to it, sets `integration.status` to `branch` and makes the reason the first line of the result.
 A cancellation, or a landing whose outcome is unknown, is never converted; `failed` is left to runs that never had an accepted candidate.
 
-Anchors: `src/service/workflows.ts#deliverOnBranch`, `src/service/workflow-delivery.ts#retainOnBranch`, `test/workflow-delivery-runtime.test.ts`
+Anchors: `src/service/workflows/lander.ts#deliverOnBranch`, `src/service/workflow-delivery.ts#retainOnBranch`, `test/workflow-delivery-runtime.test.ts`
 
 Source: this delivery, 2026-11-24
 
@@ -81,11 +81,11 @@ Source: this delivery, 2026-11-24
 
 Kind: contract
 
-Why: `carryOver` saves exactly the overlapping files as a stash-format commit under `refs/cadence/wip-backup/<run-id>` (untracked ones as its third parent), previews both the worktree and the index state with `git merge-tree`, and `planFusion` decides per file: merged, delivered version (a build derives it), kept as the user's, or text for a worker.
+Why: `carryOver` saves exactly the overlapping files as a stash-format commit under `refs/cadence/wip-backup/<run-id>` (untracked ones as its third parent), previews worktree and index state with `git merge-tree`, and `planFusion` decides per file: merged, delivered version (a build derives it), kept as the user's, or text for a worker.
 Only those paths are rewritten: restored to HEAD, fast-forwarded, then written from the fused tree through a private index, staged content separately; a fast-forward Git refuses is undone with `git stash apply --index` and waited on, and `landing.json` says `carrying` until the write-back is done.
 Hidden-byte index flags are lifted meanwhile.
 
-Anchors: `src/service/workflows.ts#carryOver`, `src/service/workflows.ts#snapshotUncommitted`, `src/service/workflow-landing.ts#planFusion`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflows/carryover.ts#carryOver`, `src/service/workflows/carryover.ts#snapshotUncommitted`, `src/service/workflow-landing.ts#planFusion`, `test/merge-queue-delivery.test.ts`
 
 Source: this delivery, 2026-11-24
 
@@ -97,6 +97,6 @@ Why: `carryOver` runs under the checkout's permit and the repository lease, so i
 The result is used only for the exact state it was made for (a key over the trees); a state that changed meanwhile, or files written since the snapshot (`fingerprint`), is waited for.
 The worker is run without `editAttempt`, which would void the candidate's acceptance.
 
-Anchors: `src/service/workflows.ts#reconcileUncommitted`, `src/service/workflows.ts#land`, `src/service/workflow-landing.ts#fingerprint`, `test/workflow-delivery-runtime.test.ts`
+Anchors: `src/service/workflows/carryover.ts#reconcileUncommitted`, `src/service/workflows/lander.ts#land`, `src/service/workflow-landing.ts#fingerprint`, `test/workflow-delivery-runtime.test.ts`
 
 Source: this delivery, 2026-11-24

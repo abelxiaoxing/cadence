@@ -7,16 +7,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import type {
   WorkflowPlan,
-  WorkflowProposal,
   WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import { readableWorkflowPlan } from "../src/service/contracts/workflow.ts";
 import { decodeRoutePlan } from "../src/service/workflow-controller.ts";
 import { deliveryObservation } from "../src/service/workflow-delivery.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan } from "./helpers/workflow-plan.ts";
+import { livePhases } from "./helpers/workflow-stack.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -287,17 +288,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
       { path: "node_modules", placement: "worktree" },
     ]);
 
-    const engine = f.workflows as unknown as {
-      planRoute(
-        live: Record<string, unknown>,
-        cwd: string,
-        proposal: WorkflowProposal,
-      ): Promise<void>;
-      worker: ReturnType<typeof vi.fn>;
-      save: ReturnType<typeof vi.fn>;
-      write: ReturnType<typeof vi.fn>;
-      path(runId: string, name: string): string;
-    };
+    const { store, runner, planner } = f.workflows;
     const written = new Map<string, unknown>();
     const prompts: string[] = [];
     const kinds: string[] = [];
@@ -334,7 +325,8 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         abort: new AbortController(),
         delivered: new Set<string>(),
         notes: [] as string[],
-      };
+        ...livePhases(),
+      } as unknown as Live;
     };
 
     // Case 1: InvalidRoute (1st reply writes inside linked node_modules, 2nd writes ignored file)
@@ -386,11 +378,14 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         documents: ["README.md"],
       }),
     ];
-    engine.save = vi.fn((l: { run: WorkflowRun }) => phases.push(l.run.phase));
-    engine.write = vi.fn((path: string, value: unknown) => {
-      written.set(path, value);
+    store.save = vi.fn((l: Live) => {
+      phases.push(l.run.phase);
     });
-    engine.worker = vi.fn(
+    store.write = vi.fn((path: string, value: unknown) => {
+      written.set(path, value);
+      return {} as never;
+    });
+    let workerSpy: ReturnType<typeof vi.fn> = vi.fn(
       async (
         _l: unknown,
         _cwd: string,
@@ -399,7 +394,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         readonly: boolean,
         _v: unknown,
         _r: unknown,
-        kind: string,
+        kind = "planning",
       ) => {
         expect(readonly).toBe(true);
         prompts.push(prompt);
@@ -407,7 +402,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         const text = replies.shift()!;
         return {
           result: {
-            outcome: "completed",
+            outcome: "completed" as const,
             closed: true,
             exitCode: 0,
             text,
@@ -418,8 +413,8 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
           },
           step: {
             id: "plan-route",
-            kind: "planning",
-            status: "completed",
+            kind: "planning" as const,
+            status: "completed" as const,
             text,
             exitCode: 0,
             truncated: false,
@@ -428,15 +423,16 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         };
       },
     );
+    runner.worker = workerSpy as typeof runner.worker;
 
-    await engine.planRoute(live1, f.root, proposal);
+    await planner.planRoute(live1, f.root, proposal);
     expect(kinds).toEqual(["planning", "planning", "planning"]);
     expect(phases).toContain("planning");
     expect(prompts[0]).toContain("src/core");
     expect(prompts[0]).toContain("node_modules");
     expect(prompts[1]).toContain("overlap owner-managed dependency links");
     expect(prompts[2]).toContain("ignored by Git");
-    expect((live1 as { planned?: unknown }).planned).toMatchObject({
+    expect(live1.routing.planned).toMatchObject({
       documents: ["README.md"],
       reviewReads: [{ path: "AGENTS.md", reason: "Check house rules" }],
     });
@@ -444,7 +440,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
       expect.arrayContaining(["a.txt", "b.txt", "README.md"]),
     );
     expect(live1.run.tasks?.map((t) => t.id)).toEqual(["core", "follow"]);
-    expect(written.get(engine.path(live1.run.id, "route.json"))).toMatchObject({
+    expect(written.get(store.path(live1.run.id, "route.json"))).toMatchObject({
       documents: ["README.md"],
     });
 
@@ -452,15 +448,15 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     const live2 = makeLive();
     const blockedStep = {
       id: "plan-route-1",
-      kind: "planning",
-      status: "completed" as string,
+      kind: "planning" as const,
+      status: "completed" as "completed" | "blocked",
       text: "",
       exitCode: 0,
       truncated: false,
     };
-    engine.worker = vi.fn(async () => ({
+    workerSpy = vi.fn(async () => ({
       result: {
-        outcome: "completed",
+        outcome: "completed" as const,
         closed: true,
         exitCode: 0,
         text: JSON.stringify({
@@ -475,10 +471,11 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
       step: blockedStep,
       report: null,
     }));
-    await expect(engine.planRoute(live2, f.root, proposal)).rejects.toThrow(
+    runner.worker = workerSpy as typeof runner.worker;
+    await expect(planner.planRoute(live2, f.root, proposal)).rejects.toThrow(
       "Target architecture conflict cannot be satisfied.",
     );
-    expect(engine.worker).toHaveBeenCalledTimes(1);
+    expect(workerSpy).toHaveBeenCalledTimes(1);
     expect(blockedStep.status).toBe("blocked");
 
     // Case 3: uncommitted changes in the user's checkout to a planned write
@@ -486,9 +483,9 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     // landing deals with them when it gets there.
     writeFileSync(join(f.root, "dirty.txt"), "uncommitted user edit\n");
     const live3 = makeLive();
-    engine.worker = vi.fn(async () => ({
+    workerSpy = vi.fn(async () => ({
       result: {
-        outcome: "completed",
+        outcome: "completed" as const,
         closed: true,
         exitCode: 0,
         text: JSON.stringify({
@@ -509,30 +506,29 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
       },
       step: {
         id: "plan-route-1",
-        kind: "planning",
-        status: "completed",
+        kind: "planning" as const,
+        status: "completed" as const,
         text: "",
         exitCode: 0,
         truncated: false,
       },
       report: null,
     }));
-    await engine.planRoute(live3, f.root, proposal);
-    expect(engine.worker).toHaveBeenCalledTimes(1);
-    expect(
-      (live3 as { planned?: { tasks: { id: string }[] } }).planned?.tasks.map(
-        (t) => t.id,
-      ),
-    ).toEqual(["touch-dirty"]);
+    runner.worker = workerSpy as typeof runner.worker;
+    await planner.planRoute(live3, f.root, proposal);
+    expect(workerSpy).toHaveBeenCalledTimes(1);
+    expect(live3.routing.planned?.tasks.map((t) => t.id)).toEqual([
+      "touch-dirty",
+    ]);
 
     // Case 4: git check-ignore runs against `integration` (not this.cwd) and fails
     // closed when git check-ignore exits with an error code (non-0, non-1).
     const nonGitDir = join(f.c.stateHome, "not-a-git-worktree");
     mkdirSync(nonGitDir, { recursive: true });
     const live4 = makeLive();
-    engine.worker = vi.fn(async () => ({
+    workerSpy = vi.fn(async () => ({
       result: {
-        outcome: "completed",
+        outcome: "completed" as const,
         closed: true,
         exitCode: 0,
         text: JSON.stringify({
@@ -553,21 +549,22 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
       },
       step: {
         id: "plan-route-1",
-        kind: "planning",
-        status: "completed",
+        kind: "planning" as const,
+        status: "completed" as const,
         text: "",
         exitCode: 0,
         truncated: false,
       },
       report: null,
     }));
+    runner.worker = workerSpy as typeof runner.worker;
     await expect(
-      engine.planRoute(live4, nonGitDir, proposal),
+      planner.planRoute(live4, nonGitDir, proposal),
     ).rejects.toMatchObject({
       code: "unavailable",
       detail: expect.stringMatching(/git check-ignore/i),
     });
-    expect(engine.worker).toHaveBeenCalledTimes(1);
+    expect(workerSpy).toHaveBeenCalledTimes(1);
   } finally {
     f.close();
   }

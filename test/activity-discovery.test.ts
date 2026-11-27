@@ -32,7 +32,7 @@ import { selfMark } from "../src/service/liveness.ts";
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { hash } from "../src/service/private-files.ts";
 import { Workbench } from "../src/service/workbench.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import { createWorkflowStack } from "./helpers/workflow-stack.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -667,19 +667,17 @@ it("owner original maps distinguish queue, execution, recovery, Stop and settlem
     run: { id: randomUUID(), epoch, phase: "recovering", status: "running" },
     abort: new AbortController(),
   };
-  const flows = {
-    active: new Map([[live.run.id, live]]),
+  const { workflows, store } = createWorkflowStack({
+    cwd: root,
+    root,
     o: { coordination: { store: { root } } },
-  };
-  expect(Workflows.prototype.activity.call(flows as any)[0].phase).toBe(
-    "recovering",
-  );
+    active: new Map([[live.run.id, live as any]]),
+  });
+  expect(workflows.activity()[0].phase).toBe("recovering");
   live.abort.abort();
-  expect(Workflows.prototype.activity.call(flows as any)[0].phase).toBe(
-    "stopping",
-  );
-  flows.active.clear();
-  expect(Workflows.prototype.activity.call(flows as any)).toEqual([]);
+  expect(workflows.activity()[0].phase).toBe("stopping");
+  store.active.clear();
+  expect(workflows.activity()).toEqual([]);
 });
 
 it("R6: a live owner with a different Pi reader configuration cannot redirect terminal history", async () => {

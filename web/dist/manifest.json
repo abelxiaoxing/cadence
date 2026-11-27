@@ -1,8 +1,8 @@
 {
   "schema": "cadence-web-assets/1",
-  "sourceHash": "3c7df1ea828dc3881c66e43b8159a10f08f1a103440919df24ae3b6e307f6c00",
+  "sourceHash": "5205186ff8426bfa50ad92e7581b22c9a94934c073958ff2cb601b586decb3c1",
   "contractHash": "8073eb17cb754b420f987393d0b6924dde0cb8c4eba3e83a2a596fae90c10620",
-  "buildId": "255980db4b458f398a50f0b2d36b0776500f2a5f46e0346e74d7fb29390eee87",
+  "buildId": "d9b3febcfc906f5b6c6d623e97d4efdba65840d2b49412eb87fd91526ae81a95",
   "assets": [
     {
       "name": "assets/app.webmanifest",
@@ -23,8 +23,8 @@
     },
     {
       "name": "assets/cadence.css",
-      "bytes": 236607,
-      "sha256": "9ac8589cbc4f21a28eb6117146584d5a78f05bedc18b6a43697e0e36fb7f58de",
+      "bytes": 233217,
+      "sha256": "d188ed46324029ca3391cb58f27356c71b4b2a5136b9cc9cb6903adb0d786c2c",
       "references": [
         "assets/KaTeX_AMS-Regular.ttf",
         "assets/KaTeX_AMS-Regular.woff",
@@ -90,8 +90,8 @@
     },
     {
       "name": "assets/cadence.js",
-      "bytes": 699506,
-      "sha256": "8f906781c1925a5ca30324a65285b13759854681591443b5b73b2b0f4715ce5c",
+      "bytes": 729124,
+      "sha256": "c45387078f0e9f5044798bd6053e8ba60f440306fdf709fdb48c758e1ab5007b",
       "references": [
         "assets/markdown.js",
         "assets/react.js",
@@ -538,7 +538,7 @@
     {
       "name": "index.html",
       "bytes": 1963,
-      "sha256": "2cc7bace71e63c7e430747b5a0eb5489e721318add0bfb1cd9c449445bee9dbf",
+      "sha256": "b1607c31c0eef3a1841c2a36bf618efd93c075ce987befd52ebfbe29f7656522",
       "references": [
         "assets/app.webmanifest",
         "assets/apple-touch-icon.png",

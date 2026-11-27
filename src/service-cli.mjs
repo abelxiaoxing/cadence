@@ -6,7 +6,7 @@ import { spawn as spawn3 } from "node:child_process";
 import { mkdirSync as mkdirSync6 } from "node:fs";
 import { request } from "node:http";
 import { homedir as homedir7 } from "node:os";
-import { dirname as dirname14, join as join22, resolve as resolve8 } from "node:path";
+import { dirname as dirname15, join as join22, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/install-config.mjs
@@ -5424,13 +5424,465 @@ function strayTemporaries(directory2) {
   return entries2(directory2).filter((name) => /^pending-[0-9a-f-]{36}\.json$/.test(name)).map((name) => join10(directory2, name));
 }
 
+// src/service/repository-coordination.ts
+import { randomUUID as randomUUID7 } from "node:crypto";
+import { lstatSync as lstatSync8, opendirSync as opendirSync4, rmdirSync } from "node:fs";
+import { dirname as dirname9, isAbsolute as isAbsolute7, join as join11 } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+// src/service/workflow-git.ts
+var NAMES_BYTES = 64 * 1024 * 1024;
+var HASH_BYTES = 64 * 1024 * 1024;
+var CHUNK = 1024 * 1024;
+
+class WorkflowRefusal extends ContractError {
+  detail;
+  constructor(code2, detail) {
+    super(code2);
+    this.detail = detail;
+  }
+}
+var DIRECTORY_HASH_BYTES = 1024 * 1024;
+
+// src/service/repository-coordination.ts
+var POLL_MS = 50;
+var POLL_MAX_MS = 500;
+var turns = new Map;
+async function localTurn(repository, signal) {
+  const previous = turns.get(repository) ?? Promise.resolve();
+  let leave;
+  const mine = new Promise((resolve6) => {
+    leave = resolve6;
+  });
+  const tail = previous.then(() => mine);
+  turns.set(repository, tail);
+  tail.then(() => {
+    if (turns.get(repository) === tail)
+      turns.delete(repository);
+  });
+  let abort;
+  const aborted = new Promise((resolve6) => {
+    abort = () => resolve6("aborted");
+  });
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    if (await Promise.race([previous, aborted]) === "aborted") {
+      previous.then(leave);
+      throw new ContractError("stale");
+    }
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+  return leave;
+}
+function decode2(value) {
+  const o = closed(value, [
+    "schema",
+    "kind",
+    "resource",
+    "root",
+    "epoch",
+    "run",
+    "token",
+    "identity",
+    "holder"
+  ]);
+  if (o.schema !== "cadence-delivery-resource/1" || !["mutation", "workspace"].includes(String(o.kind)))
+    throw new ContractError("corrupt-selected");
+  for (const path2 of [o.resource, o.root])
+    if (typeof path2 !== "string" || !isAbsolute7(path2) || path2.includes("\x00"))
+      throw new ContractError("corrupt-selected");
+  const h = closed(o.holder, ["pid", "host", "boot", "started"]);
+  if (!Number.isSafeInteger(h.pid) || Number(h.pid) < 1 || typeof h.host !== "string" || ![h.boot, h.started].every((x) => x === null || typeof x === "string"))
+    throw new ContractError("corrupt-selected");
+  return {
+    schema: "cadence-delivery-resource/1",
+    kind: o.kind,
+    resource: text(o.resource, 4096, true),
+    root: text(o.root, 4096, true),
+    epoch: decodeId(o.epoch),
+    run: decodeId(o.run),
+    token: decodeId(o.token),
+    identity: o.identity === null ? null : decodeHash(o.identity),
+    holder: h
+  };
+}
+var directory2 = (files) => join11(files.namespace, "delivery-resources-v1");
+var resourcePath = (files, row) => join11(directory2(files), row.kind, `${hash(row.resource)}.json`);
+var ownerDirectory = (files, root, epoch) => join11(directory2(files), "owners", hash(root), decodeId(epoch));
+var indexPath = (files, row) => join11(ownerDirectory(files, row.root, row.epoch), `${row.kind}-${hash(row.resource)}.json`);
+function worktreeIdentity(path2) {
+  const root = lstatSync8(path2), marker = lstatSync8(join11(path2, ".git"));
+  if (!root.isDirectory() || root.isSymbolicLink() || !marker.isFile() || marker.nlink !== 1 || marker.size > 8192)
+    throw new ContractError("stale");
+  const body = readBounded(join11(path2, ".git"), 8192);
+  const after = lstatSync8(join11(path2, ".git")), afterRoot = lstatSync8(path2);
+  if (!body || after.dev !== marker.dev || after.ino !== marker.ino || after.ctimeMs !== marker.ctimeMs || after.size !== marker.size || afterRoot.dev !== root.dev || afterRoot.ino !== root.ino)
+    throw new ContractError("stale");
+  return hash(encoded([
+    root.dev,
+    root.ino,
+    marker.dev,
+    marker.ino,
+    body.toString("utf8")
+  ]));
+}
+
+class RepositoryCoordination {
+  c;
+  root;
+  epoch;
+  run;
+  assertOwner;
+  fault;
+  owned = new Map;
+  constructor(c, root, epoch, run, assertOwner, fault) {
+    this.c = c;
+    this.root = root;
+    this.epoch = epoch;
+    this.run = run;
+    this.assertOwner = assertOwner;
+    this.fault = fault;
+  }
+  write(operation) {
+    try {
+      return operation();
+    } catch (error) {
+      this.fault();
+      throw error;
+    }
+  }
+  reserve(kind, resource) {
+    this.assertOwner();
+    const row = {
+      schema: "cadence-delivery-resource/1",
+      kind,
+      resource,
+      root: this.root,
+      epoch: this.epoch,
+      run: this.run,
+      token: randomUUID7(),
+      identity: null,
+      holder: selfMark()
+    };
+    const target = resourcePath(this.c.files, row);
+    if (this.c.files.read(target))
+      return null;
+    const index = this.write(() => this.c.files.create(indexPath(this.c.files, row), encoded(row)));
+    let file;
+    try {
+      file = this.c.files.create(target, encoded(row));
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+        const idxPath = indexPath(this.c.files, row);
+        this.write(() => this.c.files.remove(idxPath, index));
+        pruneEmpty(dirname9(idxPath));
+        return null;
+      }
+      this.fault();
+      throw error;
+    }
+    const held = { row, file, index };
+    this.owned.set(row.token, held);
+    return held;
+  }
+  async mutate(repository, signal, operation, settled) {
+    this.assertOwner();
+    if (signal.aborted)
+      throw new ContractError("stale");
+    const leave = await localTurn(repository, signal);
+    try {
+      let held;
+      for (let wait = POLL_MS;; wait = Math.min(wait * 2, POLL_MAX_MS)) {
+        this.assertOwner();
+        if (signal.aborted)
+          throw new ContractError("stale");
+        held = this.reserve("mutation", repository);
+        if (held)
+          break;
+        this.assertWaitable(repository);
+        await delay(wait, undefined, { signal });
+      }
+      try {
+        return await operation();
+      } finally {
+        if (settled())
+          this.release(held.row.token);
+      }
+    } finally {
+      leave();
+    }
+  }
+  assertWaitable(repository) {
+    let snapshot;
+    let holder;
+    try {
+      snapshot = this.c.files.read(resourcePath(this.c.files, { kind: "mutation", resource: repository }));
+      if (!snapshot)
+        return;
+      holder = decode2(json(snapshot)).holder;
+    } catch {
+      throw new WorkflowRefusal("conflict", "The repository's Git lease is held by a record that cannot be read. Run `cadence doctor`; nothing was changed.");
+    }
+    const who = `process ${holder.pid} on ${holder.host}`;
+    const state = holderState(holder, stampTime(snapshot.stamp)).state;
+    const self = selfMark();
+    if (state === "live" && holder.pid === self.pid && (holder.started ?? null) === (self.started ?? null))
+      throw new WorkflowRefusal("conflict", "An earlier Git operation of this owner did not settle, so its repository lease is kept until the owner restarts. Nothing was changed.");
+    if (state !== "live")
+      throw new WorkflowRefusal("conflict", `The repository's Git lease belongs to ${who}, which is ${state === "dead" ? "no longer running" : "not observable from here"}. Start that project's Cadence owner so it can settle its own state, or run \`cadence doctor --fix\`; nothing was changed.`);
+  }
+  reserveWorkspace(path2) {
+    const held = this.reserve("workspace", path2);
+    if (!held)
+      throw new ContractError("conflict");
+    return held.row.token;
+  }
+  confirmWorkspace(token) {
+    const held = this.require(token);
+    held.row = { ...held.row, identity: worktreeIdentity(held.row.resource) };
+    this.write(() => this.c.files.create(join11(this.c.directory, "workflows-v1", "runs", this.run, "ownership", `${token}.json`), encoded({ ...held.row, schema: "cadence-workspace-observation/1" })));
+  }
+  assertWorkspace(token) {
+    this.assertOwner();
+    const held = this.require(token);
+    this.c.files.assert(resourcePath(this.c.files, held.row), held.file);
+    if (!held.row.identity || worktreeIdentity(held.row.resource) !== held.row.identity)
+      throw new ContractError("stale");
+  }
+  require(token) {
+    const held = this.owned.get(token);
+    if (!held)
+      throw new ContractError("stale");
+    return held;
+  }
+  release(token) {
+    const held = this.require(token);
+    const index = indexPath(this.c.files, held.row);
+    this.write(() => {
+      this.assertOwner();
+      this.c.files.remove(resourcePath(this.c.files, held.row), held.file);
+      this.c.files.remove(index, held.index);
+    });
+    this.owned.delete(token);
+    pruneEmpty(dirname9(index));
+  }
+  finish() {
+    for (const held of [...this.owned.values()])
+      if (held.row.kind === "workspace")
+        this.release(held.row.token);
+  }
+}
+function recoverDeliveryResources(files, root, epoch, options = {}) {
+  const home = ownerDirectory(files, root, epoch);
+  if (!files.directory(home))
+    return 0;
+  const dir = openDirIfPresent(home);
+  if (!dir)
+    return 0;
+  const actions = [];
+  let count = 0;
+  const read = (path2) => {
+    try {
+      const snapshot = files.read(path2);
+      if (!snapshot)
+        return { snapshot, row: undefined, broken: false };
+      try {
+        return { snapshot, row: decode2(json(snapshot)), broken: false };
+      } catch {
+        return { snapshot, row: undefined, broken: true };
+      }
+    } catch {
+      return { snapshot: undefined, row: undefined, broken: true };
+    }
+  };
+  const archive = (path2) => {
+    if (!options.archive)
+      throw new ContractError("corrupt-selected");
+    options.archive(path2);
+  };
+  try {
+    for (let entry = dir.readSync();entry; entry = dir.readSync()) {
+      count++;
+      const match = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u.exec(entry.name);
+      const path2 = join11(home, entry.name);
+      if (!match) {
+        if (!options.takeOver)
+          throw new ContractError("corrupt-selected");
+        actions.push(() => archive(path2));
+        continue;
+      }
+      const [, kind, key] = match;
+      const index = read(path2), target = join11(directory2(files), kind, `${key}.json`), shared = read(target);
+      const matches = (row) => row.kind === kind && hash(row.resource) === key && row.root === root && row.epoch === epoch;
+      const ownerMatches = (row) => !options.expectedOwner || Object.entries(options.expectedOwner).every(([key2, value]) => value == null || row.holder[key2] === value);
+      const badIndex = index.broken || !index.row || !matches(index.row) || !ownerMatches(index.row);
+      const unverifiedShared = !options.expectedOwner && badIndex && !!shared.row && !!shared.snapshot && matches(shared.row) && holderState(shared.row.holder, stampTime(shared.snapshot.stamp)).state !== "dead";
+      const badShared = shared.broken || unverifiedShared || shared.row && (shared.row.kind !== kind || hash(shared.row.resource) !== key || matches(shared.row) && (!ownerMatches(shared.row) || index.row && !badIndex && index.row.token === shared.row.token && encoded(index.row.holder) !== encoded(shared.row.holder)));
+      if (badShared && !options.takeOver)
+        throw new ContractError("corrupt-selected");
+      actions.push(() => {
+        if (badShared)
+          archive(target);
+        else if (shared.row && shared.snapshot && matches(shared.row) && (!index.row || badIndex || index.row.token === shared.row.token)) {
+          files.remove(target, shared.snapshot);
+        }
+        if (badIndex)
+          archive(path2);
+        else if (index.snapshot)
+          files.remove(path2, index.snapshot);
+      });
+    }
+  } finally {
+    dir.closeSync();
+  }
+  if (!options.inspect) {
+    for (const action of actions)
+      action();
+    pruneEmpty(home);
+    pruneEmpty(dirname9(home));
+  }
+  return count;
+}
+function openDirIfPresent(path2) {
+  try {
+    return opendirSync4(path2);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"))
+      return null;
+    throw error;
+  }
+}
+function pruneEmpty(path2) {
+  try {
+    rmdirSync(path2);
+  } catch {}
+}
+function projectDeliveryResourceEpochs(files, root) {
+  const projectOwners = join11(directory2(files), "owners", hash(root));
+  if (!files.directory(projectOwners))
+    return [];
+  const out = [];
+  const dir = openDirIfPresent(projectOwners);
+  if (!dir)
+    return [];
+  try {
+    for (let entry = dir.readSync();entry; entry = dir.readSync()) {
+      const epochDir = join11(projectOwners, entry.name);
+      if (!files.directory(epochDir))
+        continue;
+      let epoch;
+      try {
+        epoch = decodeId(entry.name);
+      } catch {
+        continue;
+      }
+      const holders = [];
+      const pids = [];
+      const marks = [];
+      let corrupt = false;
+      let count = 0;
+      const sub = openDirIfPresent(epochDir);
+      if (!sub)
+        continue;
+      try {
+        for (let file = sub.readSync();file; file = sub.readSync()) {
+          const full = join11(epochDir, file.name);
+          const match = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u.exec(file.name);
+          if (!match) {
+            count++;
+            corrupt = true;
+            continue;
+          }
+          const [, kind, key] = match;
+          try {
+            const snapshot = files.read(full);
+            if (!snapshot)
+              continue;
+            count++;
+            const row = decode2(json(snapshot));
+            if (row.kind !== kind || hash(row.resource) !== key || row.root !== root || row.epoch !== epoch) {
+              corrupt = true;
+              continue;
+            }
+            holders.push(holderState(row.holder, stampTime(snapshot.stamp)));
+            marks.push(row.holder);
+            if (!pids.includes(row.holder.pid))
+              pids.push(row.holder.pid);
+          } catch {
+            count++;
+            corrupt = true;
+          }
+        }
+      } finally {
+        sub.closeSync();
+      }
+      if (count > 0)
+        out.push({ epoch, holders, pids, marks, corrupt, count });
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return out;
+}
+function deliveryResourceRoots(files) {
+  const ownersRoot = join11(directory2(files), "owners");
+  if (!files.directory(ownersRoot))
+    return [];
+  const roots = new Set;
+  const top = openDirIfPresent(ownersRoot);
+  if (!top)
+    return [];
+  try {
+    for (let proj = top.readSync();proj; proj = top.readSync()) {
+      if (!/^[a-f0-9]{64}$/u.test(proj.name))
+        continue;
+      const projDir = join11(ownersRoot, proj.name);
+      if (!files.directory(projDir))
+        continue;
+      const epochs = openDirIfPresent(projDir);
+      if (!epochs)
+        continue;
+      try {
+        for (let ep = epochs.readSync();ep; ep = epochs.readSync()) {
+          const epDir = join11(projDir, ep.name);
+          if (!files.directory(epDir))
+            continue;
+          const entries3 = openDirIfPresent(epDir);
+          if (!entries3)
+            continue;
+          try {
+            for (let f = entries3.readSync();f; f = entries3.readSync()) {
+              try {
+                const snapshot = files.read(join11(epDir, f.name));
+                if (!snapshot)
+                  continue;
+                const row = decode2(json(snapshot));
+                if (hash(row.root) === proj.name)
+                  roots.add(row.root);
+              } catch {}
+            }
+          } finally {
+            entries3.closeSync();
+          }
+        }
+      } finally {
+        epochs.closeSync();
+      }
+    }
+  } finally {
+    top.closeSync();
+  }
+  return [...roots];
+}
+
 // src/service/runtime.ts
 import { homedir as homedir4 } from "node:os";
-import { dirname as dirname9, isAbsolute as isAbsolute7, join as join11, resolve as resolve6 } from "node:path";
+import { dirname as dirname10, isAbsolute as isAbsolute8, join as join12, resolve as resolve6 } from "node:path";
 var STARTUP_INPUT_BYTES = 16 * 1024;
 function absolute(value) {
   const result = text(value, 4096, true);
-  if (!isAbsolute7(result))
+  if (!isAbsolute8(result))
     throw new ContractError("invalid");
   return result;
 }
@@ -5504,7 +5956,7 @@ function hostEnvironment(ambient) {
   return result;
 }
 function defaultAgentDir(ambient) {
-  return resolve6(ambient.PI_CODING_AGENT_DIR ?? join11(ambient.HOME ?? ambient.USERPROFILE ?? homedir4(), ".pi", "agent"));
+  return resolve6(ambient.PI_CODING_AGENT_DIR ?? join12(ambient.HOME ?? ambient.USERPROFILE ?? homedir4(), ".pi", "agent"));
 }
 function selectStart(options, ambient) {
   const workspace = resolveWorkspace(options.workspace), c = new ServiceCoordination(workspace.root, options.stateHome);
@@ -5514,7 +5966,7 @@ function selectStart(options, ambient) {
     throw new ContractError("invalid");
   let fromFile;
   if (options.config) {
-    const path2 = resolve6(options.config), f = new PrivateFiles(dirname9(path2));
+    const path2 = resolve6(options.config), f = new PrivateFiles(dirname10(path2));
     const bytes = f.read(path2);
     if (!bytes)
       throw new ContractError("corrupt-selected");
@@ -5675,10 +6127,10 @@ import { join as join14 } from "node:path";
 
 // src/service/process-ledger.ts
 import { rmSync as rmSync3 } from "node:fs";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 var LEDGER_BYTES = 64 * 1024;
 var LEDGER_WORKERS = 512;
-function decode2(value) {
+function decode3(value) {
   const o = closed(value, ["schema", "epoch", "boot", "restart", "workers"]);
   return {
     schema: literal(o.schema, "cadence-process-ledger/1"),
@@ -5700,15 +6152,15 @@ class ProcessLedger {
   directory;
   constructor(files) {
     this.files = files;
-    this.directory = join12(files.namespace, "process-ledger-v1");
+    this.directory = join13(files.namespace, "process-ledger-v1");
   }
   path(epoch) {
-    return join12(this.directory, `${decodeId(epoch)}.json`);
+    return join13(this.directory, `${decodeId(epoch)}.json`);
   }
   file(epoch) {
     try {
       const snapshot = this.files.read(this.path(epoch), LEDGER_BYTES);
-      return snapshot ? decode2(json(snapshot, LEDGER_BYTES)) : null;
+      return snapshot ? decode3(json(snapshot, LEDGER_BYTES)) : null;
     } catch {
       return null;
     }
@@ -5789,317 +6241,6 @@ class LiveLedger {
     this.ledger.remove(this.epoch);
     this.snapshot = undefined;
   }
-}
-
-// src/service/repository-coordination.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
-import { lstatSync as lstatSync8, opendirSync as opendirSync4 } from "node:fs";
-import { isAbsolute as isAbsolute8, join as join13 } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-
-// src/service/workflow-git.ts
-var NAMES_BYTES = 64 * 1024 * 1024;
-var HASH_BYTES = 64 * 1024 * 1024;
-var CHUNK = 1024 * 1024;
-
-class WorkflowRefusal extends ContractError {
-  detail;
-  constructor(code2, detail) {
-    super(code2);
-    this.detail = detail;
-  }
-}
-var DIRECTORY_HASH_BYTES = 1024 * 1024;
-
-// src/service/repository-coordination.ts
-var POLL_MS = 50;
-var POLL_MAX_MS = 500;
-var turns = new Map;
-async function localTurn(repository, signal) {
-  const previous = turns.get(repository) ?? Promise.resolve();
-  let leave;
-  const mine = new Promise((resolve7) => {
-    leave = resolve7;
-  });
-  const tail = previous.then(() => mine);
-  turns.set(repository, tail);
-  tail.then(() => {
-    if (turns.get(repository) === tail)
-      turns.delete(repository);
-  });
-  let abort;
-  const aborted = new Promise((resolve7) => {
-    abort = () => resolve7("aborted");
-  });
-  signal.addEventListener("abort", abort, { once: true });
-  try {
-    if (await Promise.race([previous, aborted]) === "aborted") {
-      previous.then(leave);
-      throw new ContractError("stale");
-    }
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-  return leave;
-}
-function decode3(value) {
-  const o = closed(value, [
-    "schema",
-    "kind",
-    "resource",
-    "root",
-    "epoch",
-    "run",
-    "token",
-    "identity",
-    "holder"
-  ]);
-  if (o.schema !== "cadence-delivery-resource/1" || !["mutation", "workspace"].includes(String(o.kind)))
-    throw new ContractError("corrupt-selected");
-  for (const path2 of [o.resource, o.root])
-    if (typeof path2 !== "string" || !isAbsolute8(path2) || path2.includes("\x00"))
-      throw new ContractError("corrupt-selected");
-  const h = closed(o.holder, ["pid", "host", "boot", "started"]);
-  if (!Number.isSafeInteger(h.pid) || Number(h.pid) < 1 || typeof h.host !== "string" || ![h.boot, h.started].every((x) => x === null || typeof x === "string"))
-    throw new ContractError("corrupt-selected");
-  return {
-    schema: "cadence-delivery-resource/1",
-    kind: o.kind,
-    resource: text(o.resource, 4096, true),
-    root: text(o.root, 4096, true),
-    epoch: decodeId(o.epoch),
-    run: decodeId(o.run),
-    token: decodeId(o.token),
-    identity: o.identity === null ? null : decodeHash(o.identity),
-    holder: h
-  };
-}
-var directory2 = (files) => join13(files.namespace, "delivery-resources-v1");
-var resourcePath = (files, row) => join13(directory2(files), row.kind, `${hash(row.resource)}.json`);
-var ownerDirectory = (files, root, epoch) => join13(directory2(files), "owners", hash(root), decodeId(epoch));
-var indexPath = (files, row) => join13(ownerDirectory(files, row.root, row.epoch), `${row.kind}-${hash(row.resource)}.json`);
-function worktreeIdentity(path2) {
-  const root = lstatSync8(path2), marker = lstatSync8(join13(path2, ".git"));
-  if (!root.isDirectory() || root.isSymbolicLink() || !marker.isFile() || marker.nlink !== 1 || marker.size > 8192)
-    throw new ContractError("stale");
-  const body = readBounded(join13(path2, ".git"), 8192);
-  const after = lstatSync8(join13(path2, ".git")), afterRoot = lstatSync8(path2);
-  if (!body || after.dev !== marker.dev || after.ino !== marker.ino || after.ctimeMs !== marker.ctimeMs || after.size !== marker.size || afterRoot.dev !== root.dev || afterRoot.ino !== root.ino)
-    throw new ContractError("stale");
-  return hash(encoded([
-    root.dev,
-    root.ino,
-    marker.dev,
-    marker.ino,
-    body.toString("utf8")
-  ]));
-}
-
-class RepositoryCoordination {
-  c;
-  root;
-  epoch;
-  run;
-  assertOwner;
-  fault;
-  owned = new Map;
-  constructor(c, root, epoch, run, assertOwner, fault) {
-    this.c = c;
-    this.root = root;
-    this.epoch = epoch;
-    this.run = run;
-    this.assertOwner = assertOwner;
-    this.fault = fault;
-  }
-  write(operation) {
-    try {
-      return operation();
-    } catch (error) {
-      this.fault();
-      throw error;
-    }
-  }
-  reserve(kind, resource) {
-    this.assertOwner();
-    const row = {
-      schema: "cadence-delivery-resource/1",
-      kind,
-      resource,
-      root: this.root,
-      epoch: this.epoch,
-      run: this.run,
-      token: randomUUID7(),
-      identity: null,
-      holder: selfMark()
-    };
-    const target = resourcePath(this.c.files, row);
-    if (this.c.files.read(target))
-      return null;
-    const index = this.write(() => this.c.files.create(indexPath(this.c.files, row), encoded(row)));
-    let file;
-    try {
-      file = this.c.files.create(target, encoded(row));
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        this.write(() => this.c.files.remove(indexPath(this.c.files, row), index));
-        return null;
-      }
-      this.fault();
-      throw error;
-    }
-    const held = { row, file, index };
-    this.owned.set(row.token, held);
-    return held;
-  }
-  async mutate(repository, signal, operation, settled) {
-    this.assertOwner();
-    if (signal.aborted)
-      throw new ContractError("stale");
-    const leave = await localTurn(repository, signal);
-    try {
-      let held;
-      for (let wait = POLL_MS;; wait = Math.min(wait * 2, POLL_MAX_MS)) {
-        this.assertOwner();
-        if (signal.aborted)
-          throw new ContractError("stale");
-        held = this.reserve("mutation", repository);
-        if (held)
-          break;
-        this.assertWaitable(repository);
-        await delay(wait, undefined, { signal });
-      }
-      try {
-        return await operation();
-      } finally {
-        if (settled())
-          this.release(held.row.token);
-      }
-    } finally {
-      leave();
-    }
-  }
-  assertWaitable(repository) {
-    let snapshot;
-    let holder;
-    try {
-      snapshot = this.c.files.read(resourcePath(this.c.files, { kind: "mutation", resource: repository }));
-      if (!snapshot)
-        return;
-      holder = decode3(json(snapshot)).holder;
-    } catch {
-      throw new WorkflowRefusal("conflict", "The repository's Git lease is held by a record that cannot be read. Run `cadence doctor`; nothing was changed.");
-    }
-    const who = `process ${holder.pid} on ${holder.host}`;
-    const state = holderState(holder, stampTime(snapshot.stamp)).state;
-    const self = selfMark();
-    if (state === "live" && holder.pid === self.pid && (holder.started ?? null) === (self.started ?? null))
-      throw new WorkflowRefusal("conflict", "An earlier Git operation of this owner did not settle, so its repository lease is kept until the owner restarts. Nothing was changed.");
-    if (state !== "live")
-      throw new WorkflowRefusal("conflict", `The repository's Git lease belongs to ${who}, which is ${state === "dead" ? "no longer running" : "not observable from here"}. Start that project's Cadence owner so it can settle its own state, or run \`cadence doctor --fix\`; nothing was changed.`);
-  }
-  reserveWorkspace(path2) {
-    const held = this.reserve("workspace", path2);
-    if (!held)
-      throw new ContractError("conflict");
-    return held.row.token;
-  }
-  confirmWorkspace(token) {
-    const held = this.require(token);
-    held.row = { ...held.row, identity: worktreeIdentity(held.row.resource) };
-    this.write(() => this.c.files.create(join13(this.c.directory, "workflows-v1", "runs", this.run, "ownership", `${token}.json`), encoded({ ...held.row, schema: "cadence-workspace-observation/1" })));
-  }
-  assertWorkspace(token) {
-    this.assertOwner();
-    const held = this.require(token);
-    this.c.files.assert(resourcePath(this.c.files, held.row), held.file);
-    if (!held.row.identity || worktreeIdentity(held.row.resource) !== held.row.identity)
-      throw new ContractError("stale");
-  }
-  require(token) {
-    const held = this.owned.get(token);
-    if (!held)
-      throw new ContractError("stale");
-    return held;
-  }
-  release(token) {
-    this.assertOwner();
-    const held = this.require(token);
-    this.write(() => {
-      this.c.files.remove(resourcePath(this.c.files, held.row), held.file);
-      this.c.files.remove(indexPath(this.c.files, held.row), held.index);
-    });
-    this.owned.delete(token);
-  }
-  finish() {
-    for (const held of [...this.owned.values()])
-      if (held.row.kind === "workspace")
-        this.release(held.row.token);
-  }
-}
-function recoverDeliveryResources(files, root, epoch, options = {}) {
-  const home = ownerDirectory(files, root, epoch);
-  if (!files.directory(home))
-    return 0;
-  const dir = opendirSync4(home);
-  const actions = [];
-  let count = 0;
-  const read = (path2) => {
-    try {
-      const snapshot = files.read(path2);
-      if (!snapshot)
-        return { snapshot, row: undefined, broken: false };
-      try {
-        return { snapshot, row: decode3(json(snapshot)), broken: false };
-      } catch {
-        return { snapshot, row: undefined, broken: true };
-      }
-    } catch {
-      return { snapshot: undefined, row: undefined, broken: true };
-    }
-  };
-  const archive = (path2) => {
-    if (!options.archive)
-      throw new ContractError("corrupt-selected");
-    options.archive(path2);
-  };
-  try {
-    for (let entry = dir.readSync();entry; entry = dir.readSync()) {
-      count++;
-      const match = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u.exec(entry.name);
-      const path2 = join13(home, entry.name);
-      if (!match) {
-        if (!options.takeOver)
-          throw new ContractError("corrupt-selected");
-        actions.push(() => archive(path2));
-        continue;
-      }
-      const [, kind, key] = match;
-      const index = read(path2), target = join13(directory2(files), kind, `${key}.json`), shared = read(target);
-      const matches = (row) => row.kind === kind && hash(row.resource) === key && row.root === root && row.epoch === epoch;
-      const ownerMatches = (row) => !options.expectedOwner || Object.entries(options.expectedOwner).every(([key2, value]) => value == null || row.holder[key2] === value);
-      const badIndex = index.broken || !index.row || !matches(index.row) || !ownerMatches(index.row);
-      const badShared = shared.broken || shared.row && (shared.row.kind !== kind || hash(shared.row.resource) !== key || matches(shared.row) && (!ownerMatches(shared.row) || index.row && !badIndex && index.row.token === shared.row.token && encoded(index.row.holder) !== encoded(shared.row.holder)));
-      if (badShared && !options.takeOver)
-        throw new ContractError("corrupt-selected");
-      actions.push(() => {
-        if (badShared)
-          archive(target);
-        else if (shared.row && shared.snapshot && matches(shared.row) && (!index.row || badIndex || index.row.token === shared.row.token)) {
-          files.remove(target, shared.snapshot);
-        }
-        if (badIndex)
-          archive(path2);
-        else if (index.snapshot)
-          files.remove(path2, index.snapshot);
-      });
-    }
-  } finally {
-    dir.closeSync();
-  }
-  if (!options.inspect)
-    for (const action of actions)
-      action();
-  return count;
 }
 
 // src/service/self-heal.ts
@@ -6376,15 +6517,16 @@ class RegistryHealer {
     }
   }
   async sweep(options = {}) {
-    let rows;
+    const roots = new Set;
     try {
-      rows = this.c.registryView()?.value.entries ?? [];
-    } catch {
-      return [];
-    }
+      for (const row of this.c.registryView()?.value.entries ?? [])
+        roots.add(row.root);
+    } catch {}
+    for (const root of deliveryResourceRoots(this.c.files))
+      roots.add(root);
     const out = [];
-    for (const row of rows)
-      out.push(await healProjectAt(this.c, row.root, {
+    for (const root of roots)
+      out.push(await healProjectAt(this.c, root, {
         ...options,
         responsive: undefined
       }));
@@ -6435,7 +6577,10 @@ function projectFiles(c, root) {
   };
 }
 function snapshotProject(c, p) {
-  const s = { temporaries: [] };
+  const s = {
+    temporaries: [],
+    deliveryEpochs: projectDeliveryResourceEpochs(c.files, p.root)
+  };
   s.registration = readFile(c.files, join14(p.service, "registration.json"), decodeRegistrationLenient);
   s.owner = readFile(c.files, join14(p.service, "owner.lock"), decodeOwnerLock);
   try {
@@ -6494,7 +6639,7 @@ async function healProjectAt(c, root, options = {}) {
   const p = projectFiles(c, root);
   const log = new RecoveryLog(c.files), ledger = new ProcessLedger(c.files);
   let s = snapshotProject(c, p);
-  if (!active(s) && !s.temporaries.length)
+  if (!active(s) && !s.temporaries.length && !s.deliveryEpochs.length)
     return { status: "clean" };
   let { holder, epoch, pid } = holders(s);
   let stoppedOwner = false;
@@ -6520,9 +6665,59 @@ async function healProjectAt(c, root, options = {}) {
         return { status: "blocked", reason: "owner-unresponsive", pid };
     }
   }
+  const extraEpochs = s.deliveryEpochs.filter((e) => e.epoch !== epoch && (e.corrupt || e.holders.length > 0)).map((extra) => {
+    const extraHolder = extra.corrupt ? { state: "unknown", reboot: false } : combine(extra.holders);
+    const extraPid = extra.pids[0] ?? null;
+    const uniformMark = !extra.corrupt && extra.marks.length > 0 && extra.marks.every((m) => encoded(m) === encoded(extra.marks[0])) ? extra.marks[0] : undefined;
+    return { extra, holder: extraHolder, pid: extraPid, uniformMark };
+  });
+  for (const {
+    extra,
+    holder: extraHolder,
+    pid: extraPid,
+    uniformMark
+  } of extraEpochs) {
+    if (extraHolder.state === "live") {
+      if (!options.responsive || await options.responsive())
+        return { status: "live" };
+      const ours = !!uniformMark?.started;
+      if (!options.stopUnresponsive || !ours || options.inspect || extraPid === null)
+        return {
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: extraPid
+        };
+      if (!await stopOwnerProcess(extraPid))
+        return {
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: extraPid
+        };
+      return healProjectAt(c, root, { ...options, stopUnresponsive: false });
+    }
+    if (!options.takeOver) {
+      if (extraHolder.state === "foreign")
+        return { status: "blocked", reason: "foreign-host", pid: extraPid };
+      if (extraHolder.state === "unknown")
+        return { status: "blocked", reason: "holder-unknown", pid: extraPid };
+    }
+  }
   const workers = takenOver ? { stopped: 0, running: 0 } : await stopWorkers(ledger, epoch, holder.reboot, !!options.inspect);
   if (workers.running)
     return { status: "blocked", reason: "workers-running", pid };
+  let extraStoppedWorkers = 0;
+  for (const { extra, holder: extraHolder, pid: extraPid } of extraEpochs) {
+    const extraTakenOver = !!options.takeOver && (extraHolder.state === "foreign" || extraHolder.state === "unknown");
+    const w = extraTakenOver ? { stopped: 0, running: 0 } : await stopWorkers(ledger, extra.epoch, extraHolder.reboot, !!options.inspect);
+    if (w.running)
+      return {
+        status: "blocked",
+        reason: "workers-running",
+        pid: extraPid ?? pid
+      };
+    extraStoppedWorkers += w.stopped;
+  }
+  const totalStoppedWorkers = workers.stopped + extraStoppedWorkers;
   const selectedOwner = [
     s.owner && s.owner !== "unreadable" ? s.owner.value : null,
     s.registration && s.registration !== "unreadable" ? s.registration.value : null,
@@ -6545,14 +6740,34 @@ async function healProjectAt(c, root, options = {}) {
       return { status: "blocked", reason: "holder-unknown", pid };
     }
   }
-  const restarted = epoch ? ledger.restartRequested(epoch) : false;
-  const cause = !active(s) ? "storage" : holder.reboot ? "reboot" : restarted ? "restart" : "crash";
+  for (const { extra, pid: extraPid, uniformMark } of extraEpochs) {
+    try {
+      recoverDeliveryResources(c.files, root, extra.epoch, {
+        inspect: true,
+        takeOver: options.takeOver,
+        expectedOwner: uniformMark
+      });
+    } catch {
+      return {
+        status: "blocked",
+        reason: "holder-unknown",
+        pid: extraPid ?? pid
+      };
+    }
+  }
+  const restarted = (epoch ? ledger.restartRequested(epoch) : false) || extraEpochs.some(({ extra }) => ledger.restartRequested(extra.epoch));
+  const decodableHolders = [
+    ...active(s) && pid !== null ? [holder] : [],
+    ...extraEpochs.filter(({ extra }) => !extra.corrupt).flatMap(({ extra }) => extra.holders)
+  ];
+  const allReboot = decodableHolders.length > 0 && decodableHolders.every((h) => h.reboot);
+  const cause = !active(s) && !extraEpochs.length ? "storage" : allReboot ? "reboot" : restarted ? "restart" : "crash";
   if (options.inspect)
-    return { status: "reclaimable", cause, workers: workers.stopped };
+    return { status: "reclaimable", cause, workers: totalStoppedWorkers };
   const actions = new Set;
   if (stoppedOwner)
     actions.add("stopped-owner");
-  if (workers.stopped)
+  if (totalStoppedWorkers)
     actions.add("stopped-workers");
   const archive = log.archive();
   if (epoch && recoverDeliveryResources(c.files, root, epoch, {
@@ -6561,6 +6776,14 @@ async function healProjectAt(c, root, options = {}) {
     archive: (path2) => archive.keep(path2)
   }))
     actions.add("released-locks");
+  for (const { extra, uniformMark } of extraEpochs) {
+    if (recoverDeliveryResources(c.files, root, extra.epoch, {
+      takeOver: options.takeOver,
+      expectedOwner: uniformMark,
+      archive: (path2) => archive.keep(path2)
+    }))
+      actions.add("released-locks");
+  }
   if (active(s)) {
     await waitForRegistry(c, () => reclaim(c, p, s, archive));
     actions.add("released-locks");
@@ -6575,14 +6798,18 @@ async function healProjectAt(c, root, options = {}) {
   }
   if (epoch)
     ledger.remove(epoch);
+  for (const { extra } of extraEpochs)
+    ledger.remove(extra.epoch);
+  if (!actions.size)
+    return { status: "clean" };
   return {
     status: "healed",
     event: log.record({
       scope: "project",
       path: root,
-      cause: actions.has("archived-state") && !active(s) ? "storage" : cause,
+      cause,
       actions: [...actions],
-      workers: workers.stopped,
+      workers: totalStoppedWorkers,
       archive: archive.used() ? archive.name : null
     })
   };
@@ -6935,6 +7162,8 @@ async function doctor(o) {
     for (const row of account.registryView()?.value.entries ?? [])
       roots.add(row.root);
   } catch {}
+  for (const root of deliveryResourceRoots(account.files))
+    roots.add(root);
   if (o.workspace) {
     try {
       roots.add(new ServiceCoordination(o.workspace, stateHome).store.root);
@@ -7061,7 +7290,7 @@ Cadence releases whatever the old project owner left behind automatically.
 
 // src/service/gateway-cli.ts
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname10, join as join16, resolve as resolve7 } from "node:path";
+import { dirname as dirname11, join as join16, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 async function gatewayMain(argv, hostUrl) {
   const operation = argv.shift();
@@ -7119,7 +7348,7 @@ async function gatewayMain(argv, hostUrl) {
       proxy: null
     });
     if (policyFile) {
-      const file = new PrivateFiles(dirname10(policyFile)).read(policyFile);
+      const file = new PrivateFiles(dirname11(policyFile)).read(policyFile);
       if (!file)
         throw new ContractError("invalid");
       policy = decodeHttpPolicy(json(file));
@@ -7141,7 +7370,7 @@ async function gatewayMain(argv, hostUrl) {
         throw new ContractError("conflict");
       result = status;
     } else
-      result = await launchHost(input, store, foreground, hostUrl, dirname10(dirname10(fileURLToPath(hostUrl))), env, network);
+      result = await launchHost(input, store, foreground, hostUrl, dirname11(dirname11(fileURLToPath(hostUrl))), env, network);
     if (!foreground && result && typeof result === "object" && "status" in result && result.status === "alive") {
       const reply = closed(await nativeCall(store, "token-link", true), [
         "link"
@@ -7183,7 +7412,7 @@ import {
   writeFileSync as writeFileSync4
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename as basename2, dirname as dirname11, isAbsolute as isAbsolute9, join as join17 } from "node:path";
+import { basename as basename2, dirname as dirname12, isAbsolute as isAbsolute9, join as join17 } from "node:path";
 var PACKAGE = "@abelxiaoxing/cadence";
 var VIEW_MS = 30000;
 var INSTALL_MS = 15 * 60000;
@@ -7226,7 +7455,7 @@ function writable(installation, modules, root) {
   if (installation.manager === "bun" && [".npmrc", "bunfig.toml", ".bunfig.toml"].some((name) => existsSync3(join17(installation.prefix, name))))
     return unsupported();
   try {
-    for (const path2 of [installation.prefix, modules, dirname11(root), root])
+    for (const path2 of [installation.prefix, modules, dirname12(root), root])
       accessSync(path2, constants4.W_OK);
     for (const name of [
       "package.json",
@@ -7267,7 +7496,7 @@ async function installation(s, commands) {
       return unsupported();
     }
   }
-  const localModules = dirname11(dirname11(s.root)), local = dirname11(localModules);
+  const localModules = dirname12(dirname12(s.root)), local = dirname12(localModules);
   const manifest = (() => {
     try {
       return JSON.parse(readFileSync3(join17(local, "package.json"), "utf8"));
@@ -7275,7 +7504,7 @@ async function installation(s, commands) {
       return;
     }
   })();
-  if (manifest?.name === "pi-extensions" || basename2(dirname11(local)) === ".pi" || basename2(local) === "npm" && existsSync3(join17(dirname11(local), "settings.json")))
+  if (manifest?.name === "pi-extensions" || basename2(dirname12(local)) === ".pi" || basename2(local) === "npm" && existsSync3(join17(dirname12(local), "settings.json")))
     return unsupported();
   const bun = await commands.bun(["pm", "ls", "--global"]);
   const bunPrefix = bun.status === 0 ? /^(\/[^\r\n]+) node_modules(?: \(\d+(?: installed)?\))?\r?$/.exec(bun.stdout.split(`
@@ -7289,7 +7518,7 @@ async function installation(s, commands) {
   }
   const npm = await commands.npm(["root", "--global"]);
   const modules = npm.status === 0 ? npm.stdout.trim() : "";
-  const prefix = dirname11(dirname11(modules));
+  const prefix = dirname12(dirname12(modules));
   if (isAbsolute9(modules) && modules === join17(prefix, "lib", "node_modules") && sameCopy(modules, s.root))
     return writable({ route: "npm", manager: "npm", prefix }, modules, s.root);
   if (basename2(localModules) !== "node_modules" || !sameCopy(localModules, s.root))
@@ -7381,7 +7610,7 @@ async function fetchVersions(i, versions, commands) {
 
 // src/service/launchd.ts
 import { rmSync as rmSync5 } from "node:fs";
-import { dirname as dirname12, join as join18 } from "node:path";
+import { dirname as dirname13, join as join18 } from "node:path";
 var LABEL = "com.abelxiaoxing.cadence";
 var MARKER2 = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- Generated by @abelxiaoxing/cadence`;
@@ -7411,7 +7640,7 @@ function buildPlist(u) {
     "\t</array>",
     ...u.workspace === null ? ["<!-- Cadence workbench gateway; no project workspace -->"] : [],
     "\t<key>WorkingDirectory</key>",
-    `	<string>${xml(u.workspace ?? dirname12(dirname12(u.cli)))}</string>`,
+    `	<string>${xml(u.workspace ?? dirname13(dirname13(u.cli)))}</string>`,
     "\t<key>EnvironmentVariables</key>",
     "\t<dict>",
     ...u.environment.flatMap(([k, v]) => [
@@ -7530,7 +7759,7 @@ function launchAgentStatus(s) {
 
 // src/service/login-run.ts
 import { rmSync as rmSync6 } from "node:fs";
-import { dirname as dirname13, isAbsolute as isAbsolute10, join as join19 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute10, join as join19 } from "node:path";
 var RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 var APPROVED_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 var RUN_VALUE = "Cadence";
@@ -7554,7 +7783,7 @@ function buildLauncher(u) {
     ...u.environment.length ? ['Set env = shell.Environment("Process")'] : [],
     ...u.environment.map(([k, v]) => `env(${literal2(k)}) = ${literal2(v)}`),
     ...u.workspace === null ? ["' Cadence workbench gateway; no project workspace"] : [],
-    `shell.CurrentDirectory = ${literal2(u.workspace ?? dirname13(dirname13(u.cli)))}`,
+    `shell.CurrentDirectory = ${literal2(u.workspace ?? dirname14(dirname14(u.cli)))}`,
     `shell.Run ${literal2(command)}, 0, False`,
     ""
   ].join(`\r
@@ -8716,7 +8945,7 @@ async function serverMain(argv, hostUrl) {
   }
   if (job2 === undefined !== (confirmedWork === undefined))
     throw new ContractError("invalid");
-  const s = hostSystem(dirname14(dirname14(fileURLToPath2(hostUrl))), ownerControl, {
+  const s = hostSystem(dirname15(dirname15(fileURLToPath2(hostUrl))), ownerControl, {
     scope,
     name
   });

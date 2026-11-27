@@ -19,14 +19,22 @@ type Rgba = readonly [number, number, number, number];
 
 const source = (name: string) =>
   readFileSync(new URL(`../../web/src/${name}`, import.meta.url), "utf8");
+function expandImports(name: string, seen = new Set<string>()): string[] {
+  if (seen.has(name)) return [];
+  seen.add(name);
+  const css = source(name);
+  const sheets: string[] = [];
+  for (const match of css.matchAll(/^@import\s+"\.\/([^"]+)";/gm)) {
+    sheets.push(...expandImports(match[1], seen));
+  }
+  sheets.push(css);
+  return sheets;
+}
 const SHEETS = [
-  "optical-tokens.css",
-  "reference.css",
-  "components/workspace/design.css",
-  "styles.css",
-  "timeline/timeline.css",
-  "components/rich/reading.css",
-].map(source);
+  ...expandImports("styles.css"),
+  source("timeline/timeline.css"),
+  source("components/rich/reading.css"),
+];
 const withoutComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 
 /** The `:root { … }` declarations of both sheets, later ones winning. */
@@ -43,7 +51,7 @@ function rootTokens(): Map<string, string> {
 const TOKENS = rootTokens();
 
 // Follow declarations of these specific component rules in stylesheet order
-// (reference.css is imported before styles.css's local preview overrides).
+// across the ordered domain stylesheets imported by styles.css.
 const selectorKey = (s: string) =>
   s
     .trim()
@@ -490,6 +498,28 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
         expect(key).not.toMatch(
           /\{ (background[^ ]*|backdrop-filter|border[^ ]*|box-shadow) \}$/,
         );
+    // Compact drawers stay flex containers (never reverted to display: block).
+    expect(declaration(wing, "display")).toBe("flex");
+    expect(
+      declarations.get(`@media (max-width: 768px) / ${wing} { display }`),
+    ).toBeUndefined();
+    expect(
+      declarations.get(`@media (max-width: 900px) / ${wing} { display }`),
+    ).toBeUndefined();
+    // Desktop sidebar toggles must stay visible (panel-toggle comes before navigation/inspector-toggle).
+    const orderedKeys = [...declarations.keys()];
+    expect(
+      orderedKeys.lastIndexOf(".navigation-toggle { display }"),
+    ).toBeGreaterThan(orderedKeys.lastIndexOf(".panel-toggle { display }"));
+    expect(declaration(".navigation-toggle", "display")).toBe("inline-flex");
+    expect(declaration(".inspector-toggle", "display")).toBe("inline-flex");
+    // Compact Markdown TOC stacks above content instead of being hidden.
+    expect(
+      declarations.get("@media (max-width: 900px) / .fp-toc { display }"),
+    ).toBeUndefined();
+    // Global search and sidebar filter inputs must not suppress base input:focus-visible outline.
+    expect(declarations.get(".gs-input-row input { outline }")).toBeUndefined();
+    expect(declarations.get(".lp-filter input { outline }")).toBeUndefined();
     const fallback = `@supports not (backdrop-filter: blur(1px)) / ${wing}`;
     const solid = ruleColor(fallback, "background-color", scheme);
     expect(solid[3]).toBe(1);
@@ -915,15 +945,15 @@ it("defines each scheme-dependent colour once, as a light-dark() pair", () => {
   expect(color("--bg", "dark")).toEqual([8, 10, 15, 1]);
   expect(color("--glass-surface", "light")).toEqual([255, 255, 255, 0.8]);
   expect(color("--glass-surface", "dark")).toEqual([16, 19, 26, 0.78]);
-  const [styles, reference] = SHEETS;
-  expect(styles).toContain("color-scheme: light dark;");
-  expect(styles).toMatch(
+  const [tokens, ...rest] = SHEETS;
+  expect(tokens).toContain("color-scheme: light dark;");
+  expect(tokens).toMatch(
     /:root\[data-theme="light"\] \{\n {2}color-scheme: light;/,
   );
-  expect(styles).toMatch(
+  expect(tokens).toMatch(
     /:root\[data-theme="dark"\] \{\n {2}color-scheme: dark;/,
   );
-  expect(reference).not.toContain("color-scheme");
+  for (const sheet of rest) expect(sheet).not.toContain("color-scheme");
 });
 
 it("writes rules against tokens, never a colour of one scheme", () => {

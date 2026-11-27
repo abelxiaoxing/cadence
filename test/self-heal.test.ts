@@ -25,6 +25,7 @@ import {
   processStart,
   selfMark,
 } from "../src/service/liveness.ts";
+import { hash } from "../src/service/private-files.ts";
 import { ProcessLedger } from "../src/service/process-ledger.ts";
 import { RecoveryLog } from "../src/service/recovery-log.ts";
 import {
@@ -378,4 +379,132 @@ it("the recovery log merges one recovery's steps and expires old archives", () =
   mkdirSync(old, { recursive: true, mode: 0o700 });
   log.prune();
   expect(existsSync(old)).toBe(false);
+});
+
+it("orphaned dead delivery resources under a stopped project are healed; live or foreign ones stay blocked", async () => {
+  const { c } = fixture();
+  const lease = c.acquire(config);
+  const deadEpoch = lease.registration.epoch;
+  lease.release();
+  expect(
+    JSON.parse(readFileSync(join(c.directory, "registration.json"), "utf8"))
+      .phase,
+  ).toBe("stopped");
+
+  const repo = join(c.store.root, ".git");
+  const repoKey = hash(repo);
+  const ownersDir = join(
+    c.files.namespace,
+    "delivery-resources-v1",
+    "owners",
+    hash(c.store.root),
+    deadEpoch,
+  );
+  const mutationDir = join(
+    c.files.namespace,
+    "delivery-resources-v1",
+    "mutation",
+  );
+  mkdirSync(ownersDir, { recursive: true, mode: 0o700 });
+  mkdirSync(mutationDir, { recursive: true, mode: 0o700 });
+  const writeRow = (
+    holder: {
+      pid: number;
+      host: string;
+      boot?: string | null;
+      started?: string | null;
+    },
+    epoch = deadEpoch,
+  ) => {
+    const row = JSON.stringify({
+      schema: "cadence-delivery-resource/1",
+      kind: "mutation",
+      resource: repo,
+      root: c.store.root,
+      epoch,
+      run: randomUUID(),
+      token: randomUUID(),
+      identity: null,
+      holder: {
+        pid: holder.pid,
+        host: holder.host,
+        boot: holder.boot ?? null,
+        started: holder.started ?? null,
+      },
+    });
+    const dir = join(
+      c.files.namespace,
+      "delivery-resources-v1",
+      "owners",
+      hash(c.store.root),
+      epoch,
+    );
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, `mutation-${repoKey}.json`), row, { mode: 0o600 });
+    writeFileSync(join(mutationDir, `${repoKey}.json`), row, { mode: 0o600 });
+  };
+
+  // Live holder is NEVER reclaimed: returns live when responsive/unprobed, blocked when unresponsive.
+  writeRow(selfMark());
+  expect(await healProject(c)).toEqual({ status: "live" });
+  expect(await healProject(c, { responsive: async () => false })).toMatchObject(
+    {
+      status: "blocked",
+      reason: "owner-unresponsive",
+      pid: process.pid,
+    },
+  );
+
+  // Corrupt index (kind mismatch) with a LIVE shared lock MUST stay blocked without takeOver.
+  const badRow = JSON.stringify({
+    schema: "cadence-delivery-resource/1",
+    kind: "workspace",
+    resource: repo,
+    root: c.store.root,
+    epoch: deadEpoch,
+    run: randomUUID(),
+    token: randomUUID(),
+    identity: null,
+    holder: { pid: 2147483646, host: hostname(), boot: null, started: null },
+  });
+  writeFileSync(join(ownersDir, `mutation-${repoKey}.json`), badRow, {
+    mode: 0o600,
+  });
+  expect(await healProject(c)).toMatchObject({
+    status: "blocked",
+    reason: "holder-unknown",
+  });
+  expect(existsSync(join(mutationDir, `${repoKey}.json`))).toBe(true);
+
+  // Foreign-host holder is NEVER reclaimed automatically.
+  writeRow({
+    pid: 1,
+    host: `${hostname()}-elsewhere`,
+    boot: null,
+    started: null,
+  });
+  expect(await healProject(c)).toMatchObject({
+    status: "blocked",
+    reason: "foreign-host",
+    pid: 1,
+  });
+
+  // Provably dead holder IS discovered and healed even though registration is stopped.
+  writeRow({ pid: 2147483646, host: hostname(), boot: null, started: null });
+  expect(await healProject(c, { inspect: true })).toMatchObject({
+    status: "reclaimable",
+    cause: "crash",
+  });
+  const healed = await healProject(c);
+  expect(healed).toMatchObject({
+    status: "healed",
+    event: {
+      scope: "project",
+      path: c.store.root,
+      actions: ["released-locks"],
+    },
+  });
+  expect(existsSync(join(mutationDir, `${repoKey}.json`))).toBe(false);
+  expect(existsSync(ownersDir)).toBe(false);
+  expect(await healProject(c)).toEqual({ status: "clean" });
 });

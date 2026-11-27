@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
+import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import { reviewReport, reviewVerdict } from "../src/service/workflow-report.ts";
 import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const issue = (
   id: string,
@@ -313,54 +315,48 @@ it("Stage 4 runs fast checks and code pre-review before heavy checks and passes 
     abort: new AbortController(),
     delivered: new Set<string>(),
     notes: [] as string[],
+    ...livePhases(),
     run: {
       id: randomUUID(),
       epoch: randomUUID(),
       steps: [] as unknown[],
       phase: "starting",
     },
+  } as unknown as Live;
+  const proposal = {
+    digest: "b".repeat(64),
+    plan: p,
+  } as unknown as WorkflowProposal;
+  const { workflows, store, runner, verifier, planner, knowledge } =
+    createWorkflowStack({
+      cwd: "/fixture",
+      root: "/fixture",
+      o: { secrets: () => [] },
+    });
+  store.save = () => {};
+  store.writePrivateReport = () => {
+    order.push("private-report");
   };
-  const proposal = { digest: "b".repeat(64), plan: p };
-  const owner = Object.assign(Object.create(Workflows.prototype), {
-    cwd: "/fixture",
-    save() {},
-    setup: async () => {},
-    runGate: async (
-      _live: unknown,
-      _cwd: string,
-      _p: unknown,
-      stage: string,
-      work: () => Promise<void>,
-    ) => {
-      order.push(`gate:${stage}`);
-      await work();
-    },
-    checks: async () => true,
-    assignments: async () => {
-      order.push("assignments");
-    },
-    learn: async () => {
-      order.push("learn");
-    },
-    writePrivateReport: () => {
-      order.push("private-report");
-    },
-    verifyAndRepair: async (
-      _live: unknown,
-      _cwd: string,
-      _p: unknown,
-      _git: boolean,
-      _docs: string[],
-      opts?: { tiers?: readonly string[]; preReview?: boolean },
-    ) => {
-      order.push(
-        opts?.preReview
-          ? `pre-review:${(opts.tiers ?? []).join(",")}`
-          : "final-verify:all",
-      );
-    },
-  });
-  await owner.implement(live, proposal);
+  runner.setup = async () => {};
+  runner.checks = async () => true;
+  verifier.runGate = async (_live, _cwd, _p, stage, work) => {
+    order.push(`gate:${stage}`);
+    return work();
+  };
+  planner.assignments = async () => {
+    order.push("assignments");
+  };
+  knowledge.learn = async () => {
+    order.push("learn");
+  };
+  verifier.verifyAndRepair = async (_live, _cwd, _p, _git, _docs, opts) => {
+    order.push(
+      opts?.preReview
+        ? `pre-review:${(opts.tiers ?? []).join(",")}`
+        : "final-verify:all",
+    );
+  };
+  await workflows.implement(live, proposal);
   expect(order).toEqual([
     "gate:baseline",
     "assignments",
@@ -375,29 +371,33 @@ it("settleAttempt allows check timeout recovery ONLY when POSIX process group is
   const runId = randomUUID();
   const makeStep = (id: string) => ({
     id,
-    kind: "check",
-    status: "timeout",
+    kind: "check" as const,
+    status: "timeout" as const,
     exitCode: null,
     text: "timed out",
+    truncated: false,
   });
   const makeOwner = (stepId: string, settled: boolean) => {
     const step = makeStep(stepId);
     const live = {
       abort: new AbortController(),
-      groupSettled: new Map([[stepId, settled]]),
+      ...livePhases({
+        verification: { groupSettled: new Map([[stepId, settled]]) },
+      }),
       run: { id: runId, steps: [step] },
-    };
-    const owner = Object.assign(Object.create(Workflows.prototype), {
+    } as unknown as Live;
+    const { store, runner, verifier } = createWorkflowStack({
+      cwd: "/tmp",
+      root: "/tmp",
       o: {
         owner: { state: "idle" },
         coordination: { files: { read: () => null } },
         secrets: () => [],
       },
-      path: (_id: string, rel: string) => `/tmp/${rel}`,
-      findStep: (_run: unknown, id: string) =>
-        id === stepId ? step : undefined,
     });
-    return { owner, live, step };
+    store.path = (_id: string, rel: string) => `/tmp/${rel}`;
+    store.findStep = (_run, id: string) => (id === stepId ? step : undefined);
+    return { runner, verifier, live, step };
   };
 
   // Unsettled process group -> timeout propagates directly (no AttemptFailure / no retry).
@@ -406,36 +406,38 @@ it("settleAttempt allows check timeout recovery ONLY when POSIX process group is
     outcome: "timeout",
     step: "check-unsettled",
   });
-  // Trigger real WorkflowFailure by calling owner.success with timeout RunResult.
+  // Trigger real WorkflowFailure by calling runner.success with timeout RunResult.
   const settledCase = makeOwner("check-settled", true);
   await expect(
-    unsettled.owner.settleAttempt(unsettled.live, "verification", async () => {
-      unsettled.owner.o.secrets = () => [];
-      unsettled.owner.success(
-        {
-          outcome: "timeout",
-          closed: true,
-          exitCode: null,
-          signal: "SIGKILL",
-          durationMs: 1000,
-          text: "timeout",
-          output: "hung",
-          truncated: false,
-        },
-        unsettled.step,
-      );
-    }),
+    unsettled.verifier.settleAttempt(
+      unsettled.live,
+      "verification",
+      async () => {
+        unsettled.runner.success(
+          {
+            outcome: "timeout",
+            closed: true,
+            exitCode: null,
+            signal: "SIGKILL",
+            durationMs: 1000,
+            text: "timeout",
+            output: "hung",
+            truncated: false,
+          },
+          unsettled.step,
+        );
+      },
+    ),
   ).rejects.toMatchObject({ outcome: "timeout" });
 
   // Confirmed ESRCH settled process group -> translates to AttemptFailure with floor "replan".
   let caught: unknown;
   try {
-    settledCase.owner.o.secrets = () => [];
-    await settledCase.owner.settleAttempt(
+    await settledCase.verifier.settleAttempt(
       settledCase.live,
       "verification",
       async () => {
-        settledCase.owner.success(
+        settledCase.runner.success(
           {
             outcome: "timeout",
             closed: true,

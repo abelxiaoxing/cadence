@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { decodeWorkbenchResult } from "../src/service/contracts/workbench.ts";
-import { Workflows } from "../src/service/workflows.ts";
 import type { RunResult } from "../src/task-types.ts";
 import { canonicalJson, LIMITS } from "../src/worker-public.mjs";
+import { createWorkflowStack } from "./helpers/workflow-stack.ts";
 
 // Encoding/read projection only; these unit values are not native execution evidence.
 const result = (output: string): RunResult => ({
@@ -19,7 +19,8 @@ const result = (output: string): RunResult => ({
 function fixture(secrets: string[] = [], retained?: string) {
   const id = randomUUID(),
     stepId = `check-${randomUUID()}`;
-  const w = Object.assign(Object.create(Workflows.prototype), {
+  const { runner, queries } = createWorkflowStack({
+    cwd: "unused",
     root: "unused",
     o: {
       secrets: () => secrets,
@@ -29,21 +30,22 @@ function fixture(secrets: string[] = [], retained?: string) {
         },
       },
     },
-    view: () => ({
+  });
+  queries.view = () =>
+    ({
       kind: "workflow",
       response: { type: "run", run: { steps: [{ id: stepId }] } },
-    }),
-  });
-  return { id, stepId, w };
+    }) as never;
+  return { id, stepId, runner, queries };
 }
 it.each(['"', "\\", "\n", "漢😀", '"😀'])(
   "bounded results account for JSON encoding of %j, preserving native facts and head/tail",
   (unit) => {
-    const { w, stepId } = fixture();
+    const { runner, stepId } = fixture();
     const original = result(
       `HEAD\n${unit.repeat(250000 / Buffer.byteLength(unit))}\nTAIL`,
     );
-    const bounded = w.sanitizeResult(original) as RunResult;
+    const bounded = runner.sanitizeResult(original);
     expect(bounded).toMatchObject({
       outcome: "completed",
       closed: true,
@@ -69,12 +71,12 @@ it.each(['"', "\\", "\n", "漢😀", '"😀'])(
   },
 );
 it("retention budgets include final text and redaction expansion, not just raw output bytes", () => {
-  const { w, stepId } = fixture(["x"]);
+  const { runner, stepId } = fixture(["x"]);
   const original = {
     ...result(`HEAD${"x".repeat(50000)}TAIL`),
     text: "x".repeat(16000),
   };
-  const bounded = w.sanitizeResult(original) as RunResult;
+  const bounded = runner.sanitizeResult(original);
   expect(bounded.truncated).toBe(true);
   expect(bounded.output).toContain("HEAD");
   expect(bounded.output).toContain("TAIL");
@@ -100,9 +102,10 @@ it.each([
       { stepId: "retained", result: result(output) },
       384 * 1024,
     );
-    const { w, id, stepId } = fixture([...secrets], bytes);
-    const detail = w.detail(id, stepId);
+    const { queries, id, stepId } = fixture([...secrets], bytes);
+    const detail = queries.detail(id, stepId);
     expect(() => decodeWorkbenchResult(detail)).not.toThrow();
+    if (detail.kind !== "file") throw new Error("expected file detail");
     expect(detail.limited).toBe(true);
     expect(JSON.parse(detail.text).result.truncated).toBe(true);
     expect(bytes).not.toContain("[truncated]");

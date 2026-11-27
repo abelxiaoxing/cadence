@@ -23,12 +23,13 @@ import {
   reviewVerdict,
   WorkflowTranscript,
 } from "../src/service/workflow-report.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { runProcess } from "../src/subagent-process.ts";
 import { CaptureEmitter, SdkCapture } from "../src/worker-capture.mjs";
 import type { CaptureFrame } from "../src/worker-public.mjs";
 import { recordedTurn } from "../web/src/client/turn-source.ts";
 import { frame, message, submission } from "./helpers/capture-frames.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const turn = (): ChatTurn => ({
   id: randomUUID(),
@@ -105,22 +106,32 @@ it.each([
     const saved: string[] = [];
     const retained: unknown[] = [];
     const quarantine = vi.fn();
-    const workflow = Object.assign(Object.create(Workflows.prototype), {
+    const { store, runner, verifier } = createWorkflowStack({
+      cwd: "unused",
       root: "unused",
       o: { secrets: () => [], owner: { quarantine } },
-      write: (_path: string, value: unknown) => retained.push(value),
-      save: () => saved.push(step.status),
-      evidence: () => "",
-      worker: async () => {
-        workflow.finishStep({ run: { id: randomUUID() } }, step, result);
-        return { result, step };
-      },
     });
+    store.write = (_path: string, value: unknown) => {
+      retained.push(value);
+      return {} as never;
+    };
+    store.save = () => {
+      saved.push(step.status);
+    };
+    runner.evidence = () => "";
+    runner.worker = async () => {
+      runner.finishStep(
+        { run: { id: randomUUID() }, ...livePhases() } as unknown as Live,
+        step as never,
+        result as never,
+      );
+      return { result: result as never, step: step as never, report: null };
+    };
     const review = () =>
-      workflow.review(
-        { run: {} },
+      verifier.review(
+        { run: {}, ...livePhases() } as unknown as Live,
         "unused",
-        { plan: { tasks: [] }, model: {} },
+        { plan: { tasks: [] }, model: {} } as never,
         [],
       );
     await expect(review()).resolves.toMatchObject({ verdict, step });
@@ -234,18 +245,24 @@ it("only complete selected reports authorize continuation; diagnostic clipping a
   result.text = '{"status":"completed","summary":"Built file"}';
   let report = implementationReport(result.text);
   const step = { status: "completed", text: "", truncated: true };
-  const workflow = Object.assign(Object.create(Workflows.prototype), {
+  const { store, runner } = createWorkflowStack({
+    cwd: "unused",
+    root: "unused",
     o: { secrets: () => [] },
-    save: () => {},
-    worker: async () => ({ result, step, report }),
+  });
+  store.save = () => {};
+  runner.worker = async () => ({
+    result,
+    step: step as never,
+    report,
   });
   await expect(
-    workflow.implementation(
-      { abort: new AbortController() },
+    runner.implementation(
+      { abort: new AbortController(), ...livePhases() } as unknown as Live,
       "unused",
       "build",
       "unused",
-      {},
+      {} as never,
     ),
   ).resolves.toBe(step);
   expect(step).toMatchObject({ status: "completed", truncated: true });
@@ -254,24 +271,24 @@ it("only complete selected reports authorize continuation; diagnostic clipping a
   report = null;
   result.truncated = false;
   await expect(
-    workflow.implementation(
-      { abort: new AbortController() },
+    runner.implementation(
+      { abort: new AbortController(), ...livePhases() } as unknown as Live,
       "unused",
       "build",
       "unused",
-      {},
+      {} as never,
     ),
   ).rejects.toThrow("structured completion report");
   report = implementationReport(result.text);
   result.outcome = "unknown";
   result.closed = false;
   await expect(
-    workflow.implementation(
-      { abort: new AbortController() },
+    runner.implementation(
+      { abort: new AbortController(), ...livePhases() } as unknown as Live,
       "unused",
       "build",
       "unused",
-      {},
+      {} as never,
     ),
   ).rejects.toThrow("Operation unknown");
 });
@@ -341,7 +358,8 @@ function transcriptReader(retained: ChatTurn, bytes: () => string | undefined) {
     steps: [step],
   };
   const root = "unused";
-  const workflow = Object.assign(Object.create(Workflows.prototype), {
+  const { queries } = createWorkflowStack({
+    cwd: root,
     root,
     o: {
       secrets: () => [],
@@ -359,18 +377,16 @@ function transcriptReader(retained: ChatTurn, bytes: () => string | undefined) {
         },
       },
     },
-    view: (id: string) => {
-      expect(id).toBe(run.id);
-      return { kind: "workflow", response: { type: "run", run } };
-    },
-  }) as Workflows;
+  });
+  queries.view = (id: string) => {
+    expect(id).toBe(run.id);
+    return { kind: "workflow", response: { type: "run", run } } as never;
+  };
   return {
     run,
     step,
     read() {
-      const result = decodeWorkbenchResult(
-        workflow.transcript(run.id, step.id),
-      );
+      const result = decodeWorkbenchResult(queries.transcript(run.id, step.id));
       expect(result).toMatchObject({
         kind: "workflow-transcript",
         runId: run.id,
@@ -965,18 +981,24 @@ it.each(["partial", "blocked"] as const)(
       text: "",
       truncated: false,
     };
-    const owner = Object.assign(Object.create(Workflows.prototype), {
+    const { store, runner } = createWorkflowStack({
+      cwd: "unused",
+      root: "unused",
       o: { secrets: () => [] },
-      save() {},
-      worker: async () => ({ result, step, report }),
+    });
+    store.save = () => {};
+    runner.worker = async () => ({
+      result: result as never,
+      step: step as never,
+      report,
     });
     await expect(
-      owner.implementation(
-        { abort: new AbortController() },
+      runner.implementation(
+        { abort: new AbortController(), ...livePhases() } as unknown as Live,
         "unused",
         "repair-1",
         "unused",
-        {},
+        {} as never,
       ),
     ).rejects.toThrow(`Assignment ${status}`);
     expect(step.status).toBe(status);

@@ -25,8 +25,14 @@ import {
   WorkflowDelivery,
 } from "../../src/service/workflow-delivery.ts";
 import { deliveryTarget } from "../../src/service/workflow-git.ts";
-import { Workflows } from "../../src/service/workflows.ts";
+import type {
+  Landed,
+  Live,
+  Offer,
+  Taken,
+} from "../../src/service/workflows/types.ts";
 import { stagedPlan } from "./workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./workflow-stack.ts";
 
 const IDENTITY = [
   "-c",
@@ -87,10 +93,10 @@ export function repository() {
     },
   };
   const gate = new CheckoutGate(owner);
-  const queue = new MergeQueue();
-  const landings = new LandingLog();
+  const queue = new MergeQueue<Offer, Taken>();
+  const landings = new LandingLog<Landed>();
   const hostCapacity = new HostCapacity();
-  const active = new Map<string, unknown>();
+  const active = new Map<string, Live>();
 
   /** One delivery of `goal`, admitted now: its baseline is the branch's head. */
   const delivery = (goal: string, options: DeliveryOptions = {}) => {
@@ -169,17 +175,14 @@ export function repository() {
       delivered: new Set<string>(),
       notes: [] as string[],
       delivery: workflow,
-      landed: landings.mark(
-        `${view.binding.target.repositoryIdentity}\0${BRANCH}`,
-      ),
-      rules: undefined as
-        | { from: string; to: string; paths: string[] }
-        | undefined,
-      merging: undefined as { paths: string[]; discard?: boolean } | undefined,
-      accepted: undefined as { candidate: string } | undefined,
-      reconciled: undefined as Set<string> | undefined,
-      turn: undefined as unknown,
-    };
+      ...livePhases({
+        landing: {
+          landed: landings.mark(
+            `${view.binding.target.repositoryIdentity}\0${BRANCH}`,
+          ),
+        },
+      }),
+    } as unknown as Live;
     active.set(id, live);
     /** What the stand-in workers were asked, in order. */
     const asked: { kind: string; prompt: string; writes?: string[] }[] = [];
@@ -199,7 +202,7 @@ export function repository() {
       /** Stands in for the review's verdict. */
       review?: (prompt: string) => boolean;
     } = {};
-    const engine = Object.assign(Object.create(Workflows.prototype), {
+    const stack = createWorkflowStack({
       cwd: root,
       root: join(state, "records"),
       active,
@@ -228,45 +231,36 @@ export function repository() {
           },
         },
       },
-      save() {},
-      assertRunning() {
-        if (live.abort.signal.aborted) throw new Error("canceled");
-      },
-      confirmedLinks: () => [],
-      executionCwd: (
-        targetLive: { execution: ExecutionContext },
-        cwd: string,
-        cwdRelative?: string,
-      ) => {
-        if (cwdRelative !== undefined)
-          return cwdRelative ? join(cwd, cwdRelative) : cwd;
-        if (targetLive.execution.cwd === root) return cwd;
-        return join(cwd, targetLive.execution.cwd.slice(root.length + 1));
-      },
-      /** Every Git and shell command of the engine, really run. */
-      async run(
-        targetLive: { abort: AbortController; execution: ExecutionContext },
-        cwd: string,
-        operation: { git?: string[]; check?: WorkflowCheck },
-        runOptions: {
-          index?: string;
-          uninterruptible?: boolean;
-          cwdRelative?: string;
-        } = {},
-      ) {
-        if (!runOptions.uninterruptible && targetLive.abort.signal.aborted)
-          throw new Error("canceled");
-        const runCwd = operation.check
-          ? engine.executionCwd(targetLive, cwd, runOptions.cwdRelative)
+    });
+    const { workflows: engine, store, runner, verifier, lander } = stack;
+    store.save = () => {};
+    store.assertRunning = () => {
+      if (live.abort.signal.aborted) throw new Error("canceled");
+    };
+    store.confirmedLinks = () => [];
+    store.executionCwd = (targetLive, cwd, cwdRelative) => {
+      if (cwdRelative !== undefined)
+        return cwdRelative ? join(cwd, cwdRelative) : cwd;
+      if (targetLive.execution.cwd === root) return cwd;
+      return join(cwd, targetLive.execution.cwd.slice(root.length + 1));
+    };
+    /** Every Git and shell command of the engine, really run. */
+    runner.run = async (targetLive, cwd, operation, runOptions = {}) => {
+      if (!runOptions.uninterruptible && targetLive.abort.signal.aborted)
+        throw new Error("canceled");
+      const runCwd =
+        "check" in operation
+          ? store.executionCwd(targetLive, cwd, runOptions.cwdRelative)
           : cwd;
-        if (operation.check)
-          commands.push({ cwd: runCwd, command: operation.check.command });
-        const done = operation.check
+      if ("check" in operation)
+        commands.push({ cwd: runCwd, command: operation.check.command });
+      const done =
+        "check" in operation
           ? spawnSync("/bin/sh", ["-c", operation.check.command], {
               cwd: runCwd,
               encoding: "utf8",
             })
-          : spawnSync("git", [...IDENTITY, ...(operation.git ?? [])], {
+          : spawnSync("git", [...IDENTITY, ...operation.git], {
               cwd,
               encoding: "utf8",
               env: {
@@ -276,75 +270,63 @@ export function repository() {
                   : {}),
               },
             });
-        return {
-          ...OK,
-          outcome: done.status === 0 ? "completed" : "failed",
-          exitCode: done.status,
-          output: `${done.stdout}${done.stderr}`.trim(),
-        };
-      },
-      async worker(
-        _live: unknown,
-        cwd: string,
-        name: string,
-        prompt: string,
-        _readonly: boolean,
-        _version: unknown,
-        _roots: unknown,
-        kind = "implementation",
-      ) {
-        asked.push({ kind, prompt });
-        const step = engine.step(live, name, kind, randomUUID());
-        let text: string;
-        if (kind === "review") {
-          reviewed.push(gitAt(cwd, "rev-parse", "HEAD"));
-          text = JSON.stringify({
-            approved: hooks.review?.(prompt) ?? true,
-            summary: "inspected",
-            blockingIssues: [],
-          });
-        } else if (kind === "diagnosis") {
-          const failed = [...run.steps]
-            .reverse()
-            .find((s) => s.status === "failed");
-          if (!hooks.diagnose || !failed)
-            throw new Error(`unexpected diagnosis: ${prompt.slice(0, 400)}`);
-          text = JSON.stringify(hooks.diagnose(prompt, failed.id));
-        } else throw new Error(`unexpected ${kind} worker`);
-        const result = { ...OK, exitCode: 0, output: "", text };
-        engine.finishStep(live, step, result);
-        return { result, step, report: null };
-      },
-      /** A worker sent to edit files of a worktree other than the candidate. */
-      async implementation(
-        _live: unknown,
-        cwd: string,
-        name: string,
-        prompt: string,
-      ) {
-        asked.push({ kind: "implementation", prompt });
-        const step = engine.step(live, name, "implementation", randomUUID());
-        if (!hooks.repair)
-          throw new Error(`unexpected worker: ${prompt.slice(0, 400)}`);
-        hooks.repair({ prompt, writes: [], cwd });
-        engine.finishStep(live, step, { ...OK, exitCode: 0, output: "" });
-        return step;
-      },
-      /** A recovery decision's work item: the test edits the files. */
-      async editAttempt(
-        _live: unknown,
-        cwd: string,
-        _p: unknown,
-        _id: string,
-        prompt: string,
-        writes: string[],
-      ) {
-        asked.push({ kind: "repair", prompt, writes });
-        if (!hooks.repair)
-          throw new Error(`unexpected repair: ${prompt.slice(0, 400)}`);
-        hooks.repair({ prompt, writes, cwd });
-      },
-    });
+      return {
+        ...OK,
+        outcome: done.status === 0 ? "completed" : "failed",
+        exitCode: done.status,
+        output: `${done.stdout}${done.stderr}`.trim(),
+      };
+    };
+    runner.worker = async (
+      _live,
+      cwd,
+      name,
+      prompt,
+      _readonly,
+      _version,
+      _roots,
+      kind = "implementation",
+    ) => {
+      asked.push({ kind, prompt });
+      const step = runner.step(live, name, kind, randomUUID());
+      let text: string;
+      if (kind === "review") {
+        reviewed.push(gitAt(cwd, "rev-parse", "HEAD"));
+        text = JSON.stringify({
+          approved: hooks.review?.(prompt) ?? true,
+          summary: "inspected",
+          blockingIssues: [],
+        });
+      } else if (kind === "diagnosis") {
+        const failed = [...run.steps]
+          .reverse()
+          .find((s) => s.status === "failed");
+        if (!hooks.diagnose || !failed)
+          throw new Error(`unexpected diagnosis: ${prompt.slice(0, 400)}`);
+        text = JSON.stringify(hooks.diagnose(prompt, failed.id));
+      } else throw new Error(`unexpected ${kind} worker`);
+      const result = { ...OK, exitCode: 0, output: "", text };
+      runner.finishStep(live, step, result);
+      return { result, step, report: null };
+    };
+    /** A worker sent to edit files of a worktree other than the candidate. */
+    runner.implementation = async (_live, cwd, name, prompt) => {
+      asked.push({ kind: "implementation", prompt });
+      const step = runner.step(live, name, "implementation", randomUUID());
+      if (!hooks.repair)
+        throw new Error(`unexpected worker: ${prompt.slice(0, 400)}`);
+      hooks.repair({ prompt, writes: [], cwd });
+      runner.finishStep(live, step, { ...OK, exitCode: 0, output: "" });
+      return step;
+    };
+    /** A recovery decision's work item: the test edits the files. */
+    verifier.editAttempt = async (_live, cwd, _p, _id, prompt, writes) => {
+      asked.push({ kind: "repair", prompt, writes });
+      if (!hooks.repair)
+        throw new Error(`unexpected repair: ${prompt.slice(0, 400)}`);
+      hooks.repair({ prompt, writes, cwd });
+      return { id: _id } as never;
+    };
     const cwd = view.worktreeRoot;
     return {
       id,
@@ -361,25 +343,21 @@ export function repository() {
       hooks,
       async create() {
         workflow.prepareHome();
-        await engine.gitStep(
-          live,
-          root,
-          "worktree-integration",
-          (run: (args: string[]) => Promise<unknown>) => workflow.create(run),
+        await runner.gitStep(live, root, "worktree-integration", (run) =>
+          workflow.create(run),
         );
         return cwd;
       },
       /** One gated verification: builds, commit, seal on the branch's head,
        * checks, review; failures go through the real recovery gate. */
-      accept: () =>
-        engine.verifyAndRepair(live, cwd, proposal, true, []) as Promise<void>,
-      land: () => engine.land(live, cwd, proposal) as Promise<void>,
+      accept: () => verifier.verifyAndRepair(live, cwd, proposal, true, []),
+      land: () => lander.land(live, cwd, proposal),
       /** The landing, and what the engine does when nothing can be landed. */
       async deliver(): Promise<void> {
         try {
-          await engine.land(live, cwd, proposal);
+          await lander.land(live, cwd, proposal);
         } catch (error) {
-          if (!(await engine.deliverOnBranch(live, cwd, error))) throw error;
+          if (!(await lander.deliverOnBranch(live, cwd, error))) throw error;
         }
       },
       head: () => gitAt(cwd, "rev-parse", "HEAD"),

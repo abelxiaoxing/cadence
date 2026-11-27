@@ -11,6 +11,9 @@ import {
   type ChatComposerProps,
 } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
+import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
+import { ChatHeader } from "../../web/src/components/workspace/chat/ChatHeader";
+import { ChatTranscript } from "../../web/src/components/workspace/chat/ChatTranscript";
 
 const hooks = vi.hoisted(() => ({
   cursor: 0,
@@ -173,6 +176,12 @@ function find(
     }
   } else if (isValidElement<{ children?: ReactNode }>(node)) {
     if (node.type === type) return node.props;
+    if (
+      node.type === ChatHeader ||
+      node.type === ChatTranscript ||
+      node.type === ChatComposerDock
+    )
+      return find((node.type as (p: unknown) => ReactNode)(node.props), type);
     return find(node.props.children, type);
   }
 }

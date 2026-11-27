@@ -5,11 +5,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import { acceptanceRecord } from "../src/service/workflow-delivery.ts";
 import { WorkflowRefusal } from "../src/service/workflow-git.ts";
-import { Workflows } from "../src/service/workflows.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 /** Every file of the controlled tree, so an edit anywhere is observed. */
 const tree = vi.hoisted(() => ({
@@ -42,12 +44,17 @@ function fixture() {
     { name: "unit", command: "unit" },
     { name: "format", command: "format" },
   ];
-  const proposal = { plan: definition, model: {}, digest: "d".repeat(64) };
+  const proposal = {
+    plan: definition,
+    model: {},
+    digest: "d".repeat(64),
+  } as unknown as WorkflowProposal;
   const live = {
     proposal,
     abort: new AbortController(),
     delivered: new Set<string>(),
     notes: [] as string[],
+    ...livePhases(),
     run: {
       id: randomUUID(),
       epoch: randomUUID(),
@@ -61,48 +68,66 @@ function fixture() {
         | { revision: number; item: string; waives: string[] }[]
         | undefined,
     },
-  };
+  } as unknown as Live;
   const records = new Map<string, unknown>();
   /** What the next diagnosis worker replies. */
   const replies: object[] = [];
   const prompts: string[] = [];
-  const owner = Object.assign(Object.create(Workflows.prototype), {
+  const { store, runner, verifier } = createWorkflowStack({
     cwd,
     root: join(cwd, "state"),
     o: { owner: { state: "idle" }, secrets: () => [] },
-    save() {},
-    assertRunning() {},
-    evidence: () => "native evidence",
-    write: (p: string, v: unknown) => records.set(p, v),
-    worker: async (
-      _live: unknown,
-      _cwd: string,
-      name: string,
-      prompt: string,
-      _readonly: boolean,
-      _version: unknown,
-      _roots: unknown,
-      kind: string,
-    ) => {
-      prompts.push(prompt);
-      const step = owner.step(live, name, kind);
-      const reply = replies.shift();
-      const result = { ...settled, text: reply ? JSON.stringify(reply) : "" };
-      owner.finishStep(live, step, result);
-      return { result, step, report: null };
-    },
   });
+  store.save = () => {};
+  store.assertRunning = () => {};
+  runner.evidence = () => "native evidence";
+  store.write = (p: string, v: unknown) => {
+    records.set(p, v);
+    return {} as never;
+  };
+  runner.worker = async (
+    _live,
+    _cwd,
+    name,
+    prompt,
+    _readonly,
+    _version,
+    _roots,
+    kind = "implementation",
+  ) => {
+    prompts.push(prompt);
+    const step = runner.step(live, name, kind);
+    const reply = replies.shift();
+    const result = {
+      ...settled,
+      outcome: "completed" as const,
+      text: reply ? JSON.stringify(reply) : "",
+    };
+    runner.finishStep(live, step, result);
+    return { result, step, report: null };
+  };
   /** A failed step recovery can cite. */
   const failed = () => {
-    const step = owner.step(live, "attempt", "implementation");
-    owner.finishStep(live, step, {
+    const step = runner.step(live, "attempt", "implementation");
+    runner.finishStep(live, step, {
       ...settled,
       outcome: "failed",
       exitCode: 1,
     });
     return step as { id: string };
   };
-  return { owner, live, proposal, records, replies, prompts, failed, cwd };
+  return {
+    store,
+    runner,
+    verifier,
+    live,
+    proposal,
+    records,
+    replies,
+    prompts,
+    failed,
+    cwd,
+  };
 }
 const reply = (evidence: string, extra: object = {}) => ({
   action: "continue",
@@ -115,11 +140,11 @@ const reply = (evidence: string, extra: object = {}) => ({
 });
 
 it("an edit outside the write scope is a fact recovery decides about; a protected path still refuses the run", async () => {
-  const { owner, live } = fixture();
+  const { store, verifier, live } = fixture();
   const step = { id: "implementation-step" };
   tree.files.set("a.txt", "before");
   // Inside the repository boundary: recoverable, citing the attempt's own step.
-  const adopted = owner.scoped(
+  const adopted = verifier.scoped(
     live,
     ["a.txt"],
     async () => {
@@ -127,7 +152,7 @@ it("an edit outside the write scope is a fact recovery decides about; a protecte
       tree.files.set("src/helper.ts", "new helper");
       return step;
     },
-    owner.cwd,
+    store.cwd,
     (value: { id: string }) => [value.id],
   );
   await expect(adopted).rejects.toBeInstanceOf(AttemptFailure);
@@ -140,14 +165,14 @@ it("an edit outside the write scope is a fact recovery decides about; a protecte
   expect(tree.files.get("src/helper.ts")).toBe("new helper");
   expect(live.delivered.has("a.txt")).toBe(true);
   for (const path of [".env", "deploy/id_rsa", "certs/server.pem"]) {
-    const refused = owner.scoped(
+    const refused = verifier.scoped(
       live,
       ["a.txt"],
       async () => {
         tree.files.set(path, "secret");
         return step;
       },
-      owner.cwd,
+      store.cwd,
       (value: { id: string }) => [value.id],
     );
     await expect(refused, path).rejects.toBeInstanceOf(WorkflowRefusal);
@@ -155,14 +180,14 @@ it("an edit outside the write scope is a fact recovery decides about; a protecte
   }
   // Without a step to cite there is nothing recovery could be bound to.
   await expect(
-    owner.scoped(live, ["a.txt"], async () => {
+    verifier.scoped(live, ["a.txt"], async () => {
       tree.files.set("src/other.ts", "x");
     }),
   ).rejects.toBeInstanceOf(WorkflowRefusal);
 });
 
 it("a recorded revision extends the run's write scope, whatever the user's checkout holds for those paths", async () => {
-  const { owner, live, proposal, replies, prompts, failed, records } =
+  const { store, verifier, live, proposal, replies, prompts, failed, records } =
     fixture();
   let attempt = 0;
   const first = failed();
@@ -173,19 +198,19 @@ it("a recorded revision extends the run's write scope, whatever the user's check
       strategy: "extract the shared type",
     }),
   );
-  await owner.gate(live, owner.cwd, proposal).verify("task a", async () => {
+  await verifier.gate(live, store.cwd, proposal).verify("task a", async () => {
     if (++attempt === 1)
       throw new AttemptFailure("needs a shared type", [first.id]);
   });
   expect(live.run.scope).toEqual(["shared/types.ts"]);
-  expect(owner.scope(live, proposal)).toEqual([
+  expect(store.scope(live, proposal)).toEqual([
     "a.txt",
     "b.txt",
     "shared/types.ts",
   ]);
   expect(live.run.revision).toBe(1);
   expect(
-    records.get(join(owner.root, "runs", live.run.id, "revisions", "1.json")),
+    records.get(join(store.root, "runs", live.run.id, "revisions", "1.json")),
   ).toMatchObject({ revision: 1, decision: { level: "replan" } });
   expect(prompts[0]).toContain("Current write scope: a.txt, b.txt");
   expect(prompts[0]).toContain("Least level for this decision: repair");
@@ -198,7 +223,7 @@ it("a recorded revision extends the run's write scope, whatever the user's check
   const second = failed();
   replies.push(reply(second.id, { level: "replan", scope: ["docs/guide.md"] }));
   attempt = 0;
-  await owner.gate(live, owner.cwd, proposal).verify("task b", async () => {
+  await verifier.gate(live, store.cwd, proposal).verify("task b", async () => {
     if (++attempt === 1)
       throw new AttemptFailure("needs a document", [second.id]);
   });
@@ -210,7 +235,8 @@ it("a recorded revision extends the run's write scope, whatever the user's check
 });
 
 it("a deviation is recorded on the run, shown to later workers and the review, and sets aside only the checks it names", async () => {
-  const { owner, live, proposal, replies, prompts, failed } = fixture();
+  const { store, runner, verifier, live, proposal, replies, prompts, failed } =
+    fixture();
   const step = failed();
   replies.push(
     reply(step.id, {
@@ -224,8 +250,8 @@ it("a deviation is recorded on the run, shown to later workers and the review, a
     }),
   );
   let attempt = 0;
-  await owner
-    .gate(live, owner.cwd, proposal)
+  await verifier
+    .gate(live, store.cwd, proposal)
     .verify("verification", async () => {
       if (++attempt === 1) throw new AttemptFailure("format failed", [step.id]);
     });
@@ -233,34 +259,41 @@ it("a deviation is recorded on the run, shown to later workers and the review, a
     { revision: 1, waives: ["format"] },
   ]);
   expect(live.run.notice).toContain("Plan revision 1 (deviate)");
-  expect(owner.deviationBrief(live, "work")).toContain(
+  expect(store.deviationBrief(live, "work")).toContain(
     "implement the delivered variant",
   );
 
   // The declared checks all still run. The one set aside no longer gates;
   // any other failure still does.
   const outcomes: Record<string, boolean> = { unit: true, format: false };
-  owner.check = async (_l: unknown, _c: string, c: { name: string }) => {
-    const check = owner.step(live, c.name, "check");
+  runner.check = async (_l, _c, c) => {
+    const check = runner.step(live, c.name, "check");
     const result = outcomes[c.name]
-      ? settled
-      : { ...settled, outcome: "failed", exitCode: 1 };
-    owner.finishStep(live, check, result);
+      ? { ...settled, outcome: "completed" as const }
+      : { ...settled, outcome: "failed" as const, exitCode: 1 };
+    runner.finishStep(live, check, result);
     return { result, step: check };
   };
   const observed: { id: string; status: string }[] = [];
   const waived = new Set<string>();
   expect(
-    await owner.checks(live, owner.cwd, proposal.plan, false, observed, waived),
+    await runner.checks(
+      live,
+      store.cwd,
+      proposal.plan,
+      false,
+      observed as never,
+      waived,
+    ),
   ).toBe(true);
   expect(observed.map((s) => s.status)).toEqual(["completed", "failed"]);
   expect([...waived]).toEqual([observed[1].id]);
   outcomes.unit = false;
-  expect(await owner.checks(live, owner.cwd, proposal.plan)).toBe(false);
+  expect(await runner.checks(live, store.cwd, proposal.plan)).toBe(false);
 
   // The review is asked to judge the deviation.
   replies.push({ approved: true, summary: "ok", blockingIssues: [] });
-  await owner.review(live, owner.cwd, proposal, observed);
+  await verifier.review(live, store.cwd, proposal, observed as never);
   expect(prompts.at(-1)).toContain("Recorded deviations from the agreement");
   expect(prompts.at(-1)).toContain(
     "unnecessary or larger than needed is a blocking issue",
@@ -289,9 +322,11 @@ it("a deviation is recorded on the run, shown to later workers and the review, a
     }),
   );
   await expect(
-    owner.gate(live, owner.cwd, proposal).verify("verification", async () => {
-      throw new AttemptFailure("unit failed", [second.id]);
-    }),
+    verifier
+      .gate(live, store.cwd, proposal)
+      .verify("verification", async () => {
+        throw new AttemptFailure("unit failed", [second.id]);
+      }),
   ).rejects.toThrow("Delivery blocked (tool)");
   expect(prompts.at(-1)).toContain(
     "cannot set aside every declared acceptance check",
@@ -299,11 +334,12 @@ it("a deviation is recorded on the run, shown to later workers and the review, a
 });
 
 it("hands complete review conditions directly to a focused repair and accepts only the next full round", async () => {
-  const { owner, live, proposal, replies, prompts, cwd } = fixture();
-  owner.check = async (_l: unknown, _cwd: string, c: { name: string }) => {
-    const step = owner.step(live, c.name, "check");
-    owner.finishStep(live, step, settled);
-    return { step, result: settled };
+  const { runner, verifier, live, proposal, replies, prompts, cwd } = fixture();
+  runner.check = async (_l, _cwd, c) => {
+    const step = runner.step(live, c.name, "check");
+    const ok = { ...settled, outcome: "completed" as const };
+    runner.finishStep(live, step, ok);
+    return { step, result: ok };
   };
   const issue = {
     id: "reading-position",
@@ -315,18 +351,20 @@ it("hands complete review conditions directly to a focused repair and accepts on
     { approved: false, summary: "one gap", blockingIssues: [issue] },
     { approved: true, summary: "fixed", blockingIssues: [] },
   );
-  owner.editAttempt = vi.fn(async (_l, _c, _p, _id, prompt, writes) => {
+  const editSpy = vi.fn(async (_l, _c, _p, _id, prompt, writes) => {
     expect(prompt).toContain(issue.evidence);
     expect(prompt).toContain(issue.verify);
     expect(prompt).toContain("a.txt");
     // V4 ReviewRepair grants full candidate write scope (issue.writes are location hints).
     expect(writes).toEqual(["a.txt", "b.txt"]);
     tree.files.set("a.txt", "changed");
+    return { id: "repair" } as never;
   });
-  await owner.verifyAndRepair(live, cwd, proposal, false);
+  verifier.editAttempt = editSpy;
+  await verifier.verifyAndRepair(live, cwd, proposal, false);
   expect(prompts).toHaveLength(2);
   expect(prompts[1]).toContain(issue.id);
-  expect(owner.editAttempt).toHaveBeenCalledTimes(1);
+  expect(editSpy).toHaveBeenCalledTimes(1);
   expect(live.run.steps.map((s) => s.kind)).toEqual([
     "check",
     "check",
@@ -381,14 +419,14 @@ it("acceptance records which checks were set aside and never accepts a candidate
   ).toThrow();
 });
 it("changes found outside the scope when a candidate is about to be committed go to recovery as their own failed step; a protected path is left to the commit's refusal", async () => {
-  const { owner, live } = fixture();
+  const { store, runner, live } = fixture();
   const changed = vi.spyOn(
     await import("../src/service/workflow-git.ts"),
     "changedPaths",
   );
   try {
     changed.mockResolvedValue(["a.txt", "src/extra.ts"]);
-    const failed = owner.leftOutside(live, owner.cwd, ["a.txt", "b.txt"]);
+    const failed = runner.leftOutside(live, store.cwd, ["a.txt", "b.txt"]);
     await expect(failed).rejects.toBeInstanceOf(AttemptFailure);
     const step = live.run.steps.at(-1) as {
       id: string;
@@ -405,13 +443,13 @@ it("changes found outside the scope when a candidate is about to be committed go
     // Everything inside the scope: nothing to say.
     changed.mockResolvedValue(["a.txt"]);
     await expect(
-      owner.leftOutside(live, owner.cwd, ["a.txt", "b.txt"]),
+      runner.leftOutside(live, store.cwd, ["a.txt", "b.txt"]),
     ).resolves.toBeUndefined();
     // A credential path is not something a revision could adopt.
     changed.mockResolvedValue([".env"]);
     const steps = live.run.steps.length;
     await expect(
-      owner.leftOutside(live, owner.cwd, ["a.txt"]),
+      runner.leftOutside(live, store.cwd, ["a.txt"]),
     ).resolves.toBeUndefined();
     expect(live.run.steps).toHaveLength(steps);
   } finally {
@@ -419,30 +457,31 @@ it("changes found outside the scope when a candidate is about to be committed go
   }
 });
 it("a revision made while assignments are scheduled is told the route, changes it, and leaves a new assignment's paths to that assignment", async () => {
-  const { owner, live, proposal, replies, prompts, failed, records } =
+  const { store, verifier, live, proposal, replies, prompts, failed, records } =
     fixture();
-  const child = join(owner.cwd, "tasks", "a");
+  const child = join(store.cwd, "tasks", "a");
   const revised: unknown[] = [];
   const repairs: string[][] = [];
   Object.assign(live, {
-    delivery: { view: { worktreeRoot: owner.cwd } },
-    owned: new Map([[child, ["a.txt"]]]),
-    route: {
-      tasks: proposal.plan.tasks,
-      revise: (route: unknown, revision: number) => {
-        revised.push({ route, revision });
-        return "Assignments added: e.";
-      },
-    },
+    delivery: { view: { worktreeRoot: store.cwd } },
   });
+  live.routing.owned = new Map([[child, ["a.txt"]]]);
+  live.routing.route = {
+    tasks: proposal.plan.tasks,
+    revise: (route, revision) => {
+      revised.push({ route, revision });
+      return "Assignments added: e.";
+    },
+  };
   Object.assign(live.run, {
     tasks: [
       { id: "a", title: "A", after: [], state: "running" },
       { id: "b", title: "B", after: [], state: "queued" },
     ],
   });
-  owner.editAttempt = async (...args: unknown[]) => {
-    repairs.push(args[5] as string[]);
+  verifier.editAttempt = async (_l, _c, _p, _id, _prompt, writes) => {
+    repairs.push(writes);
+    return { id: _id } as never;
   };
   const first = failed();
   const added = {
@@ -464,9 +503,12 @@ it("a revision made while assignments are scheduled is told the route, changes i
     }),
   );
   let attempt = 0;
-  await owner.gate(live, child, proposal).verify("assignment a", async () => {
-    if (++attempt === 1) throw new AttemptFailure("needs an entry", [first.id]);
-  });
+  await verifier
+    .gate(live, child, proposal)
+    .verify("assignment a", async () => {
+      if (++attempt === 1)
+        throw new AttemptFailure("needs an entry", [first.id]);
+    });
   // The diagnosis saw what is still waiting and what it would write.
   expect(prompts[0]).toContain("Assignments of the current route");
   expect(prompts[0]).toContain("- a [running; writes a.txt] A");
@@ -475,25 +517,23 @@ it("a revision made while assignments are scheduled is told the route, changes i
   expect(live.run.notice).toContain("Assignments added: e.");
   // Both paths join the run's scope; this tree owns only what its own work writes.
   expect(live.run.scope).toEqual(["lib/e.ts", "lib/shared.ts"]);
-  expect(
-    (live as unknown as { owned: Map<string, string[]> }).owned.get(child),
-  ).toEqual(["a.txt", "lib/shared.ts"]);
+  expect(live.routing.owned?.get(child)).toEqual(["a.txt", "lib/shared.ts"]);
   expect(repairs).toEqual([["lib/shared.ts"]]);
   expect(
-    records.get(join(owner.root, "runs", live.run.id, "revisions", "1.json")),
+    records.get(join(store.root, "runs", live.run.id, "revisions", "1.json")),
   ).toMatchObject({ decision: { route: { add: [{ id: "e" }] } } });
 
   // Once assignments are no longer scheduled there is no route to revise: the
   // diagnosis is told so and decides with work items instead.
-  Object.assign(live, { route: undefined });
+  live.routing.route = undefined;
   const second = failed();
   replies.push(
     reply(second.id, { level: "replan", route: { drop: ["b"] } }),
     reply(second.id, { level: "replan" }),
   );
   attempt = 0;
-  await owner
-    .gate(live, owner.cwd, proposal)
+  await verifier
+    .gate(live, store.cwd, proposal)
     .verify("verification", async () => {
       if (++attempt === 1)
         throw new AttemptFailure("checks failed", [second.id]);
@@ -501,4 +541,157 @@ it("a revision made while assignments are scheduled is told the route, changes i
   expect(prompts.at(-1)).toContain("No assignment is waiting to start");
   expect(prompts.at(-1)).not.toContain("Assignments of the current route");
   expect(revised).toHaveLength(1);
+});
+
+it("a detached child that dirtied an integrated sibling path can dispatch a restore-only work item without adopting ownership, while clean sibling paths stay blocked", async () => {
+  const { store, runner, verifier, live, proposal, replies, prompts, failed } =
+    fixture();
+  const child = join(store.cwd, "tasks", "a");
+  const base = "1".repeat(40);
+  const head = "2".repeat(40);
+  Object.assign(live, {
+    delivery: {
+      view: {
+        worktreeRoot: store.cwd,
+        workspace: { head },
+        artifacts: [{ id: "a", path: child, base }],
+      },
+    },
+  });
+  live.routing.owned = new Map([[child, ["a.txt"]]]);
+  const gitMod = await import("../src/service/workflow-git.ts");
+  const committedSpy = vi
+    .spyOn(gitMod, "committedPaths")
+    .mockResolvedValue(["RELEASE_NOTES.md"]);
+  let dirtyFiles = ["a.txt", "RELEASE_NOTES.md"];
+  const changedSpy = vi
+    .spyOn(gitMod, "changedPaths")
+    .mockImplementation(async () => [...dirtyFiles]);
+  try {
+    verifier.editAttempt = async (_l, _c, _p, id, _prompt, writes) => {
+      if (writes.includes("RELEASE_NOTES.md")) {
+        // Simulate restoring RELEASE_NOTES.md to HEAD cleanly.
+        dirtyFiles = ["a.txt"];
+      }
+      return { id } as never;
+    };
+    const errStep = failed();
+    // 1) Trying to adopt RELEASE_NOTES.md WITHOUT a restore work item is refused.
+    // 2) Dispatching a restore work item for RELEASE_NOTES.md succeeds without adding it to child ownership.
+    replies.push(
+      reply(errStep.id, {
+        level: "replan",
+        scope: ["RELEASE_NOTES.md"],
+        work: [],
+      }),
+      reply(errStep.id, {
+        level: "replan",
+        scope: ["RELEASE_NOTES.md"],
+        work: [
+          {
+            title: "Restore RELEASE_NOTES.md",
+            instructions: "Restore to HEAD",
+            writes: ["RELEASE_NOTES.md"],
+          },
+        ],
+      }),
+    );
+    let attempt = 0;
+    await verifier
+      .gate(live, child, proposal)
+      .verify("assignment a", async () => {
+        if (++attempt === 1)
+          throw new AttemptFailure("outside write scope: RELEASE_NOTES.md", [
+            errStep.id,
+          ]);
+      });
+    expect(prompts[0]).toContain("owned by a completed or running sibling");
+    expect(prompts[1]).toContain("cannot be kept here");
+    expect(live.routing.owned?.get(child)).toEqual(["a.txt"]);
+    expect(live.run.scope ?? []).not.toContain("RELEASE_NOTES.md");
+
+    // 3) Now that RELEASE_NOTES.md is clean, attempting to edit it from this
+    // stale child fork MUST still be refused (prevents recreating sibling output).
+    dirtyFiles = ["a.txt"];
+    const errStep2 = failed();
+    replies.push(
+      reply(errStep2.id, {
+        level: "replan",
+        scope: ["RELEASE_NOTES.md"],
+        work: [
+          {
+            title: "Edit sibling file",
+            instructions: "Recreate sibling work",
+            writes: ["RELEASE_NOTES.md"],
+          },
+        ],
+      }),
+      reply(errStep2.id, {
+        level: "repair",
+        work: [{ title: "Fix a.txt", instructions: "Fix", writes: ["a.txt"] }],
+      }),
+    );
+    attempt = 0;
+    await verifier
+      .gate(live, child, proposal)
+      .verify("assignment a 2", async () => {
+        if (++attempt === 1)
+          throw new AttemptFailure("other failure", [errStep2.id]);
+      });
+    expect(prompts.at(-1)).toContain(
+      "These paths changed in the combined candidate after this detached assignment forked: RELEASE_NOTES.md",
+    );
+
+    // 4) Multi-work-item batch keeps restoreOnly enforced across ALL work items
+    // in that revision: if item 2 re-dirties RELEASE_NOTES.md, execute rejects.
+    dirtyFiles = ["a.txt", "RELEASE_NOTES.md"];
+    let calls = 0;
+    verifier.editAttempt = async (_l, _c, _p, id, _prompt, writes) => {
+      calls++;
+      if (writes.includes("RELEASE_NOTES.md")) {
+        dirtyFiles = calls === 1 ? ["a.txt"] : ["a.txt", "RELEASE_NOTES.md"];
+      }
+      return runner.step(live, id, "implementation");
+    };
+    const errStep3 = failed();
+    replies.push(
+      reply(errStep3.id, {
+        level: "replan",
+        scope: ["RELEASE_NOTES.md"],
+        work: [
+          {
+            title: "Restore RELEASE_NOTES.md",
+            instructions: "Restore to HEAD",
+            writes: ["RELEASE_NOTES.md"],
+          },
+          {
+            title: "Re-dirty RELEASE_NOTES.md",
+            instructions: "Accidental re-edit",
+            writes: ["RELEASE_NOTES.md"],
+          },
+        ],
+      }),
+      reply(errStep3.id, {
+        action: "blocked",
+        blocker: "tool",
+        strategy: "stop test",
+        work: [],
+      }),
+    );
+    await expect(
+      verifier
+        .gate(live, child, proposal)
+        .verify("assignment a multi-batch", async () => {
+          throw new AttemptFailure("outside write scope: RELEASE_NOTES.md", [
+            errStep3.id,
+          ]);
+        }),
+    ).rejects.toThrow("Delivery blocked (tool)");
+    expect(prompts.at(-1)).toContain(
+      "Detached assignment repair left sibling-owned path(s) modified",
+    );
+  } finally {
+    committedSpy.mockRestore();
+    changedSpy.mockRestore();
+  }
 });

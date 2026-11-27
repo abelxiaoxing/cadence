@@ -10,7 +10,7 @@ Why: When both fast and heavy checks exist, Stage 4 converges fast checks fail-f
 Stage 5 runs optimistic `C0` checks and Stage 6 shell-free `learn()` before the run takes its landing turn; a zero-edit `learn()` reuses exact `C0` check evidence only when HEAD, tree, revision and source digest match identically.
 No check ever runs in the user's checkout: the commit that lands is the commit that was checked.
 
-Anchors: `src/service/workflows.ts#sealAndCheckC0`, `src/service/workflow-review-ledger.ts#ReviewLedger`, `test/workflow-delivery-runtime.test.ts`
+Anchors: `src/service/workflows/verifier.ts#sealAndCheckC0`, `src/service/workflow-review-ledger.ts#ReviewLedger`, `test/workflow-delivery-runtime.test.ts`
 
 Source: internalized from engineering/checks-review.md, 2026-11-22
 
@@ -22,7 +22,7 @@ Why: A run takes its lane's `LandingLog` mark with its baseline; when it absorbs
 The review is told which files both changed and which a worker reconciled, and reads what the branch gained through the `changes` tool's `frontier` scope (`frontierBase..base`).
 Paths a declared build writes do not count as overlap.
 
-Anchors: `src/service/workflows.ts#siblingChecks`, `src/service/merge-queue.ts#LandingLog`, `src/service/workflows.ts#frontierBrief`, `src/change-tools.mjs#createChangeTools`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflows/merge.ts#siblingChecks`, `src/service/merge-queue.ts#LandingLog`, `src/service/workflows/verifier.ts#frontierBrief`, `src/change-tools.mjs#createChangeTools`, `test/merge-queue-delivery.test.ts`
 
 Source: this delivery, 2026-11-24
 

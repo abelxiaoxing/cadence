@@ -91,6 +91,6 @@ Why: Each `refs/cadence/wip-backup/<run-id>` has a record under `workflows-v1/wi
 At every start `expireBackups` deletes a reference 30 days after that, only while it still holds the recorded commit; one that holds another commit is left and its record says so, and a record that is not a backup record is moved to the recovery archive with a `storage` event.
 An interrupted landing's notice names the reference, because the files may already have been set aside.
 
-Anchors: `src/service/workflows.ts#expireBackups`, `src/service/workflows.ts#settleBackup`, `src/service/workflow-landing.ts#wipBackupRef`, `test/workflow-backup-expiry.test.ts`
+Anchors: `src/service/workflows/store.ts#expireBackups`, `src/service/workflows/store.ts#settleBackup`, `src/service/workflow-landing.ts#wipBackupRef`, `test/workflow-backup-expiry.test.ts`
 
 Source: this delivery, 2026-11-24
