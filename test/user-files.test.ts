@@ -31,6 +31,7 @@ import {
   writeUserFile,
 } from "../src/service/user-files.ts";
 import {
+  cadenceFilePolicy,
   handleUserFilesHttp,
   UserFilesLimiter,
 } from "../src/service/user-files-http.ts";
@@ -668,4 +669,61 @@ it("serves list, create, write, streaming upload, raw download (including empty 
       server.close(() => resolveClose()),
     );
   }
+});
+
+it("cadenceFilePolicy blocks Cadence private state, Pi credentials, symlink escapes and ancestor mutations while allowing normal project files", async () => {
+  const base = makeRoot("cadence-policy-");
+  const project = join(base, "project");
+  const stateHome = join(base, "state");
+  const agentDir = join(base, "pi-agent");
+  mkdirSync(join(project, "src"), { recursive: true });
+  mkdirSync(join(stateHome, "cadence-assistant-v1"), { recursive: true });
+  mkdirSync(join(agentDir, "cadence"), { recursive: true });
+  writeFileSync(join(project, "src/app.ts"), "export const a = 1;\n");
+  writeFileSync(
+    join(stateHome, "cadence-assistant-v1/local-capability.json"),
+    '{"capability":"secret"}',
+  );
+  writeFileSync(join(agentDir, "auth.json"), '{"apiKey":"secret"}');
+  writeFileSync(join(agentDir, "cadence/.env"), "CADENCE_TOKEN=secret\n");
+  symlinkSync(
+    join(stateHome, "cadence-assistant-v1/local-capability.json"),
+    join(project, "leak.json"),
+  );
+  const policy = cadenceFilePolicy({ stateHome, agentDir });
+  // Normal project files remain readable and writable.
+  expect(await readUserFile(project, "src/app.ts", { policy })).toMatchObject({
+    kind: "text",
+    text: "export const a = 1;\n",
+  });
+  // Direct access to private stateHome, Pi auth.json, cadence/.env and symlinks into them are blocked.
+  await expect(
+    readUserFile(
+      project,
+      join(stateHome, "cadence-assistant-v1/local-capability.json"),
+      { policy },
+    ),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
+  expect((await listUserFiles(project, stateHome, { policy })).entries).toEqual(
+    [],
+  );
+  await expect(
+    listUserFiles(project, join(stateHome, "cadence-assistant-v1"), { policy }),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
+  await expect(
+    readUserFile(project, join(agentDir, "auth.json"), { policy }),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
+  await expect(
+    readUserFile(project, join(agentDir, "cadence/.env"), { policy }),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
+  await expect(
+    readUserFile(project, "leak.json", { policy }),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
+  // Deleting/renaming the parent ancestor containing protected stateHome/agentDir is blocked.
+  await expect(
+    deleteUserEntry(project, base, { policy }),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
+  await expect(
+    renameUserEntry(project, base, "moved-base", { policy }),
+  ).rejects.toMatchObject({ code: "protected", status: 403 });
 });

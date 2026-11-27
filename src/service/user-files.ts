@@ -95,11 +95,20 @@ export class UserFileError extends Error {
   }
 }
 
+export interface UserFileAccessPolicy {
+  /** Absolute directories whose entire subtrees are off-limits to read, list, search, write, copy, move or delete. */
+  readonly blockedRoots?: readonly string[];
+  /** Exact absolute files (e.g. Pi auth.json, cadence/.env, server config) off-limits to read, write, copy, move or delete. */
+  readonly blockedFiles?: readonly string[];
+}
+
 export interface UserFileOpOptions {
   /** Cooperative cancellation checked at every I/O and yield boundary. */
   signal?: AbortSignal;
   /** Periodic liveness hook so HTTP idle timers stay fresh during big tree ops. */
   onProgress?: () => void;
+  /** Optional policy blocking access to Cadence private state and credentials. */
+  policy?: UserFileAccessPolicy;
 }
 
 export interface CopyUserEntryOptions extends UserFileOpOptions {
@@ -259,6 +268,129 @@ function parentForPath(cwd: string, abs: string): string | null {
   if (parentAbsWire === null) return null;
   if (parentAbsWire === MACHINE_ROOT) return MACHINE_ROOT;
   return toWirePath(cwd, wireToAbs(parentAbsWire));
+}
+
+function isInsideOrEqual(root: string, target: string): boolean {
+  const a = IS_WIN32 ? root.toLowerCase() : root;
+  const b = IS_WIN32 ? target.toLowerCase() : target;
+  const rel = relative(a, b);
+  return (
+    rel === "" ||
+    (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`))
+  );
+}
+
+function sameAbsolutePath(a: string, b: string): boolean {
+  return IS_WIN32 ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** Resolve symlinks along the longest existing ancestor of `absPath`, then
+ * reattach any non-existent trailing segments. Strictly asynchronous. */
+async function canonicalizeBestEffort(absPath: string): Promise<string> {
+  const resolved = resolve(absPath);
+  const tail: string[] = [];
+  let cur = resolved;
+  for (;;) {
+    try {
+      const real = await realpath(cur);
+      return tail.length ? join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return resolved;
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+interface ResolvedAccessPolicy {
+  readonly blockedRoots: readonly string[];
+  readonly blockedFiles: readonly string[];
+}
+
+async function resolveAccessPolicy(
+  policy?: UserFileAccessPolicy,
+): Promise<ResolvedAccessPolicy | null> {
+  if (!policy) return null;
+  const rawRoots = policy.blockedRoots ?? [];
+  const rawFiles = policy.blockedFiles ?? [];
+  if (!rawRoots.length && !rawFiles.length) return null;
+  const roots = new Set<string>();
+  const files = new Set<string>();
+  for (const r of rawRoots) {
+    if (!r) continue;
+    const abs = resolve(r);
+    roots.add(abs);
+    roots.add(await canonicalizeBestEffort(abs));
+  }
+  for (const f of rawFiles) {
+    if (!f) continue;
+    const abs = resolve(f);
+    files.add(abs);
+    files.add(await canonicalizeBestEffort(abs));
+  }
+  return { blockedRoots: [...roots], blockedFiles: [...files] };
+}
+
+function pathHitsBlocked(
+  candidate: string,
+  resolvedPolicy: ResolvedAccessPolicy,
+  mode: "read" | "write" | "remove",
+): boolean {
+  for (const root of resolvedPolicy.blockedRoots) {
+    if (isInsideOrEqual(root, candidate)) return true;
+    if (mode === "remove" && isInsideOrEqual(candidate, root)) return true;
+  }
+  for (const file of resolvedPolicy.blockedFiles) {
+    if (sameAbsolutePath(file, candidate)) return true;
+    if (mode === "remove" && isInsideOrEqual(candidate, file)) return true;
+  }
+  return false;
+}
+
+async function assertPathPermitted(
+  absPath: string,
+  mode: "read" | "write" | "remove",
+  policy?: UserFileAccessPolicy,
+  preResolved?: ResolvedAccessPolicy | null,
+): Promise<void> {
+  const resolvedPolicy =
+    preResolved !== undefined ? preResolved : await resolveAccessPolicy(policy);
+  if (!resolvedPolicy) return;
+  const direct = resolve(absPath);
+  if (pathHitsBlocked(direct, resolvedPolicy, mode)) {
+    throw new UserFileError(
+      "protected",
+      "Access to private Cadence state or credentials is forbidden",
+      403,
+    );
+  }
+  const canonical = await canonicalizeBestEffort(direct);
+  if (
+    canonical !== direct &&
+    pathHitsBlocked(canonical, resolvedPolicy, mode)
+  ) {
+    throw new UserFileError(
+      "protected",
+      "Access to private Cadence state or credentials is forbidden",
+      403,
+    );
+  }
+}
+
+async function entryIsBlocked(
+  childAbs: string,
+  isSymlink: boolean,
+  resolvedPolicy: ResolvedAccessPolicy | null,
+): Promise<boolean> {
+  if (!resolvedPolicy) return false;
+  const direct = resolve(childAbs);
+  if (pathHitsBlocked(direct, resolvedPolicy, "read")) return true;
+  if (isSymlink) {
+    const canonical = await canonicalizeBestEffort(direct);
+    if (pathHitsBlocked(canonical, resolvedPolicy, "read")) return true;
+  }
+  return false;
 }
 
 function validateSegment(segment: string): string {
@@ -525,6 +657,8 @@ export async function listUserFiles(
     throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) return await listMachineRoot(options);
+    const resolvedPolicy = await resolveAccessPolicy(options?.policy);
+    await assertPathPermitted(abs, "read", options?.policy, resolvedPolicy);
     const st = await stat(abs);
     if (!st.isDirectory())
       throw new UserFileError("not-directory", `Not a directory: ${abs}`);
@@ -541,6 +675,7 @@ export async function listUserFiles(
       const childAbs = join(abs, name);
       if (direntHasKnownType(d)) {
         const isSymlink = d.isSymbolicLink();
+        if (await entryIsBlocked(childAbs, isSymlink, resolvedPolicy)) continue;
         const isDir = !isSymlink && d.isDirectory();
         const candidate: ListCandidate = {
           name,
@@ -553,6 +688,7 @@ export async function listUserFiles(
         candidates.push(candidate);
         if (isSymlink) needsTypeStat.push(candidate);
       } else {
+        if (await entryIsBlocked(childAbs, true, resolvedPolicy)) continue;
         const candidate: ListCandidate = {
           name,
           childAbs,
@@ -667,6 +803,8 @@ export async function searchUserFiles(
   if (!rawQuery) return { results: [], truncated: false };
   const walkAbs = resolveUserPath(cwd, scope);
   if (walkAbs === MACHINE_ROOT) return { results: [], truncated: false };
+  const resolvedPolicy = await resolveAccessPolicy(options?.policy);
+  await assertPathPermitted(walkAbs, "read", options?.policy, resolvedPolicy);
   try {
     if (!(await stat(walkAbs)).isDirectory())
       return { results: [], truncated: false };
@@ -702,7 +840,11 @@ export async function searchUserFiles(
     try {
       throwIfAborted(options?.signal);
       const directAbs = resolveUserPath(walkAbs, rawQuery);
-      if (directAbs !== MACHINE_ROOT && directAbs !== walkAbs) {
+      if (
+        directAbs !== MACHINE_ROOT &&
+        directAbs !== walkAbs &&
+        !(await entryIsBlocked(directAbs, true, resolvedPolicy))
+      ) {
         const st = await stat(directAbs);
         if (st.isFile() || st.isDirectory()) {
           const relFromWalk = relative(walkAbs, directAbs);
@@ -789,6 +931,7 @@ export async function searchUserFiles(
           isDir = false;
         }
       }
+      if (await entryIsBlocked(childAbs, isSymlink, resolvedPolicy)) continue;
       const childRel = frame.relFromScope
         ? `${frame.relFromScope}/${name}`
         : name;
@@ -835,6 +978,7 @@ export async function readUserFile(
     throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) throw new UserFileError("not-file", "Not a file");
+    await assertPathPermitted(abs, "read", options?.policy);
     const preStat = await stat(abs);
     if (!preStat.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
@@ -931,6 +1075,7 @@ export async function writeUserFile(
     throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) throw new UserFileError("not-file", "Not a file");
+    await assertPathPermitted(abs, "write", options?.policy);
     const size = Buffer.byteLength(text, "utf8");
     if (size > MAX_SAVE_BYTES)
       throw new UserFileError(
@@ -943,6 +1088,8 @@ export async function writeUserFile(
     // replacing the symlink itself; preserve hardlinks by updating in place.
     const lst = await lstat(abs);
     const targetAbs = lst.isSymbolicLink() ? await realpath(abs) : abs;
+    if (targetAbs !== abs)
+      await assertPathPermitted(targetAbs, "write", options?.policy);
     const st = lst.isSymbolicLink() ? await stat(targetAbs) : lst;
     if (!st.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);
@@ -1022,11 +1169,13 @@ export async function createUserEntry(
     const baseAbs = resolveUserPath(cwd, rawDir);
     if (baseAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot create at machine root");
+    await assertPathPermitted(baseAbs, "write", options?.policy);
     const baseStat = await stat(baseAbs);
     if (!baseStat.isDirectory())
       throw new UserFileError("not-directory", `Not a directory: ${rawDir}`);
     const segments = parseNestedRelativeName(rawName);
     const targetAbs = join(baseAbs, ...segments);
+    await assertPathPermitted(targetAbs, "write", options?.policy);
     if (await lstatOptional(targetAbs))
       throw new UserFileError("exists", `Already exists: ${rawName}`, 409);
     throwIfAborted(options?.signal);
@@ -1063,9 +1212,11 @@ export async function renameUserEntry(
     const srcAbs = resolveUserPath(cwd, rawPath);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot rename: ${srcAbs}`);
+    await assertPathPermitted(srcAbs, "remove", options?.policy);
     const srcStat = await lstat(srcAbs);
     const name = validateSegment(rawNewName);
     const destAbs = join(dirname(srcAbs), name);
+    await assertPathPermitted(destAbs, "write", options?.policy);
     if (destAbs === srcAbs)
       return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name };
     const existing = await lstatOptional(destAbs);
@@ -1362,10 +1513,16 @@ export async function copyUserEntry(
     const srcAbs = resolveUserPath(cwd, rawSrc);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot copy/move: ${srcAbs}`);
+    await assertPathPermitted(
+      srcAbs,
+      move ? "remove" : "read",
+      options?.policy,
+    );
     const srcStat = await lstat(srcAbs);
     const destDirAbs = resolveUserPath(cwd, rawDestDir);
     if (destDirAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot target machine root");
+    await assertPathPermitted(destDirAbs, "write", options?.policy);
     if (!(await stat(destDirAbs)).isDirectory())
       throw new UserFileError(
         "not-directory",
@@ -1392,6 +1549,7 @@ export async function copyUserEntry(
     throwIfAborted(options?.signal);
     const base = basename(srcAbs);
     let destAbs = join(destDirAbs, base);
+    await assertPathPermitted(destAbs, "write", options?.policy);
     if (move) {
       if (destAbs === srcAbs)
         return { path: toWirePath(cwd, srcAbs), absPath: srcAbs, name: base };
@@ -1449,6 +1607,7 @@ export async function deleteUserEntry(
     const srcAbs = resolveUserPath(cwd, rawPath);
     if (isProtectedRoot(absToWirePosix(srcAbs)))
       throw new UserFileError("protected", `Cannot delete: ${srcAbs}`);
+    await assertPathPermitted(srcAbs, "remove", options?.policy);
     await removeTreeAsync(srcAbs, options);
     return { deleted: true, path: rawPath };
   } catch (error) {
@@ -1467,6 +1626,7 @@ export async function prepareUploadTarget(
     const dirAbs = resolveUserPath(cwd, rawDir);
     if (dirAbs === MACHINE_ROOT)
       throw new UserFileError("protected", "Cannot upload to machine root");
+    await assertPathPermitted(dirAbs, "write", options?.policy);
     const name = validateSegment(rawName);
     const existingDir = await lstatOptional(dirAbs);
     if (existingDir) {
@@ -1479,6 +1639,7 @@ export async function prepareUploadTarget(
       await mkdir(dirAbs, { recursive: true });
     }
     const destAbs = join(dirAbs, name);
+    await assertPathPermitted(destAbs, "write", options?.policy);
     if (await lstatOptional(destAbs))
       throw new UserFileError("exists", `Already exists: ${name}`, 409);
     return { destAbs, wirePath: toWirePath(cwd, destAbs), name };
@@ -1498,6 +1659,7 @@ export async function openRawFile(
     throwIfAborted(options?.signal);
     const abs = resolveUserPath(cwd, rawPath);
     if (abs === MACHINE_ROOT) throw new UserFileError("not-file", "Not a file");
+    await assertPathPermitted(abs, "read", options?.policy);
     const preStat = await stat(abs);
     if (!preStat.isFile())
       throw new UserFileError("not-file", `Not a file: ${rawPath}`);

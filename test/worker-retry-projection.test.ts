@@ -6,6 +6,7 @@ import {
   decodeChatTurn,
 } from "../src/service/contracts/workbench.ts";
 import { LiveCapture } from "../src/service/conversations.ts";
+import { isHeuristicEnvSecret } from "../src/service/model-config.ts";
 import { turnItems } from "../src/service/pi-sessions.ts";
 import { TurnCapture } from "../src/service/turn-capture.ts";
 import { WorkflowTranscript } from "../src/service/workflow-report.ts";
@@ -242,4 +243,51 @@ it("transcript overflow does not hide active recovery or displace the truncation
     recorder.accept(frame({ kind: "worker-failure", code: "prompt" })),
   ).toBe(true);
   expect(value.retry).toBeUndefined();
+});
+
+it("compacts completed readonly tool outputs in WorkflowTranscript, updates live overflow notice, sanitizes retry reasons, and ignores non-secret env switches", async () => {
+  expect(isHeuristicEnvSecret("off")).toBe(false);
+  expect(isHeuristicEnvSecret("true")).toBe(false);
+  expect(isHeuristicEnvSecret("1")).toBe(false);
+  expect(isHeuristicEnvSecret("sk-real-secret-value-1234")).toBe(true);
+  const value = turn();
+  const recorder = new WorkflowTranscript(value, () => ["tok-secret-99"]);
+  const sdk = await captureFixture((f) => {
+    recorder.accept(f);
+  });
+  for (let i = 0; i < 16; i++) {
+    const toolCallId = `call-${i}`;
+    await sdk.event({
+      type: "tool_execution_start",
+      toolCallId,
+      toolName: "read",
+      args: { path: `f${i}.ts` },
+    });
+    await sdk.event({
+      type: "tool_execution_end",
+      toolCallId,
+      toolName: "read",
+      result: { content: [{ type: "text", text: "a".repeat(28_000) }] },
+      isError: false,
+    });
+  }
+  expect(recorder.overflowed).toBe(false);
+  expect(value.items).toHaveLength(16);
+  expect(value.items[0]?.text.length).toBeLessThan(4300);
+  recorder.accept(
+    frame({
+      kind: "model-retry",
+      progress: { ...progress, reason: "rejected tok-secret-99" },
+    }),
+  );
+  expect(value.retry?.reason).not.toContain("tok-secret-99");
+  expect(value.retry?.reason).toContain("[redacted]");
+  recorder.overflowed = true;
+  await sdk.event({
+    type: "tool_execution_start",
+    toolCallId: "live-call",
+    toolName: "grep",
+    args: {},
+  });
+  expect(value.notice).toContain("grep");
 });

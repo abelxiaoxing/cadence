@@ -79,6 +79,7 @@ import type {
   ModelChoicePort,
   ProjectionPort,
 } from "./ports.ts";
+import type { UserFileAccessPolicy } from "./user-files.ts";
 import {
   handleUserFilesHttp,
   USER_FILES_PREFIX,
@@ -119,6 +120,7 @@ interface HttpConfiguration {
   auth: HttpAuthentication;
   adapters: HttpAdapters;
   management?: ManagementPort;
+  userFilesPolicy?: UserFileAccessPolicy;
 }
 export interface StaticAsset {
   path: string;
@@ -277,7 +279,9 @@ export class ServiceHttpServer {
       {
         maxHeaderSize: LIMITS.headerBytes,
         headersTimeout: 10_000,
-        requestTimeout: 30_000,
+        // Sliding per-request idle timeouts (LIMITS.downloadIdleMs) guard stalls
+        // without cutting off legitimate 256 MiB file uploads after 30 s.
+        requestTimeout: 0,
         keepAliveTimeout: 5000,
       },
       (req, res) => {
@@ -623,6 +627,7 @@ export class ServiceHttpServer {
           signal: abort.signal,
           shutdownSignal: this.shutdown.signal,
           limiter: this.userFiles,
+          policy: this.options.userFilesPolicy,
         });
         return;
       }

@@ -7,6 +7,7 @@ import { constants, type WriteStream } from "node:fs";
 import { type FileHandle, open, unlink } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { ContractError, parseWireJson } from "../service-contract.ts";
 import { fixedHeaders } from "./http.ts";
 import {
@@ -21,9 +22,42 @@ import {
   readUserFile,
   renameUserEntry,
   searchUserFiles,
+  type UserFileAccessPolicy,
   UserFileError,
   writeUserFile,
 } from "./user-files.ts";
+
+/** Build the default browser file-manager access policy protecting Cadence's
+ * active private state trees and Pi/Cadence credential files. */
+export function cadenceFilePolicy(options: {
+  stateHome: string;
+  agentDir: string;
+  serverConfig?: string;
+  tokenFile?: string;
+}): UserFileAccessPolicy {
+  const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  const blockedRoots = [
+    join(options.stateHome, "cadence-assistant-v1"),
+    join(options.stateHome, "service-registry-v1"),
+    join(options.stateHome, "cadence-worktrees-v1"),
+    join(options.stateHome, "cadence-workbench-v1"),
+    join(options.agentDir, "cadence"),
+  ];
+  const blockedFiles = [
+    join(options.agentDir, "auth.json"),
+    join(options.agentDir, "cadence", ".env"),
+    join(xdgConfig, "cadence", ".env"),
+    join(xdgConfig, "cadence", "env"),
+    join(xdgConfig, "cadence", "server.json"),
+    "/etc/cadence/.env",
+    "/etc/cadence/server.json",
+    ...(options.serverConfig
+      ? [options.serverConfig, join(dirname(options.serverConfig), ".env")]
+      : []),
+    ...(options.tokenFile ? [options.tokenFile] : []),
+  ];
+  return { blockedRoots, blockedFiles };
+}
 
 export const USER_FILES_PREFIX = "/workbench/v1/files/";
 const MAX_JSON_BODY_BYTES = 3 * 1024 * 1024;
@@ -492,6 +526,8 @@ export interface UserFilesHttpContext {
   shutdownSignal?: AbortSignal;
   /** Per-server concurrency limiter; falls back to a process default if omitted. */
   limiter?: UserFilesLimiter;
+  /** Optional policy blocking access to Cadence private state and credentials. */
+  policy?: UserFileAccessPolicy;
 }
 
 /** Handles `/workbench/v1/files/<action>` after authentication has succeeded.
@@ -507,7 +543,11 @@ export async function handleUserFilesHttp(
   const method = req.method ?? "";
   const limiter = ctx.limiter ?? defaultLimiter;
   const requestSignal = combineSignals(ctx.signal, ctx.shutdownSignal);
-  const op = { signal: requestSignal, onProgress: ctx.resetIdle };
+  const op = {
+    signal: requestSignal,
+    onProgress: ctx.resetIdle,
+    policy: ctx.policy,
+  };
 
   try {
     if (action === "meta" && method === "GET") {
@@ -641,6 +681,7 @@ export async function handleUserFilesHttp(
           signal: requestSignal,
           cleanupSignal: ctx.shutdownSignal,
           onProgress: ctx.resetIdle,
+          policy: ctx.policy,
         }),
       );
       jsonReply(res, 200, { kind: "ok", value: result });
@@ -663,6 +704,7 @@ export async function handleUserFilesHttp(
         return deleteUserEntry(cwd, path, {
           signal: ctx.shutdownSignal,
           onProgress: ctx.resetIdle,
+          policy: ctx.policy,
         });
       });
       jsonReply(res, 200, { kind: "ok", value: result });

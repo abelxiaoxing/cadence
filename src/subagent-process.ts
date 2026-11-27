@@ -620,7 +620,8 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
               args,
               ingressStop.signal,
             );
-            const text = sanitizeText(JSON.stringify(value), secrets);
+            const text =
+              value === undefined ? "null" : sanitizeData(value, secrets);
             const reply = { id, ok: true, text };
             if (
               Buffer.byteLength(JSON.stringify(reply)) > LIMITS.coordinatorBytes
@@ -1165,8 +1166,9 @@ export function launchConversation(
     (input) => {
       if (!encoded || encoded.input !== input)
         throw new Error("Invalid chat launch");
-      const secrets = encoded.secrets;
+      const secrets = [...encoded.secrets, ...options.ownerSecrets()];
       return launchEncoded(encoded, signal, {
+        secrets,
         onAuth: () => prepared.refreshAuth(),
         maySignal: options.maySignal,
         onNative: options.onNative,

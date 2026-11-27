@@ -341,6 +341,7 @@ export class WorkflowTranscript {
   /** True if any non-readonly tool (other than read/grep/find/ls/changes and the submission tools) started. */
   hasWriteToolCall = false;
   private pending = false;
+  private overflowTools = 0;
   private readonly capture: TurnCapture;
   /** Null while the current assistant message exceeds the tracker's bound. */
   private final: TurnCapture | null = null;
@@ -458,7 +459,18 @@ export class WorkflowTranscript {
     if (this.overflowed) {
       // Progress is bounded metadata, independent of retained transcript text.
       if (frame.event.kind === "model-retry") {
-        if (frame.event.progress) this.turn.retry = frame.event.progress;
+        if (frame.event.progress)
+          this.turn.retry = {
+            ...frame.event.progress,
+            ...(frame.event.progress.reason !== undefined
+              ? {
+                  reason: sanitizeText(
+                    frame.event.progress.reason,
+                    this.secrets(),
+                  ),
+                }
+              : {}),
+          };
         else delete this.turn.retry;
         return true;
       }
@@ -466,10 +478,39 @@ export class WorkflowTranscript {
         delete this.turn.retry;
         return true;
       }
+      if (frame.event.kind === "tool-start") {
+        this.overflowTools++;
+        const toolName = diagnosticText(
+          sanitizeText(frame.event.name, this.secrets()),
+          64,
+        );
+        this.turn.notice = `Transcript bound reached (latest activity: #${this.overflowTools} ${toolName}); later worker activity was not retained here. The worker continued; its outcome and final result are recorded separately.`;
+        return true;
+      }
       return false;
     }
     try {
       this.capture.accept(frame);
+      // Compact large completed readonly inspection tool outputs (read/grep/find/ls/changes)
+      // in the display transcript so multi-file inspection workers do not exhaust the 384 KiB
+      // budget in a few reads and blind observers for the rest of the run.
+      if (
+        frame.event.kind === "tool-end" &&
+        ["read", "grep", "find", "ls", "changes"].includes(frame.event.name)
+      ) {
+        const callId = frame.event.callId;
+        const item = this.turn.items.find(
+          (entry) => entry.id === callId && entry.role === "tool",
+        );
+        if (item) {
+          const bytes = Buffer.byteLength(item.text);
+          if (bytes > 4096) {
+            item.text = `${diagnosticText(item.text, 4096)}\n[transcript preview clipped: ${bytes} bytes total]`;
+            this.turn.omitted.other = true;
+            this.capture.recomputeEstimate();
+          }
+        }
+      }
     } catch {
       this.overflowed = true;
       this.turn.notice = TRANSCRIPT_LIMIT;

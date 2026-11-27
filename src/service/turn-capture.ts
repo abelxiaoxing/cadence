@@ -13,6 +13,16 @@ const OMITTED_FLAG = {
   unsupported: "other",
 } as const satisfies Record<string, keyof ChatTurn["omitted"]>;
 
+const sanitizeRetry = (
+  progress: NonNullable<ChatTurn["retry"]>,
+  secrets: readonly string[],
+): NonNullable<ChatTurn["retry"]> => ({
+  ...progress,
+  ...(progress.reason !== undefined
+    ? { reason: sanitizeText(progress.reason, secrets) }
+    : {}),
+});
+
 export class TurnCapture {
   // Encoded sizes are kept beside each growing text: rescanning a long stream
   // on every chunk made capture quadratic and stalled the owner's reads.
@@ -29,21 +39,51 @@ export class TurnCapture {
     string,
     { messageId: string; text: string; bytes: number }
   >();
+  private readonly itemEncoded = new Map<
+    string,
+    { text: number; name: number; args: number }
+  >();
+  private estimatedBytes = 1024;
   constructor(
     private readonly turn: ChatTurn,
     private readonly save: () => void,
     private readonly secrets: () => readonly string[],
-  ) {}
+  ) {
+    this.recomputeEstimate();
+  }
+  /** Recompute conservative JSON byte estimate after external compaction of turn.items. */
+  recomputeEstimate(): void {
+    this.itemEncoded.clear();
+    let total = 1024;
+    for (const item of this.turn.items) {
+      const entry = {
+        text: Buffer.byteLength(JSON.stringify(item.text)),
+        name: Buffer.byteLength(JSON.stringify(item.name)),
+        args: Buffer.byteLength(JSON.stringify(item.args)),
+      };
+      this.itemEncoded.set(item.id, entry);
+      total += 160 + entry.text + entry.name + entry.args;
+    }
+    this.estimatedBytes = total;
+  }
+  private verifyBound(limit: number): void {
+    canonicalJson(this.turn, limit);
+  }
   private item(id: string, role: ChatItem["role"]): ChatItem {
     let item = this.turn.items.find((i) => i.id === id);
     if (!item) {
       if (this.turn.items.length >= 256) throw new ContractError("capacity");
       item = { id, role, text: "", name: "", args: "", error: false };
       this.turn.items.push(item);
+      this.itemEncoded.set(id, { text: 2, name: 2, args: 2 });
+      this.estimatedBytes += 166;
       try {
-        canonicalJson(this.turn, TURN_BYTES - 2048);
+        if (this.estimatedBytes > TURN_BYTES - 8192)
+          this.verifyBound(TURN_BYTES - 2048);
       } catch (error) {
         this.turn.items.pop();
+        this.itemEncoded.delete(id);
+        this.estimatedBytes -= 166;
         this.turn.notice = "Conversation capture limit exceeded.";
         throw error;
       }
@@ -58,18 +98,29 @@ export class TurnCapture {
     bytes = Buffer.byteLength(value),
   ): void {
     const before = item[field];
+    const tracked = this.itemEncoded.get(item.id);
+    const prevEncoded = tracked
+      ? tracked[field]
+      : Buffer.byteLength(JSON.stringify(before));
+    const nextEncoded = Buffer.byteLength(JSON.stringify(value));
     try {
       if (bytes > maximum) throw new ContractError("capacity");
       item[field] = value;
-      canonicalJson(this.turn, TURN_BYTES - 2048);
+      if (tracked) tracked[field] = nextEncoded;
+      this.estimatedBytes += nextEncoded - prevEncoded;
+      if (this.estimatedBytes > TURN_BYTES - 8192)
+        this.verifyBound(TURN_BYTES - 2048);
     } catch (error) {
       item[field] = before;
+      if (tracked) tracked[field] = prevEncoded;
+      this.estimatedBytes -= nextEncoded - prevEncoded;
       this.turn.notice = "Conversation capture limit exceeded.";
       throw error;
     }
   }
   accept(frame: CaptureFrame): void {
     const e = frame.event;
+    let needsBoundCheck = false;
     if (e.kind === "detail-begin") {
       if (
         e.descriptor.owner.kind === "context" ||
@@ -142,18 +193,22 @@ export class TurnCapture {
       if (item)
         item.error = ["error", "aborted", "length"].includes(e.stopReason);
     } else if (e.kind === "model-retry") {
-      if (e.progress) this.turn.retry = e.progress;
+      if (e.progress)
+        this.turn.retry = sanitizeRetry(e.progress, this.secrets());
       else delete this.turn.retry;
+      needsBoundCheck = true;
     } else if (e.kind === "worker-failure") {
       delete this.turn.retry;
       this.turn.notice = `worker-failure: ${e.code}`;
+      needsBoundCheck = true;
     } else if (
       e.kind === "omitted-block" &&
       e.block.owner.kind !== "context" &&
       e.block.owner.kind !== "handoff"
-    )
+    ) {
       // A flag, not a notice line: it must never displace a failure reason.
       this.turn.omitted[OMITTED_FLAG[e.block.reason]] = true;
+    }
     if (
       [...this.details.values()].reduce(
         (size, detail) => size + detail.bytes + detail.sanitizer.retainedBytes,
@@ -161,22 +216,25 @@ export class TurnCapture {
       ) > TURN_BYTES
     )
       throw new ContractError("capacity");
-    canonicalJson(this.turn, TURN_BYTES);
+    const shouldSave = [
+      "message-end",
+      "tool-start",
+      "tool-update",
+      "tool-end",
+      "model-retry",
+      "worker-failure",
+    ].includes(e.kind);
+    if (
+      needsBoundCheck ||
+      shouldSave ||
+      this.estimatedBytes > TURN_BYTES - 8192
+    )
+      this.verifyBound(TURN_BYTES);
     if (e.kind === "message-end")
       for (const [id, block] of this.messageText)
         if (block.messageId === e.messageId) this.messageText.delete(id);
     // tool-update follows its complete, validated update-snapshot detail.
     // Publish once per snapshot, not once per raw chunk or only at tool-end.
-    if (
-      [
-        "message-end",
-        "tool-start",
-        "tool-update",
-        "tool-end",
-        "model-retry",
-        "worker-failure",
-      ].includes(e.kind)
-    )
-      this.save();
+    if (shouldSave) this.save();
   }
 }

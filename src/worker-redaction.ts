@@ -98,6 +98,8 @@ export class TextSanitizer {
   private heuristic: string;
   private escape: string;
   private skipping: boolean;
+  private skipQuote: '"' | "'" | null;
+  private skipEscape: boolean;
   redacted: boolean;
   private ended: boolean;
 
@@ -113,6 +115,8 @@ export class TextSanitizer {
     this.heuristic = "";
     this.escape = "";
     this.skipping = false;
+    this.skipQuote = null;
+    this.skipEscape = false;
     this.redacted = false;
     this.ended = false;
     this.addSecrets(secrets);
@@ -203,19 +207,47 @@ export class TextSanitizer {
     }
     this.pending = this.pending.slice(at);
     this.heuristic += literal;
+    const AUTH_SCHEMES = ["bearer", "basic", "digest", "token", "apikey"];
     let output = "";
     while (this.heuristic) {
       if (this.skipping) {
-        const end = this.heuristic.search(/[\s,;"'<>]/);
-        if (end < 0) {
-          this.heuristic = "";
-          break;
+        if (this.skipQuote) {
+          let end = -1;
+          for (let i = 0; i < this.heuristic.length; i++) {
+            const c = this.heuristic[i];
+            if (this.skipEscape) {
+              this.skipEscape = false;
+              continue;
+            }
+            if (c === "\\") {
+              this.skipEscape = true;
+              continue;
+            }
+            if (c === this.skipQuote || c === "\n" || c === "\r") {
+              end = i;
+              break;
+            }
+          }
+          if (end < 0) {
+            this.heuristic = "";
+            break;
+          }
+          this.heuristic = this.heuristic.slice(end);
+          this.skipping = false;
+          this.skipQuote = null;
+          this.skipEscape = false;
+        } else {
+          const end = this.heuristic.search(/[\s,;"'<>]/);
+          if (end < 0) {
+            this.heuristic = "";
+            break;
+          }
+          this.heuristic = this.heuristic.slice(end);
+          this.skipping = false;
         }
-        this.heuristic = this.heuristic.slice(end);
-        this.skipping = false;
       }
       const match =
-        /\b(?:Bearer\s+|(?:api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token|authorization)\s*[:=]\s*)/i.exec(
+        /\b(?:Bearer\s+|authorization\s*[:=]\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey)\s+)?|(?:api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token)\s*[:=]\s*)/i.exec(
           this.heuristic,
         );
       const url = /https?:\/\//i.exec(this.heuristic);
@@ -238,19 +270,42 @@ export class TextSanitizer {
         this.redacted ||= pos >= 0;
         this.heuristic = this.heuristic.slice(size);
       } else if (match) {
-        // A key/delimiter can arrive before its whitespace and value. Starting
-        // the skip state now would let that whitespace end it before any value
-        // was consumed, leaking a split value or duplicating an old marker.
-        // Keep only the bounded prefix until the first value character arrives.
-        if (!final && match.index + match[0].length === this.heuristic.length) {
+        const after = match.index + match[0].length;
+        const rest = this.heuristic.slice(after);
+        // Hold when the delimiter arrives before its value or when an
+        // `authorization:` prefix might be followed by a split scheme name
+        // (e.g. "Authorization: Bea" + "rer sk-...").
+        const possibleSplitScheme =
+          /^authorization\s*[:=]\s*$/i.test(match[0]) &&
+          rest.length > 0 &&
+          /^[a-z]+\s*$/i.test(rest) &&
+          AUTH_SCHEMES.some((scheme) => {
+            const lower = rest.trim().toLowerCase();
+            return (
+              scheme.startsWith(lower) &&
+              (lower.length < scheme.length || !/\s$/.test(rest))
+            );
+          });
+        if (!final && (rest.length === 0 || possibleSplitScheme)) {
           output += this.heuristic.slice(0, match.index);
           this.heuristic = this.heuristic.slice(match.index);
           if (utf8Bytes(this.heuristic) > 8192)
             throw new ContractError("oversize");
           break;
         }
-        output += this.heuristic.slice(0, match.index) + match[0] + marker;
-        this.heuristic = this.heuristic.slice(match.index + match[0].length);
+        const quote = rest[0] === '"' || rest[0] === "'" ? rest[0] : null;
+        if (quote) {
+          output +=
+            this.heuristic.slice(0, match.index) + match[0] + quote + marker;
+          this.heuristic = rest.slice(1);
+          this.skipQuote = quote;
+          this.skipEscape = false;
+        } else {
+          output += this.heuristic.slice(0, match.index) + match[0] + marker;
+          this.heuristic = rest;
+          this.skipQuote = null;
+          this.skipEscape = false;
+        }
         this.skipping = true;
         this.redacted = true;
       } else {

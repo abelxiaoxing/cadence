@@ -12,7 +12,9 @@ import {
 import { LIMITS } from "../src/worker-public.ts";
 import {
   DetailSanitizer,
+  sanitizeData,
   sanitizedJsonChunks,
+  sanitizeText,
   TextSanitizer,
 } from "../src/worker-redaction.ts";
 
@@ -340,3 +342,35 @@ for (const mode of ["callback-error", "write-throw", "pending-late"] as const)
       await emitter.drain();
     }
   });
+
+it("TextSanitizer redacts Authorization Bearer/Basic values and quoted credentials across chunk boundaries", () => {
+  const samples = [
+    [
+      "Authorization: Bearer super-secret-jwt-token-999",
+      "super-secret-jwt-token-999",
+    ],
+    ["Authorization: Basic dXNlcjpwYXNzMTIz", "dXNlcjpwYXNzMTIz"],
+    ['password="my-quoted-password-123"', "my-quoted-password-123"],
+    ["api_key='single-quoted-key-456'", "single-quoted-key-456"],
+  ] as const;
+  for (const [input, secret] of samples) {
+    const whole = sanitizeText(input, []);
+    expect(whole, input).not.toContain(secret);
+    expect(whole, input).toContain("[redacted]");
+    // Split every 3 characters to exercise cross-chunk streaming transitions.
+    const streamer = new TextSanitizer([]);
+    let out = "";
+    for (let i = 0; i < input.length; i += 3)
+      out += streamer.write(input.slice(i, i + 3));
+    out += streamer.end();
+    expect(out, `chunked:${input}`).not.toContain(secret);
+    expect(out, `chunked:${input}`).toContain("[redacted]");
+  }
+  const clean = JSON.parse(
+    sanitizeData(
+      { nested: { header: "Authorization: Bearer tok-xyz-888" } },
+      [],
+    ),
+  ) as { nested: { header: string } };
+  expect(clean.nested.header).not.toContain("tok-xyz-888");
+});

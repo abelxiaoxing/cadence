@@ -1106,7 +1106,21 @@ export class ConversationRecords {
       at: parts.length > 1 ? written.at : live.accepted.at,
       status: live.state.status,
       notice: sanitizeText(live.capture?.notice ?? "", secrets),
-      ...(live.capture?.retry ? { retry: live.capture.retry } : {}),
+      ...(live.capture?.retry
+        ? {
+            retry: {
+              ...live.capture.retry,
+              ...(live.capture.retry.reason !== undefined
+                ? {
+                    reason: clipText(
+                      sanitizeText(live.capture.retry.reason, secrets),
+                      256,
+                    ),
+                  }
+                : {}),
+            },
+          }
+        : {}),
       ...(activity
         ? {
             activity: {
@@ -1157,7 +1171,7 @@ export class ConversationRecords {
       ordinal,
       turn: {
         ...(turn.execution ? { execution: turn.execution } : {}),
-        ...(turn.retry ? { retry: turn.retry } : {}),
+        ...(turn.retry ? { retry: { ...turn.retry } } : {}),
         ...(turn.activity ? { activity: turn.activity } : {}),
         id: turn.id,
         status: turn.status,

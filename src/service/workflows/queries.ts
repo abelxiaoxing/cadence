@@ -223,9 +223,12 @@ export class WorkflowQueries {
       checkoutRoot: this.store.cwd,
       observation: digest,
       display: {
-        runtime: runtimeSummary(runtime),
-        model: `${selected.provider}/${selected.model} · ${selected.thinking}`,
-        branch: source.branch,
+        runtime: sanitizeText(runtimeSummary(runtime), secrets),
+        model: sanitizeText(
+          `${selected.provider}/${selected.model} · ${selected.thinking}`,
+          secrets,
+        ),
+        branch: sanitizeText(source.branch, secrets),
         // An agreement binds its branch, not a commit of it.
         baseCommit: "",
       },
@@ -501,6 +504,13 @@ export class WorkflowQueries {
       const clean = (value: string, maximum: number) =>
         clipBytes(sanitizeText(value, secrets), maximum);
       turn.notice = clean(turn.notice, 1024);
+      if (turn.retry)
+        turn.retry = {
+          ...turn.retry,
+          ...(turn.retry.reason !== undefined
+            ? { reason: clean(turn.retry.reason, 256) }
+            : {}),
+        };
       for (const item of turn.items) {
         item.text = clean(item.text, 256 * 1024);
         item.name = clean(item.name, 128);

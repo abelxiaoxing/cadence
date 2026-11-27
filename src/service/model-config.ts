@@ -928,6 +928,18 @@ export function clonePrivate<T>(value: T): T {
   return parseWireJson(encoded, CONFIG_BYTES) as T;
 }
 
+const NON_SECRET_ENV_VALUE =
+  /^(?:true|false|on|off|yes|no|0|1|none|null|auto|default|enabled|disabled|local|file|memory|keyring|keychain|plaintext)$/iu;
+
+/** Heuristic filter for ambient env-var name matching only (explicit credentials
+ * from auth.json/models.json/headers are always redacted verbatim). Avoids
+ * treating non-secret mode switches such as MIRASIM_SECRET_STORE=off as global
+ * redaction literals that collide with ordinary UI/runtime strings. */
+export function isHeuristicEnvSecret(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length >= 4 && !NON_SECRET_ENV_VALUE.test(trimmed);
+}
+
 /** Readonly known-secret collection, shared with stopped-session reads; no SDK/auth operation. */
 export function snapshotLiterals(
   snapshot: PiSnapshot,
@@ -984,6 +996,11 @@ export function snapshotLiterals(
         templates(data(model).headers, provider);
   }
   for (const [key, value] of Object.entries(launch))
-    if (/(?:KEY|TOKEN|SECRET|PASS|AUTH|COOKIE)/i.test(key) && value) add(value);
+    if (
+      /(?:KEY|TOKEN|SECRET|PASS|AUTH|COOKIE)/i.test(key) &&
+      value &&
+      isHeuristicEnvSecret(value)
+    )
+      add(value);
   return [...literals];
 }

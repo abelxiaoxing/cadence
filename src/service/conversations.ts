@@ -423,7 +423,14 @@ export class LiveCapture {
         activity("waiting");
       }
     } else if (e.kind === "model-retry") {
-      this.retry = e.progress ?? undefined;
+      this.retry = e.progress
+        ? {
+            ...e.progress,
+            ...(e.progress.reason !== undefined
+              ? { reason: sanitizeText(e.progress.reason, this.secrets()) }
+              : {}),
+          }
+        : undefined;
       activity("waiting");
     } else if (e.kind === "worker-failure") {
       this.retry = undefined;
