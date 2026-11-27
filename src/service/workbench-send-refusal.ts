@@ -7,3 +7,14 @@ import { ContractError } from "./contracts/core.ts";
  * approval-evidence write. Never inferred from an error code, a missing
  * response, or client-supplied fields. */
 export class UnacceptedConversationCommand extends ContractError {}
+
+/** A native workflow command refused before any record or admission of its
+ * identity, by a healthy owner: provably without effect. */
+export class UnacceptedWorkflowCommand extends UnacceptedConversationCommand {
+  constructor(
+    code: ConstructorParameters<typeof ContractError>[0],
+    readonly detail?: string,
+  ) {
+    super(code);
+  }
+}

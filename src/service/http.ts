@@ -58,6 +58,7 @@ import {
   type SocketOutput,
   WS_PATH,
 } from "../service-wire.ts";
+import { diagnosticText } from "../verification-diagnostics.ts";
 import {
   type HttpAuthentication,
   isAppRequest,
@@ -73,6 +74,7 @@ import {
   decodeWorkbenchCommand,
   decodeWorkbenchRead,
 } from "./contracts/workbench.ts";
+import { WorkflowInputError } from "./contracts/workflow.ts";
 import type {
   Caller,
   CurrentMetadataPort,
@@ -85,7 +87,11 @@ import {
   USER_FILES_PREFIX,
   UserFilesLimiter,
 } from "./user-files-http.ts";
-import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
+import {
+  UnacceptedConversationCommand,
+  UnacceptedWorkflowCommand,
+} from "./workbench-send-refusal.ts";
+import { WorkflowRefusal } from "./workflow-git.ts";
 
 /** Real composition must provide committed projections. subscribe registers
  * synchronously BEFORE snapshot; callbacks must never await a viewer. watermark
@@ -159,10 +165,11 @@ interface Viewer {
 function refusal(
   code: ConstructorParameters<typeof ContractError>[0] = "invalid",
   uncertain = false,
+  detail?: string,
 ) {
   return {
     kind: "error" as const,
-    error: publicError(code, uncertain ? "uncertain" : "none"),
+    error: publicError(code, uncertain ? "uncertain" : "none", detail),
   };
 }
 export function fixedHeaders(response: ServerResponse): void {
@@ -543,6 +550,7 @@ export class ServiceHttpServer {
     const resetIdle = () => timer.refresh();
     let boundary: RequestBoundary | undefined;
     let url: URL | undefined;
+    let caller: Caller | undefined;
     try {
       boundary = requestBoundary(req, this.policy, this.origin);
       const target = req.url ?? "";
@@ -640,7 +648,7 @@ export class ServiceHttpServer {
         route?.source === "body" &&
         retainedHistoryBody(route.operation) &&
         boundary.headers.has(HISTORY_CSRF_HEADER);
-      const caller = this.options.auth.authenticate(
+      caller = this.options.auth.authenticate(
         boundary,
         attachmentId,
         historyBody ? "retained-history" : route?.source === "body",
@@ -800,18 +808,38 @@ export class ServiceHttpServer {
       if (!res.headersSent) res.removeHeader("X-Cadence-Attachment");
       if (res.headersSent) res.destroy();
       else {
-        const code = e instanceof ContractError ? e.code : "unavailable";
+        const code =
+          e instanceof WorkflowInputError
+            ? "invalid"
+            : e instanceof ContractError
+              ? e.code
+              : "unavailable";
         if (code === "unauthenticated" && boundary && url) {
           this.unauthorized(res, boundary, url);
           return;
         }
+        const rawDetail =
+          caller?.authority === "local"
+            ? e instanceof UnacceptedWorkflowCommand ||
+              e instanceof WorkflowRefusal
+              ? e.detail
+              : e instanceof WorkflowInputError
+                ? e.message
+                : undefined
+            : undefined;
+        const detail = rawDetail
+          ? diagnosticText(rawDetail, 512).trim() || undefined
+          : undefined;
         res.setHeader("Connection", "close");
         send(
           res,
           errorStatus(code),
           refusal(
             code,
-            dispatched && !(e instanceof UnacceptedConversationCommand),
+            dispatched &&
+              !(e instanceof UnacceptedConversationCommand) &&
+              !(e instanceof WorkflowInputError),
+            detail,
           ),
         );
       }

@@ -196,7 +196,13 @@ export class RepositoryCoordination {
       holder: selfMark(),
     };
     const target = resourcePath(this.c.files, row);
-    if (this.c.files.read(target)) return null;
+    try {
+      if (this.c.files.read(target)) return null;
+    } catch (error) {
+      if (error instanceof ContractError && error.code === "corrupt-selected")
+        return null;
+      throw error;
+    }
     // Intent first: a crash cannot create an unindexed active reservation.
     const index = this.write(() =>
       this.c.files.create(indexPath(this.c.files, row), encoded(row)),
@@ -233,12 +239,13 @@ export class RepositoryCoordination {
     const leave = await localTurn(repository, signal);
     try {
       let held: ReturnType<RepositoryCoordination["reserve"]>;
+      let unreadable = 0;
       for (let wait = POLL_MS; ; wait = Math.min(wait * 2, POLL_MAX_MS)) {
         this.assertOwner();
         if (signal.aborted) throw new ContractError("stale");
         held = this.reserve("mutation", repository);
         if (held) break;
-        this.assertWaitable(repository);
+        unreadable = this.assertWaitable(repository, unreadable);
         await delay(wait, undefined, { signal });
       }
       try {
@@ -254,7 +261,7 @@ export class RepositoryCoordination {
   /** Another process holding the lease is worth waiting for only while it is
    * provably running. Anything else is named and refused: a dead epoch is
    * settled by its own owner's healer, never by a waiter. */
-  private assertWaitable(repository: string): void {
+  private assertWaitable(repository: string, unreadable: number): number {
     let snapshot: FileSnapshot | null | undefined;
     let holder: Resource["holder"];
     try {
@@ -262,9 +269,12 @@ export class RepositoryCoordination {
         resourcePath(this.c.files, { kind: "mutation", resource: repository }),
       );
       // Released between the attempt and this look: simply try again.
-      if (!snapshot) return;
+      if (!snapshot) return 0;
       holder = decode(json(snapshot)).holder;
     } catch {
+      // Concurrent open("wx")+write or unlink on the lock file can briefly
+      // look empty or changed; tolerate up to 3 transient polls before refusing.
+      if (unreadable < 3) return unreadable + 1;
       throw new WorkflowRefusal(
         "conflict",
         "The repository's Git lease is held by a record that cannot be read. Run `cadence doctor`; nothing was changed.",
@@ -289,6 +299,7 @@ export class RepositoryCoordination {
         "conflict",
         `The repository's Git lease belongs to ${who}, which is ${state === "dead" ? "no longer running" : "not observable from here"}. Start that project's Cadence owner so it can settle its own state, or run \`cadence doctor --fix\`; nothing was changed.`,
       );
+    return 0;
   }
   reserveWorkspace(path: string): string {
     const held = this.reserve("workspace", path);

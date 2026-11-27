@@ -5,7 +5,7 @@
  * archived before a clean start. Only a live holder, a holder on another host
  * or a running but unresponsive owner is left for the user to decide. */
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, opendirSync } from "node:fs";
+import { lstatSync, opendirSync, type Stats } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import {
@@ -30,6 +30,7 @@ import {
   type Holder,
   holderState,
   type ProcessMark,
+  selfMark,
   stampTime,
   stopProcessGroup,
 } from "./liveness.ts";
@@ -236,41 +237,41 @@ export class RegistryHealer {
    * archived and rebuilt from the live owners' own registrations. */
   async heal(options: HealOptions = {}): Promise<HealOutcome> {
     const lockPath = this.path("registry.lock");
+    const actions = new Set<RecoveryEvent["actions"][number]>();
+    let cause: RecoveryEvent["cause"] = "storage";
+    let archive: ReturnType<RecoveryLog["archive"]> | undefined;
     let lock: FileSnapshot | undefined;
     try {
       lock = this.c.files.read(lockPath);
     } catch {
       // An unsafe or unreadable lock file names no holder; one left alone for
-      // a minute is set aside like a torn one (inspection changes nothing).
+      // a minute (or explicitly taken over) is archived, then healing continues
+      // to stray temporaries and registry validation/rebuild.
       lock = undefined;
-      const age = (() => {
-        try {
-          return Date.now() - lstatSync(lockPath).mtimeMs;
-        } catch {
-          return 0;
-        }
-      })();
-      if (age > 60_000) {
+      let stat: Stats | undefined;
+      try {
+        stat = lstatSync(lockPath);
+      } catch (error) {
+        if (
+          !(
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "ENOENT"
+          )
+        )
+          stat = undefined;
+      }
+      if (stat) {
+        const age = Date.now() - stat.mtimeMs;
+        if (age <= 60_000 && !options.takeOver)
+          return { status: "blocked", reason: "holder-unknown", pid: null };
         if (options.inspect)
           return { status: "reclaimable", cause: "storage", workers: 0 };
-        const archive = this.log.archive();
+        archive ??= this.log.archive();
         archive.keep(lockPath);
-        return {
-          status: "healed",
-          event: this.log.record({
-            scope: "registry",
-            path: null,
-            cause: "storage",
-            actions: ["released-locks"],
-            workers: 0,
-            archive: archive.name,
-          }),
-        };
+        actions.add("released-locks");
       }
     }
-    const actions = new Set<RecoveryEvent["actions"][number]>();
-    let cause: RecoveryEvent["cause"] = "storage";
-    let archive: ReturnType<RecoveryLog["archive"]> | undefined;
     if (lock) {
       const mark = attempt(() => decodeRegistryLock(lock));
       const writtenAt = stampTime(lock.stamp) ?? Date.now();
@@ -352,15 +353,25 @@ export class RegistryHealer {
   /** Rebuild roots.json from the namespace's own registrations of live owners. */
   private rebuild(archive: ReturnType<RecoveryLog["archive"]>): void {
     const lockPath = this.path("registry.lock");
-    const lock = this.c.files.create(
-      lockPath,
-      encoded({
-        schema: "cadence-service-registry-lock/1",
-        token: randomUUID(),
-        pid: process.pid,
-        host: hostname(),
-      }),
-    );
+    const mark = selfMark();
+    let lock: FileSnapshot;
+    try {
+      lock = this.c.files.create(
+        lockPath,
+        encoded({
+          schema: "cadence-service-registry-lock/1",
+          token: randomUUID(),
+          pid: process.pid,
+          host: hostname(),
+          boot: mark.boot,
+          started: mark.started,
+        }),
+      );
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST")
+        throw new ContractError("registry-locked");
+      throw error;
+    }
     try {
       for (const name of ["format.json", "roots.json"]) {
         try {
@@ -1020,9 +1031,9 @@ export async function healWorkbench(
   } catch {
     input = null;
   }
-  // A registration without a readable selection, or a lock without any
-  // registration (a crash inside the first start), cannot be completed.
-  const damaged = !input && !!(registration || lock);
+  // Any existing workbench directory without a readable selection (including a
+  // crash before gateway.json/gateway.lock were written) cannot be completed.
+  const damaged = !input;
   if (!activeNow && !temporaries.length && !damaged) return { status: "clean" };
   const found: Holder[] = [];
   let pid: number | null = null;
@@ -1053,16 +1064,24 @@ export async function healWorkbench(
       );
     }
   }
-  // Older locks name no process: only a lock left alone for a minute (its
-  // writer publishes the registration immediately) counts as abandoned.
-  if (!found.length && lock && lock !== "unreadable")
+  // Older or unreadable locks name no process: only a lock left alone for a
+  // minute (its writer publishes the registration immediately) counts as abandoned.
+  if (!found.length && lock) {
+    const writtenAt =
+      lock === "unreadable"
+        ? (() => {
+            try {
+              return lstatSync(lockPath).mtimeMs;
+            } catch {
+              return Date.now();
+            }
+          })()
+        : (stampTime(lock.snapshot.stamp) ?? Date.now());
     found.push({
-      state:
-        Date.now() - (stampTime(lock.snapshot.stamp) ?? Date.now()) > 60_000
-          ? "dead"
-          : "unknown",
+      state: Date.now() - writtenAt > 60_000 ? "dead" : "unknown",
       reboot: false,
     });
+  }
   const holder = combine(found);
   const takenOver =
     !!options.takeOver &&

@@ -463,7 +463,7 @@ export class WorkflowLander {
           "This delivery does not go onto the one before it without a decision.",
           [],
         );
-      await this.runner.syncBuild(live, cwd, p);
+      await this.runner.syncBuild(live, cwd, p, { trackDelivered: false });
       const changes = await assertWorkflowScope(
         cwd,
         this.store.scope(offer.live, offer.proposal),
@@ -827,6 +827,7 @@ export class WorkflowLander {
               },
               reconciled,
             );
+          this.store.assertRunning(live);
           await this.advanceOwn(live, candidate, async (args) => {
             const r = await this.runner.run(live, this.store.cwd, {
               git: args,
@@ -834,6 +835,7 @@ export class WorkflowLander {
             this.runner.success(r);
             return r;
           });
+          this.store.assertRunning(live);
           const before = delivery.candidateBase();
           this.store.persist(this.store.path(live.run.id, "landing.json"), {
             branch: target.branch,

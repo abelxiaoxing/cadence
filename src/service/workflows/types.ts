@@ -33,7 +33,7 @@ import {
   RUN_ENVIRONMENT_POLICY,
   type RunEnvironment,
 } from "../run-environment.ts";
-import { UnacceptedConversationCommand } from "../workbench-send-refusal.ts";
+import { UnacceptedWorkflowCommand } from "../workbench-send-refusal.ts";
 import {
   RECOVERY_BYTES,
   type RecoveryRoute,
@@ -100,7 +100,7 @@ export const pathList = (paths: readonly string[]) =>
 
 export function outsideScopeGuidance(isolatedWorktree: boolean): string {
   return isolatedWorktree
-    ? "Bring a needed path owned by no other assignment into the write scope (level replan), or restore an unneeded or sibling-owned path back to HEAD without adding it to scope (for example via work=[] continuation or an in-scope work item)."
+    ? "Bring a needed path owned by no other assignment into the write scope (level replan); to restore an unneeded or sibling-owned path back to HEAD (or delete it if untracked), list that exact path in scope (level replan) AND include a work item that restores it to HEAD without keeping edits."
     : "Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.";
 }
 export const OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -148,6 +148,10 @@ export const mergeLevels = (branch: string, sealed: string) =>
 
 export const gone = (branch: string) => `${branch} no longer exists`;
 
+/** Sentinel text returned when a structured tool submission exceeded its byte bound. */
+export const SUBMISSION_OVERSIZE =
+  "Structured submission exceeded the allowed byte limit after sanitization.";
+
 /** The sanitized text of a readonly structured role's tool submission, or an
  * empty text when none arrived; the caller's objection names the missing call. */
 export function structuredSubmission(
@@ -159,18 +163,17 @@ export function structuredSubmission(
     kind === "planning" ? "cadence_route" : "cadence_recovery",
   );
   if (submitted === undefined) return "";
+  const limit = kind === "planning" ? ROUTE_PLAN_BYTES : RECOVERY_BYTES;
   try {
     // Decode before sanitizing values: escaped provider/owner literals must
     // not reappear when the submission is decoded again by its consumer.
     // sanitizeData returns the canonical sanitized JSON text itself.
-    return sanitizeData(
-      parseWireJson(
-        submitted,
-        kind === "planning" ? ROUTE_PLAN_BYTES : RECOVERY_BYTES,
-      ),
-      secrets,
-    );
-  } catch {
+    const sanitized = sanitizeData(parseWireJson(submitted, limit), secrets);
+    if (Buffer.byteLength(sanitized) > limit) return SUBMISSION_OVERSIZE;
+    return sanitized;
+  } catch (error) {
+    if (error instanceof ContractError && error.code === "oversize")
+      return SUBMISSION_OVERSIZE;
     return "";
   }
 }
@@ -444,16 +447,7 @@ export interface VerificationOptions {
   reuseC0?: C0CheckEvidence;
 }
 
-/** A native workflow command refused before any record or admission of its
- * identity, by a healthy owner: provably without effect. */
-export class UnacceptedWorkflowCommand extends UnacceptedConversationCommand {
-  constructor(
-    code: ConstructorParameters<typeof ContractError>[0],
-    readonly detail?: string,
-  ) {
-    super(code);
-  }
-}
+export { UnacceptedWorkflowCommand };
 
 /** A worker whose model request failed for good. Its step and native result
  * are already recorded; a delivery ends on it, a research run asks again. */

@@ -18,7 +18,7 @@ import {
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
 import type { Purpose } from "./worker-public.ts";
-import { sanitizeText } from "./worker-redaction.ts";
+import { sanitizeData, sanitizeText } from "./worker-redaction.ts";
 import { captureShell } from "./worker-tools.ts";
 import type { WorkerWorkspace } from "./worker-workspace.ts";
 
@@ -88,7 +88,7 @@ export function createWorkerToolkit(
       runtime.settings,
     );
     customTools.push(...observation.tools);
-    const submission = createSubmissionTools().find(
+    const submission = createSubmissionTools(options.secrets ?? []).find(
       (tool) => tool.name === SUBMISSION[purpose],
     );
     if (submission) {
@@ -188,7 +188,13 @@ export function createWorkerToolkit(
             : {}),
         };
         const text = JSON.stringify(report);
-        if (!report.summary.trim() || Buffer.byteLength(text) > 16384)
+        if (
+          !report.summary.trim() ||
+          report.lessons?.some(
+            (lesson) => !lesson.trim() || lesson.length > 400,
+          ) ||
+          Buffer.byteLength(text) > 16384
+        )
           throw new Error("Assignment report exceeds bound");
         return {
           content: [{ type: "text", text: "Assignment report submitted." }],
@@ -648,22 +654,134 @@ const only = (
 };
 const shapeError = (label: string, why: string): Error =>
   new Error(`${label}: ${why}`);
-const serialize = (input: unknown, label: string, maximum: number): string => {
+const serialize = (
+  input: unknown,
+  label: string,
+  maximum: number,
+  secrets: readonly string[] = [],
+): string => {
   const text = JSON.stringify(input);
   if (Buffer.byteLength(text) > maximum)
     throw shapeError(
       label,
       `the submission exceeds ${maximum} bytes; shorten instructions and cite files instead of pasting them`,
     );
+  if (secrets.length) {
+    let sanitized: string;
+    try {
+      sanitized = sanitizeData(input, secrets);
+    } catch {
+      throw shapeError(
+        label,
+        `the submission exceeds ${maximum} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
+      );
+    }
+    if (Buffer.byteLength(sanitized) > maximum)
+      throw shapeError(
+        label,
+        `the submission exceeds ${maximum} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
+      );
+  }
   return text;
 };
 
-const nonEmpty = (
+const TASK_ID_PATTERN = /^[a-z][a-z0-9-]{0,47}$/u;
+const INVESTIGATION_PATTERN =
+  /^(?:research-[0-9]{1,4}-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+const noControl = (value: string, label: string): void => {
+  if (
+    [...value].some(
+      (c) =>
+        (c.charCodeAt(0) < 32 && c !== "\n" && c !== "\t") ||
+        c.charCodeAt(0) === 127 ||
+        /[\u202a-\u202e\u2066-\u2069]/u.test(c),
+    )
+  )
+    throw shapeError(
+      label,
+      "contains an invisible control character (only newline and tab are accepted)",
+    );
+};
+
+const boundedText = (
   value: unknown,
   label: string,
+  maxBytes: number,
   why = "cannot be empty",
-): void => {
+): string => {
   if (typeof value !== "string" || !value.trim()) throw shapeError(label, why);
+  const bytes = Buffer.byteLength(value);
+  if (bytes > maxBytes)
+    throw shapeError(label, `is ${bytes} bytes; at most ${maxBytes}`);
+  noControl(value, label);
+  return value;
+};
+
+const checkTaskId = (value: unknown, label: string): string => {
+  if (typeof value !== "string" || !TASK_ID_PATTERN.test(value))
+    throw shapeError(
+      label,
+      "must be lowercase letters, digits and hyphens, starting with a letter, at most 48 characters",
+    );
+  return value;
+};
+
+const checkRepoPath = (
+  value: unknown,
+  label: string,
+  options: { forbidCadence?: boolean; markdownOnly?: boolean } = {},
+): string => {
+  if (typeof value !== "string" || !value.trim())
+    throw shapeError(label, "cannot be empty");
+  if (Buffer.byteLength(value) > 1024)
+    throw shapeError(label, "exceeds 1024 bytes");
+  if (
+    value.startsWith("/") ||
+    value.includes("\\") ||
+    [...value].some(
+      (c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 || c === ":",
+    ) ||
+    /[\p{Cf}\p{Zl}\p{Zp}]/u.test(value) ||
+    value
+      .split("/")
+      .some(
+        (s) => !s || s === "." || s === ".." || s.toLowerCase() === ".git",
+      ) ||
+    /(^|\/)\.env(?:\.|$)/iu.test(value)
+  )
+    throw shapeError(
+      label,
+      "must be a plain repository-relative path with forward slashes (no . or .. segment, no colon, not .git or .env)",
+    );
+  if (
+    value
+      .split("/")
+      .some(
+        (name) =>
+          /^\.(?:ssh|aws|azure|gnupg|kube|npmrc|pypirc|netrc|pi)$/iu.test(
+            name,
+          ) ||
+          /^(?:auth|models|credentials|service-account)\.json$/iu.test(name) ||
+          /^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)/iu.test(name) ||
+          /\.(?:pem|key|p12|pfx)$/iu.test(name),
+      )
+  )
+    throw shapeError(
+      label,
+      "cannot target credentials, keys, .env, .git or paths outside the repository",
+    );
+  if (
+    options.forbidCadence &&
+    (value === ".cadence" || value.startsWith(".cadence/"))
+  )
+    throw shapeError(
+      label,
+      "is managed automatically under .cadence/ and must not be listed here",
+    );
+  if (options.markdownOnly && !value.endsWith(".md"))
+    throw shapeError(label, "must be a Markdown file (.md)");
+  return value;
 };
 
 interface ReadingInput {
@@ -679,13 +797,29 @@ const checkReadings = (
 ): void => {
   if (readings === undefined) return;
   for (const [i, entry] of readings.entries()) {
-    nonEmpty(entry?.reason, `${label}[${i}].reason`);
+    boundedText(
+      entry?.reason,
+      `${label}[${i}].reason`,
+      SUBMISSION_LIMITS.readingReason,
+    );
     if (entry && "path" in entry) {
-      nonEmpty(entry.path, `${label}[${i}].path`);
+      checkRepoPath(entry.path, `${label}[${i}].path`);
       if (entry.section !== undefined)
-        nonEmpty(entry.section, `${label}[${i}].section`);
-    } else if (entry && "research" in entry)
-      nonEmpty(entry.research, `${label}[${i}].research`);
+        boundedText(
+          entry.section,
+          `${label}[${i}].section`,
+          SUBMISSION_LIMITS.section,
+        );
+    } else if (entry && "research" in entry) {
+      if (
+        typeof entry.research !== "string" ||
+        !INVESTIGATION_PATTERN.test(entry.research)
+      )
+        throw shapeError(
+          `${label}[${i}].research`,
+          'must be the "investigation" UUID of a completed research step',
+        );
+    }
   }
 };
 
@@ -739,28 +873,36 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
   if (!blocked && record.action !== undefined && record.action !== "plan")
     throw shapeError("route.action", 'give "plan", "blocked" or omit it');
   if (blocked) {
-    if (typeof record.reason !== "string" || !record.reason.trim())
-      throw shapeError(
-        "route.reason",
-        "a blocked plan names concrete source evidence",
-      );
+    boundedText(
+      record.reason,
+      "route.reason",
+      SUBMISSION_LIMITS.blockReason,
+      "a blocked plan names concrete source evidence",
+    );
     return record;
   }
   const tasks = record.tasks;
   if (!Array.isArray(tasks) || !tasks.length)
     throw shapeError("route.tasks", "a plan needs at least one assignment");
-  const ids = tasks.map((task) => task.id);
+  const ids = tasks.map((task, i) => checkTaskId(task?.id, `tasks[${i}].id`));
+  const combinedWrites = new Set<string>();
   for (const [i, task] of tasks.entries()) {
     const label = `tasks[${i}]`;
-    nonEmpty(task.title, `${label}.title`);
-    nonEmpty(task.instructions, `${label}.instructions`);
+    boundedText(task.title, `${label}.title`, SUBMISSION_LIMITS.title);
+    boundedText(
+      task.instructions,
+      `${label}.instructions`,
+      SUBMISSION_LIMITS.instructions,
+    );
     if (!task.writes?.length)
       throw shapeError(
         `${label}.writes`,
         "needs at least one repository-relative path",
       );
     for (const [j, path] of task.writes.entries())
-      nonEmpty(path, `${label}.writes[${j}]`);
+      combinedWrites.add(
+        checkRepoPath(path, `${label}.writes[${j}]`, { forbidCadence: true }),
+      );
     if (new Set(task.writes).size !== task.writes.length)
       throw shapeError(`${label}.writes`, "lists a path twice");
     if (ids.indexOf(task.id) !== i)
@@ -769,6 +911,8 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
         `(${task.id}) is already used by tasks[${ids.indexOf(task.id)}]`,
       );
     const after = task.after ?? [];
+    for (const [j, dep] of after.entries())
+      checkTaskId(dep, `${label}.after[${j}]`);
     if (new Set(after).size !== after.length)
       throw shapeError(`${label}.after`, "lists an assignment twice");
     const unknown = after.find((dep) => !ids.includes(dep));
@@ -781,10 +925,21 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
   checkReadings(record.reviewReads, "route.reviewReads");
   if (record.documents !== undefined) {
     for (const [i, doc] of record.documents.entries())
-      nonEmpty(doc, `route.documents[${i}]`);
+      combinedWrites.add(
+        checkRepoPath(doc, `route.documents[${i}]`, {
+          forbidCadence: true,
+          markdownOnly: true,
+        }),
+      );
     if (new Set(record.documents).size !== record.documents.length)
       throw shapeError("route.documents", "lists a path twice");
   }
+  const scopeBytes = Buffer.byteLength([...combinedWrites].join(", "));
+  if (scopeBytes > 16384)
+    throw shapeError(
+      "route.tasks",
+      `combined write paths (${scopeBytes} bytes) exceed the 16384-byte limit`,
+    );
   return record;
 }
 
@@ -799,6 +954,7 @@ interface RecoverySubmissionInput {
   route?: {
     drop?: unknown[];
     add?: {
+      id?: unknown;
       title?: unknown;
       instructions?: unknown;
       writes?: unknown[];
@@ -809,6 +965,7 @@ interface RecoverySubmissionInput {
     item?: unknown;
     reason?: unknown;
     delivered?: unknown;
+    waives?: unknown[];
   } | null;
   blocker?: unknown;
   completesStage?: unknown;
@@ -832,49 +989,96 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
     "blocker",
     "completesStage",
   ]);
-  nonEmpty(record.cause, "recovery.cause");
-  nonEmpty(record.strategy, "recovery.strategy");
+  boundedText(record.cause, "recovery.cause", SUBMISSION_LIMITS.cause);
+  boundedText(record.strategy, "recovery.strategy", SUBMISSION_LIMITS.strategy);
   if (!record.evidence?.length)
     throw shapeError(
       "recovery.evidence",
       "cite at least one exact failed step ID from the supplied evidence",
     );
+  for (const [i, id] of record.evidence.entries())
+    boundedText(
+      id,
+      `recovery.evidence[${i}]`,
+      SUBMISSION_LIMITS.evidenceId,
+      "must be an exact failed step ID",
+    );
+  if (record.scope !== undefined) {
+    for (const [i, path] of record.scope.entries())
+      checkRepoPath(path, `recovery.scope[${i}]`);
+  }
   if (!Array.isArray(record.work))
     throw shapeError(
       "recovery.work",
       "expected an array of remaining editing assignments",
     );
   for (const [i, item] of record.work.entries()) {
-    nonEmpty(item?.title, `recovery.work[${i}].title`);
-    nonEmpty(item?.instructions, `recovery.work[${i}].instructions`);
+    boundedText(
+      item?.title,
+      `recovery.work[${i}].title`,
+      SUBMISSION_LIMITS.title,
+    );
+    boundedText(
+      item?.instructions,
+      `recovery.work[${i}].instructions`,
+      SUBMISSION_LIMITS.instructions,
+    );
     if (!item?.writes?.length)
       throw shapeError(
         `recovery.work[${i}].writes`,
         "name at least one editing path; omit check-only work items",
       );
+    for (const [j, path] of item.writes.entries())
+      checkRepoPath(path, `recovery.work[${i}].writes[${j}]`);
   }
   if (record.route) {
-    const drop = record.route.drop ?? [];
+    const drop = (record.route.drop ?? []).map((id, i) =>
+      checkTaskId(id, `recovery.route.drop[${i}]`),
+    );
     const add = record.route.add ?? [];
     if (!drop.length && !add.length)
       throw shapeError(
         "recovery.route",
         "a route revision drops or adds at least one assignment",
       );
+    if (new Set(drop).size !== drop.length)
+      throw shapeError("recovery.route.drop", "lists an assignment twice");
+    const addTasks: { id: string; after: string[] }[] = [];
     for (const [i, task] of add.entries()) {
       const label = `recovery.route.add[${i}]`;
-      nonEmpty(task?.title, `${label}.title`);
-      nonEmpty(task?.instructions, `${label}.instructions`);
+      const id = checkTaskId(task?.id, `${label}.id`);
+      if (drop.includes(id))
+        throw shapeError(
+          `${label}.id`,
+          `(${id}) cannot be both dropped and added`,
+        );
+      boundedText(task?.title, `${label}.title`, SUBMISSION_LIMITS.title);
+      boundedText(
+        task?.instructions,
+        `${label}.instructions`,
+        SUBMISSION_LIMITS.instructions,
+      );
       if (!task?.writes?.length)
         throw shapeError(
           `${label}.writes`,
           "needs at least one repository-relative path",
         );
+      for (const [j, path] of task.writes.entries())
+        checkRepoPath(path, `${label}.writes[${j}]`);
       if (new Set(task.writes).size !== task.writes.length)
         throw shapeError(`${label}.writes`, "lists a path twice");
-      if (new Set(task.after ?? []).size !== (task.after ?? []).length)
+      const after = (task.after ?? []).map((dep, j) =>
+        checkTaskId(dep, `${label}.after[${j}]`),
+      );
+      if (new Set(after).size !== after.length)
         throw shapeError(`${label}.after`, "lists an assignment twice");
+      addTasks.push({ id, after });
     }
+    const addIds = addTasks.map((t) => t.id);
+    if (new Set(addIds).size !== addIds.length)
+      throw shapeError("recovery.route.add", "lists an assignment ID twice");
+    if (hasCycle(addTasks))
+      throw shapeError("recovery.route.add", "after dependencies form a cycle");
   }
   const level = record.level ?? "repair";
   if ((level === "deviate") !== Boolean(record.deviation))
@@ -883,9 +1087,25 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
       'a deviation is recorded exactly when level is "deviate"',
     );
   if (record.deviation) {
-    nonEmpty(record.deviation.item, "recovery.deviation.item");
-    nonEmpty(record.deviation.reason, "recovery.deviation.reason");
-    nonEmpty(record.deviation.delivered, "recovery.deviation.delivered");
+    boundedText(record.deviation.item, "recovery.deviation.item", 2048);
+    boundedText(
+      record.deviation.reason,
+      "recovery.deviation.reason",
+      SUBMISSION_LIMITS.deviationField,
+    );
+    boundedText(
+      record.deviation.delivered,
+      "recovery.deviation.delivered",
+      SUBMISSION_LIMITS.deviationField,
+    );
+    if (record.deviation.waives !== undefined) {
+      for (const [i, name] of record.deviation.waives.entries())
+        boundedText(
+          name,
+          `recovery.deviation.waives[${i}]`,
+          SUBMISSION_LIMITS.waive,
+        );
+    }
   }
   if (record.action === "blocked") {
     if (!record.blocker)
@@ -912,7 +1132,9 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
 }
 
 /** The submission tools, one per readonly structured role. */
-export function createSubmissionTools(): ToolDefinition[] {
+export function createSubmissionTools(
+  secrets: readonly string[] = [],
+): ToolDefinition[] {
   return [
     {
       name: "cadence_route",
@@ -921,10 +1143,19 @@ export function createSubmissionTools(): ToolDefinition[] {
         "Submit the complete route plan once, after inspecting the agreement and the repository. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
       parameters: ROUTE_PLAN_PARAMETERS,
       async execute(_id, input) {
+        if (
+          Buffer.byteLength(JSON.stringify(input)) >
+          SUBMISSION_LIMITS.routeBytes
+        )
+          throw shapeError(
+            "route",
+            `the submission exceeds ${SUBMISSION_LIMITS.routeBytes} bytes; shorten instructions and cite files instead of pasting them`,
+          );
         const text = serialize(
           routeSubmission(input),
           "route",
           SUBMISSION_LIMITS.routeBytes,
+          secrets,
         );
         return {
           content: [{ type: "text", text: "Route plan submitted." }],
@@ -939,10 +1170,19 @@ export function createSubmissionTools(): ToolDefinition[] {
         "Submit the recovery decision once, after diagnosing the settled failure from actual files and the supplied native facts. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
       parameters: RECOVERY_PARAMETERS,
       async execute(_id, input) {
+        if (
+          Buffer.byteLength(JSON.stringify(input)) >
+          SUBMISSION_LIMITS.recoveryBytes
+        )
+          throw shapeError(
+            "recovery",
+            `the submission exceeds ${SUBMISSION_LIMITS.recoveryBytes} bytes; shorten instructions and cite files instead of pasting them`,
+          );
         const text = serialize(
           recoverySubmission(input),
           "recovery",
           SUBMISSION_LIMITS.recoveryBytes,
+          secrets,
         );
         return {
           content: [{ type: "text", text: "Recovery decision submitted." }],

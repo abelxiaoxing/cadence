@@ -296,8 +296,16 @@ export class CaptureState {
           m.finalHash.update(e.text);
           m.finalBytes += utf8Bytes(e.text);
         }
-        if (d.descriptor.field === "final-text" && utf8Bytes(d.preview) < 16384)
-          d.preview += e.text.slice(0, 16384 - utf8Bytes(d.preview));
+        if (
+          d.descriptor.field === "final-text" &&
+          utf8Bytes(d.preview) < 16384
+        ) {
+          const remaining = 16384 - utf8Bytes(d.preview);
+          d.preview += Buffer.from(e.text)
+            .subarray(0, remaining)
+            .toString("utf8")
+            .replace(/\uFFFD+$/u, "");
+        }
         break;
       }
       case "detail-end": {
@@ -1523,41 +1531,53 @@ export class SdkCapture {
           const contentIndex = index as number;
           const partial = own(update, "partial");
           const block = ownArray(own(partial, "content"))[contentIndex];
+          const delta =
+            updateType === "toolcall_delta" ? own(update, "delta") : "";
           if (!m.declarations.has(contentIndex)) {
-            const declaration: CallDeclarationLink = {
-              messageId: m.id,
-              blockId: randomUUID(),
-            };
-            const call = this.newCall(
-              own(block, "id"),
-              own(block, "name"),
-              declaration,
-            );
-            m.declarations.set(contentIndex, call);
-            await this.emit({
-              kind: "call-declaration",
-              callId: call.id,
-              declaration,
-              index: contentIndex,
-              source: call.source,
-              name: call.name,
-              argsDetailId: null,
-              stage: "partial",
-            });
+            const rawName = own(block, "name");
+            const deferred =
+              (rawName === "" || rawName === undefined) &&
+              (updateType === "toolcall_start" || delta === "");
+            if (!deferred) {
+              const declaration: CallDeclarationLink = {
+                messageId: m.id,
+                blockId: randomUUID(),
+              };
+              const call = this.newCall(own(block, "id"), rawName, declaration);
+              m.declarations.set(contentIndex, call);
+              await this.emit({
+                kind: "call-declaration",
+                callId: call.id,
+                declaration,
+                index: contentIndex,
+                source: call.source,
+                name: call.name,
+                argsDetailId: null,
+                stage: "partial",
+              });
+            }
           }
           if (updateType === "toolcall_delta") {
             const call = m.declarations.get(contentIndex);
-            requireFact(call);
-            let stream = m.streams.get(`args-${contentIndex}`);
-            if (!stream) {
-              stream = await this.openStream({
-                owner: this.toolOwner(call, "arguments-partial", contentIndex),
-                field: "tool-args",
-                encoding: "utf8",
-              });
-              m.streams.set(`args-${contentIndex}`, stream);
+            if (!call && delta === "") {
+              // Name not yet streamed; wait for a named delta or message_end.
+            } else {
+              requireFact(call);
+              let stream = m.streams.get(`args-${contentIndex}`);
+              if (!stream) {
+                stream = await this.openStream({
+                  owner: this.toolOwner(
+                    call,
+                    "arguments-partial",
+                    contentIndex,
+                  ),
+                  field: "tool-args",
+                  encoding: "utf8",
+                });
+                m.streams.set(`args-${contentIndex}`, stream);
+              }
+              await this.streamWrite(stream, delta);
             }
-            await this.streamWrite(stream, own(update, "delta"));
           }
         }
         break;

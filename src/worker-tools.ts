@@ -53,16 +53,16 @@ export function captureShell(
         throw new ContractError();
       const local = new AbortController();
       const abort = () => local.abort();
+      // Shell output is display text, not a UTF-8 protocol. Replace invalid
+      // bytes (including a partial EOF sequence) without aborting the command.
+      const decoder = new TextDecoder("utf-8");
+      const sanitizer = new TextSanitizer(secrets);
       const prefix = queue.reserve(
         secrets.reduce((n, value) => n + Buffer.byteLength(value), 0) * 4 +
           256 * 1024,
       );
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
-      // Shell output is display text, not a UTF-8 protocol. Replace invalid
-      // bytes (including a partial EOF sequence) without aborting the command.
-      const decoder = new TextDecoder("utf-8");
-      const sanitizer = new TextSanitizer(secrets);
       let output = "",
         sourceBytes = 0,
         failed = false,
@@ -72,7 +72,7 @@ export function captureShell(
         if (Buffer.byteLength(output) > 65536) {
           truncated = true;
           output = Buffer.from(output).subarray(-65536).toString("utf8");
-          if (output.startsWith("\uFFFD")) output = output.slice(1);
+          output = output.replace(/^\uFFFD+/u, "");
         }
       };
       const refuse = () => {

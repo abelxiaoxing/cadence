@@ -153,6 +153,18 @@ export function safeWorkflowFile(cwd: string, name: string): string {
   }
   return p;
 }
+/** Validate a repository directory and every ancestor without probing a child filename. */
+export function safeWorkflowDirectory(
+  cwd: string,
+  name: string,
+  requireExists = true,
+): string {
+  workflowPath(name);
+  const p = resolve(cwd, name);
+  if (relative(cwd, p).startsWith("..")) throw new ContractError("forbidden");
+  if (!safeDirectory(p) && requireExists) throw new ContractError("forbidden");
+  return p;
+}
 /** A declared target may be an absent path, a regular file or a directory scope. */
 function declaredTarget(cwd: string, name: string): void {
   workflowPath(name);

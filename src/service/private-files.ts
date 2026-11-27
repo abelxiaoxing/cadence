@@ -189,7 +189,13 @@ export class PrivateFiles {
     if (!before.isFile() || before.nlink !== 1 || before.size > maximum)
       refused();
     privateMode(before, this.ownerOnly);
-    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let fd: number;
+    try {
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch (error) {
+      if (missing(error)) return undefined;
+      throw error;
+    }
     try {
       const opened = fstatSync(fd);
       if (!same(before, opened)) refused();
@@ -237,9 +243,10 @@ export class PrivateFiles {
   ): void {
     if (Buffer.byteLength(bytes) > maximum) throw new ContractError("oversize");
     this.directory(dirname(path), true);
+    const payload = Buffer.from(bytes, "utf8");
     const fd = retryWindowsFileOperation(() => openSync(path, "wx", 0o600));
     try {
-      writeFileSync(fd, bytes);
+      writeFileSync(fd, payload);
       fsyncSync(fd);
     } finally {
       closeSync(fd);

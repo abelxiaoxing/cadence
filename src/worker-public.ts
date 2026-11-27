@@ -106,6 +106,7 @@ export interface PublicError {
   code: ErrorCode;
   effect: "none" | "accepted" | "uncertain";
   recovery: "observe" | "fresh-confirmation" | "operator";
+  detail?: string;
 }
 
 export class ContractError extends Error {
@@ -123,6 +124,7 @@ function hasOwnKey(v: unknown, key: string): boolean {
 export function publicError(
   code: ErrorCode,
   effect: PublicError["effect"] = "none",
+  detail?: string,
 ): PublicError {
   return {
     code,
@@ -133,6 +135,7 @@ export function publicError(
         : ["stale", "expired-grant", "consumed-grant"].includes(code)
           ? "fresh-confirmation"
           : "operator",
+    ...(detail ? { detail } : {}),
   };
 }
 
@@ -441,11 +444,17 @@ export function parseWireJson(
 }
 
 export function decodePublicError(v: unknown): PublicError {
-  const o = closed(v, ["code", "effect", "recovery"]);
+  const o = closed(v, [
+    "code",
+    "effect",
+    "recovery",
+    ...(hasOwnKey(v, "detail") ? ["detail"] : []),
+  ]);
   return {
     code: oneOf(o.code, ERROR_CODES),
     effect: oneOf(o.effect, ["none", "accepted", "uncertain"]),
     recovery: oneOf(o.recovery, ["observe", "fresh-confirmation", "operator"]),
+    ...(o.detail !== undefined ? { detail: text(o.detail, 512, true) } : {}),
   };
 }
 

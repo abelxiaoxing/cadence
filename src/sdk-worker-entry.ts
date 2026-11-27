@@ -103,6 +103,7 @@ let emitter: CaptureEmitter | undefined;
 let capture: SdkCapture | undefined;
 let ingress: ToolIngress | undefined;
 let stdoutFailureListener: (() => void) | undefined;
+let sigtermHandler: (() => void) | undefined;
 let bytes = 0;
 let inputBytes = 0;
 let sdkEvents = 0;
@@ -333,13 +334,14 @@ try {
   const rawTarget = conversation
     ? closed(conversation.session, ["id", "dir", "file", "head"])
     : null;
-  // Stop and timeout signal the process group. A browser turn aborts its Pi
-  // session first, so the session records the interrupted reply as Pi does.
-  if (conversation)
-    process.once("SIGTERM", () => {
-      if (!session) process.exit(143);
-      abortForFailure();
-    });
+  // Stop and timeout signal the process group. Abort the Pi session first so
+  // conversation sessions record the interrupted reply and every worker aborts
+  // active host tools (including Pi's detached bash tree) and settles cleanup.
+  sigtermHandler = () => {
+    if (!session) process.exit(143);
+    abortForFailure();
+  };
+  process.once("SIGTERM", sigtermHandler);
   if (
     conversation &&
     (!rawTarget ||
@@ -482,6 +484,7 @@ try {
     refuse("parse", "invalid-auth-channel");
   ownsChannel = coordinator || envelope.ownerAuth === true;
   if (envelope.ownerAuth === true) {
+    let secretBytes = secrets.reduce((n, s) => n + Buffer.byteLength(s), 0);
     authChannel = ownerAuth(
       process as Parameters<typeof ownerAuth>[0],
       (next) => {
@@ -489,9 +492,18 @@ try {
           next.apiKey,
           ...Object.values(next.headers ?? {}),
           ...Object.values(next.env ?? {}),
-        ])
-          if (typeof value === "string" && value && !secrets.includes(value))
-            secrets.push(value);
+        ]) {
+          if (typeof value !== "string" || !value || secrets.includes(value))
+            continue;
+          const size = Buffer.byteLength(value);
+          if (secretBytes + size > LIMITS.workerRequestBytes * 2) {
+            fail("auth-model", "auth-unavailable");
+            abortForFailure();
+            return;
+          }
+          secretBytes += size;
+          secrets.push(value);
+        }
       },
       (category) => fail("auth-model", category),
     );
@@ -678,7 +690,20 @@ try {
       current.thinkingLevel !== requestedThinkingLevel
     )
       refuse("session", "model-substitution");
-    const snapshot = { ...options, maxRetries: 0 };
+    // Wrapping agent.streamFunction hides it from Pi's internal
+    // runtimeStreamFunctions WeakMap, so compaction/summarization calls pass
+    // pre-resolved credentials in options. Strip them so ModelRuntime always
+    // resolves fresh owner auth on every attempt and retry.
+    const {
+      apiKey: _apiKey,
+      headers: _headers,
+      env: _env,
+      ...restOptions
+    } = (options ?? {}) as Record<string, unknown>;
+    const snapshot = {
+      ...restOptions,
+      maxRetries: 0,
+    } as NonNullable<typeof options>;
     const { onPayload, onResponse } = snapshot;
     snapshot.onPayload = function (this: unknown, ...args) {
       // Preparation is not proof of sending, an HTTP response or inference.
@@ -1019,6 +1044,7 @@ try {
   // A final snapshot exists only after the actual cleanup attempts settle.
   if (stdoutFailureListener)
     process.stdout.removeListener("error", stdoutFailureListener);
+  if (sigtermHandler) process.removeListener("SIGTERM", sigtermHandler);
   cleanupSettled = true;
   // Cleanup failures cannot become success, nor replace the first run failure.
   try {

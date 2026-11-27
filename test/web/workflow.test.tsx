@@ -1801,3 +1801,43 @@ it("renders V5 planning phase and step kind in English and Chinese", () => {
   );
   expect(zh).toContain("规划中");
 });
+
+it("matches native cadenceExit variants and shows unmerged integration reasons on WorkflowLine", () => {
+  for (const text of [
+    "退出 Cadence 模式。",
+    "关闭 cadence！",
+    "exit cadence mode.",
+    "exit cadence!",
+  ])
+    expect(cadenceExit(text)).toBe(true);
+  const delivery = deliveryObservation(
+    {
+      policy: "task-branch-v3",
+      target: {
+        checkoutRoot: "/fixture",
+        repository: "/fixture/.git",
+        repositoryIdentity: "a".repeat(64),
+        branch: "refs/heads/main",
+        head: "a".repeat(40),
+      },
+    },
+    "/worktrees",
+    randomUUID(),
+    "feature",
+  );
+  delivery.integration = {
+    status: "branch",
+    before: "a".repeat(40),
+    after: null,
+    reason:
+      "Completed, not merged into main: dirty files could not be reconciled.",
+  };
+  const html = progress(
+    run(
+      { status: "completed", phase: "finished", delivery },
+      1_000_000,
+      1_072_000,
+    ),
+  );
+  expect(html).toContain("dirty files could not be reconciled.");
+});

@@ -134,6 +134,7 @@ export function useChatSendState(id: string, draftKey: string) {
   }, [draftKey, pending, modelCommand]);
 
   return {
+    draftKey,
     busy,
     setBusy,
     error,
@@ -283,6 +284,7 @@ export function useChatSend({
 }) {
   const { t } = useT();
   const {
+    draftKey,
     busy,
     setBusy,
     setError,
@@ -507,7 +509,18 @@ export function useChatSend({
       if (effect === "none") refuse(text);
       else setError(text);
     };
+    const sendDraftKey = draftKey;
     const pendingCommand = (commandId: string) => {
+      try {
+        if (commandId)
+          sessionStorage.setItem(`${sendDraftKey}:pending`, commandId);
+        else {
+          sessionStorage.removeItem(`${sendDraftKey}:pending`);
+          sessionStorage.removeItem(`${sendDraftKey}:model-command`);
+        }
+      } catch {
+        /* no automatic replay */
+      }
       if (current()) {
         setPending(commandId);
         setModelCommand(commandId && !exiting ? commandId : "");

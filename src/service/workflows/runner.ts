@@ -1138,9 +1138,15 @@ export class WorkflowRunner {
 
   /** Deterministic owner-synced build steps. Each command may touch ONLY its
    * declared outputs; build success never substitutes for declared checks. */
-  async syncBuild(live: Live, cwd: string, p: WorkflowProposal): Promise<void> {
+  async syncBuild(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    options: { trackDelivered?: boolean } = {},
+  ): Promise<void> {
     const builds = p.plan.build ?? [];
     if (!builds.length) return;
+    const trackDelivered = options.trackDelivered ?? true;
     live.run.phase = "verifying";
     this.store.save(live);
     for (const b of builds) {
@@ -1168,8 +1174,10 @@ export class WorkflowRunner {
       ]);
       const changed = snapshotChanges(before.paths, after.paths);
       const outside = changed.filter((path) => !workflowCovers(declared, path));
-      for (const path of changed)
-        if (workflowCovers(declared, path)) live.delivered.add(path);
+      if (trackDelivered) {
+        for (const path of changed)
+          if (workflowCovers(declared, path)) live.delivered.add(path);
+      }
       if (outside.length) {
         const detail = `Build "${b.name}" modified files outside its declared paths (${declared.join(", ")}): ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}. Build commands may update only what they declare, never upstream sources, licenses, history evidence or tests.`;
         throw new AttemptFailure(detail, [step.id], `build-scope:${b.name}`);

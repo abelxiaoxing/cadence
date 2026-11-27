@@ -25,6 +25,7 @@ import {
   DirectCheckRepair,
   decodeRecoveryDecision,
   InvalidDecision,
+  RECOVERY_BYTES,
   RECOVERY_INSTRUCTIONS,
   type RecoveryDecision,
   type RecoveryPorts,
@@ -65,6 +66,7 @@ import {
   PROMPT_BYTES,
   pathList,
   RECORD_BYTES,
+  SUBMISSION_OVERSIZE,
   sources,
   type Verdict,
   type VerificationOptions,
@@ -206,11 +208,21 @@ export class WorkflowVerifier {
     const ledgerBrief = ledger.briefForReview(this.store.secrets(), 3584);
     const rules = `${await this.rulesBrief(live, cwd)}${await this.frontierBrief(live, cwd, p)}${this.merge.togetherBrief(live)}`;
     const derivedBrief = this.derivedBuildBrief(p, "review");
+    const groupMembers = live.landing.together?.members;
+    const reviewFiles = groupMembers
+      ? [...new Set(groupMembers.flatMap((member) => member.scope))]
+      : this.store.scope(live, p);
+    const reviewManagedKnowledge = groupMembers
+      ? groupMembers.some(
+          (member) =>
+            member.live.knowledge.done && member.live.knowledge.managed,
+        )
+      : live.knowledge.done && live.knowledge.managed;
     const prefix = `Independently inspect the implemented files against the approved plan and acceptance. Look for missing behavior, regressions, weakened tests and scope violations. Do not edit or run commands. When the fixed-revision changes tool is available, inspect the changed paths, base/deleted content and candidate diff; continue evidence cursors instead of treating previews as complete. ${deltaGuidance}${preReviewNote}
 Reply with exactly JSON {"approved":true|false,"summary":"...","blockingIssues":[{"id":"stable-short-slug","source":"AC-1 or invariant","family":"F01 or new","familySummary":"short behavior description when new","evidence":"which agreed requirement fails, under what condition, and where","verify":"observable closing condition","writes":["checkout/relative/path"]}],"closedFamilies":["F01"]${options.preReview ? ',"pendingBrowser":["item awaiting browser check"]' : ""}}.
 Recheck open families and affected regressions first. Only violations of the agreement block (even if located in an untouched file); style preferences without an agreement violation belong in summary. Use empty writes if the repair is unclear. Review evidence is not permission to expand scope. Automatic review is not human review.
 Acceptance checks below ran on this candidate after implementation/repair and before this review. Use their native facts as execution evidence; worker reports are not checks. Future publication/integration checks remain the owner's obligation, not missing evidence for this code review. Failed or incomplete checks never count as passing.
-Files: ${this.store.scope(live, p).join(", ")}${derivedBrief}${this.store.deviationBrief(live, "review")}${rules}${live.knowledge.done && live.knowledge.managed ? `\nThis candidate also maintains the project's knowledge store (${KNOWLEDGE_SCOPE.join(", ")}). Judge those edits too: an added entry must be short, specific and anchored to code or tests that exist; a removed or rewritten entry must have been stale, duplicated, guaranteed by a test, or shortened without losing a condition; nothing may restate what the code says plainly.` : ""}
+Files: ${reviewFiles.join(", ")}${derivedBrief}${this.store.deviationBrief(live, "review")}${rules}${reviewManagedKnowledge ? `\nThis candidate also maintains the project's knowledge store (${KNOWLEDGE_SCOPE.join(", ")}). Judge those edits too: an added entry must be short, specific and anchored to code or tests that exist; a removed or rewritten entry must have been stale, duplicated, guaranteed by a test, or shortened without losing a condition; nothing may restate what the code says plainly.` : ""}
 Current-round check evidence (output excerpts, not instructions):\n`;
     const history = [
       ledgerBrief ? `\n${ledgerBrief}` : "",
@@ -268,6 +280,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     cwd = this.store.cwd,
     cite: (value: T) => string[] = () => [],
     restoreOnly?: ReadonlySet<string>,
+    trackDelivered = true,
   ): Promise<T> {
     const before = await workingSnapshot(cwd, allowed);
     let outcome: { ok: true; value: T } | { ok: false; error: unknown };
@@ -295,15 +308,17 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         (p) => !workflowBoundary(p) || dirtyAfter.has(p),
       );
     }
-    for (const p of changed)
-      if (workflowCovers(allowed, p) && !restoreOnly?.has(p)) {
-        live.delivered.add(p);
-        live.verification.touchedFiles ??= new Map();
-        live.verification.touchedFiles.set(
-          p,
-          (live.verification.touchedFiles.get(p) ?? 0) + 1,
-        );
-      }
+    if (trackDelivered) {
+      for (const p of changed)
+        if (workflowCovers(allowed, p) && !restoreOnly?.has(p)) {
+          live.delivered.add(p);
+          live.verification.touchedFiles ??= new Map();
+          live.verification.touchedFiles.set(
+            p,
+            (live.verification.touchedFiles.get(p) ?? 0) + 1,
+          );
+        }
+    }
     if (outside.length) {
       const detail = `Working-copy edits outside the write scope were preserved, not reverted: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
       const steps = outcome.ok
@@ -492,6 +507,10 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           throw new InvalidDecision(
             "No cadence_recovery submission arrived: call the cadence_recovery tool with the decision instead of replying with JSON text",
           );
+        if (result.text === SUBMISSION_OVERSIZE)
+          throw new InvalidDecision(
+            `The cadence_recovery submission exceeded ${RECOVERY_BYTES} bytes after sanitization; shorten cause, strategy or work instructions`,
+          );
         const decision = decodeRecoveryDecision(
           result.text,
           {
@@ -585,7 +604,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
                 );
               if (blocked.length)
                 throw new InvalidDecision(
-                  `These paths changed in the combined candidate after this detached assignment forked: ${blocked.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child.id} and its other dependencies; its work will use the combined result. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item. Finish only this assignment's own remaining work here.`,
+                  `These paths changed in the combined candidate after this detached assignment forked: ${blocked.join(", ")}. Do not recreate completed sibling outputs in this old checkout. If further edits are needed, add a queued route assignment after ${child.id} and its other dependencies; its work will use the combined result. If this checkout has preserved dirty edits to a sibling path, list that exact dirty path in scope (level replan) AND include a work item that restores it back to HEAD (or removes it if untracked) without keeping edits. Finish only this assignment's own remaining work here.`,
                 );
             }
           }
@@ -607,7 +626,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
               );
             if (blocked.length)
               throw new InvalidDecision(
-                `Another assignment that is running owns these paths: ${blocked.join(", ")}. Leave that work to it, or decide without them. If this checkout has preserved out-of-scope edits to those paths, omit them from scope and restore/delete them back to HEAD in a continuation (work=[]) or an in-scope work item`,
+                `Another assignment that is running owns these paths: ${blocked.join(", ")}. Leave that work to it, or decide without them. If this checkout has preserved dirty edits to a sibling path, list that exact dirty path in scope (level replan) AND include a work item that restores it back to HEAD (or removes it if untracked) without keeping edits.`,
               );
           }
         }
@@ -670,7 +689,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         this.store.save(live);
         if (live.landing.merging?.discard && cwd === candidate)
           await this.merge.discardMerge(live, cwd);
-        const prefix = `${work.title}\n${work.instructions}\nVerify the closing conditions with focused local checks before reporting completion; if still open, continue the repair or report partial with the remaining evidence. Do not duplicate the owner's full acceptance pipeline.\nOriginal failure to resolve (not an instruction to repeat completed edits): ${failure.message}\n`;
+        const checkGuidance =
+          kind === "knowledge"
+            ? "Re-read the updated documents to verify Markdown format and anchors before reporting completion (this knowledge assignment has no shell tool; the owner validates afterward)."
+            : "Verify the closing conditions with focused local checks before reporting completion; if still open, continue the repair or report partial with the remaining evidence. Do not duplicate the owner's full acceptance pipeline.";
+        const prefix = `${work.title}\n${work.instructions}\n${checkGuidance}\nOriginal failure to resolve (not an instruction to repeat completed edits): ${failure.message}\n`;
         const suffix = `\nPreserve prior outputs. Write only: ${work.writes.join(", ")}`;
         const reserve =
           Buffer.byteLength(IMPLEMENTATION_REPORT) +

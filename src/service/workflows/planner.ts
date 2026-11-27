@@ -16,6 +16,7 @@ import {
   decodeRoutePlan,
   InvalidRoute,
   PLAN_OBJECTIONS,
+  ROUTE_PLAN_BYTES,
   revisedRoute,
 } from "../workflow-controller.ts";
 import {
@@ -28,8 +29,17 @@ import {
 import type { WorkflowResearch } from "./research.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { type Live, PROMPT_BYTES, WorkflowFailure } from "./types.ts";
+import {
+  type Live,
+  PROMPT_BYTES,
+  SUBMISSION_OVERSIZE,
+  WorkflowFailure,
+} from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
+
+/** Default cap on concurrent Stage 3 assignment workers so local and
+ * rate-limited inference backends stay responsive instead of saturating. */
+export const MAX_PARALLEL_ASSIGNMENTS = 4;
 
 export class WorkflowPlanner {
   constructor(
@@ -37,6 +47,7 @@ export class WorkflowPlanner {
     private readonly runner: WorkflowRunner,
     private readonly research: WorkflowResearch,
     private readonly verifier: WorkflowVerifier,
+    private readonly maxParallel = MAX_PARALLEL_ASSIGNMENTS,
   ) {}
 
   /** Stage 2 post-approval route planning for V5 agreements: a dedicated
@@ -56,7 +67,7 @@ export class WorkflowPlanner {
     const linkPaths = (plan.links ?? []).map((l) => l.path);
     const baseSections = [
       `Plan the execution route for this approved delivery agreement in ${integration}.`,
-      `Delivery mode: ${plan.delivery}. ${live.delivery ? "Assignments that neither depend on one another nor write the same path all run side by side; there is no worker limit to plan around." : "Assignments run one after another in the working copy."}`,
+      `Delivery mode: ${plan.delivery}. ${live.delivery ? `Assignments that neither depend on one another nor write the same path run side by side (up to ${this.maxParallel} at a time).` : "Assignments run one after another in the working copy."}`,
       plan.areas?.length
         ? `Advisory focus areas: ${plan.areas.join(", ")}`
         : "",
@@ -104,6 +115,10 @@ export class WorkflowPlanner {
         if (!result.text.trim())
           throw new InvalidRoute(
             "No cadence_route submission arrived: call the cadence_route tool with the complete route plan instead of replying with JSON text",
+          );
+        if (result.text === SUBMISSION_OVERSIZE)
+          throw new InvalidRoute(
+            `The cadence_route submission exceeded ${ROUTE_PLAN_BYTES} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
           );
         const route = decodeRoutePlan(result.text, {
           secrets: this.store.secrets(),
@@ -383,6 +398,7 @@ export class WorkflowPlanner {
             "commit-assignments",
           );
         for (const task of next) {
+          if (running.size >= this.maxParallel) break;
           // One started earlier in this pass may now own a path of this one.
           if (contended(task)) continue;
           mark(task.id, "running");

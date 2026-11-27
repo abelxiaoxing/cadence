@@ -243,14 +243,14 @@ it("a plan with no two assignments able to start together runs exactly as before
   expect(f.events.some((e) => e.includes("cherry-pick"))).toBe(false);
 });
 
-it("every independent assignment starts together; nothing limits how many run at once", async () => {
-  const tasks = Array.from({ length: 24 }, (_, i) =>
+it("independent assignments run concurrently up to the default worker cap, and never concurrently without worktrees", async () => {
+  const tasks = Array.from({ length: 10 }, (_, i) =>
     task(`t${i}`, [`t${i}.txt`]),
   );
   const all = fixture(tasks);
   await all.run();
-  expect(all.peak()).toBe(24);
-  expect(Object.values(all.states())).toEqual(Array(24).fill("completed"));
+  expect(all.peak()).toBe(4);
+  expect(Object.values(all.states())).toEqual(Array(10).fill("completed"));
   // A delivery without worktrees never runs two together.
   const serial = fixture(tasks, { delivery: false });
   await serial.run();

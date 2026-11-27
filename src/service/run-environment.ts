@@ -145,10 +145,12 @@ export class RunEnvironment {
       assertTemporaryDirectory(cwd, previous.path);
       return temporaryEnvironment(previous.path);
     }
-    const home = resolve(this.stateHome);
-    const parent = join(home, RUN_TEMP_DIRECTORY);
+    let home = resolve(this.stateHome);
+    let parent = join(home, RUN_TEMP_DIRECTORY);
     try {
-      if (within(this.checkout, home))
+      home = realpathSync(home);
+      parent = join(home, RUN_TEMP_DIRECTORY);
+      if (within(realpathSync(this.checkout), home))
         throw new Error("state home is inside the checkout");
       assertTemporaryDirectory(cwd, home, false);
       accessSync(home, constants.W_OK | constants.X_OK);
@@ -202,6 +204,7 @@ export class RunEnvironment {
   /** Called only after the run's original workers, checks and recording join.
    * Failed/canceled/unknown runs keep scratch evidence. Never sweep old runs. */
   async finish(remove: boolean): Promise<string[]> {
+    let saveError: unknown;
     for (const directory of this.directories.values()) {
       if (!remove || directory.removed || !directory.identity) continue;
       try {
@@ -211,8 +214,13 @@ export class RunEnvironment {
         continue; // Changed/undeletable roots stay visible, never forced/adopted.
       }
       directory.removed = true;
-      this.save();
+      try {
+        this.save();
+      } catch (error) {
+        saveError ??= error;
+      }
     }
+    if (saveError !== undefined) throw saveError;
     return [...this.directories.values()]
       .filter((d) => !d.removed)
       .map((d) => d.path);

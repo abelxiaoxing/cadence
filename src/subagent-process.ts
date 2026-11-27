@@ -322,40 +322,44 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         durationMs: Date.now() - started,
         stdin: "not-required",
       });
-      if (spec.onGroupSettled) {
-        let groupSettled = false;
-        if (closed && launched && process.platform !== "win32" && child.pid) {
-          try {
-            process.kill(-child.pid, 0);
-            groupSettled = false;
-            // Direct child exited while descendants in its POSIX process group
-            // remained alive; clearTimeout(killTimer) cancelled the deferred
-            // SIGKILL, so terminate the remaining process group now while
-            // conservatively keeping groupSettled = false. Note that descendants
-            // calling setsid()/setpgid() leave this PGID and cannot be observed here.
-            if (
-              (outcome === "timeout" || outcome === "canceled") &&
-              (!spec.maySignal || spec.maySignal())
-            ) {
-              try {
-                process.kill(-child.pid, "SIGKILL");
-              } catch {
-                /* Best-effort orphan cleanup; never implies settlement. */
-              }
+      let groupSettled = false;
+      if (closed && launched && process.platform !== "win32" && child.pid) {
+        try {
+          process.kill(-child.pid, 0);
+          groupSettled = false;
+          // Direct child exited while descendants in its POSIX process group
+          // remained alive; clearTimeout(killTimer) cancelled the deferred
+          // SIGKILL, so terminate the remaining process group now while
+          // conservatively keeping groupSettled = false. Note that descendants
+          // calling setsid()/setpgid() leave this PGID and cannot be observed here.
+          if (
+            (stopping !== undefined ||
+              outcome === "timeout" ||
+              outcome === "canceled") &&
+            (!spec.maySignal || spec.maySignal())
+          ) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              /* Best-effort orphan cleanup; never implies settlement. */
             }
-          } catch (error) {
-            groupSettled = (error as NodeJS.ErrnoException)?.code === "ESRCH";
           }
+        } catch (error) {
+          groupSettled = (error as NodeJS.ErrnoException)?.code === "ESRCH";
         }
-        spec.onGroupSettled(groupSettled);
       }
+      spec.onGroupSettled?.(groupSettled);
       spec.onNative?.(
         {
           ...(stopCause ? { stop: stopCause } : {}),
           outcome,
-          closure: closed ? "direct-child-closed" : "unconfirmed",
-          exitCode,
-          signal,
+          closure: closed
+            ? launched
+              ? "direct-child-closed"
+              : "not-launched"
+            : "unconfirmed",
+          exitCode: launched ? exitCode : null,
+          signal: launched ? signal : null,
           durationMs: Date.now() - started,
           stdin,
           final: capture?.selected ? "valid" : "missing",
@@ -401,6 +405,7 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         child.stdout.destroy();
         child.stderr.destroy();
         child.stdin?.destroy();
+        (child.stdio?.[3] as Writable | undefined)?.destroy();
         if (child.connected) child.disconnect();
       }
     };
@@ -494,17 +499,35 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
                 LIMITS.workerRequestBytes
             )
               throw new Error("Invalid auth reply");
+            const fresh: string[] = [];
+            let secretBytes = (spec.secrets ?? []).reduce(
+              (n, s) => n + Buffer.byteLength(s),
+              0,
+            );
             for (const value of [
               auth.apiKey,
               ...Object.values(auth.headers ?? {}),
               ...Object.values(auth.env ?? {}),
-            ])
+            ]) {
               if (
-                typeof value === "string" &&
-                value &&
-                !spec.secrets?.includes(value)
+                typeof value !== "string" ||
+                !value ||
+                spec.secrets?.includes(value) ||
+                fresh.includes(value)
               )
-                spec.secrets?.push(value);
+                continue;
+              const size = Buffer.byteLength(value);
+              if (secretBytes + size > LIMITS.workerRequestBytes * 2)
+                throw new Error("Secret table bound exceeded");
+              secretBytes += size;
+              fresh.push(value);
+            }
+            if (fresh.length) {
+              spec.secrets?.push(...fresh);
+              stdoutSanitizer.addSecrets(fresh);
+              stderrSanitizer.addSecrets(fresh);
+              spec.recording?.addSecrets(fresh);
+            }
             if (!settled && !stopping && child.connected)
               child.send(
                 { kind: "auth", id: row.id, ok: true, auth },
@@ -815,7 +838,12 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         imagesDelivered = true;
         if (inputDelivered) stdin = "delivered";
       });
-      pipe.end(spec.imageInput);
+      try {
+        pipe.end(spec.imageInput);
+      } catch {
+        stdin = "failed";
+        stop("failed");
+      }
     }
     if (child.stdin) {
       child.stdin.on("error", () => {

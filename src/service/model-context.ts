@@ -913,6 +913,7 @@ export class OwnerModelContext {
         if (epoch !== this.#options.owner.lease.registration.epoch)
           throw new ContractError("stale");
         const validityMs = LIMITS.authValidityMarginMs;
+        await previous;
         const generation = this.#generation;
         const selected = this.#selected.get(request.model.sourceSelectionId);
         if (
@@ -934,7 +935,6 @@ export class OwnerModelContext {
             throw new ContractError("stale");
           return this.fresh(selected);
         };
-        await previous;
         check();
         const workerRuntime = input.runtime
           ? decodeWorkerRuntime(input.runtime)

@@ -13,10 +13,13 @@ import {
   openSync,
   readSync,
 } from "node:fs";
-import { dirname, posix } from "node:path";
+import { posix } from "node:path";
 import { sanitizeText } from "../worker-redaction.ts";
 import type { KnowledgeLookup } from "./contracts/workbench.ts";
-import type { WorkflowReading } from "./contracts/workflow.ts";
+import {
+  type WorkflowReading,
+  workflowBoundary,
+} from "./contracts/workflow.ts";
 import {
   KNOWLEDGE_STORE,
   type KnowledgeLint,
@@ -25,7 +28,7 @@ import {
   matchKnowledgeRoutes,
   routeLabel,
 } from "./knowledge-store.ts";
-import { safeWorkflowFile } from "./workflow-git.ts";
+import { safeWorkflowDirectory, safeWorkflowFile } from "./workflow-git.ts";
 
 export const KNOWLEDGE_LIMITS = {
   fileBytes: 64 * 1024,
@@ -141,13 +144,10 @@ const markdown = (p: string) =>
         part.startsWith(".env") ||
         (part.startsWith(".") && part !== ".cadence" && part !== ".trellis"),
     );
-/** One project Markdown file, read whole or up to the per-file bound. Unsafe,
- * linked, private or non-text files are absent, never repaired. */
-export function readKnowledgeFile(
+function readSafeTextFile(
   root: string,
   path: string,
 ): { body: string; truncated: boolean } | null {
-  if (!markdown(path)) return null;
   let fd: number | undefined;
   try {
     const file = safeWorkflowFile(root, path);
@@ -191,6 +191,32 @@ export function readKnowledgeFile(
     if (fd !== undefined) closeSync(fd);
   }
 }
+/** One project Markdown file, read whole or up to the per-file bound. Unsafe,
+ * linked, private or non-text files are absent, never repaired. */
+export function readKnowledgeFile(
+  root: string,
+  path: string,
+): { body: string; truncated: boolean } | null {
+  if (!markdown(path)) return null;
+  return readSafeTextFile(root, path);
+}
+/** One explicitly named non-binary repository file (Markdown or source), read
+ * under workflowBoundary and the per-file byte cap. Used for named agreement
+ * and route-planner reads; automatic discovery stays Markdown-only. */
+export function readSourceKnowledgeFile(
+  root: string,
+  path: string,
+): { body: string; truncated: boolean } | null {
+  if (
+    !workflowBoundary(path) ||
+    /^(?:\.cadence\/assistant|\.trellis\/(?:workspace|tasks))(?:\/|$)/u.test(
+      path,
+    ) ||
+    path.split("/").includes("node_modules")
+  )
+    return null;
+  return readSafeTextFile(root, path);
+}
 /** Fresh reads on each launch: a knowledge edit invalidates the next context naturally. */
 export function projectKnowledge(
   root: string,
@@ -217,8 +243,18 @@ export function projectKnowledge(
     if (body === null) omitted.push(`${label}: absent, unsafe or unreadable`);
     else leading.push({ path: label, reason, body, truncated });
   };
-  const document = (path: string, section: string | null, reason: string) => {
-    const file = markdown(path) ? readKnowledgeFile(root, path) : null;
+  const document = (
+    path: string,
+    section: string | null,
+    reason: string,
+    allowSource = false,
+  ) => {
+    const isMarkdown = markdown(path);
+    const file = isMarkdown
+      ? readKnowledgeFile(root, path)
+      : allowSource && section === null
+        ? readSourceKnowledgeFile(root, path)
+        : null;
     const label = section ? `${path}#${section}` : path;
     if (!file) return lead(label, reason, null);
     if (section === null) return lead(label, reason, file.body, file.truncated);
@@ -238,6 +274,7 @@ export function projectKnowledge(
         reading.path,
         reading.section ?? null,
         `Named by the agreement: ${reading.reason}`,
+        true,
       );
   for (const extra of named.extra ?? [])
     lead(extra.label, extra.reason, extra.body);
@@ -285,8 +322,8 @@ export function projectKnowledge(
       let directory: ReturnType<typeof opendirSync> | undefined;
       try {
         // Validate every ancestor before walking; no linked/private tree traversal.
-        const probe = safeWorkflowFile(root, `${path}/index.md`);
-        directory = opendirSync(dirname(probe));
+        const dirPath = safeWorkflowDirectory(root, path, false);
+        directory = opendirSync(dirPath);
         while (
           entries < KNOWLEDGE_LIMITS.entries &&
           candidates.size < KNOWLEDGE_LIMITS.candidates
@@ -655,7 +692,7 @@ Anchors: \`src/area.ts#symbol\`
 
 Source: this delivery, YYYY-MM-DD
 \`\`\`
-Apply the project's Markdown conventions to the store too, and validate the written documents with its applicable existing checks. A check run before an edit does not validate that edit.
+Apply the project's Markdown conventions to the store too, and verify your edits by re-reading the written documents (this assignment has no shell tool; the owner runs declared checks afterward).
 Admit only what is worth a reader's attention next time: a contract between parts, a decision and its reason, a pitfall this delivery actually hit, a verification recipe. Do not admit what the code states plainly, change history, or how this delivery went.
 For every candidate lesson choose one: merge it into an existing entry, add an entry, or drop it. Finding nothing reusable is a valid result; never manufacture a rule.
 When space is needed, remove in this order: entries whose anchors no longer resolve; duplicates and entries a newer one replaces; entries now guaranteed by a test or a type (the check is the knowledge); routes nothing has needed for a long time, with the entries only they lead to, and entries about code that no longer matters; only then shorten wording, without dropping a condition. Split a topic that mixes areas; delete a topic left empty and its routes.

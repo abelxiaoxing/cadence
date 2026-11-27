@@ -218,3 +218,64 @@ it.each([
     ).toBe(false);
   },
 );
+
+it("retains transcript and step result access for archived steps when stepsBefore > 0", () => {
+  observed.reads.length = 0;
+  const archivedRun: WorkflowRun = {
+    id: randomUUID(),
+    epoch: randomUUID(),
+    goal: "Long workflow",
+    status: "completed",
+    phase: "finished",
+    stepsBefore: 12,
+    steps: [],
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+  };
+  observed.run = archivedRun;
+  observed.transcript = {
+    id: randomUUID(),
+    epoch: archivedRun.epoch,
+    status: "completed",
+    notice: "",
+    omitted: { thinking: false, media: false, other: false },
+    items: [
+      {
+        id: "archived-msg",
+        role: "assistant",
+        name: "",
+        args: "",
+        text: "Archived subagent reply",
+        error: false,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <WorkflowAgentView
+        client={new ServiceClient(transport())}
+        agent={{
+          runId: archivedRun.id,
+          stepId: "archived-step-1",
+          label: "Archived step",
+        }}
+        backLabel="Back"
+        onBack={() => {}}
+        onOpenAgent={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain("Archived subagent reply");
+  expect(html).toContain("Read retained step result");
+  expect(
+    observed.reads.find((r) => r.request?.kind === "workflow-transcript"),
+  ).toEqual({
+    request: {
+      kind: "workflow-transcript",
+      id: archivedRun.id,
+      stepId: "archived-step-1",
+    },
+    interval: 0,
+  });
+});

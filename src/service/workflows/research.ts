@@ -77,12 +77,19 @@ export class WorkflowResearch {
             p.plan.tasks
           ).find((t) => t.id === id)
         : undefined;
+    const groupMembers =
+      kind === "review" ? live.landing.together?.members : undefined;
     const reads: WorkflowReading[] =
       kind === "review"
-        ? [
-            ...(p.plan.reviewReads ?? []),
-            ...(live.routing.planned?.reviewReads ?? []),
-          ]
+        ? groupMembers
+          ? groupMembers.flatMap((member) => [
+              ...(member.proposal.plan.reviewReads ?? []),
+              ...(member.live.routing.planned?.reviewReads ?? []),
+            ])
+          : [
+              ...(p.plan.reviewReads ?? []),
+              ...(live.routing.planned?.reviewReads ?? []),
+            ]
         : kind === "planning"
           ? (p.plan.investigations ?? []).map((research) => ({
               research,
@@ -112,7 +119,9 @@ export class WorkflowResearch {
                 ...(p.plan.areas ?? []),
               ]),
             ]
-          : this.store.scope(live, p),
+          : groupMembers
+            ? [...new Set(groupMembers.flatMap((member) => member.scope))]
+            : this.store.scope(live, p),
       named: { reads, extra },
     };
   }
@@ -333,8 +342,15 @@ export class WorkflowResearch {
       if (!answered(answer)) return answer;
       // An agreement can name this answer as something to read first, by the
       // step's investigation identity or by the step's own id. A reused answer
-      // is this step's too; the question keeps pointing at the original.
+      // keeps the original verified citation set instead of re-parsing truncated text;
+      // a fresh truncated answer records empty citations so it is never falsely
+      // reused as complete without re-checking.
       const { childRunId, id } = answer.step;
+      const files = known
+        ? (this.recordedInvestigation(known.id)?.files ?? [])
+        : answer.result.truncated
+          ? []
+          : citedFiles(this.store.cwd, answer.result.text);
       for (const identity of [childRunId, investigationId(id)])
         if (identity)
           this.store.write(this.investigationPath(identity), {
@@ -343,9 +359,9 @@ export class WorkflowResearch {
             question,
             commit,
             at: Date.now(),
-            files: citedFiles(this.store.cwd, answer.result.text),
+            files,
           });
-      if (childRunId)
+      if (childRunId && files.length)
         this.store.keep(this.questionPath(question, request.roots), {
           id: childRunId,
         });

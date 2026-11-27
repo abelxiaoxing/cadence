@@ -796,6 +796,8 @@ Write only: ${request.paths.join(", ")}`;
             ),
           child,
           (step) => [step.id],
+          undefined,
+          false,
         );
       } catch (error) {
         // What the worker did not settle goes back marked; a stop is a stop.

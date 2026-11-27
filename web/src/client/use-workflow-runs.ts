@@ -108,11 +108,13 @@ export function useWorkflowRuns(
     };
     let reading = false;
     let requested = false;
-    const poll = async () => {
+    let forceRequested = false;
+    const poll = async (force = false) => {
       clearTimeout(timer);
       paused = false;
       if (reading) {
         requested = true;
+        if (force) forceRequested = true;
         return;
       }
       reading = true;
@@ -121,7 +123,7 @@ export function useWorkflowRuns(
         .filter((id) => {
           const previous = byId.get(id);
           return previous === undefined
-            ? now - (missed.get(id) ?? -Infinity) >= UNREAD_RETRY_MS
+            ? force || now - (missed.get(id) ?? -Infinity) >= UNREAD_RETRY_MS
             : previous !== null && LIVE.includes(previous.run.status);
         })
         .reverse();
@@ -133,8 +135,10 @@ export function useWorkflowRuns(
       const runs = publish();
       reading = false;
       if (requested) {
+        const nextForce = forceRequested;
         requested = false;
-        void poll();
+        forceRequested = false;
+        void poll(nextForce);
       } else {
         const delay = [...runs.values()].some((run) =>
           LIVE.includes(run.status),
@@ -154,7 +158,7 @@ export function useWorkflowRuns(
       paused = false;
       void poll();
     });
-    refreshRef.current = poll;
+    refreshRef.current = () => void poll(true);
     void poll();
     return () => {
       unsubscribeVisible();

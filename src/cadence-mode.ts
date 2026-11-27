@@ -231,8 +231,10 @@ class CadenceRefusal extends ContractError {
   constructor(
     code: ErrorCode,
     readonly effect: PublicError["effect"],
+    readonly detail?: string,
   ) {
     super(code);
+    if (detail) this.message = detail;
   }
 }
 const definite = (error: unknown) =>
@@ -350,7 +352,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   const value = <T>(reply: Reply<T>): T => {
     if (reply.kind === "ok") return reply.value;
     if (DETACHED.has(reply.error.code)) reattach = true;
-    throw new CadenceRefusal(reply.error.code, reply.error.effect);
+    throw new CadenceRefusal(
+      reply.error.code,
+      reply.error.effect,
+      reply.error.detail,
+    );
   };
   // Proposal bodies stay in tool results; the entry restores mode only.
   const persist = () =>
@@ -491,6 +497,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         // does not answer; opening the project recovers it automatically.
         await launchOwner(ctx);
         check();
+        connection.forgetSuperseded(ctx.cwd);
         try {
           await connection.attach(ctx.cwd);
         } catch (again) {
@@ -905,21 +912,31 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       : undefined,
   );
   pi.on("context", (event, ctx) => {
-    const ours = (m: unknown) => {
+    const isKind = (m: unknown, kind: string) => {
       const o = m as { role?: unknown; customType?: unknown };
-      return (
-        o.role === "custom" &&
-        (o.customType === CONTEXT || o.customType === READY)
-      );
+      return o.role === "custom" && o.customType === kind;
     };
-    let keep = -1;
+    const ours = (m: unknown) => isKind(m, CONTEXT) || isKind(m, READY);
+    let lastContext = -1;
+    let lastReady = -1;
+    let lastTurn = -1;
     event.messages.forEach((m, i) => {
-      if (ours(m)) keep = i;
+      if (isKind(m, CONTEXT)) lastContext = i;
+      else if (isKind(m, READY)) lastReady = i;
+      else {
+        const role = (m as { role?: unknown }).role;
+        if (role === "user" || role === "assistant") lastTurn = i;
+      }
     });
-    if (keep < 0) return undefined;
-    if (!engaged(ctx)) keep = -1;
+    if (lastContext < 0 && lastReady < 0) return undefined;
+    if (!engaged(ctx))
+      return { messages: event.messages.filter((m) => !ours(m)) };
+    const kept = new Set<number>();
+    if (lastContext >= 0) kept.add(lastContext);
+    if (lastReady >= 0 && (lastReady > lastTurn || lastContext < 0))
+      kept.add(lastReady);
     return {
-      messages: event.messages.filter((m, i) => !ours(m) || i === keep),
+      messages: event.messages.filter((m, i) => !ours(m) || kept.has(i)),
     };
   });
   pi.on("tool_call", (event, ctx) =>
@@ -1040,6 +1057,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ...idle(),
           enabled: true,
           cwd: ctx.cwd,
+          runId: state.runId,
+          design: state.design,
           previousTools: pi.getActiveTools().filter((n) => !TOOLS.includes(n)),
         };
         persist();
@@ -1194,7 +1213,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         }
         if (generation === expected) {
           status("ready");
-          if (signal?.aborted) watch(ctx, run.id);
+          if (signal?.aborted && ["running", "queued"].includes(run.status))
+            watch(ctx, run.id);
         }
         return {
           ...result(`${notice}${summarize(run)}`),
@@ -1245,10 +1265,17 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         persist();
         status("awaiting plan approval");
         const shown = readableProposal(response.proposal);
-        const baseline =
-          plan.links === undefined && response.proposal.plan.links !== undefined
-            ? { ...plan, links: response.proposal.plan.links }
-            : plan;
+        const baseline = {
+          ...plan,
+          ...(plan.links === undefined &&
+          response.proposal.plan.links !== undefined
+            ? { links: response.proposal.plan.links }
+            : {}),
+          ...(plan.build === undefined &&
+          response.proposal.plan.build !== undefined
+            ? { build: response.proposal.plan.build }
+            : {}),
+        };
         const redacted =
           canonicalJson(response.proposal.plan) !== canonicalJson(baseline);
         const linksLine = response.proposal.plan.links?.length
@@ -1417,6 +1444,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       "Read the current pending proposal (proposal: true) or a retained workflow without replaying any action. Specify runId for earlier runs; otherwise selects the current run. With stepId read its result, or transcript: true for its transcript. If stepsBefore is nonzero, use before: stepsBefore to read earlier steps.",
     parameters: Type.Object({
       proposal: Type.Optional(Type.Boolean()),
+      design: Type.Optional(Type.Boolean()),
       runId: Type.Optional(Type.String()),
       stepId: Type.Optional(Type.String()),
       transcript: Type.Optional(Type.Boolean()),
@@ -1424,6 +1452,12 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     }),
     async execute(_id, input, _signal, _update, ctx) {
       active(ctx);
+      if (input.design)
+        return result(
+          state.design
+            ? designSummary(state.design)
+            : "No current design choices.",
+        );
       if (input.proposal)
         return result(
           state.proposal
@@ -1535,7 +1569,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         return result("Cancellation not requested.");
       const r = await request(ctx, { action: "cancel", runId });
       if (r.type !== "run") throw new ContractError("invalid");
-      watch(ctx, r.run.id);
+      if (["running", "queued"].includes(r.run.status)) watch(ctx, r.run.id);
       return result(
         `Cancellation requested; closure is not yet implied.\n${summarize(r.run)}`,
       );

@@ -64,13 +64,16 @@ function AgentView({
   const step = agent.stepId
     ? run?.steps.find((s) => s.id === agent.stepId)
     : undefined;
+  const archived = Boolean(
+    agent.stepId && run && !step && (run.stepsBefore ?? 0) > 0,
+  );
   const live = step ? LIVE.includes(step.status) : false;
   useEffect(() => {
     if (run && !LIVE.includes(run.status)) setPoll(0);
   }, [run]);
   const transcript = useWorkbench(
     client,
-    agent.stepId && (!run || step?.childRunId)
+    agent.stepId && (!run || step?.childRunId || archived)
       ? { kind: "workflow-transcript", id: agent.runId, stepId: agent.stepId }
       : null,
     live || !run ? 1000 : 0,
@@ -178,23 +181,25 @@ function AgentView({
                 )}
               </p>
             ))}
-          {step && (
+          {(step || archived) && (
             <section
               className="workflow-agent-result"
               aria-label={t("Step result")}
             >
               <h3>{t("Step result")}</h3>
-              {step.exitCode !== null && (
+              {step && step.exitCode !== null && (
                 <p>
                   {t("Exit code")}: {step.exitCode}
                 </p>
               )}
-              {step.text ? (
-                <Markdown text={step.text} />
-              ) : (
-                <p className="inspector-note">{t("No result yet.")}</p>
-              )}
-              {step.truncated && <p>{t("Preview is truncated.")}</p>}
+              {step ? (
+                step.text ? (
+                  <Markdown text={step.text} />
+                ) : (
+                  <p className="inspector-note">{t("No result yet.")}</p>
+                )
+              ) : null}
+              {step?.truncated && <p>{t("Preview is truncated.")}</p>}
               <button
                 type="button"
                 className="ghost"

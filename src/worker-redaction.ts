@@ -380,7 +380,8 @@ interface DetailStackEntry {
   sensitive: boolean;
   count: number;
   lastKey: string | undefined;
-  lastOutputKey: string | undefined;
+  outputKeys: Set<string>;
+  outputKeyBytes: number;
 }
 
 /** Streaming JSON projection. Escapes are decoded before literal matching,
@@ -388,7 +389,8 @@ interface DetailStackEntry {
  * Partial mode is only for genuinely unfinished SDK argument declarations. */
 export class DetailSanitizer {
   private readonly encoding: "utf8" | "canonical-json";
-  private readonly secrets: readonly string[];
+  private readonly secrets: string[];
+  private secretBytes: number;
   private readonly partial: boolean;
   limited: boolean;
   private text: TextSanitizer;
@@ -408,7 +410,8 @@ export class DetailSanitizer {
     partial = false,
   ) {
     this.encoding = encoding;
-    this.secrets = secrets;
+    this.secrets = [];
+    this.secretBytes = 0;
     this.partial = partial;
     this.limited = false;
     this.text = new TextSanitizer(secrets);
@@ -421,6 +424,23 @@ export class DetailSanitizer {
     this.suppressed = false;
     this.token = "";
     this.redacted = false;
+    for (const s of secrets) {
+      if (!s || this.secrets.includes(s)) continue;
+      this.secretBytes += utf8Bytes(s);
+      this.secrets.push(s);
+    }
+  }
+  /** Propagate refreshed owner/provider secrets into active detail projection. */
+  addSecrets(secrets: readonly string[]): void {
+    this.text.addSecrets(secrets);
+    for (const s of secrets) {
+      if (!s || this.secrets.includes(s)) continue;
+      const size = utf8Bytes(s);
+      if (this.secretBytes + size > LIMITS.workerRequestBytes * 2)
+        throw new ContractError("oversize");
+      this.secretBytes += size;
+      this.secrets.push(s);
+    }
   }
   get retainedBytes(): number {
     return (
@@ -428,9 +448,7 @@ export class DetailSanitizer {
       utf8Bytes(this.escape + this.key + this.token) +
       this.stack.reduce(
         (sum, entry) =>
-          sum +
-          utf8Bytes(entry.lastKey ?? "") +
-          utf8Bytes(entry.lastOutputKey ?? ""),
+          sum + utf8Bytes(entry.lastKey ?? "") + entry.outputKeyBytes,
         0,
       )
     );
@@ -533,13 +551,12 @@ export class DetailSanitizer {
             parent.expect = "colon";
             if (!parent.hide) {
               const safeKey = sanitizeText(this.key, this.secrets);
-              if (
-                !this.partial &&
-                parent.lastOutputKey !== undefined &&
-                safeKey <= parent.lastOutputKey
-              )
+              if (!this.partial && parent.outputKeys.has(safeKey))
                 throw new ContractError();
-              parent.lastOutputKey = safeKey;
+              if (!this.partial) {
+                parent.outputKeys.add(safeKey);
+                parent.outputKeyBytes += utf8Bytes(safeKey);
+              }
               this.redacted ||= safeKey !== this.key;
               output += JSON.stringify(safeKey);
             }
@@ -584,7 +601,8 @@ export class DetailSanitizer {
           sensitive: false,
           count: 0,
           lastKey: undefined,
-          lastOutputKey: undefined,
+          outputKeys: new Set(),
+          outputKeyBytes: 0,
         });
       } else if (ch === "}" || ch === "]") {
         if (!parent || (ch === "}") !== (parent.kind === "object"))
@@ -700,7 +718,11 @@ export function* sanitizedJsonChunks(
           table.grow(bytes * 2 + 16);
           keys.push(key);
         }
-        keys.sort();
+        keys.sort((a, b) => {
+          const sa = sanitizeText(a, secrets);
+          const sb = sanitizeText(b, secrets);
+          return sa < sb ? -1 : sa > sb ? 1 : a < b ? -1 : a > b ? 1 : 0;
+        });
         yield "{";
         let lastKey: string | undefined;
         for (let index = 0; index < keys.length; index++) {

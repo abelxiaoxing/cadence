@@ -118,8 +118,9 @@ export function useChatScroll({
   // transcript growth (a short transcript fills itself); no page is ever switched.
   const nearTop = useCallback(() => {
     const el = scroll.current;
-    if (el && !hidden && earlier && el.scrollTop < 1200) loadEarlier();
-  }, [hidden, earlier, loadEarlier]);
+    if (el && !hidden && earlier && !conversation.error && el.scrollTop < 1200)
+      loadEarlier();
+  }, [hidden, earlier, conversation.error, loadEarlier]);
 
   useEffect(() => {
     void turns.length;

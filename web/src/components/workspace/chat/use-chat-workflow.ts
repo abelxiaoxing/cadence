@@ -63,6 +63,7 @@ export function useChatWorkflow({
   summary,
   running,
   context,
+  contextLoading,
   contextRefresh,
   workflowRefresh,
   workflowError,
@@ -106,6 +107,7 @@ export function useChatWorkflow({
   summary?: ChatSummary;
   running: boolean;
   context?: ConversationContext;
+  contextLoading?: boolean;
   contextRefresh(): void;
   workflowRefresh(): void;
   workflowError?: string;
@@ -153,6 +155,7 @@ export function useChatWorkflow({
   const [approvalInFlight, setApprovalInFlight] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
   const [invalidatedPlan, setInvalidatedPlan] = useState("");
+  const keepPlanOpen = useRef<string | null>(null);
   const [validation, setValidation] = useState<{
     before: WorkflowProposal;
     after: CadenceConversation;
@@ -218,6 +221,16 @@ export function useChatWorkflow({
     : "";
   const reviewed = !!binding && review?.binding === binding;
   const planOpen = reviewed && review.open;
+  useEffect(() => {
+    if (
+      keepPlanOpen.current &&
+      proposal?.id === keepPlanOpen.current &&
+      binding
+    ) {
+      keepPlanOpen.current = null;
+      setReview({ binding, open: true });
+    }
+  }, [binding, proposal?.id]);
   const planPanelId = `current-plan-${id}`;
   const approvalAction: "approve" | "validate" | "restore" | "readonly" =
     state?.proposal?.plan.version === CURRENT_WORKFLOW_PLAN_VERSION
@@ -234,6 +247,7 @@ export function useChatWorkflow({
   const canValidatePlan =
     !!state?.proposal &&
     canSend &&
+    !contextLoading &&
     cadenceKnown &&
     planApprovable &&
     !approving &&
@@ -289,10 +303,17 @@ export function useChatWorkflow({
         ...activeWorkflowIds,
         ...conversation.runs.slice(-windows.terminal),
         ...(state?.runs ?? []).slice(-windows.browser),
-        ...(approving ? [approving] : []),
+        ...(approving && !approvalInFlight ? [approving] : []),
       ]),
     ],
-    [activeWorkflowIds, conversation.runs, state?.runs, windows, approving],
+    [
+      activeWorkflowIds,
+      conversation.runs,
+      state?.runs,
+      windows,
+      approving,
+      approvalInFlight,
+    ],
   );
   const flows = useWorkflowRuns(reader, id, available ? watched : []);
 
@@ -318,6 +339,8 @@ export function useChatWorkflow({
       flows.runs.has(approving)
     ) {
       rememberApproval("");
+      clearError();
+      setPendingMode(null);
       return;
     }
     const abort = new AbortController();
@@ -340,6 +363,8 @@ export function useChatWorkflow({
           workflowReply.value.response.run.id === approving);
       rememberApproval("");
       if (found) {
+        clearError();
+        setPendingMode(null);
         workflowRefresh();
         flows.refresh();
       }
@@ -360,6 +385,8 @@ export function useChatWorkflow({
     flows.refresh,
     reader,
     rememberApproval,
+    clearError,
+    setPendingMode,
     workflowRefresh,
   ]);
 
@@ -431,6 +458,7 @@ export function useChatWorkflow({
     if (!model) return;
     const targetProposal = state.proposal;
     const observedState = state;
+    const wasOpen = planOpen;
     const generation = sendGeneration.current;
     // The owner checks the captured revision/head. Its own successful write
     // may already reach polling before this command's reply comes back.
@@ -467,6 +495,7 @@ export function useChatWorkflow({
           : undefined,
       });
       if (!alive.current || sendGeneration.current !== generation) return;
+      if (wasOpen && next.proposal) keepPlanOpen.current = next.proposal.id;
       setValidation({ before: targetProposal, after: next });
       setInvalidatedPlan("");
       setPendingMode((currentMode) =>
@@ -530,6 +559,7 @@ export function useChatWorkflow({
       return;
     const targetProposal = state.proposal;
     const observedState = state;
+    const wasOpen = planOpen;
     const generation = sendGeneration.current;
     decisionBusy.current = true;
     setApprovalInFlight(true);
@@ -575,13 +605,15 @@ export function useChatWorkflow({
           setInvalidatedPlan(targetProposal.id);
       }
     } finally {
-      if (alive.current && sendGeneration.current === generation) {
+      if (alive.current) {
         decisionBusy.current = false;
         setApprovalInFlight(false);
         setBusy(false);
-        workflowRefresh();
-        conversation.refresh();
-        onChanged();
+        if (sendGeneration.current === generation) {
+          workflowRefresh();
+          conversation.refresh();
+          onChanged();
+        }
       }
     }
   };
@@ -676,6 +708,7 @@ export function useChatWorkflow({
     approving,
     attempted,
     rememberApproval,
+    setApprovalInFlight,
     decisionBusy,
     revalidating,
     setRevalidating,

@@ -4,10 +4,13 @@
  * new knowledge has to displace or compress old knowledge, and a delivery
  * whose store is over budget does not pass. */
 import { lstatSync, opendirSync, readFileSync } from "node:fs";
-import { dirname, posix } from "node:path";
-import { workflowCovers } from "./contracts/workflow.ts";
-import { readKnowledgeFile } from "./project-knowledge.ts";
-import { safeWorkflowFile } from "./workflow-git.ts";
+import { posix } from "node:path";
+import { workflowBoundary, workflowCovers } from "./contracts/workflow.ts";
+import {
+  readKnowledgeFile,
+  readSourceKnowledgeFile,
+} from "./project-knowledge.ts";
+import { safeWorkflowDirectory, safeWorkflowFile } from "./workflow-git.ts";
 
 export const KNOWLEDGE_STORE = {
   /** Routes code areas to the documents and sections that own them. Every
@@ -117,22 +120,33 @@ export function knowledgeRoutes(body: string): {
   const section = knowledgeSection(body, "Routes");
   const routes: KnowledgeRoute[] = [],
     unparsed: string[] = [];
+  let code = false;
   for (const line of (section ?? "").split("\n").slice(1)) {
+    if (fenced(line)) {
+      code = !code;
+      continue;
+    }
+    if (code) continue;
     if (!/^\s*[-*]\s+/u.test(line)) continue;
     const arrow =
       /^\s*[-*]\s+(.+?)\s*(?:->|→)\s*`([^`#\s]+)(?:#([^`]+))?`\s*(?:(?:—|–|:|-)\s*(.*))?$/u.exec(
         line,
       );
-    const patterns = arrow ? quoted(arrow[1]) : [];
+    const patterns = (arrow ? quoted(arrow[1]) : [])
+      .map((p) =>
+        p
+          .replace(/^\.\//u, "")
+          .replace(/\/\*{1,2}$/u, "")
+          .replace(/\/+$/u, ""),
+      )
+      .filter(Boolean);
     if (!arrow || !patterns.length) {
       unparsed.push(line.trim().slice(0, 160));
       continue;
     }
     routes.push({
-      patterns: patterns
-        .map((p) => p.replace(/\/\*{1,2}$/u, "").replace(/\/+$/u, ""))
-        .filter(Boolean),
-      target: posix.normalize(arrow[2]),
+      patterns,
+      target: posix.normalize(arrow[2]).replace(/\/+$/u, ""),
       section: arrow[3]?.trim() || null,
       summary: (arrow[4] ?? "").trim(),
     });
@@ -168,17 +182,27 @@ export function knowledgeEntries(
     code = false;
   const close = (end: number) => {
     if (!current) return;
-    const text = lines.slice(current.start, end).join("\n");
-    const anchors = text
-      .split("\n")
-      .filter((line) => /^\s*Anchors?\s*:/iu.test(line))
+    const entryLines = lines.slice(current.start, end);
+    const text = entryLines.join("\n");
+    const anchorLines: string[] = [];
+    let inFence = false;
+    for (const line of entryLines) {
+      if (fenced(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (!inFence && /^\s*Anchors?\s*:/iu.test(line)) anchorLines.push(line);
+    }
+    const anchors = anchorLines
       .flatMap(quoted)
       .map((value): KnowledgeAnchor => {
         const at = value.indexOf("#");
+        const rawPath = at < 0 ? value : value.slice(0, at);
+        const normalized = posix.normalize(rawPath).replace(/\/+$/u, "");
         return at < 0
-          ? { path: posix.normalize(value), symbol: null }
+          ? { path: normalized, symbol: null }
           : {
-              path: posix.normalize(value.slice(0, at)),
+              path: normalized,
               symbol: value.slice(at + 1).trim() || null,
             };
       });
@@ -213,16 +237,12 @@ export function readKnowledgeStore(root: string): KnowledgeStore {
     if (depth > 8 || limited) return;
     let directory: string;
     try {
-      // Validates every ancestor; the probe names a file inside the directory.
-      directory = dirname(
-        safeWorkflowFile(
-          root,
-          relPrefix
-            ? `${KNOWLEDGE_STORE.topics}/${relPrefix}/index.md`
-            : `${KNOWLEDGE_STORE.topics}/index.md`,
-        ),
+      directory = safeWorkflowDirectory(
+        root,
+        relPrefix
+          ? `${KNOWLEDGE_STORE.topics}/${relPrefix}`
+          : KNOWLEDGE_STORE.topics,
       );
-      if (!lstatSync(directory).isDirectory()) return;
     } catch {
       return;
     }
@@ -289,18 +309,28 @@ export function readKnowledgeStore(root: string): KnowledgeStore {
   };
 }
 function fileHas(root: string, path: string, symbol: string | null): boolean {
-  if (/\.md$/iu.test(path)) {
-    const file = readKnowledgeFile(root, path);
+  const normalized = path.replace(/\/+$/u, "");
+  if (!normalized || !workflowBoundary(normalized)) return false;
+  if (/\.md$/iu.test(normalized)) {
+    const file =
+      readKnowledgeFile(root, normalized) ??
+      readSourceKnowledgeFile(root, normalized);
     return !!file && (symbol === null || file.body.includes(symbol));
   }
   try {
-    const stat = lstatSync(safeWorkflowFile(root, path));
-    if (!stat.isFile() && !stat.isDirectory()) return false;
+    const stat = lstatSync(safeWorkflowFile(root, normalized));
+    if (!stat.isFile()) return false;
     if (symbol === null) return true;
-    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return false;
-    return readSource(root, path).includes(symbol);
+    if (stat.size > 4 * 1024 * 1024) return false;
+    return readSource(root, normalized).includes(symbol);
   } catch {
-    return false;
+    if (symbol !== null) return false;
+    try {
+      safeWorkflowDirectory(root, normalized);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 function readSource(root: string, path: string): string {
@@ -423,7 +453,9 @@ export function lintKnowledge(
   changed: readonly string[],
 ): KnowledgeLint {
   const store = readKnowledgeStore(root);
-  const touched = (path: string) => workflowCovers(changed, path);
+  const touched = (path: string) =>
+    workflowCovers(changed, path) ||
+    changed.some((item) => workflowCovers([path], item));
   const findings: KnowledgeFinding[] = [];
   const over = (path: string, detail: string) =>
     findings.push({ kind: "over-budget", path, detail, blocking: true });

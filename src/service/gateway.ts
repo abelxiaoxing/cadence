@@ -315,8 +315,10 @@ export async function createGateway(
           if (!project) throw new ContractError("unavailable");
           const c = new ServiceCoordination(project.path, input.stateHome);
           if (c.inspect().status === "stopped") continue;
-          if (c.localAccess().epoch !== epoch) {
-            if ((await binding(id)).project.epoch !== epoch) continue;
+          if (
+            (await waitForRegistry(c, () => c.localAccess())).epoch !== epoch
+          ) {
+            if ((await openBinding(id)).value.project.epoch !== epoch) continue;
             throw new ContractError("stale");
           }
           for (let offset = 0; offset < ids.length; offset += LIMITS.viewers) {
@@ -414,13 +416,13 @@ export async function createGateway(
         const observed = c.inspect();
         if (observed.status === "stopped" || observed.status === "absent")
           return [];
-        const epoch = c.localAccess().epoch;
+        const epoch = (await waitForRegistry(c, () => c.localAccess())).epoch;
         if (epoch !== p.epoch) return []; // Stop leaves a replaced owner alone.
         const summary = decodeOwnerActivity(await nativeCall(c, "activity"));
         if (
           !summary.complete ||
           summary.epoch !== epoch ||
-          c.localAccess().epoch !== epoch
+          (await waitForRegistry(c, () => c.localAccess())).epoch !== epoch
         )
           throw new ContractError("unavailable");
         const project = sanitizeText(p.path, secrets).replace(
@@ -681,11 +683,13 @@ export async function createGateway(
           throw new ContractError("registry-locked");
         return status;
       });
-    const warmMatch = (running: {
+    const warmMatch = async (running: {
       status?: string;
-    }): GatewayProject | undefined => {
+    }): Promise<GatewayProject | undefined> => {
       if (running.status !== "alive") return undefined;
-      const access = observed.localAccess();
+      const access = await waitForRegistry(observed, () =>
+        observed.localAccess(),
+      );
       const project = { ...selected, epoch: access.epoch };
       if (
         store
@@ -706,7 +710,7 @@ export async function createGateway(
     assert();
     const concurrent = previous();
     if (concurrent) return concurrent;
-    const initialWarm = warmMatch(initialRunning);
+    const initialWarm = await warmMatch(initialRunning);
     if (initialWarm) return initialWarm;
     if (
       initialRunning.status !== "alive" &&
@@ -724,7 +728,7 @@ export async function createGateway(
       if (waited) {
         current();
         assert();
-        const warm = warmMatch(running);
+        const warm = await warmMatch(running);
         if (warm) return warm;
         if (running.status !== "alive" && process.env.CADENCE_AUTOSTART === "0")
           throw new ContractError("unsupported-context");
@@ -756,7 +760,7 @@ export async function createGateway(
           hostUrl,
         );
         const c = new ServiceCoordination(opened.path, input.stateHome),
-          access = c.localAccess();
+          access = await waitForRegistry(c, () => c.localAccess());
         const project = {
           id: selected.id,
           path: c.store.root,
@@ -801,11 +805,14 @@ export async function createGateway(
   function isAssociated(id: string): boolean {
     return store.associatedProjects().some((project) => project.id === id);
   }
-  function binding(id: string, allowBootstrap = true): Promise<Binding> {
+  async function openBinding(
+    id: string,
+    allowBootstrap = true,
+  ): Promise<{ original: Promise<Binding>; value: Binding }> {
     let project = store.projects().find((p) => p.id === id);
     if (!project) throw new ContractError("unavailable");
     const c = new ServiceCoordination(project.path, input.stateHome),
-      local = c.localAccess();
+      local = await waitForRegistry(c, () => c.localAccess());
     if (c.store.root !== project.path) throw new ContractError("stale");
     if (local.epoch !== project.epoch) {
       // The same project's owner restarted (after recovering from a fault or
@@ -816,7 +823,8 @@ export async function createGateway(
       if (isAssociated(id)) store.saveProject(project);
     }
     const previous = bindings.get(id);
-    if (previous?.epoch === local.epoch) return previous.result;
+    if (previous?.epoch === local.epoch)
+      return { original: previous.result, value: await previous.result };
     if (!allowBootstrap) throw new ContractError("stale");
     const result = (async () => {
       const raw = closed(await nativeCall(c, "token-link", true), ["link"]),
@@ -841,7 +849,10 @@ export async function createGateway(
         req.on("error", () => reject(new ContractError("unavailable")));
         req.end();
       });
-      if (c.localAccess().epoch !== project.epoch)
+      if (
+        (await waitForRegistry(c, () => c.localAccess())).epoch !==
+        project.epoch
+      )
         throw new ContractError("stale");
       return {
         project: { ...project, epoch: local.epoch },
@@ -856,7 +867,7 @@ export async function createGateway(
     void result.catch(() => {
       if (bindings.get(id) === pending) bindings.delete(id);
     });
-    return result;
+    return { original: result, value: await result };
   }
   /** Do not replay the request. Only its own binding can be retired; a late
    * refusal must not evict a successful new login at the same owner epoch. */
@@ -882,7 +893,6 @@ export async function createGateway(
     activity.close();
     const previewsClosed = modelPreviews.close();
     void previewsClosed.catch(() => {});
-    store.phase("stopping");
     for (const [projectPath, queue] of [...projectPrepQueues]) {
       const waiters = queue.waiters.splice(0);
       for (const waiter of waiters)
@@ -890,6 +900,7 @@ export async function createGateway(
       cleanupProjectQueue(projectPath);
     }
     stopping = (async () => {
+      store.phase("stopping");
       // An accepted Send preparation settles first; its owner (if any) is stopped
       // below like every other associated owner.
       await Promise.allSettled(
@@ -914,7 +925,8 @@ export async function createGateway(
             ? observed.status
             : "unavailable";
         if (status !== "alive") return;
-        if (c.localAccess().epoch !== p.epoch) return;
+        if ((await waitForRegistry(c, () => c.localAccess())).epoch !== p.epoch)
+          return;
         if ((await stopService(c)).status !== "stopped")
           throw new ContractError("quarantine");
       });
@@ -948,12 +960,24 @@ export async function createGateway(
       req.headers["transfer-encoding"]
     )
       throw new ContractError("invalid");
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      abort.abort();
+      req.destroy();
+    }, LIMITS.downloadIdleMs);
     const chunks: Buffer[] = [];
     let count = 0;
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      count += chunk.length;
-      if (count > maximum) throw new ContractError("oversize");
-      chunks.push(chunk);
+    try {
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        if (abort.signal.aborted) throw new ContractError("unavailable");
+        timer.refresh();
+        count += chunk.length;
+        if (count > maximum) throw new ContractError("oversize");
+        chunks.push(chunk);
+      }
+      if (abort.signal.aborted) throw new ContractError("unavailable");
+    } finally {
+      clearTimeout(timer);
     }
     return parseWireJson(
       new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
@@ -984,7 +1008,21 @@ export async function createGateway(
   ) {
     assert();
     if (!boundary.headers.has("origin")) throw new ContractError("forbidden");
-    const { password: submitted, next } = await readLoginForm(req);
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      abort.abort();
+      req.destroy();
+    }, LIMITS.downloadIdleMs);
+    const onData = () => timer.refresh();
+    req.on("data", onData);
+    let submitted: string;
+    let next: string;
+    try {
+      ({ password: submitted, next } = await readLoginForm(req, abort.signal));
+    } finally {
+      clearTimeout(timer);
+      req.off("data", onData);
+    }
     assert();
     try {
       res.setHeader("Set-Cookie", auth.login(submitted, boundary));
@@ -1294,8 +1332,10 @@ export async function createGateway(
           });
           return;
         }
-        const original = binding(project.id, historyCsrf === undefined);
-        const b = await original;
+        const { original, value: b } = await openBinding(
+          project.id,
+          historyCsrf === undefined,
+        );
         auth.current(caller);
         assert();
         // Do not forward an old epoch's CSRF/attachment through a new owner's
@@ -1720,8 +1760,7 @@ export async function createGateway(
         const attached = attachments.get(attachment);
         if (!attached || attached.rejected)
           throw new ContractError("unauthenticated");
-        const original = binding(t.id);
-        const b = await original;
+        const { original, value: b } = await openBinding(t.id);
         if (
           bindings.get(t.id)?.result !== original ||
           attachments.get(attachment) !== attached ||

@@ -122,10 +122,14 @@ function formatProposalSection(
   if (p.build?.length)
     sections.push(
       `Build: ${p.build
-        .map(
-          (b) =>
-            `${clean(b.name)}: ${clean(b.command)} -> [${b.outputs.map(clean).join(", ")}]`,
-        )
+        .map((b) => {
+          const parts: string[] = [];
+          if (b.outputs.length)
+            parts.push(`[${b.outputs.map(clean).join(", ")}]`);
+          if (b.refreshes?.length)
+            parts.push(`refreshes [${b.refreshes.map(clean).join(", ")}]`);
+          return `${clean(b.name)}: ${clean(b.command)} -> ${parts.join(" + ")}`;
+        })
         .join("; ")}`,
     );
   if (p.setup.length)

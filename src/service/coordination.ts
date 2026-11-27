@@ -706,36 +706,79 @@ export class ServiceCoordination {
   }
   /** Private direct-native client material; never a public status projection. */
   localAccess(): { endpoint: string; epoch: string; capability: string } {
-    if (this.files.read(this.registryPath("registry.lock"))) {
-      const diag = this.registryLockDiagnostic();
-      if (!diag || diag.owner === "live")
-        throw new ContractError("registry-locked");
-      refused();
-    }
-    const selected = this.selected(),
-      registry = this.registry();
-    if (
-      !selected?.value ||
-      !selected.capability ||
-      !registry ||
-      selected.value.phase === "stopped" ||
-      !registry.value.entries.some(
-        (row) =>
-          selected.value &&
-          encoded(row) === encoded(reservation(selected.value)),
+    const lockPath = this.registryPath("registry.lock");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let lock: FileSnapshot | undefined;
+      try {
+        lock = this.files.read(lockPath);
+      } catch (error) {
+        if (
+          error instanceof ContractError &&
+          error.code === "corrupt-selected"
+        ) {
+          // Concurrent create/remove on registry.lock can look transient;
+          // distinguish a live/churning lock from a persistent unreadable one.
+          const diag = this.registryLockDiagnostic();
+          if (!diag && attempt === 0) continue;
+          if (!diag || diag.owner === "live" || diag.owner === "unreadable")
+            throw new ContractError("registry-locked");
+          refused();
+        }
+        throw error;
+      }
+      if (lock) {
+        if (lock.bytes.length === 0) throw new ContractError("registry-locked");
+        const diag = this.registryLockDiagnostic();
+        if (!diag) {
+          if (attempt === 0) continue;
+          throw new ContractError("registry-locked");
+        }
+        if (diag.owner === "live") throw new ContractError("registry-locked");
+        refused();
+      }
+      let selected: Selected | undefined;
+      let registry: RegistryView | undefined;
+      try {
+        selected = this.selected();
+        registry = this.registry();
+      } catch (error) {
+        if (
+          error instanceof ContractError &&
+          error.code === "corrupt-selected"
+        ) {
+          // A live registry writer may have started replacing roots.json after
+          // the lock check above, transiently leaving pending-*.json visible.
+          const diag = this.registryLockDiagnostic();
+          if (diag?.owner === "live" || diag?.owner === "unreadable")
+            throw new ContractError("registry-locked");
+          if (!diag && attempt === 0) continue;
+        }
+        throw error;
+      }
+      if (
+        !selected?.value ||
+        !selected.capability ||
+        !registry ||
+        selected.value.phase === "stopped" ||
+        !registry.value.entries.some(
+          (row) =>
+            selected.value &&
+            encoded(row) === encoded(reservation(selected.value)),
+        )
       )
-    )
-      throw new ContractError("unavailable");
-    const cap = closed(json(selected.capability), [
-      "schema",
-      "epoch",
-      "capability",
-    ]);
-    return {
-      endpoint: selected.value.endpoint,
-      epoch: selected.value.epoch,
-      capability: text(cap.capability, 43, true),
-    };
+        throw new ContractError("unavailable");
+      const cap = closed(json(selected.capability), [
+        "schema",
+        "epoch",
+        "capability",
+      ]);
+      return {
+        endpoint: selected.value.endpoint,
+        epoch: selected.value.epoch,
+        capability: text(cap.capability, 43, true),
+      };
+    }
+    throw new ContractError("registry-locked");
   }
   /** Internal release adapter. Never called by status/restart/recovery. */
   release(lease: OwnerLease): void {
@@ -799,6 +842,7 @@ export async function waitForRegistry<T>(
   const timeoutMs = options.timeoutMs ?? 2000;
   const intervalMs = Math.max(1, options.intervalMs ?? 30);
   const deadline = performance.now() + timeoutMs;
+  let unreadableAttempts = 0;
   for (;;) {
     try {
       return await action();
@@ -806,7 +850,18 @@ export async function waitForRegistry<T>(
       if (!(error instanceof ContractError) || error.code !== "registry-locked")
         throw error;
       const diag = c.registryLockDiagnostic();
-      if (diag && diag.owner !== "live") throw error;
+      if (diag && diag.owner !== "live") {
+        // A concurrent open("wx") + write or unlink on registry.lock can
+        // transiently appear empty/unreadable for <1ms. Allow up to two short
+        // retries for "unreadable", while still failing fast on dead/foreign.
+        if (diag.owner === "unreadable" && ++unreadableAttempts <= 2) {
+          /* retry briefly */
+        } else {
+          throw error;
+        }
+      } else {
+        unreadableAttempts = 0;
+      }
       const remaining = deadline - performance.now();
       if (remaining <= 0) throw error;
       await new Promise<void>((resolve) =>

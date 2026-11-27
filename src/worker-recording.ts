@@ -38,14 +38,26 @@ export class WorkerRecording {
   private pendingSlots = 0;
   private parser: CaptureReservation;
   private rawSizes = new WeakMap<CaptureReservation, number>();
+  private secrets: string[];
+  private secretBytes: number;
   constructor(
     readonly link: RecordingLink,
     private sink: CaptureSink,
-    private secrets: readonly string[],
+    secrets: readonly string[],
     private stop: () => void,
   ) {
     if (!sink || typeof sink.reserve !== "function")
       throw new ContractError("unavailable");
+    this.secrets = [];
+    this.secretBytes = 0;
+    for (const s of secrets) {
+      if (typeof s !== "string" || !s || this.secrets.includes(s)) continue;
+      const size = utf8Bytes(s);
+      if (this.secretBytes + size > LIMITS.workerRequestBytes * 2)
+        throw new ContractError("oversize");
+      this.secretBytes += size;
+      this.secrets.push(s);
+    }
     // Preallocated BEFORE spawn/decode: covers the bounded pending UTF-8 frame,
     // original line and own-data codec copies, including control at data saturation.
     const parser = sink.reserve({
@@ -57,6 +69,22 @@ export class WorkerRecording {
     });
     if (parser.status !== "reserved") throw new ContractError("capacity");
     this.parser = parser.reservation;
+  }
+  /** Incorporate newly refreshed provider secrets into active and future projections. */
+  addSecrets(secrets: readonly string[]): void {
+    const added: string[] = [];
+    for (const s of secrets) {
+      if (typeof s !== "string" || !s || this.secrets.includes(s)) continue;
+      const size = utf8Bytes(s);
+      if (this.secretBytes + size > LIMITS.workerRequestBytes * 2)
+        throw new ContractError("oversize");
+      this.secretBytes += size;
+      this.secrets.push(s);
+      added.push(s);
+    }
+    if (!added.length) return;
+    for (const detail of this.details.values())
+      detail.sanitizer.addSecrets(added);
   }
   reserveRaw(bytes: number): CaptureReservation {
     const result = this.sink.reserve({

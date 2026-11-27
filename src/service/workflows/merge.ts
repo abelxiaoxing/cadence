@@ -201,16 +201,32 @@ export class WorkflowMerge {
   }
 
   /** What the review of a group is told: who its members are and what each
-   * of them agreed to. */
+   * of them agreed to (goal, design, decisions, assumptions, acceptance, deviations). */
   togetherBrief(live: Live): string {
     const members = live.landing.together?.members;
     if (!members) return "";
     return `\n${diagnosticText(
       `This candidate is ${members.length} deliveries landing together, one commit each, in this order. Each has an approved agreement of its own, and each has to hold in the last commit:\n${members
-        .map(
-          (member, at) =>
-            `${at + 1}. commit ${member.commit} — goal: ${clipUnits(member.proposal.plan.goal, 400)}\n   acceptance: ${clipUnits(member.proposal.plan.acceptance, 900)}\n   files: ${pathList(member.scope)}`,
-        )
+        .map((member, at) => {
+          const plan = member.proposal.plan;
+          const deviations = member.live.run.deviations ?? [];
+          const lines = [
+            `${at + 1}. commit ${member.commit} — goal: ${clipUnits(plan.goal, 400)}`,
+            plan.design ? `   design: ${clipUnits(plan.design, 500)}` : "",
+            plan.decisions
+              ? `   decisions: ${clipUnits(plan.decisions, 500)}`
+              : "",
+            plan.assumptions
+              ? `   assumptions: ${clipUnits(plan.assumptions, 400)}`
+              : "",
+            `   acceptance: ${clipUnits(plan.acceptance, 900)}`,
+            deviations.length
+              ? `   deviations: ${deviations.map((d) => `${clipUnits(d.item, 200)} -> ${clipUnits(d.delivered, 200)} (${clipUnits(d.reason, 200)})`).join("; ")}`
+              : "",
+            `   files: ${pathList(member.scope)}`,
+          ];
+          return lines.filter(Boolean).join("\n");
+        })
         .join(
           "\n",
         )}\nJudge every one of them against its own agreement; the full diff covers all of them. A blocking issue says which delivery it is about.`,

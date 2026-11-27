@@ -10,14 +10,17 @@ Read the injected agreement (`goal`, `design`, `decisions`, `assumptions`, `acce
 
 Keep route planning structural and fast — do NOT perform a full line-by-line audit of every file in the repository:
 
-- Use `ls`, `find`, targeted `grep` and bounded `read` slices (`limit`) to verify file locations, exports, callers and matching test files.
+- Trust file paths, line ranges and symbol names already confirmed in the injected agreement and recorded `investigations` instead of re-auditing every target file from scratch.
+- Batch independent `ls`, `find`, targeted `grep` and bounded `read` slices (`limit`) in parallel turns to verify missing boundaries, exports, callers and matching test files.
 - Avoid reading dozens of large files in full into one planning context; Stage 3 implementation workers read their assigned files deeply in parallel with fresh contexts.
 - Never re-read files you already inspected; converge promptly and submit `cadence_route` as soon as the task DAG and disjoint write ownership are clear.
 
-Design the task DAG (`tasks[]`) for clean ownership and parallelism:
+Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effective parallelism:
 
+- Prefer 2 to 6 cohesive, well-balanced assignments when the agreement spans multiple subsystems rather than fragmenting into a dozen tiny single-file tasks or packing ten large files into one straggler task.
+- Keep tightly coupled files that change a shared type, interface or call contract together in one assignment, or wire downstream callers/tests via `after`.
 - Start with shared contracts, schemas or thin entry seams when multiple downstream modules depend on them.
-- Split independent modules and tests into tasks with disjoint `writes` so the service can run them side by side in temporary worktrees.
+- Split independent modules and their tests into tasks with disjoint `writes` so the service can run them side by side in temporary worktrees (up to 4 concurrent assignments by default).
 - Place cross-module wiring, barrel updates or end-to-end integration tests in dependent tasks (`after`).
 - Keep assignments concrete, bounded and complete: every file that must be created or edited (source, tests, fixtures, configs) must belong to a task's `writes`.
 - Never include `.git`, `.env`, credentials, keys, Git-ignored files or declared managed `links` paths in `writes`.

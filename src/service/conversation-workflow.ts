@@ -890,10 +890,15 @@ export class ConversationWorkflow {
       },
       current.file,
     );
-    const baseline =
-      plan.links === undefined && proposal.plan.links !== undefined
-        ? { ...plan, links: proposal.plan.links }
-        : plan;
+    const baseline = {
+      ...plan,
+      ...(plan.links === undefined && proposal.plan.links !== undefined
+        ? { links: proposal.plan.links }
+        : {}),
+      ...(plan.build === undefined && proposal.plan.build !== undefined
+        ? { build: proposal.plan.build }
+        : {}),
+    };
     const redacted = canonicalJson(proposal.plan) !== canonicalJson(baseline);
     const discoveredLinks =
       plan.links === undefined && (proposal.plan.links?.length ?? 0) > 0

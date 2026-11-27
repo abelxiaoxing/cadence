@@ -265,6 +265,7 @@ export function ChatWorkspace({
     summary,
     running,
     context,
+    contextLoading: contextRead.loading,
     contextRefresh: contextRead.refresh,
     workflowRefresh: workflow.refresh,
     workflowError: workflow.error,
@@ -387,6 +388,7 @@ export function ChatWorkspace({
     sendState.waitingSend.current = null;
     sendState.sending.current = false;
     wf.decisionBusy.current = false;
+    wf.setApprovalInFlight(false);
     wf.setRevalidating(false);
     wf.setValidation(undefined);
     wf.setReview(null);

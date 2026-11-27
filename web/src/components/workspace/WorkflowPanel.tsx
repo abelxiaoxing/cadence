@@ -658,6 +658,9 @@ function WorkflowOutcome({ run }: { run: WorkflowRun }) {
               branch: branchName(unmerged.binding.target.branch),
               task: branchName(unmerged.taskBranch),
             })}
+            {unmerged.integration.reason
+              ? ` · ${tx(unmerged.integration.reason)}`
+              : ""}
           </dd>
         </>
       )}
@@ -1064,8 +1067,9 @@ function WorkflowCardView({
     };
   }, []);
   useEffect(() => {
-    if (run && !["queued", "running"].includes(run.status)) setPoll(0);
-  }, [run]);
+    if (poll !== 0 && run && !["queued", "running"].includes(run.status))
+      setPoll(0);
+  }, [run, poll]);
   return (
     <article
       className="workflow-card chat-tool"
@@ -1168,7 +1172,9 @@ function WorkflowCardView({
               className="ghost"
               onClick={() => {
                 setBefore(undefined);
-                setPoll(1000);
+                if (!run || ["queued", "running"].includes(run.status))
+                  setPoll(1000);
+                else page.refresh();
               }}
             >
               {t("Latest workflow steps")}
@@ -1207,7 +1213,10 @@ function WorkflowCardView({
           <button
             type="button"
             className="ghost"
-            onClick={() => setDetail(step.id)}
+            aria-expanded={detail === step.id}
+            onClick={() =>
+              setDetail((current) => (current === step.id ? null : step.id))
+            }
           >
             {t("Read retained step result")}
           </button>
@@ -1248,6 +1257,7 @@ function WorkflowCardView({
         onClick={() => {
           page.refresh();
           if (before !== undefined) history.refresh();
+          if (detail) result.refresh();
         }}
       >
         {t("Observe current state")}

@@ -599,14 +599,17 @@ export class WorkflowQueries {
     } catch (error) {
       if (
         !effects &&
-        error instanceof ContractError &&
         !(error instanceof UnacceptedConversationCommand) &&
         this.store.o.owner.state === "idle"
-      )
-        throw new UnacceptedWorkflowCommand(
-          error.code,
-          error instanceof WorkflowRefusal ? error.detail : undefined,
-        );
+      ) {
+        if (error instanceof WorkflowInputError)
+          throw new UnacceptedWorkflowCommand("invalid", error.message);
+        if (error instanceof ContractError)
+          throw new UnacceptedWorkflowCommand(
+            error.code,
+            error instanceof WorkflowRefusal ? error.detail : undefined,
+          );
+      }
       throw error;
     }
   }

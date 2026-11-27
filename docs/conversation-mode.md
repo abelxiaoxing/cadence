@@ -169,7 +169,7 @@ The plan chooses one delivery policy:
 
 - **Local merge:** requires an existing Git branch and configured commit identity.
   After approval, each delivery creates its own `cadence/<goal>-<run-id>` branch and one stable worktree; mode entry and research create neither.
-  Assignments that neither depend on one another nor write the same file run side by side, each in a temporary worktree beside it, with no limit on how many run at once.
+  Assignments that neither depend on one another nor write the same file run side by side, each in a temporary worktree beside it (up to 4 concurrent assignments by default).
   Assignments, diagnosis, recovery and knowledge updates reuse that candidate, preserving partial work.
   The target is the current local branch displayed in the agreement, not necessarily `main`; the conversation stays in its original directory.
   The agreement binds that branch, not a commit of it: the run starts from the branch's head when it is admitted, and another delivery landing in the meantime does not make a plan you have not approved yet go stale.

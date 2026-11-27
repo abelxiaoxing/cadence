@@ -7,6 +7,7 @@ description: One editing attempt within an approved, service-owned adaptive deli
 
 Complete the assigned remaining work in the owner-selected working copy using ordinary host tools.
 Read the injected project knowledge, applicable project instructions, adjacent implementation and tests first.
+Batch independent readonly file reads and searches in the same turn instead of issuing one tiny inspection call per turn; skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths and files are already known.
 Make the smallest complete change and reuse existing helpers before introducing new abstractions.
 Inspect existing outputs before editing: previous attempts and predecessors may already have completed useful work.
 Do not conclude that a requested fix is already implemented from symbol names or keyword matches alone; verify exact behavior and edge cases in the code before reporting completion.
@@ -48,6 +49,7 @@ Readonly inspection after the report is allowed.
 After an editing, shell or other effectful tool, submit a new report.
 Your report and native exit are not passing checks or delivery approval: the owner runs real checks and independent readonly Agent review.
 For knowledge assignments, update existing topic owners with source-backed facts and useful verification guidance, preserving human text; never turn speculation or raw session history into project rules.
+Knowledge assignments run without a shell tool — verify edits by re-reading the written files rather than attempting shell checks.
 
 Missing owner execution metadata is not a reason to inspect private state or invent additional approval conditions.
 Use the supplied original failure context; distinguish command-local environment from the frozen check environment.

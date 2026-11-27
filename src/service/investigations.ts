@@ -3,8 +3,29 @@
  * the owner keeps the records in its private state. */
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { workflowBoundary } from "./contracts/workflow.ts";
 import { safeWorkflowFile } from "./workflow-git.ts";
+
+const EXTENSIONLESS_FILES = new Set([
+  "Makefile",
+  "Dockerfile",
+  "Containerfile",
+  "Justfile",
+  "Rakefile",
+  "Gemfile",
+  "Procfile",
+  "LICENSE",
+  "NOTICE",
+  "README",
+  "CHANGELOG",
+  "Brewfile",
+  "Vagrantfile",
+  "Taskfile",
+]);
+const NON_PATH_PREFIXES =
+  /^(?:this|super|process|Object|Array|Promise|console|Math|JSON|Number|String|Boolean|Date|Error|Buffer)\./u;
+const VERSION_LIKE = /^\d+(?:\.\d+)+$/u;
 
 export const INVESTIGATIONS = {
   /** Cited files one record keeps a digest of. */
@@ -39,13 +60,26 @@ function fileDigest(root: string, path: string): string | null {
 export function citedFiles(root: string, answer: string): CitedFile[] {
   const cited: CitedFile[] = [];
   const seen = new Set<string>();
-  for (const word of answer.split(/[\s`'"()[\]<>,;*|]+/u)) {
+  for (const word of answer.split(
+    /[\s`'"()[\]{}<>,;*|?!=，。、：；（）【】《》「」『』！？]+/u,
+  )) {
     if (seen.size >= INVESTIGATIONS.examined) break;
-    const path = word
+    const stripped = word
+      .replace(/^(?:file|path):/iu, "")
       .replace(/[:#].*$/u, "")
       .replace(/^\.\//u, "")
       .replace(/[.]+$/u, "");
-    if (!/[/.]/u.test(path) || path.length > 512 || seen.has(path)) continue;
+    if (!stripped || stripped.length > 512) continue;
+    const isPathLike =
+      /[/.]/u.test(stripped) || EXTENSIONLESS_FILES.has(stripped);
+    if (!isPathLike) continue;
+    if (
+      !stripped.includes("/") &&
+      (VERSION_LIKE.test(stripped) || NON_PATH_PREFIXES.test(stripped))
+    )
+      continue;
+    const path = posix.normalize(stripped).replace(/^\.\//u, "");
+    if (!path || path.length > 512 || seen.has(path)) continue;
     seen.add(path);
     const digest = fileDigest(root, path);
     if (digest === null) continue;

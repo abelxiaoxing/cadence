@@ -10,10 +10,10 @@ agents:
     sha256: 6341010f09c7a2d9c7de51b50d265f9c7200be9cce0edb63375335589cca8fad
   - path: agents/implementation-worker.md
     role: implementation-worker
-    sha256: b270ef0dc7cdf1d2b1545857a2eb827b631fbdb2314ec9a7f9cfeaf80819825b
+    sha256: 06f52fdd56c176ef3835c4849b6e6ab73c91d122356428977d7197c966644e7a
   - path: agents/route-planner.md
     role: route-planner
-    sha256: 1ac6e6f622d7e88840f04ff7909308997a9c378c7c54d4d7635cb6599d22adf8
+    sha256: 72fd9edfb8a935e8bc9b8cf423287ee7b5000565e5a7e126ae306b9dba9adffc
 reference:
   attribution: THIRD_PARTY_NOTICES.md
   license: licenses/pi-subagents-MIT.txt
