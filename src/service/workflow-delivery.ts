@@ -456,7 +456,12 @@ export class WorkflowDelivery {
     reason: string,
     git: Git,
   ): Promise<void> {
-    if (record.candidate !== candidate || !this.isSealedDelivery(candidate))
+    // A zero-change delivery is sealed at its own base, which pins no
+    // delivery checkpoint, so the base itself is a legal candidate here.
+    if (
+      record.candidate !== candidate ||
+      (candidate !== this.base && !this.isSealedDelivery(candidate))
+    )
       throw new ContractError("stale");
     await this.advanceTaskBranch(candidate, git);
     this.view.candidate = candidate;

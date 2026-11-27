@@ -455,6 +455,9 @@ export interface RecoveryDecision {
    * obligations of this assignment; false/omitted when `work` only resolves a
    * precondition and a focused continuation of the assignment still remains. */
   completesStage?: boolean;
+  /** Internal only, never decoded from the wire: the decision was labelled
+   * repair but auto-promoted to replan because it brings new scope or a route. */
+  promoted?: boolean;
 }
 /** What a route revision is checked against: every assignment the run lists. */
 export type RouteTask = Pick<WorkflowTaskState, "id" | "after" | "state">;
@@ -682,7 +685,8 @@ export function decodeRecoveryDecision(
       refuse("A route revision drops or adds at least one assignment");
     // The concrete revision, not a redundant label, determines its level.
     // All path, target and concurrent-assignment checks still apply.
-    if ((scope.length || route) && level === "repair") level = "replan";
+    const promoted = (scope.length || route) && level === "repair";
+    if (promoted) level = "replan";
     if (route && !bounds.route)
       refuse(
         "No assignment is waiting to start at this stage; give the remaining work as work items",
@@ -759,6 +763,7 @@ export function decodeRecoveryDecision(
       deviation,
       blocker,
       ...(completesStage !== undefined ? { completesStage } : {}),
+      ...(promoted ? { promoted: true } : {}),
     };
   } catch (error) {
     if (error instanceof InvalidDecision) throw error;

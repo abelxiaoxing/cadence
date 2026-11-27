@@ -445,10 +445,13 @@ function fixture(
       tree.dirty.add("a.txt");
       if (mode.startsWith("conflict")) {
         seam.unmerged = ["a.txt"];
-        seam.marked.set(
-          "a.txt",
-          "<<<<<<< HEAD\nthe branch's line\n||||||| parent of 1234567 (sources)\nthe old line\n=======\nthis delivery's line\n>>>>>>> 1234567 (sources)\n",
-        );
+        // conflict-paths leaves a path Git could not put both versions into
+        // one file: no markers to reconcile, a decision to make.
+        if (mode !== "conflict-paths")
+          seam.marked.set(
+            "a.txt",
+            "<<<<<<< HEAD\nthe branch's line\n||||||| parent of 1234567 (sources)\nthe old line\n=======\nthis delivery's line\n>>>>>>> 1234567 (sources)\n",
+          );
         return { ...ok, exitCode: 1, output: "CONFLICT (content): a.txt" };
       }
     } else if (args[0] === "add" && args[1] === "-A") {
@@ -504,18 +507,29 @@ function fixture(
         .find((s) =>
           ["failed", "rejected", "partial", "blocked"].includes(s.status),
         )!;
+      // conflict-stray's first diagnosis answers a failed repair worker, not
+      // the merge itself; it brings the test the reconciliation needs.
+      const strayFix =
+        mode === "conflict-stray" && prompt.includes("Assignment blocked");
       text = JSON.stringify({
         action: mode === "conflict-stuck" ? "blocked" : "continue",
         ...(mode === "conflict-stuck" ? { blocker: "tool" } : {}),
-        ...(mode === "conflict-replan" ? { level: "replan" } : {}),
+        ...(mode === "conflict-replan" || mode === "conflict-paths"
+          ? { level: "replan" }
+          : {}),
         cause: "controlled observed failure",
-        ...(mode === "baseline-scope" ? { scope: ["test/fixture.ts"] } : {}),
+        ...(mode === "baseline-scope"
+          ? { scope: ["test/fixture.ts"] }
+          : strayFix
+            ? { scope: ["test/stray.ts"] }
+            : {}),
         evidence: [failed.id],
         strategy: `Continue from preserved evidence, revision ${(run.revision ?? 0) + 1}`,
         work:
           mode === "partial" ||
           mode === "unparseable" ||
-          mode === "conflict-stuck"
+          mode === "conflict-stuck" ||
+          mode === "conflict-paths"
             ? []
             : [
                 {
@@ -526,14 +540,20 @@ function fixture(
                       ? "knowledge.md"
                       : mode === "baseline-scope"
                         ? "test/fixture.ts"
-                        : "a.txt",
+                        : strayFix
+                          ? "test/stray.ts"
+                          : "a.txt",
                   ],
                 },
               ],
       });
     } else if (kind === "knowledge") {
       events.push("knowledge");
-      if (mode !== "zero-edit-learn" && mode !== "tiers") {
+      if (
+        mode !== "zero-edit-learn" &&
+        mode !== "tiers" &&
+        mode !== "zero-change"
+      ) {
         put(cwd, "knowledge.md", "Verified project fact with evidence");
         live.knowledge.wrote = true;
       }
@@ -552,17 +572,33 @@ function fixture(
               blockingIssues: [],
             });
       // The branch moves while the candidate is being reviewed.
-      if ((mode === "moved" || mode.startsWith("conflict")) && reviews === 1)
+      if (
+        (mode === "moved" ||
+          mode.startsWith("conflict") ||
+          mode === "zero-change") &&
+        reviews === 1
+      )
         seam.refs.set(BRANCH, "f".repeat(40));
       if (mode === "review-change")
         put(cwd, "a.txt", "foreign edit during review");
       if (mode === "cancel") live.abort.abort();
+    } else if (
+      mode === "conflict-stray" &&
+      name.startsWith("repair-") &&
+      prompt.includes("Write only: test/stray.ts")
+    ) {
+      events.push("stray-fix");
+      put(cwd, "test/stray.ts", "the reconciled test");
+      report = { status: "completed", summary: "Updated the test" };
     } else if (seam.marked.size && name.startsWith("repair-")) {
       events.push("reconcile");
       // Only the worker that is told what both sides did takes the marks out.
       if (mode === "conflict" || reconciles++ > 0) seam.marked.clear();
       put(cwd, "a.txt", "what both sides changed");
-      report = { status: "completed", summary: "Reconciled both versions" };
+      report =
+        mode === "conflict-stray" && reconciles === 1
+          ? { status: "blocked", summary: "Shell tool unavailable" }
+          : { status: "completed", summary: "Reconciled both versions" };
     } else if (mode === "baseline-scope" && name.startsWith("repair-")) {
       events.push("baseline-repair");
       put(cwd, "test/fixture.ts", "environment-independent fixture");
@@ -573,9 +609,12 @@ function fixture(
     } else {
       events.push("implementation");
       implementations++;
-      if (implementations > 1 && !mode.startsWith("conflict"))
-        expect(seam.trees.get(cwd)!.files.get("a.txt")).toContain("partial");
-      put(cwd, "a.txt", `partial outputs through attempt ${implementations}`);
+      // A zero-change delivery writes nothing at all.
+      if (mode !== "zero-change") {
+        if (implementations > 1 && !mode.startsWith("conflict"))
+          expect(seam.trees.get(cwd)!.files.get("a.txt")).toContain("partial");
+        put(cwd, "a.txt", `partial outputs through attempt ${implementations}`);
+      }
       report = {
         status:
           mode === "partial" && implementations <= 3 ? "blocked" : "completed",
@@ -830,6 +869,67 @@ it("a branch that moved is taken in by replaying the sealed commit onto it, and 
   expect(f.live.landing.rules).toBeUndefined();
 });
 
+it("a zero-change delivery whose branch moved stands on the frontier without a replay: its sealed candidate is its own base", async () => {
+  const f = fixture("zero-change");
+  await f.execute();
+  const frontier = "f".repeat(40);
+  // Nothing was sealed on top of the base, so there is nothing to replay:
+  // absorb checks out the frontier and the loop seals the same tree there.
+  expect(f.events).toContain("onto");
+  expect(f.events).not.toContain("replay");
+  expect(f.events).not.toContain("seal");
+  expect(f.events).not.toContain("commit");
+  expect(f.counts().reviews).toBe(2);
+  expect(f.events.slice(-2)).toEqual(["land:ff", "cleanup"]);
+  expect(seam.refs.get(BRANCH)).toBe(frontier);
+  expect(seam.refs.get(f.d.taskBranch)).toBe(frontier);
+  expect(f.run.mergedCommit).toBe(frontier);
+  expect(f.d.acceptance?.candidate).toBe(frontier);
+  expect(f.d.integration).toMatchObject({
+    status: "applied",
+    before: frontier,
+    after: frontier,
+  });
+  expect(f.d.cleanup.status).toBe("removed");
+});
+
+it("a zero-change follower is taken along without a cherry-pick, and nothing of it is left to commit", async () => {
+  const f = fixture("pass");
+  const f2 = fixture("zero-change", { queue: f.engine.merge.queue });
+  await f.engine.runner.gitStep(f.live, f.root, "worktree-integration", (run) =>
+    f.live.delivery!.create(run),
+  );
+  await f2.engine.runner.gitStep(
+    f2.live,
+    f2.root,
+    "worktree-integration",
+    (run) => f2.live.delivery!.create(run),
+  );
+  // The follower sealed zero changes: its candidate is its own base.
+  f2.d.candidate = f2.base;
+  f2.d.acceptance = {
+    candidate: f2.base,
+    tree: "a".repeat(40),
+    planDigest: f2.live.proposal!.digest,
+    contextDigest: "a".repeat(64),
+    checks: ["c1"],
+    review: "r1",
+  };
+  const taken = await (f.engine.lander as any).takeAlong(
+    f.live,
+    f.d.worktreeRoot,
+    f.live.proposal!,
+    { live: f2.live, proposal: f2.live.proposal! },
+    f.base,
+  );
+  expect(taken).toBeNull();
+  // No cherry-pick: the worktree already holds the follower's whole
+  // contribution, which is nothing.
+  expect(f.events).not.toContain("replay");
+  expect(seam.trees.get(f.d.worktreeRoot)!.head).toBe(f.base);
+  expect(f2.d.candidate).toBe(f2.base);
+});
+
 it("rule files the branch changed are put before the review instead of refusing the delivery", async () => {
   const f = fixture("moved");
   seam.changed = ["AGENTS.md", "docs/AGENTS.md", "src/AGENTS.md.bak"];
@@ -924,6 +1024,53 @@ it("a replan gives the unfinished merge up and does the work again on the branch
     "was not reconciled; the work was done again on the branch's head",
   );
   expect(seam.trees.get(f.d.worktreeRoot)!.parent).toBe("f".repeat(40));
+  expect(f.d.integration.status).toBe("applied");
+});
+
+it("the diagnosis is told the unfinished merge's levels and open paths even when the failure is not about it, and a scope-only promotion keeps the merge", async () => {
+  const f = fixture("conflict-stray");
+  await f.execute();
+  // The first diagnosis answers a failed repair worker, whose failure says
+  // nothing about the merge...
+  const diagnosis = f.prompts.find((p) =>
+    p.includes("Stage failure: repair-1: Assignment blocked"),
+  )!;
+  const failureLine = diagnosis
+    .split("\n")
+    .find((l) => l.startsWith("Stage failure:"))!;
+  expect(failureLine).not.toContain("gives this merge up");
+  // ...yet the prompt carries the merge levels and the open conflict paths.
+  expect(diagnosis).toContain("unresolved conflict paths a.txt");
+  expect(diagnosis).toContain('Level "repair" reconciles those paths in place');
+  expect(diagnosis).toContain(
+    'Level "replan" or "deviate" gives this merge up',
+  );
+  // The scope-only auto-promoted repair (new scope, no new level) did not
+  // give the merge up: no discard, and the merge was reconciled in place.
+  expect(f.events).not.toContain("discard");
+  expect(f.events).toContain("stray-fix");
+  expect(f.events.indexOf("stray-fix")).toBeLessThan(
+    f.events.lastIndexOf("stage"),
+  );
+  expect(f.live.landing.merging).toBeUndefined();
+  expect(f.d.integration.status).toBe("applied");
+});
+
+it("a workless replan keeps the unfinished merge: the handed paths are staged as the branch's version, not given up", async () => {
+  const f = fixture("conflict-paths");
+  await f.execute();
+  // The diagnosis was told the open paths and what each level does.
+  const diagnosis = f.prompts.find((p) => p.includes("Stage failure:"))!;
+  expect(diagnosis).toContain("unresolved conflict paths a.txt");
+  expect(diagnosis).toContain(
+    'Level "replan" or "deviate" gives this merge up',
+  );
+  // work: [] does no new work: the merge is preserved and the handed path is
+  // staged, not discarded and redone (Stage 3's implementation ran exactly once).
+  expect(f.events.filter((e) => e === "implementation")).toHaveLength(1);
+  expect(f.events).not.toContain("discard");
+  expect(f.events).toContain("stage");
+  expect(f.live.landing.merging).toBeUndefined();
   expect(f.d.integration.status).toBe("applied");
 });
 

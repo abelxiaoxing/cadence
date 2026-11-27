@@ -71,6 +71,46 @@ it("validateManagedLinks refuses missing sources, scope overlaps, and Git-tracke
   ).toThrow("invalid");
 });
 
+it("validateManagedLinks and provisionManagedLinks refuse symlinked sources whose realpath escapes the checkout root, and still refuse missing sources", async () => {
+  const f = deliveryFixture();
+  // A real dependency directory outside the repository (still under the fixture home).
+  const outside = join(f.home, "outside-deps");
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "index.js"), "export const outside = 1;\n");
+  // A symlink inside the checkout that resolves outside it.
+  symlinkSync(
+    outside,
+    join(f.root, "evil_deps"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+
+  // Missing sources are still refused as before.
+  expect(() =>
+    validateManagedLinks(f.root, [{ path: "missing_deps" }], ["a.txt"]),
+  ).toThrow("invalid");
+  // A source that exists and is lexically inside the root but resolves
+  // outside it is refused.
+  expect(() =>
+    validateManagedLinks(f.root, [{ path: "evil_deps" }], ["a.txt"]),
+  ).toThrow("forbidden");
+
+  // provision refuses the same source before creating anything.
+  const cwd = await f.create();
+  const store = memoryJournal();
+  expect(() =>
+    provisionManagedLinks(
+      f.root,
+      cwd,
+      [{ path: "deps", source: "evil_deps" }],
+      "worktree",
+      store.journal,
+    ),
+  ).toThrow("forbidden");
+  expect(store.records()).toEqual([]);
+  expect(existsSync(join(cwd, "deps"))).toBe(false);
+  f.delivery.finish();
+});
+
 it("managed dependency symlinks work even under trailing-slash .gitignore, unlink cleanly on identity match without touching target node_modules, and enable clean worktree removal", async () => {
   const f2 = deliveryFixture();
   // Deliberately use trailing-slash `node_modules/` in .gitignore (very common in JS repos),
@@ -319,5 +359,43 @@ it("discoverManagedLinks finds only plain untracked Git-ignored node_modules up 
   expect(discoverManagedLinks(f.root)).toEqual([
     { path: "node_modules", placement: "worktree" },
   ]);
+  f.delivery.finish();
+});
+
+it("discoverManagedLinks and validateManagedLinks treat bracket paths literally", () => {
+  const f = deliveryFixture();
+  writeFileSync(join(f.root, ".gitignore"), "ignored/\nnode_modules/\n");
+  f.git("add", ".gitignore");
+  f.git("commit", "-qm", "ignore node_modules");
+  // A force-tracked node_modules whose path contains a bracket class: the
+  // tracked check must match it literally, not as a character class.
+  mkdirSync(join(f.root, "apps", "[id]", "node_modules", "pkg"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(f.root, "apps", "[id]", "node_modules", "pkg", "i.js"),
+    "export const i = 1;\n",
+  );
+  f.git("add", "-f", "apps/[id]/node_modules/pkg/i.js");
+  f.git("commit", "-qm", "tracked bracket deps");
+  // An untracked ignored bracket node_modules that must still be discovered.
+  mkdirSync(join(f.root, "apps", "[new]", "node_modules", "pkg"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(f.root, "apps", "[new]", "node_modules", "pkg", "n.js"),
+    "export const n = 1;\n",
+  );
+
+  expect(discoverManagedLinks(f.root)).toEqual([
+    { path: "apps/[new]/node_modules", placement: "worktree" },
+  ]);
+  // The tracked bracket directory is refused; the untracked one validates.
+  expect(() =>
+    validateManagedLinks(f.root, [{ path: "apps/[id]/node_modules" }], []),
+  ).toThrow("invalid");
+  expect(() =>
+    validateManagedLinks(f.root, [{ path: "apps/[new]/node_modules" }], []),
+  ).not.toThrow();
   f.delivery.finish();
 });

@@ -418,7 +418,11 @@ it("concrete scope additions determine replan without a redundant model label", 
         JSON.stringify(value),
         bounds({ floor: "replan" }),
       ),
-    ).toEqual({ ...value, level: "replan" });
+    ).toEqual(
+      level === "replan"
+        ? { ...value, level: "replan" }
+        : { ...value, level: "replan", promoted: true },
+    );
     expect(() =>
       decodeRecoveryDecision(
         JSON.stringify({ ...value, scope: [".env"] }),
@@ -696,7 +700,7 @@ it("a revised route drops, rewrites and adds only assignments that have not star
       JSON.stringify({ ...value, level: "repair" }),
       within,
     ),
-  ).toEqual(value);
+  ).toEqual({ ...value, promoted: true });
   for (const [invalid, reason] of [
     [{ ...value, route: { drop: ["b"] } }, "has not started"],
     [{ ...value, route: { drop: ["a"] } }, "has not started"],

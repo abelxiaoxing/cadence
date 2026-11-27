@@ -446,12 +446,20 @@ export class WorkflowLander {
       )
         return null;
       baselineResidue = new Set(await worktreeResidue(cwd));
-      await this.runner.gitStep(live, cwd, "take-along", async (_, attempt) => {
-        // Exit 1 leaves the files whose values are recomputed unmerged.
-        const picked = await attempt(["cherry-pick", "--no-commit", twin]);
-        if (picked.exitCode !== 0 && picked.exitCode !== 1)
-          this.runner.success(picked);
-      });
+      // A zero-change follower is sealed at its own base: nothing of it is
+      // left to pick, and the worktree already holds what it contributes.
+      if (sealed !== parent)
+        await this.runner.gitStep(
+          live,
+          cwd,
+          "take-along",
+          async (_, attempt) => {
+            // Exit 1 leaves the files whose values are recomputed unmerged.
+            const picked = await attempt(["cherry-pick", "--no-commit", twin]);
+            if (picked.exitCode !== 0 && picked.exitCode !== 1)
+              this.runner.success(picked);
+          },
+        );
       const unmerged = parseUnmerged(
         await gitText(cwd, ["ls-files", "--unmerged", "-z"]),
       );
@@ -739,7 +747,7 @@ export class WorkflowLander {
     );
     for (const path of await committedPaths(
       integration,
-      `${accepted.candidate}^`,
+      delivery.candidateBase(),
       accepted.candidate,
     ))
       live.delivered.add(path);

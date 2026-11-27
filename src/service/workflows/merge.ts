@@ -1,6 +1,12 @@
 /** Per-branch MergeQueue & LandingLog coordination, candidate sealing, derived-output twins, branch absorption, and 3-tier conflict resolution. */
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { readBounded, safeDirectory } from "../../workspace.ts";
@@ -48,6 +54,20 @@ import {
   sources,
   type Taken,
 } from "./types.ts";
+
+/** Declared build outputs, reduced to the top-level roots that own them: a
+ * root stands in for everything below it, and a path declared twice is one.
+ * Mutually non-overlapping, in first-declared order. */
+function outputRoots(outputs: readonly string[]): string[] {
+  const roots: string[] = [];
+  for (const output of outputs) {
+    if (roots.some((root) => workflowCovers([root], output))) continue;
+    for (let at = roots.length; at-- > 0; )
+      if (workflowCovers([output], roots[at])) roots.splice(at, 1);
+    roots.push(output);
+  }
+  return roots;
+}
 
 export class WorkflowMerge {
   /** Landing order per target branch; in memory, like the runs it orders. */
@@ -363,7 +383,11 @@ export class WorkflowMerge {
   ): Promise<string> {
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("stale");
-    const outputs = (p.plan.build ?? []).flatMap((b) => b.outputs);
+    // Declared across steps, outputs may repeat or nest (`dist` and
+    // `dist/gen.ts`): read-tree of a prefix whose content the index already
+    // holds refuses, so only the mutually non-overlapping top-level roots
+    // are removed and restored.
+    const outputs = outputRoots((p.plan.build ?? []).flatMap((b) => b.outputs));
     if (
       !(await committedPaths(cwd, base, sealed)).some((path) =>
         workflowCovers(outputs, path),
@@ -452,9 +476,12 @@ export class WorkflowMerge {
       cwd,
       "replay-onto-target",
       async (git, attempt) => {
-        const twin = await this.twin(live, cwd, p, sealed, base, git);
         await git(["checkout", "--detach", frontier]);
         delivery.moved(frontier);
+        // A zero-change delivery is sealed at its own base: `base^..base`
+        // has nothing to replay, so the frontier's tree is the candidate's.
+        if (sealed === base) return;
+        const twin = await this.twin(live, cwd, p, sealed, base, git);
         // Exit 1 with unmerged paths is an answer, not a failure of Git.
         const picked = await attempt(["cherry-pick", "--no-commit", twin]);
         unmerged = parseUnmerged(
@@ -684,6 +711,12 @@ Files those commits changed: ${pathList(changed)}`,
     if (!delivery) throw new ContractError("stale");
     const builds = p.plan.build ?? [];
     const residual = new Map<string, string[]>();
+    // Entries this call already merged and staged: their index entry has no
+    // stages left to check out, and their merged state stands in the worktree.
+    const resolved = new Set<string>();
+    // A marked merge, kept so a later entry's batch checkout cannot put it
+    // out from under the reconciliation that edits it.
+    const marked = new Map<string, Buffer>();
     for (const { path, base, ours, theirs } of entries) {
       if (!base || !ours || !theirs) throw new ContractError("invalid");
       const file = safeWorkflowFile(cwd, path);
@@ -702,13 +735,21 @@ Files those commits changed: ${pathList(changed)}`,
               [1, "common ancestor"],
               [3, "delivery"],
             ] as const) {
-              await git([
-                "checkout-index",
-                `--stage=${stage}`,
-                "--force",
-                "--",
-                path,
-              ]);
+              // The whole still-conflicted set at this stage before any
+              // refresher runs: a recompute command may read the other
+              // refresh targets, and markers left in any of them would fail
+              // it or poison its values. Already-resolved entries have no
+              // stages left to check out. checkout-index matches cache paths
+              // exactly, so the paths go to it bare.
+              for (const other of entries)
+                if (!resolved.has(other.path))
+                  await git([
+                    "checkout-index",
+                    `--stage=${stage}`,
+                    "--force",
+                    "--",
+                    other.path,
+                  ]);
               for (const b of refreshers(builds, path)) {
                 const { result, step } = await this.runner.check(
                   live,
@@ -736,7 +777,11 @@ Files those commits changed: ${pathList(changed)}`,
               "this delivery",
               ...sides,
             ]);
-            if (merged.exitCode === null || merged.exitCode > 127)
+            if (
+              merged.exitCode === null ||
+              merged.exitCode < 0 ||
+              merged.exitCode > 127
+            )
               this.runner.success(merged);
             copyFileSync(sides[0], file);
             // A mode only one side changed is that side's.
@@ -756,11 +801,14 @@ Files those commits changed: ${pathList(changed)}`,
           // Marked lines in a file too large to read are nobody's to find.
           if (!lines.length) throw new ContractError("unsupported-context");
           residual.set(path, lines);
-        }
+          marked.set(path, readFileSync(file));
+        } else resolved.add(path);
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }
     }
+    for (const [path, bytes] of marked)
+      writeFileSync(safeWorkflowFile(cwd, path), bytes);
     return residual;
   }
 

@@ -18,6 +18,7 @@ import {
   worktreeResidue,
 } from "../src/service/workflow-git.ts";
 import { decodeWorkerPublicRequest } from "../src/worker-public.ts";
+import { repository } from "./helpers/delivery-engine.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 
 const step = (
@@ -564,6 +565,63 @@ it("dev checkpoints stay pinned under private refs, the candidate is sealed on i
     expect(() => f.git("show-ref", "--verify", ref)).toThrow();
   expect(pinned2.status).toBe("deleted");
   f.delivery.finish();
+});
+
+it("a zero-change delivery is retained on its task branch at the base it sealed: the base itself needs no delivery checkpoint", async () => {
+  const f = deliveryFixture();
+  const cwd = await f.create();
+  // The candidate is the base itself: nothing was sealed on top of it, so
+  // no delivery checkpoint was pinned for it.
+  expect(f.delivery.isSealedDelivery(f.base)).toBe(false);
+  const record = acceptanceRecord(
+    f.base,
+    f.gitAt(cwd, "rev-parse", `${f.base}^{tree}`),
+    digest,
+    f.execution,
+    [step("check-1", "check")],
+    step("review-1", "review"),
+    1,
+  );
+  await f.delivery.retainOnBranch(f.base, record, "controlled", async (args) =>
+    f.git(...args),
+  );
+  expect(f.git("rev-parse", f.view.taskBranch)).toBe(f.base);
+  expect(f.view.candidate).toBe(f.base);
+  expect(f.view.acceptance?.candidate).toBe(f.base);
+  expect(f.view.integration).toMatchObject({ status: "branch", after: null });
+  expect(f.view.cleanup.status).toBe("retained");
+  // A commit that is neither the base nor a sealed delivery is still refused.
+  const foreign = f.git("commit-tree", `${f.base}^{tree}`, "-m", "foreign");
+  await expect(
+    f.delivery.retainOnBranch(
+      foreign,
+      { ...record, candidate: foreign },
+      "controlled",
+      async (args) => f.git(...args),
+    ),
+  ).rejects.toThrow("stale");
+  f.delivery.finish();
+});
+
+it("a zero-change delivery delivered on its task branch records no delivered paths: its candidate is its own base", async () => {
+  const r = repository();
+  // Give the baseline a parent, so base^..base would name real paths.
+  writeFileSync(join(r.root, "c.txt"), "c\n");
+  r.git("add", "c.txt");
+  r.git("commit", "-qm", "second baseline");
+  const x = r.delivery("change two");
+  await x.create();
+  await x.accept();
+  // Zero changes: the accepted candidate is the base itself.
+  expect(x.head()).toBe(x.base);
+  expect(x.live.verification.accepted?.candidate).toBe(x.base);
+  r.git("switch", "-qc", "elsewhere");
+  r.git("branch", "-q", "-D", "main");
+  await x.deliver();
+  expect(r.git("rev-parse", x.view.taskBranch)).toBe(x.base);
+  expect(x.view.integration).toMatchObject({ status: "branch", after: null });
+  // base..base changes nothing; base^..base is not this delivery's work.
+  expect([...x.live.delivered]).toEqual([]);
 });
 
 it("a replay that could not be completed is undone: the sealed candidate is back on the base it had", async () => {

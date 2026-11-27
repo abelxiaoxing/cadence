@@ -134,7 +134,10 @@ export function discoverManagedLinks(
             writes.some((w) => workflowCovers([rel], w))
           )
             continue;
-          if (gitRead(realRoot, ["ls-files", "--", rel]).trim().length > 0)
+          if (
+            gitRead(realRoot, ["ls-files", "--", `:(literal)${rel}`]).trim()
+              .length > 0
+          )
             continue;
           if (gitAnswer(realRoot, ["check-ignore", "--", rel]) === null)
             continue;
@@ -188,10 +191,24 @@ export function validateManagedLinks(
         "invalid",
         `Managed dependency link source "${sourceRel}" does not exist in ${realRoot}.`,
       );
-    // Never allow a managed symlink to mask a Git-tracked path.
+    // A source that resolves (through symlinks) outside the checkout — or to
+    // the root itself — would expose foreign files through the managed link.
+    const sourceReal = realpathSync(sourceFull);
+    if (!withinWorkspace(realRoot, sourceReal) || sourceReal === realRoot)
+      throw new WorkflowRefusal(
+        "forbidden",
+        `Managed dependency link source "${sourceRel}" escapes the checkout root.`,
+      );
+    // Never allow a managed symlink to mask a Git-tracked path. The literal
+    // pathspec keeps bracket/glob paths (e.g. apps/[id]/node_modules) from
+    // being interpreted as patterns.
     let tracked = false;
     try {
-      const out = gitRead(realRoot, ["ls-files", "--", link.path]).trim();
+      const out = gitRead(realRoot, [
+        "ls-files",
+        "--",
+        `:(literal)${link.path}`,
+      ]).trim();
       tracked = out.length > 0;
     } catch {
       /* Handled by repository observation elsewhere. */
@@ -255,6 +272,12 @@ export function provisionManagedLinks(
       throw new WorkflowRefusal(
         "invalid",
         `Managed dependency link source "${sourceRel}" is unavailable in ${realTarget}.`,
+      );
+    const sourceReal = realpathSync(sourceFull);
+    if (!withinWorkspace(realTarget, sourceReal) || sourceReal === realTarget)
+      throw new WorkflowRefusal(
+        "forbidden",
+        `Managed dependency link source "${sourceRel}" escapes the checkout root.`,
       );
     const linkFull = resolve(realWorktree, link.path);
     if (!withinWorkspace(realWorktree, linkFull))
