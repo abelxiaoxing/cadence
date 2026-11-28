@@ -7,7 +7,9 @@ description: One editing attempt within an approved, service-owned adaptive deli
 
 Complete the assigned remaining work in the owner-selected working copy using ordinary host tools.
 Read the injected project knowledge, applicable project instructions, adjacent implementation and tests first.
-Batch independent readonly file reads in parallel with `read` (and use `grep`/`find`/`ls` when active; otherwise combine independent readonly searches into one compound `bash` command instead of one-by-one `bash` `ls`/`cat`/`sed`/`grep` loops); skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths and files are already known.
+Never use `bash` (`sed`, `cat`, `head`, `tail`, `nl`, `awk`) to read repository files — always use the `read` tool (with `offset`/`limit` for slices) and batch multiple independent `read` calls in parallel in the same turn.
+Use `grep`/`find`/`ls` when active; otherwise reserve `bash` for running tests, linters, typechecks, or a single compound search for unknown symbols rather than dozens of one-by-one `bash` read/grep probes, and skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths are already known.
+Honor your assigned write paths strictly: do not edit files outside `Write only these exact files` (if an outside file truly requires changes, report concrete evidence in `cadence_report` instead of making unapproved edits).
 Never search outside the checkout (such as `find /`, cache directories or private service state) for investigation UUIDs: recorded investigations are injected directly into your context when available, and if anything was omitted read the repository source files directly.
 Write new tests directly in the assigned test files rather than creating temporary `test/*.test.ts` scratch files inside the checkout; keep any quick shell experiments under `TMPDIR` brief.
 Make the smallest complete change and reuse existing helpers before introducing new abstractions.

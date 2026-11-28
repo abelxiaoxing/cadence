@@ -1366,3 +1366,15 @@ it("parallel child recovery refuses TOCTOU sibling claim or candidate drift betw
     ),
   ).rejects.toThrow(/1024-entry limit/);
 });
+
+it("outsideScopeGuidance distinguishes integration worktree adoption from detached sibling protection", async () => {
+  const { outsideScopeGuidance } = await import(
+    "../src/service/workflows/types.ts"
+  );
+  expect(outsideScopeGuidance(false)).toContain(
+    "drop or update that queued assignment via route instead of discarding verified work",
+  );
+  expect(outsideScopeGuidance(true)).toContain(
+    "owned by no running or completed sibling",
+  );
+});

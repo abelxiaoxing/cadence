@@ -98,10 +98,10 @@ export const literal = (path: string) => `:(literal)${path}`;
 export const pathList = (paths: readonly string[]) =>
   `${paths.slice(0, 32).join(", ")}${paths.length > 32 ? ` and ${paths.length - 32} more` : ""}`;
 
-export function outsideScopeGuidance(isolatedWorktree: boolean): string {
-  return isolatedWorktree
-    ? "Bring a needed path owned by no other assignment into the write scope (level replan); to restore an unneeded or sibling-owned path back to HEAD (or delete it if untracked), list that exact path in scope (level replan) AND include a work item that restores it to HEAD without keeping edits."
-    : "Bring each of them into the write scope (level replan): keep it when the goal needs it, otherwise give a work item that restores it.";
+export function outsideScopeGuidance(detachedChild: boolean): string {
+  return detachedChild
+    ? "Bring a needed path owned by no running or completed sibling into the write scope (level replan); to restore an unneeded or sibling-owned path back to HEAD (or delete it if untracked), list that exact path in scope (level replan) AND include a work item that restores it to HEAD without keeping edits."
+    : "Bring each needed path into the write scope (level replan): keep valid edits when the goal needs them (and if those edits already cover a queued downstream assignment, drop or update that queued assignment via route instead of discarding verified work); otherwise give a work item that restores unneeded edits.";
 }
 export const OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 

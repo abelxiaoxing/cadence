@@ -1304,8 +1304,13 @@ export class WorkflowRunner {
       return;
     const detail = `Changes outside the write scope were preserved, not committed: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
     const step = this.failedStep(live, "write-scope", "check", detail);
+    const detachedChild = Boolean(
+      live.delivery &&
+        cwd !== this.store.cwd &&
+        cwd !== live.delivery.view?.worktreeRoot,
+    );
     throw new AttemptFailure(
-      `${detail}. ${outsideScopeGuidance(Boolean(live.delivery && cwd !== this.store.cwd))}`,
+      `${detail}. ${outsideScopeGuidance(detachedChild)}`,
       [step.id],
     );
   }

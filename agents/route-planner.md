@@ -17,10 +17,11 @@ Keep route planning structural and fast — do NOT perform a full line-by-line a
 
 Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effective parallelism:
 
-- Prefer 2 to 6 cohesive, well-balanced assignments when the agreement spans multiple subsystems rather than fragmenting into a dozen tiny single-file tasks or packing ten large files into one straggler task.
+- Keep each source module together with its directly coupled unit test file(s) in ONE cohesive assignment — NEVER split a single module's source edits and its unit tests into an artificial serial `src -> test` chain (doing so forces redundant worker cold starts and out-of-scope test edits).
+- For a single-module delivery (e.g. 1–2 tightly coupled source files and their 1–2 unit test files), plan **1** cohesive assignment rather than padding into 2–3 serialized tasks.
+- When the agreement spans multiple genuinely independent modules, prefer 2 to 6 cohesive assignments with disjoint `writes` so the service can run them side by side in temporary worktrees (up to 4 concurrent assignments by default).
 - Keep tightly coupled files that change a shared type, interface or call contract together in one assignment, or wire downstream callers/tests via `after`.
 - Start with shared contracts, schemas or thin entry seams when multiple downstream modules depend on them.
-- Split independent modules and their tests into tasks with disjoint `writes` so the service can run them side by side in temporary worktrees (up to 4 concurrent assignments by default).
 - Place cross-module wiring, barrel updates or end-to-end integration tests in dependent tasks (`after`).
 - Keep assignments concrete, bounded and complete: every file that must be created or edited (source, tests, fixtures, configs) must belong to a task's `writes`.
 - Never include `.git`, `.env`, credentials, keys, Git-ignored files or declared managed `links` paths in `writes`.

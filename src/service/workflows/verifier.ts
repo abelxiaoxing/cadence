@@ -334,8 +334,13 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         (!outcome.ok && !(outcome.error instanceof AttemptFailure))
       )
         throw new WorkflowRefusal("forbidden", detail);
+      const detachedChild = Boolean(
+        live.delivery &&
+          cwd !== this.store.cwd &&
+          cwd !== live.delivery.view?.worktreeRoot,
+      );
       throw new AttemptFailure(
-        `${detail}. ${outsideScopeGuidance(isolatedWorktree)}${outcome.ok ? "" : ` The attempt also failed: ${(outcome.error as Error).message}`}`,
+        `${detail}. ${outsideScopeGuidance(detachedChild)}${outcome.ok ? "" : ` The attempt also failed: ${(outcome.error as Error).message}`}`,
         steps,
       );
     }
