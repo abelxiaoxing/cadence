@@ -460,3 +460,17 @@ it("strips trailing slashes in route patterns and recursively lints nested knowl
     ),
   ).toBe(true);
 });
+
+it("saturates totalBytes at Number.MAX_SAFE_INTEGER when a store file exceeds one read", () => {
+  const p = project({
+    ...files(),
+    ".cadence/knowledge/huge.md": `# Huge\n\n${"x".repeat(70 * 1024)}\n`,
+  });
+  const store = readKnowledgeStore(p.root);
+  expect(store.totalBytes).toBe(Number.MAX_SAFE_INTEGER);
+  const lint = lintKnowledge(p.root, []);
+  const storeOver = lint.findings.find(
+    (f) => f.kind === "over-budget" && f.detail.includes("the store is"),
+  );
+  expect(storeOver?.detail).toContain("more than one read");
+});

@@ -10,6 +10,7 @@ import {
 } from "../contracts/core.ts";
 import {
   WORKFLOW_DEVIATIONS,
+  WORKFLOW_LIMITS,
   type WorkflowProposal,
   type WorkflowStep,
   workflowBoundary,
@@ -561,6 +562,15 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           throw new InvalidDecision(
             `Stage 6 knowledge curation cannot widen write scope beyond ${scope().join(", ")}: ${added.join(", ")}. Repair only inside the knowledge store and approved documents.`,
           );
+        if (added.length) {
+          const nextRunScope = [
+            ...new Set([...(live.run.scope ?? []), ...added]),
+          ];
+          if (nextRunScope.length > WORKFLOW_LIMITS.scope)
+            throw new InvalidDecision(
+              `Adding these scope paths would reach ${nextRunScope.length} run scope entries, exceeding the ${WORKFLOW_LIMITS.scope}-entry limit; consolidate under a directory path instead`,
+            );
+        }
         let checkedHead: string | undefined;
         let localAdded: string[] = [];
         if (added.length) {
@@ -719,10 +729,15 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           (path) =>
             !workflowCovers(this.store.scope(live, p), path) && !ro?.has(path),
         );
-        if (addedRun.length && scopePolicy?.mode !== "locked")
-          live.run.scope = [
-            ...new Set([...(live.run.scope ?? []), ...addedRun]),
-          ];
+        const nextRunScope =
+          addedRun.length && scopePolicy?.mode !== "locked"
+            ? [...new Set([...(live.run.scope ?? []), ...addedRun])]
+            : undefined;
+        if (nextRunScope && nextRunScope.length > WORKFLOW_LIMITS.scope)
+          throw new InvalidDecision(
+            `Recording these scope paths would reach ${nextRunScope.length} run scope entries, exceeding the ${WORKFLOW_LIMITS.scope}-entry limit.`,
+          );
+        if (nextRunScope) live.run.scope = nextRunScope;
         if (addedLocal.length && scopePolicy?.mode !== "locked") {
           const ownedList = live.routing.owned?.get(cwd);
           if (ownedList) {

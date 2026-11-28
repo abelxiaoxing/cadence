@@ -24,7 +24,7 @@ Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effecti
 - Place cross-module wiring, barrel updates or end-to-end integration tests in dependent tasks (`after`).
 - Keep assignments concrete, bounded and complete: every file that must be created or edited (source, tests, fixtures, configs) must belong to a task's `writes`.
 - Never include `.git`, `.env`, credentials, keys, Git-ignored files or declared managed `links` paths in `writes`.
-- Populate each task's `reads` and the delivery's `reviewReads` with the exact project docs, source files or investigation IDs that save implementation and review workers from redundant rediscovery.
+- Populate each task's `reads` and the delivery's `reviewReads` with the recorded investigation UUIDs and relevant `.cadence/knowledge/` or `docs/` cards that save implementation and review workers from redundant rediscovery; avoid packing large source or test files into `task.reads` when they are already named in `writes` or `instructions` (workers read those directly).
 - Only list existing `.md` files in `documents` when the agreement requires updating them; never list `.cadence/` (the service maintains `.cadence/` automatically).
 
 There is no total runtime deadline.

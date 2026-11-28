@@ -300,12 +300,18 @@ export function readKnowledgeStore(root: string): KnowledgeStore {
         ...knowledgeRoutes(table.body),
       }
     : null;
+  const addBytes = (a: number, b: number) =>
+    a >= Number.MAX_SAFE_INTEGER || b >= Number.MAX_SAFE_INTEGER
+      ? Number.MAX_SAFE_INTEGER
+      : Math.min(Number.MAX_SAFE_INTEGER, a + b);
   return {
     index,
     topics,
     limited,
-    totalBytes:
-      (index?.bytes ?? 0) + topics.reduce((sum, topic) => sum + topic.bytes, 0),
+    totalBytes: topics.reduce(
+      (sum, topic) => addBytes(sum, topic.bytes),
+      index?.bytes ?? 0,
+    ),
   };
 }
 function fileHas(root: string, path: string, symbol: string | null): boolean {
@@ -337,7 +343,7 @@ function readSource(root: string, path: string): string {
   return readFileSync(safeWorkflowFile(root, path), "utf8");
 }
 const size = (bytes: number) =>
-  bytes === Number.MAX_SAFE_INTEGER ? "more than one read" : `${bytes} bytes`;
+  bytes >= Number.MAX_SAFE_INTEGER ? "more than one read" : `${bytes} bytes`;
 
 /** What a route leads to, as readers and the usage record name it. */
 export const routeLabel = (

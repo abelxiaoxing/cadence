@@ -36,9 +36,12 @@ export const KNOWLEDGE_LIMITS = {
   entries: 2048,
   terms: 64,
   contextBytes: 12 * 1024,
-  /** One discovered document's share, and one named source's (a whole topic). */
+  /** One discovered document's share, one named source's (a whole topic),
+   * and a smaller cap for named non-Markdown code/test files the worker can
+   * already read directly from the workspace. */
   sourceBytes: 4096,
   namedBytes: 8 * 1024,
+  sourceReadBytes: 2048,
   factLines: 12,
   matchRows: 16,
   matchBytes: 256,
@@ -56,6 +59,8 @@ interface Leading {
   reason: string;
   body: string;
   truncated: boolean;
+  workspace: boolean;
+  limit: number;
 }
 /** A long run of Han characters is a sentence, not a word: it is also offered
  * as its two-character pieces so a Chinese goal can match Chinese documents. */
@@ -229,19 +234,36 @@ export function projectKnowledge(
   const candidates = new Map<string, { reason: string; priority: number }>();
   const omitted: string[] = [];
   // What the project and the agreement point at comes first, in this order:
-  // the route table, what the agreement names for this reader, then the
-  // documents the table routes these write paths to. Discovery only fills
-  // what is left.
+  // the route table, named Markdown documents, private non-workspace records
+  // (such as recorded investigations the worker cannot load on demand),
+  // documents the table routes these write paths to, and finally named source
+  // files (capped tighter because workers can read them directly). Discovery
+  // only fills what is left.
   const leading: Leading[] = [];
   const lead = (
     label: string,
     reason: string,
     body: string | null,
     truncated = false,
+    workspace = true,
+    limit: number = KNOWLEDGE_LIMITS.namedBytes,
   ) => {
+    if (sanitizeText(label, secrets) !== label) {
+      omitted.push("Protected document path omitted");
+      return;
+    }
+    const safeReason = sanitizeText(reason, secrets);
     if (leading.some((row) => row.path === label)) return;
     if (body === null) omitted.push(`${label}: absent, unsafe or unreadable`);
-    else leading.push({ path: label, reason, body, truncated });
+    else
+      leading.push({
+        path: label,
+        reason: safeReason,
+        body,
+        truncated,
+        workspace,
+        limit,
+      });
   };
   const document = (
     path: string,
@@ -256,9 +278,20 @@ export function projectKnowledge(
         ? readSourceKnowledgeFile(root, path)
         : null;
     const label = section ? `${path}#${section}` : path;
+    const limit = isMarkdown
+      ? KNOWLEDGE_LIMITS.namedBytes
+      : KNOWLEDGE_LIMITS.sourceReadBytes;
     if (!file) return lead(label, reason, null);
-    if (section === null) return lead(label, reason, file.body, file.truncated);
-    lead(label, reason, knowledgeSection(file.body, section));
+    if (section === null)
+      return lead(label, reason, file.body, file.truncated, true, limit);
+    lead(
+      label,
+      reason,
+      knowledgeSection(file.body, section),
+      file.truncated,
+      true,
+      limit,
+    );
   };
   const table = readKnowledgeFile(root, KNOWLEDGE_STORE.index);
   if (table)
@@ -268,16 +301,27 @@ export function projectKnowledge(
       table.body,
       table.truncated,
     );
+  const namedSourceReads: Extract<WorkflowReading, { path: string }>[] = [];
   for (const reading of named.reads ?? [])
-    if ("path" in reading)
-      document(
-        reading.path,
-        reading.section ?? null,
-        `Named by the agreement: ${reading.reason}`,
-        true,
-      );
+    if ("path" in reading) {
+      if (markdown(reading.path))
+        document(
+          reading.path,
+          reading.section ?? null,
+          `Named by the agreement: ${reading.reason}`,
+          false,
+        );
+      else namedSourceReads.push(reading);
+    }
   for (const extra of named.extra ?? [])
-    lead(extra.label, extra.reason, extra.body);
+    lead(
+      extra.label,
+      extra.reason,
+      extra.body,
+      false,
+      false,
+      KNOWLEDGE_LIMITS.namedBytes,
+    );
   const routed: string[] = [];
   if (table)
     for (const route of matchKnowledgeRoutes(
@@ -291,6 +335,13 @@ export function projectKnowledge(
         `Routed for ${route.patterns.join(", ")}${route.summary ? `: ${route.summary}` : ""}`,
       );
     }
+  for (const reading of namedSourceReads)
+    document(
+      reading.path,
+      reading.section ?? null,
+      `Named by the agreement: ${reading.reason}`,
+      true,
+    );
   let entries = 0,
     discoveryLimited = false;
   const add = (path: string, reason: string, priority: number) => {
@@ -365,20 +416,24 @@ export function projectKnowledge(
       "Keyword selection reached its observation bound; consult full project indexes on demand.",
     );
   }
-  const rows: (KnowledgeSource & { score: number; limit: number })[] =
-    leading.map((row, index) => {
-      const body = sanitizeText(row.body, secrets);
-      return {
-        path: row.path,
-        reason: row.reason,
-        digest: digest(row.body),
-        excerpt: body,
-        truncated: row.truncated,
-        // Above every discovered document, in the order they were named.
-        score: 1_000_000 - index,
-        limit: KNOWLEDGE_LIMITS.namedBytes,
-      };
-    });
+  const rows: (KnowledgeSource & {
+    score: number;
+    limit: number;
+    workspace: boolean;
+  })[] = leading.map((row, index) => {
+    const body = sanitizeText(row.body, secrets);
+    return {
+      path: row.path,
+      reason: row.reason,
+      digest: digest(row.body),
+      excerpt: body,
+      truncated: row.truncated,
+      // Above every discovered document, in the order they were named.
+      score: 1_000_000 - index,
+      limit: row.limit,
+      workspace: row.workspace,
+    };
+  });
   const included = new Set(leading.map((row) => row.path.split("#")[0]));
   for (const [path, { reason, priority }] of candidates) {
     // Already there as named: whole, or as the section that was asked for.
@@ -389,8 +444,19 @@ export function projectKnowledge(
     }
     const value = readKnowledgeFile(root, path);
     if (!value) {
-      if (priority >= 800)
-        omitted.push(`${path}: absent, unsafe or unreadable`);
+      if (priority >= 800) {
+        let missingOptional = false;
+        if (priority === 950) {
+          try {
+            lstatSync(safeWorkflowFile(root, path));
+          } catch (error) {
+            missingOptional =
+              (error as NodeJS.ErrnoException).code === "ENOENT";
+          }
+        }
+        if (!missingOptional)
+          omitted.push(`${path}: absent, unsafe or unreadable`);
+      }
       continue;
     }
     // Follow document links, never script execution or arbitrary resource discovery.
@@ -427,12 +493,13 @@ export function projectKnowledge(
     if (!score) continue;
     rows.push({
       path,
-      reason,
+      reason: sanitizeText(reason, secrets),
       digest: digest(value.body),
       excerpt: body,
       truncated: value.truncated,
       score,
       limit: KNOWLEDGE_LIMITS.sourceBytes,
+      workspace: true,
     });
   }
   rows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
@@ -452,23 +519,62 @@ export function projectKnowledge(
   // not a fixed overhead estimate that can overflow for long document paths.
   const footerBytes = Math.min(1024, Math.floor(maximum / 4));
   const excerptBudget = maximum - footerBytes;
+  const extraRows = rows.filter((row) => !row.workspace);
+  const extraDesired = extraRows.reduce(
+    (sum, row) =>
+      sum +
+      Math.min(row.limit, Buffer.byteLength(row.excerpt)) +
+      Buffer.byteLength(heading({ ...row, truncated: true })) +
+      2,
+    0,
+  );
+  // Reserve space for private non-workspace entries (e.g. recorded
+  // investigations) so workspace docs the worker can read directly never
+  // crowd them out.
+  let remainingExtraRows = extraRows.length;
+  const extraReserve = Math.min(
+    extraDesired,
+    Math.max(0, Math.floor(excerptBudget * 0.6)),
+  );
   let used = Buffer.byteLength(prefix);
   for (const row of rows) {
-    const allowance = Math.min(
-      row.limit,
-      excerptBudget -
-        used -
-        2 -
-        Buffer.byteLength(heading({ ...row, truncated: true })),
-    );
+    const overhead =
+      2 + Buffer.byteLength(heading({ ...row, truncated: true }));
+    let allowance: number;
+    if (!row.workspace) {
+      const available = excerptBudget - used - overhead;
+      const share =
+        remainingExtraRows > 1
+          ? Math.max(
+              1024,
+              Math.floor((excerptBudget - used) / remainingExtraRows) -
+                overhead,
+            )
+          : available;
+      allowance = Math.min(row.limit, available, Math.max(0, share));
+      remainingExtraRows--;
+    } else {
+      const hold =
+        remainingExtraRows > 0 && row.path !== KNOWLEDGE_STORE.index
+          ? extraReserve
+          : 0;
+      allowance = Math.min(row.limit, excerptBudget - used - hold - overhead);
+    }
     if (allowance < 128) {
       // A named source that does not fit keeps its reason, so the reader
-      // knows what it is for before deciding to open it.
-      omitted.push(
-        row.score >= 1_000_000 - leading.length
-          ? `${row.path} (${Buffer.byteLength(row.excerpt)} bytes; ${row.reason}): load on demand`
-          : `${row.path}: load on demand`,
-      );
+      // knows what it is for before deciding to open it. Private non-workspace
+      // entries (recorded investigations) are never labelled "load on demand"
+      // because workers cannot read private service storage directly.
+      if (!row.workspace)
+        omitted.push(
+          `${row.path} (${Buffer.byteLength(row.excerpt)} bytes; ${row.reason}): omitted due to context budget (not a workspace file; inspect source files directly)`,
+        );
+      else
+        omitted.push(
+          row.score >= 1_000_000 - leading.length
+            ? `${row.path} (${Buffer.byteLength(row.excerpt)} bytes; ${row.reason}): load on demand`
+            : `${row.path}: load on demand`,
+        );
       continue;
     }
     const excerpt = relevant(row.excerpt, terms, allowance, clip);
@@ -490,10 +596,11 @@ export function projectKnowledge(
     omitted.push(
       "Knowledge discovery reached its entry/depth bound; use project indexes for additional sources.",
     );
+  const safeOmitted = omitted.map((entry) => sanitizeText(entry, secrets));
   const body = sources.map((s) => `${heading(s)}${s.excerpt}`).join("\n\n");
-  const footer = omitted.length
+  const footer = safeOmitted.length
     ? clip(
-        `\nAdditional context not injected (load relevant files on demand): ${omitted.join("; ")}`,
+        `\nAdditional context not injected (load relevant files on demand): ${safeOmitted.join("; ")}`,
         footerBytes,
       )
     : "";
@@ -502,7 +609,7 @@ export function projectKnowledge(
     : "No relevant project knowledge was injected. Read applicable project instructions and adjacent documentation before work.";
   return {
     sources,
-    omitted,
+    omitted: safeOmitted,
     routed,
     text: clip(context, maximum - Buffer.byteLength(footer)) + footer,
   };

@@ -84,7 +84,7 @@ export class WorkflowPlanner {
       plan.investigations?.length
         ? `Recorded investigations already injected into context (you may cite their UUIDs in reads/reviewReads): ${plan.investigations.join(", ")}`
         : "",
-      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Use ls, find, grep and bounded read slices to confirm module boundaries, symbols, tests and disjoint writes — do NOT read dozens of large files in full here (Stage 3 implementation workers perform deep line-level reads in parallel). Aim to converge promptly before context grows large. Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 review reads and 16 documents; instructions reference files, sections and recorded investigations instead of pasting code. A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
+      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Use ls, find, grep and bounded read slices to confirm module boundaries, symbols, tests and disjoint writes — do NOT read dozens of large files in full here (Stage 3 implementation workers perform deep line-level reads in parallel). Aim to converge promptly before context grows large. Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 review reads and 16 documents; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on recorded investigation UUIDs and relevant .cadence/knowledge/ or docs/ cards (do not pack large source or test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -195,6 +195,13 @@ export class WorkflowPlanner {
               `Could not check Git ignore rules for planned write paths (git check-ignore exited ${ignored.code}).`,
             );
         }
+        const nextScope = [
+          ...new Set([...(live.run.scope ?? []), ...plannedWrites]),
+        ];
+        if (nextScope.length > WORKFLOW_LIMITS.scope)
+          throw new InvalidRoute(
+            `Combined write scope (${nextScope.length} entries) exceeds the ${WORKFLOW_LIMITS.scope}-entry run limit; use coarser directory paths or fewer writes`,
+          );
         this.store.write(this.store.path(live.run.id, "route.json"), {
           version: 1,
           ...route,
@@ -204,9 +211,7 @@ export class WorkflowPlanner {
           reviewReads: route.reviewReads,
           documents: route.documents,
         };
-        live.run.scope = [
-          ...new Set([...(live.run.scope ?? []), ...plannedWrites]),
-        ];
+        live.run.scope = nextScope;
         live.run.tasks = workflowOrder(route.tasks).map((t) => ({
           id: t.id,
           title: t.title,

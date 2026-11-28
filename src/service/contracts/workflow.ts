@@ -46,6 +46,8 @@ export const WORKFLOW_LIMITS = {
   /** Live runs one roster reply lists. A wire bound on that one reply, never
    * a limit on how many runs are admitted. */
   roster: 4096,
+  /** Maximum distinct write-scope paths retained on one workflow run record. */
+  scope: 1024,
 } as const;
 export type WorkflowCheckTier = "fast" | "heavy";
 export type WorkflowCheckTarget = "run" | "skip";
@@ -1875,7 +1877,11 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     ...(o.revision === undefined ? {} : { revision: integer(o.revision, 0) }),
     ...(o.scope === undefined
       ? {}
-      : { scope: list(o.scope, 1024, (path) => workflowPath(path)) }),
+      : {
+          scope: list(o.scope, WORKFLOW_LIMITS.scope, (path) =>
+            workflowPath(path),
+          ),
+        }),
     ...(o.deviations === undefined
       ? {}
       : {

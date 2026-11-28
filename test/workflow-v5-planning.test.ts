@@ -657,6 +657,17 @@ it("security hardening: auto-discovered links filter secret-bearing paths and de
     const decoded = decodeRoutePlan(submitted, { secrets: [secret] });
     expect(JSON.stringify(decoded)).not.toContain(secret);
     expect(decoded.reviewReads[0].reason).toContain("[redacted]");
+
+    // decodeRoutePlan refuses more than WORKFLOW_LIMITS.scope (1024) unique write paths.
+    const manyTasks = Array.from({ length: 16 }, (_, t) => ({
+      id: `t-${t}`,
+      title: `Task ${t}`,
+      instructions: "Touch files",
+      writes: Array.from({ length: 65 }, (_, j) => `a${t}/f${j}`),
+    }));
+    expect(() => decodeRoutePlan(JSON.stringify({ tasks: manyTasks }))).toThrow(
+      /1024-entry limit/,
+    );
   } finally {
     f.close();
   }

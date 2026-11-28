@@ -1355,4 +1355,14 @@ it("parallel child recovery refuses TOCTOU sibling claim or candidate drift betw
       decision: dec,
     }),
   ).toThrow(/integrated into the combined candidate before recording/);
+
+  // Scope cap: diagnose refuses adding paths that would push live.run.scope past 1024 entries.
+  live.run.scope = Array.from({ length: 1024 }, (_, i) => `p/f${i}.ts`);
+  await expect(
+    ports.diagnose(
+      new AttemptFailure("failed", ["step-race"]),
+      undefined,
+      "repair",
+    ),
+  ).rejects.toThrow(/1024-entry limit/);
 });

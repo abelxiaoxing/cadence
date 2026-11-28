@@ -265,6 +265,10 @@ export function decodeRoutePlan(
         ...(options.buildOutputs ?? []),
       ]),
     ];
+    if (allWrites.length > WORKFLOW_LIMITS.scope)
+      refuse(
+        `combined write paths (${allWrites.length} entries) exceed the ${WORKFLOW_LIMITS.scope}-entry limit`,
+      );
     const scopeBytes = utf8Bytes(allWrites.join(", "));
     if (scopeBytes > 16384)
       refuse(

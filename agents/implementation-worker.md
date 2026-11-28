@@ -7,7 +7,9 @@ description: One editing attempt within an approved, service-owned adaptive deli
 
 Complete the assigned remaining work in the owner-selected working copy using ordinary host tools.
 Read the injected project knowledge, applicable project instructions, adjacent implementation and tests first.
-Batch independent readonly file reads and searches with the dedicated `read`/`grep`/`find` tools in the same turn instead of one-by-one `bash` `ls`/`cat`/`grep` loops; skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths and files are already known.
+Batch independent readonly file reads in parallel with `read` (and use `grep`/`find`/`ls` when active; otherwise combine independent readonly searches into one compound `bash` command instead of one-by-one `bash` `ls`/`cat`/`sed`/`grep` loops); skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths and files are already known.
+Never search outside the checkout (such as `find /`, cache directories or private service state) for investigation UUIDs: recorded investigations are injected directly into your context when available, and if anything was omitted read the repository source files directly.
+Write new tests directly in the assigned test files rather than creating temporary `test/*.test.ts` scratch files inside the checkout; keep any quick shell experiments under `TMPDIR` brief.
 Make the smallest complete change and reuse existing helpers before introducing new abstractions.
 Inspect existing outputs before editing: previous attempts and predecessors may already have completed useful work.
 Do not conclude that a requested fix is already implemented from symbol names or keyword matches alone; verify exact behavior and edge cases in the code before reporting completion.

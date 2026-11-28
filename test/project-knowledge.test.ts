@@ -243,3 +243,94 @@ it("a coordinator carries only the route table: whole, sanitized, bounded, and n
   writeFileSync(join(root, ".cadence/project.md"), "\n\n");
   expect(routeTableBrief(root, [])).toBe("");
 });
+
+it("protects private investigations from source-read starvation, avoids non-workspace load-on-demand, propagates section truncation, and redacts leading metadata", () => {
+  const { root, put } = fixture();
+  put(
+    ".cadence/project.md",
+    "# Project knowledge\n\n## Routes\n\n- `src/service` -> `.cadence/knowledge/rules.md` — rules\n",
+  );
+  put(
+    ".cadence/knowledge/rules.md",
+    `# Rules\n\n## Core\n\n${"Contract detail about carryover and lander. ".repeat(140)}\n`,
+  );
+  put(
+    "src/service/big-source.ts",
+    `export const x = ${JSON.stringify("a".repeat(12000))};\n`,
+  );
+  const invA = `Question: carryover?\n${"Carryover details. ".repeat(140)}`;
+  const invB = `Question: lander?\n${"Lander details. ".repeat(140)}`;
+  const result = projectKnowledge(
+    root,
+    "carryover lander",
+    ["src/service/sub/carryover.ts"],
+    [],
+    12 * 1024,
+    {
+      reads: [
+        { path: "src/service/big-source.ts", reason: "Large source file" },
+        { path: ".cadence/knowledge/rules.md", reason: "Core contract" },
+      ],
+      extra: [
+        {
+          label: "investigation inv-a",
+          reason: "Recorded investigation A",
+          body: invA,
+        },
+        {
+          label: "investigation inv-b",
+          reason: "Recorded investigation B",
+          body: invB,
+        },
+      ],
+    },
+  );
+  // Both private investigations fit ahead of big-source.ts.
+  expect(result.sources.map((s) => s.path)).toContain("investigation inv-a");
+  expect(result.sources.map((s) => s.path)).toContain("investigation inv-b");
+  // Missing optional ancestor AGENTS.md files do not spam omitted.
+  expect(
+    result.omitted.some((entry) => entry.includes("src/service/sub/AGENTS.md")),
+  ).toBe(false);
+
+  // Under a tiny budget, omitted non-workspace extra entries never say "load on demand".
+  const tiny = projectKnowledge(root, "x", [], [], 450, {
+    extra: [
+      {
+        label: "investigation inv-tiny",
+        reason: "Recorded investigation",
+        body: "details ".repeat(200),
+      },
+    ],
+  });
+  const tinyNote = tiny.omitted.find((entry) =>
+    entry.includes("investigation inv-tiny"),
+  );
+  expect(tinyNote).toContain("omitted due to context budget");
+  expect(tinyNote).not.toContain("load on demand");
+
+  // Sectioned reads propagate file.truncated on >64 KiB Markdown files, and
+  // secrets in leading paths/reasons/omitted notes are redacted.
+  const secret = "top-secret-leading-token";
+  put(
+    "docs/huge.md",
+    `# Huge\n\n## Target\n\nShort section.\n\n## Tail\n\n${"z".repeat(70 * 1024)}\n`,
+  );
+  put(`docs/${secret}.md`, "Hidden doc");
+  const sec = projectKnowledge(root, "target", [], [secret], 12 * 1024, {
+    reads: [
+      {
+        path: "docs/huge.md",
+        section: "Target",
+        reason: `Uses ${secret} safely`,
+      },
+      { path: `docs/${secret}.md`, reason: "Secret path" },
+      { path: `docs/missing-${secret}.md`, reason: "Missing secret path" },
+    ],
+  });
+  expect(
+    sec.sources.find((s) => s.path === "docs/huge.md#Target")?.truncated,
+  ).toBe(true);
+  expect(JSON.stringify(sec)).not.toContain(secret);
+  expect(sec.omitted).toContain("Protected document path omitted");
+});
