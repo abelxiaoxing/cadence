@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   ContractError,
@@ -38,7 +38,11 @@ import {
   COORDINATOR_CONTEXT_BYTES,
   ConversationWorkflow,
 } from "../src/service/conversation-workflow.ts";
-import type { ConversationControl } from "../src/service/conversations.ts";
+import {
+  type ConversationControl,
+  Conversations,
+} from "../src/service/conversations.ts";
+import type { ServiceCoordination } from "../src/service/coordination.ts";
 import { OwnerModelChoice } from "../src/service/model-choice.ts";
 import { hash, PrivateFiles } from "../src/service/private-files.ts";
 import { Workbench } from "../src/service/workbench.ts";
@@ -850,6 +854,71 @@ it("coordinator turns are per conversation, and a lost cadence-send reply observ
   ).toEqual({ kind: "accepted", commandId: first });
   await f.settle(first);
   expect(() => f.send(a)).not.toThrow();
+});
+
+it("a re-sent cadence-exit observes its receipt although the snapshot model drifted", () => {
+  const f = fixture();
+  // The fixture's conversations is a stand-in; the receipt rule itself is
+  // the real owner's, so test it with the real service on the fixture files.
+  const conversations = new Conversations({
+    coordination: {
+      directory: dirname(f.root),
+      files: f.files,
+      store: { root: f.root },
+    } as unknown as ServiceCoordination,
+    owner: f.owner as never,
+    models: {} as never,
+    choice: {} as never,
+    agentDir: join(tmpdir(), "cadence-control-agent"),
+    cwd: join(tmpdir(), "cadence-control-project"),
+    secrets: () => [],
+  });
+  const conversationId = randomUUID(),
+    commandId = randomUUID();
+  const exit = {
+    kind: "send" as const,
+    commandId,
+    conversationId,
+    head: null,
+    text: "exit cadence",
+    model: f.model,
+  };
+  f.files.create(
+    conversations.records.path(commandId, "accepted.json"),
+    JSON.stringify({
+      command: exit,
+      at: 0,
+      session: conversationId,
+      parent: null,
+      offset: 0,
+    }),
+  );
+  // The snapshot drifted between the acceptance and the re-send: the exit
+  // re-synthesizes its model from the current choice.
+  const drifted = { ...f.model, accessGeneration: 2, catalogId: randomUUID() };
+  expect(conversations.receipt({ ...exit, model: drifted }, true)).toEqual({
+    kind: "accepted",
+    commandId,
+  });
+  // A non-exit receipt still compares the model.
+  const message = { ...exit, commandId: randomUUID(), text: "hello" };
+  f.files.create(
+    conversations.records.path(message.commandId, "accepted.json"),
+    JSON.stringify({
+      command: message,
+      at: 0,
+      session: conversationId,
+      parent: null,
+      offset: 0,
+    }),
+  );
+  expect(conversations.receipt({ ...message, model: f.model })).toEqual({
+    kind: "accepted",
+    commandId: message.commandId,
+  });
+  expect(() => conversations.receipt({ ...message, model: drifted })).toThrow(
+    "conflict",
+  );
 });
 
 it("approval admits before consuming the plan: a definite refusal keeps it, and only one tab admits", async () => {

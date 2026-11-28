@@ -5,6 +5,7 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  useState,
 } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -12,6 +13,7 @@ import { expect, it, vi } from "vitest";
 import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
 import type {
   CadenceConversation,
+  ChatSummary,
   WorkbenchCommand,
 } from "../../src/service/contracts/workbench.ts";
 import type {
@@ -22,6 +24,9 @@ import type {
 import { decodeDeliveryObservation } from "../../src/service/contracts/workflow.ts";
 import { deliveryObservation } from "../../src/service/workflow-delivery.ts";
 import { ServiceClient } from "../../src/service-client.ts";
+import { publicError } from "../../src/service-contract.ts";
+import type { useConversation } from "../../web/src/client/use-conversation";
+import type { ModelCatalogRead } from "../../web/src/client/use-model-catalog";
 import {
   approveWorkflow,
   cadenceApproval,
@@ -32,6 +37,7 @@ import {
   type WorkflowAgent,
   WorkflowAgentGroup,
 } from "../../web/src/components/workspace/AgentDock";
+import { useChatWorkflow } from "../../web/src/components/workspace/chat/use-chat-workflow";
 import {
   DesignBar,
   DesignDialog,
@@ -1840,4 +1846,337 @@ it("matches native cadenceExit variants and shows unmerged integration reasons o
     ),
   );
   expect(html).toContain("dirty files could not be reconciled.");
+});
+
+// Flushes microtask/re-render turns so async reads and their effects settle.
+async function settle(times = 20) {
+  for (let i = 0; i < times; i++) await act(async () => {});
+}
+
+// Mounts useChatWorkflow with a controlled reader/client so the approving
+// reconciliation and approve()'s finally can be observed in isolation.
+async function mountWorkflowHook(config: {
+  reader: ServiceClient["workbenchRead"];
+  workbenchCommand?: (command: WorkbenchCommand) => Promise<unknown>;
+  approving?: string;
+  state?: CadenceConversation;
+}) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  const store = new Map<string, string>();
+  if (config.approving) store.set("draft:approval", config.approving);
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
+    clear: () => void store.clear(),
+  });
+  const s = config.state ?? state();
+  const proposal = s.proposal;
+  if (!proposal) throw Error("fixture proposal");
+  const summary: ChatSummary = {
+    id: s.id,
+    title: "Fixture",
+    leaf: "leaf",
+    status: "completed",
+    updatedAt: 0,
+    origin: "terminal",
+  };
+  const conversation = {
+    observation: null,
+    summary,
+    leaf: "leaf",
+    pinned: false,
+    branches: 1,
+    runs: [],
+    attempt: null,
+    pending: [],
+    undelivered: [],
+    commands: [],
+    count: 1,
+    turns: [],
+    earlier: false,
+    loadingEarlier: false,
+    error: "",
+    refresh: () => {},
+    loadEarlier: () => {},
+    showFrom: () => {},
+    choose: () => {},
+  } as unknown as ReturnType<typeof useConversation>;
+  const modelRead: ModelCatalogRead = {
+    catalog: {
+      version: proposal.model,
+      selected: null,
+      status: "complete",
+      entries: [],
+      withheld: 0,
+      remembered: null,
+    },
+    loading: false,
+    isCurrent: () => true,
+    reread: () => {},
+    accept: () => true,
+  };
+  const client = new ServiceClient({
+    ...transport(),
+    ...(config.workbenchCommand
+      ? { workbenchCommand: config.workbenchCommand }
+      : {}),
+  });
+  const reader = { workbenchRead: config.reader };
+  const sendGeneration = { current: 0 };
+  const alive = { current: true };
+  const departure = { current: new AbortController() };
+  const latestState = { current: s };
+  let api!: ReturnType<typeof useChatWorkflow>;
+  let busyNow = false;
+  let setBusyHandle: (value: boolean) => void = () => {};
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  function Probe() {
+    const [busy, setBusy] = useState(false);
+    setBusyHandle = setBusy;
+    api = useChatWorkflow({
+      client,
+      reader,
+      id: s.id,
+      draftKey: "draft",
+      available: true,
+      actionsReady: true,
+      hidden: false,
+      activeWorkflowIds: [],
+      conversation,
+      observed: true,
+      summary,
+      running: false,
+      contextRefresh: () => {},
+      workflowRefresh: () => {},
+      state: s,
+      latestState,
+      setEditedState: () => {},
+      cadenceKnown: true,
+      modelRead,
+      draftModel: null,
+      setDraftModel: () => {},
+      anchor: null,
+      attaching: false,
+      busy,
+      setBusy,
+      setError: () => {},
+      clearError: () => {},
+      refuse: () => {},
+      canSend: true,
+      setPendingMode: () => {},
+      setEntry: () => {},
+      setModelReads: () => {},
+      alive,
+      sendGeneration,
+      departure,
+      renderedBranch: departure.current.signal,
+      onChanged: () => {},
+    });
+    busyNow = busy;
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  return {
+    get api() {
+      return api;
+    },
+    get busy() {
+      return busyNow;
+    },
+    setBusy: (value: boolean) => setBusyHandle(value),
+    sendGeneration,
+    alive,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("approving reconciliation keeps a pending approval on a non-absence workflow read error", async () => {
+  const s = state();
+  const runId = randomUUID();
+  const m = await mountWorkflowHook({
+    state: s,
+    approving: runId,
+    reader: (request) => {
+      if (request.kind === "cadence-conversation")
+        return Promise.resolve({
+          kind: "ok",
+          value: { kind: "cadence-conversation", state: s },
+        });
+      // A non-absence error: the run's outcome is unknown, not gone.
+      return Promise.resolve({ kind: "error", error: publicError("stale") });
+    },
+  });
+  try {
+    await settle();
+    expect(m.api.approving).toBe(runId);
+  } finally {
+    await m.unmount();
+  }
+});
+
+it("approving reconciliation clears a pending approval on unavailable or explicit absence", async () => {
+  const s = state();
+  const runId = randomUUID();
+  // An "unavailable" read is a definite absence: the approval is cleared.
+  let m = await mountWorkflowHook({
+    state: s,
+    approving: runId,
+    reader: (request) => {
+      if (request.kind === "cadence-conversation")
+        return Promise.resolve({
+          kind: "ok",
+          value: { kind: "cadence-conversation", state: s },
+        });
+      return Promise.resolve({
+        kind: "error",
+        error: publicError("unavailable"),
+      });
+    },
+  });
+  await settle();
+  expect(m.api.approving).toBe("");
+  await m.unmount();
+  // An ok read that is not this run is an explicit absence: cleared too.
+  m = await mountWorkflowHook({
+    state: s,
+    approving: runId,
+    reader: (request) => {
+      if (request.kind === "cadence-conversation")
+        return Promise.resolve({
+          kind: "ok",
+          value: { kind: "cadence-conversation", state: s },
+        });
+      return Promise.resolve({
+        kind: "ok",
+        value: {
+          kind: "workflow",
+          commandId: null,
+          response: { type: "run", run: run({ id: randomUUID() }) },
+        },
+      });
+    },
+  });
+  try {
+    await settle();
+    expect(m.api.approving).toBe("");
+  } finally {
+    await m.unmount();
+  }
+});
+
+it("approving reconciliation keeps a pending approval when the reader rejects", async () => {
+  const s = state();
+  const runId = randomUUID();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  const m = await mountWorkflowHook({
+    state: s,
+    approving: runId,
+    reader: (request) => {
+      if (request.kind === "cadence-conversation")
+        return Promise.reject(new Error("reader down"));
+      return Promise.resolve({
+        kind: "ok",
+        value: {
+          kind: "workflow",
+          commandId: null,
+          response: { type: "run", run: run({ id: runId }) },
+        },
+      });
+    },
+  });
+  try {
+    // The rejection is observed, not cleared, and leaves no unhandled rejection.
+    await settle();
+    expect(m.api.approving).toBe(runId);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.removeListener("unhandledRejection", onUnhandled);
+    await m.unmount();
+  }
+});
+
+it("approve() keeps the newer branch's locks when the generation advances before its finally", async () => {
+  const s = state();
+  if (!s.proposal) throw Error("fixture proposal");
+  let resolveApprove: ((value: unknown) => void) | undefined;
+  const m = await mountWorkflowHook({
+    state: s,
+    reader: (request) => {
+      if (request.kind === "cadence-conversation")
+        return Promise.resolve({
+          kind: "ok",
+          value: { kind: "cadence-conversation", state: s },
+        });
+      return Promise.resolve({
+        kind: "error",
+        error: publicError("unavailable"),
+      });
+    },
+    workbenchCommand: (c) => {
+      if (c.kind === "cadence-prepare")
+        return Promise.resolve({
+          kind: "ok",
+          value: {
+            kind: "cadence-grant",
+            commandId: c.commandId,
+            grant: randomUUID(),
+            expiresAt: Date.now() + 120000,
+            revision: s.revision,
+            proposal: s.proposal,
+          },
+        });
+      if (c.kind === "cadence-approve")
+        return new Promise((resolve) => {
+          resolveApprove = resolve;
+        });
+      return Promise.resolve({
+        kind: "ok",
+        value: { kind: "accepted", commandId: c.commandId },
+      });
+    },
+  });
+  try {
+    const latestSource = { current: "phrase" as string | symbol | undefined };
+    let approveCall!: Promise<void>;
+    await act(async () => {
+      approveCall = m.api.approve("phrase", latestSource);
+    });
+    for (let i = 0; i < 30 && !resolveApprove; i++) await act(async () => {});
+    expect(resolveApprove).toBeDefined();
+    const resolve = resolveApprove;
+    if (!resolve) throw Error("approve command not pending");
+    // A newer branch advances the generation and holds its own decision locks
+    // while this approval is still settling.
+    m.sendGeneration.current += 1;
+    await act(async () => {
+      m.api.decisionBusy.current = true;
+      m.api.setApprovalInFlight(true);
+      m.setBusy(true);
+    });
+    await act(async () => {
+      resolve({
+        kind: "ok",
+        value: { kind: "accepted", commandId: "approve" },
+      });
+      await approveCall;
+    });
+    // The stale approval's finally must not release the newer branch's locks.
+    expect(m.api.decisionBusy.current).toBe(true);
+    expect(m.api.approvalInFlight).toBe(true);
+    expect(m.busy).toBe(true);
+  } finally {
+    await m.unmount();
+  }
 });

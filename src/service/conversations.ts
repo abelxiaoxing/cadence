@@ -511,6 +511,15 @@ export class LiveCapture {
   }
 }
 
+/** The exit's `model` is the snapshot read at send time, re-synthesized on
+ * every attempt: a lost exit reply re-sent after the snapshot drifts must
+ * still observe its own acceptance, so the receipt comparison ignores it. */
+function withoutModel(c: Send | Input): Send | Input {
+  if (c.kind !== "send") return c;
+  const { model: _model, ...rest } = c;
+  return rest as Send;
+}
+
 export class Conversations {
   readonly records: ConversationRecords;
   readonly contexts: ConversationContexts;
@@ -641,8 +650,10 @@ export class Conversations {
     this.o.owner.lease.assert();
     const prior = this.records.accepted(input.commandId);
     if (!prior) return undefined;
+    const compare = (c: Send | Input) => (reply ? withoutModel(c) : c);
     if (
-      canonicalJson(prior.command) !== canonicalJson(this.command(input, reply))
+      canonicalJson(compare(prior.command)) !==
+      canonicalJson(compare(this.command(input, reply)))
     )
       throw new ContractError("conflict");
     return { kind: "accepted", commandId: input.commandId };

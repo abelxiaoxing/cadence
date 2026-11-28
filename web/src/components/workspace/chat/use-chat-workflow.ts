@@ -347,28 +347,47 @@ export function useChatWorkflow({
     void Promise.all([
       reader.workbenchRead({ kind: "cadence-conversation", id }, abort.signal),
       reader.workbenchRead({ kind: "workflow", id: approving }, abort.signal),
-    ]).then(([cadenceReply, workflowReply]) => {
-      if (abort.signal.aborted || decisionBusy.current) return;
-      if (
-        cadenceReply.kind !== "ok" ||
-        cadenceReply.value.kind !== "cadence-conversation" ||
-        cadenceReply.value.state.id !== id
-      )
-        return;
-      const found =
-        cadenceReply.value.state.runs.includes(approving) ||
-        (workflowReply.kind === "ok" &&
-          workflowReply.value.kind === "workflow" &&
-          workflowReply.value.response.type === "run" &&
-          workflowReply.value.response.run.id === approving);
-      rememberApproval("");
-      if (found) {
-        clearError();
-        setPendingMode(null);
-        workflowRefresh();
-        flows.refresh();
-      }
-    });
+    ])
+      .then(([cadenceReply, workflowReply]) => {
+        if (abort.signal.aborted || decisionBusy.current) return;
+        if (
+          cadenceReply.kind !== "ok" ||
+          cadenceReply.value.kind !== "cadence-conversation" ||
+          cadenceReply.value.state.id !== id
+        )
+          return;
+        const found =
+          cadenceReply.value.state.runs.includes(approving) ||
+          (workflowReply.kind === "ok" &&
+            workflowReply.value.kind === "workflow" &&
+            workflowReply.value.response.type === "run" &&
+            workflowReply.value.response.run.id === approving);
+        // A non-absence read error is an observation failure, not proof the run
+        // is gone: only a confirmed presence, an explicit absence, or an
+        // "unavailable" read may clear the pending approval.
+        const absent =
+          (workflowReply.kind === "ok" &&
+            !(
+              workflowReply.value.kind === "workflow" &&
+              workflowReply.value.response.type === "run" &&
+              workflowReply.value.response.run.id === approving
+            )) ||
+          (workflowReply.kind === "error" &&
+            workflowReply.error.code === "unavailable");
+        if (found || absent) {
+          rememberApproval("");
+          if (found) {
+            clearError();
+            setPendingMode(null);
+            workflowRefresh();
+            flows.refresh();
+          }
+        }
+      })
+      .catch(() => {
+        // A rejected reader is an observation failure, not an absence: keep the
+        // pending approval observable rather than clearing or reporting it.
+      });
     return () => abort.abort();
   }, [
     approving,
@@ -605,15 +624,15 @@ export function useChatWorkflow({
           setInvalidatedPlan(targetProposal.id);
       }
     } finally {
-      if (alive.current) {
+      // Reset this decision's locks only when the branch it started on is
+      // still current, so a newer branch/conversation's locks survive.
+      if (alive.current && sendGeneration.current === generation) {
         decisionBusy.current = false;
         setApprovalInFlight(false);
         setBusy(false);
-        if (sendGeneration.current === generation) {
-          workflowRefresh();
-          conversation.refresh();
-          onChanged();
-        }
+        workflowRefresh();
+        conversation.refresh();
+        onChanged();
       }
     }
   };
@@ -709,6 +728,7 @@ export function useChatWorkflow({
     attempted,
     rememberApproval,
     setApprovalInFlight,
+    approvalInFlight,
     decisionBusy,
     revalidating,
     setRevalidating,

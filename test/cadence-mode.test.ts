@@ -450,6 +450,56 @@ it("the Start dialog defaults to not starting, needs a settled typed Enter and p
   expect(h.effects.at(-1)).toBe("cancel");
   await h.emit("session_shutdown");
 });
+it("an exit while the cancel confirm is open sends no cancel request: the stale generation refuses cleanly", async () => {
+  const h = host();
+  await h.start();
+  await h.call("cadence_plan", plan());
+  typedChoice(h, "Start this exact plan");
+  await h.call("cadence_start");
+  expect(h.effects.at(-1)).toBe("execute");
+  const runId = h.last().runId;
+  // The user exits Cadence while the confirm dialog is still open, then
+  // picks Request cancellation: the consent is stale, no cancel is sent.
+  h.ctx.ui.select.mockImplementation(async () => {
+    const opened = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(opened + DIALOG_SETTLE_MS + 1);
+    expect(h.last().runId).toBe(runId);
+    await h.emit("input", { text: "exit cadence", source: "interactive" });
+    for (const fn of h.raw()) fn("\r");
+    vi.mocked(Date.now).mockRestore();
+    return "Request cancellation";
+  });
+  await expect(h.call("cadence_cancel")).rejects.toThrow("stale");
+  expect(h.effects).not.toContain("cancel");
+  for (const [c] of injected.client.workbenchCommand.mock.calls)
+    expect(c.request.action).not.toBe("cancel");
+  await h.emit("session_shutdown");
+});
+it("an aborted signal while the cancel confirm is open sends no cancel request", async () => {
+  const h = host();
+  await h.start();
+  await h.call("cadence_plan", plan());
+  typedChoice(h, "Start this exact plan");
+  await h.call("cadence_start");
+  expect(h.effects.at(-1)).toBe("execute");
+  const controller = new AbortController();
+  h.ctx.ui.select.mockImplementation(async () => {
+    const opened = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(opened + DIALOG_SETTLE_MS + 1);
+    controller.abort();
+    for (const fn of h.raw()) fn("\r");
+    vi.mocked(Date.now).mockRestore();
+    return "Request cancellation";
+  });
+  const tool = h.tools.get("cadence_cancel");
+  await expect(
+    tool.execute("call", {}, controller.signal, undefined, h.ctx),
+  ).rejects.toThrow("stale");
+  expect(h.effects).not.toContain("cancel");
+  for (const [c] of injected.client.workbenchCommand.mock.calls)
+    expect(c.request.action).not.toBe("cancel");
+  await h.emit("session_shutdown");
+});
 it("a lost execution reply retains the attempted ID and consumes the proposal rather than replaying Start", async () => {
   const h = host();
   await h.start();

@@ -1583,10 +1583,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     description:
       "Only on an explicit user request, request cancellation of the current workflow. No rollback, cleanup or inferred closure.",
     parameters: Type.Object({}),
-    async execute(_id, _input, _signal, _update, ctx) {
+    async execute(_id, _input, signal, _update, ctx) {
       active(ctx);
       const runId = state.runId;
       if (!runId) return result("No active workflow.");
+      const expected = generation;
       if (
         !(await confirm(
           ctx,
@@ -1597,6 +1598,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         ))
       )
         return result("Cancellation not requested.");
+      if (generation !== expected || signal?.aborted)
+        throw new ContractError("stale");
       const r = await request(ctx, { action: "cancel", runId });
       if (r.type !== "run") throw new ContractError("invalid");
       if (["running", "queued"].includes(r.run.status)) watch(ctx, r.run.id);
