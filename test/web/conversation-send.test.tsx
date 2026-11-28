@@ -12,6 +12,7 @@ import {
   dispatchSend,
   draftKey,
   installSendModel,
+  restoreModelPlan,
   sendCommand,
   sendFailureMessage,
   withSendModel,
@@ -363,4 +364,94 @@ it("a new owner or choice revision after installation cannot rebind the waiting 
       installSendModel(f.client, f.intent, f.catalog, () => true),
     ).rejects.toThrow("stale");
   }
+});
+it("restoreModelPlan keeps an offered choice, aligns a stale level, and picks the picker when the model is gone", () => {
+  const location = { id: randomUUID(), cwd: "/project" };
+  const catalog: ModelCatalog = {
+    version: { ...model, conversation: location },
+    selected: null,
+    remembered: null,
+    status: "complete",
+    withheld: 0,
+    entries: [
+      {
+        provider: "fixture",
+        model: "kept",
+        api: "openai-completions",
+        thinking: [
+          { level: "off", selectable: true },
+          { level: "low", selectable: true },
+          { level: "high", selectable: true },
+        ],
+        eligibility: "candidate",
+      },
+      {
+        provider: "fixture",
+        model: "narrowed",
+        api: "anthropic-messages",
+        thinking: [
+          { level: "off", selectable: true },
+          { level: "low", selectable: true },
+          { level: "xhigh", selectable: false },
+        ],
+        eligibility: "candidate",
+      },
+    ],
+  };
+  const offered = {
+    provider: "fixture",
+    model: "kept",
+    api: "openai-completions" as const,
+    thinking: "low" as const,
+  };
+  // An offered choice passes through unchanged.
+  expect(restoreModelPlan(catalog, offered)).toEqual({
+    kind: "send",
+    choice: offered,
+  });
+  // A stale level aligns to the nearest selectable level; a tie resolves lower.
+  expect(restoreModelPlan(catalog, { ...offered, thinking: "medium" })).toEqual(
+    { kind: "send", choice: { ...offered, thinking: "low" } },
+  );
+  expect(restoreModelPlan(catalog, { ...offered, thinking: "xhigh" })).toEqual({
+    kind: "send",
+    choice: { ...offered, thinking: "high" },
+  });
+  // Hidden levels are never chosen, so xhigh falls to the nearest offered one.
+  expect(
+    restoreModelPlan(catalog, {
+      provider: "fixture",
+      model: "narrowed",
+      api: "anthropic-messages",
+      thinking: "xhigh",
+    }),
+  ).toEqual({
+    kind: "send",
+    choice: {
+      provider: "fixture",
+      model: "narrowed",
+      api: "anthropic-messages",
+      thinking: "low",
+    },
+  });
+  // A model absent from the catalog yields the picker plan.
+  expect(restoreModelPlan(catalog, { ...offered, model: "gone" })).toEqual({
+    kind: "picker",
+  });
+  // A model with no selectable level also yields the picker plan.
+  const muted: ModelCatalog = {
+    ...catalog,
+    entries: [
+      {
+        provider: "fixture",
+        model: "muted",
+        api: "openai-completions",
+        thinking: [{ level: "off", selectable: false }],
+        eligibility: "candidate",
+      },
+    ],
+  };
+  expect(
+    restoreModelPlan(muted, { ...offered, model: "muted", thinking: "off" }),
+  ).toEqual({ kind: "picker" });
 });

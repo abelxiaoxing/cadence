@@ -27,6 +27,7 @@ import {
   type ExecutionContext,
   type ModelCatalog,
   type ModelChoiceState,
+  nearestSelectableThinkingLevel,
 } from "./contracts/models.ts";
 import { assertSupportedConversation } from "./conversation-records.ts";
 import type { ServiceCoordination } from "./coordination.ts";
@@ -367,19 +368,44 @@ export class ConversationContexts {
     const before = this.snapshotOf(context);
     if (expected && canonicalJson(expected) !== canonicalJson(before.version))
       throw new ContractError("stale");
+    const catalog = this.o.models.catalog();
+    const saved = context.model;
+    const savedOffered = saved ? catalogOffers(catalog.entries, saved) : false;
+    // A saved selection locks the conversation only while the live catalog
+    // still offers it; a stale save must not block an explicit intended.
     if (
-      context.model &&
+      savedOffered &&
       intended &&
-      canonicalJson(context.model) !== canonicalJson(intended)
+      canonicalJson(saved) !== canonicalJson(intended)
     )
       throw new ContractError("stale");
     if (before.selected) return before;
-    const selected =
-      context.model ??
-      intended ??
+    const preferences =
       this.preferencePending ??
       this.preferenceInFlight ??
       (this.o.agentDir ? new CadencePreferences(this.o.agentDir).read() : null);
+    let selected: ModelSelector | null;
+    if (!saved) selected = intended ?? preferences;
+    else if (savedOffered) selected = saved;
+    else if (intended && catalogOffers(catalog.entries, intended))
+      selected = intended;
+    else {
+      // The saved model may have narrowed its thinking levels; align the
+      // remembered level to the nearest selectable level of the same entry.
+      const entry = catalog.entries.find(
+        (e) =>
+          e.provider === saved.provider &&
+          e.model === saved.model &&
+          e.api === saved.api,
+      );
+      const aligned = entry
+        ? nearestSelectableThinkingLevel(entry.thinking, saved.thinking)
+        : null;
+      const level = aligned
+        ? entry?.thinking.find((t) => t.level === aligned)
+        : undefined;
+      selected = level ? { ...saved, thinking: level.level } : preferences;
+    }
     if (!selected) throw new ContractError("unavailable");
     return this.choose(location, before.version, selected, false);
   }

@@ -243,4 +243,5 @@ export {
   type ModelCandidate,
   type ModelCatalog,
   type ModelChoiceState,
+  nearestSelectableThinkingLevel,
 } from "./service/contracts/models.ts";

@@ -297,3 +297,75 @@ it("request authentication renewal cannot reload or replace the admitted Pi pref
   ).toBe(8);
   capture.mockRestore();
 });
+
+it("derives the legacy envelope default thinking level from model capabilities", () => {
+  const base = {
+    id: "fixed",
+    provider: "fixture-oauth",
+    api: "openai-completions",
+  };
+  const envelope = (model: Record<string, unknown>) =>
+    legacyWorkerEnvelope({
+      cwd: "/tmp/legacy-envelope",
+      model,
+      auth: { ok: true, apiKey: "fixture" },
+      kind: "research",
+      prompt: "Investigate",
+      instructions: "Readonly",
+    }).request.model.thinking;
+
+  // A reasoning model without a level map supports "off".
+  expect(envelope({ ...base, reasoning: true })).toBe("off");
+  // A reasoning model that hides "off" falls back to the lowest supported.
+  expect(
+    envelope({ ...base, reasoning: true, thinkingLevelMap: { off: null } }),
+  ).toBe("minimal");
+  // A level map without a reasoning flag still follows its supported levels.
+  expect(envelope({ ...base, thinkingLevelMap: { off: null } })).toBe(
+    "minimal",
+  );
+  // Records without capability information keep the legacy "off" default.
+  expect(envelope(base)).toBe("off");
+  // A false reasoning flag never enables thinking.
+  expect(envelope({ ...base, reasoning: false })).toBe("off");
+  // xhigh/max require an explicit non-null mapping to be considered.
+  expect(
+    envelope({
+      ...base,
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+      },
+    }),
+  ).toBe("off");
+  expect(
+    envelope({
+      ...base,
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+        max: "max",
+      },
+    }),
+  ).toBe("max");
+  // An explicit level is used unchanged.
+  expect(
+    legacyWorkerEnvelope({
+      cwd: "/tmp/legacy-envelope",
+      model: { ...base, reasoning: true },
+      auth: { ok: true, apiKey: "fixture" },
+      kind: "research",
+      prompt: "Investigate",
+      instructions: "Readonly",
+      thinkingLevel: "high",
+    }).request.model.thinking,
+  ).toBe("high");
+});

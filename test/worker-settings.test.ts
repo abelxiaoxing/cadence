@@ -14,6 +14,7 @@ import {
   decodeWorkerRuntime,
   defaultWorkerTools,
   describeWorkerRuntime,
+  projectThinkingBudgets,
   resolveWorkerRuntime,
   UNATTENDED_RETRY,
   unattendedRuntime,
@@ -267,4 +268,64 @@ it("an unattended worker's retry budget has a floor under Pi's, and stays off wh
   );
   const off = fixture({ retry: { enabled: false } }).read();
   expect(unattendedRuntime(off)).toEqual(off);
+});
+
+it("Pi thinkingBudgets extension keys (xhigh/max) are projected out before the closed wire contract", () => {
+  const runtime = fixture({
+    thinkingBudgets: { minimal: 1024, low: 2048, xhigh: 16384, max: 32768 },
+  }).read();
+  expect(runtime.settings.thinkingBudgets).toEqual({
+    minimal: 1024,
+    low: 2048,
+  });
+});
+
+it("thinkingBudgets normalize floats to safe integers and drop negative or non-numeric entries", () => {
+  const runtime = fixture({
+    thinkingBudgets: {
+      minimal: 16384.5,
+      low: -1,
+      medium: "high",
+      high: 0,
+    },
+  }).read();
+  expect(runtime.settings.thinkingBudgets).toEqual({ minimal: 16385, high: 0 });
+});
+
+it("all-invalid thinkingBudgets are omitted from the runtime rather than decoded as an empty object", () => {
+  const runtime = fixture({
+    thinkingBudgets: { xhigh: 1, low: -2, medium: "nope" },
+  }).read();
+  expect(runtime.settings).not.toHaveProperty("thinkingBudgets");
+});
+
+it("a valid four-key integer thinkingBudgets passes through unchanged", () => {
+  const runtime = fixture({
+    thinkingBudgets: { minimal: 1, low: 2, medium: 3, high: 4 },
+  }).read();
+  expect(runtime.settings.thinkingBudgets).toEqual({
+    minimal: 1,
+    low: 2,
+    medium: 3,
+    high: 4,
+  });
+});
+
+it("projectThinkingBudgets drops NaN, Infinity, non-numbers and out-of-range values", () => {
+  expect(projectThinkingBudgets(undefined)).toBeUndefined();
+  expect(projectThinkingBudgets(null)).toBeUndefined();
+  expect(projectThinkingBudgets("high")).toBeUndefined();
+  expect(projectThinkingBudgets({})).toBeUndefined();
+  expect(
+    projectThinkingBudgets({
+      minimal: NaN,
+      low: Infinity,
+      medium: -1,
+      high: 1.5,
+    }),
+  ).toEqual({ high: 2 });
+  expect(projectThinkingBudgets({ low: -Infinity })).toBeUndefined();
+  expect(projectThinkingBudgets({ minimal: 2 ** 53 })).toEqual({
+    minimal: Number.MAX_SAFE_INTEGER,
+  });
 });

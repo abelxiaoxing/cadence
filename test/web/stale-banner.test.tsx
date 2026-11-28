@@ -2592,7 +2592,15 @@ const sendCatalog = () => ({
       conversation: { id: chat, cwd: "/fixture" },
     },
     selected: context().model,
-    entries: [],
+    entries: [
+      {
+        provider: "fabricated",
+        model: "selected",
+        api: "openai-completions" as const,
+        thinking: [{ level: "off" as const, selectable: true }],
+        eligibility: "candidate" as const,
+      },
+    ],
     status: "complete" as const,
     withheld: 0,
     remembered: null,

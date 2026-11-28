@@ -35,6 +35,7 @@ import {
   type NativeSettlement,
   type RecordingLink,
   type StopCause,
+  thinkingLevels,
   type WorkerCompletion,
   type WorkerPublicRequest,
 } from "./worker-public.ts";
@@ -863,6 +864,33 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
     }
   });
 }
+/** Default thinking level for a legacy envelope whose caller omitted one.
+ * Follows the Pi SDK's getSupportedThinkingLevels over the opaque model
+ * record: a false reasoning flag, or a record without reasoning or
+ * thinkingLevelMap, keeps "off"; otherwise the lowest supported level wins
+ * (the core five levels are supported unless mapped to null, and xhigh/max
+ * only when explicitly mapped). */
+function legacyDefaultThinkingLevel(model: Record<string, unknown>): string {
+  if (model.reasoning === false) return "off";
+  if (
+    !Object.hasOwn(model, "reasoning") &&
+    !Object.hasOwn(model, "thinkingLevelMap")
+  )
+    return "off";
+  const rawMap = model.thinkingLevelMap;
+  const levelMap =
+    typeof rawMap === "object" && rawMap !== null
+      ? (rawMap as Record<string, unknown>)
+      : undefined;
+  for (const level of thinkingLevels) {
+    const mapped = levelMap?.[level];
+    if (mapped === null) continue;
+    if ((level === "xhigh" || level === "max") && mapped === undefined)
+      continue;
+    return level;
+  }
+  return "off";
+}
 /** Temporary W5 compatibility: bounded presentation ONLY, over the same v2
  * runner. These synthetic routing IDs are not durable service/history IDs. */
 export function legacyWorkerEnvelope(request: WorkerRequest) {
@@ -880,7 +908,8 @@ export function legacyWorkerEnvelope(request: WorkerRequest) {
       provider: request.model.provider,
       model: request.model.id,
       api: request.model.api,
-      thinking: request.thinkingLevel ?? "off",
+      thinking:
+        request.thinkingLevel ?? legacyDefaultThinkingLevel(request.model),
     },
     role: {
       role:

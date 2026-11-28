@@ -20,6 +20,7 @@ import {
   catalogOffers,
   decodeConversationLocation,
   type ModelCatalog,
+  nearestSelectableThinkingLevel,
 } from "../../../src/service/contracts/models.ts";
 import {
   CONVERSATION_SEND_BYTES,
@@ -282,6 +283,30 @@ export async function installSendModel(
     throw new ContractError("stale");
   assertSendModel(intent, observed.value.selected);
   return observed.value;
+}
+/** Plan a restore-model send against the live catalog: an offered choice is
+ * kept unchanged, a stale thinking level aligns to the same model's nearest
+ * selectable level, and a vanished model or one without any selectable level
+ * falls back to the picker. */
+export function restoreModelPlan(
+  catalog: ModelCatalog,
+  choice: ModelSelector,
+): { kind: "send"; choice: ModelSelector } | { kind: "picker" } {
+  if (catalogOffers(catalog.entries, choice)) return { kind: "send", choice };
+  const entry = catalog.entries.find(
+    (e) =>
+      e.provider === choice.provider &&
+      e.model === choice.model &&
+      e.api === choice.api,
+  );
+  const aligned = entry
+    ? nearestSelectableThinkingLevel(entry.thinking, choice.thinking)
+    : null;
+  if (!aligned) return { kind: "picker" };
+  return {
+    kind: "send",
+    choice: { ...choice, thinking: aligned as ModelSelector["thinking"] },
+  };
 }
 export function sendCommand(
   intent: PendingSend,

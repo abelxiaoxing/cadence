@@ -306,6 +306,10 @@ export const zh = {
   "Remove images before exiting Cadence.": "请先移除图片，再退出 Cadence。",
   "The selected model does not support images. Choose a vision model or remove the images.":
     "当前模型不支持图片。请选择视觉模型或移除图片。",
+  "Your saved model is no longer available. Choose a model to send this message.":
+    "已保存的模型已不可用。请选择一个模型来发送这条消息。",
+  "The saved model could not be restored ({code}). Choose a model to continue.":
+    "无法恢复已保存的模型（{code}）。请选择一个模型后继续。",
   "Use PNG, JPEG or WebP images.": "请选择 PNG、JPEG 或 WebP 图片。",
   "Image is empty.": "图片为空。",
   "Context fixed at admission:": "接纳时固定的上下文：",

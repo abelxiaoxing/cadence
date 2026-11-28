@@ -46,7 +46,11 @@ import {
   reviseDesign,
   selectDesign,
 } from "./service/contracts/design.ts";
-import { decodeSessionId } from "./service/contracts/models.ts";
+import {
+  catalogOffers,
+  decodeSessionId,
+  nearestSelectableThinkingLevel,
+} from "./service/contracts/models.ts";
 import type { ChatTurn } from "./service/contracts/workbench.ts";
 import {
   investigationId,
@@ -545,16 +549,42 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           );
         }
       }
-      const selected =
-        saved ??
-        (ctx.model
-          ? decodeModelSelector({
-              provider: ctx.model.provider,
-              model: ctx.model.id,
-              api: ctx.model.api,
-              thinking: ctx.thinkingLevel,
-            })
-          : null);
+      let selected: ModelSelector | null = null;
+      if (saved) {
+        if (catalogOffers(catalog.entries, saved)) {
+          selected = saved;
+        } else {
+          // The model may remain while its thinking options narrow: align to
+          // the nearest selectable level instead of failing the restore.
+          const entry = catalog.entries.find(
+            (e) =>
+              e.provider === saved.provider &&
+              e.model === saved.model &&
+              e.api === saved.api,
+          );
+          const aligned = entry
+            ? nearestSelectableThinkingLevel(entry.thinking, saved.thinking)
+            : null;
+          if (entry && aligned) {
+            selected = {
+              ...saved,
+              thinking: aligned as ModelSelector["thinking"],
+            };
+            ctx.ui.notify(
+              `The saved thinking level "${saved.thinking}" is no longer available for ${saved.provider}/${saved.model}; using "${aligned}" instead.`,
+              "warning",
+            );
+          }
+        }
+      }
+      selected ??= ctx.model
+        ? decodeModelSelector({
+            provider: ctx.model.provider,
+            model: ctx.model.id,
+            api: ctx.model.api,
+            thinking: ctx.thinkingLevel,
+          })
+        : null;
       if (!selected)
         throw new Error("Choose a Pi model before entering Cadence.");
       value(

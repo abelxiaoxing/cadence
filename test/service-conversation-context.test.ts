@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CadencePreferences } from "../src/cadence-preferences.ts";
+import type { ModelSelector } from "../src/service/contracts/domain.ts";
 import type {
   ConversationLocation,
   ModelCatalog,
@@ -38,8 +39,9 @@ const chosen = (model: string) => ({
 async function catalog(
   client: ServiceClient,
   location: ConversationLocation,
+  reload = false,
 ): Promise<ModelCatalog> {
-  const r = await client.models(undefined, location);
+  const r = await client.models(undefined, location, reload);
   expect(r.kind, JSON.stringify(r)).toBe("ok");
   if (r.kind !== "ok") throw Error("catalog unavailable");
   return r.value;
@@ -48,10 +50,11 @@ async function choose(
   client: ServiceClient,
   location: ConversationLocation,
   model: string,
+  thinking: ModelSelector["thinking"] = "off",
 ) {
   const c = await catalog(client, location);
   const r = await client.chooseModel(
-    { expected: c.version, choice: chosen(model) },
+    { expected: c.version, choice: { ...chosen(model), thinking } },
     location,
   );
   expect(r.kind, JSON.stringify(r)).toBe("ok");
@@ -487,6 +490,139 @@ it("one checkout, two conversation directories/models: admitted work keeps its s
     expect(f.contacts()).toBe(3);
   } finally {
     openB.resolve();
+    await f.close();
+  }
+}, 30000);
+it("restore aligns a stale saved selection against the live catalog", async () => {
+  const f = await acceptingFixture(
+    "source",
+    (env) => {
+      keepOnlyEnvironment(Object.keys(env));
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    },
+    null,
+    { models: ["fixed", "alternate"] },
+  );
+  try {
+    const session = await f.client.session();
+    if (session.kind !== "ok") throw Error("session unavailable");
+    const epoch = session.value.epoch;
+    execFileSync("git", ["init", "-q"], { cwd: f.root });
+    const modelsJson = join(f.dir, "agent", "models.json");
+    const base = [
+      { id: "fixed", reasoning: false },
+      { id: "alternate", reasoning: false },
+    ];
+    const writeModels = (models: object[]) => {
+      const data = JSON.parse(readFileSync(modelsJson, "utf8"));
+      data.providers.fixture.models = models;
+      writeFileSync(modelsJson, JSON.stringify(data), { mode: 0o600 });
+    };
+    const reasoner = (levels: Record<string, string | null>) => ({
+      id: "reasoner",
+      reasoning: true,
+      thinkingLevelMap: levels,
+    });
+    const restore = (choice?: ModelSelector) =>
+      catalog(f.client, loc).then((c) =>
+        f.client.workbenchCommand({
+          kind: "restore-model" as const,
+          commandId: randomUUID(),
+          epoch,
+          location: loc,
+          ...(choice ? { expected: c.version, choice } : {}),
+        }),
+      );
+    const loc: ConversationLocation = {
+      id: randomUUID(),
+      cwd: join(f.root, "conv"),
+    };
+    const other: ConversationLocation = {
+      id: randomUUID(),
+      cwd: join(f.root, "conv2"),
+    };
+    const fresh: ConversationLocation = {
+      id: randomUUID(),
+      cwd: join(f.root, "conv3"),
+    };
+    for (const d of [loc.cwd, other.cwd, fresh.cwd]) mkdirSync(d);
+    // No saved model and no preference anywhere: restore cannot select.
+    expect(
+      await f.client.workbenchCommand({
+        kind: "restore-model",
+        commandId: randomUUID(),
+        epoch,
+        location: fresh,
+      }),
+    ).toMatchObject({ kind: "error", error: { code: "unavailable" } });
+    writeModels([
+      ...base,
+      reasoner({ off: "off", low: "low", medium: "medium", high: "high" }),
+    ]);
+    let c = await catalog(f.client, loc, true);
+    expect(c.entries.find((e) => e.model === "reasoner")?.thinking).toEqual(
+      expect.arrayContaining([
+        { level: "off", selectable: true },
+        { level: "minimal", selectable: true },
+        { level: "low", selectable: true },
+        { level: "medium", selectable: true },
+        { level: "high", selectable: true },
+      ]),
+    );
+    await choose(f.client, loc, "reasoner", "high");
+    // The provider narrows the levels after the conversation saved "high"
+    // (a null map entry hides the level; missing core levels stay offered).
+    writeModels([
+      ...base,
+      reasoner({ off: "off", low: "low", medium: "medium", high: null }),
+    ]);
+    c = await catalog(f.client, loc, true);
+    expect(c.selected).toBeNull(); // retained selection re-validated on reload
+    expect(await restore()).toMatchObject({ kind: "ok" });
+    c = await catalog(f.client, loc);
+    expect(c.selected).toMatchObject({ model: "reasoner", thinking: "medium" });
+    // Narrow again; an explicit valid intended beats the stale save.
+    writeModels([
+      ...base,
+      reasoner({ off: "off", low: "low", medium: null, high: null }),
+    ]);
+    c = await catalog(f.client, loc, true);
+    expect(
+      await restore({
+        provider: "fixture",
+        model: "reasoner",
+        api: "openai-completions",
+        thinking: "low",
+      }),
+    ).toMatchObject({ kind: "ok" });
+    c = await catalog(f.client, loc);
+    expect(c.selected).toMatchObject({ model: "reasoner", thinking: "low" });
+    // A still-offered saved selection is an authoritative lock: a different
+    // intended is stale, as before.
+    c = await catalog(f.client, loc);
+    expect(
+      await restore({
+        provider: "fixture",
+        model: "reasoner",
+        api: "openai-completions",
+        thinking: "medium",
+      }),
+    ).toMatchObject({ kind: "error", error: { code: "stale" } });
+    // The saved model disappears entirely; the remembered preference wins.
+    await choose(f.client, other, "fixed");
+    const prefs = new CadencePreferences(join(f.dir, "agent"));
+    await expect
+      .poll(() => prefs.read()?.model, { timeout: 5000 })
+      .toBe("fixed");
+    writeModels(base);
+    c = await catalog(f.client, loc, true);
+    expect(c.entries.map((e) => e.model)).toEqual(
+      expect.arrayContaining(["fixed", "alternate"]),
+    );
+    expect(await restore()).toMatchObject({ kind: "ok" });
+    c = await catalog(f.client, loc);
+    expect(c.selected).toMatchObject({ model: "fixed", thinking: "off" });
+  } finally {
     await f.close();
   }
 }, 30000);

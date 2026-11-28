@@ -88,6 +88,35 @@ export function defaultWorkerTools(
   };
 }
 
+/** Pi settings files are not validated, so a settings' open thinkingBudgets
+ * object can carry extension keys (xhigh/max) or malformed values straight
+ * from JSON. The worker pipe keeps its strict closed four-key contract, so the
+ * projection happens on this read side only: keep the supported keys, keep a
+ * value only when it is a finite non-negative number, normalize it to a safe
+ * integer, and omit the field when nothing survives. */
+export function projectThinkingBudgets(value: unknown):
+  | {
+      minimal?: number;
+      low?: number;
+      medium?: number;
+      high?: number;
+    }
+  | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const projected: {
+    minimal?: number;
+    low?: number;
+    medium?: number;
+    high?: number;
+  } = {};
+  for (const key of ["minimal", "low", "medium", "high"] as const) {
+    const budget = (value as Record<string, unknown>)[key];
+    if (typeof budget === "number" && Number.isFinite(budget) && budget >= 0)
+      projected[key] = Math.min(Math.round(budget), Number.MAX_SAFE_INTEGER);
+  }
+  return Object.keys(projected).length ? projected : undefined;
+}
+
 /** Resolve a selected model through Pi's public getters, not a second merge or
  * settings-default implementation. Only execution preferences cross the pipe;
  * package/extension/auth/model discovery settings never do. */
@@ -107,6 +136,7 @@ export function resolveWorkerRuntime(
   )
     throw new Error("Configured Pi tools are unavailable in service workers");
   const provider = manager.getProviderRetrySettings();
+  const thinkingBudgets = projectThinkingBudgets(manager.getThinkingBudgets());
   return decodeWorkerRuntime({
     projectTrusted: manager.isProjectTrusted(),
     tools: {
@@ -139,9 +169,7 @@ export function resolveWorkerRuntime(
             websocketConnectTimeoutMs: manager.getWebSocketConnectTimeoutMs(),
           }),
       transport: manager.getTransport(),
-      ...(manager.getThinkingBudgets() === undefined
-        ? {}
-        : { thinkingBudgets: manager.getThinkingBudgets() }),
+      ...(thinkingBudgets === undefined ? {} : { thinkingBudgets }),
       images: {
         autoResize: manager.getImageAutoResize(),
         blockImages: manager.getBlockImages(),

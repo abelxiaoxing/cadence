@@ -14,7 +14,7 @@ import {
 import { FiCheck, FiChevronDown, FiCpu } from "react-icons/fi";
 import {
   decodeModelSelector,
-  thinkingLevels,
+  nearestSelectableThinkingLevel,
 } from "../../../../src/service-contract.ts";
 import type {
   ModelAvailability,
@@ -65,16 +65,8 @@ const hasThinkingChoices = (entry: ModelCandidate) => entry.thinking.length > 1;
 
 /** The offered level closest to the wanted one (the lower one on a tie). */
 export function nearestLevel(entry: ModelCandidate, wanted: Level): Level {
-  const offered = entry.thinking
-    .filter((t) => t.selectable)
-    .map((t) => t.level);
-  if (offered.includes(wanted)) return wanted;
-  const at = (level: Level) => thinkingLevels.indexOf(level);
-  return offered.reduce((best, level) =>
-    Math.abs(at(level) - at(wanted)) < Math.abs(at(best) - at(wanted))
-      ? level
-      : best,
-  );
+  return (nearestSelectableThinkingLevel(entry.thinking, wanted) ??
+    wanted) as Level;
 }
 /** Short button text for a selection. */
 export function useModelLabel() {

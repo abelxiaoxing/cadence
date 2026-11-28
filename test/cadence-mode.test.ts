@@ -817,6 +817,115 @@ it("an unreadable preference does not block planning, and an explicit model choi
   });
   await h.emit("session_shutdown");
 });
+it("a saved model whose thinking level was narrowed is restored at the nearest selectable level with a notice", async () => {
+  const h = host();
+  await h.start();
+  const saved = {
+    provider: "fixture",
+    model: "fixed",
+    api: "openai-completions",
+    thinking: "high",
+  };
+  injected.client.models.mockImplementation(async () =>
+    ok({
+      version: { epoch: injected.epoch, accessGeneration: 1, configRev: 1 },
+      selected: null,
+      status: "complete",
+      entries: [
+        {
+          provider: "fixture",
+          model: "fixed",
+          api: "openai-completions",
+          eligibility: "candidate",
+          thinking: [
+            { level: "off", selectable: true },
+            { level: "low", selectable: true },
+            { level: "medium", selectable: true },
+            { level: "high", selectable: false },
+          ],
+        },
+      ],
+      withheld: 0,
+      remembered: null,
+    }),
+  );
+  injected.client.workbenchRead.mockResolvedValueOnce(
+    ok({
+      kind: "conversation-context",
+      context: {
+        id: h.ctx.sessionManager.getSessionId(),
+        cwd: h.ctx.cwd,
+        revision: 0,
+        model: saved,
+      },
+    }),
+  );
+  await h.call("cadence_plan", plan());
+  const restore = injected.client.workbenchCommand.mock.calls.find(
+    ([c]: any[]) => c.kind === "restore-model",
+  );
+  expect(restore?.[0].choice).toEqual({ ...saved, thinking: "medium" });
+  expect(h.notices.join("\n")).toContain("no longer available");
+  expect(h.notices.join("\n")).toContain("medium");
+  await h.emit("session_shutdown");
+});
+it("a saved model absent from the catalog falls back to the current Pi model, or the no-model error", async () => {
+  const h = host();
+  await h.start();
+  const saved = {
+    provider: "fixture",
+    model: "gone",
+    api: "openai-completions",
+    thinking: "high",
+  };
+  injected.client.models.mockImplementation(async () =>
+    ok({
+      version: { epoch: injected.epoch, accessGeneration: 1, configRev: 1 },
+      selected: null,
+      status: "complete",
+      entries: [
+        {
+          provider: "fixture",
+          model: "fixed",
+          api: "openai-completions",
+          eligibility: "candidate",
+          thinking: [{ level: "off", selectable: true }],
+        },
+      ],
+      withheld: 0,
+      remembered: null,
+    }),
+  );
+  const savedContext = () =>
+    ok({
+      kind: "conversation-context",
+      context: {
+        id: h.ctx.sessionManager.getSessionId(),
+        cwd: h.ctx.cwd,
+        revision: 0,
+        model: saved,
+      },
+    });
+  injected.client.workbenchRead.mockResolvedValueOnce(savedContext());
+  await h.call("cadence_plan", plan());
+  const restore = injected.client.workbenchCommand.mock.calls.find(
+    ([c]: any[]) => c.kind === "restore-model",
+  );
+  expect(restore?.[0].choice).toEqual({
+    provider: "fixture",
+    model: "fixed",
+    api: "openai-completions",
+    thinking: "off",
+  });
+  expect(h.notices.join("\n")).not.toContain("no longer available");
+  // Without a current Pi model the existing error stays.
+  injected.client.workbenchRead.mockResolvedValueOnce(savedContext());
+  h.ctx.model = null;
+  await expect(h.call("cadence_plan", plan())).rejects.toThrow(
+    "Choose a Pi model before entering Cadence.",
+  );
+  await h.emit("session_shutdown");
+});
 it("on-demand owner startup treats a killed launch as failure and tells the user once how to stop it", async () => {
   injected.attach = async (connection) => {
     connection.client = injected.client;

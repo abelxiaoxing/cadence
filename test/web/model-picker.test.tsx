@@ -106,6 +106,17 @@ it("keeps the current thinking level when offered, otherwise the nearest (lower 
   } satisfies ModelCandidate;
   expect(nearestLevel(partial, "medium")).toBe("off");
 });
+it("keeps the wanted level without throwing when no level is selectable", () => {
+  const none = {
+    ...entry(["off", "low"]),
+    thinking: [
+      { level: "off", selectable: false },
+      { level: "low", selectable: false },
+    ],
+  } satisfies ModelCandidate;
+  expect(() => nearestLevel(none, "high")).not.toThrow();
+  expect(nearestLevel(none, "high")).toBe("high");
+});
 it("renders one closed model button, no native select, and a neutral loading state", () => {
   const client = { chooseModel: vi.fn() };
   const html = picker(ready, read(), { client, open: false });

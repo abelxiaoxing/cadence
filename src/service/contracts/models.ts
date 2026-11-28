@@ -184,6 +184,32 @@ export function decodeModelCandidate(value: unknown): ModelCandidate {
     invalid();
   return candidate;
 }
+/** The selectable level nearest `wanted` in the fixed vocabulary order
+ * (off < minimal < low < medium < high < xhigh < max); ties resolve to the
+ * lower level. Null when no level is selectable. */
+export function nearestSelectableThinkingLevel(
+  thinking: readonly {
+    level: ModelSelection["thinking"];
+    selectable: boolean;
+  }[],
+  wanted: string,
+): string | null {
+  const at = (level: ModelSelection["thinking"]) =>
+    thinkingLevels.indexOf(level);
+  const wantedAt = at(wanted as ModelSelection["thinking"]);
+  const nearest = thinking
+    .filter((t) => t.selectable)
+    .sort((a, b) => at(a.level) - at(b.level))
+    .reduce<(typeof thinking)[number] | null>(
+      (best, t) =>
+        best === null ||
+        Math.abs(at(t.level) - wantedAt) < Math.abs(at(best.level) - wantedAt)
+          ? t
+          : best,
+      null,
+    );
+  return nearest === null ? null : nearest.level;
+}
 /** Whether a catalog offers this exact selector as a selectable choice. */
 export function catalogOffers(
   entries: readonly ModelCandidate[],

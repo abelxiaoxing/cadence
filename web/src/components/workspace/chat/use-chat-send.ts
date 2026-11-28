@@ -40,6 +40,7 @@ import {
   type PendingSend,
   type PreparationStage,
   preparationEffect,
+  restoreModelPlan,
   selector,
   sendCommand,
   sendFailureMessage,
@@ -680,6 +681,19 @@ export function useChatSend({
         (catalog.kind === "ok" ? catalog.value.remembered : null);
       if (catalog.kind === "ok" && !catalog.value.selected && restoreChoice) {
         check(catalog.value.version.epoch);
+        // The saved choice may have been narrowed or removed since it was
+        // stored: align a stale level to the model's nearest selectable one,
+        // or fall back to the picker instead of surfacing a raw error code.
+        const plan = restoreModelPlan(catalog.value, restoreChoice);
+        if (plan.kind === "picker") {
+          setError(
+            t(
+              "Your saved model is no longer available. Choose a model to send this message.",
+            ),
+          );
+          chooseFirst(catalog.value.version.epoch);
+          return;
+        }
         const restored = await client.workbenchCommand({
           kind: "restore-model",
           commandId: crypto.randomUUID(),
@@ -688,13 +702,18 @@ export function useChatSend({
             ? {
                 location: intent.location,
                 expected: catalog.value.version,
-                choice: restoreChoice,
+                choice: plan.choice,
               }
             : {}),
         });
         if (!current()) return;
         if (restored.kind === "error") {
-          setError(restored.error.code);
+          setError(
+            t(
+              "The saved model could not be restored ({code}). Choose a model to continue.",
+              { code: restored.error.code },
+            ),
+          );
           chooseFirst(catalog.value.version.epoch);
           return;
         }
