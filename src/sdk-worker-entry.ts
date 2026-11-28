@@ -33,6 +33,7 @@ import {
 } from "./session-entries.ts";
 import { terminateLastLine } from "./session-file.ts";
 import { CaptureEmitter, SdkCapture } from "./worker-capture.ts";
+import { createWorkerDispatcher } from "./worker-dispatcher.ts";
 import {
   type ConversationInputChannel,
   conversationInputs,
@@ -441,14 +442,10 @@ try {
   try {
     // SDK settings supply request timeouts, not the CLI's dispatcher setup.
     // Own both direct and proxy stream-idle timeouts in this disposable child.
-    const {
-      Agent,
-      EnvHttpProxyAgent,
-      setGlobalDispatcher,
-      getGlobalDispatcher,
-    } = await import("undici");
+    // The dispatcher carries inert 'error' listeners so undici socket errors
+    // cannot crash this child and skip its finally cleanup.
+    const { setGlobalDispatcher, getGlobalDispatcher } = await import("undici");
     if (
-      typeof (proxy ? EnvHttpProxyAgent : Agent) !== "function" ||
       typeof setGlobalDispatcher !== "function" ||
       typeof getGlobalDispatcher !== "function"
     )
@@ -457,9 +454,7 @@ try {
       headersTimeout: workerRuntime.settings.httpIdleTimeoutMs,
       bodyTimeout: workerRuntime.settings.httpIdleTimeoutMs,
     };
-    const dispatcher = proxy
-      ? new EnvHttpProxyAgent({ ...proxy, ...timeouts })
-      : new Agent(timeouts);
+    const dispatcher = createWorkerDispatcher(proxy, timeouts);
     ownedAgent = dispatcher;
     // Retain ownership even when installation or its identity check fails.
     setGlobalDispatcher(dispatcher);

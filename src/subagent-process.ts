@@ -1099,6 +1099,10 @@ export function preparedWorker(
                 throw new Error("Prepared request unavailable");
               return launchEncoded(encoded, controller.signal, {
                 recording: recorder,
+                // The process-side stdout/stderr sanitizers need the same
+                // owner+encoded union as WorkerRecording, not envelope secrets
+                // alone.
+                secrets: [...ownerSecrets, ...encoded.secrets],
                 onAuth: () => prepared.refreshAuth(),
                 maySignal,
                 onNative: (facts, observed) => {

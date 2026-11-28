@@ -850,7 +850,9 @@ export function selectedEnvironment(
   const values: unknown[] = [];
   if (credential?.type === "api_key" && credential.key !== undefined)
     values.push(credential.key);
-  if (config?.apiKey !== undefined) values.push(config.apiKey);
+  // An auth.json credential wins: models.json apiKey templates only resolve
+  // without one, so unused variables never report auth-unavailable.
+  if (!credential && config?.apiKey !== undefined) values.push(config.apiKey);
   if (config?.headers) values.push(...Object.values(data(config.headers)));
   const definition = Array.isArray(config?.models)
     ? config.models.find((m) => data(m).id === model)

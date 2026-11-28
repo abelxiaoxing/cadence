@@ -42,6 +42,7 @@ import {
   readPiSnapshot,
   sameModels,
   sdkRefusal,
+  selectedEnvironment,
   snapshotLiterals,
   sourceIdentity,
   stablePrivate,
@@ -305,6 +306,16 @@ export class OwnerModelContext {
       ...strings(credential?.env),
       ...strings(config?.apiKey),
       ...strings(config?.headers),
+      ...strings(
+        Array.isArray(config?.models)
+          ? config.models.find((m) => data(m).id === selection.model)?.headers
+          : undefined,
+      ),
+      ...strings(
+        config?.modelOverrides
+          ? data(data(config.modelOverrides)[selection.model] ?? {})?.headers
+          : undefined,
+      ),
       ...strings(selected.model.headers),
       ...Object.values(selected.env),
       ...Object.entries(this.#launch).flatMap(([key, value]) =>
@@ -403,7 +414,7 @@ export class OwnerModelContext {
           const scoped = snapshot.credentials[input.provider]?.env;
           const local = scoped === undefined ? {} : environment(scoped);
           for (const name of Object.keys(validated.env))
-            if (!local[name]) envNames.add(name);
+            if (!Object.hasOwn(local, name)) envNames.add(name);
           return validated;
         },
       );
@@ -533,13 +544,40 @@ export class OwnerModelContext {
             runtime.getRegisteredProviderConfig(provider)
               ? undefined
               : runtime.getModel(provider, entry.selection.model);
-          if (
-            model &&
+          let retain =
+            !!model &&
             sourceIdentity(after, provider) === entry.sourceIdentity &&
             stablePrivate(after.credentials[provider] ?? null) ===
               entry.credentialIdentity &&
-            JSON.stringify(clonePrivate(model)) === JSON.stringify(entry.model)
-          ) {
+            JSON.stringify(clonePrivate(model)) === JSON.stringify(entry.model);
+          if (retain) {
+            // Provider-level apiKey/headers templates and the re-resolved
+            // selected environment must also be unchanged; otherwise the
+            // retained selection re-resolves stale.
+            const beforeConfig = installed.providers[provider];
+            const afterConfig = after.providers[provider];
+            retain =
+              stablePrivate(beforeConfig?.apiKey) ===
+                stablePrivate(afterConfig?.apiKey) &&
+              stablePrivate(beforeConfig?.headers) ===
+                stablePrivate(afterConfig?.headers);
+            if (retain) {
+              try {
+                retain =
+                  stablePrivate(
+                    selectedEnvironment(
+                      after,
+                      provider,
+                      entry.selection.model,
+                      this.#launch,
+                    ),
+                  ) === stablePrivate(entry.env);
+              } catch {
+                retain = false;
+              }
+            }
+          }
+          if (retain) {
             keptSelected.set(id, entry);
             keptRetained.add(id);
           }

@@ -84,7 +84,9 @@ export function exactEnvironment(
   // selected launch facts independently of getAuth overrides, without
   // mutating process.env. Empty/missing values never fall through to ambient.
   for (const [name, value] of Object.entries(selected.env)) {
-    if (local[name]) continue;
+    // A credential-provided value that exactly matches the recorded value
+    // (including "") is authoritative; never re-validate it against process.env.
+    if (Object.hasOwn(local, name) && local[name] === value) continue;
     const d = Object.getOwnPropertyDescriptor(process.env, name);
     if (!d || !("value" in d) || d.value !== value || launch[name] !== value)
       throw new ContractError("stale");
@@ -191,12 +193,16 @@ export function projectModelCatalog(
         continue;
       }
       const api = modelApis.find((api) => api === model.api) ?? null;
-      const levels = supportedThinking(model);
+      // The SDK may report levels outside the closed vocabulary; project only
+      // known ones so decodeModelCandidate cannot refuse the whole catalog.
+      const levels = supportedThinking(model).filter((level) =>
+        thinkingLevels.some((t) => t === level),
+      );
       if (levels.length > 7) throw new ContractError("unsupported-context");
       let eligibility: ModelCandidate["eligibility"] = "candidate";
       const thinking = levels.map((level) => ({
         level,
-        selectable: api !== null && thinkingLevels.some((t) => t === level),
+        selectable: api !== null,
       }));
       const supported = thinking.find((t) => t.selectable);
       if (!api || !supported) eligibility = "unsupported";

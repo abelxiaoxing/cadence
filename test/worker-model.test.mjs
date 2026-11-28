@@ -22,6 +22,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import { CaptureEmitter, SdkCapture } from "../src/worker-capture.ts";
 import {
+  createWorkerDispatcher,
+  workerDispatcherFactory,
+} from "../src/worker-dispatcher.ts";
+import {
   ownerAuth,
   WORKER_POLICY,
   WorkerModelState,
@@ -615,6 +619,27 @@ it("inherited retry settings beyond six remain one SDK request loop with complet
     ).toHaveLength(1);
   } finally {
     await f.close();
+  }
+});
+
+it("the worker dispatcher and its derived pools carry inert error listeners", () => {
+  const direct = createWorkerDispatcher(undefined, {
+    headersTimeout: 1,
+    bodyTimeout: 1,
+  });
+  const proxied = createWorkerDispatcher(
+    {
+      httpProxy: "http://127.0.0.1:9",
+      httpsProxy: "http://127.0.0.1:9",
+      noProxy: "",
+    },
+    { headersTimeout: 1, bodyTimeout: 1 },
+  );
+  const derived = workerDispatcherFactory("http://127.0.0.1:9", {});
+  for (const dispatcher of [direct, proxied, derived]) {
+    expect(dispatcher.listenerCount("error")).toBeGreaterThan(0);
+    // An unhandled 'error' would crash the process with ERR_UNHANDLED_ERROR.
+    dispatcher.emit("error", new Error("fixture"));
   }
 });
 

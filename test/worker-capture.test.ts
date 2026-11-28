@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
+import type { ChatTurn } from "../src/service/contracts/workbench.ts";
+import { TurnCapture } from "../src/service/turn-capture.ts";
 import {
   legacyWorkerEnvelope,
   runProcess,
@@ -21,6 +23,7 @@ import {
 } from "../src/worker-capture.ts";
 import {
   type CaptureEvent,
+  type CaptureFrame,
   LIMITS,
   type NativeSettlement,
 } from "../src/worker-public.ts";
@@ -1429,3 +1432,56 @@ it.each([
     expect(JSON.stringify(events)).not.toContain("secret-two");
   },
 );
+
+it("field-capacity refusal leaves the turn byte estimate un-drifted and non-negative", () => {
+  const turn: ChatTurn = {
+    id: randomUUID(),
+    epoch: randomUUID(),
+    status: "running",
+    notice: "",
+    omitted: { thinking: false, media: false, other: false },
+    items: [],
+  };
+  const capture = new TurnCapture(
+    turn,
+    () => {},
+    () => [],
+  );
+  const emit = (event: CaptureFrame["event"]) =>
+    capture.accept({
+      protocol: 2,
+      childRunId: randomUUID(),
+      workerSeq: 1,
+      observedMs: 0,
+      event,
+    });
+  const estimate = () =>
+    (capture as unknown as { estimatedBytes: number }).estimatedBytes;
+  const toolStart = (name: string): CaptureFrame["event"] => ({
+    kind: "tool-start",
+    callId: "call-1",
+    declaration: null,
+    source: { disposition: "unavailable", value: null },
+    name,
+    argsDetailId: null,
+  });
+  // A valid tool-start establishes the item and a baseline name.
+  emit(toolStart("read"));
+  const baseline = estimate();
+  expect(baseline).toBeGreaterThanOrEqual(0);
+  // A name over the 128-byte field cap is refused at field capacity.
+  const oversized = "x".repeat(200);
+  expect(() => emit(toolStart(oversized))).toThrow("capacity");
+  // The refusal must not move the estimate or drive it negative.
+  expect(estimate()).toBe(baseline);
+  expect(estimate()).toBeGreaterThanOrEqual(0);
+  for (let n = 0; n < 1000; n++)
+    expect(() => emit(toolStart(oversized))).toThrow("capacity");
+  expect(estimate()).toBe(baseline);
+  expect(estimate()).toBeGreaterThanOrEqual(0);
+  // A subsequent valid update still applies the value and accounts its delta.
+  const beforeValid = estimate();
+  emit(toolStart("write-file"));
+  expect(estimate()).toBeGreaterThan(beforeValid);
+  expect(turn.items[0].name).toBe("write-file");
+});

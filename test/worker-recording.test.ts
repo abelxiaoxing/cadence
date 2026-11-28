@@ -1,11 +1,13 @@
 // @module-tag slow
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable, Writable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { CaptureBudgetPool } from "../src/service/contracts/budget.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
@@ -16,6 +18,7 @@ import {
   legacyWorkerEnvelope,
   preparedWorker,
 } from "../src/subagent-process.ts";
+import type { RunResult } from "../src/task-types.ts";
 import {
   type CaptureBudget,
   canonicalJson,
@@ -638,3 +641,109 @@ for (const scenario of [
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 20000);
+
+// The process-side stdout/stderr sanitizers receive the owner+encoded secret
+// union, not only the envelope secrets (WorkerRecording already had the union).
+it("preparedWorker redacts owner secrets on the process side", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cadence-w2-owner-secrets-"));
+  const key = "fabricated-owner-secrets-key";
+  const ownerToken = "fabricated-owner-secrets-token";
+  const stderrLine = `diagnostic ${ownerToken} ${key}\n`;
+  const model = {
+    id: "fixture-model",
+    name: "Fixture",
+    provider: "fixture",
+    api: "openai-completions" as const,
+    baseUrl: "http://127.0.0.1:1/v1",
+    reasoning: false,
+    input: ["text" as const],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 8192,
+    maxTokens: 4096,
+  };
+  const envelope = legacyWorkerEnvelope({
+    cwd: root,
+    model,
+    kind: "research",
+    auth: { ok: true, apiKey: key },
+    instructions: "Synthetic fixture",
+    prompt: "Answer the fixture",
+  });
+  const link = {
+    epoch: randomUUID(),
+    taskId: envelope.request.taskId,
+    runId: envelope.request.runId,
+    childRunId: envelope.request.childRunId,
+  };
+  let stderrConsumed = false;
+  let runResult: RunResult | undefined;
+  const child = new EventEmitter();
+  const stdout = new Readable({
+    read() {
+      this.push(null);
+    },
+  });
+  const stderr = new Readable({ read() {} });
+  const stdin = new Writable({
+    write(_chunk, _encoding, cb) {
+      cb();
+    },
+  });
+  stderr.on("data", () => {
+    stderrConsumed = true;
+  });
+  Object.assign(child, {
+    stdout,
+    stderr,
+    stdin,
+    pid: undefined,
+    connected: true,
+    kill: () => true,
+    unref: () => {},
+    disconnect: () => {},
+  });
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    process.nextTick(() => {
+      child.emit("spawn");
+      stderr.push(Buffer.from(stderrLine));
+      process.nextTick(() => {
+        if (!stderrConsumed) throw new Error("Fixture stderr unconsumed");
+        stderr.push(null);
+        child.emit("exit", 0, null);
+        child.emit("close", 0, null);
+      });
+    });
+    return child as unknown as ReturnType<typeof spawn>;
+  });
+  let consumed = false;
+  const prepared = preparedWorker(
+    {
+      refreshAuth: async () => ({ ok: true as const, apiKey: "fixture" }),
+      consume(encode, use) {
+        expect(consumed).toBe(false);
+        consumed = true;
+        const launched = use(encode({ ...envelope, model }));
+        void (launched as Promise<RunResult>).then((result) => {
+          runResult = result;
+        });
+        return launched;
+      },
+    },
+    envelope.request,
+    link,
+    [ownerToken],
+  );
+  const fixture = diskSink(join(root, "fixture.jsonl"), Promise.resolve());
+  const result = await prepared.launch(
+    new AbortController().signal,
+    fixture.sink,
+  );
+  expect(consumed).toBe(true);
+  expect(result.native.closure).toBe("direct-child-closed");
+  // The process-side output sanitizer must have the owner+encoded union.
+  expect(runResult).toBeDefined();
+  expect(runResult!.output).not.toContain(ownerToken);
+  expect(runResult!.output).not.toContain(key);
+  expect(runResult!.output).toContain("[redacted]");
+  expect(fixture.pool.accounting.leases).toBe(0);
+});

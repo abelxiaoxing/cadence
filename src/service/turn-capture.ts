@@ -103,8 +103,13 @@ export class TurnCapture {
       ? tracked[field]
       : Buffer.byteLength(JSON.stringify(before));
     const nextEncoded = Buffer.byteLength(JSON.stringify(value));
+    // Reject before mutating so the rollback below only undoes an applied
+    // increment; a field-capacity refusal must never drift estimatedBytes.
+    if (bytes > maximum) {
+      this.turn.notice = "Conversation capture limit exceeded.";
+      throw new ContractError("capacity");
+    }
     try {
-      if (bytes > maximum) throw new ContractError("capacity");
       item[field] = value;
       if (tracked) tracked[field] = nextEncoded;
       this.estimatedBytes += nextEncoded - prevEncoded;
