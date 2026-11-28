@@ -9,7 +9,7 @@ Kind: contract
 Why: Local delivery runs detached in `<stateHome>/cadence-worktrees-v1/<project-hash>/<run-id>/integration`, pinning intermediate commits under private `refs/cadence/runs/<run-id>/checkpoints/<n>` refs.
 `candidate` seals one commit on the commit the work stands on, reads `refs/heads/<B>` from Git and, when it moved, has `absorb` bring that commit onto the new head; the builds rerun and the result is sealed there.
 The merge base is the sealed commit's parent, so a rewritten history is followed too.
-Checkpoint refs delete by exact OID only after the landing and residue-free worktree removal; `taskBranch` always stays.
+Checkpoint refs delete by exact OID only after landing and residue-free worktree removal; `taskBranch` always stays.
 
 Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows/merge.ts#candidate`, `src/service/workflows/merge.ts#absorb`, `test/task-worktree.test.ts`, `test/merge-queue-delivery.test.ts`
 
@@ -20,7 +20,7 @@ Source: this delivery, 2026-11-24
 Kind: contract
 
 Why: An agreement binds its target branch, not a commit or uncommitted bytes, so one delivery landing never invalidates another's plan card; a run takes the branch's head at admission.
-In its `MergeQueue` turn `land` re-reads the branch: unchanged lands the accepted commit as is, moved gets one replay-and-verify attempt in the turn, and a failure there steps aside to repair with the same ticket.
+In its `MergeQueue` turn `land` re-reads the branch: unchanged lands the accepted commit as is, moved gets one replay-and-verify attempt, and a failure there steps aside to repair with the same ticket.
 `planLanding` picks compare-and-swap of the ref when no worktree has the branch checked out, Git's fast-forward where one has, and a wait while the branch is being rebased; `AGENTS.md` changes taken in are put before later reviews.
 
 Anchors: `src/service/workflows/lander.ts#land`, `src/service/workflow-landing.ts#planLanding`, `src/service/workflow-landing.ts#observeTarget`, `test/workflow-landing.test.ts`
@@ -82,7 +82,7 @@ Source: this delivery, 2026-11-24
 Kind: contract
 
 Why: `snapshotUncommitted` saves exactly the overlapping files as a stash-format commit under `refs/cadence/wip-backup/<run-id>` (untracked ones as its third parent), reading the worktree and index but never writing them.
-A file removed with `git rm --cached` that stays on disk is found from index and disk presence, not `--exclude-standard` (which hides ignored ones); its bytes are force-added to the backup and its deletion kept in the index tree, so both are preserved.
+A file removed with `git rm --cached` that stays on disk is found from index and disk presence, not `--exclude-standard` (which hides ignored ones); its bytes are force-added and its deletion kept in the index tree.
 
 Anchors: `src/service/workflows/carryover.ts#snapshotUncommitted`, `test/task-worktree.test.ts`
 
@@ -93,21 +93,23 @@ Source: this delivery, 2026-11-24
 Kind: contract
 
 Why: `planFusion` decides per file: merged, delivered version, kept as the user's, or text for a worker; `carryOver` rewrites only those paths, restored to HEAD, fast-forwarded, then written from the fused tree, staged content separately.
+A reconcile candidate missing a side, with a non-text blob, declared `binary` or `-merge`, or unmarked in the merged tree is kept.
 A staged deletion the worktree did not change keeps its disk bytes in the fused tree and is re-staged after the fast-forward, which runs over the path restored by plumbing.
 A fast-forward Git refuses is undone with `git stash apply --index` and waited on; `landing.json` says `carrying` until the write-back is done.
 
 Anchors: `src/service/workflows/carryover.ts#carryOver`, `src/service/workflow-landing.ts#planFusion`, `test/merge-queue-delivery.test.ts`, `test/task-worktree.test.ts`
 
-Source: this delivery, 2026-11-24
+Source: this delivery, updated 2026-11-27
 
-### Reconciling the user's text happens in a child worktree, inside the landing turn
+### The user's text is reconciled in a child worktree, inside the landing turn
 
 Kind: contract
 
-Why: `carryOver` runs under the checkout's permit and the repository lease, so it never waits on a worker: it returns a request, and `land` keeps its turn while `reconcileUncommitted` replays the uncommitted state onto the candidate in a child worktree and asks one worker once.
-The result is used only for the exact state it was made for (a key over the trees); a state that changed meanwhile, or files written since the snapshot (`fingerprint`), is waited for.
-The worker is run without `editAttempt`, which would void the candidate's acceptance.
+Why: `carryOver` holds the checkout permit and repository lease, never waiting on a worker: it returns a request; `land` keeps its turn while `reconcileUncommitted` replays the uncommitted state onto the candidate in a child worktree, asking one worker once.
+The result serves only the exact state it was made for (a key over the trees); a changed state, or files written since the snapshot (`fingerprint`), is waited for.
+The worker runs without `editAttempt`, which would void the candidate's acceptance.
+Non-regular worker output (deleted, linked) lands as the marked text Git wrote; the child's untracked or ignored residue is pruned so its one-shot worktree is removed.
 
 Anchors: `src/service/workflows/carryover.ts#reconcileUncommitted`, `src/service/workflows/lander.ts#land`, `src/service/workflow-landing.ts#fingerprint`, `test/workflow-delivery-runtime.test.ts`
 
-Source: this delivery, 2026-11-24
+Source: this delivery, updated 2026-11-27

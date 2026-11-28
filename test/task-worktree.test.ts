@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -743,3 +750,150 @@ it("a file removed with git rm --cached whose disk still holds HEAD is not erase
     sync: { mode: "wip", worktree: r.root, backup: { ref: backup } },
   });
 });
+
+/** A delivery that changes line two of a.txt, accepted and ready to land,
+ * while the user's checkout holds a conflicting uncommitted edit to the same
+ * line. `attributes` commits a `.gitattributes` to the baseline first. */
+const wipReconcile = async (attributes?: string) => {
+  const r = repository();
+  if (attributes) {
+    writeFileSync(join(r.root, ".gitattributes"), attributes);
+    r.git("add", ".gitattributes");
+    r.git("commit", "-qm", "attributes");
+  }
+  const x = r.delivery("change two", { scope: ["a.txt"] });
+  await x.create();
+  writeFileSync(join(x.cwd, "a.txt"), "one\nTWO\nthree\nfour\nfive\n");
+  await x.accept();
+  writeFileSync(
+    join(r.root, "a.txt"),
+    "one\ntwo, half done\nthree\nfour\nfive\n",
+  );
+  return { r, x };
+};
+
+it("a reconcile path the worker turns into a symlink lands the marked pre-worker text, not the link target's bytes", async () => {
+  const { r, x } = await wipReconcile();
+  const outside = join(r.home, "outside.txt");
+  writeFileSync(outside, "external bytes that must not land\n");
+  x.hooks.repair = ({ cwd }) => {
+    rmSync(join(cwd, "a.txt"));
+    symlinkSync(outside, join(cwd, "a.txt"));
+  };
+  await x.land();
+  const text = readFileSync(join(r.root, "a.txt"), "utf8");
+  expect(text).toContain("<<<<<<< HEAD");
+  expect(text).toContain("TWO");
+  expect(text).toContain("two, half done");
+  expect(text).not.toContain("external bytes");
+  // The target's bytes were never read into the object database, and the
+  // target itself is untouched.
+  const external = r.git("hash-object", outside);
+  expect(() => r.git("cat-file", "-e", external)).toThrow();
+  expect(readFileSync(outside, "utf8")).toBe(
+    "external bytes that must not land\n",
+  );
+  expect(x.live.notes.join("\n")).toContain(
+    "left for you with both versions between conflict markers: a.txt",
+  );
+});
+
+it("a reconcile path the worker deletes lands the marked pre-worker text without failing", async () => {
+  const { r, x } = await wipReconcile();
+  x.hooks.repair = ({ cwd }) => {
+    rmSync(join(cwd, "a.txt"));
+  };
+  await x.land();
+  const text = readFileSync(join(r.root, "a.txt"), "utf8");
+  expect(text).toContain("<<<<<<< HEAD");
+  expect(text).toContain("TWO");
+  expect(text).toContain("two, half done");
+  expect(x.live.notes.join("\n")).toContain(
+    "left for you with both versions between conflict markers: a.txt",
+  );
+});
+
+it("a reconcile path whose parent directory the worker turns into a symlink neither reads nor overwrites outside the worktree", async () => {
+  const r = repository();
+  mkdirSync(join(r.root, "nested"));
+  writeFileSync(
+    join(r.root, "nested", "note.txt"),
+    "one\ntwo\nthree\nfour\nfive\n",
+  );
+  r.git("add", "nested/note.txt");
+  r.git("commit", "-qm", "add nested note");
+  const x = r.delivery("change nested note", { scope: ["nested/note.txt"] });
+  await x.create();
+  writeFileSync(
+    join(x.cwd, "nested", "note.txt"),
+    "one\nTWO\nthree\nfour\nfive\n",
+  );
+  await x.accept();
+  writeFileSync(
+    join(r.root, "nested", "note.txt"),
+    "one\ntwo, half done\nthree\nfour\nfive\n",
+  );
+  const outsideDir = join(r.home, "outside-dir");
+  mkdirSync(outsideDir);
+  const outsideFile = join(outsideDir, "note.txt");
+  writeFileSync(outsideFile, "untouched outside bytes\n");
+  x.hooks.repair = ({ cwd }) => {
+    rmSync(join(cwd, "nested"), { recursive: true, force: true });
+    symlinkSync(outsideDir, join(cwd, "nested"));
+  };
+  await x.land();
+  const text = readFileSync(join(r.root, "nested", "note.txt"), "utf8");
+  expect(text).toContain("<<<<<<< HEAD");
+  expect(text).toContain("TWO");
+  expect(text).toContain("two, half done");
+  expect(text).not.toContain("untouched outside bytes");
+  expect(readFileSync(outsideFile, "utf8")).toBe("untouched outside bytes\n");
+});
+
+it("untracked and ignored files the reconcile worker leaves in its worktree are pruned, and the child is removed", async () => {
+  const { r, x } = await wipReconcile();
+  let copy = "";
+  x.hooks.repair = ({ cwd }) => {
+    copy = cwd;
+    writeFileSync(join(cwd, "leftover.txt"), "worker residue\n");
+    mkdirSync(join(cwd, "ignored"));
+    writeFileSync(join(cwd, "ignored", "residue"), "ignored residue\n");
+    writeFileSync(
+      join(cwd, "a.txt"),
+      "one\nTWO, half done\nthree\nfour\nfive\n",
+    );
+  };
+  await x.land();
+  // The one-shot child is gone, with everything the worker left in it.
+  expect(copy).not.toBe(r.root);
+  expect(copy.startsWith(r.state)).toBe(true);
+  expect(existsSync(copy)).toBe(false);
+  expect(x.view.artifacts?.[0]).toMatchObject({ state: "removed" });
+  // The worker's settled result is what lands.
+  expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
+    "one\nTWO, half done\nthree\nfour\nfive\n",
+  );
+  expect(x.live.notes.join("\n")).toContain(
+    "reconciled with them by a worker: a.txt",
+  );
+});
+
+it.each([
+  ["binary", "a.txt binary\n"],
+  ["-merge", "a.txt -merge\n"],
+])(
+  "a .gitattributes %s path is kept as the user's uncommitted version, not reconciled",
+  async (_name, attributes) => {
+    const { r, x } = await wipReconcile(attributes);
+    await x.land();
+    // The user's version stands; no worker was asked and no markers appear.
+    expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
+      "one\ntwo, half done\nthree\nfour\nfive\n",
+    );
+    const notice = x.live.notes.join("\n");
+    expect(notice).toContain("kept as your uncommitted version");
+    expect(notice).not.toContain("reconciled with them by a worker");
+    expect(notice).not.toContain("between conflict markers");
+    expect(x.asked.map((a) => a.kind)).not.toContain("implementation");
+  },
+);

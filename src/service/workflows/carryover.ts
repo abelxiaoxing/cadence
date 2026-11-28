@@ -8,7 +8,7 @@ import { clipUnits, type WorkflowProposal } from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { conflictMarkers } from "../workflow-derived.ts";
-import { gitRun, gitText } from "../workflow-git.ts";
+import { gitRun, gitText, safeWorkflowFile } from "../workflow-git.ts";
 import {
   type Carried,
   carriedNotice,
@@ -201,14 +201,41 @@ export class WorkflowCarryOver {
         inWorktree.conflicts.map((entry) => [entry.path, entry]),
       );
       if (plan.reconcile.length) {
+        /** `.gitattributes` may declare a path binary or explicitly
+         * unmergeable (`-merge`): marked text is not something a worker can
+         * settle there, so the user's version stands. */
+        const attrRefused = async (path: string): Promise<boolean> => {
+          const attrs = await gitRun(worktree, [
+            "check-attr",
+            "binary",
+            "merge",
+            "--",
+            path,
+          ]);
+          if (attrs.code !== 0) return true;
+          return attrs.stdout
+            .split("\n")
+            .some(
+              (line) =>
+                line.endsWith(": binary: set") ||
+                line.endsWith(": merge: unset"),
+            );
+        };
+        /** The merged tree's marked text for a path; empty when it holds none. */
+        const mergedText = async (path: string) =>
+          (await gitRun(worktree, ["show", `${inWorktree.tree}:${path}`]))
+            .stdout;
         const textReconcile: string[] = [];
         for (const path of plan.reconcile) {
           const entry = worktreeConflicts.get(path);
           if (
+            !entry?.base ||
             !entry?.ours ||
             !entry?.theirs ||
             (await blobNotTextReconcilable(entry.ours.oid)) ||
-            (await blobNotTextReconcilable(entry.theirs.oid))
+            (await blobNotTextReconcilable(entry.theirs.oid)) ||
+            (await attrRefused(path)) ||
+            !conflictMarkers(await mergedText(path)).length
           ) {
             plan.kept.push(path);
           } else {
@@ -813,12 +840,12 @@ export class WorkflowCarryOver {
     );
     const files = new Map<string, { oid: string; settled: boolean }>();
     try {
-      const marked = new Map<string, string[]>();
+      const marked = new Map<string, { lines: string[]; oid: string }>();
       await this.runner.gitStep(
         live,
         child,
         "replay-uncommitted",
-        async (_, attempt) => {
+        async (git, attempt) => {
           // Exit 1 with unmerged paths is the expected answer.
           const picked = await attempt([
             "cherry-pick",
@@ -829,10 +856,13 @@ export class WorkflowCarryOver {
           ]);
           if (picked.exitCode !== 0 && picked.exitCode !== 1)
             this.runner.success(picked);
+          for (const path of request.paths)
+            marked.set(path, {
+              lines: conflictMarkers(this.merge.conflictText(child, path)),
+              oid: objectId(await git(["hash-object", "-w", "--", path])),
+            });
         },
       );
-      for (const path of request.paths)
-        marked.set(path, conflictMarkers(this.merge.conflictText(child, path)));
       try {
         const prompt = `Reconcile uncommitted changes with a delivered change
 ${request.worktree} has uncommitted changes of the user's to these files, which this delivery also changed and has just verified: ${request.paths.join(", ")}.
@@ -869,14 +899,32 @@ Write only: ${request.paths.join(", ")}`;
       }
       await this.runner.gitStep(live, child, "read-reconciled", async (git) => {
         for (const path of request.paths) {
+          const before = marked.get(path);
+          if (!before) throw new ContractError("stale");
+          // A path the worker deleted, replaced with a link, or routed through
+          // a linked parent is not read or written back on disk: the pre-worker
+          // marked blob stands in so both versions reach the checkout safely.
+          let output = false;
+          if (existsSync(join(child, path))) {
+            try {
+              safeWorkflowFile(child, path);
+              output = true;
+            } catch {
+              output = false;
+            }
+          }
+          if (!output) {
+            files.set(path, { oid: before.oid, settled: false });
+            continue;
+          }
           const now = new Set(
             conflictMarkers(this.merge.conflictText(child, path)),
           );
-          const expected = marked.get(path) ?? [];
           files.set(path, {
             oid: objectId(await git(["hash-object", "-w", "--", path])),
             settled:
-              expected.length > 0 && !expected.some((line) => now.has(line)),
+              before.lines.length > 0 &&
+              !before.lines.some((line) => now.has(line)),
           });
         }
         // Nothing of this is kept here: what counts is in the objects above.
@@ -896,7 +944,14 @@ Write only: ${request.paths.join(", ")}`;
               await git(["worktree", "remove", path]);
             },
           ),
-        { secrets: () => this.store.secrets() },
+        {
+          secrets: () => this.store.secrets(),
+          // One-shot child: untracked or ignored output the worker left is
+          // pruned before the residue check, so the child is removed.
+          prepareCleanup: async () => {
+            await gitRun(child, ["clean", "-fdx"]);
+          },
+        },
       );
     }
     return { key: request.key, files };
