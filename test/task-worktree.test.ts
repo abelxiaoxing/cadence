@@ -685,3 +685,61 @@ it("the task branch follows a target whose history was rewritten; a switched can
   expect(f.git("rev-parse", entry.ref)).toBe(cp);
   f.delivery.finish();
 });
+
+it("an ignored file removed with git rm --cached keeps its disk bytes in the wip backup and its staged deletion after the landing", async () => {
+  const r = repository();
+  mkdirSync(join(r.root, "ignored"));
+  writeFileSync(join(r.root, "ignored", "cache.bin"), "ignored baseline\n");
+  r.git("add", "-f", "ignored/cache.bin");
+  r.git("commit", "-qm", "tracked though ignored");
+  // Staged deletion: the file leaves the index and stays on disk.
+  r.git("rm", "-q", "--cached", "ignored/cache.bin");
+  const x = r.delivery("change the ignored file", {
+    scope: ["ignored/cache.bin"],
+  });
+  await x.create();
+  // The delivery's change to the ignored file: Git refuses `git add` on an
+  // explicitly-named ignored path, so the stand-in worker commits it directly
+  // rather than leaving it for the engine's commit step.
+  writeFileSync(join(x.cwd, "ignored/cache.bin"), "delivered\n");
+  r.gitAt(x.cwd, "add", "-f", "ignored/cache.bin");
+  r.gitAt(x.cwd, "commit", "-qm", "delivered");
+  x.live.delivery!.update(x.head());
+  await x.accept();
+  await x.land();
+  const backup = `refs/cadence/wip-backup/${x.id}`;
+  // The backup holds the user's bytes, the disk keeps them, and the index
+  // keeps the staged deletion.
+  expect(r.git("show", `${backup}:ignored/cache.bin`)).toBe("ignored baseline");
+  expect(readFileSync(join(r.root, "ignored/cache.bin"), "utf8")).toBe(
+    "ignored baseline\n",
+  );
+  expect(r.git("ls-files", "--", "ignored/cache.bin")).toBe("");
+  expect(x.view.integration).toMatchObject({
+    status: "applied",
+    sync: { mode: "wip", worktree: r.root, backup: { ref: backup } },
+  });
+});
+
+it("a file removed with git rm --cached whose disk still holds HEAD is not erased by the fused write-back and keeps its staged deletion", async () => {
+  const r = repository();
+  writeFileSync(join(r.root, "gone2.txt"), "tracked baseline\n");
+  r.git("add", "gone2.txt");
+  r.git("commit", "-qm", "add gone2.txt");
+  r.git("rm", "-q", "--cached", "gone2.txt");
+  const x = r.delivery("change gone2", { scope: ["gone2.txt"] });
+  await x.create();
+  writeFileSync(join(x.cwd, "gone2.txt"), "delivered\n");
+  await x.accept();
+  await x.land();
+  const backup = `refs/cadence/wip-backup/${x.id}`;
+  expect(r.git("show", `${backup}:gone2.txt`)).toBe("tracked baseline");
+  expect(readFileSync(join(r.root, "gone2.txt"), "utf8")).toBe(
+    "tracked baseline\n",
+  );
+  expect(r.git("ls-files", "--", "gone2.txt")).toBe("");
+  expect(x.view.integration).toMatchObject({
+    status: "applied",
+    sync: { mode: "wip", worktree: r.root, backup: { ref: backup } },
+  });
+});

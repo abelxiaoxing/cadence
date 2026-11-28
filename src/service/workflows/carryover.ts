@@ -1,6 +1,6 @@
 /** Uncommitted checkout carry-over, private WIP stash backup snapshots, and isolated child-worktree text reconciliation. */
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { RunResult } from "../../task-types.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
@@ -222,6 +222,9 @@ export class WorkflowCarryOver {
       // the worktree merge did not conflict (e.g., staged edits with a clean
       // worktree or distinct unstaged edits). Never silently drop staged edits.
       const keptFromIndex = new Set<string>();
+      /** A staged deletion whose on-disk bytes stand and whose deletion is
+       * re-applied to the index once the fast-forward has run. */
+      const stagedDeletedKept = new Set<string>();
       const stagedOnlyLost: string[] = [];
       for (const entry of inIndex.conflicts) {
         if (worktreeConflicts.has(entry.path)) continue;
@@ -241,7 +244,11 @@ export class WorkflowCarryOver {
             plan.kept.push(entry.path);
             plan.kept.sort();
           }
-          keptFromIndex.add(entry.path);
+          // A staged modification keeps the index bytes; a staged deletion
+          // keeps the on-disk bytes the worktree merge holds, with the
+          // deletion itself restored to the index after the move.
+          if (idxEntry === null) stagedDeletedKept.add(entry.path);
+          else keptFromIndex.add(entry.path);
         } else if (
           wtEntry?.mode !== idxEntry?.mode ||
           wtEntry?.oid !== idxEntry?.oid
@@ -364,7 +371,15 @@ export class WorkflowCarryOver {
             ? restoreTracked
             : removeAdded
           ).push(path);
-        if (restoreTracked.length)
+        // A staged deletion matches no `git restore` pathspec when the file is
+        // ignored, and one unmatched path would fail the whole command; those
+        // files are restored with plumbing instead, so Git's fast-forward runs
+        // over clean files.
+        const stagedDeleted = new Set(snapshot.stagedDeletedOnDisk);
+        const toRestore = restoreTracked.filter(
+          (path) => !stagedDeleted.has(path),
+        );
+        if (toRestore.length)
           await git(
             worktree,
             [
@@ -373,10 +388,27 @@ export class WorkflowCarryOver {
               "--staged",
               "--worktree",
               "--",
-              ...restoreTracked.map(literal),
+              ...toRestore.map(literal),
             ],
             { uninterruptible: true },
           );
+        for (const path of snapshot.stagedDeletedOnDisk) {
+          const entry = await treeEntry(worktree, before, path);
+          if (!entry) continue;
+          await git(
+            worktree,
+            [
+              "update-index",
+              "--add",
+              "--cacheinfo",
+              `${entry.mode},${entry.oid},${path}`,
+            ],
+            { uninterruptible: true },
+          );
+          await git(worktree, ["checkout-index", "--force", "--", path], {
+            uninterruptible: true,
+          });
+        }
         if (removeAdded.length)
           await git(
             worktree,
@@ -450,6 +482,13 @@ export class WorkflowCarryOver {
             { uninterruptible: true },
           );
         }
+        // A staged deletion kept above was restored over HEAD so Git's own
+        // fast-forward could run over the path; now that it ran, the
+        // deletion stands again.
+        for (const path of stagedDeletedKept)
+          await git(worktree, ["update-index", "--force-remove", "--", path], {
+            uninterruptible: true,
+          });
         const settledFile = (path: string) =>
           reconciled?.files.get(path)?.settled;
         const carried: Record<Carried, string[]> = {
@@ -557,6 +596,8 @@ export class WorkflowCarryOver {
     wip: string;
     tracked: string[];
     untracked: string[];
+    /** Tracked, index-deleted files that stay on disk. */
+    stagedDeletedOnDisk: string[];
     still: string;
   }> {
     const delivery = live.delivery;
@@ -575,16 +616,34 @@ export class WorkflowCarryOver {
     )
       .split("\0")
       .filter(Boolean);
-    // Files removed from the index with `git rm --cached` remain on disk and
-    // appear in `ls-files --others`, yet exist in `before` (HEAD). Keep them in
-    // `tracked` so their staged deletion AND on-disk bytes are both preserved.
-    const untracked: string[] = [];
+    // A file removed from the index with `git rm --cached` stays on disk and
+    // exists in `before` (HEAD) though not in the index. `--exclude-standard`
+    // hides it from `others` when it is ignored, so the index and the disk are
+    // the facts. Keep such files in `tracked` so their staged deletion AND
+    // on-disk bytes are both preserved.
+    const inIndex = new Set(
+      (
+        await gitText(worktree, [
+          "ls-files",
+          "-z",
+          "--",
+          ...overlap.map(literal),
+        ])
+      )
+        .split("\0")
+        .filter(Boolean),
+    );
     const stagedDeletedOnDisk: string[] = [];
-    for (const path of others) {
-      if (await treeEntry(worktree, before, path))
+    for (const path of overlap)
+      if (
+        !inIndex.has(path) &&
+        (await treeEntry(worktree, before, path)) &&
+        existsSync(join(worktree, path))
+      )
         stagedDeletedOnDisk.push(path);
-      else untracked.push(path);
-    }
+    const untracked = others.filter(
+      (path) => !stagedDeletedOnDisk.includes(path),
+    );
     const tracked = overlap.filter((path) => !untracked.includes(path));
     // Nothing when no tracked file has changed.
     const created = (await git(worktree, ["stash", "create"])).output;
@@ -725,6 +784,7 @@ export class WorkflowCarryOver {
       wip,
       tracked,
       untracked,
+      stagedDeletedOnDisk,
       still,
     };
   }

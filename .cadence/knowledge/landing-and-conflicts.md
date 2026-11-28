@@ -77,15 +77,26 @@ Source: this delivery, 2026-11-24
 
 ## Uncommitted changes in the checkout
 
-### Uncommitted changes to files a landing changes are saved, then carried over
+### Uncommitted overlap is saved as a wip-backup stash commit
 
 Kind: contract
 
-Why: `carryOver` saves exactly the overlapping files as a stash-format commit under `refs/cadence/wip-backup/<run-id>` (untracked ones as its third parent), previews worktree and index state with `git merge-tree`, and `planFusion` decides per file: merged, delivered version (a build derives it), kept as the user's, or text for a worker.
-Only those paths are rewritten: restored to HEAD, fast-forwarded, then written from the fused tree through a private index, staged content separately; a fast-forward Git refuses is undone with `git stash apply --index` and waited on, and `landing.json` says `carrying` until the write-back is done.
-Hidden-byte index flags are lifted meanwhile.
+Why: `snapshotUncommitted` saves exactly the overlapping files as a stash-format commit under `refs/cadence/wip-backup/<run-id>` (untracked ones as its third parent), reading the worktree and index but never writing them.
+A file removed with `git rm --cached` that stays on disk is found from index and disk presence, not `--exclude-standard` (which hides ignored ones); its bytes are force-added to the backup and its deletion kept in the index tree, so both are preserved.
 
-Anchors: `src/service/workflows/carryover.ts#carryOver`, `src/service/workflows/carryover.ts#snapshotUncommitted`, `src/service/workflow-landing.ts#planFusion`, `test/merge-queue-delivery.test.ts`
+Anchors: `src/service/workflows/carryover.ts#snapshotUncommitted`, `test/task-worktree.test.ts`
+
+Source: this delivery, 2026-11-24
+
+### The fused write-back keeps the user's bytes and staged deletions
+
+Kind: contract
+
+Why: `planFusion` decides per file: merged, delivered version, kept as the user's, or text for a worker; `carryOver` rewrites only those paths, restored to HEAD, fast-forwarded, then written from the fused tree, staged content separately.
+A staged deletion the worktree did not change keeps its disk bytes in the fused tree and is re-staged after the fast-forward, which runs over the path restored by plumbing.
+A fast-forward Git refuses is undone with `git stash apply --index` and waited on; `landing.json` says `carrying` until the write-back is done.
+
+Anchors: `src/service/workflows/carryover.ts#carryOver`, `src/service/workflow-landing.ts#planFusion`, `test/merge-queue-delivery.test.ts`, `test/task-worktree.test.ts`
 
 Source: this delivery, 2026-11-24
 
