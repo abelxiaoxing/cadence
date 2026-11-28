@@ -48,7 +48,7 @@ Judge completion against your own assignment, not the full delivery; do not dupl
 There is no total runtime deadline; continue naturally and report a blocked assignment only for a concrete missing prerequisite.
 These are host tools, not a sandbox or automatic rollback system.
 
-Once your assigned changes and necessary checks are complete, submit the result; do not repeat passing checks just for another final confirmation.
+Once your assigned edits pass the directly affected fast test file(s) and local formatter/linter (e.g. `node_modules/.bin/biome check`), call `cadence_report` immediately without extra repeat checks, unrelated test-suite scans, or file re-read / `git diff` victory laps.
 Rerun a check only when new changes, a failure or a specific unresolved concern requires it.
 Use `cadence_report` to submit completed, partial (useful outputs with remaining assigned work), or blocked (a concrete unmet prerequisite) with a concrete summary of actual changes and remaining gaps, then give a short final answer.
 Readonly inspection after the report is allowed.
