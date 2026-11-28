@@ -356,16 +356,21 @@ export async function createServiceHost(
         for (const worker of ledger.workers)
           if (worker.started && processStart(worker.pid) === worker.started)
             await stopProcessGroup(worker.pid).catch(() => false);
-        if (restart) {
+        // An accepted explicit Stop is final even if a late fault arrives after
+        // the owner has settled: no successor, and never exit 75, which a
+        // systemd unit would treat as a restart.
+        const restarting = restart && !explicitStopRequested;
+        if (restarting) {
           ledger.requestRestart();
           lifetime.successor({ ...input, config: resolved });
         }
-        lifetime.exit(restart ? 75 : 1);
+        lifetime.exit(restarting ? 75 : 1);
       })();
     };
     owner = new ServiceOwner(lease, {
       faulted: () => {
-        if (ready && !stopRequested) endAfterFault(true);
+        if (ready && !stopRequested && !explicitStopRequested)
+          endAfterFault(true);
       },
       quiesce: () => http.quiesce(),
       flush: async () => {
@@ -525,6 +530,10 @@ export async function createServiceHost(
     });
     live = new HistoryLive(retained, projection);
     let stopRequested = false;
+    // Monotonic: once an explicit Stop is accepted, a late fault may never
+    // start a successor self-restart. stopRequested alone resets in the stop
+    // continuation's finally, which is exactly when the late-fault race opens.
+    let explicitStopRequested = false;
     http.configure({
       auth,
       build,
@@ -621,6 +630,7 @@ export async function createServiceHost(
           if (operation === "stop") {
             if (!stopRequested) {
               stopRequested = true;
+              explicitStopRequested = true;
               setImmediate(() => {
                 void heldOwner
                   .stop()

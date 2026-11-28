@@ -1,6 +1,6 @@
 // Fast unit tests for gateway preparation concurrency (4B), failure eviction (C1),
 // and live-holder registry backoff. Controlled openProjectDirectory; no spawned hosts.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   existsSync,
@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { HistoryFiles } from "../src/history/files.ts";
 import { decodeProjectEntry } from "../src/service/contracts/gateway.ts";
@@ -69,12 +69,85 @@ afterEach(() => {
   openProjectMock.fn = undefined;
 });
 
+/** The package's fixed public closure plus exactly 20 KaTeX faces. The
+ * worktree carries no web/dist build output, so each gateway fixture writes
+ * a self-consistent minimal build the real loadWebAssets accepts. */
+const WEB_ASSETS = [
+  "index.html",
+  "assets/start.js",
+  "assets/app.webmanifest",
+  "assets/icon.svg",
+  "assets/icon-192.png",
+  "assets/icon-512.png",
+  "assets/icon-maskable-512.png",
+  "assets/apple-touch-icon.png",
+  "assets/cadence.js",
+  "assets/cadence.css",
+  "assets/react.js",
+  "assets/rolldown-runtime.js",
+  "assets/markdown.js",
+  "assets/highlight-extra.js",
+  "assets/timeline-client.js",
+  "assets/vis-timeline.js",
+  "assets/vis-timeline.css",
+  "assets/KaTeX_AMS-Regular.woff2",
+  "assets/KaTeX_Caligraphic-Bold.woff2",
+  "assets/KaTeX_Caligraphic-Regular.woff2",
+  "assets/KaTeX_Fraktur-Bold.woff2",
+  "assets/KaTeX_Fraktur-Regular.woff2",
+  "assets/KaTeX_Main-Bold.woff2",
+  "assets/KaTeX_Main-BoldItalic.woff2",
+  "assets/KaTeX_Main-Italic.woff2",
+  "assets/KaTeX_Main-Regular.woff2",
+  "assets/KaTeX_Math-BoldItalic.woff2",
+  "assets/KaTeX_Math-Italic.woff2",
+  "assets/KaTeX_SansSerif-Bold.woff2",
+  "assets/KaTeX_SansSerif-Italic.woff2",
+  "assets/KaTeX_SansSerif-Regular.woff2",
+  "assets/KaTeX_Script-Regular.woff2",
+  "assets/KaTeX_Size1-Regular.woff2",
+  "assets/KaTeX_Size2-Regular.woff2",
+  "assets/KaTeX_Size3-Regular.woff2",
+  "assets/KaTeX_Size4-Regular.woff2",
+  "assets/KaTeX_Typewriter-Regular.woff2",
+];
+function writeWebAssets(directory: string, contractHash: string): void {
+  const sourceHash = createHash("sha256")
+    .update("fixture-source")
+    .digest("hex");
+  const buildId = createHash("sha256")
+    .update(JSON.stringify({ sourceHash, contractHash }))
+    .digest("hex");
+  for (const name of WEB_ASSETS) {
+    const path = join(directory, name);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, `fixture-${name}\n`, { mode: 0o600 });
+  }
+  writeFileSync(
+    join(directory, "manifest.json"),
+    JSON.stringify({
+      schema: "cadence-web-assets/1",
+      sourceHash,
+      contractHash,
+      buildId,
+      assets: WEB_ASSETS.map((name) => ({
+        name,
+        bytes: Buffer.byteLength(`fixture-${name}\n`),
+        sha256: createHash("sha256").update(`fixture-${name}\n`).digest("hex"),
+        references: [],
+      })),
+    }),
+    { mode: 0o600 },
+  );
+}
+
 interface FakeOwner {
   c: ServiceCoordination;
   lease: ReturnType<ServiceCoordination["acquire"]>;
   server: Server;
   endpoint: string;
   epoch: string;
+  stopCalls: { count: number };
   close(): Promise<void>;
 }
 
@@ -85,14 +158,20 @@ async function startFakeOwner(
   const c = new ServiceCoordination(projectPath, stateHome);
   let capability = "";
   let epoch = "";
+  const stopCalls = { count: 0 };
   const server = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (
       req.url === "/local/v1/admin/status" &&
       req.headers["x-cadence-local"] === capability
     ) {
+      // Report the lease phase so Stop join observes a real stopping owner.
+      const phase = lease.registration.phase;
       res.end(
-        JSON.stringify({ kind: "ok", value: { status: "alive", epoch } }),
+        JSON.stringify({
+          kind: "ok",
+          value: { status: phase === "idle" ? "alive" : phase, epoch },
+        }),
       );
       return;
     }
@@ -100,6 +179,7 @@ async function startFakeOwner(
       req.url === "/local/v1/admin/stop" &&
       req.headers["x-cadence-local"] === capability
     ) {
+      stopCalls.count++;
       res.end(
         JSON.stringify({ kind: "ok", value: { status: "accepted", epoch } }),
       );
@@ -133,6 +213,7 @@ async function startFakeOwner(
     server,
     endpoint,
     epoch,
+    stopCalls,
     async close() {
       try {
         c.release(lease);
@@ -158,6 +239,8 @@ async function startGateway(dir: string, stateHome: string, agentDir: string) {
     `CADENCE_PORT=${port}\nCADENCE_TOKEN=fixture-gateway-token\n`,
     { mode: 0o600 },
   );
+  const web = join(dir, "web");
+  writeWebAssets(web, sourceBuild.contractHash);
   const gateway = await createGateway(
     {
       kind: "workbench",
@@ -172,7 +255,7 @@ async function startGateway(dir: string, stateHome: string, agentDir: string) {
       },
     },
     new URL("../src/service-host.mjs", import.meta.url),
-    { contractHash: sourceBuild.contractHash },
+    { contractHash: sourceBuild.contractHash, webDirectory: web },
   );
   const entered = await request(
     gateway.endpoint,
@@ -591,6 +674,207 @@ it("4B: gateway stop rejects queued same-project waiters pre-admission with effe
   } finally {
     gate.resolve();
     for (const o of owners) await o.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("Stop joins a stopping owner to its confirmed stop without re-issuing Stop", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-stop-stopping-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    projectDir = join(dir, "project");
+  for (const p of [stateHome, agentDir, projectDir])
+    mkdirSync(p, { mode: 0o700 });
+  const owner = await startFakeOwner(projectDir, stateHome);
+  const { gateway, select } = await startGateway(dir, stateHome, agentDir);
+  try {
+    const project = await select(projectDir);
+    gateway.store.saveProject({ ...project, epoch: owner.epoch });
+    // The owner is already stopping; it will not accept another Stop.
+    owner.lease.phase("stopping");
+    gateway.stop();
+    // The join must wait for the owner's convergence, not skip it.
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopping"),
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    expect(gateway.store.inspect().status).toBe("stopping");
+    expect(owner.stopCalls.count).toBe(0);
+    // Converge the owner; the join observes the confirmed stop.
+    await owner.close();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    expect(owner.stopCalls.count).toBe(0);
+  } finally {
+    await owner.close();
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("Stop tolerates a transient live registry.lock while joining an alive owner", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-stop-lock-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    projectDir = join(dir, "project");
+  for (const p of [stateHome, agentDir, projectDir])
+    mkdirSync(p, { mode: 0o700 });
+  const owner = await startFakeOwner(projectDir, stateHome);
+  const { gateway, select } = await startGateway(dir, stateHome, agentDir);
+  try {
+    const project = await select(projectDir);
+    gateway.store.saveProject({ ...project, epoch: owner.epoch });
+    // A transient live registry lock during the join's status read.
+    const c = owner.c;
+    const lockPath = join(c.registryDirectory, "registry.lock");
+    c.files.directory(c.registryDirectory, true);
+    const liveMark = selfMark();
+    const liveLock = c.files.create(
+      lockPath,
+      encoded({
+        schema: "cadence-service-registry-lock/1",
+        token: randomUUID(),
+        pid: process.pid,
+        host: hostname(),
+        boot: liveMark.boot,
+        started: liveMark.started,
+      }),
+    );
+    setTimeout(() => c.files.remove(lockPath, liveLock), 40);
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    // The alive owner was still stopped via stopService, not skipped.
+    expect(owner.stopCalls.count).toBe(1);
+  } finally {
+    await owner.close();
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("prepare re-observes the slot and reuses a warm owner launched while queued", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-prep-warm-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    projectDir = join(dir, "project");
+  for (const p of [stateHome, agentDir, projectDir])
+    mkdirSync(p, { mode: 0o700 });
+  const owners: FakeOwner[] = [];
+  let calls = 0;
+  const gate = deferred();
+  openProjectMock.fn = async (workspace, sh) => {
+    calls++;
+    await gate.promise;
+    const owner = await startFakeOwner(workspace, sh);
+    owners.push(owner);
+    return { path: owner.c.store.root, link: `${owner.endpoint}/?token=ok` };
+  };
+  const { gateway, post, select } = await startGateway(
+    dir,
+    stateHome,
+    agentDir,
+  );
+  try {
+    const project = await select(projectDir);
+    // First request holds the slot (openProjectMock.fn is gated).
+    const first = post("prepare-send", {
+      projectId: project.id,
+      commandId: randomUUID(),
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    // Second request on the same project is queued pre-admission.
+    const second = post("prepare-send", {
+      projectId: project.id,
+      commandId: randomUUID(),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    // Release the gate; the first request completes (warm owner alive + associated).
+    gate.resolve();
+    const [res1, res2] = await Promise.all([first, second]);
+    expect(res1.status, res1.text).toBe(200);
+    expect(res2.status, res2.text).toBe(200);
+    // The second request reused the warm owner (no second openProjectDirectory).
+    expect(calls).toBe(1);
+    expect(JSON.parse(res2.text)).toEqual(JSON.parse(res1.text));
+  } finally {
+    gate.resolve();
+    for (const o of owners) await o.close();
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("prepare re-observes the slot and honours CADENCE_AUTOSTART=0 when the owner stops while queued", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-prep-autostart-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    projectDir = join(dir, "project");
+  for (const p of [stateHome, agentDir, projectDir])
+    mkdirSync(p, { mode: 0o700 });
+  const owners: FakeOwner[] = [];
+  let calls = 0;
+  const gate = deferred();
+  openProjectMock.fn = async (workspace, sh) => {
+    calls++;
+    const owner = await startFakeOwner(workspace, sh);
+    owners.push(owner);
+    await gate.promise; // Hold after launching the owner.
+    return { path: owner.c.store.root, link: `${owner.endpoint}/?token=ok` };
+  };
+  const { gateway, post, select } = await startGateway(
+    dir,
+    stateHome,
+    agentDir,
+  );
+  try {
+    const project = await select(projectDir);
+    // Holding request launches the owner and holds the slot (no autostart gate yet).
+    const first = post("prepare-send", {
+      projectId: project.id,
+      commandId: randomUUID(),
+    });
+    await vi.waitFor(() => expect(owners.length).toBe(1));
+    // Now enable the autostart gate (the owner is already alive).
+    process.env.CADENCE_AUTOSTART = "0";
+    // Second request: pre-slot sees the owner alive (allowed), queued.
+    const second = post("prepare-send", {
+      projectId: project.id,
+      commandId: randomUUID(),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    // Stop the owner while the second request is waiting.
+    for (const o of owners) await o.close();
+    // Release the gate; the first request completes (releasing the slot).
+    gate.resolve();
+    await first;
+    const res2 = await second;
+    expect(res2.status).toBe(400);
+    expect(JSON.parse(res2.text)).toMatchObject({
+      kind: "error",
+      error: { code: "unsupported-context", effect: "none" },
+    });
+    // No second launch.
+    expect(calls).toBe(1);
+  } finally {
+    gate.resolve();
+    for (const o of owners) await o.close();
+    delete process.env.CADENCE_AUTOSTART;
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
     rmSync(dir, { recursive: true, force: true });
   }
 });

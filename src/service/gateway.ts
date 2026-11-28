@@ -717,22 +717,23 @@ export async function createGateway(
       process.env.CADENCE_AUTOSTART === "0"
     )
       throw new ContractError("unsupported-context");
-    const waited = await acquireProjectSlot(selected.path, signal);
+    await acquireProjectSlot(selected.path, signal);
     let ownsSlot = true;
     try {
       current();
       assert();
       const afterQueue = previous();
       if (afterQueue) return afterQueue;
-      const running = waited ? await statusOf() : initialRunning;
-      if (waited) {
-        current();
-        assert();
-        const warm = await warmMatch(running);
-        if (warm) return warm;
-        if (running.status !== "alive" && process.env.CADENCE_AUTOSTART === "0")
-          throw new ContractError("unsupported-context");
-      }
+      // A concurrent preparation may have launched the owner while we queued;
+      // the in-slot decision always uses a fresh observation, not the one
+      // taken before the slot.
+      const running = await statusOf();
+      current();
+      assert();
+      const warm = await warmMatch(running);
+      if (warm) return warm;
+      if (running.status !== "alive" && process.env.CADENCE_AUTOSTART === "0")
+        throw new ContractError("unsupported-context");
       if (inFlightPreparations.size >= MAX_CONCURRENT_PREPARATIONS)
         throw new ContractError("capacity");
       const commands = store.path("commands");
@@ -919,16 +920,52 @@ export async function createGateway(
         } catch {
           return;
         }
-        const observed = await serviceStatus(c);
+        const observed = await waitForRegistry(c, async () => {
+          const status = (await serviceStatus(c)) as {
+            status?: string;
+            reason?: string;
+            owner?: string;
+          };
+          if (status.reason === "registry-locked" && status.owner === "live")
+            throw new ContractError("registry-locked");
+          return status;
+        });
         const status =
           observed && typeof observed === "object" && "status" in observed
             ? observed.status
             : "unavailable";
-        if (status !== "alive") return;
-        if ((await waitForRegistry(c, () => c.localAccess())).epoch !== p.epoch)
+        if (status === "alive") {
+          if (
+            (await waitForRegistry(c, () => c.localAccess())).epoch !== p.epoch
+          )
+            return;
+          if ((await stopService(c)).status !== "stopped")
+            throw new ContractError("quarantine");
           return;
-        if ((await stopService(c)).status !== "stopped")
-          throw new ContractError("quarantine");
+        }
+        if (status === "stopping") {
+          // The owner is already stopping. Join its bounded convergence instead
+          // of re-issuing Stop; a changed epoch means ownership moved.
+          if (
+            (await waitForRegistry(c, () => c.localAccess())).epoch !== p.epoch
+          )
+            return;
+          const deadline = performance.now() + LIMITS.stopWaitMs;
+          for (;;) {
+            const sample = c.inspect();
+            if (
+              "epoch" in sample &&
+              sample.epoch !== null &&
+              sample.epoch !== p.epoch
+            )
+              return; // Ownership lost; the successor owns its own settlement.
+            if (sample.status === "stopped" || sample.status === "absent")
+              return;
+            if (performance.now() >= deadline)
+              throw new ContractError("quarantine");
+            await new Promise<void>((resolve) => setTimeout(resolve, 25));
+          }
+        }
       });
       await previewsClosed;
       previewLedger?.close();
@@ -1642,6 +1679,10 @@ export async function createGateway(
         route = Promise.resolve(selected.route);
         const latest = await releaseForInstallation(selected, commands);
         if (!latest) throw new ContractError("unavailable");
+        // Registry contact suspended the request; re-prove the session before
+        // publishing the result.
+        auth.current(caller);
+        assert();
         reply(res, 200, { kind: "release", ...latest });
         return;
       }
@@ -1770,6 +1811,14 @@ export async function createGateway(
           throw new ContractError("stale");
         auth.current(caller);
         assert();
+        if (socket.destroyed || socket.writableEnded || !socket.readable) {
+          // The client left while the binding was still being opened. A
+          // TCP-FIN departure leaves the socket writeOnly (destroyed=false,
+          // writableEnded=false, readable=false). Never dial the owner or
+          // install a relay for a departed viewer.
+          socket.destroy();
+          return;
+        }
         const upstream = new WebSocket(
           `${b.endpoint.replace("http:", "ws:")}${t.tail}`,
           {
@@ -1803,7 +1852,15 @@ export async function createGateway(
             abort();
             return;
           }
+          if (socket.destroyed || socket.writableEnded || !socket.readable) {
+            abort();
+            return;
+          }
           wss.handleUpgrade(req, socket, head, (client) => {
+            if (socket.destroyed || socket.writableEnded || !socket.readable) {
+              abort();
+              return;
+            }
             const forward = (
               to: WebSocket,
               data: Buffer | Buffer[] | ArrayBuffer,
@@ -1834,5 +1891,11 @@ export async function createGateway(
       }
     })();
   });
-  return { store, endpoint, epoch: acquired.registration.epoch, stop };
+  return {
+    store,
+    endpoint,
+    epoch: acquired.registration.epoch,
+    access: acquired.access,
+    stop,
+  };
 }

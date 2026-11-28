@@ -1,11 +1,12 @@
 // In-process gateway and a controlled HTTP owner. No SDK, worker or real service manager.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 import { HistoryFiles, HistoryReadBudget } from "../src/history/files.ts";
 import { listPreparation } from "../src/history/list-progress.ts";
 import { HistoryReadProof } from "../src/history/read-proof.ts";
@@ -21,7 +22,8 @@ import {
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { createGateway } from "../src/service/gateway.ts";
 import { ServiceHttpServer } from "../src/service/http.ts";
-import { hash } from "../src/service/private-files.ts";
+import { selfMark } from "../src/service/liveness.ts";
+import { encoded, hash } from "../src/service/private-files.ts";
 import { ServiceClient } from "../src/service-client.ts";
 import {
   decodeListRequest,
@@ -40,10 +42,106 @@ import { sourceBuild } from "./helpers/source-build.ts";
 
 // This gateway is not supervised, even when the test runner itself is. No
 // cgroup inspection or service-manager lookup is part of the HTTP fixture.
-vi.mock("../src/service/maintenance.ts", async (original) => ({
-  ...(await original<typeof import("../src/service/maintenance.ts")>()),
-  supervisingUnit: () => undefined,
+const releaseMocks = vi.hoisted(() => ({
+  installation: undefined as (() => Promise<unknown>) | undefined,
+  release: undefined as (() => Promise<unknown>) | undefined,
 }));
+vi.mock("../src/service/installation.ts", async (original) => {
+  const orig =
+    await original<typeof import("../src/service/installation.ts")>();
+  return {
+    ...orig,
+    installation: (...args: Parameters<typeof orig.installation>) =>
+      releaseMocks.installation
+        ? releaseMocks.installation()
+        : orig.installation(...args),
+  };
+});
+vi.mock("../src/service/maintenance.ts", async (original) => {
+  const orig = await original<typeof import("../src/service/maintenance.ts")>();
+  return {
+    ...orig,
+    supervisingUnit: () => undefined,
+    releaseForInstallation: (
+      ...args: Parameters<typeof orig.releaseForInstallation>
+    ) =>
+      releaseMocks.release
+        ? releaseMocks.release()
+        : orig.releaseForInstallation(...args),
+  };
+});
+
+/** The package's fixed public closure plus exactly 20 KaTeX faces. The
+ * worktree carries no web/dist build output, so each gateway fixture writes
+ * a self-consistent minimal build the real loadWebAssets accepts. */
+const WEB_ASSETS = [
+  "index.html",
+  "assets/start.js",
+  "assets/app.webmanifest",
+  "assets/icon.svg",
+  "assets/icon-192.png",
+  "assets/icon-512.png",
+  "assets/icon-maskable-512.png",
+  "assets/apple-touch-icon.png",
+  "assets/cadence.js",
+  "assets/cadence.css",
+  "assets/react.js",
+  "assets/rolldown-runtime.js",
+  "assets/markdown.js",
+  "assets/highlight-extra.js",
+  "assets/timeline-client.js",
+  "assets/vis-timeline.js",
+  "assets/vis-timeline.css",
+  "assets/KaTeX_AMS-Regular.woff2",
+  "assets/KaTeX_Caligraphic-Bold.woff2",
+  "assets/KaTeX_Caligraphic-Regular.woff2",
+  "assets/KaTeX_Fraktur-Bold.woff2",
+  "assets/KaTeX_Fraktur-Regular.woff2",
+  "assets/KaTeX_Main-Bold.woff2",
+  "assets/KaTeX_Main-BoldItalic.woff2",
+  "assets/KaTeX_Main-Italic.woff2",
+  "assets/KaTeX_Main-Regular.woff2",
+  "assets/KaTeX_Math-BoldItalic.woff2",
+  "assets/KaTeX_Math-Italic.woff2",
+  "assets/KaTeX_SansSerif-Bold.woff2",
+  "assets/KaTeX_SansSerif-Italic.woff2",
+  "assets/KaTeX_SansSerif-Regular.woff2",
+  "assets/KaTeX_Script-Regular.woff2",
+  "assets/KaTeX_Size1-Regular.woff2",
+  "assets/KaTeX_Size2-Regular.woff2",
+  "assets/KaTeX_Size3-Regular.woff2",
+  "assets/KaTeX_Size4-Regular.woff2",
+  "assets/KaTeX_Typewriter-Regular.woff2",
+];
+function writeWebAssets(directory: string, contractHash: string): void {
+  const sourceHash = createHash("sha256")
+    .update("fixture-source")
+    .digest("hex");
+  const buildId = createHash("sha256")
+    .update(JSON.stringify({ sourceHash, contractHash }))
+    .digest("hex");
+  for (const name of WEB_ASSETS) {
+    const path = join(directory, name);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, `fixture-${name}\n`, { mode: 0o600 });
+  }
+  writeFileSync(
+    join(directory, "manifest.json"),
+    JSON.stringify({
+      schema: "cadence-web-assets/1",
+      sourceHash,
+      contractHash,
+      buildId,
+      assets: WEB_ASSETS.map((name) => ({
+        name,
+        bytes: Buffer.byteLength(`fixture-${name}\n`),
+        sha256: createHash("sha256").update(`fixture-${name}\n`).digest("hex"),
+        references: [],
+      })),
+    }),
+    { mode: 0o600 },
+  );
+}
 
 async function startGateway(dir: string, stateHome: string, agentDir: string) {
   // Reserve a gateway port only; no external service or CLI is launched.
@@ -61,6 +159,8 @@ async function startGateway(dir: string, stateHome: string, agentDir: string) {
     `CADENCE_PORT=${port}\nCADENCE_TOKEN=fixture-gateway-token\n`,
     { mode: 0o600 },
   );
+  const web = join(dir, "web");
+  writeWebAssets(web, sourceBuild.contractHash);
   return createGateway(
     {
       kind: "workbench",
@@ -75,7 +175,7 @@ async function startGateway(dir: string, stateHome: string, agentDir: string) {
       },
     },
     new URL("../src/service-host.mjs", import.meta.url),
-    { contractHash: sourceBuild.contractHash },
+    { contractHash: sourceBuild.contractHash, webDirectory: web },
   );
 }
 async function selectProject(
@@ -737,6 +837,197 @@ it("continues an unassociated owner's original history proofs, then retires only
     held.resolve();
     await owner.close();
     c.release(lease);
+    if (gateway) {
+      gateway.stop();
+      await vi.waitFor(() =>
+        expect(gateway!.store.inspect().status).toBe("stopped"),
+      );
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("WS upgrade does not dial the owner when the client leaves while the binding opens", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-ws-disconnect-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    project = join(dir, "project");
+  for (const path of [stateHome, agentDir, project])
+    mkdirSync(path, { mode: 0o700 });
+  const c = new ServiceCoordination(project, stateHome);
+  let capability = "",
+    epoch = "";
+  const upgradeCount = { count: 0 };
+  // Stable token so the binding cookie is deterministic across bootstraps.
+  const token = "fixture-ws-owner-token";
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/local/v1/admin/token-link") {
+      expect(req.headers["x-cadence-local"]).toBe(capability);
+      return res.end(
+        JSON.stringify({
+          kind: "ok",
+          value: { link: `${endpoint}/?token=${encodeURIComponent(token)}` },
+        }),
+      );
+    }
+    if (req.url === `/?token=${encodeURIComponent(token)}`) {
+      res.statusCode = 303;
+      res.setHeader("Set-Cookie", "fixture-ws-owner=authenticated; HttpOnly");
+      return res.end(JSON.stringify({}));
+    }
+    if (req.url === "/local/v1/admin/status") {
+      expect(req.headers["x-cadence-local"]).toBe(capability);
+      return res.end(
+        JSON.stringify({ kind: "ok", value: { status: "alive", epoch } }),
+      );
+    }
+    if (req.url === "/api/v1/session") {
+      const id = randomUUID();
+      res.setHeader("X-Cadence-Attachment", id);
+      return res.end(
+        JSON.stringify({
+          kind: "ok",
+          value: {
+            protocol: 1,
+            storeId: "0".repeat(64),
+            epoch,
+            accessGeneration: 1,
+            authority: "browser",
+            csrf: randomUUID(),
+            capabilities: { actions: true, history: true, manualChecks: false },
+          },
+        }),
+      );
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  server.on("upgrade", () => {
+    upgradeCount.count++;
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error("owner address");
+  const endpoint = `http://127.0.0.1:${address.port}`;
+  const lease = c.acquire({
+    schema: "cadence-service-owner-config/1",
+    endpoint,
+    policyIdentity: hash(`ws-owner-${project}`),
+  });
+  HistoryFiles.initialize(lease);
+  ({ capability, epoch } = c.localAccess());
+  let gateway: Awaited<ReturnType<typeof createGateway>> | undefined;
+  let lock: ReturnType<typeof c.files.create> | undefined;
+  try {
+    gateway = await startGateway(dir, stateHome, agentDir);
+    const { selected, headers } = await selectProject(gateway, project);
+    gateway.store.saveProject({ ...selected, epoch });
+    // Allocate an attachment via the session route (binding is cached).
+    const session = await request(
+      gateway.endpoint,
+      `/projects/${selected.id}/api/v1/session`,
+      { headers },
+    );
+    expect(session.status, session.text).toBe(200);
+    const attachment = String(session.headers["x-cadence-attachment"]);
+    expect(attachment).toBeTruthy();
+    // Hold the WS route's openBinding with a transient live registry lock.
+    const lockPath = join(c.registryDirectory, "registry.lock");
+    c.files.directory(c.registryDirectory, true);
+    const liveMark = selfMark();
+    lock = c.files.create(
+      lockPath,
+      encoded({
+        schema: "cadence-service-registry-lock/1",
+        token: randomUUID(),
+        pid: process.pid,
+        host: hostname(),
+        boot: liveMark.boot,
+        started: liveMark.started,
+      }),
+    );
+    const ws = new WebSocket(
+      `${gateway.endpoint.replace("http", "ws")}/projects/${selected.id}/api/v1/events?attachment=${attachment}`,
+      { headers: { ...headers, Origin: gateway.endpoint } },
+    );
+    // terminate() before the handshake completes reports the aborted upgrade;
+    // that is the client leaving, the very thing this test stages.
+    ws.on("error", () => {});
+    // Let the WS route reach openBinding (held by the registry lock).
+    await new Promise((r) => setTimeout(r, 60));
+    // The client leaves while the binding is still opening.
+    ws.terminate();
+    await new Promise((r) => setTimeout(r, 50));
+    // Release the registry lock; openBinding completes.
+    c.files.remove(lockPath, lock!);
+    lock = undefined;
+    // Give the WS route a tick to settle (and would dial the owner without the fix).
+    await new Promise((r) => setTimeout(r, 60));
+    expect(upgradeCount.count).toBe(0);
+  } finally {
+    if (lock) c.files.remove(join(c.registryDirectory, "registry.lock"), lock);
+    if (gateway) {
+      gateway.stop();
+      await vi.waitFor(() =>
+        expect(gateway!.store.inspect().status).toBe("stopped"),
+      );
+    }
+    c.release(lease);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("release route re-authenticates the session after async registry contact", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-release-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    project = join(dir, "project");
+  for (const path of [stateHome, agentDir, project])
+    mkdirSync(path, { mode: 0o700 });
+  const held = deferred();
+  let gateway: Awaited<ReturnType<typeof createGateway>> | undefined;
+  try {
+    gateway = await startGateway(dir, stateHome, agentDir);
+    const { headers } = await selectProject(gateway, project);
+    // Control: no hold, no rotation => 200.
+    releaseMocks.installation = () =>
+      Promise.resolve({ route: "npm" } as never);
+    releaseMocks.release = () => Promise.resolve({ version: "1.0.0" } as never);
+    const ok = await request(
+      gateway.endpoint,
+      "/workbench/v1/service/release",
+      {
+        headers,
+      },
+    );
+    expect(ok.status, ok.text).toBe(200);
+    expect(JSON.parse(ok.text)).toMatchObject({
+      kind: "release",
+      version: "1.0.0",
+    });
+    // Rotation case: held on the mocked installation, rotate mid-await.
+    releaseMocks.installation = () =>
+      held.promise.then(() => ({ route: "npm" }) as never);
+    const late = request(gateway.endpoint, "/workbench/v1/service/release", {
+      headers,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // Rotate the session while the route is awaiting registry contact.
+    gateway.access.rotate();
+    held.resolve();
+    const refused = await late;
+    expect(refused.status).toBe(401);
+    expect(JSON.parse(refused.text)).toMatchObject({
+      kind: "error",
+      error: { code: "unauthenticated" },
+    });
+  } finally {
+    held.resolve();
+    releaseMocks.installation = undefined;
+    releaseMocks.release = undefined;
     if (gateway) {
       gateway.stop();
       await vi.waitFor(() =>
