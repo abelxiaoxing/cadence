@@ -24,6 +24,7 @@ import type {
   Offer,
   Taken,
 } from "../src/service/workflows/types.ts";
+import type { WorkerRuntime } from "../src/worker-model.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
@@ -55,6 +56,10 @@ const seam = vi.hoisted(() => ({
   marked: new Map<string, string>(),
   /** Further paths a range between two commits changed. */
   changed: [] as string[],
+  /** The worktree whose non-forced checkouts fail; null when none do. */
+  detachFail: null as string | null,
+  /** Paths a range between two commits changed, by the range's tip. */
+  memberPaths: new Map<string, string[]>(),
 }));
 vi.mock("../src/service/workflow-git.ts", async (original) => ({
   ...(await original<object>()),
@@ -126,7 +131,8 @@ vi.mock("../src/service/workflow-git.ts", async (original) => ({
       scope.map((p) => [p, seam.trees.get(cwd)!.files.get(p) ?? null]),
     ),
   }),
-  committedPaths: async () => ["a.txt", ...seam.changed],
+  committedPaths: async (_cwd: string, _from: string, to: string) =>
+    seam.memberPaths.get(to) ?? ["a.txt", ...seam.changed],
   worktreeResidue: async () => [],
 }));
 vi.mock("../src/service/workflow-landing.ts", async (original) => ({
@@ -151,6 +157,8 @@ afterEach(() => {
   seam.unmerged = [];
   seam.marked.clear();
   seam.changed = [];
+  seam.detachFail = null;
+  seam.memberPaths.clear();
 });
 
 function latch() {
@@ -433,6 +441,13 @@ function fixture(
       // The candidate moves onto the branch's head; forced, an unfinished
       // merge there is given up.
       events.push(args.includes("--force") ? "discard" : "onto");
+      if (seam.detachFail === cwd && !args.includes("--force"))
+        return {
+          ...ok,
+          outcome: "unknown" as const,
+          closed: false,
+          exitCode: null,
+        };
       tree.head = args.at(-1)!;
       tree.dirty.clear();
       if (args.includes("--force")) {
@@ -1196,6 +1211,75 @@ it("uncommitted changes to other files do not stop a fast-forward; changes to th
   expect(seam.refs.get(BRANCH)).toBe(same.run.mergedCommit);
 });
 
+it("a group follower whose own commit carries none of the fused files is recorded as a plain fast-forward, without the leader's fused files or backup", async () => {
+  const first = fixture("zero-edit-learn");
+  const second = fixture("zero-edit-learn", {
+    queue: first.engine.merge.queue,
+    landings: first.engine.merge.landings,
+  });
+  const third = fixture("zero-edit-learn", {
+    queue: first.engine.merge.queue,
+    landings: first.engine.merge.landings,
+  });
+  const worktree = first.root,
+    backup = {
+      ref: `refs/cadence/wip-backup/${randomUUID()}`,
+      oid: "b".repeat(40),
+    },
+    own = "2".repeat(40),
+    secondCommit = "3".repeat(40),
+    thirdCommit = "4".repeat(40),
+    tip = "5".repeat(40);
+  // What each member's commit carries of the fused files.
+  seam.memberPaths.set(secondCommit, ["a.txt"]);
+  seam.memberPaths.set(thirdCommit, ["c.txt"]);
+  for (const f of [second, third]) seam.refs.set(f.d.taskBranch, f.base);
+  first.live.landing.together = {
+    members: [
+      {
+        live: first.live,
+        proposal: first.live.proposal!,
+        commit: own,
+        parent: first.base,
+        scope: ["a.txt"],
+      },
+      {
+        live: second.live,
+        proposal: second.live.proposal!,
+        commit: secondCommit,
+        parent: own,
+        scope: ["a.txt"],
+      },
+      {
+        live: third.live,
+        proposal: third.live.proposal!,
+        commit: thirdCommit,
+        parent: secondCommit,
+        scope: ["a.txt"],
+      },
+    ],
+    records: new Map(),
+  };
+  await (first.engine.lander as any).settleLanding(
+    first.live,
+    first.base,
+    tip,
+    ["a.txt", "b.txt"],
+    { mode: "wip", worktree, backup, fused: ["a.txt", "b.txt"] },
+  );
+  // The second's commit carries a.txt: it is recorded with its own fused
+  // file and the backup.
+  expect(second.d.integration.sync).toEqual({
+    mode: "wip",
+    worktree,
+    backup,
+    fused: ["a.txt"],
+  });
+  // The third's carries none of them: a plain fast-forward, with none of
+  // the leader's fused files or backup.
+  expect(third.d.integration.sync).toEqual({ mode: "fast-forward", worktree });
+});
+
 it("a delivery waiting behind another that is ready too is landed with it: one commit each, one verification, and each run's own record", async () => {
   const first = fixture("zero-edit-learn");
   const queue = first.engine.merge.queue;
@@ -1251,6 +1335,114 @@ it("a delivery waiting behind another that is ready too is landed with it: one c
     expect(seam.trees.get(f.d.worktreeRoot)!.head).toBe(commit);
     expect(f.d.cleanup.status).toBe("removed");
   }
+  expect(queue.busy).toBe(false);
+});
+
+it("a follower locked onto another runtime or model is not landed with the leader, and the first incompatible offer truncates the group", async () => {
+  const first = fixture("zero-edit-learn");
+  const queue = first.engine.merge.queue;
+  const second = fixture("zero-edit-learn", {
+    queue,
+    landings: first.engine.merge.landings,
+  });
+  const third = fixture("zero-edit-learn", {
+    queue,
+    landings: first.engine.merge.landings,
+  });
+  // The second is locked onto a runtime the leader is not; the third onto a
+  // model the second is not (on the second's runtime): each group truncates
+  // at its first incompatible offer, in arrival order.
+  const runtime = { projectTrusted: true } as WorkerRuntime;
+  (second.live as any).runtime = runtime;
+  (third.live as any).runtime = runtime;
+  third.live.execution.model = {
+    sourceSelectionId: "controlled",
+    provider: "controlled",
+    model: "controlled",
+    api: "openai-responses",
+    thinking: "low",
+  };
+  const ahead = await queue.enter(
+    laneKey("a".repeat(64), BRANCH),
+    randomUUID(),
+    queue.ticket(),
+    new AbortController().signal,
+  );
+  const a = first.execute();
+  await vi.waitFor(() => expect(ahead.waiting()).toBe(1));
+  const b = second.execute();
+  await vi.waitFor(() => expect(ahead.waiting()).toBe(2));
+  const c = third.execute();
+  await vi.waitFor(() => expect(ahead.waiting()).toBe(3));
+  ahead.release();
+  await Promise.all([a, b, c]);
+  // Nobody was landed with anybody: one landing each, in arrival order, no
+  // group record anywhere.
+  expect(first.events.filter((e) => e === "replay")).toHaveLength(0);
+  for (const f of [first, second, third]) {
+    expect(f.events.filter((e) => e.startsWith("land"))).toEqual(["land:ff"]);
+    expect(f.d.acceptance).not.toHaveProperty("group");
+    expect(f.d.candidate).toBe(f.run.mergedCommit);
+    expect(f.d.integration).toMatchObject({
+      status: "applied",
+      after: f.run.mergedCommit,
+    });
+  }
+  expect(seam.refs.get(BRANCH)).toBe(third.run.mergedCommit);
+  expect(queue.busy).toBe(false);
+});
+
+it("a group landing whose worktree cannot move back after the branch moved keeps the leader's landed record, not the pre-group one", async () => {
+  const first = fixture("zero-edit-learn");
+  const queue = first.engine.merge.queue;
+  const second = fixture("zero-edit-learn", {
+    queue,
+    landings: first.engine.merge.landings,
+  });
+  const ahead = await queue.enter(
+    laneKey("a".repeat(64), BRANCH),
+    randomUUID(),
+    queue.ticket(),
+    new AbortController().signal,
+  );
+  const a = first.execute();
+  await vi.waitFor(() => expect(ahead.waiting()).toBe(1));
+  const b = second.execute();
+  await vi.waitFor(() => expect(ahead.waiting()).toBe(2));
+  // The leader's worktree cannot be checked out of the group's tip once the
+  // branch has moved; the forced checkout the cleanup uses still can.
+  seam.detachFail = first.d.worktreeRoot;
+  ahead.release();
+  await expect(a).rejects.toThrow();
+  await b;
+  const own = first.run.mergedCommit,
+    tip = second.run.mergedCommit;
+  expect(own).not.toBe(tip);
+  expect(seam.refs.get(BRANCH)).toBe(tip);
+  // The leader's terminal state is the landed one, as if adopted: its own
+  // commit, its own group record, and the integration pointing at its own
+  // commit, not the group's tip.
+  expect(first.d.candidate).toBe(own);
+  expect(first.d.acceptance).toMatchObject({
+    candidate: own,
+    group: { run: first.run.id, tip },
+  });
+  expect(first.d.integration).toMatchObject({
+    status: "applied",
+    after: own,
+  });
+  expect(first.live.verification.accepted).toEqual({
+    candidate: own,
+    record: first.d.acceptance,
+  });
+  expect(seam.trees.get(first.d.worktreeRoot)!.head).toBe(own);
+  // The follower settled as landed on its own commit of the group.
+  expect(second.d.integration).toMatchObject({ status: "applied", after: tip });
+  expect(second.d.acceptance).toMatchObject({
+    candidate: tip,
+    group: { run: first.run.id, tip },
+  });
+  expect(seam.trees.get(second.d.worktreeRoot)!.head).toBe(tip);
   expect(queue.busy).toBe(false);
 });
 

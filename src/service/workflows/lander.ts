@@ -254,7 +254,8 @@ export class WorkflowLander {
 
   /** Those waiting behind this run that can land with it, in arrival order
    * and without a gap: accepted, built and set up exactly as this run is,
-   * and with no check set aside. The first that cannot ends the list. */
+   * locked onto the same model and runtime identity, and with no check set
+   * aside. The first that cannot ends the list. */
   private followers(live: Live, p: WorkflowProposal): Offer[] {
     const environment = (offerLive: Live, plan: WorkflowPlan) => {
       // Setup and build commands run relative to the conversation's directory;
@@ -271,10 +272,16 @@ export class WorkflowLander {
         plan.build ?? [],
       ]);
     };
+    // The identity the group's one verification and review run under: this
+    // run's locked model and runtime. A follower locked onto another would
+    // be checked and judged as something it is not.
+    const identity = (offerLive: Live) =>
+      canonicalJson([offerLive.execution.model, offerLive.runtime ?? null]);
     const waives = (run: WorkflowRun) =>
       (run.deviations ?? []).some((d) => d.waives.length);
     if (!live.landing.turn || waives(live.run)) return [];
     const mine = environment(live, p.plan);
+    const myIdentity = identity(live);
     const ready: Offer[] = [];
     for (const { offer } of live.landing.turn.offers()) {
       const view = offer.live.delivery?.view;
@@ -284,7 +291,8 @@ export class WorkflowLander {
         offer.live.landing.merging ||
         offer.live.abort.signal.aborted ||
         waives(offer.live.run) ||
-        environment(offer.live, offer.proposal.plan) !== mine
+        environment(offer.live, offer.proposal.plan) !== mine ||
+        identity(offer.live) !== myIdentity
       )
         break;
       ready.push(offer);
@@ -332,16 +340,24 @@ export class WorkflowLander {
       },
     ];
     /** This run's worktree and record are its own commit's again, with any
-     * untracked or ignored files created during speculation removed. */
+     * untracked or ignored files created during speculation removed. A
+     * landing that already moved the branch keeps what it recorded: only
+     * the worktree goes back, never the landed acceptance record. */
     const leave = async () => {
       if ((await gitHead(cwd)) !== own)
         await this.runner.gitStep(live, cwd, "own-commit", async (git) => {
           await git(["checkout", "--force", "--detach", own]);
         });
       await this.store.cleanAddedResidue(live, cwd, baselineResidue);
+      // update() clears the record: hold onto the one that stands.
+      const settled =
+        delivery.view.integration.status === "applied" &&
+        live.run.mergedCommit === own
+          ? delivery.view.acceptance
+          : alone;
       delivery.update(own);
       delivery.view.candidate = own;
-      delivery.view.acceptance = alone;
+      delivery.view.acceptance = settled;
       this.store.save(live);
     };
     try {
@@ -664,23 +680,25 @@ export class WorkflowLander {
       const landed = await this.landAccepted(live, p, groupScope);
       if (landed.kind === "landed") {
         // This run's own delivery is its own commit, not the group's last.
+        // The terminal state is persisted before the checkout moves back,
+        // so a checkout that fails or is interrupted after the branch moved
+        // leaves the record as it landed, not pointing at the group's tip.
         const own = members[0].commit;
-        if (own !== tip)
-          await this.runner.gitStep(live, cwd, "own-commit", async (git) => {
-            await git(["checkout", "--detach", own]);
-          });
+        const record = live.landing.together.records.get(live.run.id);
+        if (!record) throw new ContractError("stale");
         delivery.update(own);
         delivery.view.candidate = own;
-        delivery.view.acceptance =
-          live.landing.together.records.get(live.run.id) ?? null;
+        delivery.view.acceptance = record;
         delivery.view.integration.after = own;
-        live.verification.accepted = delivery.view.acceptance
-          ? { candidate: own, record: delivery.view.acceptance }
-          : live.verification.accepted;
+        live.verification.accepted = { candidate: own, record };
         live.notes.push(
           `Landed together with ${members.length - 1} other deliver${members.length === 2 ? "y" : "ies"} that became ready at the same time; the group was checked and reviewed once, as commit ${tip}.`,
         );
         this.store.save(live);
+        if (own !== tip)
+          await this.runner.gitStep(live, cwd, "own-commit", async (git) => {
+            await git(["checkout", "--detach", own]);
+          });
       }
       return landed;
     } finally {
@@ -1108,10 +1126,12 @@ export class WorkflowLander {
         const ownFused = (sync.fused ?? []).filter((path) =>
           ownPaths.includes(path),
         );
-        member.live.delivery.view.integration.sync = {
-          ...sync,
-          ...(ownFused.length ? { fused: ownFused } : {}),
-        };
+        // What was carried over is this follower's own: a follower whose
+        // commit carries none of the fused files fast-forwards plainly,
+        // without the leader's fused files or backup.
+        member.live.delivery.view.integration.sync = ownFused.length
+          ? { ...sync, fused: ownFused }
+          : { mode: "fast-forward", worktree: sync.worktree };
         if (ownFused.length && sync.backup && sync.worktree)
           member.live.notes.push(
             `${sync.worktree} had uncommitted changes to ${pathList(ownFused)} when this group landed; they were carried over onto the new commit. Earlier versions are in ${sync.backup.ref} (git stash apply --index ${sync.backup.ref}).`,
