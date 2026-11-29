@@ -28,7 +28,7 @@ const PLAN_CHECK = Type.Object({
   tier: Type.Optional(
     Type.Union([Type.Literal("fast"), Type.Literal("heavy")], {
       description:
-        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, build, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once. Never put a check that depends on Git-ignored build outputs or generated source files created only by a heavy check (such as bundle --check scripts or root tsc when sources import generated .ts modules) into fast; prefer build-independent fast unit tests (e.g. bun run test) for fast and full build+typecheck+verify gates for heavy.",
+        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, build, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once. Never put a check into fast if it requires Git-ignored build outputs or generated source files created only by a heavy check (including bundle --check scripts, root tsc importing generated .ts modules, or whole-repo test scripts whose suites import/spawn built bundles or dist/); in that case either run only genuinely build-independent targeted tests as fast, build in candidate setup, or declare the self-contained build+test verify gate alone.",
     }),
   ),
 });
@@ -282,7 +282,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   ),
   checks: Type.Array(PLAN_CHECK, {
     description:
-      "The real acceptance commands: at least one, at most 16. Inspect the actual script definition in package.json (or equivalent manifest) before naming a script so fast checks never invoke unbuilt-bundle freshness checks (--check) that depend on a heavy build/verify step. Prefer declared local scripts (e.g. bun run test, npm test) or installed binaries (node_modules/.bin/...) over package-downloading runners (bunx/npx/pnpm dlx) when policy.installs is false, and prefer the project's fast test script or verified existing paths rather than unverified test lists. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
+      "The real acceptance commands: at least one, at most 16. Inspect the actual script definitions in package.json (or equivalent manifest/verify script) before naming a script so fast checks never invoke unbuilt-bundle freshness checks (--check) or whole-repo test/typecheck suites that require bundles/dist built only by a heavy verify gate. Prefer declared local scripts (e.g. bun run ..., npm run ...) or installed binaries (node_modules/.bin/...) over package-downloading runners (bunx/npx/pnpm dlx) when policy.installs is false, and verify any explicit file path exists. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
   }),
   build: Type.Optional(
     Type.Array(BUILD, {
