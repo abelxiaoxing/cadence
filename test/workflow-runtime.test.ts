@@ -1005,3 +1005,62 @@ it.each(["partial", "blocked"] as const)(
     expect(result.outcome).toBe("completed");
   },
 );
+
+it("timed-out POSIX shell checks confirm ESRCH after SIGKILLing surviving process-group descendants, while refused signaling stays unsettled", async () => {
+  if (process.platform === "win32") return;
+  const dir = mkdtempSync(join(tmpdir(), "cadence-pgid-settle-"));
+  let settled: boolean | undefined;
+  // Direct sh exits on SIGTERM while background child (trapping TERM and
+  // closing inherited stdio so sh's close event fires immediately) stays in
+  // the same POSIX process group until post-close SIGKILL + ESRCH reaps it.
+  const script =
+    "trap '' TERM; sleep 60 >/dev/null 2>&1 & child=$!; trap 'exit 143' TERM; wait $child";
+  const res = await runProcess({
+    command: "/bin/sh",
+    args: ["-c", script],
+    cwd: dir,
+    signal: new AbortController().signal,
+    timeoutMs: 100,
+    onGroupSettled: (ok) => {
+      settled = ok;
+    },
+  });
+  expect(res.outcome).toBe("timeout");
+  expect(res.closed).toBe(true);
+  expect(settled).toBe(true);
+
+  // When maySignal refuses SIGKILL while a descendant remains in the PGID,
+  // groupSettled must conservatively stay false (we reap the descendant ourselves).
+  let refusedSettled: boolean | undefined;
+  let allowSignal = true;
+  const refused = await runProcess({
+    command: "/bin/sh",
+    args: ["-c", `echo $$; ${script}`],
+    cwd: dir,
+    signal: new AbortController().signal,
+    timeoutMs: 100,
+    maySignal: () => {
+      const ok = allowSignal;
+      // Allow initial SIGTERM so sh exits, then refuse post-close SIGKILL.
+      allowSignal = false;
+      return ok;
+    },
+    onGroupSettled: (ok) => {
+      refusedSettled = ok;
+    },
+  });
+  const spawnedPid = Number(refused.output.trim());
+  try {
+    expect(refused.outcome).toBe("timeout");
+    expect(refused.closed).toBe(true);
+    expect(refusedSettled).toBe(false);
+  } finally {
+    if (Number.isInteger(spawnedPid) && spawnedPid > 0) {
+      try {
+        process.kill(-spawnedPid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+});

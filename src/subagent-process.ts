@@ -323,92 +323,115 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         durationMs: Date.now() - started,
         stdin: "not-required",
       });
-      let groupSettled = false;
-      if (closed && launched && process.platform !== "win32" && child.pid) {
-        try {
-          process.kill(-child.pid, 0);
-          groupSettled = false;
-          // Direct child exited while descendants in its POSIX process group
-          // remained alive; clearTimeout(killTimer) cancelled the deferred
-          // SIGKILL, so terminate the remaining process group now while
-          // conservatively keeping groupSettled = false. Note that descendants
-          // calling setsid()/setpgid() leave this PGID and cannot be observed here.
-          if (
-            (stopping !== undefined ||
-              outcome === "timeout" ||
-              outcome === "canceled") &&
-            (!spec.maySignal || spec.maySignal())
-          ) {
-            try {
-              process.kill(-child.pid, "SIGKILL");
-            } catch {
-              /* Best-effort orphan cleanup; never implies settlement. */
-            }
-          }
-        } catch (error) {
-          groupSettled = (error as NodeJS.ErrnoException)?.code === "ESRCH";
-        }
-      }
-      spec.onGroupSettled?.(groupSettled);
-      spec.onNative?.(
-        {
+      const complete = (groupSettled: boolean) => {
+        spec.onGroupSettled?.(groupSettled);
+        spec.onNative?.(
+          {
+            ...(stopCause ? { stop: stopCause } : {}),
+            outcome,
+            closure: closed
+              ? launched
+                ? "direct-child-closed"
+                : "not-launched"
+              : "unconfirmed",
+            exitCode: launched ? exitCode : null,
+            signal: launched ? signal : null,
+            durationMs: Date.now() - started,
+            stdin,
+            final: capture?.selected ? "valid" : "missing",
+            // A nonzero close may be a provider/protocol failure despite clean
+            // SDK teardown. Do not invent a particular cleanup failure from it.
+            cleanup: closed && exitCode === 0 ? "settled" : "unconfirmed",
+            capture: capture?.coverage ?? {
+              observed: "incomplete",
+              source: "unavailable",
+              redacted: false,
+              omissions: ["gap"],
+            },
+          },
+          capture,
+        );
+        // Sanitize complete bounded text before clipping, including secrets that
+        // straddle the presentation limit. Flag clipping independently of native
+        // failure: exit zero and omitted diagnostic bytes can coexist.
+        const safeText = clean(
+          outcome === "completed" && spec.protocol
+            ? (final ?? "")
+            : `${outcome === "timeout" ? `timeout: explicit command deadline ${spec.timeoutMs}ms reached` : outcome}${closed ? "; direct child closed; descendant closure was not verified (not evidence of a surviving process)" : "; stop unconfirmed; coordination lock retained"}`,
+          Number.MAX_SAFE_INTEGER,
+        );
+        const safeOutput = clean(output, Number.MAX_SAFE_INTEGER);
+        const outputBytes = spec.retainOutput ? 256 * 1024 : 65536;
+        resolve({
           ...(stopCause ? { stop: stopCause } : {}),
           outcome,
-          closure: closed
-            ? launched
-              ? "direct-child-closed"
-              : "not-launched"
-            : "unconfirmed",
-          exitCode: launched ? exitCode : null,
-          signal: launched ? signal : null,
+          closed,
+          exitCode,
+          signal,
           durationMs: Date.now() - started,
-          stdin,
-          final: capture?.selected ? "valid" : "missing",
-          // A nonzero close may be a provider/protocol failure despite clean
-          // SDK teardown. Do not invent a particular cleanup failure from it.
-          cleanup: closed && exitCode === 0 ? "settled" : "unconfirmed",
-          capture: capture?.coverage ?? {
-            observed: "incomplete",
-            source: "unavailable",
-            redacted: false,
-            omissions: ["gap"],
-          },
-        },
-        capture,
-      );
-      // Sanitize complete bounded text before clipping, including secrets that
-      // straddle the presentation limit. Flag clipping independently of native
-      // failure: exit zero and omitted diagnostic bytes can coexist.
-      const safeText = clean(
-        outcome === "completed" && spec.protocol
-          ? (final ?? "")
-          : `${outcome === "timeout" ? `timeout: explicit command deadline ${spec.timeoutMs}ms reached` : outcome}${closed ? "; direct child closed; descendant closure was not verified (not evidence of a surviving process)" : "; stop unconfirmed; coordination lock retained"}`,
-        Number.MAX_SAFE_INTEGER,
-      );
-      const safeOutput = clean(output, Number.MAX_SAFE_INTEGER);
-      const outputBytes = spec.retainOutput ? 256 * 1024 : 65536;
-      resolve({
-        ...(stopCause ? { stop: stopCause } : {}),
-        outcome,
-        closed,
-        exitCode,
-        signal,
-        durationMs: Date.now() - started,
-        text: diagnosticText(safeText, 16384),
-        output: diagnosticText(safeOutput, outputBytes),
-        truncated:
-          truncated ||
-          Buffer.byteLength(safeText) > 16384 ||
-          Buffer.byteLength(safeOutput) > outputBytes,
-      });
-      if (!closed) {
-        child.unref();
-        child.stdout.destroy();
-        child.stderr.destroy();
-        child.stdin?.destroy();
-        (child.stdio?.[3] as Writable | undefined)?.destroy();
-        if (child.connected) child.disconnect();
+          text: diagnosticText(safeText, 16384),
+          output: diagnosticText(safeOutput, outputBytes),
+          truncated:
+            truncated ||
+            Buffer.byteLength(safeText) > 16384 ||
+            Buffer.byteLength(safeOutput) > outputBytes,
+        });
+        if (!closed) {
+          child.unref();
+          child.stdout.destroy();
+          child.stderr.destroy();
+          child.stdin?.destroy();
+          (child.stdio?.[3] as Writable | undefined)?.destroy();
+          if (child.connected) child.disconnect();
+        }
+      };
+      if (!(closed && launched && process.platform !== "win32" && child.pid)) {
+        complete(false);
+        return;
       }
+      const pgid = child.pid;
+      const probeGroupSettled = (): boolean => {
+        try {
+          process.kill(-pgid, 0);
+          return false;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException)?.code === "ESRCH";
+        }
+      };
+      if (probeGroupSettled()) {
+        complete(true);
+        return;
+      }
+      // Direct child exited while descendants in its POSIX process group
+      // remained alive; clearTimeout(killTimer) cancelled the deferred SIGKILL,
+      // so SIGKILL the remaining process group and briefly poll for genuine
+      // kernel ESRCH before settling. Descendants that called setsid()/setpgid()
+      // leave this PGID and cannot be observed here.
+      if (
+        (stopping !== undefined ||
+          outcome === "timeout" ||
+          outcome === "canceled") &&
+        (!spec.maySignal || spec.maySignal())
+      ) {
+        try {
+          process.kill(-pgid, "SIGKILL");
+        } catch {
+          /* Best-effort orphan cleanup; never implies settlement without ESRCH. */
+        }
+        if (probeGroupSettled()) {
+          complete(true);
+          return;
+        }
+        const deadline = Date.now() + 500;
+        const poll = () => {
+          if (probeGroupSettled()) return complete(true);
+          if (Date.now() >= deadline) return complete(false);
+          setTimeout(poll, 20);
+        };
+        setTimeout(poll, 20);
+        return;
+      }
+      complete(false);
     };
     const signalChild = (signal: NodeJS.Signals) => {
       try {
