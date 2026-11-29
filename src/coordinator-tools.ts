@@ -28,7 +28,7 @@ const PLAN_CHECK = Type.Object({
   tier: Type.Optional(
     Type.Union([Type.Literal("fast"), Type.Literal("heavy")], {
       description:
-        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, build, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once. Never put a check that depends on Git-ignored build outputs generated only by a heavy check (such as bundle --check scripts) into fast.",
+        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, build, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once. Never put a check that depends on Git-ignored build outputs or generated source files created only by a heavy check (such as bundle --check scripts or root tsc when sources import generated .ts modules) into fast; prefer build-independent fast unit tests (e.g. bun run test) for fast and full build+typecheck+verify gates for heavy.",
     }),
   ),
 });

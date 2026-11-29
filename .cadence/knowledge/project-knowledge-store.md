@@ -20,8 +20,8 @@ Anchors: `src/service/project-knowledge.ts#KNOWLEDGE_LIMITS`, `src/service/knowl
 
 ### Route-table-guided context focus
 
-When `.cadence/project.md` exists and at least one routed card, named document or recorded investigation loaded, `projectKnowledge` keeps context focused on the route table, explicit reads, matched routes, `AGENTS.md`, scoped `*/AGENTS.md` and directly written Markdown files instead of padding remaining headroom with speculative directory scans or link-crawled manuals.
-Unrouted repositories and Stage 1 research with no matched route still run full discovery.
+When `.cadence/project.md` exists and at least one routed card, named document or recorded investigation loaded, `projectKnowledge` keeps context focused on the route table, explicit reads, matched routes, `AGENTS.md`, scoped `*/AGENTS.md` and directly written Markdown files instead of speculative directory scans or link-crawled manuals.
+Secondary routed cards cap at `KNOWLEDGE_LIMITS.sourceBytes` and `AGENTS.md` instructions reserve budget alongside private investigations so multi-route assignments never crowd out house rules; unrouted repos still run full discovery.
 
 Anchors: `src/service/project-knowledge.ts#projectKnowledge`, `test/project-knowledge.test.ts`
 

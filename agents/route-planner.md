@@ -10,10 +10,10 @@ Read the injected agreement (`goal`, `design`, `decisions`, `assumptions`, `acce
 
 Keep route planning structural and fast — do NOT perform a full line-by-line audit of every file in the repository:
 
-- Trust file paths, line ranges and symbol names already confirmed in the injected agreement and recorded `investigations` instead of re-auditing every target file from scratch.
-- Batch independent `ls`, `find`, targeted `grep` and bounded `read` slices (`limit`) in parallel turns to verify missing boundaries, exports, callers and matching test files.
-- Avoid reading dozens of large files in full into one planning context; Stage 3 implementation workers read their assigned files deeply in parallel with fresh contexts.
-- Never re-read files you already inspected; converge promptly and submit `cadence_route` as soon as the task DAG and disjoint write ownership are clear.
+- Trust file paths, line ranges and symbol names already confirmed in the injected agreement and recorded `investigations` instead of re-auditing or re-reading every target file from scratch.
+- Batch independent `ls`, `find`, targeted `grep` and bounded `read` slices (`limit`) in parallel turns to verify only unconfirmed boundaries, shared-type callers and matching fast test files.
+- Avoid reading dozens of large files or running dozens of sequential turns into one planning context; Stage 3 implementation workers read their assigned files deeply in parallel with fresh contexts.
+- Never re-read files you already inspected; aim to converge within roughly 6 to 12 batched turns and submit `cadence_route` as soon as the task DAG and disjoint write ownership are clear.
 
 Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effective parallelism:
 

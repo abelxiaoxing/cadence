@@ -270,6 +270,7 @@ export function projectKnowledge(
     section: string | null,
     reason: string,
     allowSource = false,
+    limitOverride?: number,
   ) => {
     const isMarkdown = markdown(path);
     const file = isMarkdown
@@ -278,9 +279,11 @@ export function projectKnowledge(
         ? readSourceKnowledgeFile(root, path)
         : null;
     const label = section ? `${path}#${section}` : path;
-    const limit = isMarkdown
-      ? KNOWLEDGE_LIMITS.namedBytes
-      : KNOWLEDGE_LIMITS.sourceReadBytes;
+    const limit =
+      limitOverride ??
+      (isMarkdown
+        ? KNOWLEDGE_LIMITS.namedBytes
+        : KNOWLEDGE_LIMITS.sourceReadBytes);
     if (!file) return lead(label, reason, null);
     if (section === null)
       return lead(label, reason, file.body, file.truncated, true, limit);
@@ -333,6 +336,13 @@ export function projectKnowledge(
         route.target,
         route.section,
         `Routed for ${route.patterns.join(", ")}${route.summary ? `: ${route.summary}` : ""}`,
+        false,
+        // Give the highest-specificity primary route a full topic allowance and
+        // cap secondary/broader routes to sourceBytes so broad directory cards
+        // never crowd out project-wide AGENTS.md instructions.
+        routed.length === 1
+          ? KNOWLEDGE_LIMITS.namedBytes
+          : KNOWLEDGE_LIMITS.sourceBytes,
       );
     }
   for (const reading of namedSourceReads)
@@ -427,6 +437,7 @@ export function projectKnowledge(
     score: number;
     limit: number;
     workspace: boolean;
+    instruction: boolean;
   })[] = leading.map((row, index) => {
     const body = sanitizeText(row.body, secrets);
     return {
@@ -439,6 +450,7 @@ export function projectKnowledge(
       score: 1_000_000 - index,
       limit: row.limit,
       workspace: row.workspace,
+      instruction: false,
     };
   });
   const included = new Set(leading.map((row) => row.path.split("#")[0]));
@@ -508,6 +520,7 @@ export function projectKnowledge(
       score,
       limit: KNOWLEDGE_LIMITS.sourceBytes,
       workspace: true,
+      instruction: priority >= 950,
     });
   }
   rows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
@@ -537,12 +550,26 @@ export function projectKnowledge(
     0,
   );
   // Reserve space for private non-workspace entries (e.g. recorded
-  // investigations) so workspace docs the worker can read directly never
-  // crowd them out.
+  // investigations) and project-wide AGENTS.md instructions so multiple routed
+  // cards never crowd them out.
   let remainingExtraRows = extraRows.length;
   const extraReserve = Math.min(
     extraDesired,
     Math.max(0, Math.floor(excerptBudget * 0.6)),
+  );
+  const instructionRows = rows.filter((row) => row.instruction);
+  const instructionsDesired = instructionRows.reduce(
+    (sum, row) =>
+      sum +
+      Math.min(row.limit, Buffer.byteLength(row.excerpt)) +
+      Buffer.byteLength(heading({ ...row, truncated: true })) +
+      2,
+    0,
+  );
+  let remainingInstructionRows = instructionRows.length;
+  const instructionsReserve = Math.min(
+    instructionsDesired,
+    Math.max(0, Math.floor(excerptBudget * 0.2)),
   );
   let used = Buffer.byteLength(prefix);
   for (const row of rows) {
@@ -561,14 +588,21 @@ export function projectKnowledge(
           : available;
       allowance = Math.min(row.limit, available, Math.max(0, share));
       remainingExtraRows--;
+    } else if (row.instruction) {
+      const hold = remainingExtraRows > 0 ? extraReserve : 0;
+      allowance = Math.min(row.limit, excerptBudget - used - hold - overhead);
+      remainingInstructionRows--;
     } else {
       const hold =
-        remainingExtraRows > 0 && row.path !== KNOWLEDGE_STORE.index
-          ? extraReserve
+        row.path !== KNOWLEDGE_STORE.index
+          ? (remainingExtraRows > 0 ? extraReserve : 0) +
+            (remainingInstructionRows > 0 ? instructionsReserve : 0)
           : 0;
       allowance = Math.min(row.limit, excerptBudget - used - hold - overhead);
     }
-    if (allowance < 128) {
+    if (
+      allowance < Math.min(128, Math.max(1, Buffer.byteLength(row.excerpt)))
+    ) {
       // A named source that does not fit keeps its reason, so the reader
       // knows what it is for before deciding to open it. Private non-workspace
       // entries (recorded investigations) are never labelled "load on demand"

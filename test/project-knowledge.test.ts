@@ -394,3 +394,48 @@ it("route-table-guided launches skip speculative scanned and link-crawled manual
     "docs/scanned-noise.md",
   );
 });
+
+it("multiple large routed cards never crowd out AGENTS.md and secondary routes stay capped to sourceBytes", () => {
+  const { root, put } = fixture();
+  put(
+    ".cadence/project.md",
+    [
+      "# Project",
+      "",
+      "## Routes",
+      "",
+      "- `src/service/a.ts` -> `.cadence/knowledge/a.md` — primary route A",
+      "- `src/service/b.ts` -> `.cadence/knowledge/b.md` — secondary route B",
+      "- `src/service/c.ts` -> `.cadence/knowledge/c.md` — secondary route C",
+      "- `src/service/` -> `.cadence/knowledge/broad.md` — broad catch-all route",
+      "",
+    ].join("\n"),
+  );
+  for (const name of ["a", "b", "c", "broad"])
+    put(
+      `.cadence/knowledge/${name}.md`,
+      `# Card ${name}\n\n${`Detail for ${name} `.repeat(500)}\n`,
+    );
+  put(
+    "AGENTS.md",
+    "# House Rules\n\nAlways exclude slow tests with --tags-filter=!slow.\n",
+  );
+
+  const ctx = projectKnowledge(
+    root,
+    "fix service a b c",
+    ["src/service/a.ts", "src/service/b.ts", "src/service/c.ts"],
+    [],
+    20 * 1024,
+  );
+  const paths = ctx.sources.map((s) => s.path);
+  expect(paths).toContain("AGENTS.md");
+  expect(ctx.text).toContain("--tags-filter=!slow");
+  const secondary = ctx.sources.find(
+    (s) => s.path === ".cadence/knowledge/b.md",
+  );
+  expect(secondary).toBeDefined();
+  expect(Buffer.byteLength(secondary!.excerpt, "utf8")).toBeLessThanOrEqual(
+    4096,
+  );
+});
