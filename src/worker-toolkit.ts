@@ -713,7 +713,7 @@ export const REVIEW_PARAMETERS = Type.Object(
         {
           maxItems: SUBMISSION_LIMITS.reviewIssues,
           description:
-            "Blocking agreement violations only. Must be empty when approved is true.",
+            "Blocking agreement violations only. Required and non-empty with unique ids when approved is false; must be empty when approved is true.",
         },
       ),
     ),
@@ -1113,6 +1113,7 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
       "review.blockingIssues",
       `at most ${SUBMISSION_LIMITS.reviewIssues} issues`,
     );
+  const seenIds = new Map<string, number>();
   const blockingIssues = rawIssues.map((entry, i) => {
     const label = `review.blockingIssues[${i}]`;
     if (!isRecord(entry)) throw shapeError(label, "expected an object");
@@ -1126,6 +1127,13 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
       "writes",
     ]);
     const id = checkTaskId(entry.id, `${label}.id`);
+    const first = seenIds.get(id);
+    if (first !== undefined)
+      throw shapeError(
+        `${label}.id`,
+        `duplicates review.blockingIssues[${first}].id ("${id}"); every blocking issue must have a unique id`,
+      );
+    seenIds.set(id, i);
     const evidence = boundedText(
       entry.evidence,
       `${label}.evidence`,
@@ -1189,6 +1197,11 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
     throw shapeError(
       "review.approved",
       "cannot be true while blockingIssues is non-empty; set approved to false or remove non-blocking items",
+    );
+  if (!normalized.approved && blockingIssues.length === 0)
+    throw shapeError(
+      "review.blockingIssues",
+      "must list at least one concrete blocking issue when approved is false; set approved to true if no blocking issue remains",
     );
   let closedFamilies: string[] | undefined;
   if (normalized.closedFamilies !== undefined) {

@@ -494,6 +494,43 @@ it("cadence_review validates bounds, strips optional nulls/blanks, rejects contr
     }),
   ).rejects.toThrow(/review\.approved/);
 
+  // Rejecting verdict without any blocking issue is refused in-session on review.blockingIssues.
+  await expect(
+    review.execute("c-empty-reject", {
+      approved: false,
+      summary: "Broken without specifics",
+      blockingIssues: [],
+    }),
+  ).rejects.toThrow(/review\.blockingIssues/);
+  await expect(
+    review.execute("c-omitted-reject", {
+      approved: false,
+      summary: "Broken with omitted issues",
+    }),
+  ).rejects.toThrow(/review\.blockingIssues/);
+
+  // Duplicate blockingIssues[i].id is refused in-session naming the earlier index.
+  await expect(
+    review.execute("c-dup-id", {
+      approved: false,
+      summary: "Duplicate blocker IDs",
+      blockingIssues: [
+        {
+          id: "same-id",
+          evidence: "src/a.ts:1 fails",
+          verify: "check a",
+          writes: ["src/a.ts"],
+        },
+        {
+          id: "same-id",
+          evidence: "src/b.ts:2 fails",
+          verify: "check b",
+          writes: ["src/b.ts"],
+        },
+      ],
+    }),
+  ).rejects.toThrow(/review\.blockingIssues\[1\]\.id.*blockingIssues\[0\]\.id/);
+
   // Survives capture sanitization through WorkflowTranscript.submission("cadence_review").
   const envelope = [
     ...sanitizedJsonChunks(

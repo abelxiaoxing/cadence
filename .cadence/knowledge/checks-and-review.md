@@ -43,9 +43,8 @@ Source: internalized from engineering/checks-review.md, 2026-11-22
 
 Kind: contract
 
-Why: Diagnosis submits through `cadence_recovery`, route planning through `cadence_route`; `WorkflowTranscript.submission(tool)` retains the latest successful tool result beyond transcript bounds, and the step text is that object.
-`decodeRecoveryDecision` and `decodeRoutePlan` parse exactly one complete object with `parseWireJson` (prose, fences, arrays, duplicate keys and unknown fields are refused, never salvaged), keep exact failed-step identity for `evidence`, and return field-specific objections; a missing submission is the objection.
-Unchanged evidence with an identical approach still escalates `repair` -> `replan` -> `deviate`.
+Why: Diagnosis submits through `cadence_recovery`, route planning through `cadence_route`, and review through `cadence_review` (which refuses rejecting verdicts with empty `blockingIssues` or duplicate issue IDs); `WorkflowTranscript.submission(tool)` retains the latest successful tool result beyond transcript bounds.
+`decodeRecoveryDecision` and `decodeRoutePlan` enforce closed objects via `parseWireJson`; `RecoveryKernel` validates `record()` atomically inside its bounded objection loop, and `ReviewLedger` counts `replanRoutes` only for non-promoted `replan` batches while clearing `pendingReviewFamilies` on verification re-entry.
 
 Anchors: `src/service/workflow-controller.ts#decodeRecoveryDecision`, `src/service/workflow-report.ts#WorkflowTranscript`, `test/workflow-controller.test.ts`, `test/workflow-revision.test.ts`, `test/worker-structure.test.mjs`
 

@@ -243,6 +243,7 @@ export class WorkflowLander {
     live.run.mergedCommit = carried.commit;
     live.verification.accepted = {
       candidate: carried.commit,
+      base: carried.parent,
       record: carried.acceptance,
     };
     const group = carried.acceptance.group;
@@ -690,7 +691,11 @@ export class WorkflowLander {
         delivery.view.candidate = own;
         delivery.view.acceptance = record;
         delivery.view.integration.after = own;
-        live.verification.accepted = { candidate: own, record };
+        live.verification.accepted = {
+          candidate: own,
+          base: members[0].parent,
+          record,
+        };
         live.notes.push(
           `Landed together with ${members.length - 1} other deliver${members.length === 2 ? "y" : "ies"} that became ready at the same time; the group was checked and reviewed once, as commit ${tip}.`,
         );
@@ -758,6 +763,7 @@ export class WorkflowLander {
       (git) =>
         delivery.retainOnBranch(
           accepted.candidate,
+          accepted.base,
           accepted.record,
           reason,
           git,
@@ -765,7 +771,7 @@ export class WorkflowLander {
     );
     for (const path of await committedPaths(
       integration,
-      delivery.candidateBase(),
+      accepted.base,
       accepted.candidate,
     ))
       live.delivered.add(path);

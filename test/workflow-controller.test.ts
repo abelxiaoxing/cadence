@@ -1114,7 +1114,7 @@ it("AssignmentRunner skips redundant continueWork after repairing a postCheck fa
 });
 
 it("VerificationGate calls onRepairBatchComplete only after every work item in a multi-item batch completes", async () => {
-  const completedBatches: string[] = [];
+  const completedBatches: [RecoveryLevel, boolean][] = [];
   let executed = 0;
   let gateCalls = 0;
   const f = fixture({
@@ -1132,8 +1132,8 @@ it("VerificationGate calls onRepairBatchComplete only after every work item in a
       if (work.title === "step-2" && executed === 2)
         throw new AttemptFailure("step-2 interrupted", ["r2"]);
     },
-    onRepairBatchComplete: (level) => {
-      completedBatches.push(level);
+    onRepairBatchComplete: (level, architecturalReplan) => {
+      completedBatches.push([level, architecturalReplan]);
     },
   });
   await f.controller.verify("verification", async () => {
@@ -1141,7 +1141,7 @@ it("VerificationGate calls onRepairBatchComplete only after every work item in a
     if (gateCalls === 1) throw new AttemptFailure("review failed", ["rev-1"]);
   });
   // First batch failed at step-2, so onRepairBatchComplete fired ONLY once the full replacement batch finished.
-  expect(completedBatches).toEqual(["replan"]);
+  expect(completedBatches).toEqual([["replan", true]]);
 });
 
 it("decodeRecoveryDecision names evidence field violations instead of misreporting valid JSON as malformed", () => {
@@ -1264,4 +1264,108 @@ it("workflowResult and workflowResultDetail preserve JSON validity when structur
     tasks: { id: string; instructions: string }[];
   };
   expect(parsedAgain).toEqual(parsedStored);
+});
+
+it("AssignmentRunner and VerificationGate retry InvalidDecision from record() without poisoning tried or revision, and fall back from direct shortcuts", async () => {
+  // (a) AssignmentRunner: record() refuses direct PartialAssignment once, then refuses diagnosed scope race once, then succeeds.
+  const assignRevisions: number[] = [];
+  const assignObjections: (string | undefined)[] = [];
+  let recordAttempt = 0;
+  const assignPorts: RecoveryPorts = {
+    assertRunning: () => {},
+    observe: async () => "obs-a",
+    diagnose: vi.fn(async (_failure, _prev, _floor, objection) => {
+      assignObjections.push(objection);
+      return {
+        ...decision("Recovered after record refusal"),
+        level: "repair" as const,
+        work: [
+          { title: "Fix A", instructions: "Finish A", writes: ["src/a.ts"] },
+        ],
+        completesStage: true,
+      };
+    }),
+    record: vi.fn((rec) => {
+      recordAttempt++;
+      if (recordAttempt === 1)
+        throw new InvalidDecision("Direct shortcut scope race");
+      if (recordAttempt === 2)
+        throw new InvalidDecision("Sibling claimed path before recording");
+      assignRevisions.push(rec.revision);
+      return rec.revision;
+    }),
+    execute: vi.fn(async () => {}),
+  };
+  const runner = new AssignmentRunner(assignPorts);
+  await runner.run("task-a", {
+    initial: async () => {
+      throw new PartialAssignment("step-1", "Half done", "partial-a");
+    },
+    continueWork: async () => {},
+    scope: () => ["src/a.ts"],
+  });
+  expect(assignObjections).toEqual([
+    "Direct shortcut scope race",
+    "Sibling claimed path before recording",
+  ]);
+  expect(assignRevisions).toEqual([1]);
+  expect(assignPorts.execute).toHaveBeenCalledTimes(1);
+
+  // (b) VerificationGate: record() refuses DirectCheckRepair once -> falls back to diagnose with objection, then succeeds at revision 1.
+  const gateRevisions: number[] = [];
+  const gateObjections: (string | undefined)[] = [];
+  let gateRecordAttempt = 0;
+  let gateRuns = 0;
+  const gateBatches: [RecoveryLevel, boolean][] = [];
+  const gatePorts: RecoveryPorts = {
+    assertRunning: () => {},
+    observe: async () => `obs-g-${gateRuns}`,
+    diagnose: vi.fn(async (_failure, _prev, _floor, objection) => {
+      gateObjections.push(objection);
+      return {
+        ...decision("Auto-promoted scope fix"),
+        level: "replan" as const,
+        promoted: true,
+        scope: ["src/extra.ts"],
+        work: [
+          {
+            title: "Fix extra",
+            instructions: "Edit extra",
+            writes: ["src/extra.ts"],
+          },
+        ],
+      };
+    }),
+    record: vi.fn((rec) => {
+      gateRecordAttempt++;
+      if (gateRecordAttempt === 1)
+        throw new InvalidDecision("Scope ceiling exceeded on direct check");
+      gateRevisions.push(rec.revision);
+      return rec.revision;
+    }),
+    execute: vi.fn(async () => {}),
+    onRepairBatchComplete: (level, architecturalReplan) => {
+      gateBatches.push([level, architecturalReplan]);
+    },
+  };
+  const gate = new VerificationGate(gatePorts);
+  await gate.verify("verification", async () => {
+    gateRuns++;
+    if (gateRuns === 1) {
+      const direct = DirectCheckRepair.from(
+        "unit",
+        "check failed",
+        ["check-1"],
+        "check:unit",
+        ["src/a.ts"],
+        [],
+      );
+      if (!direct) throw new Error("expected DirectCheckRepair");
+      throw direct;
+    }
+  });
+  expect(gateObjections).toEqual(["Scope ceiling exceeded on direct check"]);
+  expect(gateRevisions).toEqual([1]);
+  // Auto-promoted scope decision reports architecturalReplan = false.
+  expect(gateBatches).toEqual([["replan", false]]);
 });

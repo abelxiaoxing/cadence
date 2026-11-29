@@ -21,7 +21,10 @@ import {
 import { HostCapacity } from "../src/service/host-capacity.ts";
 import { MergeQueue } from "../src/service/merge-queue.ts";
 import { RunEnvironment } from "../src/service/run-environment.ts";
-import { AttemptFailure } from "../src/service/workflow-controller.ts";
+import {
+  AttemptFailure,
+  type RecoveryPorts,
+} from "../src/service/workflow-controller.ts";
 import { deliveryObservation } from "../src/service/workflow-delivery.ts";
 import * as workflowGit from "../src/service/workflow-git.ts";
 import { WorkflowRunner } from "../src/service/workflows/runner.ts";
@@ -1377,4 +1380,72 @@ it("outsideScopeGuidance distinguishes integration worktree adoption from detach
   expect(outsideScopeGuidance(true)).toContain(
     "owned by no running or completed sibling",
   );
+});
+
+it("recoveryPorts.record validates scope-limit overflow before writing revision files or mutating live.run.revision", async () => {
+  const { store, runner, verifier, live, proposal } = fixture();
+  const written: string[] = [];
+  const origWrite = store.write.bind(store);
+  store.write = ((path: string, data: unknown, prev?: unknown) => {
+    written.push(path);
+    return origWrite(path, data, prev as never);
+  }) as typeof store.write;
+  live.run.revision = 0;
+  live.run.scope = Array.from({ length: 1023 }, (_, i) => `p/f${i}.ts`);
+  runner.step(live, "check-1", "check");
+  const stepId = live.run.steps[0].id;
+  runner.evidence = () => "check failed";
+  runner.worker = async () => ({
+    result: {
+      ...success,
+      outcome: "completed" as const,
+      text: JSON.stringify({
+        action: "continue",
+        level: "replan",
+        cause: "Add one path",
+        evidence: [stepId],
+        strategy: "Add src/new.ts",
+        scope: ["src/new.ts"],
+        work: [
+          {
+            title: "Edit new",
+            instructions: "Update src/new.ts",
+            writes: ["src/new.ts"],
+          },
+        ],
+      }),
+    },
+    step: { id: "diag-1" } as never,
+    report: null,
+  });
+  const ports = (
+    verifier as unknown as {
+      recoveryPorts: (
+        l: Live,
+        cwd: string,
+        p: WorkflowProposal,
+      ) => RecoveryPorts;
+    }
+  ).recoveryPorts(live, store.cwd, proposal);
+  const dec = await ports.diagnose(
+    new AttemptFailure("failed", [stepId]),
+    undefined,
+    "repair",
+  );
+  // Concurrent growth fills live.run.scope to 1024 between diagnose() and record().
+  live.run.scope = [...live.run.scope, "p/concurrent.ts"];
+  const beforeScope = [...live.run.scope];
+  written.length = 0;
+  expect(() =>
+    ports.record({
+      revision: 1,
+      stage: "verification",
+      observation: "obs",
+      failure: "failed",
+      decision: dec,
+    }),
+  ).toThrow(/1024-entry limit/);
+  expect(written.filter((p) => p.includes("revisions/"))).toEqual([]);
+  expect(live.run.revision).toBe(0);
+  expect(live.run.scope).toEqual(beforeScope);
 });

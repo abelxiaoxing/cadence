@@ -13,6 +13,7 @@ import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import { ContractError } from "../src/service/contracts/core.ts";
 import {
   WORKFLOW_LIMITS,
+  type WorkflowStep,
   workflowContext,
   workflowPlanInput,
 } from "../src/service/contracts/workflow.ts";
@@ -752,3 +753,139 @@ it.each([
     }
   },
 );
+
+it("worker finally closes early failures without persisting running+settledAt and never masks try errors when store.save throws", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "worker-finally-"));
+  const snapshots: { status: string; settledAt: number | null }[] = [];
+  const makeFixture = (options: {
+    failSaveAfter?: number;
+    failLaunch?: Error;
+  }) => {
+    const version = {
+      epoch: randomUUID(),
+      accessGeneration: 1,
+      configRev: 1,
+      catalogId: randomUUID(),
+    };
+    const live = {
+      run: {
+        id: randomUUID(),
+        epoch: version.epoch,
+        goal: "Test finally safety",
+        status: "running",
+        phase: "implementing",
+        steps: [] as WorkflowStep[],
+        notice: "",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      execution: {
+        version,
+        model: {
+          sourceSelectionId: randomUUID(),
+          provider: "fixture",
+          model: "fixed",
+          api: "openai-completions" as const,
+          thinking: "off" as const,
+        },
+      },
+      runtime: fixtureRuntime(),
+      abort: new AbortController(),
+      delivered: new Set<string>(),
+      notes: [],
+      ...livePhases(),
+    };
+    let saveCalls = 0;
+    const { store, research, runner } = createWorkflowStack({
+      cwd,
+      root: cwd,
+      o: {
+        secrets: () => [],
+        owner: {
+          state: "idle",
+          lease: { assert() {} },
+          quarantine() {},
+          trackConversationProcess: (p: Promise<unknown>) => {
+            void p.catch(() => {});
+          },
+        },
+        models: {
+          workerSettings: () => fixtureRuntime(),
+          assertCurrent() {},
+          prepareTracked: () => ({
+            result: Promise.resolve(
+              options.failLaunch
+                ? { status: "refused" as const }
+                : { status: "prepared" as const, prepared: {} },
+            ),
+            settled: Promise.resolve(),
+          }),
+        },
+      },
+    });
+    store.assertRunning = () => {};
+    store.executionCwd = () => cwd;
+    research.reader = async () => ({
+      writes: [],
+      named: { reads: [], extra: [] },
+    });
+    store.write = () => ({}) as never;
+    store.save = (target: Live) => {
+      saveCalls++;
+      const s = target.run.steps[0];
+      if (s)
+        snapshots.push({
+          status: s.status,
+          settledAt: s.timing?.settledAt ?? null,
+        });
+      if (
+        options.failSaveAfter !== undefined &&
+        saveCalls > options.failSaveAfter
+      )
+        throw new Error("storage save failed in finally");
+    };
+    return { live, runner, version };
+  };
+  try {
+    // (a) Early failure before finishStep (auth-unavailable): no intermediate running + settledAt!=null snapshot.
+    const a = makeFixture({ failLaunch: new Error("auth failed") });
+    await expect(
+      a.runner.worker(
+        a.live as unknown as Live,
+        cwd,
+        "early-fail",
+        "Prompt",
+        true,
+        a.version,
+        undefined,
+        "research",
+      ),
+    ).rejects.toThrow("auth-unavailable");
+    expect(
+      snapshots.some((s) => s.status === "running" && s.settledAt !== null),
+    ).toBe(false);
+    expect(a.live.run.steps[0]?.status).toBe("failed");
+    expect(a.live.run.steps[0]?.timing?.settledAt).toEqual(expect.any(Number));
+
+    // (b) Storage/quarantine failure where store.save throws in finally: original error propagates unmasked and step leaves "running".
+    snapshots.length = 0;
+    const b = makeFixture({ failSaveAfter: 2 });
+    worker.mockRejectedValueOnce(new Error("original launch failure"));
+    await expect(
+      b.runner.worker(
+        b.live as unknown as Live,
+        cwd,
+        "save-throws",
+        "Prompt",
+        true,
+        b.version,
+        undefined,
+        "research",
+      ),
+    ).rejects.toThrow("original launch failure");
+    expect(b.live.run.steps[0]?.status).toBe("failed");
+    expect(b.live.run.steps[0]?.timing?.settledAt).toEqual(expect.any(Number));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

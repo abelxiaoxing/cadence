@@ -716,17 +716,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
               `Another running assignment claimed these paths before recording scope expansion: ${raced.join(", ")}.`,
             );
         }
-        const revision = (live.run.revision ?? 0) + 1;
-        this.store.write(
-          this.store.path(live.run.id, `revisions/${revision}.json`),
-          {
-            ...record,
-            revision,
-          },
-        );
-        live.run.revision = revision;
         const ro = decisionRestoreOnly.get(decision);
-        if (ro?.size) revisionRestoreOnly.set(revision, ro);
         const addedLocal = decision.scope.filter(
           (path) => !workflowCovers(scope(), path) && !ro?.has(path),
         );
@@ -742,6 +732,16 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           throw new InvalidDecision(
             `Recording these scope paths would reach ${nextRunScope.length} run scope entries, exceeding the ${WORKFLOW_LIMITS.scope}-entry limit.`,
           );
+        const revision = (live.run.revision ?? 0) + 1;
+        this.store.write(
+          this.store.path(live.run.id, `revisions/${revision}.json`),
+          {
+            ...record,
+            revision,
+          },
+        );
+        live.run.revision = revision;
+        if (ro?.size) revisionRestoreOnly.set(revision, ro);
         if (nextRunScope) live.run.scope = nextRunScope;
         if (addedLocal.length && scopePolicy?.mode !== "locked") {
           const ownedList = live.routing.owned?.get(cwd);
@@ -846,14 +846,14 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             );
         }
       },
-      onRepairBatchComplete: (level) => {
+      onRepairBatchComplete: (_level, architecturalReplan) => {
         if (
           live.verification.reviewLedger &&
           live.verification.pendingReviewFamilies?.length
         ) {
           live.verification.reviewLedger.markRepaired(
             live.verification.pendingReviewFamilies,
-            level === "replan",
+            architecturalReplan,
           );
           live.verification.pendingReviewFamilies = undefined;
           this.saveReviewLedger(live);
@@ -1067,6 +1067,10 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     options: VerificationOptions,
     state: { previous: string },
   ): Promise<void> {
+    // Scope pending review families strictly to the review rejection that
+    // produced them: re-entering verification (e.g. after a workless retry)
+    // clears prior review state before builds/checks run.
+    live.verification.pendingReviewFamilies = undefined;
     // Read per round: a revision may have extended the scope since the last.
     const scope = [...this.store.scope(live, p), ...documents];
     const links = this.store.confirmedLinks(live, cwd);
@@ -1292,7 +1296,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           waived,
         );
         live.delivery.view.acceptance = record;
-        live.verification.accepted = { candidate: head, record };
+        live.verification.accepted = {
+          candidate: head,
+          base: live.delivery.candidateBase(),
+          record,
+        };
       }
       this.store.save(live);
       return;
@@ -1368,6 +1376,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("stale");
     live.verification.c0Checks = undefined;
+    live.verification.pendingReviewFamilies = undefined;
     await this.runGate(
       live,
       integration,

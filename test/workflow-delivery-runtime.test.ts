@@ -1433,6 +1433,7 @@ it("a group landing whose worktree cannot move back after the branch moved keeps
   });
   expect(first.live.verification.accepted).toEqual({
     candidate: own,
+    base: first.d.binding.target.head,
     record: first.d.acceptance,
   });
   expect(seam.trees.get(first.d.worktreeRoot)!.head).toBe(own);

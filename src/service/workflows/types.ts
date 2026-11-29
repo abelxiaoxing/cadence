@@ -279,9 +279,10 @@ export interface VerificationState {
   touchedFiles?: Map<string, number>;
   /** POSIX process-group settlement confirmation for timed-out check steps. */
   groupSettled?: Map<string, boolean>;
-  /** The last candidate that passed its checks and review, with that
-   * evidence: what the task branch gets when nothing can be landed. */
-  accepted?: { candidate: string; record: AcceptanceRecord };
+  /** The last candidate that passed its checks and review, with the base it
+   * was sealed on and that evidence: what the task branch gets when nothing
+   * can be landed. */
+  accepted?: { candidate: string; base: string; record: AcceptanceRecord };
 }
 
 /** Stage 6 knowledge maintenance state and collected worker lessons. */

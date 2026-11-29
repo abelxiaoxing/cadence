@@ -683,15 +683,20 @@ export class WorkflowRunner {
       return { result: completed, step, report };
     } finally {
       await auth.settled;
-      if (step.timing) {
-        step.timing.settledAt = Date.now();
-        this.store.save(live);
+      if (step.timing) step.timing.settledAt = Date.now();
+      if (step.status === "running") {
+        this.closeStep(
+          live,
+          step,
+          "Worker did not produce a completed native/recorded result.",
+        );
+      } else if (step.timing) {
+        try {
+          this.store.save(live);
+        } catch {
+          /* A storage failure has already quarantined the owner; never mask try errors. */
+        }
       }
-      this.closeStep(
-        live,
-        step,
-        "Worker did not produce a completed native/recorded result.",
-      );
     }
   }
 

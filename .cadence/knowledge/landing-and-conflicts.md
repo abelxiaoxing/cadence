@@ -68,7 +68,7 @@ Source: this delivery, 2026-11-24
 
 Kind: contract
 
-Why: `live.accepted` remembers the last candidate that passed checks and review; when the landing ends in a settled failure (branch deleted, recovery exhausted or blocked, uncommitted overlap) `deliverOnBranch` moves the task branch to it, sets `integration.status` to `branch` and makes the reason the first line of the result.
+Why: `live.verification.accepted` stores `{ candidate, base, record }`; `WorkflowDelivery` tracks valid bases so `deliverOnBranch` and `retainOnBranch` validate/restore `accepted.base` (supporting zero-change fallback and excluding unrelated post-`absorb` commits), set `integration.status` to `branch`, and lead with why it was not merged.
 A cancellation, or a landing whose outcome is unknown, is never converted; `failed` is left to runs that never had an accepted candidate.
 
 Anchors: `src/service/workflows/lander.ts#deliverOnBranch`, `src/service/workflow-delivery.ts#retainOnBranch`, `test/workflow-delivery-runtime.test.ts`

@@ -3,8 +3,10 @@ import { expect, it } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import {
   AttemptFailure,
+  decodeRecoveryDecision,
   type RecoveryDecision,
   type RecoveryLevel,
+  type RecoveryPorts,
   VerificationGate,
 } from "../src/service/workflow-controller.ts";
 import { reviewReport, reviewVerdict } from "../src/service/workflow-report.ts";
@@ -466,7 +468,7 @@ it("settleAttempt allows check timeout recovery ONLY when POSIX process group is
 });
 
 it("VerificationGate preserves outer replan level when a mid-batch repair item fails and recovers at repair level", async () => {
-  const completedLevels: RecoveryLevel[] = [];
+  const completedLevels: [RecoveryLevel, boolean][] = [];
   let gateCalls = 0;
   let execCalls = 0;
   let diagCalls = 0;
@@ -515,7 +517,8 @@ it("VerificationGate preserves outer replan level when a mid-batch repair item f
       if (execCalls === 1)
         throw new AttemptFailure("Mid-batch failure", ["repair-1"], "typo");
     },
-    onRepairBatchComplete: (level) => completedLevels.push(level),
+    onRepairBatchComplete: (level, architecturalReplan) =>
+      completedLevels.push([level, architecturalReplan]),
   });
   await gate.verify("verification", async () => {
     gateCalls++;
@@ -527,7 +530,7 @@ it("VerificationGate preserves outer replan level when a mid-batch repair item f
         "replan",
       );
   });
-  expect(completedLevels).toEqual(["replan"]);
+  expect(completedLevels).toEqual([["replan", true]]);
 });
 
 it("reviewVerdict parses fenced and brace-heavy verdicts with optional nulls/blanks, and reviewReport keeps structured issues within 16 KiB", () => {
@@ -732,4 +735,231 @@ it("diagnose omits ARCHITECTURAL REPLAN REQUIRED brief when floor is repair (Rou
     "replan",
   );
   expect(prompts[1]).toContain("ARCHITECTURAL REPLAN REQUIRED");
+});
+
+it("auto-promoted scope repairs do not burn ReviewLedger replanRoutes, and workless retry clears pendingReviewFamilies before non-review check failures", async () => {
+  const ledger = new ReviewLedger();
+  const r1 = ledger.recordReview({
+    approved: false,
+    blockers: [
+      {
+        id: "oos-bug",
+        source: "AC-1",
+        family: "new",
+        familySummary: "Out-of-scope file needed",
+        evidence: "src/extra.ts:10 fails",
+        verify: "unit test",
+        writes: ["src/extra.ts"],
+      },
+    ],
+    candidate: "c1",
+    reviewStep: "review-1",
+  });
+  expect(r1.hitFamilies).toEqual(["F01"]);
+  const live = {
+    run: {
+      id: randomUUID(),
+      epoch: randomUUID(),
+      goal: "Fix AC-1",
+      status: "running",
+      phase: "verifying",
+      steps: [
+        {
+          id: "review-1",
+          kind: "review",
+          status: "rejected",
+          text: "rejected",
+          exitCode: 0,
+          truncated: false,
+        },
+        {
+          id: "check-1",
+          kind: "check",
+          status: "failed",
+          text: "failed",
+          exitCode: 1,
+          truncated: false,
+        },
+      ],
+      notice: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      revision: 0,
+    },
+    execution: {
+      version: { epoch: randomUUID(), configRev: 1, catalogId: randomUUID() },
+      model: {
+        provider: "fixture",
+        id: "m",
+        api: "openai-responses" as const,
+        thinking: "off" as const,
+      },
+    },
+    abort: new AbortController(),
+    delivered: new Set<string>(),
+    notes: [],
+    ...livePhases(),
+  } as unknown as Live;
+  live.verification.reviewLedger = ledger;
+  live.verification.pendingReviewFamilies = [...r1.hitFamilies];
+  const { store, runner, verifier } = createWorkflowStack({
+    cwd: "/fixture",
+    root: "/fixture",
+    o: { secrets: () => [], owner: { state: "idle", lease: { assert() {} } } },
+  });
+  store.assertRunning = () => {};
+  store.save = () => {};
+  store.write = () => ({}) as never;
+  store.scope = () => ["src/a.ts"];
+  runner.evidence = () => "evidence";
+  const proposal = {
+    plan: { ...plan(), checks: [{ name: "unit", command: "true" }] },
+    model: {},
+  } as unknown as WorkflowProposal;
+  const ports = (
+    verifier as unknown as {
+      recoveryPorts: (
+        l: Live,
+        cwd: string,
+        p: WorkflowProposal,
+      ) => RecoveryPorts;
+    }
+  ).recoveryPorts(live, "/fixture", proposal);
+
+  // (a) Auto-promoted scope repair (promoted: true) marks F01 repaired WITHOUT incrementing replanRoutes.
+  let gateCalls = 0;
+  let diagCalls = 0;
+  const gate = new VerificationGate({
+    ...ports,
+    observe: async () => `obs-${diagCalls}`,
+    diagnose: async () => {
+      diagCalls++;
+      return decodeRecoveryDecision(
+        JSON.stringify({
+          action: "continue",
+          level: "repair",
+          cause: "Need src/extra.ts",
+          evidence: ["review-1"],
+          strategy: "Add src/extra.ts to scope",
+          scope: ["src/extra.ts"],
+          work: [
+            {
+              title: "Fix extra",
+              instructions: "Patch extra",
+              writes: ["src/extra.ts"],
+            },
+          ],
+        }),
+        {
+          scope: ["src/a.ts"],
+          evidence: ["review-1"],
+          floor: "repair",
+          checks: ["unit"],
+        },
+        [],
+      );
+    },
+    record: () => diagCalls,
+    execute: async () => {},
+  });
+  await gate.verify("verification", async () => {
+    gateCalls++;
+    if (gateCalls === 1)
+      throw new AttemptFailure("Review rejected", ["review-1"], "review:F01");
+  });
+  expect(ledger.snapshot().families[0]).toMatchObject({
+    id: "F01",
+    repairedSinceReview: true,
+    replanRoutes: 0,
+  });
+
+  // Explicit non-promoted architectural replan DOES increment replanRoutes.
+  live.verification.pendingReviewFamilies = ["F01"];
+  ports.onRepairBatchComplete?.("replan", true);
+  expect(ledger.snapshot().families[0]).toMatchObject({
+    id: "F01",
+    repairedSinceReview: true,
+    replanRoutes: 1,
+  });
+
+  // Record a new rejection round (resets repairedSinceReview -> false) and leave pendingReviewFamilies = ["F01"].
+  ledger.recordReview({
+    approved: false,
+    blockers: [
+      {
+        id: "oos-bug-r2",
+        source: "AC-1",
+        family: "F01",
+        evidence: "src/extra.ts:10 still fails",
+        verify: "unit test",
+        writes: ["src/extra.ts"],
+      },
+    ],
+    candidate: "c2",
+    reviewStep: "review-2",
+  });
+  expect(ledger.snapshot().families[0].repairedSinceReview).toBe(false);
+  // (b) Stale pendingReviewFamilies from a prior review rejection is cleared on verificationRound re-entry (e.g. after work: []).
+  live.verification.pendingReviewFamilies = ["F01"];
+  runner.syncBuild = async () => {
+    throw new AttemptFailure(
+      "Build failed before review",
+      ["check-1"],
+      "build:fail",
+    );
+  };
+  await expect(
+    verifier.verificationRound(
+      live,
+      "/fixture",
+      proposal,
+      false,
+      [],
+      {},
+      {
+        previous: "",
+      },
+    ),
+  ).rejects.toThrow("Build failed before review");
+  expect(live.verification.pendingReviewFamilies).toBeUndefined();
+  // Subsequent non-review diagnosis at floor "replan" must NOT inject briefForReplan, and repair batch completion must NOT call markRepaired on F01.
+  const diagPrompts: string[] = [];
+  runner.worker = async (_l, _c, _id, prompt) => {
+    diagPrompts.push(prompt);
+    return {
+      result: {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        durationMs: 1,
+        text: JSON.stringify({
+          action: "continue",
+          level: "replan",
+          cause: "Build failure",
+          evidence: ["check-1"],
+          strategy: "Fix build",
+          work: [
+            { title: "Fix build", instructions: "Fix", writes: ["src/a.ts"] },
+          ],
+        }),
+        output: "",
+        truncated: false,
+      },
+      step: { id: "diag-check" } as never,
+      report: null,
+    };
+  };
+  await ports.diagnose(
+    new AttemptFailure("Build failed before review", ["check-1"], "build:fail"),
+    undefined,
+    "replan",
+  );
+  expect(diagPrompts[0]).not.toContain("ARCHITECTURAL REPLAN REQUIRED");
+  ports.onRepairBatchComplete?.("replan", true);
+  expect(ledger.snapshot().families[0]).toMatchObject({
+    id: "F01",
+    repairedSinceReview: false,
+    replanRoutes: 1,
+  });
 });

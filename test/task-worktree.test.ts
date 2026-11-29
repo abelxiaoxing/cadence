@@ -589,12 +589,17 @@ it("a zero-change delivery is retained on its task branch at the base it sealed:
     step("review-1", "review"),
     1,
   );
-  await f.delivery.retainOnBranch(f.base, record, "controlled", async (args) =>
-    f.git(...args),
+  await f.delivery.retainOnBranch(
+    f.base,
+    f.base,
+    record,
+    "controlled",
+    async (args) => f.git(...args),
   );
   expect(f.git("rev-parse", f.view.taskBranch)).toBe(f.base);
   expect(f.view.candidate).toBe(f.base);
   expect(f.view.acceptance?.candidate).toBe(f.base);
+  expect(f.delivery.candidateBase()).toBe(f.base);
   expect(f.view.integration).toMatchObject({ status: "branch", after: null });
   expect(f.view.cleanup.status).toBe("retained");
   // A commit that is neither the base nor a sealed delivery is still refused.
@@ -602,12 +607,70 @@ it("a zero-change delivery is retained on its task branch at the base it sealed:
   await expect(
     f.delivery.retainOnBranch(
       foreign,
+      f.base,
+      { ...record, candidate: foreign },
+      "controlled",
+      async (args) => f.git(...args),
+    ),
+  ).rejects.toThrow("stale");
+  // An unknown base is also refused even when candidate === base.
+  await expect(
+    f.delivery.retainOnBranch(
+      foreign,
+      foreign,
       { ...record, candidate: foreign },
       "controlled",
       async (args) => f.git(...args),
     ),
   ).rejects.toThrow("stale");
   f.delivery.finish();
+});
+
+it("deliverOnBranch after post-absorb delivery.moved uses accepted.base, excluding unrelated frontier commits and supporting zero-change fallback", async () => {
+  // (a) Non-empty accepted delivery falling back after delivery.moved(frontier1)
+  const r1 = repository();
+  const x1 = r1.delivery("non-empty fallback");
+  const cwd1 = await x1.create();
+  writeFileSync(join(cwd1, "a.txt"), "delivered change\n");
+  await x1.accept();
+  const c0 = x1.head();
+  expect(x1.live.verification.accepted?.base).toBe(x1.base);
+  // Advance target branch to frontier1 touching unrelated other.txt, simulating absorb -> delivery.moved(frontier1).
+  writeFileSync(join(r1.root, "other.txt"), "unrelated target commit\n");
+  r1.git("add", "other.txt");
+  r1.git("commit", "-qm", "advance main");
+  const frontier1 = r1.git("rev-parse", "HEAD");
+  x1.live.delivery!.moved(frontier1);
+  expect(x1.live.delivery!.candidateBase()).toBe(frontier1);
+  // Delete target branch so landing falls back to deliverOnBranch.
+  r1.git("switch", "-qc", "elsewhere");
+  r1.git("branch", "-q", "-D", "main");
+  await x1.deliver();
+  expect(r1.git("rev-parse", x1.view.taskBranch)).toBe(c0);
+  expect(x1.live.delivery!.candidateBase()).toBe(x1.base);
+  expect([...x1.live.delivered]).toEqual(["a.txt"]);
+  expect(x1.live.delivered.has("other.txt")).toBe(false);
+
+  // (b) Zero-change accepted delivery (C0 === base0) falling back after delivery.moved(frontier1)
+  const r2 = repository();
+  const x2 = r2.delivery("zero-change fallback");
+  await x2.create();
+  await x2.accept();
+  const zeroCandidate = x2.head();
+  expect(zeroCandidate).toBe(x2.base);
+  expect(x2.live.verification.accepted?.base).toBe(x2.base);
+  writeFileSync(join(r2.root, "other.txt"), "unrelated target commit\n");
+  r2.git("add", "other.txt");
+  r2.git("commit", "-qm", "advance main");
+  const frontier2 = r2.git("rev-parse", "HEAD");
+  x2.live.delivery!.moved(frontier2);
+  r2.git("switch", "-qc", "elsewhere");
+  r2.git("branch", "-q", "-D", "main");
+  await x2.deliver();
+  expect(r2.git("rev-parse", x2.view.taskBranch)).toBe(x2.base);
+  expect(x2.live.delivery!.candidateBase()).toBe(x2.base);
+  expect(x2.view.integration).toMatchObject({ status: "branch", after: null });
+  expect([...x2.live.delivered]).toEqual([]);
 });
 
 it("a zero-change delivery delivered on its task branch records no delivered paths: its candidate is its own base", async () => {

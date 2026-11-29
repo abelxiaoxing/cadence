@@ -173,6 +173,10 @@ export class WorkflowDelivery {
    * was admitted, then each head it was replayed onto. In memory only;
    * interrupted deliveries are never resumed after restart. */
   private base: string;
+  /** Every base commit this delivery has validly stood on (initial target head
+   * plus each moved/carried/restored base), so branch fallback after a failed
+   * post-absorb replay can validate and restore the accepted candidate's base. */
+  private readonly knownBases = new Set<string>();
   readonly home: string;
   private readonly runId: string;
   constructor(
@@ -184,6 +188,7 @@ export class WorkflowDelivery {
     this.home = dirname(view.worktreeRoot);
     this.runId = basename(this.home);
     this.base = view.binding.target.head;
+    this.knownBases.add(this.base);
   }
 
   /** Confirmed private checkpoint refs currently owned by this run. */
@@ -378,6 +383,7 @@ export class WorkflowDelivery {
       throw new ContractError("stale");
     this.view.workspace.head = frontier;
     this.base = frontier;
+    this.knownBases.add(frontier);
     this.view.candidate = null;
     this.view.acceptance = null;
     this.save();
@@ -399,6 +405,7 @@ export class WorkflowDelivery {
       throw new ContractError("stale");
     if (moved) this.view.workspace.head = commit;
     this.base = parent;
+    this.knownBases.add(parent);
     this.view.candidate = commit;
     this.view.acceptance = acceptance;
     this.save();
@@ -411,6 +418,7 @@ export class WorkflowDelivery {
       throw new ContractError("stale");
     this.view.workspace.head = sealed;
     this.base = base;
+    this.knownBases.add(base);
     this.view.candidate = sealed;
     this.view.acceptance = null;
     this.save();
@@ -452,18 +460,22 @@ export class WorkflowDelivery {
    * repo mutation lease. */
   async retainOnBranch(
     candidate: string,
+    base: string,
     record: AcceptanceRecord,
     reason: string,
     git: Git,
   ): Promise<void> {
-    // A zero-change delivery is sealed at its own base, which pins no
-    // delivery checkpoint, so the base itself is a legal candidate here.
+    // A zero-change delivery is sealed at its own known base, which pins no
+    // delivery checkpoint, so `candidate === base` for a known base is valid
+    // even if a later absorb attempt moved `this.base` to a newer frontier.
     if (
       record.candidate !== candidate ||
-      (candidate !== this.base && !this.isSealedDelivery(candidate))
+      !this.knownBases.has(base) ||
+      (candidate !== base && !this.isSealedDelivery(candidate))
     )
       throw new ContractError("stale");
     await this.advanceTaskBranch(candidate, git);
+    this.base = base;
     this.view.candidate = candidate;
     this.view.acceptance = record;
     this.view.integration = {

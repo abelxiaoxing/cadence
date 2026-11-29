@@ -869,8 +869,12 @@ export interface RecoveryPorts {
     revision: number,
     failure: AttemptFailure,
   ): Promise<void>;
-  /** Called once an entire repair batch completes all work items before re-entering the gate. */
-  onRepairBatchComplete?(level: RecoveryLevel): void;
+  /** Called once an entire repair batch completes all work items before re-entering the gate.
+   * `architecturalReplan` is true only when at least one non-promoted `level: "replan"` decision ran. */
+  onRepairBatchComplete?(
+    level: RecoveryLevel,
+    architecturalReplan: boolean,
+  ): void;
 }
 
 /** An unusable reply is asked again this many times before it ends the stage. */
@@ -909,43 +913,109 @@ class RecoveryKernel {
   readonly tried = new Set<string>();
   previous: RecoveryRecord | undefined;
   constructor(readonly ports: RecoveryPorts) {}
-  async decide(
-    failure: AttemptFailure,
-    floor: RecoveryLevel,
-  ): Promise<RecoveryDecision> {
-    let objection: string | undefined;
-    for (let asked = 0; ; asked++) {
-      try {
-        return await this.ports.diagnose(
-          failure,
-          this.previous,
-          floor,
-          objection,
-        );
-      } catch (error) {
-        if (!(error instanceof InvalidDecision) || asked >= OBJECTIONS)
-          throw error;
-        this.ports.assertRunning();
-        objection = error.message;
-      }
-    }
-  }
   record(
     stage: string,
     observation: string,
     failure: string,
     decision: RecoveryDecision,
   ): number {
+    const nextRevision = this.revision + 1;
     const record: RecoveryRecord = {
-      revision: ++this.revision,
+      revision: nextRevision,
       stage,
       observation,
       failure,
       decision,
     };
     const recorded = this.ports.record(record);
+    this.revision = nextRevision;
     this.previous = record;
     return recorded;
+  }
+  async resolve(input: {
+    stage: string;
+    observation: string;
+    attempt: AttemptFailure;
+    required: RecoveryLevel;
+    initialObjection?: string;
+    direct?: (required: RecoveryLevel) => RecoveryDecision | undefined;
+    fingerprint: (level: RecoveryLevel) => string;
+    onEscalate: (next: RecoveryLevel) => void;
+  }): Promise<{
+    decision: RecoveryDecision;
+    recorded: number;
+    usedDirect: boolean;
+  }> {
+    let required = input.required;
+    let objection = input.initialObjection;
+    let objections = 0;
+    let allowDirect = true;
+    for (;;) {
+      const directDecision = allowDirect ? input.direct?.(required) : undefined;
+      const usedDirect = directDecision !== undefined;
+      let decision: RecoveryDecision;
+      if (usedDirect) {
+        decision = directDecision;
+      } else {
+        try {
+          decision = await this.ports.diagnose(
+            input.attempt,
+            this.previous,
+            required,
+            objection,
+          );
+        } catch (error) {
+          if (!(error instanceof InvalidDecision) || objections >= OBJECTIONS)
+            throw error;
+          this.ports.assertRunning();
+          objection = error.message;
+          objections++;
+          continue;
+        }
+      }
+      this.ports.assertRunning();
+      let key: string | undefined;
+      if (decision.action !== "blocked") {
+        key = input.fingerprint(decision.level);
+        if (this.tried.has(key)) {
+          const next =
+            RECOVERY_LEVELS[RECOVERY_LEVELS.indexOf(decision.level) + 1];
+          if (!next)
+            throw new Error(
+              `No new evidence or strategy for ${input.stage} at any level; partial work is preserved. ${decision.cause}`,
+            );
+          required = next;
+          input.onEscalate(next);
+          objection = undefined;
+          objections = 0;
+          continue;
+        }
+      }
+      let recorded: number;
+      try {
+        recorded = this.record(
+          input.stage,
+          input.observation,
+          input.attempt.message,
+          decision,
+        );
+      } catch (error) {
+        if (!(error instanceof InvalidDecision)) throw error;
+        if (usedDirect) {
+          this.ports.assertRunning();
+          allowDirect = false;
+          objection = error.message;
+          continue;
+        }
+        if (objections >= OBJECTIONS) throw error;
+        this.ports.assertRunning();
+        objection = error.message;
+        objections++;
+        continue;
+      }
+      if (key !== undefined) this.tried.add(key);
+      return { decision, recorded, usedDirect };
+    }
   }
 }
 
@@ -1051,6 +1121,7 @@ export class AssignmentRunner {
         // Direct in-scope continuation for a settled partial report that is
         // still making observable file progress: skip cold-start diagnosis up
         // to MAX_DIRECT_PARTIALS consecutive times before escalating.
+        let initialObjection: string | undefined;
         if (
           error instanceof PartialAssignment &&
           !inWork &&
@@ -1059,8 +1130,6 @@ export class AssignmentRunner {
           directPartials < MAX_DIRECT_PARTIALS &&
           observation !== lastPartialObservation
         ) {
-          lastPartialObservation = observation;
-          directPartials++;
           const writes = [
             ...new Set(assignment.scope().filter(workflowBoundary)),
           ];
@@ -1086,59 +1155,48 @@ export class AssignmentRunner {
               blocker: null,
               completesStage: true,
             };
-            const recorded = this.kernel.record(
-              stage,
-              observation,
-              attempt.message,
-              direct,
-            );
-            phase = {
-              kind: "continue",
-              handoff: {
-                revision: recorded,
-                reason: direct.strategy,
-                priorSteps: attempt.steps,
-                summary: error.summary,
-              },
-            };
-            continue;
+            try {
+              const recorded = this.kernel.record(
+                stage,
+                observation,
+                attempt.message,
+                direct,
+              );
+              lastPartialObservation = observation;
+              directPartials++;
+              phase = {
+                kind: "continue",
+                handoff: {
+                  revision: recorded,
+                  reason: direct.strategy,
+                  priorSteps: attempt.steps,
+                  summary: error.summary,
+                },
+              };
+              continue;
+            } catch (recordError) {
+              if (!(recordError instanceof InvalidDecision)) throw recordError;
+              ports.assertRunning();
+              initialObjection = recordError.message;
+            }
           }
         }
 
         // Ambiguous, stalled, out-of-scope, blocked, repeated-partial or post-check
         // failure: escalate through readonly diagnosis with actual prior steps.
         directPartials = 0;
-        let required = maxLevel(floor, attempt.escalateTo);
-        let decision: RecoveryDecision;
-        for (;;) {
-          decision = await this.kernel.decide(attempt, required);
-          ports.assertRunning();
-          if (decision.action === "blocked") break;
-          const key = failureFingerprint(
-            stage,
-            observation,
-            attempt,
-            decision.level,
-          );
-          if (!this.kernel.tried.has(key)) {
-            this.kernel.tried.add(key);
-            break;
-          }
-          const next =
-            RECOVERY_LEVELS[RECOVERY_LEVELS.indexOf(decision.level) + 1];
-          if (!next)
-            throw new Error(
-              `No new evidence or strategy for ${stage} at any level; partial work is preserved. ${decision.cause}`,
-            );
-          required = next;
-          floor = next;
-        }
-        const recorded = this.kernel.record(
+        const { decision, recorded } = await this.kernel.resolve({
           stage,
           observation,
-          attempt.message,
-          decision,
-        );
+          attempt,
+          required: maxLevel(floor, attempt.escalateTo),
+          initialObjection,
+          fingerprint: (level) =>
+            failureFingerprint(stage, observation, attempt, level),
+          onEscalate: (next) => {
+            floor = next;
+          },
+        });
         if (decision.action === "blocked")
           throw new Error(
             `Delivery blocked${decision.blocker ? ` (${decision.blocker})` : ""}: ${decision.cause}\n${decision.strategy}`,
@@ -1179,6 +1237,7 @@ export class VerificationGate {
     const { ports } = this.kernel;
     let repair: RecoveryWork[] = [];
     let repairLevel: RecoveryLevel = "repair";
+    let repairArchitecturalReplan = false;
     let recorded = 0;
     const reviewed = new Set<string>();
     const directChecks = new Set<string>();
@@ -1194,7 +1253,8 @@ export class VerificationGate {
           await ports.execute(repair[0], recorded, failure);
           repair.shift();
         }
-        if (ranBatch) ports.onRepairBatchComplete?.(repairLevel);
+        if (ranBatch)
+          ports.onRepairBatchComplete?.(repairLevel, repairArchitecturalReplan);
         return await gate();
       } catch (error) {
         if (!(error instanceof AttemptFailure)) throw error;
@@ -1227,46 +1287,34 @@ export class VerificationGate {
           )
             required = RECOVERY_LEVELS[RECOVERY_LEVELS.indexOf(required) + 1];
         }
-        let decision: RecoveryDecision;
-        for (;;) {
-          const canDirectReview =
-            attempt instanceof ReviewRepair &&
-            required === "repair" &&
-            attempt.keys.every((k) => !reviewed.has(k));
-          // A failure whose first answer is known is given that answer once.
-          const direct =
-            (attempt instanceof DirectCheckRepair ||
-              attempt instanceof ConflictRepair) &&
-            required === "repair" &&
-            attempt.identity !== undefined &&
-            !directChecks.has(attempt.identity)
-              ? attempt.decision
-              : undefined;
-          decision = canDirectReview
-            ? attempt.decision
-            : (direct ?? (await this.kernel.decide(attempt, required)));
-          ports.assertRunning();
-          if (decision.action === "blocked") break;
-          const key = fingerprint(decision.level);
-          if (!this.kernel.tried.has(key)) {
-            this.kernel.tried.add(key);
-            break;
-          }
-          const next =
-            RECOVERY_LEVELS[RECOVERY_LEVELS.indexOf(decision.level) + 1];
-          if (!next)
-            throw new Error(
-              `No new evidence or strategy for ${stage} at any level; partial work is preserved. ${decision.cause}`,
-            );
-          required = next;
-          if (!(attempt instanceof ReviewRepair)) floor = next;
-        }
-        recorded = this.kernel.record(
+        const resolved = await this.kernel.resolve({
           stage,
           observation,
-          attempt.message,
-          decision,
-        );
+          attempt,
+          required,
+          direct: (level) => {
+            if (level !== "repair") return undefined;
+            if (
+              attempt instanceof ReviewRepair &&
+              attempt.keys.every((k) => !reviewed.has(k))
+            )
+              return attempt.decision;
+            if (
+              (attempt instanceof DirectCheckRepair ||
+                attempt instanceof ConflictRepair) &&
+              attempt.identity !== undefined &&
+              !directChecks.has(attempt.identity)
+            )
+              return attempt.decision;
+            return undefined;
+          },
+          fingerprint,
+          onEscalate: (next) => {
+            if (!(attempt instanceof ReviewRepair)) floor = next;
+          },
+        });
+        const decision = resolved.decision;
+        recorded = resolved.recorded;
         if (attempt instanceof ReviewRepair)
           for (const k of attempt.keys) reviewed.add(k);
         if (
@@ -1283,6 +1331,11 @@ export class VerificationGate {
         repairLevel = inBatch
           ? maxLevel(repairLevel, decision.level)
           : decision.level;
+        const architecturalReplan =
+          decision.level === "replan" && !decision.promoted;
+        repairArchitecturalReplan = inBatch
+          ? repairArchitecturalReplan || architecturalReplan
+          : architecturalReplan;
       }
     }
   }
