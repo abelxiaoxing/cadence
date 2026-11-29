@@ -438,4 +438,17 @@ it("multiple large routed cards never crowd out AGENTS.md and secondary routes s
   expect(Buffer.byteLength(secondary!.excerpt, "utf8")).toBeLessThanOrEqual(
     4096,
   );
+
+  // Even when 4 large recorded investigations fill a 32 KiB route-planner
+  // context, AGENTS.md still keeps its reserved allowance.
+  const extras = Array.from({ length: 4 }, (_, i) => ({
+    label: `investigation inv-${i}`,
+    reason: "Recorded investigation",
+    body: `Investigation ${i} findings. `.repeat(450),
+  }));
+  const plannerCtx = projectKnowledge(root, "plan route", [], [], 32 * 1024, {
+    extra: extras,
+  });
+  expect(plannerCtx.sources.map((s) => s.path)).toContain("AGENTS.md");
+  expect(plannerCtx.text).toContain("--tags-filter=!slow");
 });

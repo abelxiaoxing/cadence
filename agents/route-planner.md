@@ -17,7 +17,7 @@ Keep route planning structural and fast — do NOT perform a full line-by-line a
 
 Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effective parallelism:
 
-- Keep each source module together with its directly coupled fast unit/regression test file(s) in ONE cohesive assignment — NEVER split a single module's source edits and its unit tests into an artificial serial `src -> test` chain (doing so forces redundant worker cold starts and out-of-scope test edits).
+- Keep each source module together with its closest owning fast unit/module test file(s) in ONE cohesive assignment — NEVER split a single module's source edits and its unit tests into an artificial serial `src -> test` chain, and avoid adding huge end-to-end integration test suites to an assignment unless existing assertions there must change or the agreement specifically targets that suite.
 - For a single-module delivery (e.g. 1–2 tightly coupled source files and their 1–2 unit test files), plan **1** cohesive assignment rather than padding into 2–3 serialized tasks.
 - Target **one distinct defect or cohesive concern per assignment (typically 2–6 files)** — NEVER bundle multiple independent defects or 8+ files into one mega-assignment just because they touch a shared file.
 - When multiple distinct defects or features touch the same shared file (for example, a central controller or verifier module), split each defect into its own focused assignment and chain only the tasks sharing that file sequentially via `after`, while keeping disjoint defects running in parallel (`after: []`) so every worker starts with a fresh, focused context.

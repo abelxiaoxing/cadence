@@ -577,13 +577,18 @@ export function projectKnowledge(
       2 + Buffer.byteLength(heading({ ...row, truncated: true }));
     let allowance: number;
     if (!row.workspace) {
-      const available = excerptBudget - used - overhead;
+      const instructionHold =
+        remainingInstructionRows > 0 && excerptBudget >= 8192
+          ? instructionsReserve
+          : 0;
+      const available = excerptBudget - used - instructionHold - overhead;
       const share =
         remainingExtraRows > 1
           ? Math.max(
               1024,
-              Math.floor((excerptBudget - used) / remainingExtraRows) -
-                overhead,
+              Math.floor(
+                (excerptBudget - used - instructionHold) / remainingExtraRows,
+              ) - overhead,
             )
           : available;
       allowance = Math.min(row.limit, available, Math.max(0, share));
