@@ -11,13 +11,16 @@ Dans le terminal ou via la WebUI optionnelle.
 flowchart TD
     A["/cadence objectif"] --> B["Enquête en lecture seule"]
     B --> C["Aligner, puis approuver une fois"]
-    C --> D["Tâches indépendantes en parallèle dans des worktrees"]
-    D --> E["Vérifications réelles + revue Agent automatique"]
-    E -->|"réussi"| F["Fusion locale dans votre branche"]
+    C --> D["Planifier la route, exécuter en worktrees parallèles"]
+    D --> E["Vérifications rapides + revue Agent automatique"]
+    E -->|"réussi"| F["Sceller le commit + vérifications complètes"]
     E -->|"échec"| G["Auto-correction"]
+    F -->|"échec"| G
     G --> D
-    F --> H["Entretenir les connaissances (budget fixe)"]
-    H -.-> B
+    F -->|"réussi"| H["Entretenir les connaissances (budget fixe)"]
+    H -->|"échec"| G
+    H -->|"réussi"| I["Fusion locale + report sécurisé du WIP"]
+    I -.-> B
 ```
 
 ```mermaid
@@ -35,17 +38,17 @@ flowchart LR
 
 ## Pourquoi Cadence
 
-|                                        |                                                                                                                                                                                              |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Le travail survit à la fenêtre**     | Les clients se connectent et se déconnectent seulement ; l'owner continue.                                                                                                                   |
-| **Rien ne change avant l'approbation** | Enquête en lecture seule, puis un accord lisible que vous confirmez.                                                                                                                         |
-| **Résultats fiables**                  | Vérifications réelles et revue indépendante ; un texte du modèle ne vaut jamais réussite.                                                                                                    |
-| **Termine seul**                       | Après approbation, il répare, replanifie ou enregistre un écart, et ne s'arrête que pour des conditions hors dépôt.                                                                          |
-| **Plus rapide par conception**         | Les tâches indépendantes s'exécutent côte à côte dans leurs worktrees.                                                                                                                       |
-| **Plusieurs tâches, un seul dossier**  | Lancez autant de tâches que vous voulez dans le même checkout ; chacune arrive d'elle-même sur la branche d'où elle est partie, fusionnée avec les autres et avec vos propres modifications. |
-| **Les connaissances s'accumulent**     | Table de routes et budget fixe : les workers lisent ce qui correspond, les nouvelles leçons remplacent les périmées.                                                                         |
-| **Une WebUI qui montre et pilote**     | Tableau des tâches, révisions, écarts, branches, réflexion ; intervenir ou mettre en file en pleine réponse.                                                                                 |
-| **Un seul historique**                 | Les conversations du navigateur sont les sessions Pi du projet ; reprise des deux côtés.                                                                                                     |
+|                                        |                                                                                                                                                                               |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Le travail survit à la fenêtre**     | Les clients se connectent et se déconnectent seulement ; l'owner continue.                                                                                                    |
+| **Rien ne change avant l'approbation** | Enquête en lecture seule, puis un accord lisible que vous confirmez.                                                                                                          |
+| **Résultats fiables**                  | Vérifications réelles et revue indépendante ; un texte du modèle ne vaut jamais réussite.                                                                                     |
+| **Termine seul**                       | Après approbation, il répare, replanifie ou enregistre un écart, et ne s'arrête que pour des conditions hors dépôt.                                                           |
+| **Plus rapide par conception**         | Les tâches indépendantes s'exécutent côte à côte dans leurs worktrees.                                                                                                        |
+| **Plusieurs tâches, un seul dossier**  | Lancez autant de tâches que vous voulez dans le même checkout ; chacune rejoint sa branche d'origine en sauvegardant puis reportant sûrement vos modifications non commitées. |
+| **Les connaissances s'accumulent**     | Table de routes et budget fixe : les workers lisent le contexte pertinent, et les mises à jour de connaissances passent les mêmes vérifications et revues avant fusion.       |
+| **Une WebUI qui montre et pilote**     | Tableau des tâches, révisions, écarts, branches, réflexion ; intervenir ou mettre en file en pleine réponse.                                                                  |
+| **Un seul historique**                 | Les conversations du navigateur sont les sessions Pi du projet ; reprise des deux côtés.                                                                                      |
 
 > Cadence est un assistant de confiance, **pas un bac à sable** : ses agents utilisent les outils de l'hôte dans le checkout ou worktree approuvé.
 > À utiliser sur du code que vous pouvez relire et restaurer.

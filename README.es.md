@@ -11,13 +11,16 @@ Desde el terminal o la WebUI opcional.
 flowchart TD
     A["/cadence objetivo"] --> B["Investigar solo lectura"]
     B --> C["Alinear y aprobar una vez"]
-    C --> D["Tareas independientes en worktrees paralelos"]
-    D --> E["Comprobaciones reales + revisión automática de Agent"]
-    E -->|"pasa"| F["Fusión local en tu rama"]
+    C --> D["Planificar ruta y ejecutar en worktrees paralelos"]
+    D --> E["Comprobaciones rápidas + revisión automática de Agent"]
+    E -->|"pasa"| F["Sellar commit + comprobaciones completas"]
     E -->|"falla"| G["Autocorrección"]
+    F -->|"falla"| G
     G --> D
-    F --> H["Cuidar el conocimiento (presupuesto fijo)"]
-    H -.-> B
+    F -->|"pasa"| H["Cuidar el conocimiento (presupuesto fijo)"]
+    H -->|"falla"| G
+    H -->|"pasa"| I["Fusión local + traslado seguro de WIP"]
+    I -.-> B
 ```
 
 ```mermaid
@@ -42,8 +45,8 @@ flowchart LR
 | **Resultados fiables**                | Comprobaciones reales y revisión independiente; el texto del modelo nunca cuenta como aprobado.                                                                   |
 | **Termina solo**                      | Tras aprobar, repara, replanifica o registra una desviación, y solo para por condiciones fuera del repositorio.                                                   |
 | **Más rápido por diseño**             | Las tareas independientes corren en paralelo en sus propios worktrees.                                                                                            |
-| **Muchas tareas, una carpeta**        | Inicia tantas tareas como quieras en el mismo checkout; cada una llega por sí sola a la rama de la que partió, fusionada con las demás y con tus propios cambios. |
-| **El conocimiento se acumula**        | Tabla de rutas y presupuesto fijo: los workers leen lo que corresponde y las lecciones nuevas sustituyen a las obsoletas.                                         |
+| **Muchas tareas, una carpeta**        | Inicia tantas tareas como quieras en el mismo checkout; cada una llega a su rama de origen respaldando y trasladando de forma segura tus cambios sin confirmar.   |
+| **El conocimiento se acumula**        | Tabla de rutas y presupuesto fijo: los workers leen el contexto pertinente y las actualizaciones de conocimiento pasan comprobaciones y revisión antes del merge. |
 | **WebUI que muestra y dirige**        | Tablero de tareas, revisiones, desviaciones, ramas, razonamiento; intervenir o encolar un mensaje en plena respuesta.                                             |
 | **Un solo historial**                 | Las conversaciones del navegador son las sesiones de Pi del proyecto; continúa en cualquiera.                                                                     |
 

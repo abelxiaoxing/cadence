@@ -149,6 +149,7 @@ Conversations in different subdirectories of one checkout share the same owner, 
 Tools and check commands use the conversation directory; a plan's declared write paths stay relative to the displayed checkout root, including in isolated Git worktrees.
 Changing the current conversation's model makes its older unaccepted plan require fresh validation and approval in the browser, not another chat message; changing another conversation's model does not.
 An unavailable remembered model is not silently substituted.
+When the same remembered model remains available but its configured `thinkingLevelMap` narrows, Cadence aligns the thinking level to the nearest selectable level and notifies you; if the model itself is no longer available, Cadence falls back cleanly to the current Pi model (native) or opens the model picker with a readable notice (WebUI).
 Pi's original model and authentication sources remain authoritative; Cadence does not copy credentials.
 
 Repository investigation and discussion do not edit business code.
@@ -157,7 +158,8 @@ Approved work maintains the relevant existing project documents named in the agr
 Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
-After implementation, Cadence extracts useful source-backed lessons and updates approved documentation automatically, then checks and reviews the combined candidate.
+After implementation, when both `fast` and `heavy` checks are declared, Cadence converges fast checks and automatic pre-review before sealing the delivery commit (`C0`) and running full checks.
+Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
 No knowledge-maintenance or finish command is required.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.
 Markdown is not execution authority.
@@ -184,8 +186,8 @@ The plan chooses one delivery policy:
 A local-merge plan works from committed history: uncommitted changes in your checkout are not its input and do not stop it from starting.
 When it lands, uncommitted and staged changes to other files are kept as they are by Git's own fast-forward, and no other file of yours is touched.
 Uncommitted changes to the very files the delivery changes are carried over onto the new commit instead of stopping it.
-Those files are first saved as they are (staged state, worktree state and untracked files of the same name) in a commit under the private reference `refs/cadence/wip-backup/<run-id>`; your own stash list is not used.
-Then each is brought forward: where Git can merge your change with the delivered one it does, and what you had staged stays staged; a file a declared build derives takes the delivered version; a file one side deleted, or that is not text, stays as you had it, as an uncommitted change against the delivered one; and text both changed is reconciled by a worker in a copy of its own, never in your checkout, with a file it cannot settle handed back to you holding both versions between Git's conflict markers.
+Those files are first saved as they are (staged state, worktree state, `git rm --cached` on-disk bytes for both tracked and ignored files, and untracked files of the same name) in a commit under the private reference `refs/cadence/wip-backup/<run-id>`; your own stash list is not used.
+Then each is brought forward: where Git can merge your change with the delivered one it does, and what you had staged stays staged; a file a declared build derives takes the delivered version; a file one side deleted, that `.gitattributes` marks `binary` or `-merge`, or that is not text stays as you had it, as an uncommitted change against the delivered one (with staged deletions via `git rm --cached` preserved in the index alongside their on-disk bytes); and text both changed is reconciled by a worker in a copy of its own, never in your checkout, with a file it cannot settle—or whose output is missing or non-regular—handed back to you holding both versions between Git's conflict markers.
 The result names every such file and what was done with it.
 `git show refs/cadence/wip-backup/<run-id>:<file>` prints a file as it was, and `git stash apply --index refs/cadence/wip-backup/<run-id>` puts all of them back once those files have no uncommitted changes; the reference is deleted, by its exact commit, 30 days after the run settled.
 Bytes that `git update-index --assume-unchanged` or `--skip-worktree` hide are carried over the same way, and the flag is left on.
@@ -212,7 +214,7 @@ A local-merge workflow holds a checkout only for a `target` setup command and fo
 When no worktree has that branch checked out, for example because you switched your checkout to another branch, the branch reference alone is moved and no working file is touched.
 Nothing is checked in your checkout: every declared check runs on the exact commit, in the delivery's own worktree.
 Deliveries to the same target branch land in the order they became ready; deliveries to different branches never wait on one another.
-Those that are ready at the same time, and are set up and built the same way, land together: the first in line replays each of the others onto the one before it in its own worktree, rebuilds what the builds derive and commits it as that delivery's own commit, then runs every member's checks once on the last commit and has it reviewed once, with each member's goal and acceptance before the reviewer.
+Those that are ready at the same time, and share the same setup, build, and pinned model and runtime, land together: the first in line replays each of the others onto the one before it in its own worktree, rebuilds what the builds derive and commits it as that delivery's own commit, then runs every member's checks once on the last commit and has it reviewed once, with each member's goal and acceptance before the reviewer.
 The branch is then moved once, and every delivery keeps its own commit, task branch and record, which says which run verified it and at which commit.
 If that last commit does not pass, half as many are tried, on commits that are already there, down to the first delivery alone, which then goes its ordinary way with repairs; a delivery that cannot be placed on the one before it without a decision, or that does not build there, stays in line with everyone behind it.
 The commits in between are built but not verified by themselves; only the last one of a group is.
