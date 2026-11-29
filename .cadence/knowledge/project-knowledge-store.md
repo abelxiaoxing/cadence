@@ -12,11 +12,11 @@ Anchors: `src/service/knowledge-store.ts#KNOWLEDGE_STORE`, `src/service/knowledg
 
 ### Worker reading order and knowledge allowance
 
-When preparing worker prompts, Cadence injects managed knowledge under `KNOWLEDGE_LIMITS` (16 KiB total allowance) rather than dumping full repositories or raw prose docs.
+When preparing worker prompts, `WorkflowRunner.worker` allocates all remaining headroom under `WORKFLOW_LIMITS.context` (32 KiB after the agreement brief) to `projectKnowledge`, and `matchKnowledgeRoutes` ranks matched routes by specificity (exact path > deeper ancestor prefix > broad reverse overlap) so specific topic cards are never crowded out by broad directory routes.
 Workers read `.cadence/project.md` routes first to locate the exact topic card or `docs/` manual covering the touched area, then verify facts directly against the anchored source files and tests before editing.
 Do not duplicate prose that already lives in source constants or user-facing manuals; anchor the owning symbol instead.
 
-Anchors: `src/service/project-knowledge.ts#KNOWLEDGE_LIMITS`, `test/knowledge-store.test.ts`
+Anchors: `src/service/project-knowledge.ts#KNOWLEDGE_LIMITS`, `src/service/knowledge-store.ts#matchKnowledgeRoutes`, `test/knowledge-store.test.ts`
 
 ## Investigation Reuse and Curation
 

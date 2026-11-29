@@ -7,11 +7,11 @@ Keep it short.
 
 - `src/index.ts`, `src/service/`, `package.json`, `agents/` -> `.cadence/knowledge/architecture-packaging.md` — module boundaries, SDK isolation, OIDC npm release and agent pins
 - `src/service/workflows.ts`, `src/service/workflows/`, `src/service/workflow-git.ts`, `src/service/workflow-links.ts` -> `.cadence/knowledge/workflow-v5-delivery.md` — V5 planning, auto-links and worktrees
-- `src/service/workflow-landing.ts`, `src/service/workflow-derived.ts`, `src/service/workflows/carryover.ts` -> `.cadence/knowledge/landing-and-conflicts.md` — replay, conflicts, landing, uncommitted changes
-- `src/service/workflow-delivery.ts`, `src/service/workflow-review-ledger.ts`, `src/service/run-environment.ts` -> `.cadence/knowledge/checks-and-review.md` — Stage 4 checks, recovery, Agent review and scratch pools
-- `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` — preparation, checkout, landing order, host load, Stop and self-heal
-- `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/research-tools.ts`, `src/change-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` — worker capabilities, frozen settings and cancel settlement
-- `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts` -> `.cadence/knowledge/history-and-redaction.md` — Pi session sharing, live capture handoff and redaction
+- `src/service/workflow-landing.ts`, `src/service/workflow-derived.ts`, `src/service/workflows/lander.ts`, `src/service/workflows/carryover.ts` -> `.cadence/knowledge/landing-and-conflicts.md` — replay, conflicts, landing, WIP
+- `src/service/workflow-delivery.ts`, `src/service/workflow-controller.ts`, `src/service/workflow-review-ledger.ts`, `src/service/run-environment.ts` -> `.cadence/knowledge/checks-and-review.md` — checks, recovery, review, scratch
+- `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` — prepare, gate, queue, load, Stop, heal
+- `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/research-tools.ts`, `src/change-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` — worker tools, settings, cancel
+- `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts` -> `.cadence/knowledge/history-and-redaction.md` — Pi sessions, capture, redaction
 - `src/coordinator-context.ts`, `src/cadence-mode.ts`, `src/native-command-input.ts`, `web/src/components/workspace`, `web/src/rich/stream-markdown.ts` -> `.cadence/knowledge/coordinator-and-clients.md` — coordinator memory, approval binding and streaming timelines
 - `src/service/knowledge-store.ts`, `src/service/project-knowledge.ts`, `src/service/investigations.ts` -> `.cadence/knowledge/project-knowledge-store.md` — store limits, reading budget, investigations and Stage 6 curation
 - `src/worker-public.ts`, `src/worker-model.ts`, `src/service/contracts/workflow.ts` -> `.cadence/knowledge/resource-ceilings.md` — no Agent deadlines, workflow ceilings and storage floor

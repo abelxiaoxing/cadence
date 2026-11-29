@@ -380,7 +380,7 @@ This distinction preserves execution consent; it is not an OS sandbox or permiss
 On Send, Cadence captures persisted Pi preferences from its owner's selected agent directory and the conversation directory.
 Pi merges user settings with trusted project `.pi/settings.json`.
 Automatic compaction (including model-specific token settings), agent-level request retries and configured standard tools take effect without a second Cadence configuration.
-For example, Pi's `defaultTools: ["+grep", "+find", "+ls"]` adds those tools to its normal coding defaults.
+For example, Pi's `defaultTools: ["+grep", "+find", "+ls"]` adds those tools to ordinary conversations; unattended workflow edit workers automatically inherit the workflow's authorized readonly search tools (`grep`, `find`, `ls`) alongside their coding tools unless explicitly restricted by `defaultTools`.
 Selecting `powershell` is also supported when that backend is available on the host.
 
 A delivery agreement shows the runtime summary.

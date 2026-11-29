@@ -153,21 +153,56 @@ export function knowledgeRoutes(body: string): {
   }
   return { routes, unparsed };
 }
-/** Routes whose code area an assignment's write paths touch, in table order. */
+/** Routes whose code area an assignment's write paths touch, ordered by match
+ * specificity (exact file match > deeper ancestor prefix > broad reverse
+ * overlap), breaking ties by table order so specific topic cards are never
+ * crowded out by broad parent-directory routes. */
 export function matchKnowledgeRoutes(
   routes: readonly KnowledgeRoute[],
   writes: readonly string[],
 ): KnowledgeRoute[] {
-  return routes.filter((route) =>
-    route.patterns.some(
-      (pattern) =>
-        workflowCovers([pattern], pattern) &&
-        writes.some(
-          (path) =>
-            workflowCovers([pattern], path) || workflowCovers([path], pattern),
-        ),
-    ),
-  );
+  const rank = (route: KnowledgeRoute): [number, number] | null => {
+    let bestTier = -1;
+    let bestDepth = -1;
+    for (const pattern of route.patterns) {
+      if (!workflowCovers([pattern], pattern)) continue;
+      for (const path of writes) {
+        let tier = -1;
+        let depth = 0;
+        if (pattern === path) {
+          tier = 2;
+          depth = pattern.split("/").length;
+        } else if (workflowCovers([pattern], path)) {
+          tier = 1;
+          depth = pattern.split("/").length;
+        } else if (workflowCovers([path], pattern)) {
+          tier = 0;
+          depth = path.split("/").length;
+        }
+        if (tier > bestTier || (tier === bestTier && depth > bestDepth)) {
+          bestTier = tier;
+          bestDepth = depth;
+        }
+      }
+    }
+    return bestTier >= 0 ? [bestTier, bestDepth] : null;
+  };
+  return routes
+    .map((route, index) => ({ route, index, match: rank(route) }))
+    .filter(
+      (
+        entry,
+      ): entry is {
+        route: KnowledgeRoute;
+        index: number;
+        match: [number, number];
+      } => entry.match !== null,
+    )
+    .sort(
+      (a, b) =>
+        b.match[0] - a.match[0] || b.match[1] - a.match[1] || a.index - b.index,
+    )
+    .map((entry) => entry.route);
 }
 /** A topic's entries: each `###` heading with its lines, and the anchors its
  * `Anchors:` line names (`` `path` `` or `` `path#symbol` ``). */

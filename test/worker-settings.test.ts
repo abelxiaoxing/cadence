@@ -230,7 +230,7 @@ it("explicitly disabled HTTP idle and empty Pi tool selections remain explicit",
   expect(runtime.settings.retry.enabled).toBe(false);
 });
 
-it("an unattended worker's retry budget has a floor under Pi's, and stays off when the user turned retries off", () => {
+it("an unattended worker's retry budget has a floor under Pi's, stays off when disabled, and merges authorized readonly search tools into edit while honoring explicit defaultTools restrictions", () => {
   const inherited = fixture().read();
   expect(inherited.settings.retry).toMatchObject({
     enabled: true,
@@ -242,6 +242,20 @@ it("an unattended worker's retry budget has a floor under Pi's, and stays off wh
     ...inherited.settings.retry,
     ...UNATTENDED_RETRY,
   });
+  expect(patient.tools.edit).toEqual([
+    ...new Set([...inherited.tools.edit, ...inherited.tools.readonly]),
+  ]);
+  expect(patient.tools.edit).toEqual(
+    expect.arrayContaining([
+      "read",
+      "bash",
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+    ]),
+  );
   // Half an hour of backoff at Pi's base delay, not fourteen seconds.
   const waited = (retry: typeof patient.settings.retry) =>
     Array.from({ length: retry.maxRetries }, (_, i) =>
@@ -252,14 +266,19 @@ it("an unattended worker's retry budget has a floor under Pi's, and stays off wh
   // Nothing else of the snapshot changes, and the input is left as it was.
   expect({
     ...patient,
+    tools: { ...patient.tools, edit: null },
     settings: { ...patient.settings, retry: null },
   }).toEqual({
     ...inherited,
+    tools: { ...inherited.tools, edit: null },
     settings: { ...inherited.settings, retry: null },
   });
   expect(inherited.settings.retry.maxRetries).toBe(3);
+  expect(inherited.tools.edit).toEqual(["read", "bash", "edit", "write"]);
   expect(describeWorkerRuntime(patient)).toContain("request retries 12");
-  // A larger budget of the user's own is kept; a disabled one stays disabled.
+  expect(describeWorkerRuntime(patient)).toContain("grep, find, ls");
+  // A larger budget of the user's own is kept; a disabled retry stays disabled
+  // while still carrying the authorized readonly search tools.
   const larger = fixture({
     retry: { maxRetries: 40, maxAgentDelayMs: 900000 },
   }).read();
@@ -267,7 +286,19 @@ it("an unattended worker's retry budget has a floor under Pi's, and stays off wh
     larger.settings.retry,
   );
   const off = fixture({ retry: { enabled: false } }).read();
-  expect(unattendedRuntime(off)).toEqual(off);
+  const unattendedOff = unattendedRuntime(off);
+  expect(unattendedOff.settings.retry).toEqual(off.settings.retry);
+  expect(unattendedOff.tools.edit).toEqual([
+    ...new Set([...off.tools.edit, ...off.tools.readonly]),
+  ]);
+  // Explicit defaultTools restrictions are never bypassed.
+  const restricted = fixture({ defaultTools: ["read", "edit"] }).read();
+  expect(unattendedRuntime(restricted).tools).toEqual({
+    edit: ["read", "edit"],
+    readonly: ["read"],
+  });
+  const empty = fixture({ defaultTools: [], retry: { enabled: false } }).read();
+  expect(unattendedRuntime(empty)).toEqual(empty);
 });
 
 it("Pi thinkingBudgets extension keys (xhigh/max) are projected out before the closed wire contract", () => {

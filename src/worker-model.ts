@@ -45,26 +45,43 @@ export interface WorkerRuntime {
  * longer than an interactive session would: nobody is there to press retry, and
  * a rate limit or an outage of some minutes must not cost the work done so far.
  * A floor under Pi's own retry settings (about half an hour of backoff at its
- * default base delay), never applied when the user turned retries off. */
+ * default base delay), never applied when the user turned retries off.
+ * Unattended edit workers (and shell-free knowledge workers) also receive the
+ * readonly search/listing tools (`grep`, `find`, `ls`) already authorized on
+ * `runtime.tools.readonly`, preserving any explicit Pi `defaultTools`
+ * restriction while avoiding dozens of sequential `bash` grep/ls probes. */
 export const UNATTENDED_RETRY = Object.freeze({
   maxRetries: 12 as const,
   maxAgentDelayMs: 300_000 as const,
 });
 export function unattendedRuntime(runtime: WorkerRuntime): WorkerRuntime {
+  const edit = [...new Set([...runtime.tools.edit, ...runtime.tools.readonly])];
   const retry = runtime.settings.retry;
-  if (!retry.enabled) return runtime;
-  return decodeWorkerRuntime({
-    ...runtime,
-    settings: {
-      ...runtime.settings,
-      retry: {
+  const nextRetry = retry.enabled
+    ? {
         ...retry,
         maxRetries: Math.max(retry.maxRetries, UNATTENDED_RETRY.maxRetries),
         maxAgentDelayMs: Math.max(
           retry.maxAgentDelayMs,
           UNATTENDED_RETRY.maxAgentDelayMs,
         ),
-      },
+      }
+    : retry;
+  if (
+    edit.length === runtime.tools.edit.length &&
+    nextRetry.maxRetries === retry.maxRetries &&
+    nextRetry.maxAgentDelayMs === retry.maxAgentDelayMs
+  )
+    return runtime;
+  return decodeWorkerRuntime({
+    ...runtime,
+    tools: {
+      ...runtime.tools,
+      edit,
+    },
+    settings: {
+      ...runtime.settings,
+      retry: nextRetry,
     },
   });
 }

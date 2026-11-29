@@ -461,6 +461,29 @@ it("strips trailing slashes in route patterns and recursively lints nested knowl
   ).toBe(true);
 });
 
+it("matchKnowledgeRoutes orders exact file matches ahead of deeper prefixes and broad reverse overlaps", () => {
+  const routes = knowledgeRoutes(`# Project knowledge
+
+## Routes
+
+- \`src/service/\` -> \`.cadence/knowledge/broad-service.md\` — broad service overview
+- \`src/service/workflows/\` -> \`.cadence/knowledge/workflows.md\` — workflows subtree
+- \`src/service/workflows/lander.ts\` -> \`.cadence/knowledge/lander.md\` — exact lander file
+- \`test/web/workspace.test.tsx\` -> \`.cadence/knowledge/web.md\` — unrelated narrow test
+`).routes;
+  expect(
+    matchKnowledgeRoutes(routes, [
+      "src/service/workflows/lander.ts",
+      "test",
+    ]).map((r) => r.target),
+  ).toEqual([
+    ".cadence/knowledge/lander.md",
+    ".cadence/knowledge/workflows.md",
+    ".cadence/knowledge/broad-service.md",
+    ".cadence/knowledge/web.md",
+  ]);
+});
+
 it("saturates totalBytes at Number.MAX_SAFE_INTEGER when a store file exceeds one read", () => {
   const p = project({
     ...files(),

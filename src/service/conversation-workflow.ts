@@ -846,11 +846,36 @@ export class ConversationWorkflow {
     }
     // An investigation reference that names no recorded answer gives Stage 2 nothing.
     for (const [i, id] of (plan.investigations ?? []).entries())
-      if (!this.o.workflows.investigated(id))
+      if (!this.o.workflows.investigated(id)) {
+        const known: string[] = [];
+        const seen = new Set<string>();
+        for (const runId of current.state.runs.slice(-16)) {
+          let run: WorkflowRun;
+          try {
+            run = this.run(runId);
+          } catch {
+            continue;
+          }
+          for (const step of run.steps) {
+            const recorded = investigation(step).investigation;
+            if (
+              recorded &&
+              !seen.has(recorded) &&
+              this.o.workflows.investigated(recorded)
+            ) {
+              seen.add(recorded);
+              known.push(recorded);
+            }
+          }
+        }
+        const recent = known.slice(-16);
         return refusal(
           "invalid-plan",
-          `investigations[${i}]: no answer is recorded under "${id}" (a research step that failed records none); give the "investigation" value of a completed step, or leave it out. ${CORRECT_PLAN}`,
+          recent.length
+            ? `investigations[${i}]: no answer is recorded under "${id}". Completed investigations recorded in this conversation: ${recent.join(", ")}. Copy the exact UUID for each completed investigation instead of dropping it. ${CORRECT_PLAN}`
+            : `investigations[${i}]: no answer is recorded under "${id}" (a research step that failed records none); give the "investigation" value of a completed step, or leave it out. ${CORRECT_PLAN}`,
         );
+      }
     let published: WorkbenchResult;
     try {
       // Publication writes nothing before all of its checks pass. Another

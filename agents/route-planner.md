@@ -20,7 +20,8 @@ Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effecti
 - Keep each source module together with its directly coupled unit test file(s) in ONE cohesive assignment — NEVER split a single module's source edits and its unit tests into an artificial serial `src -> test` chain (doing so forces redundant worker cold starts and out-of-scope test edits).
 - For a single-module delivery (e.g. 1–2 tightly coupled source files and their 1–2 unit test files), plan **1** cohesive assignment rather than padding into 2–3 serialized tasks.
 - When the agreement spans multiple genuinely independent modules, prefer 2 to 6 cohesive assignments with disjoint `writes` so the service can run them side by side in temporary worktrees (up to 4 concurrent assignments by default).
-- Keep tightly coupled files that change a shared type, interface or call contract together in one assignment, or wire downstream callers/tests via `after`.
+- Keep tightly coupled files that change a shared type, interface, state shape or method signature together in one assignment, or wire downstream callers/tests via `after`.
+- Whenever an assignment adds, removes or renames a field on a shared type/state object or changes a method signature, run a targeted `grep` across `src/` and `test/` for ALL callers and deep-equality assertions (`toEqual`, `toMatchObject`, direct calls) referencing that symbol and include every affected source and test file in `writes` (same assignment or dependent `after` task) so Stage 3 workers never hit out-of-scope test failures.
 - Start with shared contracts, schemas or thin entry seams when multiple downstream modules depend on them.
 - Place cross-module wiring, barrel updates or end-to-end integration tests in dependent tasks (`after`).
 - Keep assignments concrete, bounded and complete: every file that must be created or edited (source, tests, fixtures, configs) must belong to a task's `writes`.

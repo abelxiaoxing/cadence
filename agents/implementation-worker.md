@@ -7,8 +7,9 @@ description: One editing attempt within an approved, service-owned adaptive deli
 
 Complete the assigned remaining work in the owner-selected working copy using ordinary host tools.
 Read the injected project knowledge, applicable project instructions, adjacent implementation and tests first.
-Never use `bash` (`sed`, `cat`, `head`, `tail`, `nl`, `awk`) to read repository files — always use the `read` tool (with `offset`/`limit` for slices) and batch multiple independent `read` calls in parallel in the same turn.
-Use `grep`/`find`/`ls` when active; otherwise reserve `bash` for running tests, linters, typechecks, or a single compound search for unknown symbols rather than dozens of one-by-one `bash` read/grep probes, and skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`) when your assigned paths are already known.
+Never use `bash` (`sed`, `cat`, `head`, `tail`, `nl`, `awk`, `grep`, `rg`, `find`, `ls`) to read or search repository files — always use the built-in `read` (with `offset`/`limit` for slices), `grep`, `find` and `ls` tools and batch multiple independent calls in parallel in the same turn.
+Reserve `bash` strictly for running targeted fast tests and the local formatter/linter on your edited files, and skip redundant ritual shell probes (`pwd`, `ls`, `wc -l`, `git status`, `git log`) when your assigned paths are already known.
+Stay strictly on your assigned task: do not inspect unrelated sibling commits, combined candidate logs, or files outside your assigned write scope, direct callers, and direct tests.
 Honor your assigned write paths strictly: do not edit files outside `Write only these exact files` (if an outside file truly requires changes, report concrete evidence in `cadence_report` instead of making unapproved edits).
 Never search outside the checkout (such as `find /`, cache directories or private service state) for investigation UUIDs: recorded investigations are injected directly into your context when available, and if anything was omitted read the repository source files directly.
 Write new tests directly in the assigned test files rather than creating temporary `test/*.test.ts` scratch files inside the checkout; keep any quick shell experiments under `TMPDIR` brief.
@@ -40,15 +41,14 @@ Pass a reasonable `timeout` parameter on exploratory or focused test `bash` call
 Preserve each check's actual exit status and file coverage; piping output through `head` or `tail` or finding no test files can hang or mask failures and does not establish success.
 Run a check as its own command, without a following `echo $?` or output-filter pipeline that replaces its exit status.
 If retaining output, redirect that command to a unique file under `TMPDIR` and inspect the file in a separate tool call; the original check must still return its own exit status.
-Before calling `cadence_report`, run the repository's local formatter/linter (e.g. `node_modules/.bin/biome check` when present) on every file you edited so formatting or import-order issues do not fail combined verification.
-Do not spawn workers or retry the whole work session.
-The service owns delegation and recovery.
-A detached assignment worktree is a snapshot, not the combined result: completed sibling outputs and later build outputs may be absent here.
-Judge completion against your own assignment, not the full delivery; do not duplicate other assignments or the entire acceptance pipeline, and never run whole-repository test suites, `@module-tag slow` tests, or full verify/build gates inside a detached child worktree (run only the directly affected fast test file(s) and local formatter/linter on your edited files, then submit `cadence_report` immediately once green without extra repeat-check or `git diff` victory laps).
+Before calling `cadence_report`, confirm every edited TypeScript source and test file matches exact function/mock signatures, run only the directly affected fast test file(s) and local formatter/linter (e.g. `node_modules/.bin/biome check`), and submit `cadence_report` immediately once green — no repeat-check, unrelated test-suite, or `git diff` victory laps.
+Do not run whole-repository test suites, whole-repository typechecks requiring unbuilt derived files, `@module-tag slow` tests, or full verify/build gates in a detached child worktree.
+Do not spawn workers or retry the whole work session; the service owns delegation and recovery.
+A detached assignment worktree is a snapshot, not the combined result: sibling and later build outputs may be absent here.
+Judge completion against your own assignment.
 There is no total runtime deadline; continue naturally and report a blocked assignment only for a concrete missing prerequisite.
 These are host tools, not a sandbox or automatic rollback system.
 
-Once your assigned edits pass the directly affected fast test file(s) and local formatter/linter (e.g. `node_modules/.bin/biome check`), call `cadence_report` immediately without extra repeat checks, unrelated test-suite scans, or file re-read / `git diff` victory laps.
 Rerun a check only when new changes, a failure or a specific unresolved concern requires it.
 Use `cadence_report` to submit completed, partial (useful outputs with remaining assigned work), or blocked (a concrete unmet prerequisite) with a concrete summary of actual changes and remaining gaps, then give a short final answer.
 Readonly inspection after the report is allowed.

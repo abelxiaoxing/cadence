@@ -590,7 +590,7 @@ it.each([
           '"combinedCandidateRelativeToCheckout":"../integration"',
         );
         expect(requests[0].request.instructions).toContain(
-          "Detached assignment snapshot: inspect combinedCandidateRelativeToCheckout readonly for completed sibling outputs; finish only this assignment.",
+          "Detached assignment snapshot: finish only this assignment; only inspect combinedCandidateRelativeToCheckout readonly if this assignment depends on a sibling output (do not inspect unrelated siblings).",
         );
         expect(requests[0].request.instructions).toContain(
           "There is no total runtime deadline",

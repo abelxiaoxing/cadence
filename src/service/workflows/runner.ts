@@ -355,20 +355,14 @@ export class WorkflowRunner {
       ? relative(cwd, resolvedRoots[0]).replace(/\\/gu, "/") || "."
       : undefined;
     const child = live.delivery?.view.artifacts?.find((a) => a.path === cwd);
-    const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative(cwd, runCwd) || ".", ...(customToolRoot ? { relativeToolRoot, investigationRoots: resolvedRoots.map((p) => relative(cwd, p).replace(/\\/gu, "/") || ".") } : {}), ...(temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}), ...(child && live.delivery ? { assignment: child.id, fork: child.base, combinedCandidateRelativeToCheckout: relative(cwd, live.delivery.view.worktreeRoot) } : {}) })}\n${customToolRoot ? "Readonly tools resolve relative paths from relativeToolRoot (not checkoutRoot); use ../ or paths under checkoutRoot to inspect files outside relativeToolRoot." : "Tools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot."}${child ? " Detached assignment snapshot: inspect combinedCandidateRelativeToCheckout readonly for completed sibling outputs; finish only this assignment." : ""}`;
+    const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative(cwd, runCwd) || ".", ...(customToolRoot ? { relativeToolRoot, investigationRoots: resolvedRoots.map((p) => relative(cwd, p).replace(/\\/gu, "/") || ".") } : {}), ...(temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}), ...(child && live.delivery ? { assignment: child.id, fork: child.base, combinedCandidateRelativeToCheckout: relative(cwd, live.delivery.view.worktreeRoot) } : {}) })}\n${customToolRoot ? "Readonly tools resolve relative paths from relativeToolRoot (not checkoutRoot); use ../ or paths under checkoutRoot to inspect files outside relativeToolRoot." : "Tools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot."}${child ? " Detached assignment snapshot: finish only this assignment; only inspect combinedCandidateRelativeToCheckout readonly if this assignment depends on a sibling output (do not inspect unrelated siblings)." : ""}`;
     const reader = await this.research.reader(live, cwd, id, kind);
     const knowledge = projectKnowledge(
       cwd,
       `${live.run.goal} ${id} ${prompt.slice(0, 1024)}`,
       reader.writes,
       this.store.secrets(),
-      Math.max(
-        0,
-        Math.min(
-          16 * 1024,
-          WORKFLOW_LIMITS.context - Buffer.byteLength(baseContext) - 2,
-        ),
-      ),
+      Math.max(0, WORKFLOW_LIMITS.context - Buffer.byteLength(baseContext) - 2),
       reader.named,
     );
     if (live.proposal) {
@@ -1466,7 +1460,7 @@ export class WorkflowRunner {
     return `Execute the remaining work for assignment ${task.id}: ${task.title} in the admitted delivery. Inspect actual existing outputs first; an earlier failed attempt or recovery may already have completed part or all of it. Do not redo completed work. The initial implementation instructions are a route; equivalent in-scope implementations are allowed. Preserve the goal, explicit decisions and acceptance.
 Setup has completed for this checkout. The run's baseline checks passed before implementation (on the integration candidate for local-merge). Do not rerun initial cleanliness preconditions against predecessor outputs or restart the whole plan.
 Predecessor assignments already applied here: ${completed.join(", ") || "none"}. Preserve their outputs; their presence is not an authorization conflict. Unexpected edits still require reporting, not overwriting.
-The full plan is context, not an instruction to implement other assignments. The owner runs acceptance checks and automatic review after all assignments; do not duplicate the whole pipeline.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, final bundles or full-project checks are not ready here. Run only the directly affected fast test file(s) and local linter on your edited files here — do not run whole-repository test suites, slow-tagged tests, or full verify commands inside this child snapshot." : ""}
+The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — do not audit unrelated assignments or sibling commits. Batch independent read/grep/find calls in parallel rather than probing files one by one via bash. The owner runs acceptance checks and automatic review after all assignments; do not duplicate the whole pipeline.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here. Run only the directly affected fast test file(s) and local linter on your edited files here — do not run whole-repository test suites, whole-repository typechecks that require unbuilt derived outputs, slow-tagged tests, or full verify commands inside this child snapshot." : ""}
 ${task.instructions}
 Write only these exact files: ${task.writes.join(", ")} (a declared directory includes its contents)`;
   }

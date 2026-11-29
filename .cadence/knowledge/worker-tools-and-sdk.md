@@ -62,9 +62,10 @@ Source: internalized from engineering/worker-tools.md, 2026-11-22
 Kind: contract
 
 Why: Proposal/admission observes persisted Pi settings and project trust readonly via `SettingsManager.fromStorage` and projects them into an inert snapshot (`WORKER_POLICY` disables cache warming and provider-internal retries).
+`unattendedRuntime` adapts workflow snapshots by raising the retry floor (when enabled) and merging `runtime.tools.readonly` (`grep`, `find`, `ls`) into `runtime.tools.edit` while preserving explicit Pi `defaultTools` restrictions and leaving ordinary conversations on Pi defaults.
 Later edits to `.pi/settings.json` invalidate pending proposals but never reconfigure admitted work, and child `SettingsManager.inMemory` never writes back to disk.
 
-Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, `test/worker-settings.test.ts`
+Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, `src/worker-model.ts#unattendedRuntime`, `test/worker-settings.test.ts`
 
 Source: internalized from engineering/worker-tools.md, 2026-11-22
 

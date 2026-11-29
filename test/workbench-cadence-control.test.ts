@@ -1708,7 +1708,7 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
       fork: "0".repeat(64),
       combinedCandidateRelativeToCheckout: "../integration",
     },
-  )}\nTools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot. Detached assignment snapshot: inspect combinedCandidateRelativeToCheckout readonly for completed sibling outputs; finish only this assignment.`;
+  )}\nTools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot. Detached assignment snapshot: finish only this assignment; only inspect combinedCandidateRelativeToCheckout readonly if this assignment depends on a sibling output (do not inspect unrelated siblings).`;
   for (const file of [
     "design-explorer.md",
     "diagnosis-worker.md",
@@ -2043,5 +2043,54 @@ it("cadence_status({ proposal: true }) paginates the full pending proposal with 
   expect(
     await f.tool(turn, "cadence_status", { proposal: "yes" }),
   ).toMatchObject({ refused: "invalid" });
+  await f.settle(turn);
+});
+
+it("cadence_plan refusal on mistyped investigation UUID lists this conversation's completed recorded investigations", async () => {
+  const f = fixture();
+  const id = randomUUID();
+  const turn = f.send(id, "enter", "/cadence fix defects");
+  const research = await f.tool(turn, "cadence_research", {
+    goal: "inspect defects",
+    questions: ["q1", "q2"],
+  });
+  const researchRun = f.runs.get(String(research.id)) as WorkflowRun;
+  const inv1 = randomUUID();
+  const inv2 = randomUUID();
+  researchRun.status = "completed";
+  researchRun.steps = [
+    {
+      id: `research-1-${randomUUID()}`,
+      kind: "research",
+      status: "completed",
+      text: "finding 1",
+      exitCode: 0,
+      truncated: false,
+      childRunId: inv1,
+    },
+    {
+      id: `research-2-${randomUUID()}`,
+      kind: "research",
+      status: "completed",
+      text: "finding 2",
+      exitCode: 0,
+      truncated: false,
+      childRunId: inv2,
+    },
+  ];
+  f.recorded.add(inv1);
+  f.recorded.add(inv2);
+  const typo = randomUUID();
+  const refused = await f.tool(turn, "cadence_plan", {
+    ...plan(),
+    investigations: [inv1, typo],
+  });
+  expect(refused).toMatchObject({ refused: "invalid-plan" });
+  expect(refused.notice).toContain(
+    `investigations[1]: no answer is recorded under "${typo}"`,
+  );
+  expect(refused.notice).toContain(inv1);
+  expect(refused.notice).toContain(inv2);
+  expect(refused.notice).toContain("Copy the exact UUID");
   await f.settle(turn);
 });
