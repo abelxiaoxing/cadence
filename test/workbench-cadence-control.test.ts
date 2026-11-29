@@ -1600,6 +1600,40 @@ it("a coordinator reads current project sections without a research run", async 
       section: "ignored",
     }),
   ).toMatchObject({ refused: "invalid" });
+  // package.json can be read whole via cadence_knowledge, while section on it
+  // or whole reads of arbitrary source files return actionable guidance instead
+  // of claiming the file is absent.
+  writeFileSync(
+    join(cwd, "package.json"),
+    JSON.stringify({
+      name: "fixture-pkg",
+      scripts: { verify: "node scripts/verify.mjs", note: "secret-canary" },
+    }),
+  );
+  const pkg = await f.tool(turn, "cadence_knowledge", { path: "package.json" });
+  expect(pkg).toMatchObject({
+    path: "package.json",
+    digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    limited: false,
+  });
+  expect(pkg.excerpt).toContain('"verify":"node scripts/verify.mjs"');
+  expect(pkg.excerpt).not.toContain("secret-canary");
+  expect(
+    await f.tool(turn, "cadence_knowledge", {
+      path: "package.json",
+      section: "scripts",
+    }),
+  ).toMatchObject({
+    path: "package.json",
+    section: "scripts",
+    notice: expect.stringContaining("Markdown"),
+  });
+  expect(
+    await f.tool(turn, "cadence_knowledge", { path: source }),
+  ).toMatchObject({
+    path: source,
+    notice: expect.stringContaining("match selector"),
+  });
   expect(f.runs.size).toBe(0);
   await f.settle(turn);
 });

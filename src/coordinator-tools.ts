@@ -173,7 +173,7 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
   path: Type.Optional(
     Type.String({
       description:
-        "One checkout-relative document (.cadence/knowledge/*.md, AGENTS.md, docs/, package.json) or one exact source file for a single known literal.",
+        "One checkout-relative Markdown document (.cadence/knowledge/*.md, AGENTS.md, docs/*.md) or package.json to read whole, or one exact source file paired with a literal match selector.",
     }),
   ),
   section: Type.Optional(

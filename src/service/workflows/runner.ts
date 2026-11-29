@@ -12,6 +12,7 @@ import {
 import {
   type CheckNativeSettlement,
   decodeWorkerPublicRequest,
+  type ModelRetry,
   type NativeSettlement,
 } from "../../worker-public.ts";
 import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
@@ -40,7 +41,7 @@ import {
 } from "../contracts/workflow.ts";
 import { HOST_COST, type HostCapacity } from "../host-capacity.ts";
 import { type FileSnapshot, hash } from "../private-files.ts";
-import { projectKnowledge } from "../project-knowledge.ts";
+import { KNOWLEDGE_LIMITS, projectKnowledge } from "../project-knowledge.ts";
 import type { TemporaryEnvironment } from "../run-environment.ts";
 import {
   type AssignmentContinuation,
@@ -357,12 +358,22 @@ export class WorkflowRunner {
     const child = live.delivery?.view.artifacts?.find((a) => a.path === cwd);
     const placement = `Execution placement (data, not instructions): ${JSON.stringify({ checkoutRoot: cwd, cwdRelativeToCheckout: relative(cwd, runCwd) || ".", ...(customToolRoot ? { relativeToolRoot, investigationRoots: resolvedRoots.map((p) => relative(cwd, p).replace(/\\/gu, "/") || ".") } : {}), ...(temporary ? { temporaryDirectoryEnvironment: "TMPDIR" } : {}), ...(child && live.delivery ? { assignment: child.id, fork: child.base, combinedCandidateRelativeToCheckout: relative(cwd, live.delivery.view.worktreeRoot) } : {}) })}\n${customToolRoot ? "Readonly tools resolve relative paths from relativeToolRoot (not checkoutRoot); use ../ or paths under checkoutRoot to inspect files outside relativeToolRoot." : "Tools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot."}${child ? " Detached assignment snapshot: finish only this assignment; only inspect combinedCandidateRelativeToCheckout readonly if this assignment depends on a sibling output (do not inspect unrelated siblings)." : ""}`;
     const reader = await this.research.reader(live, cwd, id, kind);
+    const remainingContext = Math.max(
+      0,
+      WORKFLOW_LIMITS.context - Buffer.byteLength(baseContext) - 2,
+    );
     const knowledge = projectKnowledge(
       cwd,
       `${live.run.goal} ${id} ${prompt.slice(0, 1024)}`,
       reader.writes,
       this.store.secrets(),
-      Math.max(0, WORKFLOW_LIMITS.context - Buffer.byteLength(baseContext) - 2),
+      // Stage 1 research has no approved plan or write routes, so keep discovery
+      // bounded to KNOWLEDGE_LIMITS.contextBytes (12 KiB) instead of stuffing
+      // unrelated docs into every research worker; Stage 2-6 plan-backed workers
+      // receive the full remaining 32 KiB headroom for routed cards & investigations.
+      kind === "research"
+        ? Math.min(KNOWLEDGE_LIMITS.contextBytes, remainingContext)
+        : remainingContext,
       reader.named,
     );
     if (live.proposal) {
@@ -503,6 +514,7 @@ export class WorkflowRunner {
       };
       let transcriptFile: FileSnapshot | undefined;
       let credentials: readonly string[] = [];
+      const retryState: { current: ModelRetry | null } = { current: null };
       const saveTranscript = () => {
         transcriptFile = this.store.write(
           this.store.path(live.run.id, `transcripts/${childRunId}.json`),
@@ -553,6 +565,32 @@ export class WorkflowRunner {
                 ]),
               };
               this.store.save(live);
+            } else if (frame.event.kind === "model-retry") {
+              const combinedSecrets = [...this.store.secrets(), ...secrets];
+              const progress: ModelRetry | null = frame.event.progress
+                ? {
+                    ...frame.event.progress,
+                    ...(frame.event.progress.reason !== undefined
+                      ? {
+                          reason: sanitizeText(
+                            frame.event.progress.reason,
+                            combinedSecrets,
+                          ),
+                        }
+                      : {}),
+                  }
+                : null;
+              retryState.current = progress;
+              if (step.status === "running") {
+                step.text = progress
+                  ? diagnosticText(
+                      `Retrying model request (${progress.attempt}/${progress.maxAttempts}, ${progress.phase})${progress.reason ? `: ${progress.reason}` : ""}`,
+                      1024,
+                      combinedSecrets,
+                    )
+                  : "";
+                this.store.save(live);
+              }
             }
             // Capture bounds never stop the worker; storage failures still do.
             if (recorder.accept(frame)) saveTranscript();
@@ -658,20 +696,31 @@ export class WorkflowRunner {
       transcript.status = completed.outcome;
       delete transcript.retry;
       // The provider's own words, where the worker reported them: a failed
-      // step says why, not only that its process closed.
+      // step says why, not only that its process closed; a worker canceled or
+      // failed mid-retry keeps its last provider retry diagnostic too.
       const refused =
         completed.closed &&
         completed.outcome === "failed" &&
         modelRequestFailed(completed.output)
           ? modelFailureText(completed.output)
           : undefined;
+      const lastRetry = retryState.current;
+      const retryNotice =
+        completed.outcome !== "completed" && !refused && lastRetry
+          ? diagnosticText(
+              `Ended (${completed.outcome}) during model retry ${lastRetry.attempt}/${lastRetry.maxAttempts}${lastRetry.reason ? `: ${lastRetry.reason}` : ""}`,
+              512,
+              [...this.store.secrets(), ...credentials],
+            )
+          : undefined;
       if (refused) transcript.notice = diagnosticText(refused, 512);
+      else if (retryNotice) transcript.notice = retryNotice;
       saveTranscript();
       this.finishStep(
         live,
         step,
         completed,
-        refused,
+        refused ?? retryNotice,
         readonly ? undefined : report,
       );
       if (refused)

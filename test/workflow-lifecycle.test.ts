@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -885,6 +886,179 @@ it("worker finally closes early failures without persisting running+settledAt an
     ).rejects.toThrow("original launch failure");
     expect(b.live.run.steps[0]?.status).toBe("failed");
     expect(b.live.run.steps[0]?.timing?.settledAt).toEqual(expect.any(Number));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("worker surfaces live model-retry status on step.text, preserves retry reason on cancel, and caps Stage 1 research knowledge to 12 KiB", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "worker-retry-vis-"));
+  mkdirSync(join(cwd, "docs"), { recursive: true });
+  for (let i = 0; i < 8; i++)
+    writeFileSync(
+      join(cwd, `docs/doc-${i}.md`),
+      `# Doc ${i}\n\n${`Searchable detail ${i} `.repeat(300)}\n`,
+    );
+  const version = {
+    epoch: randomUUID(),
+    accessGeneration: 1,
+    configRev: 1,
+    catalogId: randomUUID(),
+  };
+  const live = {
+    run: {
+      id: randomUUID(),
+      epoch: version.epoch,
+      goal: "Doc 0 Doc 1 Doc 2 Doc 3 Doc 4 Doc 5 Doc 6 Doc 7",
+      status: "running",
+      phase: "research",
+      steps: [] as WorkflowStep[],
+      notice: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    execution: {
+      version,
+      model: {
+        sourceSelectionId: randomUUID(),
+        provider: "fixture",
+        model: "fixed",
+        api: "openai-completions" as const,
+        thinking: "off" as const,
+      },
+    },
+    runtime: fixtureRuntime(),
+    abort: new AbortController(),
+    delivered: new Set<string>(),
+    notes: [],
+    ...livePhases(),
+  };
+  const capturedContextBytes: number[] = [];
+  const savedRunningTexts: string[] = [];
+  let savedTranscript: { notice?: string; retry?: unknown } | undefined;
+  const { store, research, runner } = createWorkflowStack({
+    cwd,
+    root: cwd,
+    o: {
+      secrets: () => ["provider-secret-token"],
+      owner: {
+        state: "idle",
+        lease: { assert() {} },
+        quarantine() {},
+        trackConversationProcess: (p: Promise<unknown>) => {
+          void p.catch(() => {});
+        },
+      },
+      models: {
+        workerSettings: () => fixtureRuntime(),
+        assertCurrent() {},
+        prepareTracked: (input: { request: { context: string } }) => {
+          capturedContextBytes.push(Buffer.byteLength(input.request.context));
+          return {
+            result: Promise.resolve({
+              status: "prepared" as const,
+              prepared: {},
+            }),
+            settled: Promise.resolve(),
+          };
+        },
+      },
+    },
+  });
+  store.assertRunning = () => {};
+  store.executionCwd = () => cwd;
+  research.reader = async () => ({
+    writes: [],
+    named: { reads: [], extra: [] },
+  });
+  store.write = ((path: string, data: unknown) => {
+    if (path.includes("transcripts/"))
+      savedTranscript = structuredClone(data) as {
+        notice?: string;
+        retry?: unknown;
+      };
+    return {} as never;
+  }) as typeof store.write;
+  store.save = (target: Live) => {
+    const s = target.run.steps[0];
+    if (s?.status === "running" && s.text) savedRunningTexts.push(s.text);
+  };
+  worker.mockImplementationOnce(async (_prepared, _cwd, _signal, options) => {
+    options.onFrame(
+      {
+        protocol: 2,
+        childRunId: live.run.steps[0].childRunId,
+        workerSeq: 1,
+        event: {
+          kind: "model-retry",
+          progress: {
+            phase: "waiting",
+            attempt: 4,
+            maxAttempts: 12,
+            delayMs: 16000,
+            reason: "502 Bad Gateway with provider-secret-token",
+          },
+        },
+      },
+      [],
+    );
+    options.onNative({
+      outcome: "canceled",
+      closure: "direct-child-closed",
+      exitCode: 1,
+      signal: null,
+      durationMs: 50,
+      stdin: "delivered",
+      final: "missing",
+      cleanup: "settled",
+      capture: {
+        observed: "complete",
+        source: "limited",
+        redacted: true,
+        omissions: [],
+      },
+    });
+    return {
+      outcome: "canceled",
+      closed: true,
+      exitCode: 1,
+      signal: null,
+      durationMs: 50,
+      text: "",
+      output: "",
+      truncated: false,
+    };
+  });
+  try {
+    const { step } = await runner.worker(
+      live as unknown as Live,
+      cwd,
+      "research-1",
+      "Inspect package.json",
+      true,
+      version,
+      undefined,
+      "research",
+    );
+    // Research knowledge is capped at 12 KiB (+ ~95B default baseContext), never 32 KiB.
+    expect(capturedContextBytes[0]).toBeLessThanOrEqual(12 * 1024 + 256);
+    // Live retry status appeared on step.text while running, with secret redacted.
+    expect(
+      savedRunningTexts.some((t) =>
+        t.includes("Retrying model request (4/12, waiting)"),
+      ),
+    ).toBe(true);
+    expect(
+      savedRunningTexts.every((t) => !t.includes("provider-secret-token")),
+    ).toBe(true);
+    // On cancel, retry diagnostic survives into both transcript.notice and step.text.
+    expect(savedTranscript?.retry).toBeUndefined();
+    expect(savedTranscript?.notice).toContain(
+      "Ended (canceled) during model retry 4/12",
+    );
+    expect(savedTranscript?.notice).toContain("502 Bad Gateway");
+    expect(savedTranscript?.notice).not.toContain("provider-secret-token");
+    expect(step.text).toContain("Ended (canceled) during model retry 4/12");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

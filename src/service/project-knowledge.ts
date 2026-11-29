@@ -690,6 +690,47 @@ export function coordinatorKnowledge(
       limited: preview.limited || context.length > KNOWLEDGE_LIMITS.namedBytes,
     };
   }
+  if (!markdown(path)) {
+    const manifest =
+      !path.includes("\\") &&
+      /(?:^|\/)package\.json$/u.test(path) &&
+      !path
+        .split("/")
+        .some(
+          (part) =>
+            part.startsWith(".") || part.toLowerCase() === "node_modules",
+        );
+    if (!manifest)
+      return {
+        path,
+        notice:
+          "Only Markdown documents (.md) and package.json can be read whole via cadence_knowledge; pass a literal match selector ({ path, match }) or use cadence_research for source/test files.",
+      };
+    if (section)
+      return {
+        path,
+        section,
+        notice:
+          "Heading sections apply only to Markdown documents (.md); omit section to read package.json whole or pass a literal match selector.",
+      };
+    let preview: ReturnType<typeof readSource>;
+    try {
+      preview = readSource(path);
+    } catch {
+      return { path, notice: "Source absent, unsafe or unreadable." };
+    }
+    const value = sanitizeText(preview.text, secrets);
+    const bytes = Buffer.from(value);
+    return {
+      path,
+      digest: digest(preview.text),
+      excerpt: bytes
+        .subarray(0, KNOWLEDGE_LIMITS.namedBytes)
+        .toString("utf8")
+        .replace(/\uFFFD$/u, ""),
+      limited: preview.limited || bytes.length > KNOWLEDGE_LIMITS.namedBytes,
+    };
+  }
   const file = readKnowledgeFile(root, path);
   if (!file) return { path, notice: "Source absent, unsafe or unreadable." };
   const selected = section ? knowledgeSection(file.body, section) : file.body;
