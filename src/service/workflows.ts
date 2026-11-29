@@ -242,7 +242,7 @@ export class Workflows {
           (s) => s.status !== "completed" && s.status !== "not-run",
         );
         throw new AttemptFailure(
-          "Baseline checks failed; repair repository code, tests or fixtures as needed, extending the write scope through recovery (regenerate Git-ignored derived build outputs via build commands without adding ignored paths to scope). Preserve the checks' meaning; no implicit installation or copying.",
+          "Baseline checks failed; repair repository code, tests or fixtures as needed, extending the write scope through recovery. Preserve the checks' meaning; no implicit installation or copying.",
           failures.map((s) => s.id),
         );
       }

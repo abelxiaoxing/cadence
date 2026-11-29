@@ -28,7 +28,7 @@ const PLAN_CHECK = Type.Object({
   tier: Type.Optional(
     Type.Union([Type.Literal("fast"), Type.Literal("heavy")], {
       description:
-        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once.",
+        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, build, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once. Never put a check that depends on Git-ignored build outputs generated only by a heavy check (such as bundle --check scripts) into fast.",
     }),
   ),
 });
@@ -282,7 +282,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   ),
   checks: Type.Array(PLAN_CHECK, {
     description:
-      "The real acceptance commands: at least one, at most 16. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
+      "The real acceptance commands: at least one, at most 16. Inspect the actual script definition in package.json (or equivalent manifest) before naming a script so fast checks never invoke unbuilt-bundle freshness checks (--check) that depend on a heavy build/verify step. Prefer declared local scripts (e.g. bun run test, npm test) or installed binaries (node_modules/.bin/...) over package-downloading runners (bunx/npx/pnpm dlx) when policy.installs is false, and prefer the project's fast test script or verified existing paths rather than unverified test lists. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
   }),
   build: Type.Optional(
     Type.Array(BUILD, {
@@ -321,7 +321,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   baselineChecks: Type.Optional(
     Type.Array(CHECK, {
       description:
-        "Optional read-only baseline checks run before edits (at most 16). In local-merge delivery, fresh isolated worktrees do not contain Git-ignored derived build outputs (e.g. compiled bundles or dist/); do not run unbuilt-bundle freshness checks here unless a setup command generates them first.",
+        "Optional read-only baseline checks run before edits (at most 16). Omit (or pass []) unless the task specifically requires proving a pre-edit baseline. In local-merge delivery, fresh isolated worktrees do not contain Git-ignored derived build outputs (e.g. compiled bundles or dist/); never put unbuilt-bundle freshness checks (such as build:*:check or check scripts running --check on generated bundles) here unless a setup command generates them first.",
     }),
   ),
   delivery: Type.Union([

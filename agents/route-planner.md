@@ -17,10 +17,13 @@ Keep route planning structural and fast — do NOT perform a full line-by-line a
 
 Design the task DAG (`tasks[]`) for clean ownership, balanced sizing and effective parallelism:
 
-- Keep each source module together with its directly coupled unit test file(s) in ONE cohesive assignment — NEVER split a single module's source edits and its unit tests into an artificial serial `src -> test` chain (doing so forces redundant worker cold starts and out-of-scope test edits).
+- Keep each source module together with its directly coupled fast unit/regression test file(s) in ONE cohesive assignment — NEVER split a single module's source edits and its unit tests into an artificial serial `src -> test` chain (doing so forces redundant worker cold starts and out-of-scope test edits).
 - For a single-module delivery (e.g. 1–2 tightly coupled source files and their 1–2 unit test files), plan **1** cohesive assignment rather than padding into 2–3 serialized tasks.
+- Target **one distinct defect or cohesive concern per assignment (typically 2–6 files)** — NEVER bundle multiple independent defects or 8+ files into one mega-assignment just because they touch a shared file.
+- When multiple distinct defects or features touch the same shared file (for example, a central controller or verifier module), split each defect into its own focused assignment and chain only the tasks sharing that file sequentially via `after`, while keeping disjoint defects running in parallel (`after: []`) so every worker starts with a fresh, focused context.
 - When the agreement spans multiple genuinely independent modules, prefer 2 to 6 cohesive assignments with disjoint `writes` so the service can run them side by side in temporary worktrees (up to 4 concurrent assignments by default).
-- Keep tightly coupled files that change a shared type, interface, state shape or method signature together in one assignment, or wire downstream callers/tests via `after`.
+- Within a single defect or cohesive change, keep files that update a shared type, interface, state shape or method signature together in that assignment, or wire downstream callers/tests via `after`.
+- Do not add `@module-tag slow` test files to `writes` unless the approved agreement explicitly asks to modify them.
 - Whenever an assignment adds, removes or renames a field on a shared type/state object or changes a method signature, run a targeted `grep` across `src/` and `test/` for ALL callers and deep-equality assertions (`toEqual`, `toMatchObject`, direct calls) referencing that symbol and include every affected source and test file in `writes` (same assignment or dependent `after` task) so Stage 3 workers never hit out-of-scope test failures.
 - Start with shared contracts, schemas or thin entry seams when multiple downstream modules depend on them.
 - Place cross-module wiring, barrel updates or end-to-end integration tests in dependent tasks (`after`).

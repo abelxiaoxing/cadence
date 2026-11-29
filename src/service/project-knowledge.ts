@@ -342,6 +342,12 @@ export function projectKnowledge(
       `Named by the agreement: ${reading.reason}`,
       true,
     );
+  // When an explicit .cadence/project.md route table exists and at least one
+  // routed card, named document or recorded investigation actually loaded, keep
+  // context focused on the route table, explicit reads, matched routes,
+  // AGENTS.md and directly written Markdown files instead of padding the
+  // remaining budget with speculative scanned or link-crawled manuals.
+  const guidedByRouteTable = Boolean(table) && leading.length > 1;
   let entries = 0,
     discoveryLimited = false;
   const add = (path: string, reason: string, priority: number) => {
@@ -360,46 +366,47 @@ export function projectKnowledge(
       parent = posix.dirname(parent);
     }
   }
-  for (const base of roots) {
-    const visit = (path: string, depth: number) => {
-      if (
-        depth > KNOWLEDGE_LIMITS.depth ||
-        entries >= KNOWLEDGE_LIMITS.entries ||
-        candidates.size >= KNOWLEDGE_LIMITS.candidates
-      ) {
-        discoveryLimited = true;
-        return;
-      }
-      let directory: ReturnType<typeof opendirSync> | undefined;
-      try {
-        // Validate every ancestor before walking; no linked/private tree traversal.
-        const dirPath = safeWorkflowDirectory(root, path, false);
-        directory = opendirSync(dirPath);
-        while (
-          entries < KNOWLEDGE_LIMITS.entries &&
-          candidates.size < KNOWLEDGE_LIMITS.candidates
+  if (!guidedByRouteTable)
+    for (const base of roots) {
+      const visit = (path: string, depth: number) => {
+        if (
+          depth > KNOWLEDGE_LIMITS.depth ||
+          entries >= KNOWLEDGE_LIMITS.entries ||
+          candidates.size >= KNOWLEDGE_LIMITS.candidates
         ) {
-          const entry = directory.readSync();
-          if (!entry) break;
-          entries++;
-          if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
-          const name = `${path}/${entry.name}`;
-          if (entry.isDirectory()) visit(name, depth + 1);
-          else if (entry.isFile())
-            add(
-              name,
-              "Related project knowledge",
-              entry.name === "index.md" ? 40 : 0,
-            );
+          discoveryLimited = true;
+          return;
         }
-      } catch {
-        /* Missing or unsafe documents never activate, repair or create a project. */
-      } finally {
-        directory?.closeSync();
-      }
-    };
-    visit(base, 0);
-  }
+        let directory: ReturnType<typeof opendirSync> | undefined;
+        try {
+          // Validate every ancestor before walking; no linked/private tree traversal.
+          const dirPath = safeWorkflowDirectory(root, path, false);
+          directory = opendirSync(dirPath);
+          while (
+            entries < KNOWLEDGE_LIMITS.entries &&
+            candidates.size < KNOWLEDGE_LIMITS.candidates
+          ) {
+            const entry = directory.readSync();
+            if (!entry) break;
+            entries++;
+            if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+            const name = `${path}/${entry.name}`;
+            if (entry.isDirectory()) visit(name, depth + 1);
+            else if (entry.isFile())
+              add(
+                name,
+                "Related project knowledge",
+                entry.name === "index.md" ? 40 : 0,
+              );
+          }
+        } catch {
+          /* Missing or unsafe documents never activate, repair or create a project. */
+        } finally {
+          directory?.closeSync();
+        }
+      };
+      visit(base, 0);
+    }
   const terms = [
     ...new Set(
       // Write paths discriminate best, so they are never the ones cut off.
@@ -460,22 +467,23 @@ export function projectKnowledge(
       continue;
     }
     // Follow document links, never script execution or arbitrary resource discovery.
-    for (const match of value.body.matchAll(
-      /\[[^\]]*\]\(([^)#]+\.md)(?:#[^)]*)?\)|`([^`\s]+\.md)`/gu,
-    )) {
-      const link = match[1] ?? match[2];
-      if (!link || link.includes(":") || link.startsWith("/")) continue;
-      const target = match[1]
-        ? posix.normalize(posix.join(posix.dirname(path), link))
-        : link;
-      if (
-        target.startsWith(".cadence/assistant/") ||
-        target.startsWith(".trellis/workspace/") ||
-        target.startsWith(".trellis/tasks/")
-      )
-        continue;
-      add(target, `Referenced by ${path}`, 20);
-    }
+    if (!guidedByRouteTable)
+      for (const match of value.body.matchAll(
+        /\[[^\]]*\]\(([^)#]+\.md)(?:#[^)]*)?\)|`([^`\s]+\.md)`/gu,
+      )) {
+        const link = match[1] ?? match[2];
+        if (!link || link.includes(":") || link.startsWith("/")) continue;
+        const target = match[1]
+          ? posix.normalize(posix.join(posix.dirname(path), link))
+          : link;
+        if (
+          target.startsWith(".cadence/assistant/") ||
+          target.startsWith(".trellis/workspace/") ||
+          target.startsWith(".trellis/tasks/")
+        )
+          continue;
+        add(target, `Referenced by ${path}`, 20);
+      }
     const body = sanitizeText(value.body, secrets);
     const haystack = `${path}\n${body}`.toLowerCase();
     const score =

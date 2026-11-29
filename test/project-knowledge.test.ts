@@ -334,3 +334,63 @@ it("protects private investigations from source-read starvation, avoids non-work
   expect(JSON.stringify(sec)).not.toContain(secret);
   expect(sec.omitted).toContain("Protected document path omitted");
 });
+
+it("route-table-guided launches skip speculative scanned and link-crawled manuals while keeping AGENTS.md and fallback discovery", () => {
+  const { root, put } = fixture();
+  put(
+    ".cadence/project.md",
+    "# Project\n\n## Routes\n\n- `src/worker-toolkit.ts` -> `.cadence/knowledge/tools.md` — tool contracts\n",
+  );
+  put(
+    ".cadence/knowledge/tools.md",
+    "# Tools\n\n### Validation\nValidate review issues.\n\nAnchors: `src/worker-toolkit.ts`\n",
+  );
+  put(
+    "AGENTS.md",
+    "House rules for worker-toolkit validation.\nSee `docs/unrelated-manual.md` and [Ops](docs/ops-guide.md).\n",
+  );
+  put("src/AGENTS.md", "Scoped src rules.\n");
+  put(
+    "docs/unrelated-manual.md",
+    "Deployment instructions mentioning worker-toolkit validation.\n",
+  );
+  put(
+    "docs/ops-guide.md",
+    "Operations guide mentioning worker-toolkit validation.\n",
+  );
+  put(
+    "docs/scanned-noise.md",
+    "Random scanned doc mentioning worker-toolkit validation.\n",
+  );
+
+  const guided = projectKnowledge(
+    root,
+    "fix worker-toolkit validation",
+    ["src/worker-toolkit.ts"],
+    [],
+    32 * 1024,
+  );
+  const guidedPaths = guided.sources.map((s) => s.path);
+  expect(guidedPaths).toEqual([
+    ".cadence/project.md",
+    ".cadence/knowledge/tools.md",
+    "AGENTS.md",
+    "src/AGENTS.md",
+  ]);
+  expect(guidedPaths).not.toContain("docs/unrelated-manual.md");
+  expect(guidedPaths).not.toContain("docs/ops-guide.md");
+  expect(guidedPaths).not.toContain("docs/scanned-noise.md");
+
+  // When no route matches and no named reads/investigations loaded (e.g.
+  // Stage 1 research with no write paths), discovery still supplies matching docs.
+  const unrouted = projectKnowledge(
+    root,
+    "worker-toolkit validation",
+    [],
+    [],
+    12 * 1024,
+  );
+  expect(unrouted.sources.map((s) => s.path)).toContain(
+    "docs/scanned-noise.md",
+  );
+});

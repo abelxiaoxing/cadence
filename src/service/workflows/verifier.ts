@@ -495,7 +495,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         }
         const preRouteBrief =
           !live.routing.planned && !p.plan.tasks.length
-            ? "\nStage context: pre-route setup/baseline check (Stage 2 route planning has NOT run yet). Repair ONLY the failing setup/baseline prerequisite here — do NOT start implementing agreement deliverables or editing agreement documents before Stage 2 route planning. Never add Git-ignored derived build outputs to committed delivery scope; a build command can regenerate ignored outputs without expanding delivery scope."
+            ? '\nStage context: pre-route setup/baseline check (Stage 2 route planning has NOT run yet). Repair ONLY the failing setup/baseline prerequisite here — do NOT start implementing agreement deliverables, editing agreement documents, or modifying .cadence/derived.json (which declares only tracked outputs/refreshers, never Git-ignored bundles). Never add Git-ignored derived build outputs to committed delivery scope; if a baseline check fails solely because Git-ignored build outputs are absent in this fresh worktree and no setup build generated them, report action "blocked" with concrete evidence instead of corrupting repository config.'
             : "";
         const merging = live.landing.merging;
         const mergeBrief =

@@ -363,6 +363,12 @@ it("the tool schemas state no count, so only the service's named refusal turns a
   expect(planProps).toHaveProperty("investigations");
   expect(planProps).toHaveProperty("areas");
   expect(
+    (planProps.baselineChecks as { description?: string }).description,
+  ).toMatch(/Omit \(or pass \[\]\) unless/u);
+  expect((planProps.checks as { description?: string }).description).toMatch(
+    /package\.json.*bunx\/npx/u,
+  );
+  expect(
     researchInput({
       goal: "Map the project",
       questions: ["structure?", "flows?", "documents?", "dependencies?"],

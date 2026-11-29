@@ -430,6 +430,12 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     expect(phases).toContain("planning");
     expect(prompts[0]).toContain("src/core");
     expect(prompts[0]).toContain("node_modules");
+    expect(prompts[0]).toContain(
+      "Target one distinct defect or cohesive concern per assignment",
+    );
+    expect(prompts[0]).toContain(
+      "chain only the tasks sharing that file via after",
+    );
     expect(prompts[1]).toContain("overlap owner-managed dependency links");
     expect(prompts[2]).toContain("ignored by Git");
     expect(live1.routing.planned).toMatchObject({
