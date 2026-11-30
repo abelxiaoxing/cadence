@@ -7,11 +7,18 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { networkKeys } from "../src/sdk-network.ts";
 import { stopService } from "../src/service/cli.ts";
 import { createServiceHost, type HostLifetime } from "../src/service/host.ts";
 import type { HostInput } from "../src/service/runtime.ts";
 import { sourceContract } from "./helpers/source-build.ts";
+
+// These lifetime tests exercise a direct-route fixture, never the developer's SDK proxy.
+beforeEach(() => {
+  for (const key of networkKeys) vi.stubEnv(key, undefined);
+});
+afterEach(() => vi.unstubAllEnvs());
 
 /** The package's fixed public closure plus exactly 20 KaTeX faces. */
 const WEB_ASSETS = [
