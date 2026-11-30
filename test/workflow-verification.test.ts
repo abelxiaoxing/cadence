@@ -299,7 +299,7 @@ it("review and diagnosis disclose declared build outputs/refreshes so derived fi
       plan: proposalPlan,
       model: { provider: "p", model: "m", thinking: "low" },
     } as unknown as WorkflowProposal;
-    return { live, verifier, proposal, prompts };
+    return { live, verifier, proposal, prompts, runner };
   };
 
   const f1 = makeFixture(withBuild);
@@ -348,6 +348,21 @@ it("review and diagnosis disclose declared build outputs/refreshes so derived fi
   const f2 = makeFixture(withoutBuild);
   await f2.verifier.review(f2.live, "/candidate", f2.proposal, []);
   expect(f2.prompts[0].prompt).not.toContain("Declared builds");
+  expect(f2.prompts[0].prompt).not.toContain(
+    "Historical check failures before repair",
+  );
+  const prior = f2.runner.step(f2.live, "verify", "check");
+  prior.status = "failed";
+  prior.exitCode = 1;
+  f2.runner.evidence = (_live, steps) =>
+    steps.map((s) => `${s.id}: test hit its 5000ms budget`).join("\n");
+  await f2.verifier.review(f2.live, "/candidate", f2.proposal, []);
+  expect(f2.prompts.at(-1)?.prompt).toContain(
+    `Historical check failures before repair`,
+  );
+  expect(f2.prompts.at(-1)?.prompt).toContain(
+    `${prior.id}: test hit its 5000ms budget`,
+  );
 });
 
 it("gitStep releases its repository lease during orderly stopping and keeps it on quarantine", async () => {

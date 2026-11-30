@@ -8,6 +8,7 @@ Kind: contract
 
 Why: When both fast and heavy checks exist, Stage 4 converges fast checks fail-fast and runs code pre-review before paying for heavy checks on single-parent `C0`.
 Stage 5 runs optimistic `C0` checks and Stage 6 shell-free `learn()` before the run takes its landing turn; a zero-edit `learn()` reuses exact `C0` check evidence only when HEAD, tree, revision and source digest match identically.
+After repair, review gets bounded prior failure excerpts separately from current passing evidence to check for weakened assertions or time budgets.
 No check ever runs in the user's checkout: the commit that lands is the commit that was checked.
 
 Anchors: `src/service/workflows/verifier.ts#sealAndCheckC0`, `src/service/workflow-review-ledger.ts#ReviewLedger`, `test/workflow-delivery-runtime.test.ts`

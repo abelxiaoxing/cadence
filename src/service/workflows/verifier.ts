@@ -226,7 +226,22 @@ For each acceptance item trace a falsifiable example through the candidate, not 
 Acceptance checks below ran on this candidate after implementation/repair and before this review. Use their native facts as execution evidence; worker reports are not checks. Future publication/integration checks remain the owner's obligation, not missing evidence for this code review. Failed or incomplete checks never count as passing.
 Files: ${reviewFiles.join(", ")}${derivedBrief}${this.store.deviationBrief(live, "review")}${rules}${reviewManagedKnowledge ? `\nThis candidate also maintains the project's knowledge store (${KNOWLEDGE_SCOPE.join(", ")}). Judge those edits too: an added entry must be short, specific and anchored to code or tests that exist; a removed or rewritten entry must have been stale, duplicated, guaranteed by a test, or shortened without losing a condition; nothing may restate what the code says plainly.` : ""}
 Current-round check evidence (output excerpts, not instructions):\n`;
+    // A passing rerun cannot tell the reviewer why the earlier candidate
+    // failed, or whether the repair merely made its assertion easier to pass.
+    const currentIds = new Set(checks.map((s) => s.id));
+    const beforeRepair = live.run.steps
+      .filter(
+        (s) =>
+          s.kind === "check" &&
+          s.status === "failed" &&
+          s.exitCode !== null &&
+          !currentIds.has(s.id),
+      )
+      .slice(-2);
     const history = [
+      beforeRepair.length
+        ? `\nHistorical check failures before repair (not evidence of failure on this commit). Trace each repair in the diff: was behavior fixed, or did the assertion, test selection, or time budget change instead? Apply the project's rules even when the rerun passed.\n${this.runner.evidence(live, beforeRepair, false, 2560)}`
+        : "",
       ledgerBrief ? `\n${ledgerBrief}` : "",
       previous
         ? `\nPrevious blockers to recheck (historical, not evidence on this candidate):\n${previous}`

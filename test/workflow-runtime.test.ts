@@ -129,7 +129,7 @@ it.each([
     };
     const review = () =>
       verifier.review(
-        { run: {}, ...livePhases() } as unknown as Live,
+        { run: { steps: [] }, ...livePhases() } as unknown as Live,
         "unused",
         { plan: { tasks: [] }, model: {} } as never,
         [],
