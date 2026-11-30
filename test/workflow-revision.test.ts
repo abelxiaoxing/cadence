@@ -285,11 +285,13 @@ it("a deviation is recorded on the run, shown to later workers and the review, a
       observed as never,
       waived,
     ),
-  ).toBe(true);
+  ).toBe("passed");
   expect(observed.map((s) => s.status)).toEqual(["completed", "failed"]);
   expect([...waived]).toEqual([observed[1].id]);
   outcomes.unit = false;
-  expect(await runner.checks(live, store.cwd, proposal.plan)).toBe(false);
+  expect(await runner.checks(live, store.cwd, proposal.plan)).toBe(
+    "fast-failed",
+  );
 
   // The review is asked to judge the deviation.
   replies.push({ approved: true, summary: "ok", blockingIssues: [] });

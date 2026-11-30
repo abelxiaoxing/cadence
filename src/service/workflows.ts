@@ -237,7 +237,10 @@ export class Workflows {
     await this.runner.setup(live, integration, p, runGate);
     await this.verifier.runGate(live, integration, p, "baseline", async () => {
       const checks: WorkflowStep[] = [];
-      if (!(await this.runner.checks(live, integration, plan, true, checks))) {
+      if (
+        (await this.runner.checks(live, integration, plan, true, checks)) !==
+        "passed"
+      ) {
         const failures = checks.filter(
           (s) => s.status !== "completed" && s.status !== "not-run",
         );

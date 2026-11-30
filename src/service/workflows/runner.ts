@@ -98,6 +98,8 @@ import {
   WorkflowFailure,
 } from "./types.ts";
 
+export type CheckVerdict = "passed" | "fast-failed" | "heavy-failed";
+
 export class WorkflowRunner {
   constructor(
     private readonly store: WorkflowStore,
@@ -1302,10 +1304,10 @@ export class WorkflowRunner {
       /** Explicit check list (with per-check directories) replacing `plan.checks`. */
       checks?: readonly ExecutableCheck[];
     } = {},
-  ): Promise<boolean> {
+  ): Promise<CheckVerdict> {
     live.run.phase = "verifying";
     this.store.save(live);
-    let passed = true;
+    let verdict: CheckVerdict = "passed";
     const failFast = options.failFast ?? true;
     // A declared check a recorded deviation set aside still runs and is shown;
     // its failure no longer gates acceptance. `waived` collects those steps.
@@ -1342,7 +1344,8 @@ export class WorkflowRunner {
         continue;
       }
       if (!ok) {
-        passed = false;
+        if (c.tier === "heavy") verdict = "heavy-failed";
+        else if (verdict === "passed") verdict = "fast-failed";
         if (failFast) {
           for (const trailing of ordered.slice(i + 1))
             observed.push(
@@ -1356,7 +1359,7 @@ export class WorkflowRunner {
         }
       }
     }
-    return passed;
+    return verdict;
   }
 
   async unchangedHead(cwd: string, before: string): Promise<void> {

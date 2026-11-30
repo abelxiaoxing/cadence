@@ -31,7 +31,8 @@ Source: this delivery, 2026-11-24
 
 Kind: pitfall
 
-Why: Direct-child close alone cannot authorize another editing worker after nonzero exit without settled cleanup diagnostics, and a timed-out shell check enters diagnosis/replan only when its POSIX process group is confirmed settled (`ESRCH`, including after post-close `SIGKILL` of surviving group descendants).
+Why: An unwaived heavy-check failure enters diagnosis before repair: implicated fixtures may be outside the assignment scope, and a green rerun must not come from relaxing acceptance.
+Direct-child close alone cannot authorize another editing worker after nonzero exit without settled cleanup diagnostics, and a timed-out shell check enters diagnosis/replan only when its POSIX process group is confirmed settled (`ESRCH`, including after post-close `SIGKILL` of surviving group descendants).
 Unsettled timeouts and unknown closures never replay.
 
 Anchors: `src/subagent-process.ts#runProcess`, `src/service/workflows.ts`, `test/workflow-runtime.test.ts`, `test/workflow-review-ledger.test.ts`, `test/workflow-recovery-regressions.test.ts`

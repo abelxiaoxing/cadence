@@ -600,10 +600,10 @@ export class WorkflowLander {
           members,
         );
         if (
-          !(await this.runner.checks(live, cwd, plan, false, observed, waived, {
+          (await this.runner.checks(live, cwd, plan, false, observed, waived, {
             checks,
             extra: siblings,
-          }))
+          })) !== "passed"
         ) {
           await restoreTip();
           return;

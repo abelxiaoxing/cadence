@@ -345,7 +345,7 @@ it("Stage 4 runs fast checks and code pre-review before heavy checks and passes 
     order.push("private-report");
   };
   runner.setup = async () => {};
-  runner.checks = async () => true;
+  runner.checks = async () => "passed";
   verifier.runGate = async (_live, _cwd, _p, stage, work) => {
     order.push(`gate:${stage}`);
     return work();

@@ -57,7 +57,7 @@ import {
 import { ReviewLedger } from "../workflow-review-ledger.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
-import type { WorkflowRunner } from "./runner.ts";
+import type { CheckVerdict, WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   type C0CheckEvidence,
@@ -1222,10 +1222,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           "Checks changed approved source files; verify the resulting candidate, never reuse the earlier source evidence.",
           checks.map((s) => s.id),
         );
-      if (!checked)
+      if (checked !== "passed")
         this.throwFailedChecks(
           live,
           p,
+          checked,
           checks,
           waived,
           "Acceptance checks failed; review awaits a passing candidate.",
@@ -1436,10 +1437,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             "Checks changed approved source files; verify the resulting candidate, never reuse the earlier source evidence.",
             checks.map((s) => s.id),
           );
-        if (!checked)
+        if (checked !== "passed")
           this.throwFailedChecks(
             live,
             p,
+            checked,
             checks,
             waived,
             "Acceptance checks failed; review and knowledge maintenance await a passing candidate.",
@@ -1464,6 +1466,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
   private throwFailedChecks(
     live: Live,
     p: WorkflowProposal,
+    verdict: Exclude<CheckVerdict, "passed">,
     checks: readonly WorkflowStep[],
     waived: ReadonlySet<string>,
     message: string,
@@ -1476,19 +1479,26 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       .map((s) => s.id.replace(/-[0-9a-f-]{36}$/u, ""))
       .sort()
       .join(",")}`;
-    const direct = failedSteps.length
-      ? DirectCheckRepair.from(
-          "acceptance checks",
-          message,
-          checks.map((s) => s.id),
-          identity,
-          this.store.scope(live, p),
-          this.store.secrets(),
-        )
-      : undefined;
+    // A failed integration gate can implicate fixtures or consumers outside
+    // the assigned files. Diagnose from evidence before prescribing edits;
+    // a worker confined to the old scope must not relax accepted behavior to
+    // make a stale fixture pass. Diagnostics are not a write authorization.
+    const direct =
+      verdict === "fast-failed" && failedSteps.length
+        ? DirectCheckRepair.from(
+            "acceptance checks",
+            message,
+            checks.map((s) => s.id),
+            identity,
+            this.store.scope(live, p),
+            this.store.secrets(),
+          )
+        : undefined;
     if (direct) throw direct;
     throw new AttemptFailure(
-      message,
+      verdict === "heavy-failed"
+        ? `${message} Diagnose the heavy gate against the approved behavior before editing. If a failing fixture has stale preconditions outside the current scope, request the necessary scoped revision rather than weakening behavior, assertions or time budgets.`
+        : message,
       checks.map((s) => s.id),
       identity,
     );

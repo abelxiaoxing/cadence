@@ -17,12 +17,24 @@ vi.mock("../src/service/workflow-git.ts", async (original) => ({
     paths: new Map(observation.snapshotFiles),
   }),
 }));
-it.each(["stable", "check-failed", "check-change", "review-change"])(
+it.each([
+  "stable",
+  "check-failed",
+  "heavy-failed",
+  "check-change",
+  "review-change",
+])(
   "verification binds actual source and step identities: %s",
   async (scenario) => {
     observation.value = "a".repeat(64);
     const records: unknown[] = [];
-    const check = { id: "check-id", kind: "check", status: "completed" };
+    const check = {
+      id: "check-id",
+      kind: "check",
+      status: ["check-failed", "heavy-failed"].includes(scenario)
+        ? "failed"
+        : "completed",
+    };
     const review = { id: "review-id", kind: "review", status: "completed" };
     const live = {
       abort: new AbortController(),
@@ -56,7 +68,11 @@ it.each(["stable", "check-failed", "check-change", "review-change"])(
       live.run.steps.push(check as never);
       observed?.push(check as never);
       if (scenario === "check-change") observation.value = "c".repeat(64);
-      return scenario !== "check-failed";
+      return scenario === "check-failed"
+        ? "fast-failed"
+        : scenario === "heavy-failed"
+          ? "heavy-failed"
+          : "passed";
     };
     const reviewSpy = vi.fn(async () => {
       live.run.steps.push(review as never);
@@ -85,6 +101,8 @@ it.each(["stable", "check-failed", "check-change", "review-change"])(
       );
       if (scenario === "check-failed")
         await expect(attempt).rejects.toThrow("Acceptance checks failed");
+      else if (scenario === "heavy-failed")
+        await expect(attempt).rejects.toThrow("Diagnose the heavy gate");
       else if (scenario === "check-change")
         await expect(attempt).rejects.toThrow("Checks changed");
       else
@@ -136,7 +154,8 @@ it("fail-fast runs fast checks before heavy checks, marks unstarted trailing che
   runner.check = async (_live, _cwd, c) => {
     ran.push(c.name);
     const step = runner.step(live, c.name, "check");
-    const failed = c.name === "waived-lint" || c.name === "unit";
+    const failed =
+      c.name === "waived-lint" || c.name === "unit" || c.name === "optical";
     const result = {
       outcome: (failed ? "failed" : "completed") as "failed" | "completed",
       closed: true,
@@ -160,7 +179,7 @@ it("fail-fast runs fast checks before heavy checks, marks unstarted trailing che
     observed as never,
     waived,
   );
-  expect(passed).toBe(false);
+  expect(passed).toBe("fast-failed");
   // Fast tier ran before heavy; waived-lint ran and failed without stopping unit;
   // non-waived unit failure stopped early so heavy optical was marked not-run.
   expect(ran).toEqual(["waived-lint", "unit"]);
@@ -170,6 +189,13 @@ it("fail-fast runs fast checks before heavy checks, marks unstarted trailing che
     "failed",
     "not-run",
   ]);
+  // When both gates actually fail, the heavy failure requires diagnosis.
+  expect(
+    await runner.checks(live, "/candidate", p, false, [], new Set(), {
+      failFast: false,
+    }),
+  ).toBe("heavy-failed");
+  expect(ran.slice(-3)).toEqual(["waived-lint", "unit", "optical"]);
 });
 
 it("syncBuild accepts edits inside declared outputs and refuses unauthorized edits outside outputs", async () => {
