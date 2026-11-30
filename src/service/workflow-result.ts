@@ -10,6 +10,13 @@ import {
  * wrappers below the 256 KiB file-text DTO and 384 KiB journal record. Even
  * escaping that entire file text again fits a 512 KiB reply. */
 export const WORKFLOW_RESULT_BYTES = 240 * 1024;
+// A native zero exit is not, on its own, an investigation to cite. The runner
+// already selected, sanitized and normalized the message before any clipping.
+export const usableResearchAnswer = (result: RunResult): boolean =>
+  result.outcome === "completed" &&
+  result.closed &&
+  result.exitCode === 0 &&
+  !!result.text.trim();
 const omitted = "\n[truncated: middle omitted]\n";
 const stringBytes = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2;
 

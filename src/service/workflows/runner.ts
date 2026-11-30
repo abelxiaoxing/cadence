@@ -72,6 +72,7 @@ import {
 import {
   formatStepEvidence,
   type StepEvidenceRow,
+  usableResearchAnswer,
   workflowResult,
 } from "../workflow-result.ts";
 import type { WorkflowResearch } from "./research.ts";
@@ -257,6 +258,17 @@ export class WorkflowRunner {
     s.exitCode = result.exitCode;
     s.truncated =
       result.truncated || Buffer.byteLength(shown) > Buffer.byteLength(s.text);
+    // A completed research step is exposed to the coordinator as a citable
+    // investigation. Keep the native result above, but do not publish a
+    // nonexistent investigation (including in a mixed partial-success run).
+    if (
+      s.kind === "research" &&
+      result.outcome === "completed" &&
+      !usableResearchAnswer(result)
+    ) {
+      s.status = "failed";
+      s.text = "Research worker returned no usable answer.";
+    }
     // Observers stop following a settled step; publish its verdict atomically.
     if (
       s.kind === "review" &&

@@ -26,6 +26,7 @@ import {
 import { hash } from "../private-files.ts";
 import type { KnowledgeNamed } from "../project-knowledge.ts";
 import { gitHead } from "../workflow-git.ts";
+import { usableResearchAnswer } from "../workflow-result.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   clipBytes,
@@ -351,11 +352,7 @@ export class WorkflowResearch {
     runner: ResearchRunnerPort,
   ): Promise<void> {
     type Answer = { result: RunResult; step: WorkflowStep };
-    const answered = ({ result }: Answer) =>
-      result.outcome === "completed" &&
-      result.closed &&
-      result.exitCode === 0 &&
-      !!result.text.trim();
+    const answered = ({ result }: Answer) => usableResearchAnswer(result);
     const { keyRoots, citationBases } = this.effectiveRoots(
       live,
       request.roots,

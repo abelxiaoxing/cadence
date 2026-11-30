@@ -32,7 +32,7 @@ Anchors: `src/service/project-knowledge.ts#projectKnowledge`, `test/project-know
 Readonly research and diagnosis workers persist compact, file-and-symbol-cited investigation notes under `INVESTIGATIONS` in private service storage rather than polluting the checkout.
 A reuse alias names the original observation (result, time, commit and citations), never a new observation of a cached preview.
 Worker reads revalidate cited files in the consuming worktree; even uncited historical leads stop including the answer at expiry.
-A closed worker with no usable text is not evidence.
+Stage 1 also withholds the citable completed-step status when a zero-exit worker has no usable text, preserving its native result separately.
 Partial-result notices report the actual attempt count for each unanswered question.
 
 Anchors: `src/service/investigations.ts#INVESTIGATIONS`, `test/investigations.test.ts`

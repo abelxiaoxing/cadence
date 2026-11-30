@@ -292,6 +292,19 @@ it("a zero exit with only whitespace yields no reusable evidence or retry", asyn
   try {
     const run = await f.research(["empty"]);
     expect(run.status).toBe("failed");
+    expect(run.steps[0]).toMatchObject({
+      status: "failed",
+      exitCode: 0,
+      text: "Research worker returned no usable answer.",
+    });
+    const saved = f.workflows.detail(run.id, run.steps[0].id);
+    expect(saved.kind).toBe("file");
+    if (saved.kind === "file")
+      expect(JSON.parse(saved.text).result).toMatchObject({
+        outcome: "completed",
+        closed: true,
+        exitCode: 0,
+      });
     expect(run.notice).toContain(
       "Question 1 was not answered (1 attempt): no usable answer",
     );
