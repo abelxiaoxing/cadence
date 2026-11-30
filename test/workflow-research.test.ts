@@ -286,6 +286,26 @@ it("cache hits point to the original observation, not a newly dated copy of its 
   }
 });
 
+it("a real answer beyond a display-sized whitespace prefix stays usable and reusable", async () => {
+  const f = fixture();
+  worker.mockImplementation(answer(`${" ".repeat(18432)}Evidence: notes.md`));
+  try {
+    const run = await f.research(["tail"]);
+    expect(run.status).toBe("completed");
+    expect(
+      f.workflows.investigationSummary(run.steps[0].childRunId!),
+    ).toMatchObject({
+      answer: "Evidence: notes.md",
+      sources: [{ path: "notes.md", digest: expect.any(String) }],
+    });
+    const reuse = await f.research(["tail"]);
+    expect(reuse.status).toBe("completed");
+    expect(worker).toHaveBeenCalledTimes(1);
+  } finally {
+    f.workflows.closeHistory();
+  }
+});
+
 it("a zero exit with only whitespace yields no reusable evidence or retry", async () => {
   const f = fixture();
   worker.mockImplementation(answer(" ".repeat(18000)));

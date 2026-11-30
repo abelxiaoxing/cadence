@@ -702,14 +702,12 @@ export class WorkflowRunner {
                   return review.text;
                 })()
               : sanitizeText(selected, secrets);
-          completed.text = report
-            ? final
-            : diagnosticText(
-                kind === "research" ? final.trim() : final,
-                finalBytes,
-              );
+          // Measure exactly what is offered to the display clip. Whitespace
+          // normalization loses no citation; actual clipping still does.
+          const body = kind === "research" ? final.trim() : final;
+          completed.text = report ? body : diagnosticText(body, finalBytes);
           completed.truncated ||=
-            !report && Buffer.byteLength(final) > finalBytes;
+            !report && Buffer.byteLength(body) > finalBytes;
         }
       }
       transcript.status = completed.outcome;
