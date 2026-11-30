@@ -48,6 +48,7 @@ const seam = vi.hoisted(() => ({
   holder: null as string | null,
   /** Why the target cannot take a landing just now. */
   busy: null as string | null,
+  residue: [] as string[],
   /** The target cannot be read back. */
   missing: false,
   /** What a replay leaves unmerged: both sides changed these files. */
@@ -133,7 +134,7 @@ vi.mock("../src/service/workflow-git.ts", async (original) => ({
   }),
   committedPaths: async (_cwd: string, _from: string, to: string) =>
     seam.memberPaths.get(to) ?? ["a.txt", ...seam.changed],
-  worktreeResidue: async () => [],
+  worktreeResidue: async () => seam.residue,
 }));
 vi.mock("../src/service/workflow-landing.ts", async (original) => ({
   ...(await original<object>()),
@@ -1114,6 +1115,25 @@ it("when nothing that merges can be verified, the last accepted candidate is del
   // The worktree, with the unfinished merge in it, is kept.
   expect(f.cleanup).not.toHaveBeenCalled();
   expect(f.d.cleanup.status).toBe("retained");
+});
+
+it("landing with build residue reports retention without recording a Git removal that never ran", async () => {
+  const f = fixture("zero-edit-learn");
+  seam.residue = ["dist/output"];
+  try {
+    await f.execute();
+    expect(f.d.integration.status).toBe("applied");
+    expect(f.d.cleanup).toMatchObject({
+      status: "retained",
+      reason: expect.stringContaining("dist/output"),
+    });
+    expect(
+      f.run.steps.some((s) => s.id.startsWith("remove-merged-worktree")),
+    ).toBe(false);
+    expect(f.live.notes.join(" ")).toContain("dist/output");
+  } finally {
+    seam.residue = [];
+  }
 });
 
 it("a branch nobody has checked out moves by reference alone; no checkout is touched", async () => {

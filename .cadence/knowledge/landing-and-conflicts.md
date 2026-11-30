@@ -9,7 +9,7 @@ Kind: contract
 Why: Local delivery runs detached in `<stateHome>/cadence-worktrees-v1/<project-hash>/<run-id>/integration`, pinning intermediate commits under private `refs/cadence/runs/<run-id>/checkpoints/<n>` refs.
 `candidate` seals one commit on the commit the work stands on, reads `refs/heads/<B>` from Git and, when it moved, has `absorb` bring that commit onto the new head; the builds rerun and the result is sealed there.
 The merge base is the sealed commit's parent, so a rewritten history is followed too.
-Checkpoint refs delete by exact OID only after landing and residue-free worktree removal; `taskBranch` always stays.
+Under lease, residue retains the worktree without a remove step; exact-OID checkpoint deletion follows confirmed removal, never deleting `taskBranch`.
 
 Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workflows/merge.ts#candidate`, `src/service/workflows/merge.ts#absorb`, `test/task-worktree.test.ts`, `test/merge-queue-delivery.test.ts`
 

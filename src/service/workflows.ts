@@ -328,17 +328,20 @@ export class Workflows {
       live.delivered.add(path);
     this.store.assertRunning(live);
     await delivery.cleanup(
-      async (path, check) => {
-        await this.runner.gitStep(
-          live,
-          this.store.cwd,
-          "remove-merged-worktree",
-          async (git) => {
-            await check();
-            await git(["worktree", "remove", path]);
-          },
-        );
-      },
+      (path, check) =>
+        this.runner.withGitLease(live, async () => {
+          this.store.assertRunning(live);
+          await check();
+          this.store.assertRunning(live);
+          await this.runner.recordGitStep(
+            live,
+            this.store.cwd,
+            "remove-merged-worktree",
+            async (git) => {
+              await git(["worktree", "remove", path]);
+            },
+          );
+        }),
       {
         prepareCleanup: () => this.store.unlinkLinks(live, integration),
         secrets: () => this.store.secrets(),
@@ -359,6 +362,10 @@ export class Workflows {
         },
       },
     );
+    if (delivery.view.cleanup.status === "retained")
+      live.notes.push(
+        `Landed; kept the delivery worktree at ${integration}: ${delivery.view.cleanup.reason}`,
+      );
     this.store.writePrivateReport(live, plan, [...live.delivered].sort(), true);
   }
 

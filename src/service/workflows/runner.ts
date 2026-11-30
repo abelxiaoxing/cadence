@@ -1025,6 +1025,21 @@ export class WorkflowRunner {
       );
   }
 
+  /** Serialize the predicate and the Git operation it admits together, without inventing a Git step for a declined operation. */
+  withGitLease<T>(live: Live, operation: () => Promise<T>): Promise<T> {
+    const delivery = live.delivery;
+    return delivery
+      ? delivery.resources.mutate(
+          delivery.view.binding.target.repository,
+          live.abort.signal,
+          operation,
+          () =>
+            this.store.o.owner.state === "idle" ||
+            this.store.o.owner.state === "stopping",
+        )
+      : operation();
+  }
+
   /** Visible Git step; several commands of one logical operation share it.
    * The repository lease is held across the whole step, or, for an operation
    * that runs build commands of its own in between (`interleaved`), around
@@ -1038,16 +1053,7 @@ export class WorkflowRunner {
   ): Promise<T> {
     const delivery = live.delivery;
     const leased = <R>(operation: () => Promise<R>): Promise<R> =>
-      delivery
-        ? delivery.resources.mutate(
-            delivery.view.binding.target.repository,
-            live.abort.signal,
-            operation,
-            () =>
-              this.store.o.owner.state === "idle" ||
-              this.store.o.owner.state === "stopping",
-          )
-        : operation();
+      this.withGitLease(live, operation);
     const operation = (each?: typeof leased) => {
       this.store.assertRunning(live);
       if (cwd !== this.store.cwd) delivery?.assertWorkspace(cwd);
