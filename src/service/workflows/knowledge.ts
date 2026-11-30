@@ -22,7 +22,7 @@ import {
   AttemptFailure,
   DirectCheckRepair,
 } from "../workflow-controller.ts";
-import { gitRun } from "../workflow-git.ts";
+import { gitRun, WorkflowRefusal } from "../workflow-git.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
@@ -101,12 +101,16 @@ export class WorkflowKnowledge {
     if (!live.delivery) return true;
     const ignored = await gitRun(cwd, [
       "check-ignore",
-      "-q",
       "--",
       KNOWLEDGE_STORE.index,
       `${KNOWLEDGE_STORE.topics}/topic.md`,
     ]);
-    if (ignored.code !== 0) return true;
+    if (ignored.code === 1) return true;
+    if (ignored.code !== 0)
+      throw new WorkflowRefusal(
+        "unavailable",
+        `Could not determine knowledge store deliverability (git check-ignore: ${ignored.code ?? "no exit code"}).`,
+      );
     live.notes.push(
       "Project knowledge was not maintained in this delivery: .cadence/ is ignored by Git here.",
     );

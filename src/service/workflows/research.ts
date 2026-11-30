@@ -59,6 +59,25 @@ interface ResearchRunnerPort {
  * rate-limited inference backends stay responsive instead of saturating. */
 export const MAX_PARALLEL_RESEARCH = 4;
 
+interface Observation {
+  run: string;
+  step: string;
+  commit: string | null;
+  at: number;
+  files: CitedFile[];
+}
+
+/** Evaluate relative citations at their consuming checkout; expiry applies even to uncited historical leads. */
+function freshness(
+  r: Observation,
+  cwd: string,
+): "expired" | "uncited" | "current" | string[] {
+  if (Date.now() - r.at > INVESTIGATIONS.reuseMs) return "expired";
+  if (!r.files.length) return "uncited";
+  const changed = changedFiles(cwd, r.files);
+  return changed.length ? changed : "current";
+}
+
 export class WorkflowResearch {
   constructor(
     private readonly store: WorkflowStore,
@@ -142,11 +161,7 @@ export class WorkflowResearch {
   investigationSummary(id: string) {
     const r = this.recordedInvestigation(id);
     if (!r) return { investigation: id, notice: "No retained answer." };
-    if (
-      !r.files.length ||
-      Date.now() - r.at > INVESTIGATIONS.reuseMs ||
-      changedFiles(this.store.cwd, r.files).length
-    )
+    if (freshness(r, this.store.cwd) !== "current")
       return {
         investigation: id,
         question: r.question,
@@ -166,13 +181,9 @@ export class WorkflowResearch {
     return join(this.store.root, "investigations", `${decodeId(id)}.json`);
   }
 
-  private recordedInvestigation(id: string): {
-    question: string;
-    answer: string;
-    commit: string | null;
-    at: number;
-    files: CitedFile[];
-  } | null {
+  private recordedInvestigation(
+    id: string,
+  ): (Observation & { question: string; answer: string }) | null {
     try {
       const index = this.store.files.read(
         this.investigationPath(id),
@@ -201,12 +212,16 @@ export class WorkflowResearch {
         RECORD_BYTES,
       ) as { result?: { text?: unknown } };
       const answer = diagnosticText(
-        typeof stored.result?.text === "string" ? stored.result.text : "",
+        typeof stored.result?.text === "string"
+          ? stored.result.text.trim()
+          : "",
         6144,
         this.store.secrets(),
       );
-      if (!answer) return null;
+      if (!answer.trim()) return null;
       return {
+        run: decodeId(record.run),
+        step: text(record.step, 160, true),
         question: diagnosticText(
           text(record.question, 8192),
           512,
@@ -238,8 +253,12 @@ export class WorkflowResearch {
   async investigation(id: string, cwd: string): Promise<string | null> {
     const record = this.recordedInvestigation(id);
     if (!record) return null;
-    const changed = changedFiles(cwd, record.files);
-    if (changed.length)
+    const changed = freshness(record, cwd);
+    if (changed === "expired")
+      return `Question: ${record.question}\nHistorical lead only: the original observation has expired. Check current sources before relying on it.`;
+    if (changed === "current")
+      return `Question: ${record.question}\n${record.answer}`;
+    if (Array.isArray(changed))
       return `Question: ${record.question}\nThis recorded investigation is out of date: ${changed.slice(0, 8).join(", ")}${changed.length > 8 ? ` and ${changed.length - 8} more` : ""} changed since it was made, so its answer is not given here. Read the code as it is now.`;
     let head: string | null = null;
     try {
@@ -265,10 +284,7 @@ export class WorkflowResearch {
 
   /** The recorded answer to this same question, when it is recent and every
    * file it cites still reads as it did: the investigation need not run again. */
-  answered(
-    question: string,
-    roots: string[] | undefined,
-  ): { id: string; at: number; answer: string } | null {
+  answered(question: string, roots: string[] | undefined) {
     try {
       const index = this.store.files.read(
         this.questionPath(question, roots),
@@ -279,13 +295,9 @@ export class WorkflowResearch {
         closed(parseWireJson(index.bytes.toString("utf8")), ["id"]).id,
       );
       const record = this.recordedInvestigation(id);
-      if (
-        !record?.files.length ||
-        Date.now() - record.at > INVESTIGATIONS.reuseMs ||
-        changedFiles(this.store.cwd, record.files).length
-      )
+      if (!record || freshness(record, this.store.cwd) !== "current")
         return null;
-      return { id, at: record.at, answer: record.answer };
+      return { id, record };
     } catch {
       return null;
     }
@@ -340,7 +352,10 @@ export class WorkflowResearch {
   ): Promise<void> {
     type Answer = { result: RunResult; step: WorkflowStep };
     const answered = ({ result }: Answer) =>
-      result.outcome === "completed" && result.closed && result.exitCode === 0;
+      result.outcome === "completed" &&
+      result.closed &&
+      result.exitCode === 0 &&
+      !!result.text.trim();
     const { keyRoots, citationBases } = this.effectiveRoots(
       live,
       request.roots,
@@ -366,7 +381,7 @@ export class WorkflowResearch {
           durationMs: 0,
           truncated: false,
           output: "",
-          text: `Reused recorded investigation ${known.id} of ${new Date(known.at).toISOString().slice(0, 10)}: the question is the same and the files it cites have not changed.\n${known.answer}`,
+          text: `Reused recorded investigation ${known.id} of ${new Date(known.record.at).toISOString().slice(0, 10)}: the question is the same and the files it cites have not changed.\n${known.record.answer}`,
         };
         runner.finishStep(live, step, result);
         answer = { result, step };
@@ -394,18 +409,18 @@ export class WorkflowResearch {
       // reused as complete without re-checking.
       const { childRunId, id } = answer.step;
       const files = known
-        ? (this.recordedInvestigation(known.id)?.files ?? [])
+        ? known.record.files
         : answer.result.truncated
           ? []
           : citedFiles(this.store.cwd, answer.result.text, citationBases);
       for (const identity of [childRunId, investigationId(id)])
         if (identity)
           this.store.write(this.investigationPath(identity), {
-            run: live.run.id,
-            step: id,
+            run: known ? known.record.run : live.run.id,
+            step: known ? known.record.step : id,
             question,
-            commit,
-            at: Date.now(),
+            commit: known ? known.record.commit : commit,
+            at: known ? known.record.at : Date.now(),
             files,
           });
       if (childRunId && files.length)
@@ -445,6 +460,7 @@ export class WorkflowResearch {
       if (a.status === "rejected") throw a.reason;
       answers.push(a.value);
     }
+    const reasked = new Set<number>();
     for (const [i, a] of answers.entries()) {
       // Only a settled failure is asked again: an unknown closure, a timeout
       // or a cancellation is never grounds for another worker.
@@ -452,13 +468,14 @@ export class WorkflowResearch {
         continue;
       if (this.store.o.owner.state !== "idle") break;
       this.store.assertRunning(live);
+      reasked.add(i);
       answers[i] = await ask(i);
     }
     const unanswered = answers.flatMap((a, i) =>
       answered(a)
         ? []
         : [
-            `Question ${i + 1} was not answered: ${clipBytes(a.step.text.replace(/\s+/gu, " "), 384)}`,
+            `Question ${i + 1} was not answered (${reasked.has(i) ? "2 attempts" : "1 attempt"}): ${a.result.outcome === "completed" ? "no usable answer" : clipBytes(a.step.text.replace(/\s+/gu, " "), 384)}`,
           ],
     );
     if (!unanswered.length) return;
@@ -471,7 +488,7 @@ export class WorkflowResearch {
         answers[0].step.id,
       );
     live.notes.push(
-      `${answers.length - unanswered.length} of ${answers.length} questions were answered; an unanswered one was asked a second time first.`,
+      `${answers.length - unanswered.length} of ${answers.length} questions were answered.`,
       ...unanswered,
     );
   }

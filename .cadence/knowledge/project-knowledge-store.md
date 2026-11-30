@@ -30,13 +30,17 @@ Anchors: `src/service/project-knowledge.ts#projectKnowledge`, `test/project-know
 ### Citation-backed investigation notes with 14-day reuse
 
 Readonly research and diagnosis workers persist compact, file-and-symbol-cited investigation notes under `INVESTIGATIONS` in private service storage rather than polluting the checkout.
-Subsequent planning or recovery steps reuse matching citations within the 14-day freshness window and revalidate cited paths before trusting conclusions, cutting repeated exploratory scans while preventing stale assumptions from outliving code changes.
+A reuse alias names the original observation (result, time, commit and citations), never a new observation of a cached preview.
+Worker reads revalidate cited files in the consuming worktree; even uncited historical leads stop including the answer at expiry.
+A closed worker with no usable text is not evidence.
+Partial-result notices report the actual attempt count for each unanswered question.
 
 Anchors: `src/service/investigations.ts#INVESTIGATIONS`, `test/investigations.test.ts`
 
 ### Shell-free Stage 6 curation and zero-edit reuse
 
 After Stage 5 review accepts a V5 delivery candidate, Stage 6 runs a shell-free curator inside the stable worktree to add or refresh verified `.cadence/project.md` and `.cadence/knowledge/*.md` entries reflecting newly discovered contracts or invariants.
+Only Git's confirmed not-ignored answer admits managed store edits in a local delivery; ignored paths leave named documents available and a Git error refuses.
 If the delivery needed no knowledge update (zero-edit `C0`), Stage 6 reuses the already-verified Stage 5 candidate commit without re-running checks; when knowledge files change, `lintKnowledge` must report zero findings before the candidate lands.
 
 Anchors: `src/service/workflows.ts`, `test/workflow-knowledge.test.ts`

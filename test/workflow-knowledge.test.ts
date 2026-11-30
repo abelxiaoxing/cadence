@@ -1,6 +1,7 @@
 /** The delivery's knowledge step: one curating assignment per delivery, a store
  * that must pass its checks, and what each worker is given to read first.
  * Control flow over real files; no Git, service or provider. */
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const git = vi.hoisted(() => ({
   ignored: false,
+  realIgnore: false,
   head: "1".repeat(40),
   checkIgnoreCwds: [] as string[],
 }));
@@ -27,7 +29,10 @@ vi.mock("../src/service/workflow-git.ts", async (original) => {
     ...real,
     gitHead: async () => git.head,
     gitRun: async (cwd: string, args: string[]) => {
-      if (args[0] === "check-ignore") git.checkIgnoreCwds.push(cwd);
+      if (args[0] === "check-ignore") {
+        git.checkIgnoreCwds.push(cwd);
+        if (git.realIgnore) return real.gitRun(cwd, args);
+      }
       return {
         code: args[0] === "check-ignore" ? (git.ignored ? 0 : 1) : 0,
         stdout: "",
@@ -37,6 +42,7 @@ vi.mock("../src/service/workflow-git.ts", async (original) => {
 });
 afterEach(() => {
   git.ignored = false;
+  git.realIgnore = false;
   git.head = "1".repeat(40);
   git.checkIgnoreCwds.length = 0;
 });
@@ -217,6 +223,20 @@ it("a store the curator leaves over budget or with a broken reference fails its 
   );
 });
 
+it("distinguishes Git errors, deliverable paths, and ignored paths on the actual candidate", async () => {
+  git.realIgnore = true;
+  const f = fixture(() => {});
+  f.proposal.plan.documents = ["docs/guide.md"];
+  await expect(f.learn()).rejects.toMatchObject({ code: "unavailable" });
+  expect(f.prompts).toEqual([]);
+  execFileSync("git", ["init", "-q"], { cwd: f.cwd });
+  await f.learn();
+  expect(f.prompts[0].paths).toContain(".cadence/project.md");
+  f.put(".gitignore", ".cadence/\n");
+  await f.learn();
+  expect(f.prompts[1].paths).toEqual(["docs/guide.md"]);
+});
+
 it("a delivery that cannot carry the store says so and maintains only the documents the agreement named", async () => {
   // Nothing named and the store ignored by Git: no curating step at all.
   git.ignored = true;
@@ -279,7 +299,7 @@ it("the curator is given what failed along the way, and each worker what the agr
     step,
     question: "Where are outputs written?",
     commit: "2".repeat(40),
-    at: 1,
+    at: Date.now(),
   });
   f.records.set(
     join(f.store.root, "runs", researchRun, "results", `${hash(step)}.json`),
@@ -441,8 +461,10 @@ it("a recorded investigation is given only while the files it cites read as they
     f.research.answered(" Where are  outputs written? ", undefined),
   ).toEqual({
     id,
-    at: record.at,
-    answer: "Outputs are written by write.ts into a.txt.",
+    record: {
+      ...record,
+      answer: "Outputs are written by write.ts into a.txt.",
+    },
   });
   // Another question, or the same one about other directories, is not it.
   expect(f.research.answered("Where are inputs read?", undefined)).toBeNull();
@@ -452,6 +474,16 @@ it("a recorded investigation is given only while the files it cites read as they
     ...record,
     at: Date.now() - INVESTIGATIONS.reuseMs - 1000,
   });
+  for (const files of [record.files, []]) {
+    f.records.set(join(f.store.root, "investigations", `${id}.json`), {
+      ...record,
+      at: Date.now() - INVESTIGATIONS.reuseMs - 1000,
+      files,
+    });
+    const old = await f.research.investigation(id, f.cwd);
+    expect(old).toContain("original observation has expired");
+    expect(old).not.toContain("write.ts");
+  }
   expect(f.research.answered(record.question, undefined)).toBeNull();
   f.records.set(join(f.store.root, "investigations", `${id}.json`), record);
   // An answer that cites nothing cannot be checked, so it is asked again.

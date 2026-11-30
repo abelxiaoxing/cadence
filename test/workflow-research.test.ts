@@ -10,6 +10,7 @@ import {
   type WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { INVESTIGATIONS } from "../src/service/investigations.ts";
 import { MAX_PARALLEL_RESEARCH } from "../src/service/workflows/research.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import type { RunResult } from "../src/task-types.ts";
@@ -238,7 +239,7 @@ it("an answered question survives its sibling failing twice; the run completes a
     expect(worker).toHaveBeenCalledTimes(3);
     expect(run.status).toBe("completed");
     expect(run.notice).toBe(
-      "1 of 2 questions were answered; an unanswered one was asked a second time first.\nQuestion 1 was not answered: The model request failed and automatic retries did not recover it. Provider: 429 Too Many Requests: concurrency limit reached (12 automatic retries)",
+      "1 of 2 questions were answered.\nQuestion 1 was not answered (2 attempts): The model request failed and automatic retries did not recover it. Provider: 429 Too Many Requests: concurrency limit reached (12 automatic retries)",
     );
     const answered = run.steps.filter((s) => s.status === "completed");
     expect(answered).toHaveLength(1);
@@ -255,6 +256,47 @@ it("an answered question survives its sibling failing twice; the run completes a
     expect(
       f.workflows.investigated(investigationId(again.steps[0].id) as string),
     ).toBe(true);
+  } finally {
+    f.workflows.closeHistory();
+  }
+});
+
+it("cache hits point to the original observation, not a newly dated copy of its preview", async () => {
+  const f = fixture();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  worker.mockImplementation(answer("Observation in notes.md"));
+  try {
+    await f.research(["cached"]);
+    clock.mockReturnValue(now + INVESTIGATIONS.reuseMs - 1);
+    const hit = await f.research(["cached"]);
+    const alias = investigationId(hit.steps[0].id)!;
+    expect(worker).toHaveBeenCalledTimes(1);
+    expect(f.workflows.investigationSummary(alias)).toMatchObject({
+      answer: "Observation in notes.md",
+      observedAt: now,
+    });
+    clock.mockReturnValue(now + INVESTIGATIONS.reuseMs + 1);
+    expect(f.workflows.investigationSummary(alias)).not.toHaveProperty(
+      "answer",
+    );
+  } finally {
+    clock.mockRestore();
+    f.workflows.closeHistory();
+  }
+});
+
+it("a zero exit with only whitespace yields no reusable evidence or retry", async () => {
+  const f = fixture();
+  worker.mockImplementation(answer(" ".repeat(18000)));
+  try {
+    const run = await f.research(["empty"]);
+    expect(run.status).toBe("failed");
+    expect(run.notice).toContain(
+      "Question 1 was not answered (1 attempt): no usable answer",
+    );
+    expect(worker).toHaveBeenCalledTimes(1);
+    expect(f.workflows.investigated(run.steps[0].childRunId!)).toBe(false);
   } finally {
     f.workflows.closeHistory();
   }
@@ -286,6 +328,12 @@ it("a run with no answer at all fails, and an unknown or timed-out worker is nev
     const timedOut = await f.research(["third"]);
     expect(worker).toHaveBeenCalledTimes(1);
     expect(timedOut.status).toBe("timeout");
+    worker.mockClear();
+    worker.mockImplementationOnce(answer("A fact from notes.md"));
+    const mixed = await f.research(["usable", "timeout"]);
+    expect(mixed.status).toBe("completed");
+    expect(mixed.notice).toContain("Question 2 was not answered (1 attempt)");
+    expect(worker).toHaveBeenCalledTimes(2);
   } finally {
     f.workflows.closeHistory();
   }

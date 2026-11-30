@@ -668,7 +668,9 @@ export class WorkflowRunner {
         } else if (selected === undefined) {
           completed.text = report
             ? canonicalJson(report, RECORD_BYTES)
-            : FINAL_UNAVAILABLE;
+            : kind === "research"
+              ? ""
+              : FINAL_UNAVAILABLE;
           completed.truncated ||= !report;
         } else {
           const secrets = [...this.store.secrets(), ...credentials];
@@ -688,7 +690,12 @@ export class WorkflowRunner {
                   return review.text;
                 })()
               : sanitizeText(selected, secrets);
-          completed.text = report ? final : diagnosticText(final, finalBytes);
+          completed.text = report
+            ? final
+            : diagnosticText(
+                kind === "research" ? final.trim() : final,
+                finalBytes,
+              );
           completed.truncated ||=
             !report && Buffer.byteLength(final) > finalBytes;
         }
