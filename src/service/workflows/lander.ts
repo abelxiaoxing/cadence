@@ -769,12 +769,10 @@ export class WorkflowLander {
           git,
         ),
     );
-    for (const path of await committedPaths(
-      integration,
-      accepted.base,
-      accepted.candidate,
-    ))
-      live.delivered.add(path);
+    this.store.recordDelivered(
+      live,
+      await committedPaths(integration, accepted.base, accepted.candidate),
+    );
     live.landing.merging = undefined;
     return true;
   }

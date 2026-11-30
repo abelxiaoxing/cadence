@@ -1092,7 +1092,9 @@ it("a workless replan keeps the unfinished merge: the handed paths are staged as
 
 it("when nothing that merges can be verified, the last accepted candidate is delivered on the task branch and the run completes", async () => {
   const f = fixture("conflict-stuck");
+  f.live.delivered.add("restored-before-sealing.txt");
   await f.execute();
+  expect(f.live.delivered).not.toContain("restored-before-sealing.txt");
   const accepted = f.live.verification.accepted?.candidate;
   expect(accepted).toBeTruthy();
   // The target branch is where its own history left it.
@@ -1119,6 +1121,7 @@ it("when nothing that merges can be verified, the last accepted candidate is del
 
 it("landing with build residue reports retention without recording a Git removal that never ran", async () => {
   const f = fixture("zero-edit-learn");
+  f.live.delivered.add("restored-before-sealing.txt");
   seam.residue = ["dist/output"];
   try {
     await f.execute();
@@ -1131,6 +1134,7 @@ it("landing with build residue reports retention without recording a Git removal
       f.run.steps.some((s) => s.id.startsWith("remove-merged-worktree")),
     ).toBe(false);
     expect(f.live.notes.join(" ")).toContain("dist/output");
+    expect(f.live.delivered).not.toContain("restored-before-sealing.txt");
   } finally {
     seam.residue = [];
   }

@@ -31,6 +31,7 @@ Source: internalized from engineering/history.md, 2026-11-22
 Kind: contract
 
 Why: `TurnCapture` triggers expected-byte transcript publication on `tool-start`, `tool-update` (replacement snapshot), `tool-end`, message-end, model-retry and worker-failure.
+At delivery settlement, changed paths come from the delivered base/commit pair, not the running edit history (which includes reverted repairs).
 If a parent step settles without `tool-end`, the reader projects the still-running transcript as `unknown` without rewriting retained bytes or fabricating tool results.
 
 Anchors: `src/service/turn-capture.ts#TurnCapture`, `src/service/workflow-result.ts#WORKFLOW_RESULT_BYTES`, `test/workflow-runtime.test.ts`

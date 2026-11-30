@@ -570,6 +570,11 @@ export class WorkflowStore {
   }
 
   /** The run's current write scope: the agreement's, plus what revisions added. */
+  recordDelivered(live: Live, committed: readonly string[]): void {
+    live.delivered.clear();
+    for (const path of committed) live.delivered.add(path);
+  }
+
   scope(live: Live, p: WorkflowProposal): string[] {
     return [
       ...new Set([

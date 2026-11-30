@@ -320,12 +320,12 @@ export class Workflows {
     }
     const candidate = live.run.mergedCommit;
     if (!candidate) throw new ContractError("quarantine");
-    for (const path of await committedPaths(
-      integration,
-      delivery.candidateBase(),
-      candidate,
-    ))
-      live.delivered.add(path);
+    // During repair this set tracks edits for the curator. After delivery it
+    // describes a commit, not every path a worker ever touched and reverted.
+    this.store.recordDelivered(
+      live,
+      await committedPaths(integration, delivery.candidateBase(), candidate),
+    );
     this.store.assertRunning(live);
     await delivery.cleanup(
       (path, check) =>
