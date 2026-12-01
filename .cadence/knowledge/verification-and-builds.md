@@ -28,6 +28,14 @@ Fast root suites load `test/no-fsync.mjs` to avoid redundant disk sync latency w
 
 Anchors: `test/no-fsync.mjs`, `test/service-package.test.ts`
 
+### Independent comparison for an agreement that freezes test registrations
+
+For this repository's Live audits, run `node <trusted-copy>/scripts/check-vitest-registrations.mjs <full-base-oid>` from the sealed candidate as an explicitly approved fast check, not a new universal release prerequisite.
+It compares Git blobs for changed test files: existing literal `it`/`test` and suite registrations must remain (including positional timeouts, options and inline case tables), without new focus or slow-file exclusions.
+It does not execute tests or prove helper semantics, assertion strength or dynamic case values; the real gate and independent diff review still apply.
+
+Anchors: `scripts/check-vitest-registrations.mjs#auditVitestRegistrations`, `test/vitest-registration-audit.test.mjs`
+
 ### Fixture hygiene
 
 Subprocess tests must clear inherited `CADENCE_SUBAGENT_CHILD` when simulating top-level owners and honor system Git `safe.directory` configs rather than relying on checkout-local `.cache` paths.
