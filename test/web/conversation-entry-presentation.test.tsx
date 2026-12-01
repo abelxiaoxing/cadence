@@ -2,7 +2,7 @@
 // browser storage, installation or approval. Geometry belongs to the browser.
 import { Children, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatSummary } from "../../src/service/contracts/workbench.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
@@ -123,6 +123,14 @@ vi.mock("../../web/src/client/use-workbench", async (load) => ({
           : undefined,
   }),
 }));
+function clearSessionStorage() {
+  try {
+    globalThis.sessionStorage?.clear?.();
+  } catch {
+    /* Node <25 has no Web Storage */
+  }
+}
+beforeEach(clearSessionStorage);
 afterEach(() => {
   f.cursor = -1;
   f.cells = [];
@@ -132,6 +140,7 @@ afterEach(() => {
   f.modeError = "";
   f.cadence = false;
   f.error = "";
+  clearSessionStorage();
 });
 
 const choice = {

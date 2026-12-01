@@ -482,7 +482,7 @@
     "web/src/timeline/vis-style.ts"
   ],
   "destinations": {
-    "test/web/conversation-entry-presentation.test.tsx": "0595b0906250153f99b76aec8cc54a9309450d42c01f1ac27544ab9978688fff",
+    "test/web/conversation-entry-presentation.test.tsx": "6ecf9d43c7529b3dcb8abb171797693d90a1a9333a7bf4a38ad7638d9aa4b652",
     "test/web/current-plan-entry.test.tsx": "4cc3858e4a1444f8f42c418f7be30b20ef80b5419a62a035b57e9b3235994925",
     "test/web/plan-proposal-presentation.test.tsx": "c781acf747720558e58380343d078853d9f59b122d26b55f6857adf329efe494",
     "test/web/question-track.test.tsx": "6d9b8e16e0386940332cfa1c181e3065574bdd6d42fa0842d5a6fad4403145ff",
