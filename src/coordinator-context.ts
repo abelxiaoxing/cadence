@@ -152,6 +152,8 @@ function formatProposalSection(
     sections.push(`Investigations: ${p.investigations.join(", ")}`);
   if (p.documents?.length)
     sections.push(`Documents: ${p.documents.map(clean).join(", ")}`);
+  if (p.policy?.strictAcceptance)
+    sections.push("Strict acceptance: no deviations or check waivers.");
   if (p.policy)
     sections.push(`Installs: ${p.policy.installs ? "allowed" : "disallowed"}`);
   if (p.tasks.length)

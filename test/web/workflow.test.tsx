@@ -1359,6 +1359,21 @@ it("automatic recovery and knowledge progress remain live and do not request ano
   );
   expect(html).toContain("Assumptions (confirmed by approval)");
   expect(html).not.toContain("At most 2 repair rounds");
+  const strict = renderToStaticMarkup(
+    <PlanCard
+      proposal={{
+        ...s.proposal,
+        plan: {
+          ...s.proposal.plan,
+          policy: { installs: false, strictAcceptance: true },
+        },
+      }}
+      canApprove
+      onApprove={() => {}}
+    />,
+  );
+  expect(strict).toContain("cannot relax acceptance or waive a declared check");
+  expect(strict).not.toContain("records reviewed deviations");
 });
 it("delivery UI distinguishes an accepted candidate from an applied merge and names retained workspaces", () => {
   const d = deliveryObservation(

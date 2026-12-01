@@ -796,7 +796,9 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
         <li>
           {t(
             plan.version === CURRENT_WORKFLOW_PLAN_VERSION
-              ? "Approval confirms the goal, decisions, acceptance and assumptions. After approval the service plans parallel tasks from the codebase, may adjust the route and repository write scope, records reviewed deviations and updates project knowledge to finish on its own."
+              ? plan.policy?.strictAcceptance
+                ? "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check."
+                : "Approval confirms the goal, decisions, acceptance and assumptions. After approval the service plans parallel tasks from the codebase, may adjust the route and repository write scope, records reviewed deviations and updates project knowledge to finish on its own."
               : "This retained agreement is read-only. Its declared paths and commands are fixed.",
           )}
         </li>

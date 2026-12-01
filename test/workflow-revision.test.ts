@@ -234,6 +234,42 @@ it("a recorded revision extends the run's write scope, whatever the user's check
   );
 });
 
+it("the owner refuses a strict agreement's proposed check waiver before recording, accepts an in-bounds replan instead, and stops at an exhausted deviation floor", async () => {
+  const { store, verifier, live, proposal, replies, prompts, failed } =
+    fixture();
+  proposal.plan.policy = { installs: false, strictAcceptance: true };
+  const step = failed();
+  replies.push(
+    reply(step.id, {
+      level: "deviate",
+      deviation: {
+        item: "clean format",
+        reason: "timed out",
+        delivered: "unchecked",
+        waives: ["format"],
+      },
+    }),
+    reply(step.id, { level: "replan", scope: ["test/fixture.ts"] }),
+  );
+  let attempts = 0;
+  const gate = verifier.gate(live, store.cwd, proposal);
+  await gate.verify("strict check", async () => {
+    if (!attempts++) throw new AttemptFailure("format failed", [step.id]);
+  });
+  expect(live.run.revision).toBe(1);
+  expect(live.run.deviations).toBeUndefined();
+  expect(prompts.at(-1)).toContain("policy.strictAcceptance");
+  expect(live.run.scope).toEqual(["test/fixture.ts"]);
+  const count = prompts.length;
+  await expect(
+    gate.verify("exhausted", async () => {
+      throw new AttemptFailure("failed again", [step.id], "same", "deviate");
+    }),
+  ).rejects.toThrow("Strict acceptance forbids");
+  expect(prompts).toHaveLength(count);
+  expect(live.run.revision).toBe(1);
+});
+
 it("a deviation is recorded on the run, shown to later workers and the review, and sets aside only the checks it names", async () => {
   const { store, runner, verifier, live, proposal, replies, prompts, failed } =
     fixture();

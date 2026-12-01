@@ -473,6 +473,13 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       assertRunning: () => this.store.assertRunning(live),
       observe: () => sourceIdentityAsync(cwd, scope(), live.abort.signal),
       diagnose: async (failure, previous, floor, objection) => {
+        const strict = p.plan.policy?.strictAcceptance === true;
+        if (strict && floor === "deviate")
+          throw new WorkflowFailure(
+            "failed",
+            `Strict acceptance forbids the remaining deviation; repair and replan did not satisfy the agreement. ${failure.message}`,
+            failure.steps[0],
+          );
         live.run.phase = "recovering";
         live.run.notice = this.store.notice(
           "Diagnosing a settled attempt; partial work is preserved. No routine user confirmation is needed.",
@@ -517,7 +524,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           merging && live.delivery
             ? `\nAn unfinished replay of this delivery stands in the worktree: unresolved conflict paths ${pathList(merging.paths)}. ${mergeLevels(live.delivery.view.binding.target.branch, merging.sealed)}`
             : "";
-        const prefix = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
+        const prefix = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}${strict ? "\nStrict acceptance is bound by the approved policy: deviations and waiving checks are forbidden." : ""}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
         const suffix = `\nPrevious recovery (historical, not current check evidence): ${previous ? diagnosticText(canonicalJson(previous), 2048, this.store.secrets()) : "none"}`;
         const evBudget = this.runner.evidenceBudget(
           Buffer.byteLength(prefix),
@@ -557,6 +564,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             evidence: failure.steps,
             floor,
             checks,
+            strictAcceptance: strict,
             waived: (live.run.deviations ?? []).flatMap((d) => d.waives),
             ...(live.routing.route
               ? {

@@ -307,6 +307,25 @@ it("a current v5 agreement states assumptions, installation policy, investigatio
     expect(() => decodeWorkflowPlan(invalid, { strict: true })).toThrow();
 });
 
+it("strict acceptance is a typed V5 approval boundary, never inferred from prose", () => {
+  const original = plan();
+  const strict = workflowPlanInput({
+    ...original,
+    policy: { strictAcceptance: true },
+  });
+  expect(strict.policy).toEqual({ installs: false, strictAcceptance: true });
+  expect(decodeWorkflowPlan(strict, { strict: true })).toEqual(strict);
+  expect(readableWorkflowPlan(strict)).toContain(
+    "no declared check may be waived",
+  );
+  expect(readableWorkflowPlan(strict)).not.toContain(
+    "delivers the closest achievable result as a recorded deviation",
+  );
+  expect(() =>
+    workflowPlanInput({ ...original, policy: { strictAcceptance: "true" } }),
+  ).toThrow("policy.strictAcceptance");
+});
+
 it("new setup/check commands default to no timeout without rewriting approved explicit values", () => {
   const p = plan();
   p.setup = [{ name: "setup", command: "prepare", placement: "worktree" }];

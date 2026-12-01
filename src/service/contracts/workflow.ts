@@ -114,6 +114,8 @@ export interface WorkflowTask {
 export interface WorkflowPolicy {
   /** Whether a revision may add dependency-installation setup commands. */
   installs: boolean;
+  /** V5: recovery may revise the route but never the acceptance or its checks. */
+  strictAcceptance?: boolean;
 }
 export interface WorkflowPlan {
   /** Version 5 separates the human-approved Stage 1 delivery agreement from the
@@ -1030,16 +1032,26 @@ export function decodeWorkflowPlan(
           investigations: investigations ?? [],
           areas: areas ?? [],
           documents: documentation(o.documents, "documents"),
-          policy: {
-            installs: at("policy.installs", () => {
-              try {
-                return bool(fields("policy", o.policy, ["installs"]).installs);
-              } catch (error) {
-                if (error instanceof WorkflowInputError) throw error;
-                throw new Error("must be true or false");
-              }
-            }),
-          },
+          policy: (() => {
+            const policy = fields(
+              "policy",
+              o.policy,
+              ["installs"],
+              ["strictAcceptance"],
+            );
+            const flag = (key: string) =>
+              at(`policy.${key}`, () => {
+                if (typeof policy[key] !== "boolean")
+                  throw new Error("must be true or false");
+                return policy[key] as boolean;
+              });
+            return {
+              installs: flag("installs"),
+              ...(Object.hasOwn(policy, "strictAcceptance")
+                ? { strictAcceptance: flag("strictAcceptance") }
+                : {}),
+            };
+          })(),
           ...(build !== undefined ? { build } : {}),
           ...(links !== undefined ? { links } : {}),
         }
@@ -2046,7 +2058,7 @@ const readableReading = (r: WorkflowReading) =>
 /** What approval of each agreement version lets the owner do on its own. */
 function readableAutomation(p: WorkflowPlan): string {
   if (p.version === 5)
-    return `After approval the service works to completion without further confirmation. First, a readonly route planner inspects the isolated candidate and splits this agreement into parallelizable assignments, write scopes and review reads (validated against repository boundaries, Git-ignore rules and managed links before any edit). It then advances by remaining obligations, syncs declared builds after edits, runs fast checks fail-fast before heavy checks, and converges review by behavior family (escalating repeated counterexamples to architectural replan). It may on its own: continue or repair an incomplete assignment; revise the route, the assignments and their order; and bring further repository files into the write scope (never credentials, keys, .env, .git or files outside the repository). When an acceptance item or decision proves impossible it delivers the closest achievable result as a recorded deviation, which names the item, the evidence and what was delivered instead, must be confirmed necessary and minimal by the independent Agent review, and leads the final report; otherwise, if no safe route succeeds, the work stays where it is: a result that was already checked and reviewed is delivered on the named task branch, and its report says first that it was not merged. Declared checks always run on the exact final candidate; a check is set aside only through such a deviation, never silently. After behavior stabilizes it maintains the project's knowledge store under .cadence/ within its fixed budget (using no shell tools), reusing exact-OID evidence only when zero edits occur and re-verifying a new final commit when knowledge changes. Process logs, review ledgers and final workflow reports stay in private service records rather than repository commits. A target branch that moves while it works is followed, not a reason to stop. It stops for cancellation, uncertain settlement, or a condition outside the repository: an unavailable model, failed authentication, storage or permission limits, or a required installation this agreement does not allow. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project's own package manager." : "No dependency installation beyond the setup commands listed here."}`;
+    return `After approval the service works to completion without further confirmation. First, a readonly route planner inspects the isolated candidate and splits this agreement into parallelizable assignments, write scopes and review reads (validated against repository boundaries, Git-ignore rules and managed links before any edit). It then advances by remaining obligations, syncs declared builds after edits, runs fast checks fail-fast before heavy checks, and converges review by behavior family (escalating repeated counterexamples to architectural replan). It may on its own: continue or repair an incomplete assignment; revise the route, the assignments and their order; and bring further repository files into the write scope (never credentials, keys, .env, .git or files outside the repository). ${p.policy?.strictAcceptance ? "Strict acceptance: no acceptance item may be relaxed and no declared check may be waived. Repair and replan are allowed; if they cannot satisfy the agreement, the run stops without accepting a lesser candidate." : "When an acceptance item or decision proves impossible it delivers the closest achievable result as a recorded deviation, which names the item, the evidence and what was delivered instead, must be confirmed necessary and minimal by the independent Agent review, and leads the final report; otherwise, if no safe route succeeds, the work stays where it is: a result that was already checked and reviewed is delivered on the named task branch, and its report says first that it was not merged. Declared checks always run on the exact final candidate; a check is set aside only through such a deviation, never silently."} After behavior stabilizes it maintains the project's knowledge store under .cadence/ within its fixed budget (using no shell tools), reusing exact-OID evidence only when zero edits occur and re-verifying a new final commit when knowledge changes. Process logs, review ledgers and final workflow reports stay in private service records rather than repository commits. A target branch that moves while it works is followed, not a reason to stop. It stops for cancellation, uncertain settlement, or a condition outside the repository: an unavailable model, failed authentication, storage or permission limits, or a required installation this agreement does not allow. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project's own package manager." : "No dependency installation beyond the setup commands listed here."}`;
   if (p.version === 4)
     return `After approval the service works to completion without further confirmation. It advances by remaining obligations, syncs declared builds after edits, runs fast checks fail-fast before heavy checks, and converges review by behavior family (escalating repeated counterexamples to architectural replan). It may on its own: continue or repair an incomplete assignment; revise the route, the assignments and their order; and bring further repository files into the write scope (never credentials, keys, .env, .git or files outside the repository). When an acceptance item or decision proves impossible it delivers the closest achievable result as a recorded deviation, which names the item, the evidence and what was delivered instead, must be confirmed necessary and minimal by the independent Agent review, and leads the final report; otherwise, if no safe route succeeds, it retains the candidate unmerged. Declared checks always run on the exact final candidate; a check is set aside only through such a deviation, never silently. After behavior stabilizes it maintains the project's knowledge store under .cadence/ within its fixed budget (using no shell tools), reusing exact-OID evidence only when zero edits occur and re-verifying a new final commit when knowledge changes. Process logs, review ledgers and final workflow reports stay in private service records rather than repository commits. It stops for cancellation, uncertain settlement, external target drift, or a condition outside the repository: an unavailable model, failed authentication, storage or permission limits, or a required installation this agreement does not allow. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project's own package manager." : "No dependency installation beyond the setup commands listed here."}`;
   if (p.version === 3)

@@ -272,6 +272,12 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   ),
   policy: Type.Optional(
     Type.Object({
+      strictAcceptance: Type.Optional(
+        Type.Boolean({
+          description:
+            "Set true whenever the user requires all acceptance items and checks without deviations or waivers. This is an owner-enforced approval boundary, not merely a statement in decisions.",
+        }),
+      ),
       installs: Type.Optional(
         Type.Boolean({
           description:

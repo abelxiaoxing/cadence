@@ -23,6 +23,8 @@ export const zh = {
     "使用任务分支和隔离工作树。在本地提交，并把目标分支推进到通过检查与自动代理审阅的那个提交；期间目标分支若有变动会自动跟进。不复制源码、配置档案或依赖。",
   "This plan requests local branch delivery but has no bound target.":
     "此计划要求本地分支交付，但尚未绑定目标。",
+  "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.":
+    "严格验收：服务可以修复或重新规划，但不能放宽验收条件或豁免任何已声明的检查。",
   "Approval confirms the goal, decisions, acceptance and assumptions. After approval the service plans parallel tasks from the codebase, may adjust the route and repository write scope, records reviewed deviations and updates project knowledge to finish on its own.":
     "批准即确认目标、决定、验收条件及假设。批准后服务会从代码库自动规划并行任务，并在仓库内按需调整路线与写入范围、记录经审阅的偏差、更新项目知识以自行完成交付。",
   "This retained agreement is read-only. Its declared paths and commands are fixed.":

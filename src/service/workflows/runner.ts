@@ -1311,6 +1311,8 @@ export class WorkflowRunner {
     const failFast = options.failFast ?? true;
     // A declared check a recorded deviation set aside still runs and is shown;
     // its failure no longer gates acceptance. `waived` collects those steps.
+    if (plan.policy?.strictAcceptance && live.run.deviations?.length)
+      throw new ContractError("corrupt-selected");
     const setAside = new Set(
       baseline ? [] : (live.run.deviations ?? []).flatMap((d) => d.waives),
     );

@@ -549,6 +549,8 @@ export interface RecoveryBounds {
   floor: RecoveryLevel;
   /** Names of the declared acceptance checks. */
   checks: readonly string[];
+  /** True only when the approved V5 agreement forbids any lesser delivery. */
+  strictAcceptance?: boolean;
   /** Declared acceptance checks already set aside by earlier deviations. */
   waived?: readonly string[];
 }
@@ -717,6 +719,10 @@ export function decodeRecoveryDecision(
           };
         })
       : null;
+    if (bounds.strictAcceptance && (level === "deviate" || deviation !== null))
+      refuse(
+        "policy.strictAcceptance forbids deviations and check waivers. Repair, replan, or report a genuine outside blocker without dispatching work.",
+      );
     if ((level === "deviate") !== (deviation !== null))
       refuse(
         "A deviation is recorded exactly when the level is deviate: name the item, the reason and what is delivered instead",

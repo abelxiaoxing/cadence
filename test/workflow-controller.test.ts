@@ -509,6 +509,14 @@ it("a deviation names the item, the reason and what is delivered, and can set as
     expect(() =>
       decodeRecoveryDecision(JSON.stringify(invalid), bounds()),
     ).toThrow(InvalidDecision);
+  // An exact-acceptance agreement refuses any lesser result, even if all checks keep running.
+  for (const waives of [[], ["lint"]])
+    expect(() =>
+      decodeRecoveryDecision(
+        JSON.stringify({ ...value, deviation: { ...value.deviation, waives } }),
+        bounds({ strictAcceptance: true }),
+      ),
+    ).toThrow("policy.strictAcceptance");
   // Cumulative deviations cannot set aside the last remaining declared check either.
   expect(() =>
     decodeRecoveryDecision(JSON.stringify(value), bounds({ waived: ["unit"] })),
