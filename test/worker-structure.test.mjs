@@ -44,6 +44,9 @@ const call = (tool, args, argumentsError) =>
     ...(argumentsError ? { argumentsError } : {}),
   });
 
+const submitRoute = async (args) =>
+  route.execute("c", call(route, route.prepareArguments(args)));
+
 it("the three shapes that ended a real delivery are refused in-session with the field at fault", () => {
   // reviewReads: has 20 entries; at most 16 — a cold re-ask before, one turn now.
   expect(() =>
@@ -120,6 +123,55 @@ it("what the tool accepts, the owner decodes: the tool's structured details are 
     action: "blocked",
     reason: "Immutable public API",
   });
+});
+
+it("a planning explanation never changes the submitted route or its reading reasons", async () => {
+  const body = {
+    tasks: [task("core", { reads: [{ path: "a.md", reason: "Task rules" }] })],
+    reviewReads: [{ research: randomUUID(), reason: "Review evidence" }],
+    documents: [],
+  };
+  for (const plan of [body, { ...body, action: "plan" }]) {
+    const baseline = await submitRoute(plan);
+    for (const reason of ["先实现，再验证", "plan", "", null]) {
+      const input = { ...plan, reason };
+      const result = await submitRoute(input);
+      expect(result).toEqual(baseline);
+      expect(result.details).toEqual(plan);
+      expect(decodeRoutePlan(JSON.stringify(result.details))).toEqual(
+        decodeRoutePlan(JSON.stringify(plan)),
+      );
+      expect(input.reason).toBe(reason);
+    }
+  }
+});
+
+it("ignores only bounded plan commentary, never a conflicting action or invalid work", async () => {
+  const plan = { tasks: [task("a")], reason: "A note, not authority" };
+  for (const [input, field] of [
+    [{ ...plan, reason: 42 }, "route.reason"],
+    [{ ...plan, reason: "字".repeat(1400) }, "route.reason"],
+    [{ ...plan, reason: "invalid\u202econtrol" }, "route.reason"],
+    [{ ...plan, action: "blocked" }, "tasks"],
+    [{ action: "blocked", reason: " " }, "route.reason"],
+    [{ reason: "Blocked?" }, "route.tasks"],
+    [{ ...plan, reasonTypo: "note" }, "reasonTypo"],
+    [{ ...plan, tasks: [task("a", { after: ["a"] })] }, "cycle"],
+    [{ ...plan, tasks: [task("a", { writes: ["../outside"] })] }, "writes"],
+    [{ ...plan, reviewReads: [{ path: "a.md" }] }, "reason"],
+  ])
+    await expect(submitRoute(input)).rejects.toThrow(field);
+
+  // The route would fit after dropping the explanation. Bound the whole call first.
+  const tasks = Array.from({ length: 8 }, (_, i) =>
+    task(`t${i}`, { instructions: "a".repeat(8000) }),
+  );
+  expect(Buffer.byteLength(JSON.stringify({ tasks }))).toBeLessThan(
+    ROUTE_PLAN_BYTES,
+  );
+  await expect(
+    submitRoute({ tasks, reason: "a".repeat(SUBMISSION_LIMITS.routeReason) }),
+  ).rejects.toThrow(`exceeds ${ROUTE_PLAN_BYTES} bytes`);
 });
 
 it("the route schema states the bounds the owner contract enforces", () => {

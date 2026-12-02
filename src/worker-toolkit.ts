@@ -300,9 +300,9 @@ export function createWorkerToolkit(
  * errors into the same session, so a correction costs one turn, not a new
  * worker that reads the repository again. `execute` closes what the schema
  * leaves open and serializes the accepted call itself: a hand-escaped reply is
- * never parsed. Values pass through untouched. Every gate that needs owner
- * knowledge (secrets, recorded investigations, Git-ignore rules, managed links,
- * the run's scope) stays with the owner, which decodes the retained result. */
+ * never parsed. Plan commentary stays out of the submitted route. Every gate
+ * that needs owner knowledge (secrets, recorded investigations, Git-ignore
+ * rules, managed links, run scope) stays with the owner on decode. */
 
 /** Bounds mirrored from the owner contract (`src/service/contracts/workflow.ts`,
  * `src/service/workflow-controller.ts`); `test/worker-structure.test.mjs` pins
@@ -317,7 +317,7 @@ export const SUBMISSION_LIMITS = Object.freeze({
   instructions: 8192,
   section: 256,
   readingReason: 512,
-  blockReason: 4096,
+  routeReason: 4096,
   routeBytes: 65536,
   evidence: 32,
   evidenceId: 160,
@@ -400,10 +400,11 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
       }),
     ),
     reason: Type.Optional(
-      text(
-        SUBMISSION_LIMITS.blockReason,
-        "For a blocked plan: the concrete source evidence why the agreement cannot be fulfilled.",
-      ),
+      Type.String({
+        maxLength: SUBMISSION_LIMITS.routeReason,
+        description:
+          "Optional explanation for a plan; does not change the route. Required for blocked: give concrete evidence why the agreement cannot be fulfilled.",
+      }),
     ),
     tasks: Type.Optional(
       Type.Array(
@@ -810,6 +811,17 @@ const noControl = (value: string, label: string): void => {
     );
 };
 
+const checkTextBounds = (
+  value: string,
+  label: string,
+  maxBytes: number,
+): void => {
+  const bytes = Buffer.byteLength(value);
+  if (bytes > maxBytes)
+    throw shapeError(label, `is ${bytes} bytes; at most ${maxBytes}`);
+  noControl(value, label);
+};
+
 const boundedText = (
   value: unknown,
   label: string,
@@ -817,10 +829,7 @@ const boundedText = (
   why = "cannot be empty",
 ): string => {
   if (typeof value !== "string" || !value.trim()) throw shapeError(label, why);
-  const bytes = Buffer.byteLength(value);
-  if (bytes > maxBytes)
-    throw shapeError(label, `is ${bytes} bytes; at most ${maxBytes}`);
-  noControl(value, label);
+  checkTextBounds(value, label, maxBytes);
   return value;
 };
 
@@ -1007,6 +1016,12 @@ export function prepareReportArguments(input: unknown): unknown {
 
 export function prepareRouteArguments(input: unknown): unknown {
   if (!isRecord(input)) return input;
+  // Bound the entire input before removing commentary or optional placeholders.
+  if (Buffer.byteLength(JSON.stringify(input)) > SUBMISSION_LIMITS.routeBytes)
+    throw shapeError(
+      "route",
+      `the submission exceeds ${SUBMISSION_LIMITS.routeBytes} bytes; shorten instructions and cite files instead of pasting them`,
+    );
   const out = omitNullishKeys(input, [
     "action",
     "reason",
@@ -1014,6 +1029,18 @@ export function prepareRouteArguments(input: unknown): unknown {
     "reviewReads",
     "documents",
   ]);
+  if (out.reason !== undefined) {
+    if (typeof out.reason !== "string")
+      throw shapeError("route.reason", "must be text");
+    if (out.action === undefined || out.action === "plan") {
+      checkTextBounds(
+        out.reason,
+        "route.reason",
+        SUBMISSION_LIMITS.routeReason,
+      );
+      delete out.reason; // Non-executing commentary, not a reading or blocker reason.
+    }
+  }
   if (Array.isArray(out.tasks))
     out.tasks = out.tasks.map((task) => {
       if (!isRecord(task)) return task;
@@ -1270,7 +1297,7 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
     boundedText(
       record.reason,
       "route.reason",
-      SUBMISSION_LIMITS.blockReason,
+      SUBMISSION_LIMITS.routeReason,
       "a blocked plan names concrete source evidence",
     );
     return record;
@@ -1540,17 +1567,8 @@ export function createSubmissionTools(
       parameters: ROUTE_PLAN_PARAMETERS,
       prepareArguments: prepareRouteArguments,
       async execute(_id, input) {
-        const prepared = prepareRouteArguments(input);
-        if (
-          Buffer.byteLength(JSON.stringify(prepared)) >
-          SUBMISSION_LIMITS.routeBytes
-        )
-          throw shapeError(
-            "route",
-            `the submission exceeds ${SUBMISSION_LIMITS.routeBytes} bytes; shorten instructions and cite files instead of pasting them`,
-          );
         const text = serialize(
-          routeSubmission(prepared),
+          routeSubmission(input),
           "route",
           SUBMISSION_LIMITS.routeBytes,
           secrets,
