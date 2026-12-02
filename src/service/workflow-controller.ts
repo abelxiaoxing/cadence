@@ -6,6 +6,8 @@
  *   the exact gate passes or escalates cleanly.
  * Unknown closure, cancellation, authority and storage failures never enter recovery. */
 import { createHash } from "node:crypto";
+import { ROUTE_INPUT_BYTES } from "../route-session.ts";
+import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import {
   bool,
@@ -37,12 +39,9 @@ import { issueText, type ReviewIssue } from "./workflow-report.ts";
 /** Full structured recovery submission (a cadence_recovery tool result). */
 export const RECOVERY_BYTES = 32768;
 /** Full structured Stage 2 route plan submission (a cadence_route tool result). */
-export const ROUTE_PLAN_BYTES = 65536;
-/** An unusable route-planner reply is asked again this many times before failing. */
-export const PLAN_OBJECTIONS = 2;
+export const ROUTE_PLAN_BYTES = ROUTE_INPUT_BYTES;
 
-/** A Stage 2 route plan the owner cannot act on. The route planner is asked
- * again with this exact reason up to PLAN_OBJECTIONS times. */
+/** A correctable Stage 2 submission refusal, delivered to the live planner. */
 export class InvalidRoute extends Error {}
 
 export interface RoutePlan {
@@ -1411,6 +1410,30 @@ export function modelFailureText(output: string): string {
     }
   }
   return `${MODEL_REQUEST_FAILED}\nProvider: ${reason || "no reason the worker could report"} (${attempts} automatic ${attempts === 1 ? "retry" : "retries"}${Number.isSafeInteger(status) ? `, HTTP ${status}` : ""})`;
+}
+
+/** A planning refusal is not a provider failure, cancellation or incomplete cleanup. */
+export function routeFailureText(
+  output: string,
+  secrets: readonly string[] = [],
+): string | undefined {
+  for (const line of output.split("\n")) {
+    try {
+      const row = JSON.parse(line);
+      if (
+        row?.outcome === "failed" &&
+        row.stage === "prompt" &&
+        row.class === "route-not-accepted" &&
+        row.cleanupSettled === true &&
+        row.cleanupFailures === 0 &&
+        typeof row.routeNotice === "string"
+      )
+        return diagnosticText(row.routeNotice, 512, secrets);
+    } catch {
+      /* Not a terminal diagnostic. */
+    }
+  }
+  return undefined;
 }
 
 /** Direct child close alone does not establish that its owned tools settled. */

@@ -15,6 +15,7 @@ import {
   createResearchTools,
   RESEARCH_INSTRUCTIONS,
 } from "./research-tools.ts";
+import { ROUTE_INPUT_BYTES } from "./route-session.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
 import type { Purpose } from "./worker-public.ts";
@@ -37,6 +38,7 @@ export interface WorkerToolkitOptions {
   changes?: ChangeBinding;
   coordinator?: boolean;
   reporting?: boolean;
+  checkRoute?: (text: string, signal?: AbortSignal) => Promise<void>;
   secrets?: string[];
   fail: () => void;
   createLocalBashOperations: typeof createLocalBashOperations;
@@ -89,9 +91,10 @@ export function createWorkerToolkit(
       runtime.settings,
     );
     customTools.push(...observation.tools);
-    const submission = createSubmissionTools(options.secrets ?? []).find(
-      (tool) => tool.name === SUBMISSION[purpose],
-    );
+    const submission = createSubmissionTools(
+      options.secrets ?? [],
+      options.checkRoute,
+    ).find((tool) => tool.name === SUBMISSION[purpose]);
     if (submission) {
       customTools.push(submission);
       names.push(submission.name);
@@ -318,7 +321,7 @@ export const SUBMISSION_LIMITS = Object.freeze({
   section: 256,
   readingReason: 512,
   routeReason: 4096,
-  routeBytes: 65536,
+  routeBytes: ROUTE_INPUT_BYTES,
   evidence: 32,
   evidenceId: 160,
   scope: 64,
@@ -1557,6 +1560,7 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
 /** The submission tools, one per readonly structured role. */
 export function createSubmissionTools(
   secrets: readonly string[] = [],
+  checkRoute?: WorkerToolkitOptions["checkRoute"],
 ): ToolDefinition[] {
   return [
     {
@@ -1566,13 +1570,14 @@ export function createSubmissionTools(
         "Submit the complete route plan once, after inspecting the agreement and the repository. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
       parameters: ROUTE_PLAN_PARAMETERS,
       prepareArguments: prepareRouteArguments,
-      async execute(_id, input) {
+      async execute(_id, input, signal) {
         const text = serialize(
           routeSubmission(input),
           "route",
           SUBMISSION_LIMITS.routeBytes,
           secrets,
         );
+        await checkRoute?.(text, signal);
         return {
           content: [{ type: "text", text: "Route plan submitted." }],
           details: JSON.parse(text),

@@ -30,10 +30,11 @@ Source: internalized from engineering/worktree-delivery.md, 2026-11-22
 
 Kind: contract
 
-Why: After worktree setup and baseline checks, `planRoute` runs readonly `route-planner` (`planning` phase, `purpose: "plan"`), which submits its RoutePlan through the `cadence_route` tool; the owner decodes the retained tool result with `decodeRoutePlan` (one complete object, never prose) plus owner gates (`.cadence/` write exclusion, managed-link non-overlap, and `git check-ignore` on `integration` failing closed on Git errors), retrying objections up to `PLAN_OBJECTIONS` (2) or aborting with zero edits on `blocked`.
-A missing submission is itself the objection.
+Why: One readonly `route-planner` corrects submissions in its own context; `cadence_route` preflights with the owner over private IPC, never authorizing edits.
+SDK and owner refusals share a worker-lifetime budget; a missing call gets a reminder, not a new worker.
+Only after normal closure does the owner validate the retained tool result against the candidate again (investigation IDs, links, ignored writes and scope), record the route, or stop with zero edits on `blocked`.
 
-Anchors: `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`, `src/service/workflow-controller.ts#PLAN_OBJECTIONS`, `test/workflow-v5-planning.test.ts`, `test/worker-structure.test.mjs`
+Anchors: `src/service/workflows/planner.ts#planRoute`, `src/route-session.ts#RouteSession`, `src/service/workflow-controller.ts#decodeRoutePlan`, `test/workflow-v5-planning.test.ts`
 
 Source: internalized from engineering/worktree-delivery.md, updated 2026-11-26
 

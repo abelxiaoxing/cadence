@@ -18,6 +18,7 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Open **Technical details** for paths, commands, managed links, the exact binding and agreement.
    Opening or closing the proposal does not validate or approve it.
    After approval the service first runs a readonly route planner against the isolated candidate to split parallel tasks and write scopes, then finishes on its own: it repairs and re-plans, may bring further files of the repository into the write scope (never credentials, keys, `.env`, `.git` or anything outside the repository), and installs dependencies only if the agreement says revisions may.
+   If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
    A version-5 agreement can instead require **strict acceptance** (`policy.strictAcceptance: true`): repair and replanning remain authorized, but no deviation or check waiver is allowed, and an exhausted run cannot accept a lesser candidate.
    Without that restriction, if an acceptance item proves impossible it delivers the closest achievable result and records the deviation: what could not be met, why, what was delivered instead and any declared check set aside because of it.
    The automatic review must confirm each deviation, and a run that deviated says so first when it completes; the task branch is kept, so the merge can be undone.

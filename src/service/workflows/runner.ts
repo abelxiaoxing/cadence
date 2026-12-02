@@ -2,7 +2,11 @@
 import { randomUUID } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 import { loadAgentDefinitions } from "../../agent-registry.ts";
-import { launchWorkflowWorker, runProcess } from "../../subagent-process.ts";
+import {
+  launchWorkflowWorker,
+  type ProcessSpec,
+  runProcess,
+} from "../../subagent-process.ts";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import {
@@ -50,6 +54,7 @@ import {
   modelFailureText,
   modelRequestFailed,
   PartialAssignment,
+  routeFailureText,
   settledWorkerCleanup,
 } from "../workflow-controller.ts";
 import {
@@ -325,6 +330,7 @@ export class WorkflowRunner {
     roots: string[] | undefined,
     kind: WorkflowStep["kind"],
     stepLabel?: string,
+    checkRoute?: ProcessSpec["onRouteCheck"],
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
@@ -529,6 +535,7 @@ export class WorkflowRunner {
       let transcriptFile: FileSnapshot | undefined;
       let credentials: readonly string[] = [];
       const retryState: { current: ModelRetry | null } = { current: null };
+      let routeCheckFailure: string | undefined;
       const saveTranscript = () => {
         transcriptFile = this.store.write(
           this.store.path(live.run.id, `transcripts/${childRunId}.json`),
@@ -543,6 +550,25 @@ export class WorkflowRunner {
       const running = Promise.resolve().then(() =>
         launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
           ownerSecrets: this.store.secrets(),
+          onRouteCheck:
+            checkRoute &&
+            (async (text, secrets) => {
+              const literals = [...this.store.secrets(), ...secrets];
+              try {
+                const objection = await checkRoute(text, literals);
+                return objection === null
+                  ? null
+                  : diagnosticText(objection, 512, literals);
+              } catch (error) {
+                // An owner/checkout failure is not correctable by editing a tool call.
+                routeCheckFailure = diagnosticText(
+                  `Route preflight unavailable: ${describeError(error)}`,
+                  512,
+                  literals,
+                );
+                throw error;
+              }
+            }),
           temporaryDirectory: live.environment?.forWorkspace(cwd).TMPDIR,
           roots: resolvedRoots,
           onLifecycle: (event) => {
@@ -723,6 +749,16 @@ export class WorkflowRunner {
         modelRequestFailed(completed.output)
           ? modelFailureText(completed.output)
           : undefined;
+      const planningFailure =
+        kind === "planning" &&
+        completed.closed &&
+        completed.outcome === "failed"
+          ? (routeCheckFailure ??
+            routeFailureText(completed.output, [
+              ...this.store.secrets(),
+              ...credentials,
+            ]))
+          : undefined;
       const lastRetry = retryState.current;
       const retryNotice =
         completed.outcome !== "completed" && !refused && lastRetry
@@ -733,15 +769,18 @@ export class WorkflowRunner {
             )
           : undefined;
       if (refused) transcript.notice = diagnosticText(refused, 512);
+      else if (planningFailure) transcript.notice = planningFailure;
       else if (retryNotice) transcript.notice = retryNotice;
       saveTranscript();
       this.finishStep(
         live,
         step,
         completed,
-        refused ?? retryNotice,
+        refused ?? planningFailure ?? retryNotice,
         readonly ? undefined : report,
       );
+      if (planningFailure)
+        throw new WorkflowFailure("failed", planningFailure, step.id);
       if (refused)
         throw new ModelRequestFailure(
           completed,

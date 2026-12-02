@@ -5,6 +5,7 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { InputImage } from "./image-content.ts";
+import { ROUTE_INPUT_BYTES } from "./route-session.ts";
 import {
   networkSnapshot,
   safeChildEnv,
@@ -120,6 +121,11 @@ export interface ProcessSpec {
   /** Ordinary-chat capture, a live preview only; never a task recording receipt. */
   onFrame?: (frame: CaptureFrame) => void;
   onAuth?: () => Promise<RequestAuth>;
+  /** Pure, run-bound validation. No route is recorded or work admitted over IPC. */
+  onRouteCheck?: (
+    text: string,
+    secrets: readonly string[],
+  ) => Promise<string | null>;
   onCoordinator?: (
     name: string,
     args: unknown,
@@ -192,7 +198,19 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
     throw new Error("Invalid service check context");
   if (spec.input !== undefined && Buffer.byteLength(spec.input) > 128 * 1024)
     return Promise.resolve(early("failed", "Worker input exceeds bound"));
-  const ipc = !!(spec.onCoordinator || spec.onAuth || spec.inputs);
+  if (
+    spec.onRouteCheck &&
+    (spec.expectedRequest?.purpose !== "plan" ||
+      spec.onCoordinator ||
+      spec.inputs)
+  )
+    throw new Error("Invalid route check channel");
+  const ipc = !!(
+    spec.onCoordinator ||
+    spec.onAuth ||
+    spec.inputs ||
+    spec.onRouteCheck
+  );
   return new Promise((resolve) => {
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
@@ -494,6 +512,54 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
       ingressStop.abort();
     };
     const authOriginals = new Set<Promise<void>>();
+    let routeOriginal: Promise<void> | undefined;
+    let routeSequence = 0;
+    const checkRoute = spec.onRouteCheck;
+    if (checkRoute)
+      child.on("message", (message) => {
+        if (
+          (message as { kind?: unknown } | null)?.kind !== "route-check" ||
+          settled ||
+          stopping ||
+          nativeClosed
+        )
+          return;
+        try {
+          const row = closed(message, ["kind", "id", "text"]);
+          if (
+            routeOriginal ||
+            row.id !== ++routeSequence ||
+            typeof row.text !== "string" ||
+            Buffer.byteLength(row.text) > ROUTE_INPUT_BYTES
+          )
+            throw new Error("Invalid route check");
+          const secrets = spec.secrets ?? [];
+          routeOriginal = checkRoute(row.text, secrets)
+            .then((objection) => {
+              if (settled || stopping || nativeClosed || !child.connected)
+                return;
+              child.send(
+                {
+                  kind: "route-check",
+                  id: row.id,
+                  objection:
+                    objection === null
+                      ? null
+                      : diagnosticText(objection, 512, secrets),
+                },
+                (error) => {
+                  if (error && !nativeClosed) stop("failed");
+                },
+              );
+            })
+            .catch(() => stop("failed"))
+            .finally(() => {
+              routeOriginal = undefined;
+            });
+        } catch {
+          stop("failed");
+        }
+      });
     if (spec.onAuth)
       child.on("message", (message) => {
         if (
@@ -848,8 +914,10 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
           }
           close();
         });
-      } else if (spec.recording || authOriginals.size)
-        void Promise.all([stdoutWork, ...authOriginals]).then(close);
+      } else if (spec.recording || authOriginals.size || routeOriginal)
+        void Promise.all([stdoutWork, ...authOriginals, routeOriginal]).then(
+          close,
+        );
       else close();
     });
     if (spec.imageInput !== undefined) {
@@ -1008,6 +1076,7 @@ function launchEncoded(
     | "onFrame"
     | "onCoordinator"
     | "onAuth"
+    | "onRouteCheck"
     | "inputs"
     | "imageInput"
     | "secrets"
@@ -1314,6 +1383,7 @@ export function launchWorkflowWorker(
     /** Owner-owned run resource; never browser/model/auth-supplied environment. */
     temporaryDirectory?: string;
     roots?: string[];
+    onRouteCheck?: ProcessSpec["onRouteCheck"];
     onLifecycle?: ProcessSpec["onLifecycle"];
     ownerSecrets: readonly string[];
     maySignal(): boolean;
@@ -1324,6 +1394,13 @@ export function launchWorkflowWorker(
   let encoded: ReturnType<typeof encodeEnvelope> | undefined;
   return prepared.consume(
     (material) => {
+      if (
+        (material.request.purpose === "plan") !==
+        Boolean(options.onRouteCheck)
+      )
+        throw new Error(
+          "Route preflight must be bound exactly to the planning worker",
+        );
       encoded = encodeEnvelope(
         {
           ...material,
@@ -1347,6 +1424,7 @@ export function launchWorkflowWorker(
           secrets,
           onAuth: () => prepared.refreshAuth(),
           maySignal: options.maySignal,
+          onRouteCheck: options.onRouteCheck,
           onLifecycle: options.onLifecycle,
           onNative: (native, capture) =>
             options.onNative(native, capture?.selected?.messageId),

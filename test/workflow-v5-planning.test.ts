@@ -330,7 +330,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     };
 
     // Case 1: InvalidRoute (1st reply writes inside linked node_modules, 2nd writes ignored file)
-    // retries up to PLAN_OBJECTIONS=2 and succeeds on 3rd attempt!
+    // Both objections return to the same worker before it submits its final route.
     const live1 = makeLive();
     const replies = [
       JSON.stringify({
@@ -395,11 +395,21 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         _v: unknown,
         _r: unknown,
         kind = "planning",
+        _label?: string,
+        check?: (text: string, secrets: string[]) => Promise<string | null>,
       ) => {
         expect(readonly).toBe(true);
         prompts.push(prompt);
         kinds.push(kind);
+        expect(await check!(replies.shift()!, [])).toContain(
+          "overlap owner-managed dependency links",
+        );
+        expect(await check!(replies.shift()!, [])).toContain("ignored by Git");
         const text = replies.shift()!;
+        expect(await check!(text, [])).toBeNull();
+        // No side effect even on a valid preflight.
+        expect(written.has(store.path(live1.run.id, "route.json"))).toBe(false);
+        expect(live1.run.tasks).toBeUndefined();
         return {
           result: {
             outcome: "completed" as const,
@@ -426,7 +436,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     runner.worker = workerSpy as typeof runner.worker;
 
     await planner.planRoute(live1, f.root, proposal);
-    expect(kinds).toEqual(["planning", "planning", "planning"]);
+    expect(kinds).toEqual(["planning"]);
     expect(phases).toContain("planning");
     expect(prompts[0]).toContain("src/core");
     expect(prompts[0]).toContain("node_modules");
@@ -436,8 +446,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     expect(prompts[0]).toContain(
       "chain only the tasks sharing that file via after",
     );
-    expect(prompts[1]).toContain("overlap owner-managed dependency links");
-    expect(prompts[2]).toContain("ignored by Git");
+    expect(workerSpy).toHaveBeenCalledTimes(1);
     expect(live1.routing.planned).toMatchObject({
       documents: ["README.md"],
       reviewReads: [{ path: "AGENTS.md", reason: "Check house rules" }],

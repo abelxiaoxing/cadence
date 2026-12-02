@@ -15,7 +15,6 @@ import {
 import {
   decodeRoutePlan,
   InvalidRoute,
-  PLAN_OBJECTIONS,
   ROUTE_PLAN_BYTES,
   revisedRoute,
 } from "../workflow-controller.ts";
@@ -89,147 +88,153 @@ export class WorkflowPlanner {
       .filter(Boolean)
       .join("\n");
 
-    let objection: string | undefined;
-    for (let attempt = 0; ; attempt++) {
+    // The same read-only gate serves the live tool and the independently retained
+    // final result. Passing preflight never admits a route or changes run state.
+    const validate = async (reply: string, secrets: readonly string[]) => {
       this.store.assertRunning(live);
-      const prompt = this.runner.boundedPrompt(
-        baseSections,
-        objection
-          ? `\n\nYour previous route plan could not be accepted; fix this exact issue and submit the complete plan again through cadence_route:\n${objection}`
-          : "",
-        "",
-        PROMPT_BYTES,
-      );
-      const { result, step } = await this.runner.worker(
-        live,
-        integration,
-        attempt === 0 ? "route-plan" : `route-plan-${attempt + 1}`,
-        prompt,
-        true,
-        p.model,
-        undefined,
-        "planning",
-      );
-      this.runner.success(result, step);
-      try {
-        if (!result.text.trim())
-          throw new InvalidRoute(
-            "No cadence_route submission arrived: call the cadence_route tool with the complete route plan instead of replying with JSON text",
-          );
-        if (result.text === SUBMISSION_OVERSIZE)
-          throw new InvalidRoute(
-            `The cadence_route submission exceeded ${ROUTE_PLAN_BYTES} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
-          );
-        const route = decodeRoutePlan(result.text, {
-          secrets: this.store.secrets(),
-          agreementDocuments: agreementDocs,
-          buildOutputs,
-        });
-        if (route.action === "blocked") {
-          step.status = "blocked";
-          step.text = diagnosticText(route.reason, 1024, this.store.secrets());
-          this.store.save(live);
-          throw new WorkflowFailure(
-            "failed",
-            `Route planning blocked: ${route.reason}`,
-            step.id,
-          );
-        }
-        const allReadings = [
-          ...route.tasks.flatMap((t) =>
-            (t.reads ?? []).map((r, i) => ({
-              label: `task ${t.id} reads[${i}]`,
-              reading: r,
-            })),
-          ),
-          ...route.reviewReads.map((r, i) => ({
-            label: `reviewReads[${i}]`,
+      if (!reply.trim())
+        throw new InvalidRoute(
+          "The worker closed without a retained, validated route result; no work was dispatched.",
+        );
+      if (reply === SUBMISSION_OVERSIZE)
+        throw new InvalidRoute(
+          `The cadence_route submission exceeded ${ROUTE_PLAN_BYTES} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
+        );
+      const route = decodeRoutePlan(reply, {
+        secrets,
+        agreementDocuments: agreementDocs,
+        buildOutputs,
+      });
+      if (route.action === "blocked") return { route, scope: [] };
+      const allReadings = [
+        ...route.tasks.flatMap((t) =>
+          (t.reads ?? []).map((r, i) => ({
+            label: `task ${t.id} reads[${i}]`,
             reading: r,
           })),
-        ];
-        for (const { label, reading } of allReadings) {
-          if (
-            "research" in reading &&
-            !this.research.investigated(reading.research)
-          )
-            throw new InvalidRoute(
-              `${label} references "${reading.research}", which is not a recorded investigation in this project${plan.investigations?.length ? `; recorded investigations linked by the agreement: ${plan.investigations.join(", ")}` : ""}`,
-            );
-        }
-        const plannedWrites = [
-          ...new Set([
-            ...route.tasks.flatMap((t) => t.writes),
-            ...route.documents,
-            ...workflowWrites(plan),
-          ]),
-        ];
-        if (linkPaths.length) {
-          const linkOverlap = plannedWrites.filter(
-            (w) =>
-              workflowCovers(linkPaths, w) ||
-              linkPaths.some((l) => workflowCovers([w], l)),
-          );
-          if (linkOverlap.length)
-            throw new InvalidRoute(
-              `Planned write paths overlap owner-managed dependency links (${linkPaths.join(", ")}): ${linkOverlap.join(", ")}`,
-            );
-        }
-        if (plan.delivery === "local-merge" && plannedWrites.length) {
-          const ignored = await gitRun(integration, [
-            "check-ignore",
-            "--",
-            ...plannedWrites,
-          ]);
-          if (ignored.code === 0) {
-            const matched = ignored.stdout
-              .split("\n")
-              .map((line) => line.trim())
-              .filter(Boolean);
-            throw new InvalidRoute(
-              `Planned write paths are ignored by Git and cannot be delivered by local merge: ${(matched.length ? matched : plannedWrites).slice(0, 16).join(", ")}`,
-            );
-          }
-          if (ignored.code !== 1)
-            throw new WorkflowRefusal(
-              "unavailable",
-              `Could not check Git ignore rules for planned write paths (git check-ignore exited ${ignored.code}).`,
-            );
-        }
-        const nextScope = [
-          ...new Set([...(live.run.scope ?? []), ...plannedWrites]),
-        ];
-        if (nextScope.length > WORKFLOW_LIMITS.scope)
+        ),
+        ...route.reviewReads.map((r, i) => ({
+          label: `reviewReads[${i}]`,
+          reading: r,
+        })),
+      ];
+      for (const { label, reading } of allReadings) {
+        if (
+          "research" in reading &&
+          !this.research.investigated(reading.research)
+        )
           throw new InvalidRoute(
-            `Combined write scope (${nextScope.length} entries) exceeds the ${WORKFLOW_LIMITS.scope}-entry run limit; use coarser directory paths or fewer writes`,
+            `${label} references "${reading.research}", which is not a recorded investigation in this project${plan.investigations?.length ? `; recorded investigations linked by the agreement: ${plan.investigations.join(", ")}` : ""}`,
           );
-        this.store.write(this.store.path(live.run.id, "route.json"), {
-          version: 1,
-          ...route,
-        });
-        live.routing.planned = {
-          tasks: route.tasks,
-          reviewReads: route.reviewReads,
-          documents: route.documents,
-        };
-        live.run.scope = nextScope;
-        live.run.tasks = workflowOrder(route.tasks).map((t) => ({
-          id: t.id,
-          title: t.title,
-          after: [...t.after],
-          state: "queued",
-        }));
-        this.store.save(live);
-        return;
-      } catch (error) {
-        if (!(error instanceof InvalidRoute)) throw error;
-        if (attempt >= PLAN_OBJECTIONS)
-          throw new WorkflowFailure(
-            "failed",
-            `Route planning could not produce a valid route after ${attempt + 1} attempts: ${error.message}`,
-            step.id,
-          );
-        objection = error.message;
       }
+      const plannedWrites = [
+        ...new Set([
+          ...route.tasks.flatMap((t) => t.writes),
+          ...route.documents,
+          ...workflowWrites(plan),
+        ]),
+      ];
+      if (linkPaths.length) {
+        const linkOverlap = plannedWrites.filter(
+          (w) =>
+            workflowCovers(linkPaths, w) ||
+            linkPaths.some((l) => workflowCovers([w], l)),
+        );
+        if (linkOverlap.length)
+          throw new InvalidRoute(
+            `Planned write paths overlap owner-managed dependency links (${linkPaths.join(", ")}): ${linkOverlap.join(", ")}`,
+          );
+      }
+      if (plan.delivery === "local-merge" && plannedWrites.length) {
+        const ignored = await gitRun(integration, [
+          "check-ignore",
+          "--",
+          ...plannedWrites,
+        ]);
+        if (ignored.code === 0) {
+          const matched = ignored.stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+          throw new InvalidRoute(
+            `Planned write paths are ignored by Git and cannot be delivered by local merge: ${(matched.length ? matched : plannedWrites).slice(0, 16).join(", ")}`,
+          );
+        }
+        if (ignored.code !== 1)
+          throw new WorkflowRefusal(
+            "unavailable",
+            `Could not check Git ignore rules for planned write paths (git check-ignore exited ${ignored.code}).`,
+          );
+      }
+      const nextScope = [
+        ...new Set([...(live.run.scope ?? []), ...plannedWrites]),
+      ];
+      if (nextScope.length > WORKFLOW_LIMITS.scope)
+        throw new InvalidRoute(
+          `Combined write scope (${nextScope.length} entries) exceeds the ${WORKFLOW_LIMITS.scope}-entry run limit; use coarser directory paths or fewer writes`,
+        );
+      return { route, scope: nextScope };
+    };
+    const { result, step } = await this.runner.worker(
+      live,
+      integration,
+      "route-plan",
+      this.runner.boundedPrompt(baseSections, "", "", PROMPT_BYTES),
+      true,
+      p.model,
+      undefined,
+      "planning",
+      undefined,
+      async (reply, secrets) => {
+        try {
+          await validate(reply, secrets);
+          return null;
+        } catch (error) {
+          if (error instanceof InvalidRoute) return error.message;
+          throw error;
+        }
+      },
+    );
+    this.runner.success(result, step);
+    try {
+      const { route, scope } = await validate(
+        result.text,
+        this.store.secrets(),
+      );
+      this.store.assertRunning(live);
+      if (route.action === "blocked") {
+        step.status = "blocked";
+        step.text = diagnosticText(route.reason, 1024, this.store.secrets());
+        this.store.save(live);
+        throw new WorkflowFailure(
+          "failed",
+          `Route planning blocked: ${route.reason}`,
+          step.id,
+        );
+      }
+      this.store.write(this.store.path(live.run.id, "route.json"), {
+        version: 1,
+        ...route,
+      });
+      live.routing.planned = {
+        tasks: route.tasks,
+        reviewReads: route.reviewReads,
+        documents: route.documents,
+      };
+      live.run.scope = scope;
+      live.run.tasks = workflowOrder(route.tasks).map((t) => ({
+        id: t.id,
+        title: t.title,
+        after: [...t.after],
+        state: "queued",
+      }));
+      this.store.save(live);
+    } catch (error) {
+      if (!(error instanceof InvalidRoute)) throw error;
+      step.status = "failed";
+      step.text = diagnosticText(error.message, 1024, this.store.secrets());
+      this.store.save(live);
+      throw new WorkflowFailure("failed", step.text, step.id);
     }
   }
 

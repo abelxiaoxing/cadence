@@ -27,6 +27,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { conversationResources } from "./conversation-resources.ts";
 import { decodeImageBase64, validateImageBytes } from "./image-content.ts";
+import { RouteSession, routeCheckClient } from "./route-session.ts";
 import {
   BROWSER_COMMAND_ENTRY,
   WEBUI_SESSION_ENTRY,
@@ -114,6 +115,7 @@ let failure: { stage: string; class: string } | undefined;
 let terminalStopReason = "UNKNOWN";
 // The provider's words for the failed model request this worker ends on.
 let providerReason = "";
+let planning: RouteSession | undefined;
 let describeProvider: (value: unknown) => string = () => "";
 let preflight = "UNKNOWN";
 let cleanupFailures = 0; // Bit flags: unsubscribe=1, abort=2, session/tool dispose=4, owned close=8.
@@ -244,6 +246,9 @@ const emitFailure = (): void => {
     ...(failure?.class === "model-request-failed" &&
     (providerReason || modelState?.reason)
       ? { error: providerReason || modelState?.reason }
+      : {}),
+    ...(failure?.class === "route-not-accepted" && planning?.stop
+      ? { routeNotice: describeProvider(planning.stop) }
       : {}),
     cleanupFailures,
     cleanupSettled,
@@ -587,7 +592,18 @@ try {
     conversation && target
       ? openConversation(target, workspace.cwd, model, requestedThinkingLevel)
       : SessionManager.inMemory(workspace.cwd);
+  if (publicRequest.purpose === "plan") {
+    if (conversation || !ownsChannel || !process.send)
+      refuse("session", "route-check-unavailable");
+    planning = new RouteSession(secrets);
+  }
   toolkit = createWorkerToolkit({
+    checkRoute: planning
+      ? routeCheckClient(process, () => {
+          fail("prompt", "route-check-unavailable");
+          abortForFailure();
+        })
+      : undefined,
     runtime: workerRuntime,
     workspace,
     purpose: publicRequest.purpose,
@@ -845,6 +861,11 @@ try {
       }
       if (failure) return;
       await activeCapture.event(event);
+      planning?.observe(event);
+      if (planning?.stop) {
+        fail("prompt", "route-not-accepted");
+        abortForFailure();
+      }
     } catch {
       fail("events", "event-projection-failed");
       abortForFailure();
@@ -964,6 +985,14 @@ try {
       refuse("assistant-final", "terminal-incomplete");
     // Only a reply that ended normally is followed by a waiting message: it
     // is this worker's next prompt, never one Pi continues into by itself.
+    const correction = planning?.correction();
+    if (planning?.stop) refuse("prompt", "route-not-accepted");
+    if (correction) {
+      stage = "prompt";
+      terminalStopReason = "UNKNOWN";
+      await activeSession.prompt(correction, { expandPromptTemplates: false });
+      continue;
+    }
     const next = inputs?.next();
     if (!next) break;
     stage = "prompt";
