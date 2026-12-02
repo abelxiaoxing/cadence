@@ -1931,6 +1931,65 @@ it("verifyAndRepair stops honestly on ReviewLedger exhaustedFamilies after 2 fai
   expect(f.cleanup).not.toHaveBeenCalled();
 });
 
+it("verified prior cases and new surfaces in one family stay blocked until the final exact candidate passes", async () => {
+  const f = fixture("tiers");
+  const worker = f.engine.runner.worker.bind(f.engine.runner);
+  const cases = ["header", "transcript", "clipped-message", "inspector"];
+  let round = 0;
+  f.engine.runner.worker = async (...args) => {
+    const [live, , name, prompt, , , , kind] = args;
+    if (kind !== "review" || round === cases.length) return worker(...args);
+    expect(f.events).not.toContain("land:ff");
+    const prev = cases[round - 1];
+    if (prev) expect(prompt).toContain(`F01/${prev}`);
+    const id = cases[round++];
+    const step = f.engine.runner.step(live, name, "review", randomUUID());
+    const result = {
+      outcome: "completed" as const,
+      closed: true,
+      exitCode: 0,
+      signal: null,
+      durationMs: 0,
+      output: "",
+      truncated: false,
+      text: JSON.stringify({
+        approved: false,
+        summary: "One text role is still missing",
+        blockingIssues: [
+          {
+            id,
+            family: prev ? "F01" : "new",
+            source: "AC-1",
+            evidence: `${id} still uses the default font`,
+            verify: `Check the rendered ${id}`,
+            writes: ["a.txt"],
+          },
+        ],
+        ...(prev
+          ? {
+              verifiedCases: [
+                {
+                  ref: `F01/${prev}`,
+                  evidence: `The rendered ${prev} now uses the role in a.txt`,
+                },
+              ],
+            }
+          : {}),
+      }),
+    };
+    f.engine.runner.finishStep(live, step, result);
+    return { result, step, report: null };
+  };
+  await f.execute();
+  expect(round).toBe(4);
+  expect(f.events).not.toContain("diagnosis");
+  expect(
+    f.run.steps.filter((s) => s.kind === "review" && s.status === "rejected"),
+  ).toHaveLength(4);
+  expect(f.d.acceptance?.candidate).toBe(f.run.mergedCommit);
+  expect(f.events).toContain("land:ff");
+});
+
 it("persist throws on journal write failure instead of silently mutating without intent", () => {
   const f = fixture();
   f.engine.store.write = () => {

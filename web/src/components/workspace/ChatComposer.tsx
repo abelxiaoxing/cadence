@@ -122,8 +122,10 @@ export interface ChatComposerProps {
   /** What the next message continues, when that is not simply the end of the
    * latest branch. */
   anchor?: ReactNode;
-  /** Why Send, steer or queue is unavailable. */
+  /** Visible reason Send, steer or queue is unavailable. */
   status?: string;
+  /** Routine progress for screen readers; does not add a status row. */
+  announcement?: string;
   cadence: Parameters<typeof CadenceModeButton>[0];
   model: Parameters<typeof ModelPicker>[0];
   hint: string;
@@ -164,6 +166,7 @@ export function ChatComposer({
   onRemoveImage,
   anchor,
   status,
+  announcement,
   cadence,
   model,
   hint,
@@ -505,6 +508,9 @@ export function ChatComposer({
           {status}
         </p>
       )}
+      <span className="visually-hidden" role="status">
+        {announcement}
+      </span>
       {open && (
         <div
           className="mention-menu"
@@ -571,7 +577,7 @@ export function ChatComposer({
         disabled={locked && !focused}
         readOnly={locked && focused}
         aria-label={t("Message")}
-        aria-description={status}
+        aria-description={status ?? announcement}
         aria-autocomplete={location ? "list" : undefined}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={open ? rowId : undefined}

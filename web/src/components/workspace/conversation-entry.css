@@ -191,8 +191,8 @@
 }
 .model-trigger-level {
   white-space: nowrap;
-  color: var(--text-dim);
-  font-size: 11px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
 }
 .composer-toolbar > .composer-delivery {
   max-width: 100%;
@@ -296,28 +296,27 @@
   margin-inline: auto;
 }
 
-/* No idle animation. The scoped event also lights the shell's existing mark;
- * its text remains available without motion or a visible mark on tiny phones. */
-.conversation-feedback {
+/* Branch events overlay the transcript. The empty live region reserves no
+ * space; ordinary Send receipts use a separate screen-reader-only region. */
+.conversation-feedback:not(:empty) {
   position: absolute;
-  inset-inline-end: var(--chat-inset);
-  top: 0;
   z-index: 2;
+  top: 8px;
+  inset-inline-end: var(--chat-inset);
   pointer-events: none;
-}
-.conversation-feedback[data-event] {
-  padding: 3px 9px;
-  border-radius: 0 0 8px 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
   background: var(--bg-elev);
-  color: var(--accent-text);
-  font-size: 11px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
 }
+
 @media (prefers-reduced-motion: no-preference) {
   .app[data-feedback-event] .brand-logo svg {
     animation: entry-received 680ms ease-out;
   }
-  /* A second visible notice needs a fresh animation, even if the first
-   * finished before its status text expired. Alternate the crystal's tilt. */
+  /* Replay for a second event before the first announcement expires. */
   .app[data-feedback-replay] .brand-logo svg {
     animation-name: entry-received-again;
   }

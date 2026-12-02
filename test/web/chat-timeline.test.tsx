@@ -1,5 +1,6 @@
 // Controlled hook lifetimes and deferred reads; not a mounted DOM or browser.
 import {
+  Children,
   type ComponentProps,
   type EffectCallback,
   Fragment,
@@ -30,7 +31,7 @@ import { useConversation } from "../../web/src/client/use-conversation";
 import { useWorkbench } from "../../web/src/client/use-workbench";
 import { ActionDialog } from "../../web/src/components/actions/ActionDialog";
 import { CopyButton } from "../../web/src/components/rich/CopyButton";
-import { MarkdownBody } from "../../web/src/components/rich/Markdown";
+import { Markdown, MarkdownBody } from "../../web/src/components/rich/Markdown";
 import { StreamMarkdown } from "../../web/src/components/StreamMarkdown";
 import { CollapsibleHead } from "../../web/src/components/transcript/CollapsibleHead";
 import { LazyMount } from "../../web/src/components/transcript/LazyMount";
@@ -123,6 +124,20 @@ vi.mock("react", async (original) => {
         (update: unknown) => {
           cell.value =
             typeof update === "function" ? update(cell.value) : update;
+        },
+      ];
+    },
+    useReducer: (
+      reduce: (state: unknown, action: unknown) => unknown,
+      initial: unknown,
+    ) => {
+      const index = hooks.cursor++;
+      hooks.cells[index] ??= { value: initial };
+      const cell = hooks.cells[index];
+      return [
+        cell.value,
+        (action: unknown) => {
+          cell.value = reduce(cell.value, action);
         },
       ];
     },
@@ -299,11 +314,12 @@ function fixture() {
   const requests: {
     signal: AbortSignal;
     resolve(value: { text: string; args: string }): void;
+    reject(error: Error): void;
   }[] = [];
   const detail = vi.fn(
     (_index: number, _parts: number, signal: AbortSignal) =>
-      new Promise<{ text: string; args: string }>((resolve) => {
-        requests.push({ signal, resolve });
+      new Promise<{ text: string; args: string }>((resolve, reject) => {
+        requests.push({ signal, resolve, reject });
       }),
   );
   const step: ChatStep = {
@@ -2263,6 +2279,83 @@ function markdownSegments(props: ComponentProps<typeof StreamMarkdown>) {
   });
 }
 
+function renderTurn(props: ComponentProps<typeof ChatTurnView>) {
+  const tree = (
+    ChatTurnView as unknown as {
+      type(props: ComponentProps<typeof ChatTurnView>): ReactNode;
+    }
+  ).type(props);
+  commit();
+  return tree;
+}
+
+it.each(["user", "assistant"] as const)(
+  "keeps the %s preview beside the pending and failed detail notice",
+  async (role) => {
+    const { turn, step, requests, detail } = fixture();
+    step.role = role;
+    step.text = `${role} preview`;
+    step.state = "completed";
+    turn.header.status = "completed";
+    turn.header.stable = 1;
+    const draw = () => {
+      const row = child("turn", () => renderTurn({ turn }));
+      const message = required(
+        elements<ComponentProps<"article">>(row, "article").find(
+          (el) => el.props.className === `msg msg-${role}`,
+        ),
+      );
+      const parent = required(
+        elements<ComponentProps<"div">>(message, "div").find(
+          (el) =>
+            el.props.className === (role === "user" ? "msg-body" : "msg-part"),
+        ),
+      );
+      const view = Children.toArray(parent.props.children).find(
+        (el) => isValidElement(el) && el.type === StepText,
+      );
+      if (!isValidElement<ComponentProps<typeof StepText>>(view))
+        throw Error("missing message step");
+      const content = child(step.id, () => {
+        const tree = StepText(view.props);
+        commit();
+        return tree;
+      });
+      const [preview, ...notes] = Children.toArray(content.props.children);
+      expect(preview).toMatchObject({
+        props: { className: "msg-text single" },
+      });
+      const markdown = role === "user" ? Markdown : StreamMarkdown;
+      expect(elements<{ text: string }>(preview, markdown)[0]?.props.text).toBe(
+        step.text,
+      );
+      return notes;
+    };
+    expect(draw()).toEqual([]);
+    expect(detail).not.toHaveBeenCalled();
+    step.clipped = true;
+    expect(draw()).toMatchObject([
+      {
+        props: {
+          className: "inspector-note",
+          children: "Reading the rest of this message…",
+        },
+      },
+    ]);
+    expect(detail).toHaveBeenCalledExactlyOnceWith(
+      0,
+      1,
+      expect.any(AbortSignal),
+    );
+    const error = `${role} detail unavailable`;
+    requests[0].reject(new Error(error));
+    await settle();
+    expect(draw()).toMatchObject([
+      { props: { className: "banner-notice", children: error } },
+    ]);
+  },
+);
+
 it("the real chat path keeps source-position Markdown identities across append, active-to-frozen, durable/terminal handoff, tool insertion and history observations", () => {
   const text = "Header 🚀\r\n\r\n- item\r\n\r\n  continuation\r\n\r\nTail";
   const base = loaded("command", "command:user", 1);
@@ -2280,15 +2373,7 @@ it("the real chat path keeps source-position Markdown identities across append, 
         .rows.find((row) => row.view.props.turn.renderId === preview.renderId),
     );
     const rowPath = `row:${outer.key}`;
-    const row = child(rowPath, () => {
-      const tree = (
-        ChatTurnView as unknown as {
-          type(props: ComponentProps<typeof ChatTurnView>): ReactNode;
-        }
-      ).type(view.props);
-      commit();
-      return tree;
-    });
+    const row = child(rowPath, () => renderTurn(view.props));
     const part = required(
       elements<{ className?: string; children?: ReactNode }>(row, "div").find(
         (element) => element.props.className === "msg-part",

@@ -141,9 +141,12 @@ it("groups the selected project's associated work on first discovery, before his
         }}
       />,
     );
-    expect(html).toContain("Reading conversation history…");
+    const sidebar = html.match(
+      /<aside class="[^"]*\blp-panel\b[^"]*">(.*?)<\/aside>/s,
+    )?.[1];
+    expect(sidebar).toContain("Reading conversation history…");
     return (
-      html.match(/aria-label="Active Pi work">(.*?)<\/section>/s)?.[1] ?? ""
+      sidebar?.match(/aria-label="Active Pi work">(.*?)<\/section>/s)?.[1] ?? ""
     );
   };
   const list = draw(local);
@@ -209,12 +212,26 @@ it("groups the selected project's associated work on first discovery, before his
   // producer, session and run. Only its unattributed one is disabled.
   expect(list.match(/<button/g)).toHaveLength(6);
   const other = list.split('<p class="panel-hint">/other</p>')[1];
-  expect(other.match(/<button/g)).toHaveLength(2);
-  expect(other.match(/disabled/g)).toHaveLength(1);
-  expect(other).toContain('class="session-title">pi-session</span>');
-  expect(other).toMatch(
-    /<button[^>]+disabled[^>]*>.*?Unattributed work.*?Owner workflow · implementing · Current observation.*?\/other<\/span>/s,
-  );
+  const buttons = [...other.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)];
+  expect(buttons).toHaveLength(2);
+  for (const [disabled, title, phase] of [
+    [true, "Unattributed work", "implementing"],
+    [false, "pi-session", "turn"],
+  ] as const) {
+    const rows = buttons.filter(
+      ([, attrs]) => /\sdisabled(?:=|\s|$)/.test(attrs) === disabled,
+    );
+    expect(rows).toHaveLength(1);
+    const [, attrs, body] = rows[0];
+    expect(attrs).toContain('class="session-item"');
+    expect(body).toContain(
+      `<span class="session-info"><span class="session-title">${title}</span>`,
+    );
+    expect(body).toContain(
+      `<span class="session-sub">Owner workflow · ${phase} · Current observation</span>`,
+    );
+    expect(body).toContain('<span class="session-sub">/other</span>');
+  }
 });
 it("requires shared history and the matching kind of producer identity to group cold reports", () => {
   const terminal = activity();

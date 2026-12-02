@@ -420,14 +420,16 @@ it("the Tree tab distinguishes a new empty session from an active read, failure,
   expect(emptyTree).toContain("/tree in Pi");
   // Failure states alert instead of reading or empty success.
   const failed = panel(view({ tree: undefined, error: "unavailable" }));
-  expect(failed).toContain('role="alert"');
+  expect(failed).toContain('<p class="inspector-note" role="alert">');
   expect(failed).not.toContain("Reading…");
   expect(failed).not.toContain("No messages yet");
   // A failed re-read keeps the tree already shown.
   expect(panel(view({ error: "unavailable" }))).toContain("message b2");
   expect(
     panel(view({ tree: { leaf: "end-d", nodes: forked, truncated: true } })),
-  ).toContain("Only the newest messages are listed.");
+  ).toContain(
+    '<p class="inspector-note">Only the newest messages are listed.</p>',
+  );
 });
 
 it("compactTime omits the date for today and formats earlier dates concisely", () => {

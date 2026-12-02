@@ -7,6 +7,7 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  useMemo,
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -25,7 +26,11 @@ import {
   readableWorkflowPlan,
 } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
-import type { LoadedTurn } from "../../web/src/client/conversation-reader";
+import { publicError } from "../../src/service-contract.ts";
+import type {
+  LoadedTurn,
+  ReadAttachment,
+} from "../../web/src/client/conversation-reader";
 import {
   ChatComposer,
   type ChatComposerProps,
@@ -33,6 +38,8 @@ import {
 import {
   ChatTurnView,
   ChatWorkspace,
+  type ChatWorkspaceProps,
+  type ViewerTicket,
 } from "../../web/src/components/workspace/ChatWorkspace";
 import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
 import { ChatHeader } from "../../web/src/components/workspace/chat/ChatHeader";
@@ -47,18 +54,32 @@ const f = vi.hoisted(() => ({
   state: undefined as CadenceConversation | undefined,
   empty: false,
   pinned: false,
+  leaf: "leaf",
+  count: 1,
   turns: [] as LoadedTurn[],
   undelivered: [] as ChatAttempt[],
   pending: [] as ChatPending[],
   modeError: false,
+  pollPlan: false,
+  syncingHead: false,
+  commands: [] as string[],
+  planPass: undefined as
+    | { requested: number; settled: number; refresh(): void }
+    | undefined,
   live: undefined as { epoch: string; commandId: string } | undefined,
   catalog: undefined as ChoiceVersion | undefined,
   no: () => {},
 }));
-vi.mock("../../web/src/client/use-workbench", async (load) => ({
-  ...(await load<typeof import("../../web/src/client/use-workbench")>()),
-  useWorkbench: (_: unknown, r: { kind: string } | null) => ({
-    refresh: f.no,
+vi.mock("../../web/src/client/use-workbench", async (load) => {
+  const api = await load<typeof import("../../web/src/client/use-workbench")>();
+  const useFixture = (_: unknown, r: { kind: string } | null) => ({
+    ...(r?.kind === "cadence-conversation" && f.planPass
+      ? {
+          refresh: f.planPass.refresh,
+          loading: !f.state || f.planPass.requested !== f.planPass.settled,
+          revision: f.planPass.settled,
+        }
+      : { refresh: f.no }),
     error:
       r?.kind === "cadence-conversation" && f.modeError
         ? "unavailable"
@@ -82,8 +103,18 @@ vi.mock("../../web/src/client/use-workbench", async (load) => ({
               },
             }
           : undefined,
-  }),
-}));
+  });
+  return {
+    ...api,
+    useWorkbench: (...args: Parameters<typeof api.useWorkbench>) => {
+      const useRead =
+        f.pollPlan && args[1]?.kind === "cadence-conversation"
+          ? api.useWorkbench
+          : useFixture;
+      return useRead(...args);
+    },
+  };
+});
 vi.mock("../../web/src/client/use-model-catalog", () => ({
   useModelCatalog: () => ({
     catalog: f.catalog && {
@@ -95,40 +126,56 @@ vi.mock("../../web/src/client/use-model-catalog", () => ({
     isCurrent: () => true,
   }),
 }));
+// As in the production reader, a successful identical poll preserves the summary.
+function useFixtureSummary(
+  id: string,
+  { empty, live, leaf, undelivered }: typeof f,
+) {
+  const status = live ? "running" : (undelivered.at(-1)?.status ?? "completed");
+  return useMemo(
+    () =>
+      empty
+        ? null
+        : {
+            id,
+            title: "Fixture discussion",
+            status,
+            live,
+            origin: "webui",
+            leaf,
+          },
+    [empty, id, status, live, leaf],
+  );
+}
 vi.mock("../../web/src/client/use-conversation", () => ({
-  useConversation: () => ({
-    summary: f.empty
-      ? null
-      : {
-          id: "chat",
-          title: "Fixture discussion",
-          status: f.live
-            ? "running"
-            : (f.undelivered.at(-1)?.status ?? "completed"),
-          live: f.live,
-          origin: "webui",
-          leaf: "leaf",
-        },
+  useConversation: (
+    _reader: unknown,
+    id: string,
+    _readable: boolean,
+    attachment: ReadAttachment | null,
+  ) => ({
+    observation: f.syncingHead ? null : attachment,
+    summary: useFixtureSummary(id, f),
     pinned: f.pinned,
-    leaf: f.empty ? null : f.pinned ? "earlier-leaf" : "leaf",
+    leaf: f.empty ? null : f.pinned ? "earlier-leaf" : f.leaf,
     turns: f.turns,
     runs: [],
     pending: f.pending,
     choose: f.no,
     undelivered: f.undelivered,
-    commands: [],
-    count: f.empty ? 0 : 1,
+    commands: f.commands,
+    count: f.empty ? 0 : f.count,
     refresh: f.no,
   }),
 }));
-const proposal = (goal: string) => ({
+const proposal = (goal: string, epoch = "fixture") => ({
   id: crypto.randomUUID(),
   digest: "a".repeat(64),
-  epoch: "fixture",
+  epoch,
   cwd: "/fixture",
   observation: "b".repeat(64),
   model: {
-    epoch: "fixture",
+    epoch,
     accessGeneration: 1,
     catalogId: "catalog",
     configRev: 1,
@@ -697,10 +744,12 @@ function usePhraseWorkspace(
   prepare: () => Promise<void>,
   preparePlan = prepare,
   reference?: string,
+  view: { hidden?: boolean; id?: string } = {},
 ) {
   return ChatWorkspace({
     client,
     id: "chat",
+    ...view,
     workspaceId: "workspace",
     initialCwd: "/fixture",
     enabled: true,
@@ -718,7 +767,110 @@ function usePhraseWorkspace(
   });
 }
 
-function discussionFixture(version: ChoiceVersion) {
+it("renders pending send and approval observations as transcript notes without announcing a send", () => {
+  const client = new ServiceClient(transport());
+  const prepare = vi.fn(async () => {});
+  f.state = {
+    id: "chat",
+    revision: 1,
+    enabled: true,
+    head: "turn-1",
+    proposal: null,
+    runs: [],
+  };
+  type Region = "chat-messages" | "current-plan-panel";
+  function Probe({
+    region,
+    ...props
+  }: Partial<
+    Pick<
+      ComponentProps<typeof ChatTranscript>,
+      "unconfirmedCommandId" | "approving" | "error" | "planOpen"
+    >
+  > & { region?: Region }) {
+    const tree = usePhraseWorkspace(client, prepare);
+    const transcript = Children.toArray(tree.props.children).find(
+      (el) => isValidElement(el) && el.type === ChatTranscript,
+    );
+    if (!isValidElement<ComponentProps<typeof ChatTranscript>>(transcript))
+      throw Error("missing transcript");
+    const wrap = ChatTranscript({ ...transcript.props, ...props });
+    if (!region) return wrap;
+    expect(wrap.props.className).toBe("chat-messages-wrap");
+    const panel = Children.toArray(wrap.props.children).find(
+      (el) =>
+        isValidElement<{ className?: string }>(el) &&
+        el.props.className === region,
+    );
+    if (!isValidElement(panel))
+      throw Error(`missing transcript region: ${region}`);
+    return panel;
+  }
+  const sendId = crypto.randomUUID(),
+    approvalId = crypto.randomUUID();
+  const send = renderToStaticMarkup(
+    <Probe unconfirmedCommandId={sendId} approving="" />,
+  );
+  const approval = renderToStaticMarkup(
+    <Probe unconfirmedCommandId="" approving={approvalId} />,
+  );
+  const neither = renderToStaticMarkup(
+    <Probe unconfirmedCommandId="" approving="" />,
+  );
+  const paragraph = (html: string, text: string) =>
+    html.match(/<p\b[^>]*>.*?<\/p>/gs)?.find((p) => p.includes(text));
+  const sendLabel = "Send outcome not yet observed:";
+  const approvalLabel = "Observing approval request";
+  const sendNote = paragraph(send, `${sendLabel} <code>${sendId}</code>`);
+  expect(sendNote).toContain('class="transcript-note"');
+  expect(sendNote).toContain(
+    '<button type="button">Observe current state</button>',
+  );
+  expect(sendNote).not.toContain('role="status"');
+  expect(send).not.toContain(approvalLabel);
+  const approvalNote = paragraph(
+    approval,
+    `${approvalLabel} ${approvalId}; no approval is replayed.`,
+  );
+  expect(approvalNote).toContain('class="transcript-note"');
+  expect(approvalNote).toContain('role="status"');
+  expect(approval).not.toContain(sendLabel);
+  expect(neither).not.toContain(sendLabel);
+  expect(neither).not.toContain(approvalLabel);
+  const modeNote = paragraph(
+    neither,
+    "Cadence stays on for this conversation until you explicitly exit.",
+  );
+  expect(modeNote).toContain('class="transcript-note"');
+  expect(modeNote).not.toContain('role="status"');
+
+  const notice = "Saved conversation notice";
+  const error = "Plan action failed";
+  f.state = { ...f.state, notice, proposal: proposal("Review this plan") };
+  const section = (region: Region, planOpen: boolean) =>
+    renderToStaticMarkup(
+      <Probe region={region} planOpen={planOpen} error={error} />,
+    );
+  const expectBanner = (html: string, text: string) => {
+    const alert = paragraph(html, text);
+    expect(alert).toContain('role="alert"');
+    expect(alert).toContain('class="banner-notice"');
+  };
+  const chat = section("chat-messages", false);
+  expectBanner(chat, notice);
+  expectBanner(chat, error);
+  const behindPlan = section("chat-messages", true);
+  expectBanner(behindPlan, notice);
+  expect(behindPlan).not.toContain(error);
+  const planPanel = section("current-plan-panel", true);
+  expectBanner(planPanel, error);
+  expect(planPanel).not.toContain(notice);
+});
+
+function discussionFixture(
+  version: ChoiceVersion,
+  epoch: string = crypto.randomUUID(),
+) {
   const prepare = vi.fn(async () => {});
   const command = vi.fn(async (cmd: WorkbenchCommand) => ({
     kind: "ok",
@@ -734,7 +886,7 @@ function discussionFixture(version: ChoiceVersion) {
       entries: [],
       version: {
         ...version,
-        epoch: crypto.randomUUID(),
+        epoch,
         catalogId: crypto.randomUUID(),
         conversation: { id: "chat", cwd: "/fixture" },
       },
@@ -1058,33 +1210,1166 @@ function descendant<P>(
   }
 }
 
-function recoveryRoot() {
+// Minimal ReactDOM host for the mounted disclosure tests. React owns all
+// mutations and event handlers; assertions only walk the committed children.
+class HostDocument extends EventTarget {
+  createElement(tag: string) {
+    return new HostNode(this, tag.toUpperCase());
+  }
+  createElementNS(ns: string, tag: string) {
+    return new HostNode(this, tag, ns);
+  }
+  createTextNode(text: string) {
+    const node = new HostNode(this, "#text");
+    node.nodeValue = text;
+    return node;
+  }
+}
+
+class HostNode extends EventTarget {
+  constructor(
+    readonly ownerDocument: HostDocument,
+    readonly tagName: string,
+    readonly namespaceURI = "http://www.w3.org/1999/xhtml",
+  ) {
+    super();
+  }
+  get nodeType() {
+    return this.tagName === "#text" ? 3 : 1;
+  }
+  get nodeName() {
+    return this.tagName;
+  }
+  readonly style = { setProperty: f.no };
+  readonly scrollHeight = 64;
+  readonly clientHeight = 64;
+  getBoundingClientRect() {
+    return { top: 0, bottom: 64, height: 64 };
+  }
+  private readonly attrs = new Map<string, string>();
+  setAttribute(key: string, value: string) {
+    this.attrs.set(key, String(value));
+  }
+  getAttribute(key: string) {
+    return this.attrs.get(key) ?? null;
+  }
+  removeAttribute(key: string) {
+    this.attrs.delete(key);
+  }
+  readonly children: HostNode[] = [];
+  nodeValue = "";
+  parentNode: HostNode | null = null;
+  get firstChild() {
+    return this.children[0] ?? null;
+  }
+  get lastChild() {
+    return this.children.at(-1) ?? null;
+  }
+  get textContent(): string {
+    return this.nodeValue + this.children.map((n) => n.textContent).join("");
+  }
+  set textContent(text: string) {
+    while (this.firstChild) this.removeChild(this.firstChild);
+    if (text) this.appendChild(this.ownerDocument.createTextNode(text));
+  }
+  insertBefore(node: HostNode, sibling: HostNode | null) {
+    node.parentNode?.removeChild(node);
+    const at = sibling ? this.children.indexOf(sibling) : this.children.length;
+    if (at < 0) throw Error("insert before missing sibling");
+    this.children.splice(at, 0, node);
+    node.parentNode = this;
+  }
+  appendChild(node: HostNode) {
+    this.insertBefore(node, null);
+  }
+  removeChild(node: HostNode) {
+    const at = this.children.indexOf(node);
+    if (at < 0) throw Error("remove missing child");
+    this.children.splice(at, 1);
+    node.parentNode = null;
+  }
+  matches(selector: string) {
+    return selector.startsWith(".")
+      ? this.getAttribute("class")?.split(" ").includes(selector.slice(1))
+      : this.tagName.toLowerCase() === selector;
+  }
+  closest(selector: string): HostNode | null {
+    return this.matches(selector)
+      ? this
+      : (this.parentNode?.closest(selector) ?? null);
+  }
+  querySelectorAll(selector: string): HostNode[] {
+    return this.children.flatMap((n) => [
+      ...(n.matches(selector) ? [n] : []),
+      ...n.querySelectorAll(selector),
+    ]);
+  }
+  one(selector: string) {
+    const found = this.querySelectorAll(selector);
+    expect(found, selector).toHaveLength(1);
+    return found[0];
+  }
+  // Deliver the native event to React's delegated listener on the container.
+  fire(type: string, target: string | HostNode) {
+    const native = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(native, "target", {
+      value: typeof target === "string" ? this.one(target) : target,
+    });
+    return act(async () => {
+      this.dispatchEvent(native);
+    });
+  }
+}
+
+function recoveryRoot(container = new HostDocument().createElement("div")) {
   const storage = new Map<string, string>();
   vi.stubGlobal("sessionStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
   });
-  vi.stubGlobal("window", {
-    location: new URL("http://localhost/app"),
-    HTMLIFrameElement: class {},
-  });
+  vi.stubGlobal("document", container.ownerDocument);
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      document: container.ownerDocument,
+      location: new URL("http://localhost/app"),
+      HTMLIFrameElement: class {},
+      matchMedia: () => ({ matches: false }),
+      innerWidth: 1024,
+      innerHeight: 768,
+    }),
+  );
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      observe() {}
       disconnect() {}
     },
   );
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", f.no);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const container = Object.assign(new EventTarget(), {
-    nodeType: 1,
-    tagName: "DIV",
-    ownerDocument: new EventTarget(),
-  });
   return createRoot(container as unknown as HTMLElement);
 }
+
+function expectPlan(
+  tree: ReturnType<typeof ChatWorkspace>,
+  goal: string,
+  open: boolean,
+) {
+  const title = titleButton(tree);
+  expect(title.title).toBe(goal);
+  expect(title["aria-expanded"]).toBe(open);
+  const html = renderToStaticMarkup(tree);
+  expect(html.match(/class="current-plan-panel"/g) ?? []).toHaveLength(
+    open ? 1 : 0,
+  );
+  expect(html.match(/class="workflow-plan"/g) ?? []).toHaveLength(open ? 1 : 0);
+  if (open) {
+    const panel = html.slice(
+      html.indexOf('class="current-plan-panel"'),
+      html.indexOf('class="chat-messages"'),
+    );
+    expect(panel).toContain(goal);
+  }
+}
+
+type Proposal = NonNullable<CadenceConversation["proposal"]>;
+
+function planSnapshot(
+  head: string | null,
+  proposal: Proposal | null,
+  revision: number,
+): CadenceConversation {
+  return { id: "chat", enabled: true, head, proposal, revision, runs: [] };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function mountedWorkspace(epoch?: string) {
+  const fixture = discussionFixture(proposal("").model, epoch);
+  const container = new HostDocument().createElement("div");
+  const root = recoveryRoot(container);
+  // Like useWorkbench, refresh retains the displayed value. Tests deliver the
+  // new pass explicitly, independently of the chat head and command receipt.
+  const pass = {
+    requested: 0,
+    settled: 0,
+    refresh: () => {
+      pass.requested++;
+    },
+  };
+  f.planPass = pass;
+  const connection = {
+    status: "ready" as const,
+    epoch: epoch ?? "fixture",
+    attachmentVersion: 1,
+  };
+  const props: Partial<
+    Pick<
+      ChatWorkspaceProps,
+      | "viewer"
+      | "modelAvailability"
+      | "actionsReady"
+      | "prepareForSend"
+      | "prepareForPlan"
+      | "readSelected"
+      | "onChanged"
+    >
+  > = {};
+  const render = (id = "chat", hidden = false) =>
+    root.render(
+      <ChatWorkspace
+        key={id}
+        id={id}
+        client={fixture.client}
+        enabled
+        hidden={hidden}
+        workspaceId="workspace"
+        initialCwd="/fixture"
+        mobile
+        modelAvailability={{ ...connection }}
+        prepareForPlan={fixture.prepare}
+        prepareForSend={fixture.prepare}
+        onModelChanged={f.no}
+        onChanged={f.no}
+        onReferenceUsed={f.no}
+        {...props}
+      />,
+    );
+  const draw = (id = "chat", hidden = false) =>
+    act(async () => render(id, hidden));
+  return {
+    ...fixture,
+    container,
+    props,
+    render,
+    draw,
+    pass,
+    connection,
+    async read(state: CadenceConversation) {
+      f.state = state;
+      pass.settled = pass.requested;
+      await draw(state.id);
+    },
+    toggle: () => container.fire("click", ".current-plan-trigger"),
+    disclosure(plan: Proposal | null, open: boolean, prior?: Proposal) {
+      const panels = container.querySelectorAll(".current-plan-panel");
+      const cards = container.querySelectorAll(".workflow-plan");
+      expect(panels).toHaveLength(open ? 1 : 0);
+      expect(cards).toHaveLength(open ? 1 : 0);
+      if (!plan) {
+        expect(
+          container.querySelectorAll(".current-plan-trigger"),
+        ).toHaveLength(0);
+        return;
+      }
+      const title = container
+        .one(".conversation-header")
+        .one(".current-plan-trigger");
+      expect(title.getAttribute("title")).toBe(plan.plan.goal);
+      expect(title.getAttribute("aria-expanded")).toBe(String(open));
+      if (open) {
+        expect(title.getAttribute("aria-controls")).toBe(
+          panels[0].getAttribute("id"),
+        );
+        expect(panels[0].one(".workflow-plan")).toBe(cards[0]);
+        expect(cards[0].textContent).toContain(readableWorkflowPlan(plan.plan));
+        expect(
+          cards[0].querySelectorAll(".plan-binding")[0].textContent,
+        ).toContain(`"id": "${plan.id}"`);
+      }
+      if (prior) expect(container.textContent).not.toContain(prior.plan.goal);
+    },
+    passive() {
+      expect(fixture.command).not.toHaveBeenCalled();
+      expect(fixture.prepare).not.toHaveBeenCalled();
+    },
+    async close() {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+      f.planPass = undefined;
+      f.pollPlan = f.syncingHead = false;
+      f.commands = [];
+      f.live = undefined;
+      f.empty = f.modeError = f.pinned = false;
+      f.leaf = "leaf";
+      f.count = 1;
+    },
+  };
+}
+
+it.each([
+  "during the reply",
+  "on settlement",
+  "without an intermediate plan poll",
+])(
+  "opens the first published proposal %s, once, without a command",
+  async (when) => {
+    const p = proposal("First published agreement");
+    const ui = mountedWorkspace();
+    f.empty = true;
+    f.state = {
+      id: "chat",
+      revision: 0,
+      head: null,
+      enabled: false,
+      proposal: null,
+      runs: [],
+    };
+    try {
+      await ui.draw(); // a trusted, not-yet-started conversation
+      ui.disclosure(null, false);
+      f.empty = false;
+      const head = crypto.randomUUID();
+      f.live = { commandId: head, epoch: p.epoch };
+      f.commands = [head];
+      await ui.draw();
+      if (when !== "without an intermediate plan poll")
+        await ui.read(planSnapshot(head, null, 1));
+      if (when === "on settlement") f.live = undefined;
+      await ui.read(planSnapshot(head, p, 2));
+      ui.disclosure(p, true);
+      f.live = undefined;
+      f.leaf = "final-leaf";
+      f.count++;
+      await ui.read(planSnapshot(head, p, 3));
+      ui.disclosure(p, true);
+      await ui.toggle();
+      ui.disclosure(p, false);
+      await ui.read(planSnapshot(head, p, 3));
+      ui.disclosure(p, false);
+      await ui.toggle();
+      ui.disclosure(p, true);
+      f.live = { commandId: crypto.randomUUID(), epoch: p.epoch };
+      await ui.read(planSnapshot(f.live.commandId, p, 4)); // discussion only
+      ui.disclosure(p, false);
+      ui.passive();
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+it.each([
+  "delayed first read",
+  "switch conversation",
+  "unmatched head",
+  "revalidation",
+])("%s does not disclose a saved or revalidated proposal", async (path) => {
+  const a = proposal("Saved agreement"),
+    b = proposal("Updated agreement");
+  const ui = mountedWorkspace();
+  const live = { commandId: crypto.randomUUID(), epoch: a.epoch };
+  const base: CadenceConversation = {
+    id: "chat",
+    revision: 1,
+    head: live.commandId,
+    enabled: true,
+    proposal: a,
+    runs: [],
+  };
+  f.state = path === "delayed first read" ? undefined : base;
+  f.live = live;
+  try {
+    await ui.draw();
+    ui.disclosure(f.state?.proposal ?? null, false);
+    if (path === "switch conversation") await ui.read({ ...base, id: "other" });
+    const next = {
+      ...base,
+      revision: 2,
+      head: path === "unmatched head" ? "different-turn" : live.commandId,
+      proposal: path === "revalidation" ? { ...b, revalidatedFrom: a.id } : b,
+    };
+    await ui.read(next);
+    ui.disclosure(b, false, a);
+    await ui.read({ ...next, head: live.commandId, revision: 3 });
+    ui.disclosure(b, false, a);
+    ui.passive();
+  } finally {
+    await ui.close();
+  }
+});
+
+it.each(["network reconnect", "new attachment", "failed plan GET"])(
+  "%s: the first successful plan read is a baseline, not a publication",
+  async (gap) => {
+    const a = proposal("Saved before disconnect"),
+      b = proposal("Published during disconnect"),
+      c = proposal("Published after reconnect");
+    const id = crypto.randomUUID();
+    const head = crypto.randomUUID();
+    const ui = mountedWorkspace();
+    // Exercise useWorkbench's real cached value, error clearing and pass retirement.
+    // The conversation stays selected and its live summary is retained throughout.
+    f.pollPlan = true;
+    f.live = { commandId: head, epoch: ui.connection.epoch };
+    let current: CadenceConversation | null = {
+      ...planSnapshot(head, a, 1),
+      id,
+    };
+    let reads = 0;
+    vi.spyOn(ui.client, "workbenchRead").mockImplementation(async (request) => {
+      if (request.kind === "cadence-conversation" && request.id === id) {
+        reads++;
+        if (current)
+          return { kind: "ok", value: { kind: request.kind, state: current } };
+      }
+      return { kind: "error", error: publicError("unavailable") };
+    });
+    vi.useFakeTimers();
+    const poll = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    try {
+      await ui.draw(id);
+      ui.disclosure(a, false);
+      if (gap === "failed plan GET") {
+        current = null;
+        await poll();
+        ui.disclosure(a, false); // the failed GET retained A for the title
+      } else if (gap === "network reconnect") {
+        vi.stubGlobal("navigator", { onLine: false });
+        await act(async () => {
+          window.dispatchEvent(new Event("offline"));
+        });
+      }
+      current = { ...planSnapshot(head, b, 2), id };
+      const before = reads;
+      if (gap === "new attachment") {
+        ui.connection.attachmentVersion++;
+        f.syncingHead = true;
+        await ui.draw(id);
+      } else if (gap === "network reconnect") {
+        vi.stubGlobal("navigator", { onLine: true });
+        await act(async () => {
+          window.dispatchEvent(new Event("online"));
+        });
+      }
+      if (reads === before) await poll();
+      expect(reads).toBe(before + 1);
+      ui.disclosure(b, false, a);
+      f.syncingHead = false;
+      await ui.draw(id);
+      await ui.toggle();
+      ui.disclosure(b, true);
+      await ui.toggle();
+      ui.disclosure(b, false);
+      current = { ...planSnapshot(head, c, 3), id };
+      await poll();
+      ui.disclosure(c, true, b);
+      ui.passive();
+    } finally {
+      await ui.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  "skipping entry at a nonzero revision (previous head enabled: %s)",
+  async (enabled) => {
+    const b = proposal("First proposal since exit");
+    const previous = crypto.randomUUID();
+    const head = crypto.randomUUID();
+    const revision = 6;
+    const ui = mountedWorkspace();
+    try {
+      await ui.read({ ...planSnapshot(previous, null, revision), enabled });
+      ui.disclosure(null, false);
+      // Another tab starts T. The chat observes it live but the plan poll
+      // skips T's entry write and only returns after the next write.
+      f.commands = [head];
+      f.live = { commandId: head, epoch: b.epoch };
+      await ui.draw();
+      const published = planSnapshot(head, b, revision + 2);
+      await ui.read(published);
+      // An enabled previous head could have published B and T inherited it.
+      // A disabled previous head could not: both writes belong to T.
+      ui.disclosure(b, !enabled);
+      if (!enabled) {
+        await ui.toggle();
+        ui.disclosure(b, false);
+        await ui.read(structuredClone(published));
+        ui.disclosure(b, false);
+        await ui.toggle();
+        ui.disclosure(b, true);
+      }
+      f.live = undefined;
+      f.leaf = "settled-leaf";
+      f.count++;
+      await ui.draw();
+      ui.disclosure(b, !enabled);
+      await ui.read(structuredClone(published));
+      ui.disclosure(b, !enabled);
+      ui.passive();
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+it.each(["simultaneously", "later"])(
+  "a skipped T1/A → T2/B read stays closed when live T2 arrives %s",
+  async (when) => {
+    const a = proposal("Earlier proposal"),
+      b = proposal("Inherited proposal");
+    const ui = mountedWorkspace();
+    f.live = { commandId: "T1", epoch: a.epoch };
+    try {
+      await ui.read(planSnapshot("T1", a, 1));
+      ui.disclosure(a, false);
+      // T1 published B between reads. The chat head T2 only inherited it.
+      if (when === "simultaneously")
+        f.live = { commandId: "T2", epoch: b.epoch };
+      await ui.read(planSnapshot("T2", b, 3));
+      ui.disclosure(b, false, a);
+      f.live = { commandId: "T2", epoch: b.epoch };
+      await ui.draw();
+      ui.disclosure(b, false);
+      await ui.read(planSnapshot("T2", b, 4));
+      ui.disclosure(b, false);
+      ui.passive();
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+it.each(["close", "close and reopen"])(
+  "observed T2/A → T2/B opens once; %s during streaming survives settlement",
+  async (choice) => {
+    const a = proposal("Earlier proposal"),
+      b = proposal("Replacement proposal");
+    const ui = mountedWorkspace();
+    f.live = { commandId: "T1", epoch: a.epoch };
+    try {
+      await ui.read(planSnapshot("T1", a, 1));
+      f.live = { commandId: "T2", epoch: b.epoch };
+      await ui.read(planSnapshot("T2", a, 2));
+      ui.disclosure(a, false);
+      await ui.read(planSnapshot("T2", b, 3));
+      ui.disclosure(b, true, a);
+      await ui.toggle();
+      ui.disclosure(b, false);
+      const open = choice === "close and reopen";
+      if (open) {
+        await ui.toggle();
+        ui.disclosure(b, true);
+      }
+      f.live = undefined;
+      f.leaf = "final-leaf";
+      f.count++;
+      await ui.draw();
+      ui.disclosure(b, open);
+      await ui.read(planSnapshot("T2", b, 4));
+      ui.disclosure(b, open);
+      await ui.read(planSnapshot("T2", b, 4));
+      ui.disclosure(b, open);
+      ui.passive();
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+it.each(["historical branch", "hidden workspace"])(
+  "returning from a %s: cached A and live T cannot turn the first fresh B into a publication",
+  async (path) => {
+    const a = proposal("Plan before leaving"),
+      b = proposal("Published while away"),
+      c = proposal("Published after return");
+    const ui = mountedWorkspace();
+    const live = { commandId: "T", epoch: a.epoch };
+    f.live = live;
+    try {
+      await ui.read(planSnapshot("T", a, 1));
+      ui.disclosure(a, false);
+      f.pinned = path === "historical branch";
+      await ui.draw("chat", !f.pinned);
+      // No plan read completes while away. On return the independently read
+      // latest chat is already live, but the title still shows cached A.
+      f.pinned = false;
+      await ui.draw();
+      ui.disclosure(a, false);
+      expect(ui.pass.requested).toBeGreaterThan(ui.pass.settled);
+      await ui.draw(); // refresh in flight, same displayed A
+      ui.disclosure(a, false);
+      await ui.read(planSnapshot("T", b, 2));
+      ui.disclosure(b, false, a);
+      await ui.toggle();
+      ui.disclosure(b, true, a);
+      await ui.toggle();
+      ui.disclosure(b, false);
+      await ui.read(planSnapshot("T", c, 3));
+      ui.disclosure(c, true, b);
+      ui.passive();
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+// A prepare returns the ticket for its committed replacement, not a ticket
+// looked up later (which could belong to an unrelated reconnect).
+function workspaceViewer(ui: ReturnType<typeof mountedWorkspace>) {
+  let allocation = new AbortController();
+  const select = (epoch: string) => () => ui.connection.epoch === epoch;
+  ui.props.readSelected = select(ui.connection.epoch);
+  const commit = (status: "ready" | "connecting" | "stopped") => {
+    const { signal } = allocation;
+    const { epoch } = ui.connection;
+    const ticket: ViewerTicket = {
+      epoch,
+      allocation: signal,
+      current: () =>
+        status === "ready" && ui.props.viewer === ticket && !signal.aborted,
+      attached: (e) => e === epoch && !signal.aborted,
+    };
+    ui.props.viewer = ticket;
+    ui.props.actionsReady = status === "ready";
+    ui.props.modelAvailability =
+      status === "ready" ? { ...ui.connection } : { status };
+    ui.render();
+    return ticket;
+  };
+  const reconnect = (epoch = ui.connection.epoch) => {
+    allocation.abort();
+    allocation = new AbortController();
+    if (ui.connection.epoch !== epoch) ui.props.readSelected = select(epoch);
+    ui.connection.epoch = epoch;
+    ui.connection.attachmentVersion++;
+    return commit("ready");
+  };
+  return { commit, reconnect };
+}
+
+function planReads(
+  ui: ReturnType<typeof mountedWorkspace>,
+  base: CadenceConversation,
+) {
+  f.pollPlan = true;
+  let state = base;
+  let gate: ReturnType<typeof deferred<void>> | undefined;
+  const gets = vi
+    .spyOn(ui.client, "workbenchRead")
+    .mockImplementation(async (req) => {
+      if (req.kind !== "cadence-conversation" || req.id !== base.id)
+        throw Error("unexpected read");
+      await gate?.promise;
+      return { kind: "ok", value: { kind: req.kind, state } };
+    });
+  return {
+    gets,
+    hold() {
+      gate = deferred<void>();
+    },
+    release(next: CadenceConversation) {
+      state = next;
+      gate?.resolve();
+      gate = undefined;
+    },
+    async poll(next: CadenceConversation) {
+      state = next;
+      const before = gets.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(gets.mock.calls.length).toBeGreaterThan(before);
+    },
+  };
+}
+
+it.each([
+  ["reply", "read entry", false],
+  ["restored owner", "read entry", false],
+  ["accepted command observation", "read entry", false],
+  ["external reconnect", "read entry", false],
+  ["reply", "skipped entry", false],
+  ["reply", "skipped entry", true],
+  ["external reconnect", "skipped entry", false],
+  ["external reconnect", "skipped entry", true],
+] as const)(
+  "Send after a prepare handoff: %s, %s, existing proposal: %s",
+  async (via, entry, hasOldPlan) => {
+    const epoch = crypto.randomUUID();
+    const a = hasOldPlan
+      ? proposal("Saved agreement before Send", epoch)
+      : null;
+    const b = proposal("Published by the fast reply", epoch);
+    const base = planSnapshot(crypto.randomUUID(), a, 6);
+    const ui = mountedWorkspace(epoch);
+    if (via === "restored owner") ui.connection.epoch = crypto.randomUUID();
+    const { commit, reconnect } = workspaceViewer(ui);
+    const commands = vi.spyOn(ui.client, "workbenchCommand");
+    const reads = planReads(ui, base);
+    const prepared = deferred<void>();
+    const receipt = deferred<void>();
+    const skipped = entry === "skipped entry";
+    const prepare = vi.fn(async () => {
+      f.syncingHead = skipped; // retained chat, no successful post-handoff read yet
+      const next = reconnect(epoch);
+      await prepared.promise; // wait for the replacement workspace to commit
+      return next;
+    });
+    ui.props.prepareForSend = prepare;
+    const changed = vi.fn(() => {
+      commit("connecting");
+    });
+    ui.props.onChanged = changed;
+    ui.command.mockImplementationOnce(async (cmd) => {
+      await receipt.promise;
+      if (via === "accepted command observation") throw new Error("reply lost");
+      return {
+        kind: "ok",
+        value: { kind: "accepted", commandId: cmd.commandId },
+      };
+    });
+    let current = base;
+    vi.useFakeTimers();
+    try {
+      sessionStorage.setItem("cadence:draft:workspace:chat", discussionText);
+      await act(async () => {
+        commit(via === "restored owner" ? "stopped" : "ready");
+      });
+      const original = ui.props.viewer?.allocation;
+      expect(reads.gets).toHaveBeenCalled();
+      ui.disclosure(a, false);
+      ui.passive();
+      expect(prepare).not.toHaveBeenCalled();
+      reads.hold();
+      await ui.container.fire("submit", "form");
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(original?.aborted).toBe(true);
+      const destination = ui.props.viewer;
+      expect(destination?.current()).toBe(true);
+      expect(destination?.allocation).not.toBe(original);
+      expect(ui.command).not.toHaveBeenCalled();
+      await act(async () => prepared.resolve());
+      expect(ui.props.viewer).toBe(destination);
+      expect(ui.command.mock.calls.map(([cmd]) => cmd)).toEqual([
+        expect.objectContaining({
+          kind: "cadence-send",
+          conversationId: "chat",
+          intent: "message",
+          text: discussionText,
+          revision: base.revision,
+          head: f.leaf,
+          model: expect.objectContaining({ epoch }),
+        }),
+      ]);
+      const head = ui.command.mock.calls[0][0].commandId;
+      const before = reads.gets.mock.calls.length;
+      await act(async () => receipt.resolve());
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(ui.props.actionsReady).toBe(false);
+      expect(reads.gets.mock.calls.length).toBeGreaterThan(before);
+      await act(async () => {
+        commit("ready");
+      }); // readonly refresh, same allocation
+      if (!skipped) {
+        await act(async () =>
+          reads.release(planSnapshot(head, null, base.revision + 1)),
+        );
+        ui.disclosure(null, false);
+      }
+      const external = via === "external reconnect";
+      if (external && !skipped) {
+        f.live = { commandId: head, epoch };
+        f.commands = [head];
+      } else {
+        f.leaf = "already-settled";
+        f.count++;
+        // The exact receipt alone identifies the Send before B is read.
+        f.commands = [];
+      }
+      f.syncingHead = false;
+      await ui.draw();
+      ui.disclosure(a, false);
+      current = planSnapshot(head, b, base.revision + 2);
+      if (external) {
+        // Same epoch, even the same accepted T. The user's Send cannot
+        // attribute the next allocation's first GET to a witnessed publish.
+        if (!skipped) reads.hold();
+        const beforeReconnect = reads.gets.mock.calls.length;
+        await act(async () => {
+          reconnect();
+        });
+        expect(destination?.allocation?.aborted).toBe(true);
+        expect(reads.gets.mock.calls.length).toBeGreaterThan(beforeReconnect);
+      }
+      if (skipped || external) await act(async () => reads.release(current));
+      else await reads.poll(current);
+      if (via === "accepted command observation") {
+        ui.disclosure(b, false);
+        f.commands = [head];
+        await ui.draw(); // the owner has now confirmed this exact local Send
+      }
+      ui.disclosure(b, !external, a ?? undefined);
+      // Completion of the settled transcript and a duplicate GET neither hide
+      // an open publication nor redisclose an external reconnect's baseline.
+      if (skipped) {
+        f.commands = [head]; // even the reconnect eventually observes this same T
+        f.count++;
+        await ui.draw();
+        ui.disclosure(b, !external);
+      }
+      await reads.poll(structuredClone(current));
+      ui.disclosure(b, !external);
+      if (!external) {
+        await ui.toggle();
+        ui.disclosure(b, false);
+        await reads.poll(structuredClone(current));
+        ui.disclosure(b, false);
+        await ui.toggle();
+        ui.disclosure(b, true);
+        // No live sample: the exact accepted turn can publish a second plan.
+        const c = proposal("Second publication of the same turn", epoch);
+        await reads.poll(planSnapshot(head, c, current.revision + 1));
+        ui.disclosure(c, true, b);
+        await ui.toggle();
+        await reads.poll(planSnapshot(head, c, current.revision + 2));
+        ui.disclosure(c, false);
+      } else if (!skipped) {
+        const c = proposal("Published after the external reconnect", epoch);
+        await reads.poll(planSnapshot(head, c, current.revision + 1));
+        ui.disclosure(c, true, b);
+      }
+      expect(commands.mock.calls.map(([cmd]) => cmd)).toEqual([
+        expect.objectContaining({
+          kind: "cadence-send",
+          commandId: head,
+          revision: base.revision,
+        }),
+      ]);
+      expect(ui.command).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(ui.prepare).not.toHaveBeenCalled(); // no plan preparation
+    } finally {
+      prepared.resolve();
+      receipt.resolve();
+      reads.release(current);
+      await ui.close();
+      vi.useRealTimers();
+    }
+
+    // Same settled plan and chat, but a fresh tab has no witnessed Send.
+    if (via === "external reconnect") return;
+    const cold = mountedWorkspace();
+    try {
+      f.leaf = "already-settled";
+      f.count = 2;
+      await cold.read(current);
+      cold.disclosure(b, false);
+      cold.passive();
+    } finally {
+      await cold.close();
+    }
+  },
+);
+
+// Keep the exact success receipt and the poll which displays its proposal
+// independently deliverable. Revalidation never changes the agreement text.
+function validationReply(
+  ui: ReturnType<typeof mountedWorkspace>,
+  base: CadenceConversation,
+) {
+  const reply = deferred<void>();
+  let next: (CadenceConversation & { proposal: Proposal }) | undefined;
+  const command = vi
+    .spyOn(ui.client, "workbenchCommand")
+    .mockImplementation(
+      async (cmd): ReturnType<ServiceClient["workbenchCommand"]> => {
+        if (cmd.kind !== "cadence-revalidate" || !base.proposal)
+          throw Error("unexpected command");
+        next = {
+          ...base,
+          revision: base.revision + 1,
+          proposal: {
+            ...base.proposal,
+            id: cmd.commandId,
+            epoch: cmd.expected.epoch,
+            model: cmd.expected,
+            revalidatedFrom: base.proposal.id,
+            observation: "c".repeat(64),
+            display: {
+              model: "fixture/fixture",
+              branch: "main",
+              baseCommit: "",
+              runtime: "Revalidated runtime",
+            },
+          },
+        };
+        await reply.promise;
+        return {
+          kind: "ok",
+          value: {
+            kind: "cadence-revalidated",
+            commandId: cmd.commandId,
+            state: next,
+          },
+        };
+      },
+    );
+  return {
+    command,
+    reply,
+    result() {
+      expect(command).toHaveBeenCalledTimes(1);
+      if (!next) throw Error("missing revalidation");
+      return next;
+    },
+  };
+}
+
+it.each([false, true])(
+  "explicit restore replaces the owner and reader; user closed A during prepare: %s",
+  async (closed) => {
+    const restored = crypto.randomUUID();
+    const a = proposal("Saved agreement", crypto.randomUUID());
+    const base = planSnapshot(crypto.randomUUID(), a, 4);
+    const ui = mountedWorkspace(restored); // model catalog served by the restored owner
+    ui.connection.epoch = a.epoch;
+    const viewer = workspaceViewer(ui);
+    const reads = planReads(ui, base);
+    const validation = validationReply(ui, base);
+    const prepared = deferred<ViewerTicket>();
+    const prepare = vi.fn(() => prepared.promise);
+    ui.props.prepareForPlan = prepare;
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        viewer.commit("stopped");
+      });
+      const original = ui.props.viewer;
+      const selected = ui.props.readSelected;
+      const version = ui.connection.attachmentVersion;
+      ui.disclosure(a, false);
+      await ui.toggle();
+      ui.disclosure(a, true);
+      ui.passive();
+      expect(prepare).not.toHaveBeenCalled();
+      expect(validation.command).not.toHaveBeenCalled();
+      const restore = ui.container.one(".workflow-plan").one(".primary");
+      expect(restore.textContent).toBe("Restore execution and validate plan");
+      expect(restore.getAttribute("disabled")).toBeNull();
+      reads.hold();
+      await ui.container.fire("click", restore);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(validation.command).not.toHaveBeenCalled();
+      if (closed) {
+        ui.disclosure(a, true);
+        await ui.toggle(); // actual close, not a reset caused by switching readers
+        ui.disclosure(a, false);
+      }
+      const before = reads.gets.mock.calls.length;
+      let ticket!: ViewerTicket;
+      await act(async () => {
+        ticket = viewer.reconnect(restored);
+      });
+      expect(original?.allocation?.aborted).toBe(true);
+      expect(ticket.allocation).not.toBe(original?.allocation);
+      expect(ui.connection.attachmentVersion).toBe(version + 1);
+      expect(selected?.()).toBe(false);
+      expect(ui.props.readSelected?.()).toBe(true);
+      expect(reads.gets.mock.calls.length).toBeGreaterThan(before);
+      expect(ticket.current()).toBe(true);
+      expect(validation.command).not.toHaveBeenCalled();
+      await act(async () => prepared.resolve(ticket));
+      const next = validation.result();
+      expect(next.proposal.id).not.toBe(a.id);
+      expect(validation.command.mock.calls.map(([cmd]) => cmd)).toEqual([
+        expect.objectContaining({
+          kind: "cadence-revalidate",
+          commandId: next.proposal.id,
+          proposalId: a.id,
+          digest: a.digest,
+          revision: base.revision,
+          conversationId: base.id,
+          head: f.leaf,
+          expected: expect.objectContaining({ epoch: restored }),
+        }),
+      ]);
+      f.catalog = next.proposal.model;
+      await act(async () => validation.reply.resolve());
+      await act(async () => reads.release(next));
+      ui.disclosure(next.proposal, !closed);
+      await reads.poll(structuredClone(next));
+      ui.disclosure(next.proposal, !closed);
+      if (closed) await ui.toggle(); // inspect B only after proving it stayed closed
+      ui.disclosure(next.proposal, true);
+      const card = ui.container.one(".workflow-plan");
+      const contexts = card.querySelectorAll(".plan-binding");
+      expect(contexts).toHaveLength(2);
+      expect(contexts[0].textContent).toContain(`"revalidatedFrom": "${a.id}"`);
+      expect(contexts[0].textContent).toContain("Revalidated runtime");
+      expect(contexts[0].textContent).toContain(restored);
+      expect(contexts[1].textContent).toContain(`"id": "${a.id}"`);
+      expect(card.one(".primary").textContent).toBe("Confirm implementation");
+      expect(validation.command).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      ui.passive(); // no Send preparation or other command on the transport
+    } finally {
+      validation.reply.resolve();
+      reads.release(base);
+      f.catalog = undefined;
+      await ui.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  "an explicit revalidation of the manually opened cached plan need not await the passive baseline (closed: %s)",
+  async (closed) => {
+    const a = proposal("Manual before fresh GET");
+    const base = planSnapshot("turn", a, 4);
+    const ui = mountedWorkspace(crypto.randomUUID());
+    const validation = validationReply(ui, base);
+    try {
+      await ui.read(base);
+      await ui.draw("chat", true);
+      await ui.draw();
+      expect(ui.pass.requested).toBeGreaterThan(ui.pass.settled);
+      await ui.toggle();
+      ui.disclosure(a, true);
+      await ui.container.fire(
+        "click",
+        ui.container.one(".workflow-plan").one(".primary"),
+      );
+      const next = validation.result();
+      if (closed) await ui.toggle();
+      await act(async () => validation.reply.resolve());
+      await ui.read(next);
+      ui.disclosure(next.proposal, !closed);
+      expect(ui.prepare).not.toHaveBeenCalled();
+      expect(validation.command).toHaveBeenCalledTimes(1);
+    } finally {
+      validation.reply.resolve();
+      await ui.close();
+    }
+  },
+);
+
+it.each(["leave untouched", "open then close"])(
+  "poll sees the revalidated plan before the reply: %s",
+  async (choice) => {
+    const p = proposal("Saved agreement");
+    const base = planSnapshot(crypto.randomUUID(), p, 1);
+    const ui = mountedWorkspace(crypto.randomUUID());
+    const validation = validationReply(ui, base);
+    const { command, reply } = validation;
+    try {
+      await ui.read(base);
+      ui.disclosure(p, false);
+      await ui.toggle();
+      ui.disclosure(p, true);
+      const validate = ui.container.one(".workflow-plan").one(".primary");
+      expect(validate.textContent).toBe("Validate plan again");
+      expect(validate.getAttribute("disabled")).toBeNull();
+      await ui.container.fire("click", validate);
+      const next = validation.result();
+      await ui.read(next);
+      ui.disclosure(next.proposal, false);
+      const closed = choice === "open then close";
+      if (closed) {
+        await ui.toggle();
+        ui.disclosure(next.proposal, true);
+        await ui.toggle();
+        ui.disclosure(next.proposal, false);
+      }
+      await act(async () => reply.resolve());
+      ui.disclosure(next.proposal, !closed);
+      await ui.read(structuredClone(next));
+      ui.disclosure(next.proposal, !closed);
+      if (closed) {
+        await ui.toggle();
+        ui.disclosure(next.proposal, true);
+      }
+      expect(command.mock.calls.map(([cmd]) => cmd)).toEqual([
+        expect.objectContaining({
+          kind: "cadence-revalidate",
+          commandId: next.proposal.id,
+          conversationId: base.id,
+          revision: base.revision,
+          proposalId: p.id,
+          digest: p.digest,
+        }),
+      ]);
+      expect(ui.prepare).not.toHaveBeenCalled();
+    } finally {
+      reply.resolve();
+      await ui.close();
+    }
+  },
+);
+
+it.each(["refused while away", "refused after return", "uncertain while away"])(
+  "detached ordinary Send: %s never locks a refused draft or replays a command",
+  async (order) => {
+    const ui = mountedWorkspace();
+    const draftKey = "cadence:draft:workspace:chat";
+    const reply =
+      deferred<Awaited<ReturnType<ServiceClient["workbenchCommand"]>>>();
+    const command = vi
+      .spyOn(ui.client, "workbenchCommand")
+      .mockReturnValueOnce(reply.promise);
+    const state = { ...planSnapshot(null, null, 0), enabled: false };
+    try {
+      sessionStorage.setItem(draftKey, "original draft");
+      sessionStorage.setItem("cadence:draft:workspace:other", "other draft");
+      await ui.read(state);
+      await ui.container.fire("submit", "form");
+      expect(command).toHaveBeenCalledTimes(1);
+      const id = command.mock.calls[0][0].commandId;
+      expect(sessionStorage.getItem(`${draftKey}:pending`)).toBe(id);
+      await ui.read({ ...state, id: "other" });
+      if (order === "refused after return") await ui.read(state);
+      const unknown = order === "uncertain while away";
+      await act(async () =>
+        reply.resolve({
+          kind: "error",
+          error: publicError("conflict", unknown ? "uncertain" : "none"),
+        }),
+      );
+      if (order !== "refused after return") {
+        expect(ui.container.textContent).not.toContain("Observe current state");
+        expect(sessionStorage.getItem("cadence:draft:workspace:other")).toBe(
+          "other draft",
+        );
+        await ui.read(state);
+      }
+      expect(sessionStorage.getItem(`${draftKey}:pending`)).toBe(
+        unknown ? id : null,
+      );
+      expect(sessionStorage.getItem(draftKey)).toBe("original draft");
+      const input = ui.container.one("textarea");
+      expect(
+        input.getAttribute("readonly") !== null ||
+          input.getAttribute("disabled") !== null,
+      ).toBe(unknown);
+      if (unknown)
+        expect(ui.container.textContent).toContain("Observe current state");
+      else {
+        expect(ui.container.textContent).not.toContain("Observe current state");
+        expect(currentToasts().at(-1)?.text).toContain(
+          "The message was not accepted (conflict)",
+        );
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      await ui.close();
+    }
+  },
+);
 
 function buttonIn(tree: ReactNode, label: string) {
   const button = descendant<{
@@ -2036,23 +3321,54 @@ it("refuses a stale onApprove callback captured before a newer proposal or phras
     );
     if (!staleCard?.canApprove) throw Error("missing approvable PlanCard");
     const staleApprove = staleCard.onApprove;
+    await act(async () => composer(tree).onDraft(phrase));
 
-    // A newer proposal arrives on Render 2; invoking Render 1's captured
-    // onApprove must fail closed rather than approving Render 2's plan.
-    f.state = {
-      id: "chat",
-      revision: 2,
-      enabled: true,
-      head: "turn-2",
-      proposal: p2,
-      runs: [],
-    };
+    // Observe what T2 inherited before its publication. Its plan read leads
+    // the live chat head; the old card and draft must not gain new authority.
+    f.state = planSnapshot("turn-2", p1, 2);
     await draw();
+    f.state = planSnapshot("turn-2", p2, 3);
+    await draw();
+    expectPlan(tree, p2.plan.goal, false);
+    f.live = { commandId: "turn-2", epoch: p2.epoch };
+    await draw();
+    expectPlan(tree, p2.plan.goal, true);
+    f.live = undefined;
+    f.state = { ...f.state, revision: 4 };
+    await draw();
+    expectPlan(tree, p2.plan.goal, true);
     await act(async () => staleApprove());
+    expect(composer(tree).draft).toBe(phrase);
+    await act(async () => composer(tree).onSend());
+    expect(currentToasts().at(-1)?.text).toContain(
+      "Review it from the conversation title",
+    );
     expect(command).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    await act(async () => composer(tree).onDraft(""));
+    await act(async () => composer(tree).onDraft(phrase));
+    await act(async () => composer(tree).onSend());
+    expect(command.mock.calls.map(([cmd]) => cmd)).toEqual([
+      expect.objectContaining({
+        kind: "cadence-prepare",
+        proposalId: p2.id,
+        digest: p2.digest,
+        conversationId: "chat",
+        revision: 4,
+      }),
+      expect.objectContaining({
+        kind: "cadence-approve",
+        proposalId: p2.id,
+        digest: p2.digest,
+        conversationId: "chat",
+        revision: 4,
+        grant,
+      }),
+    ]);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     f.catalog = undefined;
+    f.live = undefined;
   }
 });

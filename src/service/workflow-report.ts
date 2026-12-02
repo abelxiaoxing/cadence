@@ -1,5 +1,10 @@
 /** Complete structured worker reports and bounded capture projection, independent of orchestration. */
 
+import {
+  CASE_EVIDENCE_BYTES,
+  type VerifiedCase,
+  verifiedCases,
+} from "../review-cases.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import type { CaptureFrame } from "../worker-public.ts";
 import { sanitizeText } from "../worker-redaction.ts";
@@ -83,26 +88,22 @@ function normalizeBlocker(value: unknown): Blocker | null {
   return valid ? (issue as ReviewIssue) : null;
 }
 
-/** Accepts the requested JSON verdict alone, fenced, or embedded in prose. */
-export function reviewVerdict(reply: string): {
+interface ReviewVerdict {
   approved: boolean;
   summary: string;
   blockingIssues: Blocker[];
   closedFamilies?: string[];
+  verifiedCases?: VerifiedCase[];
   pendingBrowser?: string[];
-} | null {
+}
+/** Accepts the requested JSON verdict alone, fenced, or embedded in prose. */
+export function reviewVerdict(reply: string): ReviewVerdict | null {
   let malformed = false;
   const decode = (
     raw: string,
   ): {
     json: boolean;
-    verdict: {
-      approved: boolean;
-      summary: string;
-      blockingIssues: Blocker[];
-      closedFamilies?: string[];
-      pendingBrowser?: string[];
-    } | null;
+    verdict: ReviewVerdict | null;
   } => {
     let v: unknown;
     try {
@@ -144,6 +145,13 @@ export function reviewVerdict(reply: string): {
       }
       issues.push(normalized);
     }
+    let verified: VerifiedCase[] | undefined;
+    try {
+      verified = verifiedCases(o.verifiedCases);
+    } catch {
+      malformed = true;
+      return { json: true, verdict: null };
+    }
     let closedFamilies: string[] | undefined;
     if (o.closedFamilies !== undefined && o.closedFamilies !== null) {
       if (
@@ -181,6 +189,7 @@ export function reviewVerdict(reply: string): {
         approved: o.approved && issues.length === 0,
         summary: typeof o.summary === "string" ? o.summary : "",
         blockingIssues: issues,
+        ...(verified?.length ? { verifiedCases: verified } : {}),
         ...(closedFamilies ? { closedFamilies } : {}),
         ...(pendingBrowser ? { pendingBrowser } : {}),
       },
@@ -274,6 +283,15 @@ export function reviewReport(
       verify: clean(issue.verify),
     };
   });
+  const verified = verdict.verifiedCases?.flatMap(({ ref, evidence }) => {
+    const clean = diagnosticText(
+      sanitizeText(evidence, secrets),
+      CASE_EVIDENCE_BYTES,
+    );
+    return ref === sanitizeText(ref, secrets) && clean.trim()
+      ? [{ ref, evidence: clean }]
+      : [];
+  });
   const cleanClosed = verdict.closedFamilies?.filter(
     (id) => sanitizeText(id, secrets) === id,
   );
@@ -284,6 +302,7 @@ export function reviewReport(
     approved: verdict.approved,
     summary: cleanSummary,
     blockingIssues: cleanIssues,
+    ...(verified?.length ? { verifiedCases: verified } : {}),
     ...(cleanClosed?.length ? { closedFamilies: cleanClosed } : {}),
     ...(cleanPending?.length ? { pendingBrowser: cleanPending } : {}),
   };
@@ -325,6 +344,14 @@ export function reviewReport(
       blockingIssues: cleanIssues
         .slice(0, count)
         .map((issue) => compactIssue(issue, evMax, verMax, maxWrites)),
+      ...(verified?.length && cleanIssues.length <= count
+        ? {
+            verifiedCases: verified.map((v) => ({
+              ...v,
+              evidence: diagnosticText(v.evidence, verMax),
+            })),
+          }
+        : {}),
       ...(cleanClosed?.length ? { closedFamilies: cleanClosed } : {}),
       ...(cleanPending?.length
         ? {

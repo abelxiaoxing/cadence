@@ -18,10 +18,12 @@ import { describeError, useT } from "../../i18n/locale";
 import { composerMode, modeHints } from "./CadenceModeButton";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
+import { OrdinarySendFeedback } from "./ChatWelcome";
 import "./conversation-entry.css";
 import { ChatComposerDock } from "./chat/ChatComposerDock";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatTranscript } from "./chat/ChatTranscript";
+import { projectSend } from "./chat/send-lifecycle";
 import {
   type ChatActs,
   type ChatDiagnostics,
@@ -39,7 +41,11 @@ import { useChatBranching } from "./chat/use-chat-branching";
 import { useChatDraft, useDraftEditing } from "./chat/use-chat-draft";
 import { useChatPresence, useChatReaders } from "./chat/use-chat-observation";
 import { useChatScroll } from "./chat/use-chat-scroll";
-import { useChatSend, useChatSendState } from "./chat/use-chat-send";
+import {
+  readerConfirms,
+  useChatSend,
+  useChatSendState,
+} from "./chat/use-chat-send";
 import { useChatWorkflow } from "./chat/use-chat-workflow";
 import { DesignBar, DesignDialog, DesignLine } from "./DesignCard";
 
@@ -107,7 +113,7 @@ export function ChatWorkspace({
   // memoized turn rows, the Branches tab and effects.
   const acts = useRef<ChatActs>({
     chooseBranch() {},
-    followAnchor() {},
+    followSend() {},
     show() {},
     stepVersion() {},
   });
@@ -212,7 +218,7 @@ export function ChatWorkspace({
     known: cadenceKnown,
   };
 
-  const canSend =
+  const canResume =
     enabled &&
     !(activitySelected && !conversation.summary) &&
     contextKnown &&
@@ -221,8 +227,8 @@ export function ChatWorkspace({
     modeObserved &&
     !(cadence && (workflow.error || state?.notice)) &&
     !sendState.busy &&
-    !sendState.awaitingModel &&
     !sendState.pending;
+  const canSend = canResume && !sendState.awaitingModel;
 
   // A failed read must not strand a half-started owner behind an unreadable
   // conversation. Explicit Send may prepare it, but cannot infer or rebase the
@@ -253,6 +259,7 @@ export function ChatWorkspace({
     client,
     reader: readers.reader,
     id,
+    workspaceId,
     draftKey,
     available,
     actionsReady,
@@ -261,6 +268,7 @@ export function ChatWorkspace({
     prepareForPlan,
     activeWorkflowIds,
     conversation,
+    attachment: modelAvailability.status === "ready" ? modelAvailability : null,
     observed,
     summary,
     running,
@@ -269,6 +277,7 @@ export function ChatWorkspace({
     contextRefresh: contextRead.refresh,
     workflowRefresh: workflow.refresh,
     workflowError: workflow.error,
+    planRead: workflow,
     state,
     latestState: readers.latestState,
     setEditedState: readers.setEditedState,
@@ -336,9 +345,23 @@ export function ChatWorkspace({
     pending: sendState.pending,
   });
 
-  const waitingReason = sendState.preparing
-    ? t("Preparing execution for this Send…")
-    : sendState.pending
+  const matchedPending = readerConfirms(sendState.pending, conversation);
+  const {
+    inFlight: sendInFlight,
+    unresolved: unconfirmedCommandId,
+    routine: routineSend,
+  } = projectSend(
+    sendState.lifecycle.active,
+    matchedPending,
+    observed || !!conversation.error || !available,
+  );
+  const { receipt } = sendState.lifecycle;
+  const ordinaryReceipt =
+    receipt?.audience === "routine" ? receipt.id : undefined;
+  const otherReceipt = receipt?.audience === "visible" ? receipt.id : "";
+  const waitingReason = sendInFlight
+    ? t(sendState.preparing ? "Preparing execution for this Send…" : "Sending…")
+    : unconfirmedCommandId
       ? t("The last Send is not yet confirmed. No message is resent.")
       : sendState.awaitingModel
         ? t("Choose a model; your message is sent right after.")
@@ -350,7 +373,10 @@ export function ChatWorkspace({
     ? t("Wait for the current reply to finish before adding images.")
     : draftState.sendAnchor.attaching
       ? t("Reading the message's images…")
-      : waitingReason;
+      : (waitingReason ??
+        (sendState.pending
+          ? t("Current action context unavailable; observe again.")
+          : undefined));
 
   const editing = useDraftEditing({
     id,
@@ -381,19 +407,17 @@ export function ChatWorkspace({
     clearError: sendState.clearError,
   });
 
-  const resetForBranch = () => {
+  const retireBranchControls = () => {
     ++sendState.sendGeneration.current;
     sendState.departure.current.abort();
     sendState.departure.current = new AbortController();
     sendState.waitingSend.current = null;
-    sendState.sending.current = false;
     wf.decisionBusy.current = false;
     wf.setApprovalInFlight(false);
     wf.setRevalidating(false);
     wf.setValidation(undefined);
-    wf.setReview(null);
+    wf.resetReview();
     presence.wasEmpty.current = false;
-    sendState.setAwaitingModel(false);
     sendState.setResume(false);
     sendState.setModelCloseSignal((n) => n + 1);
     sendState.setBusy(false);
@@ -422,7 +446,8 @@ export function ChatWorkspace({
     textarea: scrollState.textarea,
     clearError: sendState.clearError,
     refuse: sendState.refuse,
-    onResetForBranch: resetForBranch,
+    onUserNavigation: () => sendState.apply({ type: "navigate" }),
+    retireBranchControls,
     acts,
     onBranches,
   });
@@ -432,6 +457,11 @@ export function ChatWorkspace({
     id,
     workspaceId,
     actionsReady,
+    displayed: !hidden && available,
+    displayedUnresolved: hidden ? "" : unconfirmedCommandId,
+    proposalId: wf.proposal?.id,
+    canResume,
+    matchedPending,
     canInterrupt,
     viewer,
     prepareForSend,
@@ -478,7 +508,8 @@ export function ChatWorkspace({
     setModelReads: readers.setModelReads,
     attempted: wf.attempted,
     rememberApproval: wf.rememberApproval,
-    setReview: wf.setReview,
+    resetReview: wf.resetReview,
+    capturePlanSend: wf.capturePlanSend,
     approve: () => wf.approve(editing.phraseSource, editing.latestSource),
     waitingReason,
     onChanged,
@@ -582,37 +613,25 @@ export function ChatWorkspace({
     />
   ) : undefined;
 
-  const semanticFeedback = cadenceKnown
-    ? JSON.stringify([
-        summary?.status,
-        conversation.count,
-        lastTurn?.activity?.kind,
-        cadence,
-        wf.proposal?.id,
-      ])
-    : undefined;
-
-  const composerStatus = sendState.preparing
-    ? t("Preparing execution for this Send…")
-    : running
-      ? sendCtrl.liveInputStatus
-      : canPrepareOnly || canSend
-        ? undefined
-        : sendState.pending
-          ? t("The last Send is not yet confirmed. No message is resent.")
-          : sendState.awaitingModel
-            ? t("Choose a model; your message is sent right after.")
-            : sendState.busy
-              ? t("Sending…")
-              : presence.waitingInitialRead &&
-                  (!presence.readingShown ||
-                    (presence.freshEntry &&
-                      draftState.draft.trim() === "" &&
-                      draftState.imageDraft.files.length === 0))
-                ? undefined
-                : t(
-                    "Sending is unavailable until the current context is observed. Your draft stays here.",
-                  );
+  const quietInitialRead =
+    presence.waitingInitialRead &&
+    (!presence.readingShown ||
+      (presence.freshEntry &&
+        draftState.draft.trim() === "" &&
+        draftState.imageDraft.files.length === 0));
+  const composerStatus =
+    routineSend || matchedPending
+      ? undefined
+      : running
+        ? sendCtrl.liveInputStatus
+        : canPrepareOnly || canSend
+          ? undefined
+          : (waitingReason ??
+            (quietInitialRead
+              ? undefined
+              : t(
+                  "Sending is unavailable until the current context is observed. Your draft stays here.",
+                )));
 
   const cadenceDisabledReason = !displayModeFacts.known
     ? t("Cadence state unavailable")
@@ -672,6 +691,7 @@ export function ChatWorkspace({
     onAddImages: editing.addImages,
     onRemoveImage: (file) => draftState.imageDraft.remove([file]),
     status: composerStatus,
+    announcement: routineSend ? waitingReason : undefined,
     cadence: {
       active: displayModeFacts.active,
       armed: displayModeFacts.armed,
@@ -762,6 +782,7 @@ export function ChatWorkspace({
             : t("Ordinary conversation")
       }
     >
+      {!hidden && <OrdinarySendFeedback key={id} receipt={ordinaryReceipt} />}
       {showHeader && (
         <ChatHeader
           t={t}
@@ -772,9 +793,7 @@ export function ChatWorkspace({
           proposal={wf.proposal}
           planOpen={wf.planOpen}
           planPanelId={wf.planPanelId}
-          onTogglePlan={() =>
-            wf.setReview({ binding: wf.binding, open: !wf.planOpen })
-          }
+          onTogglePlan={wf.togglePlan}
           modeUnavailable={wf.modeUnavailable}
           status={status}
           archived={summary?.archived}
@@ -807,8 +826,8 @@ export function ChatWorkspace({
         onScroll={scrollState.handleScroll}
         slowReading={presence.slowReading}
         showTranscriptReading={presence.showTranscriptReading}
-        received={sendState.received}
-        semanticFeedback={semanticFeedback}
+        feedbackSequence={sendCtrl.feedbackSequence}
+        otherReceipt={otherReceipt}
         planOpen={wf.planOpen}
         planPanelId={wf.planPanelId}
         binding={wf.binding}
@@ -857,9 +876,12 @@ export function ChatWorkspace({
         cadenceKnown={cadenceKnown}
         state={state}
         runsCount={wf.runs.length}
-        error={sendState.error}
-        pending={sendState.pending}
-        onRefreshConversation={conversation.refresh}
+        error={matchedPending ? "" : sendState.error}
+        unconfirmedCommandId={unconfirmedCommandId}
+        onRefreshConversation={() => {
+          sendState.apply({ type: "observe", id: unconfirmedCommandId });
+          conversation.refresh();
+        }}
         onScrollToLatest={scrollState.scrollToLatest}
         target={branching.target}
         questions={branching.questions}

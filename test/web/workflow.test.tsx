@@ -1959,6 +1959,7 @@ async function mountWorkflowHook(config: {
       client,
       reader,
       id: s.id,
+      workspaceId: "workspace",
       draftKey: "draft",
       available: true,
       actionsReady: true,

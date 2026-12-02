@@ -17,6 +17,7 @@ import type { ModelAvailability } from "../../../client/use-model-catalog";
 import type { ConversationAgents, WorkflowAgent } from "../AgentDock";
 import type { BranchesView } from "../BranchesPanel";
 import type { CanCancelWorkflow } from "../WorkflowPanel";
+import type { SendPresentation } from "./send-lifecycle";
 
 export const NO_ACTIVE_RUNS: readonly string[] = [];
 
@@ -131,7 +132,9 @@ export interface Target {
 
 export interface ChatActs {
   chooseBranch(leaf: string | null, first?: number): void;
-  followAnchor(): void;
+  followSend(
+    send: Pick<SendPresentation, "anchorTurn" | "view" | "follow">,
+  ): void;
   show(id: string, then: Target["then"]): void;
   stepVersion(turnId: string, step: -1 | 1): void;
 }

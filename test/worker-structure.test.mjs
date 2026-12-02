@@ -485,6 +485,51 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
   });
 });
 
+it("cadence_review carries independent case closure evidence through the owner projection and refuses invalid claims", async () => {
+  const prior = {
+    ref: "F03/accepted-send",
+    evidence: "chat.ts:42 exact receipt now survives the poll; secret=private",
+  };
+  const args = {
+    approved: false,
+    summary: "Still blocked",
+    blockingIssues: [
+      {
+        family: "F03",
+        id: "replacement",
+        evidence: "No receipt after prepare",
+        verify: "assert the replacement opens",
+      },
+    ],
+    verifiedCases: [prior],
+  };
+  const result = await review.execute("closure", call(review, args));
+  const report = reviewReport(JSON.stringify(result.details), ["private"]);
+  expect(reviewVerdict(report.text)).toMatchObject({
+    approved: false,
+    verifiedCases: [
+      { ref: prior.ref, evidence: expect.stringContaining("chat.ts:42") },
+    ],
+    blockingIssues: [{ id: "replacement" }],
+  });
+  expect(report.text).not.toContain("private");
+  for (const cases of [
+    [{ ...prior, ref: "F03/replacement" }],
+    [prior, prior],
+    [{ ...prior, evidence: " " }],
+    [{ ...prior, ref: "missing-family" }],
+  ]) {
+    await expect(
+      review.execute("invalid", { ...args, verifiedCases: cases }),
+    ).rejects.toThrow(/verifiedCases/);
+  }
+  expect(
+    reviewVerdict(
+      JSON.stringify({ ...args, verifiedCases: [{ ...prior, evidence: 42 }] }),
+    ),
+  ).toBeNull();
+});
+
 it("cadence_review validates bounds, strips optional nulls/blanks, rejects contradictory approval, and survives capture sanitization", async () => {
   const props = REVIEW_PARAMETERS.properties;
   expect(props.blockingIssues.maxItems).toBe(SUBMISSION_LIMITS.reviewIssues);

@@ -66,8 +66,8 @@ export interface ChatTranscriptProps {
   onScroll(): void;
   slowReading: boolean;
   showTranscriptReading: boolean;
-  received: string;
-  semanticFeedback?: string;
+  feedbackSequence: number;
+  otherReceipt: string;
   planOpen: boolean;
   planPanelId: string;
   binding: string;
@@ -110,13 +110,27 @@ export interface ChatTranscriptProps {
   state?: CadenceConversation;
   runsCount: number;
   error: string;
-  pending: string;
+  unconfirmedCommandId: string;
   onRefreshConversation(): void;
   onScrollToLatest(): void;
   target: Target | null;
   questions: readonly { id: string; text: string }[];
   activeQuestion: number;
   onJump(messageId: string): void;
+}
+
+function TranscriptNote({
+  children,
+  role,
+}: {
+  children: ReactNode;
+  role?: "status";
+}) {
+  return (
+    <p className="transcript-note" role={role}>
+      {children}
+    </p>
+  );
 }
 
 export function ChatTranscript({
@@ -142,8 +156,8 @@ export function ChatTranscript({
   onScroll,
   slowReading,
   showTranscriptReading,
-  received,
-  semanticFeedback,
+  feedbackSequence,
+  otherReceipt,
   planOpen,
   planPanelId,
   binding,
@@ -186,7 +200,7 @@ export function ChatTranscript({
   state,
   runsCount,
   error,
-  pending,
+  unconfirmedCommandId,
   onRefreshConversation,
   onScrollToLatest,
   target,
@@ -220,17 +234,20 @@ export function ChatTranscript({
       data-reading={slowReading ? "" : undefined}
       data-reviewing={planOpen || undefined}
     >
-      {!hidden &&
-        observed &&
-        available &&
-        !conversationError &&
-        (!summary || summary.id === id) && (
-          <ConversationFeedback
-            key={`${id}:${pinned ? leaf : "latest"}`}
-            receipt={received}
-            semantic={semanticFeedback}
-          />
-        )}
+      {!hidden && (
+        <ConversationFeedback
+          key={id}
+          branch={pinned ? leaf : null}
+          readable={
+            observed &&
+            available &&
+            !conversationError &&
+            (!summary || summary.id === id)
+          }
+          receipt={otherReceipt}
+          update={feedbackSequence}
+        />
+      )}
       {planOpen && proposal && (
         <div className="current-plan-panel" id={planPanelId}>
           <PlanCard
@@ -370,21 +387,21 @@ export function ChatTranscript({
           onRestore={onRestore}
         />
         {approving && (
-          <p role="status">
+          <TranscriptNote role="status">
             {t("Observing approval request {id}; no approval is replayed.", {
               id: approving,
             })}
-          </p>
+          </TranscriptNote>
         )}
         {cadenceKnown &&
           state?.enabled &&
           !state.proposal &&
           runsCount === 0 && (
-            <p className="inspector-note">
+            <TranscriptNote>
               {t(
                 "Cadence stays on for this conversation until you explicitly exit.",
               )}
-            </p>
+            </TranscriptNote>
           )}
         {state?.notice && (
           <p role="alert" className="banner-notice">
@@ -396,13 +413,14 @@ export function ChatTranscript({
             {describeError(t, error)}
           </p>
         )}
-        {pending && (
-          <p className="inspector-note">
-            {t("Send outcome not yet observed:")} <code>{pending}</code>{" "}
+        {unconfirmedCommandId && (
+          <TranscriptNote>
+            {t("Send outcome not yet observed:")}{" "}
+            <code>{unconfirmedCommandId}</code>{" "}
             <button type="button" onClick={onRefreshConversation}>
               {t("Observe current state")}
             </button>
-          </p>
+          </TranscriptNote>
         )}
       </div>
       {away && (

@@ -546,7 +546,7 @@
     grid-column: 1 / -1;
     grid-row: 4;
     padding: 6px 12px 0;
-    font-size: 11.5px;
+    font-size: var(--workspace-meta-size);
   }
   .chat-composer > .composer-toolbar {
     display: contents;
@@ -564,7 +564,7 @@
     padding: 0 6px;
     flex-wrap: nowrap;
     gap: 5px;
-    font-size: 12px;
+    font-size: var(--workspace-meta-size);
   }
   .chat-composer .composer-toolbar .model-trigger-text {
     white-space: nowrap;
@@ -574,7 +574,7 @@
   .chat-composer .composer-toolbar .model-trigger-level {
     flex: none;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: var(--workspace-meta-size);
   }
   .chat-composer .mode-toggle {
     grid-column: 3 / 4;
@@ -618,9 +618,10 @@
     min-height: 34px;
     max-height: 132px;
     margin: 5px 0;
-    padding: 6px 6px;
-    font-size: 16px;
-    line-height: 1.4;
+    /* One 24px line plus its insets fits the automatic 34px floor. */
+    padding: 5px 6px;
+    font-size: var(--workspace-prose-size);
+    line-height: 1.5;
   }
   .chat-composer:not(:has(.composer-attach)) > textarea {
     grid-column: 1 / 3;

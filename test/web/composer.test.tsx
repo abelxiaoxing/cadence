@@ -1,4 +1,4 @@
-// The composer's local helpers and its SSR: prompt recall, the caret's visual
+// Composer helpers, SSR and reading styles: prompt recall, the caret's visual
 // line, the `@` path token and the remembered height. No DOM, layout or owner.
 // Adapted from pi-web-ui tests/unit/{prompt-history,caret-visual-line,
 // at-mention}.test.ts @ b627452c; MIT (c) 2026 xing-shuyin.
@@ -42,6 +42,18 @@ import {
 } from "../../web/src/composer/prompt-history";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { transport } from "./fixtures";
+import {
+  AA,
+  color,
+  contrast,
+  declaration,
+  declarationsFor,
+  over,
+  ruleColor,
+  ruleValue,
+  SHEETS,
+  source,
+} from "./workspace-style-checks";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -302,6 +314,105 @@ it("a remembered height is a bounded manual height, anything else is automatic",
   expect(composerMobileHeightCap(200)).toBe(88);
 });
 
+const compact = "@media (max-width: 900px) / ";
+const editor = ".chat-composer textarea";
+const rules = declarationsFor([
+  ...SHEETS,
+  source("components/workspace/conversation-entry.css"),
+]);
+
+it("fits a full 16px input line inside each automatic floor without changing the height caps", () => {
+  for (const [selector, floor, cap] of [
+    [editor, COMPOSER_MIN_HEIGHT, COMPOSER_MAX_HEIGHT],
+    [
+      `${compact}.chat-composer > textarea`,
+      COMPOSER_MOBILE_MIN_HEIGHT,
+      COMPOSER_MOBILE_MAX_HEIGHT,
+    ],
+  ] as const) {
+    expect(ruleValue(selector, "font-size")).toBe("16px");
+    expect(declaration(selector, "min-height")).toBe(`${floor}px`);
+    expect(declaration(selector, "max-height")).toBe(`${cap}px`);
+    const leading = Number(ruleValue(selector, "line-height"));
+    const [top = Number.NaN, , bottom = top] = declaration(selector, "padding")
+      .split(" ")
+      .map(Number.parseFloat);
+    expect(leading).toBeGreaterThanOrEqual(1.5);
+    expect(16 * leading + top + bottom).toBeLessThanOrEqual(floor);
+  }
+  expect(declaration(`${editor}::placeholder`, "font-size")).toBe("inherit");
+});
+
+it("uses 12px captions on the closed controls, including compact status and reasoning labels", () => {
+  for (const selector of [
+    ".model-trigger",
+    ".model-trigger-level",
+    ".mode-toggle",
+    ".composer-hint",
+    ".composer-status",
+    ".composer-anchor",
+    ".mention-menu-hint",
+    ".mention-menu-note",
+    ".mention-path",
+    `${compact}.chat-composer > .composer-status`,
+    `${compact}.chat-composer .composer-toolbar .model-trigger`,
+    `${compact}.chat-composer .composer-toolbar .model-trigger-level`,
+  ])
+    expect(ruleValue(selector, "font-size", rules), selector).toBe("12px");
+  expect(ruleValue(".mention-name", "font-size")).toBe("14px");
+  expect(declaration(".composer-toolbar", "flex-wrap")).toBe("wrap");
+  expect(
+    declaration(".composer-toolbar .model-trigger", "flex-wrap", rules),
+  ).toBe("wrap");
+  expect(
+    declaration(
+      `${compact}.chat-composer .composer-toolbar .model-trigger-text`,
+      "text-overflow",
+    ),
+  ).toBe("ellipsis");
+});
+
+it.each(["dark", "light"] as const)(
+  "keeps the draft prominent and its hints readable on %s glass and the opaque fallback",
+  (scheme) => {
+    const plate = ".composer-dock::before";
+    const glass = over(
+      ruleColor(plate, "background", scheme),
+      ruleColor("body", "background", scheme),
+    );
+    const solid = ruleColor(
+      `@supports not (backdrop-filter: blur(1px)) / ${plate}`,
+      "background-color",
+      scheme,
+    );
+    const grain = color("--grain", scheme);
+    expect(declaration(editor, "background")).toBe("transparent");
+    expect(declaration("textarea::placeholder", "opacity")).toBe("1");
+    for (const base of [glass, solid]) {
+      for (const surface of [base, over(grain, over(grain, base))]) {
+        const ratio = (selector: string) =>
+          contrast(
+            over(ruleColor(selector, "color", scheme, rules), surface),
+            surface,
+          );
+        expect(ratio(editor)).toBeGreaterThanOrEqual(7);
+        expect(ratio(editor)).toBeGreaterThan(ratio(`${editor}::placeholder`));
+        for (const selector of [
+          `${editor}::placeholder`,
+          ".composer-hint",
+          ".composer-status",
+          ".mode-toggle.off",
+          ".model-trigger",
+          ".model-trigger.empty",
+          ".model-trigger.remembered .model-trigger-text",
+          ".model-trigger-level",
+        ])
+          expect(ratio(selector), selector).toBeGreaterThanOrEqual(AA);
+      }
+    }
+  },
+);
+
 const props = (fields: Partial<ChatComposerProps> = {}): ChatComposerProps => ({
   inputRef: createRef<HTMLTextAreaElement>(),
   draft: "",
@@ -353,6 +464,12 @@ it("the composer is one form: a height handle, the draft, and Send or Stop as th
   const html = composer({ draft: "a draft", canSend: true });
   expect(html).toMatch(/^<form class="chat-composer">/);
   expect(html).toMatch(/<textarea[^>]*aria-label="Message"[^>]*>a draft</);
+  expect(html).toContain(
+    'class="model-trigger-text">Execution state unavailable</span>',
+  );
+  expect(html).toContain(
+    'class="model-trigger-level" title="Thinking">Thinking · —</span>',
+  );
   // The handle is a range input, so the keyboard can use it.
   expect(html).toMatch(
     /<input type="range" class="composer-resize"[^>]*aria-valuetext="Automatic"/,
@@ -404,16 +521,29 @@ it("the composer is one form: a height handle, the draft, and Send or Stop as th
   ).not.toContain("composer-split");
 });
 
-it("the composer states what the next message continues and why Send waits, above the draft", () => {
+it("shows the rewrite anchor and actionable Send blocker above the draft", () => {
   const html = composer({
     anchor: <div className="composer-anchor">Rewriting a message</div>,
-    status: "Sending…",
+    status: "Choose a model",
   });
   expect(html).toMatch(
-    /class="composer-anchor">Rewriting a message<\/div><p class="composer-status" role="status">Sending…<\/p><textarea/,
+    /class="composer-anchor">Rewriting a message<\/div>.*<p class="composer-status" role="status">Choose a model<\/p>.*<textarea[^>]*aria-description="Choose a model"/,
   );
   expect(html).toContain('class="ghost icon composer-attach"');
   expect(html).toContain('class="composer-mobile-sep"');
+});
+
+it("keeps a live region ready while idle and announces progress without a visible row", () => {
+  const idle = composer();
+  expect(idle).toContain('<span class="visually-hidden" role="status"></span>');
+  expect(idle).not.toContain("composer-status");
+
+  const sending = composer({ locked: true, announcement: "Sending…" });
+  expect(sending).toContain(
+    '<span class="visually-hidden" role="status">Sending…</span>',
+  );
+  expect(sending).toMatch(/<textarea[^>]*aria-description="Sending…"/);
+  expect(sending).not.toContain("composer-status");
 });
 
 it("touch-only mobile keyboards insert newlines on Enter instead of submitting", () => {

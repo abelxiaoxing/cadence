@@ -5,6 +5,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -35,7 +36,6 @@ import {
   chooseWaitingModel,
   dispatchSend,
   installSendModel,
-  modelDraftConsumed,
   modelWaitDisposition,
   type PendingSend,
   type PreparationStage,
@@ -61,12 +61,21 @@ import { pushPromptHistory } from "../../../composer/prompt-history";
 import { describeError, useT } from "../../../i18n/locale";
 import { dismissToasts, notify } from "../../../layout/toasts";
 import type { useSendAnchor } from "../use-send-anchor";
+import type { CadenceSend, SendPresentation } from "./plan-disclosure";
 import {
-  type ChatActsRef,
-  type PrepareChat,
-  stored,
-  type ViewerTicket,
-} from "./types";
+  advance,
+  dispatched,
+  type FeedbackFrame,
+  independentChange,
+  observeDetachedRefusal,
+  persistSend,
+  readbacks,
+  recoverSend,
+  type SendEvent,
+  type SendOperation,
+  saveDetachedRefusal,
+} from "./send-lifecycle";
+import type { ChatActsRef, PrepareChat, ViewerTicket } from "./types";
 import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
 
 function liveInputOutcome(
@@ -78,8 +87,22 @@ function liveInputOutcome(
     : inputOutcome(reply);
 }
 
+export function readerConfirms(
+  pending: string,
+  view: ReturnType<typeof useConversation>,
+) {
+  return (
+    !!pending &&
+    (view.summary?.live?.commandId === pending ||
+      view.attempt?.commandId === pending ||
+      view.turns.some((turn) => turn.header.id === pending) ||
+      view.commands.includes(pending))
+  );
+}
+
 export function useChatSendState(id: string, draftKey: string) {
-  const [busy, setBusy] = useState(false);
+  const { t } = useT();
+  const [otherBusy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // A definite local refusal (nothing reached the owner) is a toast this
   // conversation withdraws on its next attempt; an unknown outcome or an
@@ -95,71 +118,73 @@ export function useChatSendState(id: string, draftKey: string) {
   );
   useEffect(() => () => dismissToasts(toastKey), [toastKey]);
 
-  const [pending, setPending] = useState(() => stored(`${draftKey}:pending`));
-  // A matched message receipt can arrive before the reader's next head. The
-  // layout uses that fact immediately; a preparation/exit/approval is not one.
-  const [received, setReceived] = useState("");
-  const [modelCommand, setModelCommand] = useState(() =>
-    stored(`${draftKey}:model-command`),
+  const [lifecycle, setLifecycle] = useState(() => recoverSend(draftKey));
+  const now = useRef(lifecycle);
+  // Advance synchronously: two callbacks can run before React renders again.
+  const apply = useCallback(
+    (event: SendEvent) => {
+      const prior = now.current;
+      const next = advance(prior, event);
+      if (next === prior) return false;
+      if (prior.active !== next.active)
+        persistSend(draftKey, prior.active, next.active);
+      now.current = next;
+      setLifecycle(next);
+      return true;
+    },
+    [draftKey],
   );
+  useEffect(
+    () =>
+      observeDetachedRefusal(draftKey, (id, code) => {
+        if (
+          now.current.active
+            ? apply({ type: "none", id })
+            : now.current.receipt?.id !== id
+        )
+          refuse(t(sendFailureMessage("none"), { code }));
+      }),
+    [draftKey, apply, refuse, t],
+  );
+  const op = lifecycle.active;
+  const busy =
+    otherBusy || op?.phase === "preparing" || op?.phase === "dispatched";
+  const pending = op && dispatched(op) ? op.commandId : "";
   const [modelOpenSignal, setModelOpenSignal] = useState(0);
   const [modelCloseSignal, setModelCloseSignal] = useState(0);
   // A Send found no model: it continues once one is explicitly chosen.
-  const [awaitingModel, setAwaitingModel] = useState(false);
+  const awaitingModel = op?.phase === "model";
   const [resume, setResume] = useState(false);
   const waitingSend = useRef<PendingSend | null>(null);
   const waitingViewer = useRef<ViewerTicket>(undefined);
-  const sending = useRef(false);
   const sendGeneration = useRef(0);
   const departure = useRef(new AbortController());
   const renderedBranch = departure.current.signal;
   const [preparing, setPreparing] = useState(false);
 
-  useEffect(() => {
-    try {
-      if (pending) sessionStorage.setItem(`${draftKey}:pending`, pending);
-      else sessionStorage.removeItem(`${draftKey}:pending`);
-    } catch {
-      /* no automatic replay */
-    }
-  }, [draftKey, pending]);
-
-  useEffect(() => {
-    try {
-      if (pending && modelCommand === pending)
-        sessionStorage.setItem(`${draftKey}:model-command`, modelCommand);
-      else sessionStorage.removeItem(`${draftKey}:model-command`);
-    } catch {
-      /* Unknown receipt kind conservatively keeps a local choice. */
-    }
-  }, [draftKey, pending, modelCommand]);
-
   return {
-    draftKey,
     busy,
     setBusy,
-    error,
+    error: op?.error ?? error,
     setError,
     toastKey,
     clearError,
     refuse,
+    draftKey,
     pending,
-    setPending,
-    received,
-    setReceived,
-    modelCommand,
-    setModelCommand,
+    lifecycle,
+    now,
+    apply,
+    received: lifecycle.receipt?.id ?? "",
     modelOpenSignal,
     setModelOpenSignal,
     modelCloseSignal,
     setModelCloseSignal,
     awaitingModel,
-    setAwaitingModel,
     resume,
     setResume,
     waitingSend,
     waitingViewer,
-    sending,
     sendGeneration,
     departure,
     renderedBranch,
@@ -173,6 +198,11 @@ export function useChatSend({
   id,
   workspaceId,
   actionsReady,
+  displayed,
+  displayedUnresolved,
+  matchedPending,
+  proposalId,
+  canResume,
   canInterrupt,
   viewer,
   prepareForSend,
@@ -219,7 +249,8 @@ export function useChatSend({
   setModelReads,
   attempted,
   rememberApproval,
-  setReview,
+  resetReview,
+  capturePlanSend,
   approve,
   waitingReason,
   onChanged,
@@ -228,6 +259,11 @@ export function useChatSend({
   id: string;
   workspaceId: string;
   actionsReady: boolean;
+  displayed: boolean;
+  displayedUnresolved: string;
+  proposalId?: string;
+  canResume: boolean;
+  matchedPending: boolean;
   canInterrupt: boolean;
   viewer?: ViewerTicket;
   prepareForSend?: PrepareChat;
@@ -276,16 +312,14 @@ export function useChatSend({
   setModelReads: Dispatch<SetStateAction<number>>;
   attempted: RefObject<string>;
   rememberApproval(commandId: string): void;
-  setReview: Dispatch<
-    SetStateAction<{ binding: string; open: boolean } | null>
-  >;
+  resetReview(): void;
+  capturePlanSend(command: CadenceSend): SendPresentation | undefined;
   approve(): Promise<void>;
   waitingReason?: string;
   onChanged(): void;
 }) {
   const { t } = useT();
   const {
-    draftKey,
     busy,
     setBusy,
     setError,
@@ -293,30 +327,46 @@ export function useChatSend({
     clearError,
     refuse,
     pending,
-    setPending,
-    setReceived,
-    modelCommand,
-    setModelCommand,
+    lifecycle,
+    now,
+    apply,
     setModelOpenSignal,
     awaitingModel,
-    setAwaitingModel,
     resume,
     setResume,
     waitingSend,
     waitingViewer,
-    sending,
     sendGeneration,
     departure,
     renderedBranch,
     setPreparing,
   } = sendState;
   const { turns } = conversation;
+  // A model-picker continuation keeps the original Send's display evidence,
+  // just as it keeps the original text, head, revision and command identity.
+  const waitingPresentation = useRef<SendPresentation>(undefined);
+  // A successful prepare can replace the owner/reader before dispatch. Reread
+  // the mounted conversation, not the retired reader captured by the click.
+  const refreshAfterSend = useRef(() => {});
+  useLayoutEffect(() => {
+    refreshAfterSend.current = () => {
+      workflowRefresh();
+      conversation.refresh();
+      onChanged();
+    };
+  }, [workflowRefresh, conversation.refresh, onChanged]);
 
+  const waitingId = awaitingModel ? lifecycle.active?.commandId : undefined;
   const clearModelWait = useCallback(() => {
+    if (
+      !waitingId ||
+      waitingSend.current?.command.commandId !== waitingId ||
+      !apply({ type: "cancel", id: waitingId })
+    )
+      return;
     waitingSend.current = null;
-    setAwaitingModel(false);
     setResume(false);
-  }, [waitingSend, setAwaitingModel, setResume]);
+  }, [waitingId, waitingSend, apply, setResume]);
 
   const modelReread = modelRead.reread;
   const openModels = useCallback(
@@ -329,6 +379,13 @@ export function useChatSend({
 
   const chosenModel = useCallback(
     (choice: ModelSelector, installed: boolean) => {
+      if (
+        !alive.current ||
+        renderedBranch.aborted ||
+        viewer?.allocation?.aborted ||
+        now.current.active?.commandId !== waitingId
+      )
+        return;
       setDraftModel(installed ? null : choice);
       const waiting = waitingSend.current;
       if (!awaitingModel || !waiting) return;
@@ -344,11 +401,15 @@ export function useChatSend({
         return;
       }
       waitingSend.current = chooseWaitingModel(waiting, choice, installed);
-      setAwaitingModel(false);
       clearError();
       setResume(true);
     },
     [
+      alive,
+      renderedBranch,
+      viewer,
+      now,
+      waitingId,
       setDraftModel,
       waitingSend,
       awaitingModel,
@@ -356,73 +417,123 @@ export function useChatSend({
       clearModelWait,
       refuse,
       t,
-      setAwaitingModel,
       clearError,
       setResume,
     ],
   );
 
-  // Reconcile pending Send/approval receipts as soon as observation confirms them.
+  // Settlement belongs to the dispatched ID, not to a branch generation or
+  // to whichever Promise finished last. Consume the captured draft only once.
+  const confirm = useCallback(
+    (commandId: string) => {
+      const op = now.current.active;
+      if (!alive.current || !op || !apply({ type: "matched", id: commandId }))
+        return false;
+      setPendingMode(null);
+      setError("");
+      const text = sentDraft.current;
+      if (op.consumesModel) {
+        resetReview();
+        setDraftModel(null);
+        if (op.rememberPrompt && (!op.anchorTurn || op.follow))
+          pushPromptHistory(workspaceId, text);
+      }
+      // An anchor owns a parked draft; releasing it is the only writer of that
+      // draft. Navigation may have released it already, even before a reload.
+      if (!op.anchorTurn || op.source === "cadence-exit") {
+        removeImages(sentImages.current);
+        setDraft((value) => (value === text ? "" : value));
+      }
+      if (op.source !== "cadence-exit") acts.current.followSend(op);
+      return true;
+    },
+    [
+      now,
+      alive,
+      apply,
+      setPendingMode,
+      setError,
+      resetReview,
+      setDraftModel,
+      workspaceId,
+      sentDraft,
+      sentImages,
+      removeImages,
+      setDraft,
+      acts,
+    ],
+  );
+
   useEffect(() => {
     if (attempted.current && state?.runs.includes(attempted.current)) {
       rememberApproval("");
       setPendingMode(null);
       setError("");
     }
-    if (
-      pending &&
-      (summary?.live?.commandId === pending ||
-        conversation.attempt?.commandId === pending ||
-        turns.some((turn) => turn.header.id === pending) ||
-        conversation.commands.includes(pending))
-    ) {
-      setPending("");
-      setPendingMode(null);
-      setError("");
-      if (modelDraftConsumed(pending, modelCommand)) {
-        setReceived(pending);
-        setReview(null);
-        setDraftModel(null);
-      }
-      setModelCommand("");
-      removeImages(sentImages.current);
-      setDraft((value) => (value === sentDraft.current ? "" : value));
-      // Only a message carries the model marker; leaving Cadence does not.
-      if (modelDraftConsumed(pending, modelCommand))
-        pushPromptHistory(workspaceId, sentDraft.current);
-      // The composer stayed locked since that Send, so an anchor still set is
-      // the one it used: the reply's branch is followed as the latest.
-      acts.current.followAnchor();
-    }
+    if (matchedPending) confirm(pending);
+    else if (displayedUnresolved)
+      apply({ type: "observe", id: displayedUnresolved });
   }, [
-    summary,
-    turns,
     pending,
-    modelCommand,
+    matchedPending,
+    displayedUnresolved,
+    apply,
     state,
-    conversation,
-    removeImages,
-    workspaceId,
     rememberApproval,
-    setDraft,
     attempted,
     setPendingMode,
     setError,
-    setPending,
-    setReceived,
-    setReview,
-    setDraftModel,
-    setModelCommand,
-    sentImages,
-    sentDraft,
-    acts,
+    confirm,
   ]);
+
+  // Compare adjacent completed observations of the displayed branch, not
+  // command ledger snapshots. The notice component only needs an event key.
+  const baseline = useRef<{ frame: FeedbackFrame | null; sequence: number }>({
+    frame: null,
+    sequence: 0,
+  });
+  const frame: FeedbackFrame | null =
+    displayed &&
+    conversation.summary !== undefined &&
+    !conversation.error &&
+    cadenceKnown &&
+    state
+      ? {
+          branch: conversation.pinned ? conversation.leaf : null,
+          mode: state,
+          proposal: proposalId,
+          count: conversation.count,
+          turns,
+          attempt: conversation.attempt,
+          status: summary?.status,
+        }
+      : null;
+  const sequence =
+    baseline.current.sequence +
+    Number(independentChange(baseline.current.frame, frame, lifecycle.reads));
+  useEffect(() => {
+    baseline.current = { frame, sequence };
+    for (const event of readbacks(
+      lifecycle.reads,
+      conversation,
+      cadenceKnown ? state : undefined,
+    ))
+      apply(event);
+  });
 
   const send = async (
     override?: string,
     retained?: PendingSend,
     submitDesign = false,
   ) => {
+    if (
+      !alive.current ||
+      renderedBranch.aborted ||
+      viewer?.allocation?.aborted ||
+      (now.current.active &&
+        now.current.active.commandId !== retained?.command.commandId)
+    )
+      return;
     const message = retained?.text ?? override ?? draft;
     const images = retained?.images ?? (override ? [] : imageFiles);
     const slash =
@@ -451,7 +562,8 @@ export function useChatSend({
       return;
     }
     if (
-      (!(exiting ? canExit : canSend) && !canPrepareOnly) ||
+      (!(retained ? canResume : exiting ? canExit : canSend) &&
+        !canPrepareOnly) ||
       running ||
       // A rewritten message waits for its own images.
       (attaching && !retained) ||
@@ -460,7 +572,7 @@ export function useChatSend({
       return;
     if (
       retained &&
-      (!canSend ||
+      (!canResume ||
         modelWaitDisposition(retained, latestAvailability.current) !== "ready")
     )
       return;
@@ -480,52 +592,50 @@ export function useChatSend({
       );
       return;
     }
-    if (
-      sending.current ||
-      !alive.current ||
-      renderedBranch.aborted ||
-      viewer?.allocation?.aborted
-    )
-      return;
     if ((!prepareForSend || retained) && viewer && !viewer.current()) return;
     if (retained && waitingViewer.current?.allocation !== viewer?.allocation)
       return;
-    sending.current = true;
-    setBusy(true);
-    clearError();
+    let commandId: string | undefined;
     const generation = sendGeneration.current;
     const current = () =>
-      alive.current && sendGeneration.current === generation;
+      alive.current &&
+      sendGeneration.current === generation &&
+      (!commandId || now.current.active?.commandId === commandId);
     let authority = viewer;
     const admissible = () => current() && (!authority || authority.current());
     const check = (epoch?: string) => {
       if (!admissible() || (epoch && authority && authority.epoch !== epoch))
         throw new Error("stale");
     };
-    let dispatched = false;
     let preparation: PreparationStage = "not-dispatched";
-    // Only `effect: none` proves the owner took nothing.
-    const sendRefused = (code: string, effect?: string) => {
-      const text = t(sendFailureMessage(effect), { code });
-      if (effect === "none") refuse(text);
-      else setError(text);
-    };
-    const sendDraftKey = draftKey;
-    const pendingCommand = (commandId: string) => {
-      try {
-        if (commandId)
-          sessionStorage.setItem(`${sendDraftKey}:pending`, commandId);
-        else {
-          sessionStorage.removeItem(`${sendDraftKey}:pending`);
-          sessionStorage.removeItem(`${sendDraftKey}:model-command`);
-        }
-      } catch {
-        /* no automatic replay */
+    let presentation = retained ? waitingPresentation.current : undefined;
+    const dispatch = async (command: ReturnType<typeof sendCommand>) => {
+      const id = command.commandId;
+      if (command.kind === "cadence-send")
+        presentation?.dispatched(command, command.model.epoch);
+      const reply = await dispatchSend(client, command, (pendingId) => {
+        // dispatchSend validates the final reply. Its pending('') is not an
+        // independent settlement and must never clear a newer operation.
+        if (pendingId && !apply({ type: "dispatch", id: pendingId }))
+          throw new Error("stale");
+      });
+      if (!alive.current) {
+        if (reply.kind === "error" && reply.error.effect === "none")
+          saveDetachedRefusal(sendState.draftKey, id, reply.error.code);
+        return;
       }
-      if (current()) {
-        setPending(commandId);
-        setModelCommand(commandId && !exiting ? commandId : "");
-      }
+      if (reply.kind === "ok") presentation?.receipt(true);
+      else if (reply.error.effect === "none") presentation?.receipt(false);
+      if (now.current.active?.commandId !== id) return;
+      if (reply.kind === "error") {
+        const error = t(sendFailureMessage(reply.error.effect), {
+          code: reply.error.code,
+        });
+        if (reply.error.effect === "none") {
+          if (apply({ type: "none", id })) refuse(error);
+        } else apply({ type: "unknown", id, error });
+      } else confirm(id);
+      refreshAfterSend.current();
     };
     const prepare = async (location?: ConversationLocation) => {
       if (!prepareForSend) return;
@@ -534,6 +644,7 @@ export function useChatSend({
         async (...args) => {
           authority = (await prepareForSend(...args)) || undefined;
           if (viewer && !authority) throw new Error("stale");
+          presentation?.prepared(authority);
         },
         departure.current.signal,
         location,
@@ -548,6 +659,24 @@ export function useChatSend({
     };
     try {
       if (canPrepareOnly) {
+        commandId = crypto.randomUUID(); // A preparation only, never a wire command.
+        if (
+          !apply({
+            type: "begin",
+            operation: {
+              commandId,
+              source: "prepare",
+              view: conversation.pinned ? conversation.leaf : null,
+              follow: false,
+              phase: "preparing",
+              consumesModel: false,
+              rememberPrompt: false,
+              resolving: false,
+            },
+          })
+        )
+          return;
+        clearError();
         await prepare(context ? { id, cwd: context.cwd } : undefined);
         if (!current()) return;
         conversation.refresh();
@@ -595,30 +724,51 @@ export function useChatSend({
                     ? "enter"
                     : "ordinary",
         });
+      commandId = intent.command.commandId;
+      const operation: SendOperation = {
+        commandId,
+        source:
+          intent.command.kind === "send" && anchor?.kind === "edit"
+            ? "edit"
+            : intent.command.kind,
+        phase: "preparing",
+        view: conversation.pinned ? conversation.leaf : null,
+        follow: !exiting,
+        anchorTurn: anchor?.turnId,
+        exitRevision:
+          intent.command.kind === "send"
+            ? intent.command.exitRevision
+            : undefined,
+        rememberPrompt: !override,
+        consumesModel: !exiting,
+        resolving: false,
+      };
+      if (
+        !apply(
+          retained
+            ? { type: "resume", id: commandId }
+            : { type: "begin", operation },
+        )
+      )
+        return;
+      clearError();
       if (retained) {
+        waitingSend.current = null;
         if (
           modelWaitDisposition(retained, latestAvailability.current) !== "ready"
         )
           throw new Error("stale");
-      } else await prepare(intent.location);
+      } else {
+        if (intent.command.kind === "cadence-send")
+          presentation = capturePlanSend(intent.command);
+        await prepare(intent.location);
+      }
       if (!current()) return;
       check();
       if (intent.command.kind === "cadence-exit") {
         const command = sendCommand(intent);
         sentDraft.current = message;
-        dispatched = true;
-        const reply = await dispatchSend(client, command, pendingCommand);
-        if (!current()) return;
-        if (reply.kind === "error") {
-          sendRefused(reply.error.code, reply.error.effect);
-        } else {
-          setPending("");
-          setPendingMode(null);
-          setDraft((value) => (value === message ? "" : value));
-        }
-        workflowRefresh();
-        conversation.refresh();
-        onChanged();
+        await dispatch(command);
         return;
       }
       const chooseFirst = (epoch?: string) => {
@@ -633,9 +783,10 @@ export function useChatSend({
             observedAvail,
           ) !== "cancel"
         ) {
+          waitingPresentation.current = presentation;
           waitingViewer.current = authority;
           waitingSend.current = waitingModelSend(intent, prepared);
-          setAwaitingModel(true);
+          apply({ type: "model", id: intent.command.commandId });
         } else {
           clearModelWait();
           refuse(
@@ -760,54 +911,30 @@ export function useChatSend({
       sentImages.current = intent.images;
       sentDraft.current = message;
 
-      dispatched = true;
-      const reply = await dispatchSend(client, command, pendingCommand);
-      if (!current()) return;
-      if (reply.kind === "error") {
-        sendRefused(reply.error.code, reply.error.effect);
-        // Even a lost reply can have accepted work. Observe this exact turn ID.
-      } else {
-        setReceived(command.commandId);
-        removeImages(sentImages.current);
-        setDraftModel(null);
-        setDraft((value) => (value === sentDraft.current ? "" : value));
-        setPending("");
-        if (
-          command.kind === "cadence-send" ||
-          (command.kind === "send" && command.exitRevision !== undefined)
-        ) {
-          setPendingMode(null);
-        }
-        if (!override) pushPromptHistory(workspaceId, message);
-        // The new reply ends the branch: follow it as the session's latest.
-        // An anchor is used up, and the draft set aside for it comes back.
-        acts.current.chooseBranch(null);
-      }
-      workflowRefresh();
-      conversation.refresh();
-      onChanged();
+      await dispatch(command);
     } catch (err) {
-      if (current()) {
-        const code = err instanceof Error ? err.message : "unavailable";
+      const code = err instanceof Error ? err.message : "unavailable";
+      if (
+        alive.current &&
+        commandId &&
+        now.current.active?.commandId === commandId &&
+        now.current.active.phase === "dispatched"
+      ) {
+        apply({
+          type: "unknown",
+          id: commandId,
+          error: t(sendFailureMessage(), { code }),
+        });
+      } else if (current()) {
         const effect = preparationEffect(err);
-        const text = t(
-          dispatched
-            ? sendFailureMessage()
-            : unsentMessage(preparation, effect),
-          { code },
-        );
+        const text = t(unsentMessage(preparation, effect), { code });
         // A pre-dispatch failure or reliable no-effect refusal changed nothing.
-        if (
-          !dispatched &&
-          (preparation === "not-dispatched" || effect === "none")
-        )
-          refuse(text);
+        if (preparation === "not-dispatched" || effect === "none") refuse(text);
         else setError(text);
       }
     } finally {
-      if (sendGeneration.current === generation) sending.current = false;
-      if (current()) {
-        setBusy(false);
+      if (current() && commandId && now.current.active?.phase === "preparing") {
+        apply({ type: "cancel", id: commandId });
         setPreparing(false);
       }
     }
@@ -819,12 +946,10 @@ export function useChatSend({
   // or an epoch change retires it; a model click never starts another owner.
   useEffect(() => {
     const waiting = waitingSend.current;
-    if (!waiting || (!resume && !awaitingModel)) return;
+    if (!waiting || waiting.command.commandId !== waitingId) return;
     const disposition = modelWaitDisposition(waiting, availability);
     if (disposition === "cancel") {
-      waitingSend.current = null;
-      setAwaitingModel(false);
-      setResume(false);
+      clearModelWait();
       notify(
         "error",
         t(
@@ -832,33 +957,35 @@ export function useChatSend({
         ),
         toastKey,
       );
-    } else if (resume && disposition === "ready" && canSend && !running) {
+    } else if (resume && disposition === "ready" && canResume && !running) {
       setResume(false);
-      waitingSend.current = null;
       void sendLatest.current(undefined, waiting);
+      // A stale viewer/allocation can refuse the continuation before capture.
+      // It must not leave a phantom model wait or authorize a later Send.
+      if (waitingSend.current === waiting) clearModelWait();
     }
   }, [
     resume,
-    awaitingModel,
-    canSend,
+    waitingId,
+    canResume,
     running,
     availability,
     t,
     toastKey,
     waitingSend,
-    setAwaitingModel,
+    clearModelWait,
     setResume,
   ]);
 
   // Never a late surprise: if sending stays impossible, the message waits.
   useEffect(() => {
     if (!resume) return;
+    const waiting = waitingSend.current;
     const timer = setTimeout(() => {
-      setResume(false);
-      waitingSend.current = null;
+      if (waiting === waitingSend.current) clearModelWait();
     }, 10000);
     return () => clearTimeout(timer);
-  }, [resume, setResume, waitingSend]);
+  }, [resume, clearModelWait, waitingSend]);
 
   // ---- Messages into the reply that is running ----
   const flow =
@@ -930,7 +1057,8 @@ export function useChatSend({
       const outcome = liveInputOutcome(reply);
       if (!alive.current || sendGeneration.current !== generation) return;
       if (outcome.kind === "accepted") {
-        if (!renderedBranch.aborted) setReceived(command.commandId);
+        if (!renderedBranch.aborted)
+          apply({ type: "input-received", id: command.commandId });
         sentInputs.current.set(command.commandId, text);
         pushPromptHistory(workspaceId, text);
         setDraft("");
@@ -974,9 +1102,8 @@ export function useChatSend({
       sentInputs.current.get(waiting.commandId) ??
       (wholePendingText(waiting.text) ? waiting.text : undefined);
     try {
-      const reply = await client.workbenchCommand(
-        withdrawCommand(id, liveRun, waiting.commandId),
-      );
+      const command = withdrawCommand(id, liveRun, waiting.commandId);
+      const reply = await client.workbenchCommand(command);
       const outcome = liveInputOutcome(reply);
       if (!alive.current || sendGeneration.current !== generation) return;
       if (outcome.kind === "accepted") {
@@ -1028,9 +1155,10 @@ export function useChatSend({
     inputBusy.current = true;
     setBusy(true);
     try {
+      const commandId = crypto.randomUUID();
       const result = await client.workbenchCommand({
         kind: "interrupt",
-        commandId: crypto.randomUUID(),
+        commandId,
         conversationId: id,
         turnId: live.commandId,
         epoch: live.epoch,
@@ -1081,6 +1209,7 @@ export function useChatSend({
   );
 
   return {
+    feedbackSequence: sequence,
     send,
     sendInput,
     withdrawInput,

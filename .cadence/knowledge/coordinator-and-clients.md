@@ -35,6 +35,22 @@ Scroll behavior follows explicit user intent rather than yanking readers back to
 
 Anchors: `web/src/rich/stream-markdown.ts#segmentStream`, `web/src/client/conversation-reader.ts`, `test/web/chat-timeline.test.tsx`
 
+### Publication evidence is not approval evidence
+
+Why: Independent plan and chat reads can skip a turn's entry or settlement.
+The first GET after a reader or attachment gap is a baseline, while a local Send's exact handoff and accepted command can identify its turn without polling a live frame.
+Presentation never grants or transfers approval from an older draft.
+
+Anchors: `web/src/components/workspace/chat/plan-disclosure.ts#planDisplay`, `test/web/current-plan-entry.test.tsx`
+
+### Sending and displaying a send are separate lifetimes
+
+Why: A branch switch can retire the right to follow a message without settling its HTTP request.
+An accepted command may unlock a draft before its message appears; only changes attributable to that ordinary message are quiet.
+A definite refusal arriving after unmount belongs to the original draft key and pending ID, not to the visible conversation.
+
+Anchors: `web/src/components/workspace/chat/send-lifecycle.ts#independentChange`, `test/web/stale-banner.test.tsx`
+
 ## Activity and Agent Panel
 
 ### Background agent panel and Activity discovery

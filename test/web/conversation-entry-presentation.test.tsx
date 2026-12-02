@@ -1,21 +1,42 @@
 // Controlled workspace renders and the real Send handler. No DOM, owner,
 // browser storage, installation or approval. Geometry belongs to the browser.
-import { Children, isValidElement } from "react";
+import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatSummary } from "../../src/service/contracts/workbench.ts";
+import type { WorkflowProposal } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
+import type { LoadedTurn } from "../../web/src/client/conversation-reader";
+import { recordedTurn } from "../../web/src/client/turn-source";
 import type { ChatComposerProps } from "../../web/src/components/workspace/ChatComposer";
+import {
+  ConversationFeedback,
+  OrdinarySendFeedback,
+} from "../../web/src/components/workspace/ChatWelcome";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { currentToasts } from "../../web/src/layout/toasts";
 import { pngBytes } from "../helpers/images.ts";
 import { transport } from "./fixtures";
 
+type Cell = { value: unknown; cleanup?: () => void };
 const f = vi.hoisted(() => ({
   cursor: -1,
-  cells: [] as { value: unknown }[],
+  cells: [] as Cell[],
+  track: false,
+  commitHooks: false,
+  edit: undefined as (() => void) | undefined,
+  showLatest: undefined as (() => void) | undefined,
+  commands: [] as string[],
+  head: null as string | null,
+  revision: 0,
+  hidden: false,
+  leaf: null as string | null,
+  pinned: false,
+  turns: [] as LoadedTurn[],
+  choose: vi.fn<(leaf: string | null, first?: number) => void>(),
+  proposal: null as WorkflowProposal | null,
   composer: undefined as ChatComposerProps | undefined,
   keyDown: undefined as ((event: unknown) => void) | undefined,
   summary: null as ChatSummary | null | undefined,
@@ -26,13 +47,136 @@ const f = vi.hoisted(() => ({
   error: "",
   no: () => {},
 }));
-// Retain the parent state/ref cells between SSR passes, not DOM or effects.
+// Commit send reconciliation, branch actions and both feedback components.
+// Unrelated readers and browser layout remain under fixture control.
+function withEffects<T>(fn: () => T) {
+  f.commitHooks = true;
+  try {
+    return fn();
+  } finally {
+    f.commitHooks = false;
+  }
+}
+vi.mock(
+  "../../web/src/components/workspace/chat/use-chat-send",
+  async (load) => {
+    const real =
+      await load<
+        typeof import("../../web/src/components/workspace/chat/use-chat-send")
+      >();
+    return {
+      ...real,
+      useChatSend: (args: Parameters<typeof real.useChatSend>[0]) =>
+        withEffects(() => real.useChatSend(args)),
+    };
+  },
+);
+vi.mock(
+  "../../web/src/components/workspace/chat/use-chat-branching",
+  async (load) => {
+    const real =
+      await load<
+        typeof import("../../web/src/components/workspace/chat/use-chat-branching")
+      >();
+    return {
+      ...real,
+      useChatBranching: (args: Parameters<typeof real.useChatBranching>[0]) =>
+        withEffects(() => real.useChatBranching(args)),
+    };
+  },
+);
+const mounts = new Map<string, Cell[]>();
+const seen = new Set<string>();
+const commits: (() => void)[] = [];
+function retireUnmounted() {
+  for (const [key, cells] of mounts) {
+    if (seen.has(key)) continue;
+    for (const c of cells) c.cleanup?.();
+    mounts.delete(key);
+  }
+}
+vi.mock("react/jsx-dev-runtime", async (load) => {
+  const real = await load<typeof import("react/jsx-dev-runtime")>();
+  const jsxDEV: typeof real.jsxDEV = (type, props, key, ...rest) => {
+    const element = real.jsxDEV(type, props, key, ...rest);
+    if (
+      type === "button" &&
+      React.isValidElement<{
+        "aria-label"?: string;
+        children?: React.ReactNode;
+        onClick?: () => void;
+      }>(element)
+    ) {
+      if (element.props["aria-label"] === "Edit and resend")
+        f.edit = element.props.onClick;
+      if (element.props.children === "Show the latest")
+        f.showLatest = element.props.onClick;
+    }
+    if (
+      !f.track ||
+      (type !== OrdinarySendFeedback && type !== ConversationFeedback)
+    )
+      return element;
+    return real.jsxDEV(
+      () => {
+        const slot = `${type.name}:${key}`;
+        seen.add(slot);
+        const parent = f.cells;
+        f.cells = mounts.get(slot) ?? [];
+        mounts.set(slot, f.cells);
+        f.cursor = 0;
+        f.commitHooks = true;
+        try {
+          return type === OrdinarySendFeedback
+            ? OrdinarySendFeedback(
+                props as React.ComponentProps<typeof OrdinarySendFeedback>,
+              )
+            : ConversationFeedback(
+                props as React.ComponentProps<typeof ConversationFeedback>,
+              );
+        } finally {
+          f.commitHooks = false;
+          f.cursor = -1;
+          f.cells = parent;
+        }
+      },
+      {},
+      key,
+      ...rest,
+    );
+  };
+  return { ...real, jsxDEV };
+});
+function frame(render: () => string) {
+  seen.clear();
+  f.track = true;
+  try {
+    const html = render();
+    retireUnmounted();
+    for (const commit of commits.splice(0)) commit();
+    return html;
+  } finally {
+    f.track = false;
+  }
+}
 vi.mock("react", async (load) => {
   const actual = await load<typeof import("react")>();
-  const cell = (init: () => unknown) =>
+  const cell = (init: () => unknown): Cell =>
     (f.cells[f.cursor++] ??= { value: init() });
   return {
     ...actual,
+    useEffect(effect: React.EffectCallback, deps?: readonly unknown[]) {
+      actual.useEffect(effect, deps);
+      if (!f.commitHooks) return;
+      const c = cell(() => null);
+      const last = c.value as readonly unknown[] | null;
+      if (deps && last && deps.every((d, i) => Object.is(d, last[i]))) return;
+      c.value = deps;
+      commits.push(() => {
+        c.cleanup?.();
+        c.cleanup = effect() || undefined;
+      });
+    },
     useState(initial: unknown) {
       const state = actual.useState(f.cursor < 0 ? initial : undefined);
       if (f.cursor < 0) return state;
@@ -62,10 +206,10 @@ vi.mock("../../web/src/components/workspace/ChatComposer", async (load) => {
     ChatComposer(props: ChatComposerProps) {
       f.composer = props;
       const form = actual.ChatComposer(props);
-      const field = Children.toArray(form.props.children).find(
-        (el) => isValidElement(el) && el.type === "textarea",
+      const field = React.Children.toArray(form.props.children).find(
+        (el) => React.isValidElement(el) && el.type === "textarea",
       );
-      if (!isValidElement<{ onKeyDown(event: unknown): void }>(field))
+      if (!React.isValidElement<{ onKeyDown(event: unknown): void }>(field))
         throw Error("missing textarea");
       f.keyDown = field.props.onKeyDown;
       return form;
@@ -75,16 +219,17 @@ vi.mock("../../web/src/components/workspace/ChatComposer", async (load) => {
 vi.mock("../../web/src/client/use-conversation", () => ({
   useConversation: () => ({
     summary: f.summary,
-    leaf: null,
-    turns: [],
-    commands: [],
+    leaf: f.leaf,
+    pinned: f.pinned,
+    turns: f.turns,
+    commands: f.commands,
     pending: [],
     undelivered: [],
     runs: [],
-    count: 0,
+    count: f.turns.length,
     error: f.error,
     refresh: f.no,
-    choose: f.no,
+    choose: f.choose,
   }),
 }));
 vi.mock("../../web/src/client/use-workbench", async (load) => ({
@@ -114,33 +259,44 @@ vi.mock("../../web/src/client/use-workbench", async (load) => ({
               state: {
                 id: "chat",
                 enabled: f.cadence,
-                revision: 0,
-                head: null,
+                revision: f.revision,
+                head: f.head,
                 runs: [],
-                proposal: null,
+                proposal: f.proposal,
               },
             }
           : undefined,
   }),
 }));
-function clearSessionStorage() {
-  try {
-    globalThis.sessionStorage?.clear?.();
-  } catch {
-    /* Node <25 has no Web Storage */
-  }
-}
-beforeEach(clearSessionStorage);
+beforeEach(() => {
+  const tab = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => tab.get(key) ?? null,
+    setItem: (key: string, value: string) => void tab.set(key, value),
+    removeItem: (key: string) => void tab.delete(key),
+  });
+});
 afterEach(() => {
   f.cursor = -1;
   f.cells = [];
+  seen.clear();
+  retireUnmounted();
+  commits.length = 0;
+  f.leaf = f.head = null;
+  f.revision = 0;
+  f.commands = [];
+  f.edit = f.showLatest = undefined;
+  f.pinned = f.hidden = false;
+  f.turns = [];
+  f.choose.mockReset();
+  f.proposal = null;
   f.summary = null;
   f.contextLoaded = true;
   f.modeLoaded = true;
   f.modeError = "";
   f.cadence = false;
   f.error = "";
-  clearSessionStorage();
+  vi.unstubAllGlobals();
 });
 
 const choice = {
@@ -199,6 +355,7 @@ function workspace(wire = transport()) {
         initialCwd: "/fixture",
         freshNew,
         mobile,
+        hidden: f.hidden,
         workingFolder: "/fixture/cadence",
         onOpenFolder: f.no,
         enabled: true,
@@ -224,14 +381,16 @@ function workspace(wire = transport()) {
     freshNew = false,
     mobile = false,
   ) => {
-    const html = renderToStaticMarkup(
-      <LocaleProvider initial={locale}>
-        <Probe
-          actionsReady={actionsReady}
-          freshNew={freshNew}
-          mobile={mobile}
-        />
-      </LocaleProvider>,
+    const html = frame(() =>
+      renderToStaticMarkup(
+        <LocaleProvider initial={locale}>
+          <Probe
+            actionsReady={actionsReady}
+            freshNew={freshNew}
+            mobile={mobile}
+          />
+        </LocaleProvider>,
+      ),
     );
     if (!f.composer) throw Error("composer missing");
     return { html, input: f.composer };
@@ -290,8 +449,32 @@ it.each([
     initial.model.onPreviewChoice?.(choice);
     const before = w.draw().input;
     expect(before.model.draftModel).toEqual(choice);
+    const expectSending = () => {
+      const { input, html } = w.draw();
+      expect(input).toMatchObject({
+        draft: "first draft",
+        images: [image],
+        locked: true,
+        imagesLocked: true,
+        canSend: false,
+      });
+      expect(html).toContain('data-entry="new"');
+      expect(html).toContain(
+        '<span class="visually-hidden" role="status">Sending…</span>',
+      );
+      expect(
+        html.replace(
+          '<span class="visually-hidden" role="status">Sending…</span>',
+          "",
+        ),
+      ).not.toContain(">Sending…<");
+      expectQuiet(html, "");
+      expect(html).not.toContain("The last Send is not yet confirmed");
+      expect(html).toContain('<div class="chat-messages"></div>');
+    };
     before.onSend();
     before.onSend();
+    expectSending(); // Before the model read and upload complete.
     await vi.waitFor(() =>
       expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
         "image-upload",
@@ -299,13 +482,7 @@ it.each([
       ]),
     );
     const { commandId } = w.command.mock.calls[1][0];
-    const during = w.draw();
-    expect(during.input).toMatchObject({
-      draft: "first draft",
-      images: [image],
-      locked: true,
-    });
-    expect(during.html).toContain('data-entry="new"');
+    expectSending(); // The ID exists, but the request hasn't returned.
     settle(
       outcome === "wrong kind"
         ? {
@@ -346,9 +523,29 @@ it.each([
       expect(next.input.model.draftModel).toEqual(accepted ? null : choice);
       expect(next.input.locked).toBe(waiting);
       expect(next.input.inputRef).toBe(before.inputRef);
+      expect(next.input.imagesLocked).toBe(waiting);
+      expect(next.input.announcement).toBeUndefined();
       if (waiting) {
+        expect(next.input.canSend).toBe(false);
+        expect(next.html).toContain(
+          'class="composer-status" role="status">The last Send is not yet confirmed.',
+        );
         expect(next.html).toContain("Send outcome is unknown");
         expect(next.html).toContain(`<code>${commandId}</code>`);
+        expect(next.html).toContain(">Observe current state</button>");
+      } else {
+        // A receipt is not a transcript row, even when it matches.
+        expect(next.html).toContain('<div class="chat-messages"></div>');
+        expect(next.html).not.toContain('class="composer-status"');
+        if (accepted) {
+          expect(next.html).not.toContain("first draft");
+          expectQuiet(next.html, "Message received");
+        } else {
+          expect(next.input.canSend).toBe(true);
+          expect(currentToasts().at(-1)?.text).toBe(
+            "The message was not accepted (stale). Its draft is kept.",
+          );
+        }
       }
     });
     if (waiting)
@@ -460,7 +657,11 @@ it.each(["steer", "queue"])(
     expect(restored.html).not.toContain(reason);
     expect(w.command).not.toHaveBeenCalled();
     enter(mode === "queue");
-    await vi.waitFor(() => expect(w.draw().input.draft).toBe(""));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(w.draw().input.draft).toBe(""); // receipt commit
+    const accepted = w.draw().html; // branch effect published its notice
+    expectRegion(accepted, "ordinary-send-feedback", "");
+    expectRegion(accepted, "conversation-feedback", "Message received", false);
     expect(w.command.mock.calls.map(([c]) => c)).toEqual([
       {
         kind: "conversation-input",
@@ -629,6 +830,544 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   expect(failed.html).toContain("读取当前上下文后才能发送");
 });
 
+function expectRegion(
+  html: string,
+  name: "ordinary-send-feedback" | "conversation-feedback",
+  text: string,
+  srOnly = true,
+) {
+  const status = html.match(
+    new RegExp(
+      `<span\\b(?=[^>]*class="[^"]*\\b${name}\\b)[^>]*>(?:<span>[^<]*</span>|[^<]*)</span>`,
+      "g",
+    ),
+  );
+  expect(status).toHaveLength(1);
+  const region = status?.[0] ?? "";
+  expect(region).toContain('role="status"');
+  expect(region).not.toMatch(/\s(?:hidden|aria-hidden)\b/);
+  expect(region.includes("visually-hidden")).toBe(srOnly);
+  expect(region.replace(/<[^>]*>/g, "")).toBe(text);
+  return html.replace(region, "");
+}
+
+function expectQuiet(html: string, receipt: string, readable = true) {
+  const outside = expectRegion(html, "ordinary-send-feedback", receipt);
+  if (readable) expectRegion(outside, "conversation-feedback", "");
+  else expect(outside).not.toContain("conversation-feedback");
+  expect(outside).not.toMatch(
+    /Message received|Conversation updated|composer-status|Send outcome (?:is unknown|not yet observed)|The last Send is not yet confirmed/,
+  );
+}
+
+it("opens existing feedback silently; independent mode and proposal changes remain visible", () => {
+  const historical = () =>
+    frame(() =>
+      renderToStaticMarkup(
+        <>
+          <OrdinarySendFeedback receipt="prior-send" />
+          <ConversationFeedback
+            receipt="prior-steer"
+            branch={null}
+            readable
+            update={0}
+          />
+        </>,
+      ),
+    );
+  expectQuiet(historical(), "");
+  expectQuiet(historical(), ""); // including the initial effects
+
+  const w = workspace();
+  expectQuiet(w.draw().html, "");
+  f.cadence = true;
+  w.draw();
+  expectRegion(
+    w.draw().html,
+    "conversation-feedback",
+    "Conversation updated",
+    false,
+  );
+  f.proposal = proposedPlan(w.epoch);
+  w.draw();
+  expectRegion(
+    w.draw().html,
+    "conversation-feedback",
+    "Conversation updated 2 times",
+    false,
+  );
+  expect(w.command).not.toHaveBeenCalled();
+});
+
+function proposedPlan(epoch: string): WorkflowProposal {
+  return {
+    id: crypto.randomUUID(),
+    digest: "a".repeat(64),
+    observation: "b".repeat(64),
+    epoch,
+    cwd: "/fixture",
+    model: {
+      epoch,
+      accessGeneration: 1,
+      configRev: 1,
+      catalogId: crypto.randomUUID(),
+    },
+    plan: {
+      goal: "A proposal",
+      design: "Design",
+      decisions: "Decisions",
+      acceptance: "Acceptance",
+      delivery: "working-copy",
+      tasks: [],
+      checks: [],
+      setup: [],
+      baselineChecks: [],
+    },
+  };
+}
+
+it.each(["own exit", "other head", "other revision"] as const)(
+  "atomic exit (%s): only its own mode and proposal transition is quiet",
+  async (outcome) => {
+    const w = workspace(
+      transport({
+        workbenchCommand: async (cmd) => ({
+          kind: "ok",
+          value: { kind: "accepted", commandId: cmd.commandId },
+        }),
+      }),
+    );
+    f.cadence = true;
+    f.revision = 8;
+    f.proposal = proposedPlan(w.epoch);
+    f.summary = {
+      id: "chat",
+      title: "Latest",
+      origin: "webui",
+      status: "completed",
+      leaf: "latest",
+      updatedAt: 1,
+    };
+    f.leaf = "latest";
+    f.turns = [userTurn("original", "Earlier message")];
+    const before = w.draw();
+    expectQuiet(before.html, "");
+    before.input.cadence.onClick();
+    w.draw().input.onDraft("ordinary message");
+    w.draw().input.onSend();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const [cmd] = w.command.mock.calls[0];
+    expect(cmd).toMatchObject({
+      kind: "send",
+      exitRevision: 8,
+      text: "ordinary message",
+    });
+    expectQuiet(w.draw().html, "Message received"); // HTTP first
+    f.head = outcome === "other head" ? "independent" : cmd.commandId;
+    f.revision += outcome === "other revision" ? 2 : 1;
+    f.cadence = false;
+    f.proposal = null;
+    f.turns = [
+      ...f.turns,
+      { ...userTurn(cmd.commandId, "ordinary message"), ordinal: 1 },
+    ];
+    expectQuiet(w.draw().html, "Message received"); // before feedback effect publishes
+    if (outcome === "own exit") {
+      expectQuiet(w.draw().html, "Message received");
+      f.cadence = true; // an independent mode change compares to the advanced baseline
+      f.revision++;
+      w.draw();
+    }
+    expectRegion(
+      w.draw().html,
+      "conversation-feedback",
+      "Conversation updated",
+      false,
+    );
+    expect(w.command).toHaveBeenCalledOnce();
+  },
+);
+
+it("editing an old turn on latest retains visible progress, receipt, captured head and parked draft", async () => {
+  let accept!: () => void;
+  const w = workspace(
+    transport({
+      workbenchCommand: (cmd) =>
+        new Promise((resolve) => {
+          accept = () =>
+            resolve({
+              kind: "ok",
+              value: { kind: "accepted", commandId: cmd.commandId },
+            });
+        }),
+    }),
+  );
+  f.summary = {
+    id: "chat",
+    title: "Latest",
+    origin: "webui",
+    status: "completed",
+    leaf: "latest",
+    updatedAt: 1,
+  };
+  f.leaf = "latest";
+  const old = userTurn("earlier", "Earlier message");
+  f.turns = [
+    { ...old, header: { ...old.header, parent: "prior-entry" } },
+    { ...userTurn("later", "Later message"), ordinal: 1 },
+  ];
+  w.draw().input.onDraft("parked draft");
+  w.draw();
+  expect(f.edit).toBeDefined();
+  f.edit?.();
+  w.draw(); // commit the edit target
+  const editing = w.draw();
+  expect(editing.html).toContain("Rewriting a message");
+  expect(editing.input.draft).toBe("Earlier message");
+  editing.input.onDraft("rewrite");
+  w.draw().input.onSend();
+  await vi.waitFor(() => expect(w.command).toHaveBeenCalledOnce());
+  expect(w.command.mock.calls[0][0]).toMatchObject({
+    kind: "send",
+    text: "rewrite",
+    head: "prior-entry",
+  });
+  const inFlight = w.draw();
+  expect(inFlight.html).toContain(
+    'class="composer-status" role="status">Sending…',
+  );
+  expect(inFlight.input.locked).toBe(true);
+  accept();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const restored = w.draw();
+  expect(restored.input.draft).toBe("parked draft");
+  expect(restored.html).not.toContain("Rewriting a message");
+  expect(restored.input.locked).toBe(false);
+  expect(f.choose.mock.calls).toEqual([[null, undefined]]);
+  const accepted = w.draw().html;
+  expectRegion(accepted, "ordinary-send-feedback", "");
+  expectRegion(accepted, "conversation-feedback", "Message received", false);
+});
+
+function userTurn(
+  commandId: string,
+  text: string,
+  status: "running" | "completed" = "completed",
+): LoadedTurn {
+  return {
+    ordinal: 0,
+    ...recordedTurn({
+      id: commandId,
+      epoch: "fixture",
+      status,
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+      items: [
+        {
+          id: `${commandId}:user`,
+          role: "user",
+          text,
+          name: "",
+          args: "",
+          error: false,
+        },
+      ],
+    }),
+  };
+}
+
+function pinHistory(oldTurn: LoadedTurn) {
+  const history: ChatSummary = {
+    id: "chat",
+    title: "History",
+    origin: "webui",
+    status: "completed",
+    leaf: "latest",
+    updatedAt: 1,
+  };
+  f.summary = history;
+  f.pinned = true;
+  f.leaf = oldTurn.header.id;
+  f.turns = [oldTurn];
+  f.choose.mockImplementation((leaf) => {
+    f.pinned = leaf !== null;
+    // As in ConversationReader.choose, only the next head read sets leaf.
+    f.summary = undefined;
+    f.turns = [];
+  });
+  return history;
+}
+
+it.each(["observed pending", "already recorded", "hidden during follow"])(
+  "recovered pinned rewrite (%s): its visible receipt belongs to the displayed conversation, not the leaf",
+  (order) => {
+    const w = workspace();
+    const oldTurn = userTurn("older", "Before the rewrite");
+    const history = pinHistory(oldTurn);
+    const id = crypto.randomUUID();
+    const text = "Rewritten message";
+    const parked = "Return to this draft";
+    const key = "cadence:draft:workspace:chat";
+    sessionStorage.setItem(key, text);
+    sessionStorage.setItem(`${key}:pending`, id);
+    sessionStorage.setItem(`${key}:model-command`, id);
+    sessionStorage.setItem(
+      `${key}:anchor`,
+      JSON.stringify({
+        kind: "edit",
+        entry: null,
+        turnId: "older",
+        from: 0,
+        label: "Before the rewrite",
+        media: false,
+        stash: parked,
+      }),
+    );
+    sessionStorage.setItem(
+      `${key}:send-presentation`,
+      JSON.stringify({
+        commandId: id,
+        source: "edit",
+        view: "older",
+        anchorTurn: "older",
+        follow: true,
+      }),
+    );
+
+    if (order !== "already recorded") {
+      const pending = w.draw();
+      expect(pending.input).toMatchObject({
+        draft: text,
+        locked: true,
+        canSend: false,
+      });
+      expect(pending.html).toContain("Rewriting a message");
+      expect(pending.html).toContain(`<code>${id}</code>`);
+      expect(pending.html).toContain(">Observe current state</button>");
+      expect(f.choose).not.toHaveBeenCalled();
+    }
+    f.commands = [id]; // The pinned head confirms the command, not the rewritten turn.
+    const pinned = w.draw().html;
+    const row = pinned.match(
+      /<article class="msg msg-user">.*?<\/article>/s,
+    )?.[0];
+    expect(row).toContain("Before the rewrite");
+    expect(row).not.toContain(text);
+    expect(pinned).not.toMatch(/Message received|Conversation updated/);
+    expect(f.choose.mock.calls).toEqual([[null, undefined]]);
+
+    expect(f.summary).toBeUndefined();
+    const gap = w.draw(); // Commit the unreadable frame before publishing latest.
+    expect(gap.input).toMatchObject({ draft: parked, locked: false });
+    expect(gap.html).not.toMatch(
+      /conversation-feedback|Rewriting a message|Observe current state/,
+    );
+    expectRegion(gap.html, "ordinary-send-feedback", "");
+    expect(gap.html).toContain('<div class="chat-messages"></div>');
+    if (order === "hidden during follow") {
+      f.hidden = true;
+      expect(w.draw().html).not.toMatch(
+        /ordinary-send-feedback|conversation-feedback/,
+      );
+      f.hidden = false;
+    }
+
+    f.leaf = "latest";
+    f.summary = history;
+    f.turns = [userTurn(id, text)];
+    const latest = w.draw();
+    expect(latest.input).toMatchObject({
+      draft: parked,
+      locked: false,
+      canSend: true,
+    });
+    expect(
+      latest.html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
+    ).toContain(text);
+    expectRegion(latest.html, "ordinary-send-feedback", "");
+    expect(latest.html).not.toContain("Conversation updated");
+    if (order !== "observed pending") expectQuiet(latest.html, "");
+    for (let read = 0; read < 2; read++) {
+      f.summary = { ...history };
+      f.turns = [userTurn(id, text)];
+      const html = w.draw().html;
+      if (order === "observed pending") {
+        expectRegion(html, "ordinary-send-feedback", "");
+        const outside = expectRegion(
+          html,
+          "conversation-feedback",
+          "Message received",
+          false,
+        );
+        expect(outside).not.toMatch(/Message received|Conversation updated/);
+      } else expectQuiet(html, "");
+    }
+    if (order === "observed pending") {
+      // The receipt is consumed: a new branch read must not publish it again.
+      f.choose("older");
+      expect(w.draw().html).not.toContain("conversation-feedback");
+      f.leaf = "older";
+      f.summary = history;
+      f.turns = [oldTurn];
+      expectQuiet(w.draw().html, "");
+      expectQuiet(w.draw().html, "");
+    }
+    f.hidden = true;
+    expect(w.draw().html).not.toMatch(
+      /ordinary-send-feedback|conversation-feedback/,
+    );
+    f.hidden = false;
+    expectQuiet(w.draw().html, "");
+    expectQuiet(w.draw().html, "");
+    expect(f.choose.mock.calls.filter(([leaf]) => leaf === null)).toEqual([
+      [null, undefined],
+    ]);
+    expect(w.command).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  "HTTP first",
+  "late uncertain",
+  "late wrong ID",
+  "late success",
+  "unmatched",
+  "manual navigation",
+] as const)(
+  "pinned Send (%s): follows the original ID once; only reading latest adds the message",
+  async (order) => {
+    const oldTurn = userTurn("older", "The pinned transcript");
+    const history = pinHistory(oldTurn);
+    let finish!: () => void;
+    const w = workspace(
+      transport({
+        workbenchCommand: (cmd) =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve(
+                order === "late uncertain" || order === "unmatched"
+                  ? {
+                      kind: "error",
+                      error: publicError("unavailable", "uncertain"),
+                    }
+                  : {
+                      kind: "ok",
+                      value: {
+                        kind: "accepted",
+                        commandId:
+                          order === "late wrong ID"
+                            ? crypto.randomUUID()
+                            : cmd.commandId,
+                      },
+                    },
+              );
+          }),
+      }),
+    );
+    const initial = w.draw();
+    expectQuiet(initial.html, "");
+    expect(initial.html).toContain(">Show the latest</button>");
+    expect(initial.html).toContain("The pinned transcript");
+    const text = "From the pinned branch";
+    initial.input.onDraft(text);
+    w.draw().input.onSend();
+    await vi.waitFor(() => expect(w.command).toHaveBeenCalledOnce());
+    const [cmd] = w.command.mock.calls[0];
+    expect(cmd).toMatchObject({ kind: "send", head: "older", text });
+    const pending = w.draw().html;
+    expectQuiet(pending, "");
+    expect(pending).toContain(
+      '<span class="visually-hidden" role="status">Sending…</span>',
+    );
+    if (order === "manual navigation") {
+      expect(f.showLatest).toBeDefined();
+      f.showLatest?.();
+      f.summary = history;
+    }
+    if (order !== "HTTP first") {
+      f.commands = [
+        order === "unmatched" ? crypto.randomUUID() : cmd.commandId,
+      ];
+      const ledger = w.draw().html; // reconcile only after rendering this frame
+      if (order !== "manual navigation") {
+        expectQuiet(ledger, "");
+        expect(ledger).toContain("The pinned transcript");
+        expect(
+          ledger.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
+        ).not.toContain(text);
+      }
+      if (order !== "unmatched") {
+        expect(f.choose.mock.calls).toEqual([[null, undefined]]);
+        const confirmed = w.draw();
+        expectQuiet(
+          confirmed.html,
+          "Message received",
+          order === "manual navigation",
+        );
+        expect(confirmed.input.draft).toBe("");
+      }
+    }
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (order === "unmatched") {
+      const unknown = w.draw();
+      expect(unknown.input).toMatchObject({
+        draft: text,
+        locked: true,
+        canSend: false,
+      });
+      expect(unknown.html).toContain(`<code>${cmd.commandId}</code>`);
+      expect(unknown.html).toContain(">Observe current state</button>");
+      expect(f.choose).not.toHaveBeenCalled();
+      expect(w.command).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(f.choose.mock.calls).toEqual([[null, undefined]]);
+    if (order === "manual navigation") {
+      expect(w.command).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(f.summary).toBeUndefined();
+    const gap = w.draw();
+    expectQuiet(gap.html, "Message received", false);
+    expect(gap.input.draft).toBe("");
+    expect(gap.html).not.toContain(text);
+    expect(gap.html).toContain('<div class="chat-messages"></div>');
+
+    f.leaf = "latest";
+    f.summary = {
+      ...history,
+      status: "running",
+      live: { epoch: w.epoch, commandId: cmd.commandId },
+    };
+    f.turns = [userTurn(cmd.commandId, text, "running")];
+    const latest = w.draw().html;
+    expect(
+      latest.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
+    ).toContain(text);
+    expectQuiet(latest, "Message received");
+    f.summary = { ...history }; // same turn settles; this is not a proposal update
+    f.turns = [userTurn(cmd.commandId, text)];
+    expectQuiet(w.draw().html, "Message received");
+    expectQuiet(w.draw().html, "Message received"); // after the branch effects
+
+    f.choose("older");
+    expectQuiet(w.draw().html, "Message received", false);
+    f.summary = history;
+    f.leaf = "older";
+    f.turns = [oldTurn];
+    expectQuiet(w.draw().html, "Message received");
+    f.hidden = true;
+    expect(w.draw().html).not.toMatch(
+      /ordinary-send-feedback|conversation-feedback/,
+    );
+    f.hidden = false;
+    expectQuiet(w.draw().html, "");
+    expectQuiet(w.draw().html, "");
+    expect(w.command).toHaveBeenCalledOnce();
+  },
+);
+
 it("omits the header on an empty new conversation while keeping feedback mounted, and drops redundant mode/origin notes on existing conversations", () => {
   const w = workspace();
   // Observed empty new conversation: no header bar, no "New conversation"/"Ordinary"
@@ -637,7 +1376,7 @@ it("omits the header on an empty new conversation while keeping feedback mounted
   expect(emptyZh.html).toContain('data-entry="new"');
   expect(emptyZh.html).not.toContain('class="conversation-header"');
   expect(emptyZh.html).not.toContain("新对话");
-  expect(emptyZh.html).toContain('class="conversation-feedback"');
+  expectQuiet(emptyZh.html, "");
   expect(emptyZh.html).toContain('aria-label="普通对话"');
   expect(emptyZh.html).not.toContain(">普通对话<");
 

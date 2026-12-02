@@ -501,6 +501,12 @@
 /* ---- Statusbar (pi .statusbar / .bar-item / .status-item / .status-dot /
  * .working-spin / .status-cwd). Items wrap rather than clip: several are
  * whole recorded statements. ---- */
+.statusbar,
+.status-item,
+.status-cwd {
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+}
 .statusbar {
   position: relative;
   z-index: 50;
@@ -513,9 +519,7 @@
   padding: 1px 4px;
   border-top: 1px solid var(--glass-border);
   background: var(--statusbar-bg, var(--bg-elev));
-  font: 11px var(--mono);
-  /* Keep the connection glyph on the same stable paint surface as its label. */
-  line-height: 1.4;
+  font-family: var(--mono);
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
@@ -541,16 +545,17 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  min-height: 18px;
-  padding: 0 5px;
+  min-height: 20px;
+  padding: 1px 5px;
   border-radius: 3px;
-  color: var(--text-dim);
+  color: var(--workspace-meta-fg);
 }
-.status-item[title]:hover {
+.status-item:where([title]:hover) {
   background: var(--glow-05);
   color: var(--text);
 }
-.status-item.faint {
+.status-item.faint,
+.status-item.is-zero {
   color: var(--text-faint);
 }
 .status-item.warn {
@@ -577,18 +582,10 @@
 .bar-item-duration {
   white-space: nowrap;
 }
-/* An item with no figure yet (pi .is-zero): present, but quiet. */
-.statusbar .status-item.is-zero {
-  color: var(--text-faint);
-}
-.statusbar .status-item.is-zero:hover {
-  opacity: 1;
-}
 /* The connection's round trip (pi .status-latency). */
 .status-latency {
-  font-size: 10.5px;
   white-space: nowrap;
-  color: var(--text-dim);
+  color: var(--workspace-meta-fg);
 }
 .status-latency.mid {
   color: var(--amber-text);
@@ -632,17 +629,16 @@
 .ctx-ring.warn .ctx-ring-fill {
   stroke: var(--red);
 }
-.statusbar .ctx-val {
+.status-ctx .ctx-val {
   color: var(--text);
   font-weight: 500;
 }
-.statusbar .ctx-max {
+.status-ctx .ctx-max {
   color: var(--text-faint);
 }
 .status-sep {
   margin: 0 2px;
   color: var(--text-faint);
-  opacity: 0.6;
   font-weight: 300;
 }
 /* The cache-hit share (pi .cache-pct). */
@@ -700,15 +696,18 @@
 .status-cwd {
   min-width: 0;
   max-width: min(45vw, 320px);
-  min-height: 18px;
-  height: 18px;
+  min-height: 22px;
   gap: 4px;
-  padding: 0 7px;
+  padding: 1px 7px;
   border: 1px solid var(--border-soft);
   border-radius: 4px;
   background: var(--bg-elev);
-  color: var(--text-dim);
-  font-size: 11px;
+  color: var(--workspace-meta-fg);
+}
+button.status-cwd:disabled {
+  opacity: 1;
+  border-style: dashed;
+  color: var(--text-faint);
 }
 .status-cwd:hover:not(:disabled) {
   border-color: var(--accent);
@@ -1291,6 +1290,7 @@
 /* One reserved connection item. Its keyboard disclosure opens over the
  * transcript, never in the flow of either the transcript or the footer. */
 .workspace-connection {
+  font-size: inherit;
   position: relative;
   width: min(20em, 100%);
   min-width: 0;
@@ -1332,4 +1332,5 @@
 }
 .connection-details button {
   margin-top: 6px;
+  font-size: inherit;
 }

@@ -13,10 +13,10 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
 2. Discuss requirements and decisions until nothing that changes the result is left open.
    This is the last time you are asked: what Cadence decides on your behalf is listed in the agreement as its assumptions.
 3. Cadence presents one readable delivery agreement: expected result, high-level technical design, acceptance, decisions, assumptions, setup/check commands, managed dependency links, documents to update and delivery policy.
-   In the browser, use **View current plan** beside the conversation title.
-   The proposal stays in this conversation; you can keep discussing it and reopen it there, including after refresh.
+   In the browser, when the turn you are watching publishes a new plan on the latest branch, the plan opens beside the conversation title and stays open as the reply finishes.
+   Close it to keep discussing the proposal, or reopen it with **View current plan**.
    Open **Technical details** for paths, commands, managed links, the exact binding and agreement.
-   Opening or closing the proposal does not validate or approve it.
+   Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
    After approval the service first runs a readonly route planner against the isolated candidate to split parallel tasks and write scopes, then finishes on its own: it repairs and re-plans, may bring further files of the repository into the write scope (never credentials, keys, `.env`, `.git` or anything outside the repository), and installs dependencies only if the agreement says revisions may.
    If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
    A version-5 agreement can instead require **strict acceptance** (`policy.strictAcceptance: true`): repair and replanning remain authorized, but no deviation or check waiver is allowed, and an exhausted run cannot accept a lesser candidate.
@@ -55,7 +55,9 @@ When an observation reply is lost, ask for status; do not infer that the action 
 ## Restore a saved plan without sending a message
 
 A stopped or restarted execution service does not require another discussion or a model-generated replacement plan.
-**View current plan** shows the conversation's current proposal even when you are reading an older branch; return to the latest branch to validate or approve it.
+Refreshing, reconnecting or returning to the conversation does not automatically open a saved proposal.
+Use **View current plan** beside the conversation title to read it.
+You can also view the current proposal from an older branch; return to the latest branch to validate or approve it.
 Use **Restore execution and validate plan** on the plan card; if the service is already running, **Validate plan again** refreshes its execution context.
 The exact `按计划实施` input follows the same validation path when the service or model binding is not current.
 
@@ -105,13 +107,15 @@ A stale or unavailable observation keeps readable history but cannot establish t
 
 Unsent text and images are not synchronized across devices.
 Text drafts and pending model choices are local to that browser session when storage is available; images remain local to the tab.
+For an ordinary Send, the message appearing in the conversation is the visible confirmation; routine progress and the matching receipt are announced to screen readers without adding a row to the composer.
 A preparation failure keeps the local draft and explains whether preparation was never dispatched, is unconfirmed, or was confirmed before a later wait failed.
 An uncertain final Send keeps its original command identity for observation only: do not send it again merely because its reply was lost.
 
 ## Images in the WebUI
 
 Use **Add images**, paste a screenshot, or drop image files onto the composer.
-Preview and remove images before Send; a message can contain images without text.
+Each selected image has a thumbnail and a remove button, both named for the file for screen readers; opening the thumbnail shows it enlarged with its name.
+A message can contain images without text.
 PNG, JPEG and WebP are supported.
 Cadence imposes no image count or size limit; available browser/host memory and the selected model provider still constrain what can be sent.
 Choose a model whose catalog supports image input.
@@ -161,6 +165,9 @@ Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 After implementation, when both `fast` and `heavy` checks are declared, Cadence converges fast checks and automatic pre-review before sealing the delivery commit (`C0`) and running full checks.
+A review can confirm that the previous counterexamples are fixed and still reject a different case under the same requirement.
+Cadence continues with the new case rather than treating that progress as a failed redesign.
+An unresolved blocker still prevents landing, even if the fast checks passed.
 Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
 No knowledge-maintenance or finish command is required.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.

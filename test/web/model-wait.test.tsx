@@ -55,6 +55,20 @@ vi.mock("react", async (original) => {
         },
       ];
     },
+    useReducer: (
+      reduce: (value: unknown, event: unknown) => unknown,
+      initial: unknown,
+    ) => {
+      const index = hooks.cursor++;
+      hooks.cells[index] ??= { value: initial };
+      const cell = hooks.cells[index];
+      return [
+        cell.value,
+        (event: unknown) => {
+          cell.value = reduce(cell.value, event);
+        },
+      ];
+    },
     useRef: (initial: unknown) => {
       const index = hooks.cursor++;
       hooks.cells[index] ??= { value: { current: initial } };

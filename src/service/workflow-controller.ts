@@ -835,7 +835,7 @@ export class ReviewRepair extends AttemptFailure {
           work: [
             {
               title: "Resolve review blockers",
-              instructions: `${blockers.map(issueText).join("\n\n")}\n\nStarting location hints from review (not a write ceiling; update any related files within the approved candidate scope as needed): ${hints.join(", ")}`,
+              instructions: `${blockers.map(issueText).join("\n\n")}\n\nTrace the shared requirement through its other reachable callers, surfaces or event orders; repair the underlying rule and test distinguishing cases, not just the cited example. Stay within the agreed behavior.\nStarting location hints from review (not a write ceiling; update any related files within the approved candidate scope as needed): ${hints.join(", ")}`,
               writes: candidateWrites,
             },
           ],
@@ -875,7 +875,7 @@ export interface RecoveryPorts {
     failure: AttemptFailure,
   ): Promise<void>;
   /** Called once an entire repair batch completes all work items before re-entering the gate.
-   * `architecturalReplan` is true only when at least one non-promoted `level: "replan"` decision ran. */
+   * `architecturalReplan` excludes widening scope or rerouting at the repair floor. */
   onRepairBatchComplete?(
     level: RecoveryLevel,
     architecturalReplan: boolean,
@@ -950,6 +950,7 @@ class RecoveryKernel {
     decision: RecoveryDecision;
     recorded: number;
     usedDirect: boolean;
+    required: RecoveryLevel;
   }> {
     let required = input.required;
     let objection = input.initialObjection;
@@ -1019,7 +1020,7 @@ class RecoveryKernel {
         continue;
       }
       if (key !== undefined) this.tried.add(key);
-      return { decision, recorded, usedDirect };
+      return { decision, recorded, usedDirect, required };
     }
   }
 }
@@ -1337,7 +1338,10 @@ export class VerificationGate {
           ? maxLevel(repairLevel, decision.level)
           : decision.level;
         const architecturalReplan =
-          decision.level === "replan" && !decision.promoted;
+          decision.level === "replan" &&
+          !decision.promoted &&
+          (resolved.required === "replan" ||
+            (!decision.scope.length && !decision.route));
         repairArchitecturalReplan = inBatch
           ? repairArchitecturalReplan || architecturalReplan
           : architecturalReplan;

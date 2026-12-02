@@ -224,6 +224,29 @@ it("selects file stems excluding extensions on rename, builds free breadcrumbs a
   });
 });
 
+it("file-list errors and bounded listings use the right inspector's auxiliary reading role", () => {
+  const html = renderToStaticMarkup(
+    <FilesPanel
+      cwd="/project"
+      onReference={() => {}}
+      initialError="Unavailable"
+      initialListing={{
+        path: "",
+        absPath: "/project",
+        parent: null,
+        entries: [],
+        limited: true,
+      }}
+    />,
+  );
+  expect(html).toContain(
+    '<p class="inspector-note" role="alert">Unavailable</p>',
+  );
+  expect(html).toContain(
+    '<p class="inspector-note">Bounded listing; narrow the directory to see more.</p>',
+  );
+});
+
 it("hides dotfiles by default in FilesPanel and renders image, binary, and editable text previews", () => {
   const html = renderToStaticMarkup(
     <LocaleProvider initial="zh">

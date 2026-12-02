@@ -1121,6 +1121,38 @@ it("AssignmentRunner skips redundant continueWork after repairing a postCheck fa
   ]);
 });
 
+it("an explicit replan to widen scope is not an architectural attempt unless the owner required one", async () => {
+  for (const floor of ["repair", "replan"] as const) {
+    const batch = vi.fn();
+    const f = fixture({
+      diagnose: async () => ({
+        ...decision("Need a test fixture"),
+        level: "replan",
+        scope: ["test/fixture.ts"],
+        work: [
+          {
+            title: "Repair fixture",
+            instructions: "Assert missing case",
+            writes: ["test/fixture.ts"],
+          },
+        ],
+      }),
+      onRepairBatchComplete: batch,
+    });
+    let runs = 0;
+    await f.controller.verify("verification", async () => {
+      if (++runs === 1)
+        throw new AttemptFailure(
+          "Review rejected",
+          ["review-1"],
+          "review:F01",
+          floor,
+        );
+    });
+    expect(batch).toHaveBeenCalledExactlyOnceWith("replan", floor === "replan");
+  }
+});
+
 it("VerificationGate calls onRepairBatchComplete only after every work item in a multi-item batch completes", async () => {
   const completedBatches: [RecoveryLevel, boolean][] = [];
   let executed = 0;

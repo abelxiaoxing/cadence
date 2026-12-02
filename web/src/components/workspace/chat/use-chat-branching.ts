@@ -54,7 +54,8 @@ export function useChatBranching({
   textarea,
   clearError,
   refuse,
-  onResetForBranch,
+  onUserNavigation,
+  retireBranchControls,
   acts,
   onBranches,
 }: {
@@ -79,7 +80,8 @@ export function useChatBranching({
   textarea: RefObject<HTMLTextAreaElement | null>;
   clearError(): void;
   refuse(text: string): void;
-  onResetForBranch(): void;
+  onUserNavigation(): void;
+  retireBranchControls(): void;
   acts: ChatActsRef;
   onBranches?(view: BranchesView): void;
 }) {
@@ -168,13 +170,17 @@ export function useChatBranching({
   // was set on, so it is released and the draft set aside for it comes back.
   // `first` is the oldest turn to show at once, for a branch entered at one of
   // its messages.
-  const chooseBranch = (leaf: string | null, first?: number) => {
-    onResetForBranch();
-    releaseAnchor();
-    if (leaf !== (conversation.pinned ? conversation.leaf : null))
-      retireTraceChoices();
+  const selectedView = conversation.pinned ? conversation.leaf : null;
+  const readBranch = (leaf: string | null, first?: number) => {
+    if (leaf !== selectedView) retireTraceChoices();
     conversation.choose(leaf, first);
     rememberBranch(id, leaf);
+  };
+  const chooseBranch = (leaf: string | null, first?: number) => {
+    onUserNavigation();
+    retireBranchControls();
+    releaseAnchor();
+    readBranch(leaf, first);
   };
 
   // An anchor may move only while nothing of this conversation is in flight.
@@ -221,8 +227,17 @@ export function useChatBranching({
 
   acts.current = {
     chooseBranch,
-    followAnchor() {
-      if (sendAnchor.current()) chooseBranch(null);
+    followSend({ anchorTurn, follow, view }) {
+      const held = sendAnchor.current();
+      const originalAnchor = !!held && held.turnId === anchorTurn;
+      if (originalAnchor) releaseAnchor();
+      if (
+        follow &&
+        (view === undefined ? originalAnchor : view === selectedView)
+      ) {
+        retireBranchControls();
+        readBranch(null);
+      }
     },
     show,
     stepVersion,

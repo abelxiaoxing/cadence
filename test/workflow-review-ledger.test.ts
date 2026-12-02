@@ -98,6 +98,113 @@ it("ReviewLedger counts once per family per round, resists slug renaming, and re
   expect(r3.exhaustedFamilies).toEqual([]);
 });
 
+it("all prior cases need independent closure on a different candidate; omission, contradiction and recycled IDs earn no progress", () => {
+  for (const [candidate, refs, nextId, advances] of [
+    ["c2", ["F01/header", "F01/receipt"], "sidebar", true],
+    ["c2", ["F02/header", "F01/receipt"], "sidebar", false],
+    ["c2", ["F01/header"], "sidebar", false],
+    ["c2", ["F01/header", "F01/receipt"], "receipt", false],
+    ["c1", ["F01/header", "F01/receipt"], "sidebar", false],
+  ] as const) {
+    const ledger = new ReviewLedger();
+    ledger.recordReview({
+      approved: false,
+      candidate: "initial",
+      reviewStep: "initial",
+      blockers: [issue("header")],
+    });
+    ledger.recordReview({
+      approved: false,
+      candidate: "c0",
+      reviewStep: "r0",
+      blockers: [
+        issue("header", { family: "F01" }),
+        issue("receipt", { family: "F01" }),
+      ],
+    });
+    ledger.markRepaired(["F01"], true);
+    ledger.recordReview({
+      approved: false,
+      candidate: "c1",
+      reviewStep: "r1",
+      blockers: [
+        issue("header", { family: "F01" }),
+        issue("receipt", { family: "F01" }),
+      ],
+    });
+    ledger.markRepaired(["F01"], true);
+    const result = ledger.recordReview({
+      approved: false,
+      candidate,
+      reviewStep: "r2",
+      blockers: [issue(nextId, { family: "F01" })],
+      verifiedCases: refs.map((ref) => ({
+        ref,
+        evidence: `Checked ${ref} in the candidate's rendered output`,
+      })),
+    });
+    expect(result.exhaustedFamilies).toEqual(advances ? [] : ["F01"]);
+    expect(result.repairKeys).toEqual(advances ? ["F01@4"] : ["F01"]);
+    expect(ledger.snapshot().families[0].status).toBe("open");
+    if (advances)
+      expect(ledger.snapshot().families[0].openCases.map((c) => c.id)).toEqual([
+        "sidebar",
+      ]);
+  }
+});
+
+it("a case discovered halfway through two redesigns did not fail both", () => {
+  const ledger = new ReviewLedger();
+  const reject = (round: number, ids: string[], fixed: string[] = []) =>
+    ledger.recordReview({
+      approved: false,
+      reviewStep: `r${round}`,
+      candidate: `c${round}`,
+      blockers: ids.map((id) => issue(id, { family: round ? "F01" : "new" })),
+      verifiedCases: fixed.map((id) => ({
+        ref: `F01/${id}`,
+        evidence: `a.ts now satisfies ${id}`,
+      })),
+    });
+  reject(0, ["old"]);
+  ledger.markRepaired(["F01"], true);
+  reject(1, ["old", "later"]);
+  ledger.markRepaired(["F01"], true);
+  expect(reject(2, ["later"], ["old"]).exhaustedFamilies).toEqual([]);
+  expect(ledger.snapshot().families[0].replanRoutes).toBe(1);
+  ledger.markRepaired(["F01"], true);
+  expect(reject(3, ["later"]).exhaustedFamilies).toEqual(["F01"]);
+});
+
+it("an architectural escalation for one family is not charged to a newly discovered sibling", () => {
+  const ledger = new ReviewLedger();
+  const reject = (n: number, sibling = false) =>
+    ledger.recordReview({
+      approved: false,
+      candidate: `c${n}`,
+      reviewStep: `r${n}`,
+      blockers: [
+        issue("send", { family: n ? "F01" : "new" }),
+        ...(sibling ? [issue("menu", { family: "new" })] : []),
+      ],
+    });
+  reject(0);
+  ledger.markRepaired(["F01"]);
+  reject(1);
+  ledger.markRepaired(["F01"]);
+  const r = reject(2, true);
+  expect(r.escalateFamilies).toEqual(["F01"]);
+  ledger.markRepaired(r.hitFamilies, true);
+  expect(
+    ledger
+      .snapshot()
+      .families.map((f) => [f.repairedSinceReview, f.replanRoutes]),
+  ).toEqual([
+    [true, 1],
+    [true, 0],
+  ]);
+});
+
 it("ReviewLedger never silently closes omitted open families and escalates immediately on reopen", () => {
   const ledger = new ReviewLedger();
   ledger.recordReview({

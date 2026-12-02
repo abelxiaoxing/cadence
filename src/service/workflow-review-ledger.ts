@@ -2,6 +2,7 @@
  * Counts unclosed rounds per behavior family (not per arbitrary issue slug),
  * never silently closes omitted families, and escalates to architectural replan
  * when a behavior family fails to close twice after targeted repair or reopens. */
+import type { VerifiedCase } from "../review-cases.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import { issueText, type ReviewIssue } from "./workflow-report.ts";
@@ -18,13 +19,19 @@ export interface ReviewFamily {
   /** Observable closing condition. */
   verify: string;
   status: "open" | "verified" | "reopened";
-  /** Independent reviews after a targeted repair for this family that still found it unclosed. */
+  /** Independent rejections after targeted repair without verified case turnover. */
   unresolvedAfterRepair: number;
   /** True once a targeted repair for this family ran since the last review. */
   repairedSinceReview: boolean;
-  /** Count of distinct architectural replan routes tried for this family. */
+  /** Architectural routes tried for this family's current repair sequence. */
   replanRoutes: number;
-  /** Latest candidate OID observed for this family. */
+  /** Most recent round that replaced a verified set of cases with distinct open ones. */
+  progressRound: number;
+  /** Concrete obligations survive omission. Full closure evidence lives in the review step. */
+  openCases: (Pick<ReviewIssue, "id" | "evidence" | "verify"> & {
+    replanRoutes: number;
+  })[];
+  /** Latest candidate OID (or checked source digest for a working copy). */
   lastCandidate: string | null;
   lastReviewStep: string;
   /** Historical issue IDs bound to this family (supports 4-field legacy review replies). */
@@ -42,6 +49,8 @@ export interface ReviewLedgerSnapshot {
 export interface ReviewRoundOutcome {
   /** Unique owner-assigned family IDs hit by this review's blocking issues. */
   hitFamilies: string[];
+  /** Recovery fingerprints advance only on independently established case turnover. */
+  repairKeys: string[];
   /** Families newly allocated in this round. */
   createdFamilies: string[];
   /** Families that require Architectural Replan escalation (unresolved >= 2 or reopened). */
@@ -53,6 +62,63 @@ export interface ReviewRoundOutcome {
 }
 
 const FAMILY_ID = /^F[0-9]{2,4}$/u;
+const needsReplan = (f: ReviewFamily) =>
+  f.status === "reopened" || f.unresolvedAfterRepair >= 2;
+
+/** Reconcile concrete obligations before counting an independent rejection. A change
+ * of slug cannot establish progress; the reviewer must account for every prior case. */
+function updateCases(
+  fam: ReviewFamily,
+  blockers: readonly (string | ReviewIssue)[],
+  verified: ReadonlySet<string>,
+  candidate: string | null,
+): boolean {
+  const prior = fam.openCases;
+  const current = blockers.filter(
+    (b): b is ReviewIssue => typeof b !== "string",
+  );
+  const canVerify =
+    fam.repairedSinceReview && !!candidate && candidate !== fam.lastCandidate;
+  const remaining = prior.filter(
+    (c) =>
+      !canVerify ||
+      !verified.has(`${fam.id}/${c.id}`) ||
+      current.some((b) => b.id === c.id),
+  );
+  const progressed =
+    prior.length > 0 &&
+    !remaining.length &&
+    current.length === blockers.length &&
+    current.every(
+      (b) =>
+        !fam.issueIds.includes(b.id) &&
+        !prior.some((c) => c.evidence === b.evidence),
+    );
+  const open = new Map(remaining.map((c) => [c.id, c]));
+  for (const { id, evidence, verify } of current) {
+    // A surviving case keeps its own attempts, not the attempts paid for a
+    // different one. Reopening a known case (or simply relabeling identical
+    // evidence) is not a way to discard the family's outstanding route debt.
+    const replanRoutes =
+      open.get(id)?.replanRoutes ??
+      (fam.issueIds.includes(id) ||
+      prior.some((c) => c.evidence === evidence) ||
+      fam.status === "verified"
+        ? fam.replanRoutes
+        : 0);
+    open.set(id, { id, evidence, verify, replanRoutes });
+    if (!fam.issueIds.includes(id)) fam.issueIds.push(id);
+    fam.counterexample = evidence;
+    fam.verify = verify;
+  }
+  fam.openCases = [...open.values()];
+  if (current.length)
+    fam.replanRoutes = fam.openCases.reduce(
+      (n, c) => Math.max(n, c.replanRoutes),
+      0,
+    );
+  return progressed;
+}
 
 export class ReviewLedger {
   private round = 0;
@@ -68,6 +134,7 @@ export class ReviewLedger {
       families: [...this.families.values()].map((f) => ({
         ...f,
         issueIds: [...f.issueIds],
+        openCases: f.openCases.map((c) => ({ ...c })),
       })),
       auditSources: [...this.auditSources].sort(),
     };
@@ -86,11 +153,13 @@ export class ReviewLedger {
     approved: boolean;
     blockers: readonly (string | ReviewIssue)[];
     closedFamilies?: readonly string[];
+    verifiedCases?: readonly VerifiedCase[];
     candidate: string | null;
     reviewStep: string;
   }): ReviewRoundOutcome {
     this.round++;
-    const hit = new Set<string>();
+    const findings = new Map<ReviewFamily, (string | ReviewIssue)[]>();
+    const verified = new Set(input.verifiedCases?.map((c) => c.ref));
     const created: string[] = [];
     const createdThisRoundBySource = new Map<string, number>();
 
@@ -102,19 +171,22 @@ export class ReviewLedger {
         created,
         createdThisRoundBySource,
       );
-      hit.add(fam.id);
+      const group = findings.get(fam) ?? [];
+      group.push(blocker);
+      findings.set(fam, group);
     }
 
     const escalateFamilies: string[] = [];
     const exhaustedFamilies: string[] = [];
     const hitSources = new Set<string>();
 
-    for (const id of hit) {
-      const fam = this.families.get(id);
-      if (!fam) continue;
+    for (const [fam, blockers] of findings) {
       hitSources.add(fam.source);
-      const wasVerified = fam.status === "verified";
-      if (wasVerified) {
+      if (updateCases(fam, blockers, verified, input.candidate)) {
+        fam.progressRound = this.round;
+        fam.unresolvedAfterRepair = 0;
+        fam.status = "open";
+      } else if (fam.status === "verified") {
         fam.status = "reopened";
         fam.unresolvedAfterRepair++;
       } else if (fam.repairedSinceReview) {
@@ -123,8 +195,7 @@ export class ReviewLedger {
       fam.repairedSinceReview = false;
       fam.lastCandidate = input.candidate;
       fam.lastReviewStep = input.reviewStep;
-      if (fam.status === "reopened" || fam.unresolvedAfterRepair >= 2)
-        escalateFamilies.push(fam.id);
+      if (needsReplan(fam)) escalateFamilies.push(fam.id);
       if (fam.replanRoutes >= 2 && fam.unresolvedAfterRepair >= 2)
         exhaustedFamilies.push(fam.id);
     }
@@ -132,9 +203,10 @@ export class ReviewLedger {
     // Close only families explicitly verified by the reviewer (or all open on approval).
     const closedSet = new Set(input.closedFamilies ?? []);
     for (const fam of this.families.values()) {
-      if (hit.has(fam.id) || fam.status === "verified") continue;
+      if (findings.has(fam) || fam.status === "verified") continue;
       if (input.approved || closedSet.has(fam.id)) {
         fam.status = "verified";
+        fam.openCases = [];
         fam.repairedSinceReview = false;
         fam.lastCandidate = input.candidate;
         fam.lastReviewStep = input.reviewStep;
@@ -164,7 +236,10 @@ export class ReviewLedger {
     }
 
     return {
-      hitFamilies: [...hit].sort(),
+      hitFamilies: [...findings.keys()].map((f) => f.id).sort(),
+      repairKeys: [...findings.keys()]
+        .map((f) => (f.progressRound ? `${f.id}@${f.progressRound}` : f.id))
+        .sort(),
       createdFamilies: created,
       escalateFamilies: escalateFamilies.sort(),
       exhaustedFamilies: exhaustedFamilies.sort(),
@@ -180,11 +255,23 @@ export class ReviewLedger {
     familyIds: readonly string[],
     architecturalReplan = false,
   ): void {
+    const escalated = familyIds.filter((id) => {
+      const f = this.families.get(id);
+      return f && needsReplan(f);
+    });
     for (const id of new Set(familyIds)) {
       const fam = this.families.get(id);
       if (!fam) continue;
       fam.repairedSinceReview = true;
-      if (architecturalReplan) fam.replanRoutes++;
+      // A newly found sibling addressed in the same batch received a repair,
+      // not the architectural escalation requested for a different family.
+      if (
+        architecturalReplan &&
+        (!escalated.length || escalated.includes(id))
+      ) {
+        fam.replanRoutes++;
+        for (const c of fam.openCases) c.replanRoutes++;
+      }
     }
   }
 
@@ -199,22 +286,12 @@ export class ReviewLedger {
       const requested = blocker.family?.trim();
       if (requested && FAMILY_ID.test(requested)) {
         const existing = this.families.get(requested);
-        if (existing) {
-          existing.counterexample = blocker.evidence;
-          existing.verify = blocker.verify;
-          if (!existing.issueIds.includes(blocker.id))
-            existing.issueIds.push(blocker.id);
-          return existing;
-        }
+        if (existing) return existing;
       }
       if (!requested || requested !== "new") {
         // Legacy 4-field issue (no family field): match existing family by issue ID.
         for (const fam of this.families.values()) {
-          if (fam.issueIds.includes(blocker.id)) {
-            fam.counterexample = blocker.evidence;
-            fam.verify = blocker.verify;
-            return fam;
-          }
+          if (fam.issueIds.includes(blocker.id)) return fam;
         }
       }
       const id = `F${String(this.nextId++).padStart(2, "0")}`;
@@ -233,7 +310,9 @@ export class ReviewLedger {
         replanRoutes: 0,
         lastCandidate: candidate,
         lastReviewStep: reviewStep,
-        issueIds: [blocker.id],
+        issueIds: [],
+        openCases: [],
+        progressRound: 0,
       };
       this.families.set(id, fam);
       created.push(id);
@@ -259,6 +338,8 @@ export class ReviewLedger {
       lastCandidate: candidate,
       lastReviewStep: reviewStep,
       issueIds: [],
+      openCases: [],
+      progressRound: 0,
     };
     this.families.set(id, fam);
     created.push(id);
@@ -268,15 +349,34 @@ export class ReviewLedger {
   /** Concise ledger context supplied to the independent Reviewer on every round. */
   briefForReview(secrets: readonly string[], maxBytes = 4096): string {
     if (!this.families.size) return "";
-    const lines = [...this.families.values()].map(
+    const open = this.openFamilies();
+    const index = open.map(
       (f) =>
-        `- ${f.id} [${f.status}; source: ${f.source}; unresolved-after-repair: ${f.unresolvedAfterRepair}; replan-routes: ${f.replanRoutes}]: ${f.summary}\n  Counterexample: ${f.counterexample}\n  Closing condition: ${f.verify}`,
+        `${f.id} (${f.source}): ${f.openCases.map((c) => `${f.id}/${c.id}`).join(", ") || f.summary}`,
     );
+    const perCase = Math.max(
+      96,
+      Math.floor(
+        maxBytes /
+          (2 + open.reduce((n, f) => n + Math.max(1, f.openCases.length), 0)),
+      ),
+    );
+    const details = open.flatMap((f) =>
+      f.openCases.length
+        ? f.openCases.map(
+            (c) =>
+              `${f.id}/${c.id}: ${diagnosticText(`${c.verify} — ${c.evidence}`, perCase, secrets)}`,
+          )
+        : [`${f.id}: ${f.counterexample}`],
+    );
+    const closed = [...this.families.values()]
+      .filter((f) => f.status === "verified")
+      .map((f) => `${f.id}: ${f.summary}`);
     const audit = this.auditSources.size
       ? `\nClassification audit required for acceptance source(s): ${[...this.auditSources].join(", ")}. Check whether distinct families under this source share one root behavioral invariant; cite existing family IDs rather than creating duplicates, and only use "new" for genuinely distinct behavior.`
       : "";
     return diagnosticText(
-      `Behavior-family review ledger (reuse an existing family ID like "F01" when a finding belongs to that behavior family; use "new" with familySummary only for a distinct behavior; list any previously open family IDs confirmed closed on this candidate in closedFamilies; omitting an open family does NOT close it):\n${lines.join("\n")}${audit}`,
+      `Behavior-family review ledger. Open cases (omission is not closure):\n${index.join("\n")}${audit}\nClosing conditions and prior evidence:\n${details.join("\n")}\nVerified families (reuse if regressed): ${closed.join("; ") || "none"}`,
       maxBytes,
       secrets,
     );
@@ -304,10 +404,10 @@ export class ReviewLedger {
       : "";
     const guidance = exhausted.length
       ? `\nTwo genuinely distinct architectural replan routes already failed for ${exhausted.map((f) => f.id).join(", ")}. Do NOT propose another minor patch of the same architecture. Only propose level "deviate" if concrete evidence proves the acceptance item is objectively impossible as written (never merely because attempts ran out); otherwise return action "blocked" (or end honestly) so the candidate is retained unmerged.`
-      : `\nARCHITECTURAL REPLAN REQUIRED (local patching failed to close these behavior families). Name: (1) the shared false assumption across failed patches, (2) a genuinely distinct alternative architecture/behavior matrix, (3) obsolete or tangled branches to delete, and (4) the minimal discriminating test that separates old and new designs.`;
+      : `\nARCHITECTURAL REPLAN REQUIRED (local patching failed to close these behavior families). Name: (1) the shared false assumption across failed patches, (2) a genuinely distinct alternative architecture/behavior matrix, (3) obsolete or tangled branches to delete, and (4) the minimal discriminating test that separates old and new designs. Enumerate reachable sibling surfaces or event orderings under the same acceptance item, not just the latest reported example; test the shared invariant and its negative controls.`;
     return diagnosticText(
       sanitizeText(
-        `Unconverged behavior families:\n${lines.join("\n")}${churn}${guidance}`,
+        `Unconverged behavior families:${guidance}${churn}\n${lines.join("\n")}`,
         secrets,
       ),
       4096,

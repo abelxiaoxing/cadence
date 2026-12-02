@@ -15,6 +15,12 @@ import {
   createResearchTools,
   RESEARCH_INSTRUCTIONS,
 } from "./research-tools.ts";
+import {
+  CASE_EVIDENCE_BYTES,
+  CASE_LIMIT,
+  CASE_REF,
+  verifiedCases,
+} from "./review-cases.ts";
 import { ROUTE_INPUT_BYTES } from "./route-session.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
@@ -343,8 +349,9 @@ export const SUBMISSION_LIMITS = Object.freeze({
   reviewBytes: 32768,
 });
 
+const TASK_ID_PATTERN = /^[a-z][a-z0-9-]{0,47}$/u;
 const ID = Type.String({
-  pattern: "^[a-z][a-z0-9-]{0,47}$",
+  pattern: TASK_ID_PATTERN.source,
   description:
     "Assignment ID and worktree name: lowercase letters, digits and hyphens, starting with a letter, at most 48 characters.",
 });
@@ -672,7 +679,11 @@ export const REVIEW_PARAMETERS = Type.Object(
       Type.Array(
         Type.Object(
           {
-            id: ID,
+            id: Type.String({
+              pattern: TASK_ID_PATTERN.source,
+              description:
+                "Stable ID of this concrete counterexample. Reuse it if it still fails; use a fresh ID for a genuinely different condition.",
+            }),
             source: Type.Optional(
               Type.String({
                 minLength: 1,
@@ -718,6 +729,25 @@ export const REVIEW_PARAMETERS = Type.Object(
           maxItems: SUBMISSION_LIMITS.reviewIssues,
           description:
             "Blocking agreement violations only. Required and non-empty with unique ids when approved is false; must be empty when approved is true.",
+        },
+      ),
+    ),
+    verifiedCases: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            ref: Type.String({ pattern: CASE_REF.source }),
+            evidence: text(
+              CASE_EVIDENCE_BYTES,
+              "Current file/symbol or regression assertion proving this specific prior case now passes.",
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          maxItems: CASE_LIMIT,
+          description:
+            "Prior cases independently verified fixed on this candidate, including when other cases in that family still block.",
         },
       ),
     ),
@@ -795,7 +825,6 @@ const serialize = (
   return text;
 };
 
-const TASK_ID_PATTERN = /^[a-z][a-z0-9-]{0,47}$/u;
 const INVESTIGATION_PATTERN =
   /^(?:research-[0-9]{1,4}-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
@@ -1087,6 +1116,7 @@ export function prepareReviewArguments(input: unknown): unknown {
   if (!isRecord(input)) return input;
   const out = omitNullishKeys(input, [
     "blockingIssues",
+    "verifiedCases",
     "closedFamilies",
     "pendingBrowser",
   ]);
@@ -1125,6 +1155,7 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
     "approved",
     "summary",
     "blockingIssues",
+    "verifiedCases",
     "closedFamilies",
     "pendingBrowser",
   ]);
@@ -1233,6 +1264,14 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
       "review.blockingIssues",
       "must list at least one concrete blocking issue when approved is false; set approved to true if no blocking issue remains",
     );
+  const verified = verifiedCases(normalized.verifiedCases);
+  for (const [index, { ref }] of (verified ?? []).entries()) {
+    if (blockingIssues.some((issue) => `${issue.family}/${issue.id}` === ref))
+      throw shapeError(
+        `review.verifiedCases[${index}].ref`,
+        "a case that still blocks cannot be verified fixed",
+      );
+  }
   let closedFamilies: string[] | undefined;
   if (normalized.closedFamilies !== undefined) {
     if (!Array.isArray(normalized.closedFamilies))
@@ -1276,6 +1315,7 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
     approved: normalized.approved,
     summary: normalized.summary,
     blockingIssues,
+    ...(verified?.length ? { verifiedCases: verified } : {}),
     ...(closedFamilies !== undefined ? { closedFamilies } : {}),
     ...(pendingBrowser !== undefined ? { pendingBrowser } : {}),
   };

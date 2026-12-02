@@ -80,8 +80,8 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--tool-success) 14%, transparent);
-  color: var(--tool-success);
-  font-size: 10.5px;
+  color: var(--green);
+  font-size: var(--workspace-meta-size);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
@@ -122,9 +122,7 @@
 .lp-time-count {
   margin-inline-start: auto;
   font-family: var(--mono);
-  font-size: 10px;
   font-variant-numeric: tabular-nums;
-  opacity: 0.8;
 }
 @media (pointer: coarse) {
   .lp-time-toggle {

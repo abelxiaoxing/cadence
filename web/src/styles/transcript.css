@@ -249,10 +249,22 @@
   border-top: 1px solid var(--border-soft);
 }
 
-.toolcall-name {
+/* Raw arguments, output and the folded command share a reading size. Set it
+   on the code element itself, not its parent (inline code normally shrinks). */
+.toolcall-name,
+.toolcall-path,
+.termline code,
+.toolcall-args pre,
+.toolcall-output pre,
+.file-diff-card {
   font-family: var(--mono);
+  font-size: var(--workspace-item-size);
+  line-height: 1.5;
+  color: var(--workspace-item-fg);
+}
+
+.toolcall-name {
   font-weight: 600;
-  color: var(--text);
 }
 
 .toolcall-status {
@@ -334,8 +346,6 @@
   border-radius: 6px;
   background: var(--bg-elev);
   overflow: hidden;
-  font-family: var(--mono);
-  font-size: 12px;
   min-width: 0;
   max-width: 100%;
 }
@@ -355,7 +365,6 @@
 
 .file-diff-path {
   font-weight: 600;
-  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -365,8 +374,8 @@
   padding: 1px 5px;
   border-radius: 3px;
   background: var(--bg-elev3);
-  color: var(--text-dim);
-  font-size: 10px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
   text-transform: uppercase;
   flex-shrink: 0;
 }
@@ -375,7 +384,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   flex-shrink: 0;
 }
 
@@ -449,7 +458,7 @@
 .diff-hunk-header {
   padding: 0;
   background: var(--accent-soft);
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
   font-weight: 600;
   user-select: none;
   position: sticky;
@@ -485,8 +494,8 @@
 .diff-empty-tip {
   padding: 16px;
   text-align: center;
-  color: var(--text-faint);
-  font-size: 12px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
 }
 
 .chead {
@@ -946,9 +955,6 @@ div.chead[role="button"]:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--code-text);
 }
 
 .toolcall-timeout {
@@ -1030,11 +1036,6 @@ div.chead[role="button"]:focus-visible,
   border: 1px solid var(--code-border, var(--border-soft));
   border-radius: 6px;
   padding: var(--code-pad, 8px 10px);
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--code-text);
-
   white-space: pre;
   word-break: normal;
 }
@@ -1445,8 +1446,6 @@ div.chead[role="button"]:focus-visible,
   flex: 0 1 auto;
   min-width: 5ch;
   max-width: none;
-  font-family: var(--mono);
-  font-weight: 600;
 }
 .toolcall.err {
   border-color: color-mix(in srgb, var(--red) 45%, transparent);
@@ -1459,9 +1458,9 @@ div.chead[role="button"]:focus-visible,
   padding: 1px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--workspace-meta-size);
   line-height: 1.5;
-  color: var(--text-faint);
+  color: var(--workspace-meta-fg);
   white-space: nowrap;
 }
 .toolcall-badge.ok {
@@ -1486,16 +1485,24 @@ div.chead[role="button"]:focus-visible,
 }
 .toolcall-body > p {
   margin: 8px 0 4px;
-  font-size: 12px;
-  color: var(--text-dim);
+}
+.toolcall-body > p,
+.thinking-body > :is(.inspector-note, .banner-notice) {
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+}
+.toolcall-body > p:not(.banner-notice),
+.thinking-body > .inspector-note {
+  color: var(--workspace-meta-fg);
 }
 .toolcall-output-label {
   text-transform: uppercase;
   letter-spacing: 0.6px;
   margin-bottom: 4px;
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
   font-weight: 600;
-  color: var(--text-faint);
+  color: var(--workspace-meta-fg);
 }
 
 /* ---- Retained field / content reader ---- */
@@ -1754,6 +1761,20 @@ div.chead[role="button"]:focus-visible,
 .chat-messages > .empty-state {
   min-height: 40vh;
 }
+.chat-messages-wrap .inspector-note,
+.chat-messages-wrap .banner-notice,
+.chat-messages-wrap .transcript-note {
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+}
+.chat-messages-wrap .inspector-note,
+.chat-messages-wrap .transcript-note {
+  color: var(--workspace-meta-fg);
+}
+.transcript-note > code,
+.transcript-note > button {
+  font-size: inherit;
+}
 .chat-earlier,
 .chat-reading {
   min-height: 24px;
@@ -1778,7 +1799,7 @@ div.chead[role="button"]:focus-visible,
 }
 .chat-turn .msg-meta {
   align-items: center;
-  min-height: 20px;
+  min-height: 22px;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -1789,21 +1810,26 @@ div.chead[role="button"]:focus-visible,
 .chat-turn .msg-assistant .msg-role {
   letter-spacing: 0.13em;
 }
+.chat-turn .msg-role,
+.chat-turn .msg-time,
+.msg-model,
+.msg-context {
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+}
 .chat-turn .msg-time {
   font-family: inherit;
-  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .msg-model {
   min-width: 0;
-  min-height: 0;
+  min-height: 22px;
   padding: 0 3px;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--text-faint);
   font-family: var(--mono);
-  font-size: 11px;
   overflow-wrap: anywhere;
   text-align: left;
 }
@@ -1814,8 +1840,35 @@ div.chead[role="button"]:focus-visible,
 }
 .msg-context {
   margin: 0 0 6px;
-  color: var(--text-faint);
-  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.msg-context code {
+  font-size: inherit;
+}
+/* StepText wraps both the user's Markdown and the assistant's streamed
+   segments here. Size their prose root, not the byline, code or trace rows. */
+.chat-turn .msg-text-main > .md,
+.chat-attempt-text {
+  color: var(--workspace-prose-fg);
+  font-size: var(--workspace-prose-size);
+}
+.chat-turn .msg-text-main blockquote {
+  color: var(--workspace-prose-fg);
+}
+.chat-turn .msg-text-main a[href] {
+  color: var(--workspace-link-fg);
+}
+.chat-turn .msg-text-main h1 {
+  font-size: 1.375em;
+}
+.chat-turn .msg-text-main h2 {
+  font-size: 1.1875em;
+}
+.chat-turn .msg-text-main h3 {
+  font-size: 1.0625em;
+}
+.chat-turn .msg-text-main h4 {
+  font-size: 1em;
 }
 .chat-turn .msg-text {
   margin-top: 0;
@@ -1899,17 +1952,19 @@ div.chead[role="button"]:focus-visible,
 .chat-turn .toolcall-path {
   min-width: 0;
   padding: 0;
-  color: var(--text-dim);
 }
 .chat-turn .toolcall-status {
   width: 14px;
 }
 .chat-turn .thinking-label {
-  color: var(--text-dim);
+  font-size: var(--workspace-meta-size);
+  color: var(--workspace-meta-fg);
   font-weight: 600;
 }
-.chat-turn .trace-note :is(.thinking-icon, .thinking-label) {
+.chat-turn .trace-note .thinking-icon {
   color: var(--text-faint);
+}
+.chat-turn .trace-note .thinking-label {
   font-weight: 400;
 }
 /* The 20px optical slot sits in the middle of a 32px head. Stop the
@@ -1990,9 +2045,6 @@ div.chead[role="button"]:focus-visible,
 }
 .toolcall-args pre {
   margin: 0;
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--text-dim);
   overflow: auto;
   max-height: 200px;
   background: var(--code-bg);
@@ -2020,9 +2072,9 @@ div.chead[role="button"]:focus-visible,
   align-items: center;
   gap: 4px;
   margin-left: auto;
-  color: var(--text-faint);
+  color: var(--workspace-meta-fg);
   font-family: var(--sans);
-  font-size: 11px;
+  font-size: var(--workspace-meta-size);
 }
 .file-diff-card.is-err {
   border-color: color-mix(in srgb, var(--red) 45%, transparent);
@@ -2034,9 +2086,9 @@ div.chead[role="button"]:focus-visible,
   margin: 0;
   padding: 6px 10px;
   border-top: 1px solid var(--border-soft);
-  color: var(--text-dim);
+  color: var(--workspace-meta-fg);
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
 }
 .termline {
   display: flex;
@@ -2046,8 +2098,6 @@ div.chead[role="button"]:focus-visible,
   border: 1px solid var(--code-border, var(--border-soft));
   border-radius: 6px;
   background: var(--code-bg);
-  font-family: var(--mono);
-  font-size: 12.5px;
 }
 .termline-icon {
   flex-shrink: 0;
@@ -2065,7 +2115,7 @@ div.chead[role="button"]:focus-visible,
   gap: 8px;
   margin: 8px 0 0 4px;
   color: var(--accent-text);
-  font-size: 12.5px;
+  font-size: var(--workspace-meta-size);
 }
 /* Keep the user's actions below its bubble; the reply owns one compact
    toolbar at the end of its byline. A named branch action may wrap with it. */
@@ -2108,17 +2158,23 @@ div.chead[role="button"]:focus-visible,
   padding: 0 8px;
   font-size: 11.5px;
 }
+.msg-omitted,
+.chat-turn-notice,
+.chat-turn-retry {
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+}
+.chat-turn .ep-state,
+.chat-attempt .ep-state {
+  font-size: var(--workspace-meta-size);
+}
 .msg-omitted {
   margin: 6px 0 0 2px;
-  color: var(--text-faint);
-  font-size: 12px;
 }
 .chat-turn-notice {
   margin: 0 0 12px;
   padding-left: 10px;
   border-left: 2px solid var(--amber);
-  color: var(--text-dim);
-  font-size: 12.5px;
   white-space: pre-line;
 }
 @keyframes optical-breath {
@@ -2184,8 +2240,8 @@ div.chead[role="button"]:focus-visible,
   margin-left: 4px;
   border: 1px solid var(--border-soft);
   border-radius: 999px;
-  color: var(--text-dim);
-  font-size: 11px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
   font-variant-numeric: tabular-nums;
 }
 .msg-version-count {
@@ -2301,10 +2357,10 @@ div.chead[role="button"]:focus-visible,
   flex: 1;
   min-width: 0;
   color: var(--accent-text);
-  font-size: 12px;
+  font-size: var(--workspace-meta-size);
 }
 .chat-waiting-tag.queue {
-  color: var(--text-faint);
+  color: var(--workspace-meta-fg);
 }
 .chat-waiting-actions {
   display: inline-flex;

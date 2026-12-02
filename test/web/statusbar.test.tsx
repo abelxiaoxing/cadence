@@ -1,4 +1,4 @@
-// The statusbar's connection latency and cache-hit items. Pure and SSR only.
+// Statusbar observations, rendered items and their workspace reading styles.
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -14,11 +14,24 @@ import {
   latencySample,
 } from "../../web/src/client/latency";
 import { observedReplyClock } from "../../web/src/components/workspace/ChatWorkspace";
+import { WorkingFolderButton } from "../../web/src/components/workspace/WorkingFolderButton";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { CacheStatus } from "../../web/src/layout/CacheStatus";
 import { ConnectionStatus, ReplyStatus } from "../../web/src/layout/StatusItem";
 
 import { runtimeTimeline, timelineResults } from "../helpers/runtime-timeline";
+import {
+  AA,
+  color,
+  contrast,
+  declaration,
+  declarations,
+  over,
+  ruleColor,
+  ruleValue,
+  selectorKey,
+  TOKENS,
+} from "./workspace-style-checks";
 
 afterEach(() => vi.useRealTimers());
 const ORIGIN = "https://cadence.example";
@@ -29,6 +42,123 @@ const timing = (
   responseStart: number,
   initiatorType = "fetch",
 ) => ({ name, initiatorType, requestStart, responseStart });
+
+it("uses 12px footer labels and wraps groups without clipping the folder button", () => {
+  const folder = renderToStaticMarkup(
+    <WorkingFolderButton path="/项目/开发目录" onClick={() => {}} />,
+  );
+  expect(folder).toContain('class="status-cwd" title="/项目/开发目录"');
+  expect(folder).toContain("<span>开发目录</span></button>");
+  for (const item of [".statusbar", ".status-item", ".status-cwd"]) {
+    expect(ruleValue(item, "font-size")).toBe("12px");
+    expect(Number(declaration(item, "line-height"))).toBeGreaterThanOrEqual(
+      1.4,
+    );
+  }
+  expect(declaration(".statusbar", "font-family")).toBe("var(--mono)");
+  // Text inside these items inherits the role (including the latency figure,
+  // which previously had its own smaller size).
+  for (const child of [
+    ".bar-item-text",
+    ".status-latency",
+    ".bar-item-duration",
+    ".ctx-val",
+    ".ctx-max",
+    ".cache-pct",
+    ".status-cwd > span",
+  ]) {
+    for (const prop of ["font", "font-size"]) {
+      expect(
+        declarations.get(`${selectorKey(child)} { ${prop} }`) ?? "inherit",
+      ).toBe("inherit");
+    }
+  }
+  for (const group of [".statusbar", ".statusbar-left", ".statusbar-right"]) {
+    expect(declaration(group, "flex-wrap")).toBe("wrap");
+  }
+  expect(declaration(".bar-item-text", "overflow-wrap")).toBe("anywhere");
+  expect(declarations.get(".status-cwd { height }") ?? "auto").toBe("auto");
+  expect(declaration(".status-cwd", "min-height")).toBe("22px");
+  expect(declaration(".status-cwd", "padding")).toBe("1px 7px");
+  expect(declaration(".status-cwd", "max-width")).toBe("min(45vw, 320px)");
+  expect(declaration(".status-cwd > span", "text-overflow")).toBe("ellipsis");
+  const mobile =
+    "@media (max-width: 900px) / .mobile-details-folder .status-cwd";
+  expect(parseFloat(declaration(mobile, "min-height"))).toBeGreaterThanOrEqual(
+    40,
+  );
+});
+
+it.each(["dark", "light"] as const)(
+  "%s: status tones stay readable on glass, its opaque fallback and hover",
+  (scheme) => {
+    const hover = ".status-item:where([title]:hover)";
+    expect(declaration(".statusbar", "background")).toBe(
+      "var(--statusbar-bg, var(--bg-elev))",
+    );
+    expect(declaration(hover, "background")).toBe("var(--glow-05)");
+    expect(TOKENS.get("--glow-05")).toBe(
+      "color-mix(in srgb, var(--text) 5%, transparent)",
+    );
+    const [r, g, b] = color("--text", scheme);
+    for (const base of [
+      over(color("--statusbar-bg", scheme), color("--bg-canvas", scheme)),
+      ruleColor(
+        "@supports not (backdrop-filter: blur(1px)) / .statusbar",
+        "background",
+        scheme,
+      ),
+    ]) {
+      for (const bg of [base, over([r, g, b, 0.05], base)]) {
+        for (const item of [
+          ".status-item",
+          hover,
+          ".status-item.faint",
+          ".status-item.is-zero",
+          ".status-item.working",
+          ".status-item.warn",
+          ".status-ctx .ctx-val",
+          ".status-ctx .ctx-max",
+          ".status-sep",
+          ".status-latency",
+          ".status-latency.mid",
+          ".status-latency.warn",
+          ".cache-pct.ok",
+          ".cache-pct.mid",
+          ".cache-pct.warn",
+        ]) {
+          expect(
+            contrast(ruleColor(item, "color", scheme), bg),
+            item,
+          ).toBeGreaterThanOrEqual(AA);
+        }
+      }
+    }
+    for (const item of [
+      ".status-item",
+      ".status-item.is-zero",
+      ".status-sep",
+      "button.status-cwd:disabled",
+    ]) {
+      expect(declarations.get(`${item} { opacity }`) ?? "1").toBe("1");
+    }
+    for (const item of [
+      ".status-cwd",
+      ".status-cwd:hover:not(:disabled)",
+      "button.status-cwd:disabled",
+    ]) {
+      const bg = ruleColor(
+        item.endsWith(":disabled") ? ".status-cwd" : item,
+        "background",
+        scheme,
+      );
+      expect(
+        contrast(ruleColor(item, "color", scheme), bg),
+        item,
+      ).toBeGreaterThanOrEqual(AA);
+    }
+  },
+);
 
 it("a latency sample is a fetch of this origin's service API, from the request leaving to the reply's first byte", () => {
   expect(

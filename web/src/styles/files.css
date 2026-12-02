@@ -714,13 +714,14 @@
   gap: 2px;
   width: 100%;
   min-width: 0;
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 4px 0 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-dim);
-  font-size: 12.5px;
+  color: var(--workspace-item-fg);
+  font-size: var(--workspace-item-size);
+  line-height: 1.5;
   text-align: left;
 }
 button.file-item {
@@ -736,19 +737,20 @@ button.file-item:hover:not(:disabled),
 }
 .file-item.selected {
   background: var(--accent-soft);
-  color: var(--accent-text);
+  color: var(--workspace-item-fg);
+  font-weight: 600;
 }
 .file-main {
   flex: 1;
   justify-content: flex-start;
   gap: 7px;
   min-width: 0;
-  min-height: 28px;
-  padding: 0 8px;
+  min-height: inherit;
+  padding: 3px 8px;
   border: 0;
   background: transparent;
   color: inherit;
-  font-size: inherit;
+  font: inherit;
 }
 .file-main:hover:not(:disabled) {
   background: transparent;
@@ -908,19 +910,18 @@ button.file-item:hover:not(:disabled),
   padding: 0 2px;
   border-bottom: 0;
 }
-.file-item.cut {
-  opacity: 0.45;
+.file-item.cut .file-name {
+  text-decoration: underline dashed;
+  text-underline-offset: 0.2em;
 }
-.file-item.hidden-entry .file-name {
-  opacity: 0.72;
+.file-item.hidden-entry .file-name,
+.file-name.muted,
+.file-symlink-tag {
+  color: var(--workspace-meta-fg);
 }
 .file-symlink-tag {
   flex: none;
-  color: var(--text-faint);
-  font-size: 11px;
-}
-.file-name.muted {
-  opacity: 0.65;
+  font-size: var(--workspace-meta-size);
 }
 .file-tree-toggle {
   flex: none;
@@ -1004,7 +1005,6 @@ button.file-item:hover:not(:disabled),
   padding: 4px 8px;
   border-bottom: 1px solid var(--border-soft);
   background: var(--bg-elev);
-  font-size: 11.5px;
 }
 .file-upload-row {
   display: flex;
@@ -1029,10 +1029,13 @@ button.file-item:hover:not(:disabled),
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: var(--workspace-item-size);
+  color: var(--workspace-item-fg);
 }
 .file-upload-state {
   flex: none;
-  color: var(--text-faint);
+  font-size: var(--workspace-meta-size);
+  color: var(--workspace-meta-fg);
 }
 .file-download-link {
   display: inline-flex;

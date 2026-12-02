@@ -5,7 +5,9 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -25,9 +27,12 @@ import {
   type ModelSelector,
 } from "../../../../../src/service-contract.ts";
 import type { SendAnchor } from "../../../client/conversation-anchor";
+import type { ReadAttachment } from "../../../client/conversation-reader";
 import type { useConversation } from "../../../client/use-conversation";
 import type { useModelCatalog } from "../../../client/use-model-catalog";
+import type { useWorkbench } from "../../../client/use-workbench";
 import { useWorkflowRuns } from "../../../client/use-workflow-runs";
+import { pageHidden } from "../../../client/visibility";
 import {
   approveWorkflow,
   cadenceApproval,
@@ -44,6 +49,16 @@ import {
   RUN_WINDOW,
   workflowLive,
 } from "../WorkflowPanel";
+import {
+  type CadenceSend,
+  initialDisplay,
+  planDestination,
+  planDisplay,
+  planKey,
+  planOrigin,
+  type SendPresentation,
+  sameInterval,
+} from "./plan-disclosure";
 import { type PrepareChat, stored, type ViewerTicket } from "./types";
 import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
 
@@ -51,6 +66,7 @@ export function useChatWorkflow({
   client,
   reader,
   id,
+  workspaceId,
   draftKey,
   available,
   actionsReady,
@@ -59,6 +75,7 @@ export function useChatWorkflow({
   prepareForPlan,
   activeWorkflowIds,
   conversation,
+  attachment,
   observed,
   summary,
   running,
@@ -67,6 +84,7 @@ export function useChatWorkflow({
   contextRefresh,
   workflowRefresh,
   workflowError,
+  planRead,
   state,
   latestState,
   setEditedState,
@@ -95,6 +113,7 @@ export function useChatWorkflow({
   client: ServiceClient;
   reader: Pick<ServiceClient, "workbenchRead">;
   id: string;
+  workspaceId: string;
   draftKey: string;
   available: boolean;
   actionsReady: boolean;
@@ -103,6 +122,7 @@ export function useChatWorkflow({
   prepareForPlan?: PrepareChat;
   activeWorkflowIds: readonly string[];
   conversation: ReturnType<typeof useConversation>;
+  attachment?: ReadAttachment | null;
   observed: boolean;
   summary?: ChatSummary;
   running: boolean;
@@ -111,6 +131,10 @@ export function useChatWorkflow({
   contextRefresh(): void;
   workflowRefresh(): void;
   workflowError?: string;
+  planRead?: Pick<
+    ReturnType<typeof useWorkbench>,
+    "value" | "loading" | "scope" | "revision"
+  >;
   state?: CadenceConversation;
   latestState: RefObject<CadenceConversation | undefined>;
   setEditedState: Dispatch<SetStateAction<CadenceConversation | undefined>>;
@@ -141,11 +165,6 @@ export function useChatWorkflow({
   const { t } = useT();
   const { turns, earlier, pinned } = conversation;
 
-  const [review, setReview] = useState<{
-    binding: string;
-    open: boolean;
-  } | null>(null);
-
   // Keep an uncertain approval identity across refresh; it is observed, never replayed.
   const [approving, setApproving] = useState(() =>
     stored(`${draftKey}:approval`, ""),
@@ -155,7 +174,6 @@ export function useChatWorkflow({
   const [approvalInFlight, setApprovalInFlight] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
   const [invalidatedPlan, setInvalidatedPlan] = useState("");
-  const keepPlanOpen = useRef<string | null>(null);
   const [validation, setValidation] = useState<{
     before: WorkflowProposal;
     after: CadenceConversation;
@@ -219,18 +237,176 @@ export function useChatWorkflow({
         sendGeneration.current,
       ])
     : "";
-  const reviewed = !!binding && review?.binding === binding;
-  const planOpen = reviewed && review.open;
-  useEffect(() => {
+  const [display, present] = useReducer(planDisplay, initialDisplay);
+  const { watch } = display;
+  const committedWatch = useRef(watch);
+  useLayoutEffect(() => {
+    committedWatch.current = watch;
+  }, [watch]);
+  const [page, setPage] = useState(0);
+  const [, noticeRetirement] = useReducer((n: number) => n + 1, 0);
+  const allocation = viewer?.allocation;
+  useLayoutEffect(() => {
+    const changed = () => setPage((n) => n + 1);
+    globalThis.document?.addEventListener?.("visibilitychange", changed);
+    globalThis.window?.addEventListener?.("offline", changed);
+    globalThis.window?.addEventListener?.("online", changed);
+    allocation?.addEventListener("abort", noticeRetirement);
+    return () => {
+      globalThis.document?.removeEventListener?.("visibilitychange", changed);
+      globalThis.window?.removeEventListener?.("offline", changed);
+      globalThis.window?.removeEventListener?.("online", changed);
+      allocation?.removeEventListener("abort", noticeRetirement);
+    };
+  }, [allocation]);
+  const polled =
+    planRead?.value?.kind === "cadence-conversation"
+      ? planRead.value.state
+      : undefined;
+  const latest =
+    available &&
+    !hidden &&
+    !pageHidden() &&
+    globalThis.navigator?.onLine !== false &&
+    !historicalBranch;
+  const location = useMemo(
+    () => ({ workspaceId, id, latest, page }),
+    [workspaceId, id, latest, page],
+  );
+  const unreadable = !!(
+    conversation.error ||
+    polled?.notice ||
+    (polled && polled.id !== id) ||
+    state?.notice ||
+    (summary && summary.id !== id) ||
+    summary?.status === "unknown" ||
+    (!summary && conversation.attempt?.status === "unknown")
+  );
+  const epoch = attachment?.epoch ?? viewer?.epoch;
+  const version = attachment?.attachmentVersion;
+  const retired = allocation?.aborted === true;
+  const view = useMemo(
+    () => ({
+      location,
+      reader,
+      allocation,
+      epoch,
+      version,
+      retired,
+      unreadable,
+    }),
+    [location, reader, allocation, epoch, version, retired, unreadable],
+  );
+  // The transcript remains readable while a replacement attachment syncs. Only
+  // the completed chat read on the current attachment can attest to its turn.
+  // useConversation exposes observation only for the current reader and
+  // attachment. Successful identical polls may reuse the very same summary.
+  const currentChat =
+    !!conversation.observation &&
+    !!attachment &&
+    conversation.observation.epoch === attachment.epoch &&
+    conversation.observation.attachmentVersion === version;
+  const live =
+    currentChat && running && summary?.live?.epoch === epoch
+      ? summary?.live?.commandId
+      : undefined;
+  const turn = display.send?.turn;
+  const ownerAccepted =
+    currentChat && turn && conversation.commands.includes(turn)
+      ? turn
+      : undefined;
+  const read =
+    !planRead?.loading && polled?.id === id && polled === state
+      ? polled
+      : undefined;
+  const scope = planRead?.scope;
+  const revision = planRead?.revision;
+  const key = planKey(state);
+  const leaf = conversation.leaf;
+  useLayoutEffect(() => {
+    present({
+      type: "sample",
+      sample: {
+        view,
+        binding,
+        key,
+        leaf,
+        observed,
+        failed: !!workflowError,
+        read,
+        scope,
+        revision,
+        running,
+        live,
+        ownerAccepted,
+      },
+    });
+  }, [
+    view,
+    binding,
+    key,
+    leaf,
+    observed,
+    workflowError,
+    read,
+    scope,
+    revision,
+    running,
+    live,
+    ownerAccepted,
+  ]);
+  const refreshed = useRef(0);
+  useLayoutEffect(() => {
+    if (refreshed.current === watch.refresh) return;
+    refreshed.current = watch.refresh;
+    workflowRefresh();
+  }, [watch.refresh, workflowRefresh]);
+
+  const choice = display.choice;
+  const published =
+    !!choice?.published &&
+    sameInterval(watch.view, view) &&
+    choice.key === key &&
+    (!live || state?.head === live) &&
+    !workflowError;
+  const reviewed =
+    !!binding &&
+    choice?.binding === binding &&
+    (!choice.published || published);
+  const planOpen = !!choice?.open && (choice.published ? published : reviewed);
+  const togglePlan = () =>
+    present({
+      type: "toggle",
+      choice: { binding, key, open: !planOpen, published },
+    });
+  const resetReview = useCallback(() => present({ type: "reset" }), []);
+  const origin = () => planOrigin(watch, view, state, leaf);
+  const capturePlanSend = (
+    captured: CadenceSend,
+  ): SendPresentation | undefined => {
+    const source = origin();
     if (
-      keepPlanOpen.current &&
-      proposal?.id === keepPlanOpen.current &&
-      binding
-    ) {
-      keepPlanOpen.current = null;
-      setReview({ binding, open: true });
-    }
-  }, [binding, proposal?.id]);
+      !source ||
+      captured.conversationId !== source.state.id ||
+      captured.head !== source.leaf ||
+      captured.revision !== source.state.revision
+    )
+      return;
+    const turn = captured.commandId;
+    let destination: number | undefined = source.interval;
+    return {
+      prepared(ticket) {
+        destination = planDestination(committedWatch.current, source, ticket);
+      },
+      dispatched(command, epoch) {
+        if (command.commandId === turn && destination !== undefined)
+          present({ type: "dispatched", command, source, destination, epoch });
+      },
+      receipt(accepted) {
+        present({ type: "receipt", turn, accepted });
+      },
+    };
+  };
   const planPanelId = `current-plan-${id}`;
   const approvalAction: "approve" | "validate" | "restore" | "readonly" =
     state?.proposal?.plan.version === CURRENT_WORKFLOW_PLAN_VERSION
@@ -477,7 +653,7 @@ export function useChatWorkflow({
     if (!model) return;
     const targetProposal = state.proposal;
     const observedState = state;
-    const wasOpen = planOpen;
+    const operation = Symbol("plan validation");
     const generation = sendGeneration.current;
     // The owner checks the captured revision/head. Its own successful write
     // may already reach polling before this command's reply comes back.
@@ -495,6 +671,17 @@ export function useChatWorkflow({
     decisionBusy.current = true;
     setBusy(true);
     setRevalidating(true);
+    // An explicit validation acts on the displayed exact proposal, even when
+    // the passive publication detector is waiting for its first fresh GET.
+    const source = planOrigin(watch, view, state, leaf, true);
+    let destination = source?.interval;
+    const selection = {
+      operation,
+      intent: display.intent,
+      open: planOpen,
+      source: observedState,
+    };
+    present({ type: "validating", operation });
     clearError();
     try {
       const next = await revalidateWorkflow({
@@ -510,11 +697,18 @@ export function useChatWorkflow({
               authority = (await prepare(...args)) || undefined;
               if (viewer && !authority) throw new Error("stale");
               prepared = true;
+              destination =
+                source &&
+                planDestination(committedWatch.current, source, authority);
             }
           : undefined,
       });
       if (!alive.current || sendGeneration.current !== generation) return;
-      if (wasOpen && next.proposal) keepPlanOpen.current = next.proposal.id;
+      if (destination !== undefined)
+        present({
+          type: "validated",
+          validation: { ...selection, destination, result: next },
+        });
       setValidation({ before: targetProposal, after: next });
       setInvalidatedPlan("");
       setPendingMode((currentMode) =>
@@ -578,7 +772,6 @@ export function useChatWorkflow({
       return;
     const targetProposal = state.proposal;
     const observedState = state;
-    const wasOpen = planOpen;
     const generation = sendGeneration.current;
     decisionBusy.current = true;
     setApprovalInFlight(true);
@@ -723,7 +916,9 @@ export function useChatWorkflow({
   const modeUnavailable = !cadenceKnown && !!workflowError;
 
   return {
-    setReview,
+    resetReview,
+    capturePlanSend,
+    togglePlan,
     approving,
     attempted,
     rememberApproval,

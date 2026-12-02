@@ -152,6 +152,13 @@
   --card-body-pad: 4px 14px 12px;
   --reading-width: 800px;
   --reading-leading: 1.65;
+  --workspace-prose-size: 16px;
+  --workspace-item-size: 14px;
+  --workspace-meta-size: 12px;
+  --workspace-prose-fg: var(--text-body);
+  --workspace-link-fg: light-dark(#284b8b, #9ab9ff);
+  --workspace-item-fg: var(--text-body);
+  --workspace-meta-fg: var(--text-secondary);
   --grain-image:
     radial-gradient(ellipse at 28% 69%, var(--grain) 0.65px, transparent 1px),
     radial-gradient(circle at 79% 17%, var(--grain) 0.6px, transparent 1px);

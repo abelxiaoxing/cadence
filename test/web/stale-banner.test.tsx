@@ -13,6 +13,8 @@ import type {
   WorkbenchEntry,
 } from "../../src/service/contracts/gateway.ts";
 import {
+  type CadenceConversation,
+  type ChatAttempt,
   PROJECT_ASSOCIATION_HEADER,
   type WorkbenchResult,
 } from "../../src/service/contracts/workbench.ts";
@@ -32,7 +34,9 @@ import type { ChatWorkspace } from "../../web/src/components/workspace/ChatWorks
 import { FolderSetup } from "../../web/src/components/workspace/FolderSetup";
 import type { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { LocaleProvider } from "../../web/src/i18n/locale";
+import { currentToasts } from "../../web/src/layout/toasts";
 import { Workbench } from "../../web/src/Workbench";
+import { plan } from "../helpers/workflow-plan.ts";
 import { context, coverage, hash, id } from "./fixtures";
 
 const viewer: ViewerState = {
@@ -151,6 +155,8 @@ type StopButton = { disabled: boolean; onClick(): void };
 const stopButtons = new Map<StopSurface, StopButton>();
 const controls = new Map<string, StopButton>();
 let submit: (() => void) | undefined;
+let typeDraft: ((value: string) => void) | undefined;
+let refreshConversation: (() => void) | undefined;
 vi.mock("react/jsx-dev-runtime", async (original) => {
   const actual = await original<typeof import("react/jsx-dev-runtime")>();
   const jsxDEV: typeof actual.jsxDEV = (...args) => {
@@ -163,9 +169,27 @@ vi.mock("react/jsx-dev-runtime", async (original) => {
       const label =
         el.props["aria-label"] ??
         Children.toArray(el.props.children).find((c) => typeof c === "string");
-      if (typeof label === "string")
+      // The footer's identically named Observe button has its own capture.
+      if (typeof label === "string" && active !== footerCells)
         controls.set(label, el.props as StopButton);
     }
+    if (
+      liveChat &&
+      el.type === "textarea" &&
+      isValidElement<{
+        "aria-label": string;
+        onInput(event: {
+          nativeEvent: { inputType: string; data: string };
+          currentTarget: { value: string; selectionStart: number };
+        }): void;
+      }>(el) &&
+      el.props["aria-label"] === "Message"
+    )
+      typeDraft = (value) =>
+        el.props.onInput({
+          nativeEvent: { inputType: "insertText", data: value },
+          currentTarget: { value, selectionStart: value.length },
+        });
     if (
       liveChat &&
       el.type === "form" &&
@@ -244,6 +268,7 @@ vi.mock("../../web/src/client/use-conversation", async (original) => {
     ...real,
     useConversation: (...args: Parameters<typeof real.useConversation>) => {
       const view = real.useConversation(...args);
+      if (liveChat) refreshConversation = view.refresh;
       return workflow
         ? {
             ...view,
@@ -351,6 +376,25 @@ const pageCells: Record<"tasks" | "messages" | "runs", unknown[]> = {
   runs: [],
 };
 const chatCells: unknown[] = [];
+// The interleaving cases keep this same visible conversation mounted while
+// either source can complete. A fresh SSR ref each frame would miss the event.
+let feedbackCells: { ordinary: unknown[]; branch: unknown[] } | undefined;
+vi.mock("../../web/src/components/workspace/ChatWelcome", async (original) => {
+  const real =
+    await original<
+      typeof import("../../web/src/components/workspace/ChatWelcome")
+    >();
+  return {
+    ...real,
+    OrdinarySendFeedback: (
+      props: ComponentProps<typeof real.OrdinarySendFeedback>,
+    ) =>
+      retain(feedbackCells?.ordinary, () => real.OrdinarySendFeedback(props)),
+    ConversationFeedback: (
+      props: ComponentProps<typeof real.ConversationFeedback>,
+    ) => retain(feedbackCells?.branch, () => real.ConversationFeedback(props)),
+  };
+});
 const retainedCells: unknown[] = [];
 const appCells: unknown[] = [],
   workbenchCells: unknown[] = [],
@@ -390,6 +434,18 @@ vi.mock("react", async (original) => {
   const real = await original<typeof import("react")>();
   return {
     ...real,
+    useSyncExternalStore(
+      ...[subscribe, snapshot, server]: Parameters<
+        typeof real.useSyncExternalStore
+      >
+    ) {
+      // Render the browser toast stack, not its intentionally empty SSR snapshot.
+      return real.useSyncExternalStore(
+        subscribe,
+        snapshot,
+        liveChat && snapshot === currentToasts ? snapshot : server,
+      );
+    },
     useRef(initial: unknown) {
       const ref = real.useRef(initial);
       if (!active) return ref;
@@ -458,6 +514,7 @@ vi.mock("react", async (original) => {
         active !== workspaceCells &&
         active !== workbenchCells &&
         active !== retainedCells &&
+        !(active && active === feedbackCells?.branch) &&
         !(active && Object.values(pageCells).includes(active))
       )
         return;
@@ -543,12 +600,15 @@ function render(
     access?: ObservationAccess;
     task?: boolean;
     api?: ReturnType<typeof browserClient>;
+    location?: URL;
   } = {},
 ) {
   vi.stubGlobal("window", {
-    location: new URL(
-      `http://127.0.0.1:43210/app#${options.task ? `task=${task}` : `chat=${chat}`}`,
-    ),
+    location:
+      options.location ??
+      new URL(
+        `http://127.0.0.1:43210/app#${options.task ? `task=${task}` : `chat=${chat}`}`,
+      ),
   });
   const html = renderToStaticMarkup(
     <LocaleProvider initial={locale}>
@@ -613,7 +673,8 @@ afterEach(() => {
   workflow = undefined;
   projectRoster = undefined;
   controls.clear();
-  submit = undefined;
+  typeDraft = submit = refreshConversation = undefined;
+  feedbackCells = undefined;
   stopButtons.clear();
   for (const cleanup of cleanups.values()) cleanup();
   effects.clear();
@@ -2226,24 +2287,69 @@ it.each(["task", "owner", "project", "association", "access", "unmount"])(
   },
 );
 
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
 /** Actual ChatWorkspace hooks and controls under the selected App. Only the
  * network, viewer lifecycle, commit clock and DOM measurement are fixtures. */
-function openedChat(project: boolean, running = false) {
+function openedChat(
+  project: boolean,
+  {
+    running = false,
+    leaf,
+    pending,
+    modelCommand,
+    presentation,
+  }: {
+    running?: boolean;
+    leaf?: string;
+    pending?: string;
+    modelCommand?: string;
+    presentation?: { view: string | null; exitRevision?: number };
+  } = {},
+) {
   liveChat = true;
   vi.useFakeTimers();
   observed();
   ready();
   const cwd = "/fixture";
-  const location = new URL(`http://127.0.0.1:43210/app#chat=${chat}`);
+  const location = new URL(
+    `http://127.0.0.1:43210/app#chat=${chat}${leaf ? `&leaf=${leaf}` : ""}`,
+  );
   vi.stubGlobal("window", { location });
+  vi.stubGlobal("location", location);
   vi.stubGlobal("history", {
     state: { cadenceConversationId: chat, cadenceCwd: cwd },
-    replaceState: vi.fn(),
+    replaceState: vi.fn(
+      (_state: unknown, _title: string, url?: string | URL | null) => {
+        if (url) location.href = new URL(url, location).href;
+      },
+    ),
   });
+  const key = `cadence:draft:${project ? "checkout:/fixture" : workspaceId}:${chat}`;
+  const storage = new Map([[key, "my draft"]]);
+  if (pending) storage.set(`${key}:pending`, pending);
+  if (modelCommand) storage.set(`${key}:model-command`, modelCommand);
+  if (presentation)
+    storage.set(
+      `${key}:send-presentation`,
+      JSON.stringify({
+        commandId: pending,
+        source: "send",
+        follow: true,
+        ...presentation,
+      }),
+    );
   vi.stubGlobal("sessionStorage", {
-    getItem: (key: string) => (key.endsWith(`:${chat}`) ? "my draft" : null),
-    setItem() {},
-    removeItem() {},
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, value: string) => storage.set(k, value),
+    removeItem: (k: string) => storage.delete(k),
   });
   vi.stubGlobal(
     "ResizeObserver",
@@ -2257,14 +2363,76 @@ function openedChat(project: boolean, running = false) {
   const failures = new Set<string>();
   const turnId = id(),
     inputId = id();
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+  const mode: CadenceConversation = {
+    id: chat,
+    enabled: false,
+    revision: 0,
+    head: null,
+    proposal: null,
+    runs: [],
+  };
+  const latest: ReturnType<typeof recordedTurn>[] = [];
+  const readback = { attempt: null as ChatAttempt | null };
+  const headReads: (string | null)[] = [];
+  const commands: string[] = [];
+  const live: { commandId: string | null } = {
+    commandId: running ? turnId : null,
+  };
+  let headGate: { leaf: string | null; wait: Promise<void> } | undefined;
+  function holdHead(leaf: string | null) {
+    const gate = deferred<void>();
+    headGate = { leaf, wait: gate.promise };
+    return () => {
+      headGate = undefined;
+      gate.resolve();
+    };
+  }
+  function message(
+    commandId: string,
+    text: string,
+    status: "completed" | "running" = "completed",
+  ) {
+    return recordedTurn({
+      id: commandId,
+      epoch,
+      status,
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+      items: [
+        {
+          id: `${commandId}:user`,
+          renderId: `command:${commandId}:user`,
+          role: "user",
+          text,
+          args: "",
+          name: "",
+          error: false,
+        },
+      ],
+    });
+  }
+  const pinned = leaf ? [message(leaf, "Pinned message")] : [];
+  function stageMessage(...args: Parameters<typeof message>) {
+    latest.push(message(...args));
+  }
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const target = new URL(url);
     expect(target.pathname).toBe(
       `${project ? `/projects/${hash}` : ""}/api/v1/workbench/read`,
     );
     expect(init?.method).toBe("GET");
-    const { kind } = JSON.parse(target.searchParams.get("request") ?? "null");
+    const {
+      kind,
+      leaf: requested,
+      ordinal,
+    } = JSON.parse(target.searchParams.get("request") ?? "null");
     calls.push(kind);
+    if (kind === "conversation") {
+      headReads.push(requested);
+      if (headGate && headGate.leaf === requested) await headGate.wait;
+    }
+    const records = leaf && requested === leaf ? pinned : latest;
+    const end = records.at(-1)?.header.id ?? null;
     const ok = (value: unknown) =>
       Promise.resolve(Response.json({ kind: "ok", value }));
     if (failures.has(kind))
@@ -2282,38 +2450,41 @@ function openedChat(project: boolean, running = false) {
       });
     if (kind === "conversation-context")
       return ok({ kind, context: { id: chat, cwd, revision: 0, model: null } });
-    if (kind === "cadence-conversation")
+    if (kind === "cadence-conversation") return ok({ kind, state: mode });
+    if (kind === "conversation-turn" && records[ordinal])
       return ok({
         kind,
-        state: {
-          id: chat,
-          enabled: false,
-          revision: 0,
-          head: null,
-          proposal: null,
-          runs: [],
-        },
+        conversationId: chat,
+        ordinal,
+        leaf: end,
+        turn: records[ordinal].header,
+        steps: records[ordinal].steps,
+        start: 0,
       });
     if (kind === "conversation")
       return ok({
         kind,
-        summary: running
-          ? {
-              id: chat,
-              title: "Active reply",
-              status: "running",
-              origin: "webui",
-              updatedAt: 1,
-              leaf: null,
-              live: { epoch, commandId: turnId },
-            }
-          : null,
-        leaf: null,
+        summary:
+          end || live.commandId
+            ? {
+                id: chat,
+                title: live.commandId ? "Active reply" : "Observed transcript",
+                origin: "webui",
+                updatedAt: 1,
+                status: live.commandId ? "running" : "completed",
+                leaf: latest.at(-1)?.header.id ?? null,
+                ...(live.commandId
+                  ? { live: { epoch, commandId: live.commandId } }
+                  : {}),
+              }
+            : null,
+        leaf: end,
         continues: true,
-        turns: 0,
-        branches: 0,
+        turns: records.length,
+        branches: leaf ? 2 : end ? 1 : 0,
+        commands,
         runs: [],
-        attempt: null,
+        attempt: readback.attempt,
         pending: running
           ? [{ commandId: inputId, mode: "queue", text: "waiting" }]
           : [],
@@ -2325,7 +2496,8 @@ function openedChat(project: boolean, running = false) {
     );
   });
   const api = browserClient(project ? hash : undefined);
-  const draw = (locale: "en" | "zh" = "en") => render(locale, { project, api });
+  const draw = (locale: "en" | "zh" = "en") =>
+    render(locale, { project, api, location });
   // Advance only ready microtasks/commits, never an idle poll or retry timer.
   const settle = async (locale: "en" | "zh" = "en") => {
     for (let i = 0; i < 4; i++) {
@@ -2334,7 +2506,23 @@ function openedChat(project: boolean, running = false) {
     }
     return draw(locale);
   };
-  return { api, draw, settle, failures, calls, turnId, inputId };
+  return {
+    api,
+    draw,
+    settle,
+    failures,
+    calls,
+    turnId,
+    inputId,
+    stageMessage,
+    latest,
+    readback,
+    mode,
+    live,
+    commands,
+    headReads,
+    holdHead,
+  };
 }
 for (const locale of ["en", "zh"] as const) {
   it.each([true, false])(
@@ -2519,7 +2707,7 @@ it.each([
 ] as const)(
   "%s checks the rendered allocation and exact target at dispatch, not the next same-epoch viewer",
   async (label, kind) => {
-    const f = openedChat(true, true);
+    const f = openedChat(true, { running: true });
     const runId = id();
     viewer.activeRuns = {
       epoch,
@@ -2735,9 +2923,11 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   submit?.();
   await flush();
   const preparing = f.draw();
-  expect(preparing.html).toMatch(
-    /class="composer-status"[^>]*>Preparing execution for this Send…/,
+  expect(preparing.html).toContain(
+    '<span class="visually-hidden" role="status">Preparing execution for this Send…</span>',
   );
+  expect(preparing.html).not.toContain('class="composer-status"');
+  expect(preparing.html).not.toContain("Send outcome not yet observed");
   expect(command).not.toHaveBeenCalled();
   attachViewer();
   ready();
@@ -2756,6 +2946,493 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   expect(after.html).toContain("Send outcome not yet observed");
   expect(command).toHaveBeenCalledOnce();
   expect(prepare).toHaveBeenCalledOnce();
+});
+
+// The footer has its own permanent, unrelated observation control.
+const chatSurface = (html: string) =>
+  html.split('class="chat-workspace"')[1].split("</form>")[0];
+const unknownSend =
+  /Send outcome is unknown|Send outcome not yet observed|The last Send is not yet confirmed|>Observe current state<\/button>/;
+const routineReceipt =
+  '<span class="ordinary-send-feedback visually-hidden" role="status"><span>Message received</span></span>';
+const lockedDraft =
+  /<textarea\b[^>]*(?:disabled|readOnly)[^>]*>my draft<\/textarea>/i;
+const messageRows = (html: string) =>
+  html.match(/<article class="msg msg-user">.*?<\/article>/gs)?.join("\n") ??
+  "";
+function expectRoutineReceipt(html: string) {
+  expect(html).toContain(routineReceipt);
+  expect(html.replace(routineReceipt, "")).not.toMatch(
+    /Message received|messages received|Conversation updated/,
+  );
+}
+
+it.each([
+  "uncertain",
+  "wrong receipt ID",
+  "dispatch throws",
+  "unrelated record",
+] as const)(
+  "reader before HTTP (%s): only a matching transcript settles the original Send",
+  async (outcome) => {
+    const f = openedChat(false);
+    feedbackCells = { ordinary: [], branch: [] };
+    await f.settle();
+    vi.spyOn(f.api.client, "models").mockResolvedValue(sendCatalog());
+    type CommandReply = Awaited<
+      ReturnType<typeof f.api.client.workbenchCommand>
+    >;
+    const { promise, resolve: finish, reject: fail } = deferred<CommandReply>();
+    const command = vi
+      .spyOn(f.api.client, "workbenchCommand")
+      .mockReturnValue(promise);
+    submit?.();
+    await flush();
+    expect(command).toHaveBeenCalledOnce();
+    const [cmd] = command.mock.calls[0];
+    expect(cmd).toMatchObject({ kind: "send", text: "my draft" });
+    const match = outcome !== "unrelated record";
+    const recordId = match ? cmd.commandId : id();
+    // Identical text is *not* evidence of a match; only the read ID differs.
+    const draft = /<textarea\b[^>]*>([^<]*)<\/textarea>/;
+    const conversation = () => chatSurface(f.draw().html);
+    const sending = conversation();
+    expect(sending.match(draft)?.[1]).toBe("my draft");
+    expect(controls.get("Send")?.disabled).toBe(true);
+    expect(sending).not.toMatch(unknownSend);
+    expect(sending).not.toMatch(/Message received|composer-status/);
+    submit?.();
+    const previous = f.calls.length;
+    f.stageMessage(recordId, "my draft");
+    refreshConversation?.();
+    await flush();
+    expect(f.calls.slice(previous)).toContain("conversation-turn");
+    // First render publishes the real reader's result; the committed effect
+    // reconciles the pending ID. Neither phase can know the HTTP response.
+    expect(conversation()).not.toMatch(unknownSend);
+    const assertRecord = (html: string) => {
+      expect(html).toContain(`data-lazy-id="${recordId}"`);
+      expect(
+        html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
+      ).toContain(">my draft<");
+      expect(html.match(draft)?.[1]).toBe(match ? "" : "my draft");
+      if (match) expect(html).toContain(routineReceipt);
+      expect(match ? html.replace(routineReceipt, "") : html).not.toMatch(
+        /Message received|messages received/,
+      );
+    };
+    const reconciled = conversation();
+    assertRecord(reconciled);
+    expect(reconciled).not.toMatch(unknownSend);
+    if (match) expect(reconciled).not.toContain("Conversation updated");
+
+    if (outcome === "dispatch throws") fail(new Error("unavailable"));
+    else if (outcome === "wrong receipt ID")
+      finish({ kind: "ok", value: { kind: "accepted", commandId: id() } });
+    else
+      finish({ kind: "error", error: publicError("unavailable", "uncertain") });
+    await flush();
+    const after = conversation();
+    assertRecord(after);
+    if (match) {
+      expect(after).not.toMatch(unknownSend);
+      expect(after).not.toContain("Conversation updated");
+      expect(after.match(/<textarea\b[^>]*>/)?.[0]).not.toMatch(
+        /disabled|readOnly/i,
+      );
+    } else {
+      expect(after.match(/<textarea\b[^>]*>/)?.[0]).toMatch(
+        /disabled|readOnly/i,
+      );
+      expect(after).toContain("Send outcome is unknown");
+      expect(after).toContain("The last Send is not yet confirmed");
+      expect(after).toContain(`<code>${cmd.commandId}</code>`);
+      expect(after).toContain(">Observe current state</button>");
+      expect(controls.get("Send")?.disabled).toBe(true);
+      const beforeObserve = f.calls.length;
+      submit?.();
+      controls.get("Observe current state")?.onClick();
+      const observed = await f.settle();
+      expect(f.calls.slice(beforeObserve)).toContain("conversation");
+      expect(observed.html).toContain(`<code>${cmd.commandId}</code>`);
+      assertRecord(observed.html);
+    }
+    expect(command).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["none", "accepted", "uncertain"] as const)(
+  "show latest while a pinned Send is still in HTTP: %s settles the original ID on the selected branch",
+  async (outcome) => {
+    const leaf = id();
+    const f = openedChat(false, { leaf });
+    feedbackCells = { ordinary: [], branch: [] };
+    f.stageMessage(id(), "Latest branch");
+    expect(messageRows((await f.settle()).html)).toContain(">Pinned message<");
+    vi.spyOn(f.api.client, "models").mockResolvedValue(sendCatalog());
+    const reply =
+      deferred<Awaited<ReturnType<typeof f.api.client.workbenchCommand>>>();
+    const command = vi
+      .spyOn(f.api.client, "workbenchCommand")
+      .mockReturnValue(reply.promise);
+    submit?.();
+    await flush();
+    expect(command).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "send", head: leaf, text: "my draft" }),
+    );
+    const [{ commandId }] = command.mock.calls[0];
+    expect(f.draw().html).toContain(">Show the latest</button>");
+    const beforeSwitch = f.headReads.length;
+    controls.get("Show the latest")?.onClick();
+    const waiting = chatSurface((await f.settle()).html);
+    expect(f.headReads.slice(beforeSwitch)).toEqual([null]);
+    expect(messageRows(waiting)).toContain(">Latest branch<");
+    expect(waiting).toMatch(lockedDraft);
+    expect(waiting).toContain(
+      '<span class="visually-hidden" role="status">Sending…</span>',
+    );
+    expect(waiting).not.toMatch(unknownSend);
+    expect(waiting).not.toMatch(/composer-status|Message received/);
+    expect(controls.get("Send")?.disabled).toBe(true);
+    submit?.(); // Even the new branch's handler cannot resubmit this draft.
+
+    reply.resolve(
+      outcome === "accepted"
+        ? { kind: "ok", value: { kind: "accepted", commandId } }
+        : { kind: "error", error: publicError("conflict", outcome) },
+    );
+    await flush();
+    const after = (await f.settle()).html;
+    const surface = chatSurface(after);
+    expect(messageRows(surface)).toContain(">Latest branch<");
+    expect(messageRows(surface)).not.toMatch(/my draft|Pinned message/);
+    if (outcome === "uncertain") {
+      expect(surface).toMatch(lockedDraft);
+      expect(surface).toContain("Send outcome is unknown");
+      expect(surface).toContain("The last Send is not yet confirmed");
+      expect(surface).toContain(`<code>${commandId}</code>`);
+      expect(surface).toContain(">Observe current state</button>");
+      expect(controls.get("Send")?.disabled).toBe(true);
+      const reads = f.headReads.length;
+      submit?.();
+      controls.get("Observe current state")?.onClick();
+      expect((await f.settle()).html).toContain(`<code>${commandId}</code>`);
+      expect(f.headReads.length).toBeGreaterThan(reads);
+    } else {
+      expect(surface).not.toMatch(unknownSend);
+      expect(surface.match(/<textarea\b[^>]*>/)?.[0]).not.toMatch(
+        /disabled|readOnly/i,
+      );
+      if (outcome === "none") {
+        expect(surface).toMatch(/>my draft<\/textarea>/);
+        expect(controls.get("Send")?.disabled).toBe(false);
+        expect(after).toContain(
+          '<span class="notice-text">The message was not accepted (conflict). Its draft is kept.</span>',
+        );
+      } else {
+        expect(surface).toMatch(/<textarea\b[^>]*><\/textarea>/);
+        expectRoutineReceipt(surface);
+      }
+    }
+    expect(f.headReads.slice(beforeSwitch)).not.toContain(leaf);
+    expect(command).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["retired attempt", "replaced suffix"])(
+  "an accepted message replacing the %s is not an independent visible update",
+  async (path) => {
+    const f = openedChat(false);
+    feedbackCells = { ordinary: [], branch: [] };
+    for (let i = 0; i < 4; i++) f.stageMessage(id(), `Prior ${i}`);
+    if (path === "retired attempt")
+      f.readback.attempt = {
+        commandId: id(),
+        text: "Earlier failed attempt",
+        status: "failed",
+        notice: "not saved",
+      };
+    await f.settle();
+    vi.spyOn(f.api.client, "models").mockResolvedValue(sendCatalog());
+    const command = vi
+      .spyOn(f.api.client, "workbenchCommand")
+      .mockImplementation(async ({ commandId }) => ({
+        kind: "ok",
+        value: { kind: "accepted", commandId },
+      }));
+    const release = f.holdHead(null);
+    submit?.();
+    await flush();
+    expect(command).toHaveBeenCalledTimes(1);
+    const [{ commandId }] = command.mock.calls[0];
+    if (path === "replaced suffix") f.latest.splice(1); // new latest path shares only its first turn
+    f.readback.attempt = null;
+    f.stageMessage(commandId, "my draft", "running");
+    f.live.commandId = commandId;
+    release();
+    const html = (await f.settle()).html;
+    expect(messageRows(html)).toContain(">my draft<");
+    expectRoutineReceipt(html);
+    f.stageMessage(id(), "Another client", "running");
+    refreshConversation?.();
+    expect((await f.settle()).html).toContain(">Conversation updated</span>");
+  },
+);
+
+it.each([
+  "another local Send prepares",
+  "another client queues a turn",
+] as const)(
+  "feedback follows the displayed turn of A when %s",
+  async (order) => {
+    const f = openedChat(false);
+    feedbackCells = { ordinary: [], branch: [] };
+    await f.settle();
+    const models = vi
+      .spyOn(f.api.client, "models")
+      .mockResolvedValue(sendCatalog());
+    const command = vi
+      .spyOn(f.api.client, "workbenchCommand")
+      .mockImplementation(async ({ commandId }) => ({
+        kind: "ok",
+        value: { kind: "accepted", commandId },
+      }));
+    const before = f.headReads.length;
+    const release = f.holdHead(null);
+    submit?.();
+    await flush();
+    const [{ commandId: a }] = command.mock.calls[0];
+    const accepted = (await f.settle()).html;
+    expect(f.headReads.length).toBeGreaterThan(before);
+    expectRoutineReceipt(accepted);
+    expect(messageRows(accepted)).toBe("");
+
+    const second = deferred<ReturnType<typeof sendCatalog>>();
+    if (order === "another local Send prepares") {
+      typeDraft?.("second local draft");
+      expect(f.draw().html).toContain("second local draft</textarea>");
+      models.mockReturnValueOnce(second.promise);
+      const beforeB = models.mock.calls.length;
+      submit?.();
+      await flush();
+      expect(models.mock.calls.length).toBe(beforeB + 1);
+      expect(f.draw().html).toContain(
+        '<span class="visually-hidden" role="status">Sending…</span>',
+      );
+      f.stageMessage(a, "my draft");
+    } else {
+      f.live.commandId = a;
+      f.stageMessage(a, "my draft", "running");
+    }
+    release();
+    const shown = await f.settle();
+    expect(messageRows(shown.html)).toContain(">my draft<");
+    expectRoutineReceipt(shown.html);
+    expect(command).toHaveBeenCalledOnce();
+    if (order === "another local Send prepares") {
+      second.resolve(sendCatalog());
+      await flush();
+      expect(
+        command.mock.calls.map(([cmd]) => cmd.kind === "send" && cmd.text),
+      ).toEqual(["my draft", "second local draft"]);
+    } else {
+      // The root summary still points at A. This turn has its own identity.
+      f.stageMessage(id(), "Another client's queued input", "running");
+      refreshConversation?.();
+      const queued = (await f.settle()).html;
+      expect(messageRows(queued)).toContain(
+        "Another client&#x27;s queued input",
+      );
+      expect(queued).toContain(
+        '<span role="status" class="conversation-feedback">Conversation updated</span>',
+      );
+      expect(command).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it("a recovered pending Send offers a read of the original command, never a resend", async () => {
+  const commandId = id();
+  const f = openedChat(false, { pending: commandId });
+  const command = vi.spyOn(f.api.client, "workbenchCommand");
+  const before = await f.settle();
+  expect(before.html).toContain(`<code>${commandId}</code>`);
+  expect(before.html).toContain(
+    'class="composer-status" role="status">The last Send is not yet confirmed.',
+  );
+  expect(controls.get("Send")?.disabled).toBe(true);
+  const readsBefore = f.calls.length;
+  submit?.();
+  controls.get("Observe current state")?.onClick();
+  const after = await f.settle();
+  expect(f.calls.slice(readsBefore)).toContain("conversation");
+  expect(after.html).toContain(`<code>${commandId}</code>`);
+  expect(after.html).toContain("my draft");
+  expect(command).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+});
+
+it.each([
+  "resolve by observing",
+  "observe after failed first read",
+  "already recorded",
+  "no model marker",
+] as const)(
+  "stored command (%s): only a newly observed message announces its receipt",
+  async (order) => {
+    const commandId = id();
+    const f = openedChat(false, {
+      pending: commandId,
+      modelCommand: order === "no model marker" ? undefined : commandId,
+    });
+    feedbackCells = { ordinary: [], branch: [] };
+    const command = vi.spyOn(f.api.client, "workbenchCommand");
+    const text = "The recorded message";
+    const firstReadFailed = order === "observe after failed first read";
+    if (firstReadFailed) f.failures.add("conversation");
+    if (order === "already recorded") f.stageMessage(commandId, text);
+    const initial = await f.settle();
+    expect(initial.html).not.toMatch(/Message received|Conversation updated/);
+    if (order !== "already recorded") {
+      expect(initial.html).toContain(`<code>${commandId}</code>`);
+      expect(initial.html).toMatch(lockedDraft);
+      expect(chatSurface(initial.html)).toContain(
+        ">Observe current state</button>",
+      );
+      if (firstReadFailed) {
+        expect(initial.details).toContain("Conversation read: unavailable.");
+        expect(f.calls).not.toContain("conversation-turn");
+        f.failures.clear();
+      }
+      expect(controls.get("Send")?.disabled).toBe(true);
+      const readsBefore = f.calls.length;
+      f.stageMessage(commandId, text); // only the button issues the read
+      controls.get("Observe current state")?.onClick();
+      await flush();
+      expect(f.calls.slice(readsBefore)).toContain("conversation-turn");
+    }
+    const frames = [f.draw().html, f.draw().html, f.draw().html];
+    const announce = order === "resolve by observing" || firstReadFailed;
+    for (const [i, html] of frames.entries()) {
+      expect(
+        html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
+      ).toContain(`>${text}<`);
+      expect(html.includes(routineReceipt)).toBe(announce && i > 0);
+      expect(html.replace(routineReceipt, "")).not.toMatch(
+        /Message received|messages received/,
+      );
+      // Without a model marker there is no evidence for silencing an independent turn.
+      if (order !== "no model marker")
+        expect(html).not.toContain("Conversation updated");
+    }
+    expect(frames[2].match(/<textarea\b[^>]*><\/textarea>/)?.[0]).not.toMatch(
+      /disabled|readOnly/i,
+    );
+    expect(frames[2]).not.toContain(`<code>${commandId}</code>`);
+    expect(command).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  },
+);
+
+it("a recovered ordinary Send follows a commands-only pinned confirmation by reading latest, not by inserting the message", async () => {
+  const pending = id(),
+    leaf = id();
+  const f = openedChat(false, {
+    leaf,
+    pending,
+    modelCommand: pending,
+    presentation: { view: leaf },
+  });
+  feedbackCells = { ordinary: [], branch: [] };
+  const command = vi.spyOn(f.api.client, "workbenchCommand");
+  const release = f.holdHead(null);
+  const initial = (await f.settle()).html;
+  expect(messageRows(initial)).toContain(">Pinned message<");
+  expect(initial).toMatch(lockedDraft);
+  expect(initial).toContain(`<code>${pending}</code>`);
+  expect(chatSurface(initial)).toContain(">Observe current state</button>");
+  expect(initial).not.toMatch(/Message received|Conversation updated/);
+  expect(f.headReads).toEqual([leaf]);
+
+  f.commands.push(pending); // Session-wide ID in the old head; its branch has no such turn.
+  f.stageMessage(pending, "Recorded on latest");
+  controls.get("Observe current state")?.onClick();
+  await flush();
+  const pinned = f.draw().html;
+  expect(messageRows(pinned)).toContain(">Pinned message<");
+  expect(messageRows(pinned)).not.toContain("Recorded on latest");
+  const waiting = (await f.settle()).html;
+  expect(f.headReads).toEqual([leaf, leaf, null]);
+  expectRoutineReceipt(waiting);
+  expect(messageRows(waiting)).not.toContain("Recorded on latest");
+  expect(chatSurface(waiting)).not.toMatch(unknownSend);
+  release();
+  const latest = (await f.settle()).html;
+  expect(messageRows(latest)).toContain(">Recorded on latest<");
+  expect(messageRows(latest)).not.toContain("Pinned message");
+  expect(latest).not.toContain(">Show the latest</button>");
+  expectRoutineReceipt(latest);
+  expect(command).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+});
+
+it("the recovered exitRevision silences only the ordinary Send's own mode exit and proposal withdrawal", async () => {
+  const pending = id(),
+    exitRevision = 8;
+  const f = openedChat(false, {
+    pending,
+    modelCommand: pending,
+    presentation: { view: null, exitRevision },
+  });
+  feedbackCells = { ordinary: [], branch: [] };
+  const command = vi.spyOn(f.api.client, "workbenchCommand");
+  f.stageMessage(id(), "Before exit");
+  f.mode.enabled = true;
+  f.mode.revision = exitRevision;
+  f.mode.proposal = {
+    id: id(),
+    digest: hash,
+    observation: hash,
+    epoch,
+    cwd: "/fixture",
+    model: sendCatalog().value.version,
+    plan: plan(),
+  };
+  const initial = (await f.settle()).html;
+  expect(initial).toContain(`<code>${pending}</code>`);
+  expect(initial).toContain(">View current plan</button>");
+  expect(initial).toContain('class="mode-toggle on"');
+  expect(initial).not.toMatch(/Message received|Conversation updated/);
+  f.stageMessage(pending, "Sent on exit");
+  controls.get("Observe current state")?.onClick();
+  const confirmed = (await f.settle()).html;
+  expectRoutineReceipt(confirmed);
+  expect(messageRows(confirmed)).toContain(">Sent on exit<");
+
+  Object.assign(f.mode, {
+    head: pending,
+    revision: exitRevision + 1,
+    enabled: false,
+    proposal: null,
+  });
+  await vi.advanceTimersByTimeAsync(10000); // mode and transcript have independent polling clocks
+  const exited = (await f.settle()).html;
+  expect(exited).not.toContain(">View current plan</button>");
+  expect(exited).toContain('class="mode-toggle off"');
+  expectRoutineReceipt(exited);
+  Object.assign(f.mode, {
+    head: id(),
+    revision: exitRevision + 2,
+    enabled: true,
+  });
+  await vi.advanceTimersByTimeAsync(10000);
+  const independent = (await f.settle()).html;
+  expect(independent).toContain('class="mode-toggle on"');
+  expect(independent).toContain(
+    '<span role="status" class="conversation-feedback">Conversation updated</span>',
+  );
+  expect(command).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
 });
 
 it("clicking New conversation enters the centered new view immediately without flashing reading notices, and repeating it on an empty new conversation keeps the same session", async () => {

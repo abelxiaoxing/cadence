@@ -113,7 +113,6 @@ export function DraftImage({
     <div className="chat-image-draft">
       {url && <Thumbnail url={url} alt={file.name} onOpen={() => open(file)} />}
       {failed && <span className="banner-notice">{t("Invalid image.")}</span>}
-      <span title={file.name}>{file.name}</span>
       <button
         type="button"
         className="chat-image-remove"

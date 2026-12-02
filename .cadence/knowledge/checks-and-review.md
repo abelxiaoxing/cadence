@@ -46,11 +46,23 @@ Source: internalized from engineering/checks-review.md, 2026-11-22
 Kind: contract
 
 Why: Diagnosis submits through `cadence_recovery`, route planning through `cadence_route`, and review through `cadence_review` (which refuses rejecting verdicts with empty `blockingIssues` or duplicate issue IDs); `WorkflowTranscript.submission(tool)` retains the latest successful tool result beyond transcript bounds.
-`decodeRecoveryDecision` and `decodeRoutePlan` enforce closed objects via `parseWireJson`; `RecoveryKernel` validates `record()` atomically inside its bounded objection loop, and `ReviewLedger` counts `replanRoutes` only for non-promoted `replan` batches while clearing `pendingReviewFamilies` on verification re-entry.
+`decodeRecoveryDecision` and `decodeRoutePlan` enforce closed objects via `parseWireJson`; `RecoveryKernel` validates `record()` atomically inside its bounded objection loop.
 
 Anchors: `src/service/workflow-controller.ts#decodeRecoveryDecision`, `src/service/workflow-report.ts#WorkflowTranscript`, `test/workflow-controller.test.ts`, `test/workflow-revision.test.ts`, `test/worker-structure.test.mjs`
 
 Source: engineering/checks-review.md, updated 2026-11-26
+
+### Distinguish a stalled repair from new cases under the same requirement
+
+Kind: contract
+
+Why: `verifiedCases` cites previously open case IDs and current candidate evidence.
+After a targeted repair, verifying all prior cases on a different candidate while finding distinct new ones advances that family's repair fingerprint, not its failure count.
+Omission, a renamed issue, or a green check alone never establishes progress.
+Widening scope at the repair floor does not spend an architectural attempt, nor does fixing a sibling alongside an escalated family.
+Verification re-entry clears `pendingReviewFamilies`.
+
+Anchors: `src/service/workflow-review-ledger.ts#recordReview`, `src/service/workflow-controller.ts#VerificationGate`, `test/workflow-review-ledger.test.ts`
 
 ### Deviations require independent Agent review confirmation and never silence all checks
 

@@ -7,6 +7,10 @@
   font-size: 10.5px;
   color: var(--text-faint);
 }
+:where(.session-item) > .ep-state {
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+}
 .ep-state.failed {
   color: var(--red-text);
 }
@@ -719,7 +723,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-faint);
-  font-size: 11.5px;
+  font-size: var(--workspace-meta-size);
   text-overflow: ellipsis;
   white-space: nowrap;
   /* Phones keep the title: the composer's Cadence control also names an
@@ -730,6 +734,7 @@
 }
 .chat-workspace > .conversation-header .ep-state {
   max-width: none;
+  font-size: var(--workspace-meta-size);
 }
 .conversation-branch > button {
   display: inline-flex;
@@ -744,7 +749,7 @@
 .branches-panel {
   --tree-rail-muted: color-mix(in srgb, var(--border) 78%, transparent);
   --tree-rail-active: var(--accent);
-  --tree-node-y: 15px;
+  --tree-node-y: 16.5px;
   --tree-row-hover: var(--bg-elev2);
   display: flex;
   flex: 1;
@@ -1004,15 +1009,15 @@
   gap: 6px;
   width: 100%;
   min-width: 0;
-  min-height: 30px;
+  min-height: 33px;
   padding: 6px 8px 6px 5px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--text-body);
-  font-size: 12.5px;
+  color: var(--workspace-item-fg);
+  font-size: var(--workspace-item-size);
   font-weight: 400;
-  line-height: 1.4;
+  line-height: 1.5;
   text-align: start;
 }
 .branch-row:hover:not(:disabled) {
@@ -1031,10 +1036,6 @@
 .branch-rows.is-forked .branch-item.current.current-end .branch-row {
   font-weight: 600;
 }
-.branch-item.off-path .branch-row {
-  color: var(--text-faint);
-}
-.branch-item.off-path:hover .branch-row,
 .branch-item.off-path:focus-within .branch-row {
   color: var(--text);
 }
@@ -1063,16 +1064,16 @@
 .branch-here {
   padding: 0 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent-text);
-  font-size: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--prism-a);
+  font-size: var(--workspace-meta-size);
   font-weight: 600;
-  line-height: 1.65;
+  line-height: 1.5;
   white-space: nowrap;
 }
 .branch-meta time {
-  color: var(--text-faint);
-  font-size: 10.5px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1089,8 +1090,8 @@
   border: 1px solid var(--border-soft);
   border-radius: 999px;
   background: var(--bg-elev);
-  color: var(--text-faint);
-  font-size: 11px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
   font-weight: 500;
   line-height: 1.4;
 }

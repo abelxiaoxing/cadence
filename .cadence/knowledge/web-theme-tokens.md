@@ -8,9 +8,19 @@ Kind: pitfall
 
 Why: `rootTokens` reads two-space `:root` declarations from `SHEETS`, including the `--tl-*` palette in `optical-tokens.css`; the design-input border test also checks canonical `cadence.css` because a source sheet can pass without being imported.
 
-Anchors: `test/web/theme.test.tsx#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom input:not(:focus)`
+Anchors: `test/web/workspace-style-checks.ts#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom input:not(:focus)`
 
 Source: this delivery, 2026-11-20
+
+### Contrast depends on every painted surface
+
+Kind: pitfall
+
+Why: A selected reasoning level sits on the selected model card, not directly on the menu.
+Compose menu, card and button fills before measuring the label, including the opaque menu fallback.
+Workspace font roles must reach the elements that render status text, including right-inspector error and truncation paragraphs, in source and canonical CSS.
+
+Anchors: `web/src/styles/composer.css#.model-item.current`, `web/src/styles/layout.css#.workbench-right-body .inspector-note`, `test/web/theme.test.tsx#pressed level`
 
 ### A timeline swatch must override both the vendor border and fill
 
@@ -38,6 +48,6 @@ Kind: pitfall
 
 Why: `declaration()` stores each value with its whitespace runs collapsed to one space, so a rule written across lines — the folder-setup `radial-gradient(` — reads back as `radial-gradient( ellipse …` with a space after `(` and before `)`; verify the normalized string with postcss before asserting an exact match.
 
-Anchors: `test/web/theme.test.tsx#declaration`, `test/web/theme.test.tsx#gives the no-project welcome a soft brand glow and a glass card`, `web/src/styles/shell.css#.folder-setup .chat-messages`
+Anchors: `test/web/workspace-style-checks.ts#declaration`, `test/web/theme.test.tsx#gives the no-project welcome a soft brand glow and a glass card`, `web/src/styles/shell.css#.folder-setup .chat-messages`
 
 Source: this delivery, 2026-11-24
