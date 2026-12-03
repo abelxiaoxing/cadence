@@ -1,6 +1,10 @@
 /** Complete structured worker reports and bounded capture projection, independent of orchestration. */
 
 import {
+  decodeEvidenceClaims,
+  type EvidenceClaimInput,
+} from "../evidence-handoff.ts";
+import {
   CASE_EVIDENCE_BYTES,
   type VerifiedCase,
   verifiedCases,
@@ -95,6 +99,7 @@ interface ReviewVerdict {
   closedFamilies?: string[];
   verifiedCases?: VerifiedCase[];
   pendingBrowser?: string[];
+  evidence?: EvidenceClaimInput[];
 }
 /** Accepts the requested JSON verdict alone, fenced, or embedded in prose. */
 export function reviewVerdict(reply: string): ReviewVerdict | null {
@@ -183,6 +188,17 @@ export function reviewVerdict(reply: string): ReviewVerdict | null {
       }
       pendingBrowser = [...o.pendingBrowser];
     }
+    let evidence: EvidenceClaimInput[] | undefined;
+    if (o.evidence !== undefined && o.evidence !== null) {
+      try {
+        evidence = decodeEvidenceClaims(o.evidence, {
+          label: "review.evidence",
+        });
+      } catch {
+        malformed = true;
+        return { json: true, verdict: null };
+      }
+    }
     return {
       json: true,
       verdict: {
@@ -192,6 +208,7 @@ export function reviewVerdict(reply: string): ReviewVerdict | null {
         ...(verified?.length ? { verifiedCases: verified } : {}),
         ...(closedFamilies ? { closedFamilies } : {}),
         ...(pendingBrowser ? { pendingBrowser } : {}),
+        ...(evidence?.length ? { evidence } : {}),
       },
     };
   };
@@ -298,6 +315,17 @@ export function reviewReport(
   const cleanPending = verdict.pendingBrowser?.map((item) =>
     diagnosticText(sanitizeText(item, secrets), 256),
   );
+  let cleanEvidence: EvidenceClaimInput[] | undefined;
+  if (verdict.evidence?.length) {
+    try {
+      cleanEvidence = decodeEvidenceClaims(verdict.evidence, {
+        label: "review.evidence",
+        secrets,
+      });
+    } catch {
+      cleanEvidence = undefined;
+    }
+  }
   const complete = {
     approved: verdict.approved,
     summary: cleanSummary,
@@ -305,6 +333,7 @@ export function reviewReport(
     ...(verified?.length ? { verifiedCases: verified } : {}),
     ...(cleanClosed?.length ? { closedFamilies: cleanClosed } : {}),
     ...(cleanPending?.length ? { pendingBrowser: cleanPending } : {}),
+    ...(cleanEvidence?.length ? { evidence: cleanEvidence } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(complete)) <= 16384)
     return { text: canonicalJson(complete, 16384), truncated: false };
@@ -394,6 +423,8 @@ export function implementationReport(
   summary: string;
   /** What the worker proposes as worth knowing next time; unverified. */
   lessons?: string[];
+  /** Factual code/test observations handed off to downstream workers (never approval verdicts). */
+  observations?: EvidenceClaimInput[];
 } | null {
   try {
     const body = reply
@@ -404,6 +435,9 @@ export function implementationReport(
       "status",
       "summary",
       ...(Object.hasOwn((raw ?? {}) as object, "lessons") ? ["lessons"] : []),
+      ...(Object.hasOwn((raw ?? {}) as object, "observations")
+        ? ["observations"]
+        : []),
     ]);
     if (
       o.status !== "completed" &&
@@ -422,6 +456,14 @@ export function implementationReport(
         ))
     )
       return null;
+    const observations =
+      o.observations !== undefined
+        ? decodeEvidenceClaims(o.observations, {
+            label: "report.observations",
+            implementerOnly: true,
+            secrets,
+          })
+        : undefined;
     // Decode structure before sanitizing field values: display regexes must
     // never eat JSON delimiters, and escaped literals need decoding first.
     const summary = sanitizeText(o.summary, secrets);
@@ -429,7 +471,12 @@ export function implementationReport(
       .map((lesson) => sanitizeText(lesson, secrets).trim())
       .filter(Boolean);
     return summary.trim()
-      ? { status: o.status, summary, ...(lessons.length ? { lessons } : {}) }
+      ? {
+          status: o.status,
+          summary,
+          ...(lessons.length ? { lessons } : {}),
+          ...(observations?.length ? { observations } : {}),
+        }
       : null;
   } catch {
     return null;

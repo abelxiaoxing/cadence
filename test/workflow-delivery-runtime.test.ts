@@ -17,6 +17,10 @@ import {
   deliveryObservation,
   WorkflowDelivery,
 } from "../src/service/workflow-delivery.ts";
+import {
+  HEAVY_PRE_REVIEW_MS,
+  recordCheckTiming,
+} from "../src/service/workflow-triage.ts";
 import { WorkflowRunner } from "../src/service/workflows/runner.ts";
 import type {
   Landed,
@@ -740,9 +744,9 @@ it("zero-edit shell-free learn() reuses exact C0 check evidence without re-runni
 it("every declared check runs on the candidate, fast before heavy, and none in the user's checkout; a retained target choice decides nothing", async () => {
   const f = fixture("tiers");
   await f.execute();
-  // Stage 4 pre-review ran fast unit; Stage 5 C0 ran unit then browser.
+  // Fast heavy gate (no >=180s timing evidence) skips upfront Stage 4 pre-review
+  // and runs deterministic fast then heavy checks once on C0.
   expect(f.events.filter((e) => e.startsWith("check:"))).toEqual([
-    "check:unit",
     "check:unit",
     "check:browser",
   ]);
@@ -1762,7 +1766,18 @@ it("zero-edit learn() STILL reuses exact C0 check evidence when managed knowledg
 
 it("Stage 4 pre-review checkpoint never leaks onto target branch; Stage 5 seals a real delivery commit with the goal message", async () => {
   const f = fixture("tiers");
+  f.engine.store.readCheckTimings = () =>
+    recordCheckTiming(
+      { version: 1, checks: {} },
+      "bun run e2e",
+      HEAVY_PRE_REVIEW_MS + 1000,
+    );
   await f.execute();
+  expect(f.events.filter((e) => e.startsWith("check:"))).toEqual([
+    "check:unit",
+    "check:unit",
+    "check:browser",
+  ]);
   expect(seam.trees.get(f.engine.store.cwd)?.message).toBe(
     `Cadence: ${f.live.proposal!.plan.goal}`,
   );
@@ -1772,6 +1787,12 @@ it("Stage 4 pre-review checkpoint never leaks onto target branch; Stage 5 seals 
   const cpRecord = f.records.get(
     resolve("/controlled-records", "runs", f.run.id, "checkpoints.json"),
   ) as { checkpoints: { kind: string; oid: string; status: string }[] };
+  expect(cpRecord.checkpoints).toContainEqual(
+    expect.objectContaining({
+      kind: "dev",
+      status: "deleted",
+    }),
+  );
   expect(cpRecord.checkpoints).toContainEqual(
     expect.objectContaining({
       kind: "delivery",

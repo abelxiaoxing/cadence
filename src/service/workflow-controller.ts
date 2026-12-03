@@ -6,6 +6,10 @@
  *   the exact gate passes or escalates cleanly.
  * Unknown closure, cancellation, authority and storage failures never enter recovery. */
 import { createHash } from "node:crypto";
+import {
+  decodeEvidenceClaims,
+  type EvidenceClaimInput,
+} from "../evidence-handoff.ts";
 import { ROUTE_INPUT_BYTES } from "../route-session.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
@@ -50,6 +54,7 @@ export interface RoutePlan {
   reviewReads: WorkflowReading[];
   documents: string[];
   reason: string;
+  evidence?: EvidenceClaimInput[];
 }
 
 export function decodeRoutePlan(
@@ -133,7 +138,7 @@ export function decodeRoutePlan(
     }
     const o = closed(raw, [
       "tasks",
-      ...["action", "reviewReads", "documents"].filter(has),
+      ...["action", "reviewReads", "documents", "evidence"].filter(has),
     ]);
     const tasks = list(o.tasks, WORKFLOW_LIMITS.tasks, (entry) => entry).map(
       (entry, index) => {
@@ -273,12 +278,27 @@ export function decodeRoutePlan(
       refuse(
         `combined write paths (${scopeBytes} bytes) exceed the 16384-byte limit`,
       );
+    const evidence = has("evidence")
+      ? (() => {
+          try {
+            return decodeEvidenceClaims(o.evidence, {
+              label: "route.evidence",
+              secrets,
+            });
+          } catch (error) {
+            return refuse(
+              error instanceof Error ? error.message : "invalid route.evidence",
+            );
+          }
+        })()
+      : undefined;
     return {
       action: "plan",
       tasks,
       reviewReads,
       documents,
       reason: "",
+      ...(evidence?.length ? { evidence } : {}),
     };
   } catch (error) {
     if (error instanceof InvalidRoute) throw error;
@@ -341,9 +361,13 @@ export class DirectCheckRepair extends AttemptFailure {
     identity: string,
     candidateScope: readonly string[],
     secrets: readonly string[],
+    localizedHints?: readonly string[],
   ): DirectCheckRepair | undefined {
     const allowed = candidateScope.filter(workflowBoundary);
     if (!steps.length || !allowed.length) return;
+    const hintLine = localizedHints?.length
+      ? `\nLocalized failing file(s) inside approved scope: ${localizedHints.join(", ")}`
+      : "";
     try {
       const decision = decodeRecoveryDecision(
         JSON.stringify({
@@ -354,7 +378,7 @@ export class DirectCheckRepair extends AttemptFailure {
           work: [
             {
               title: `Repair failing ${stageLabel}`,
-              instructions: `${message}\nFix the underlying cause inside the approved candidate scope, run focused checks to verify the fix, and preserve unrelated outputs.`,
+              instructions: `${message}${hintLine}\nFix the underlying cause inside the approved candidate scope, run focused checks to verify the fix, and preserve unrelated outputs.`,
               writes: allowed,
             },
           ],

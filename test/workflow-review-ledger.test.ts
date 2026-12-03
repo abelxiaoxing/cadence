@@ -11,6 +11,10 @@ import {
 } from "../src/service/workflow-controller.ts";
 import { reviewReport, reviewVerdict } from "../src/service/workflow-report.ts";
 import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
+import {
+  HEAVY_PRE_REVIEW_MS,
+  recordCheckTiming,
+} from "../src/service/workflow-triage.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
@@ -417,7 +421,7 @@ it("reviewVerdict and reviewReport support V4 structured fields, keep legacy 4-f
   expect(typeof parsed.blockingIssues[0]).toBe("string");
 });
 
-it("Stage 4 runs fast checks and code pre-review before heavy checks and passes pendingBrowser forward", async () => {
+const runStage4Order = async (heavyDurationMs: number | null) => {
   const order: string[] = [];
   const p = plan();
   p.delivery = "working-copy";
@@ -447,6 +451,15 @@ it("Stage 4 runs fast checks and code pre-review before heavy checks and passes 
       root: "/fixture",
       o: { secrets: () => [] },
     });
+  const timings =
+    heavyDurationMs === null
+      ? { version: 1 as const, checks: {} }
+      : recordCheckTiming(
+          { version: 1, checks: {} },
+          "bun run e2e",
+          heavyDurationMs,
+        );
+  store.readCheckTimings = () => timings;
   store.save = () => {};
   store.writePrivateReport = () => {
     order.push("private-report");
@@ -471,10 +484,31 @@ it("Stage 4 runs fast checks and code pre-review before heavy checks and passes 
     );
   };
   await workflows.implement(live, proposal);
-  expect(order).toEqual([
+  return order;
+};
+
+it("Stage 4 runs fast checks and code pre-review before heavy checks and passes pendingBrowser forward", async () => {
+  expect(await runStage4Order(HEAVY_PRE_REVIEW_MS)).toEqual([
     "gate:baseline",
     "assignments",
     "pre-review:fast",
+    "learn",
+    "final-verify:all",
+    "private-report",
+  ]);
+});
+
+it("Stage 4 skips upfront pre-review when heavy check timings are absent or below threshold", async () => {
+  expect(await runStage4Order(null)).toEqual([
+    "gate:baseline",
+    "assignments",
+    "learn",
+    "final-verify:all",
+    "private-report",
+  ]);
+  expect(await runStage4Order(45_000)).toEqual([
+    "gate:baseline",
+    "assignments",
     "learn",
     "final-verify:all",
     "private-report",

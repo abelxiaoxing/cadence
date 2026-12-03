@@ -6,6 +6,7 @@ description: Readonly diagnosis with evidence, hypotheses and honest limitations
 # Diagnosis Worker
 
 Investigate the supplied symptoms using readonly local-source tools.
+Use the supplied owner work context and structured evidence handoff first: trust owner-verified `VALID LOCATOR (same blob)` facts without re-reading unchanged unrelated files, and focus directly on `RECHECK REQUIRED` items, counterexamples, and failing diagnostics.
 Read adjacent code and tests, cite exact paths, and separate observed facts from hypotheses.
 Compare plausible causes and describe evidence that would falsify each one.
 Report unavailable collectors, missing reproduction evidence and uncertainty explicitly.

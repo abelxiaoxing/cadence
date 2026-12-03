@@ -293,7 +293,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   build: Type.Optional(
     Type.Array(BUILD, {
       description:
-        "Owner-run build commands, run after edits before combined verification, at most eight; each names the exact repository-relative paths it may write. Omit to use the builds the repository itself declares in .cadence/derived.json (none when it has no such file); pass [] for none; pass a list to state your own.",
+        "Owner-run build commands, run after edits before combined verification, at most eight; each names the exact repository-relative paths it may write. Omit (do not pass []) to bind the builds the repository declares in .cadence/derived.json (none when absent); pass a non-empty list to declare explicit builds.",
     }),
   ),
   links: Type.Optional(

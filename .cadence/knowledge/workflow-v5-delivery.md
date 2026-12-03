@@ -8,8 +8,9 @@ Kind: contract
 
 Why: Version-5 Stage 1 agreements omit `tasks` and `reviewReads`, add `investigations` and advisory `areas`, and forbid `.cadence/` in `documents`.
 Version-4 and older agreements remain readable readonly and cannot be approved; revalidation binds exact unchanged plan content into a fresh snapshot linked to its immutable predecessor.
+When valid `.cadence/derived.json` declares non-empty builds, `publishProposal` refuses accidental empty `build: []` on V5 plans (omit `build` to bind repo builds or provide explicit replacements; malformed `.cadence/derived.json` still allows `[]`).
 
-Anchors: `src/service/contracts/workflow.ts#CURRENT_WORKFLOW_PLAN_VERSION`, `src/service/workflows.ts`, `test/workflow-contract.test.ts`
+Anchors: `src/service/contracts/workflow.ts#CURRENT_WORKFLOW_PLAN_VERSION`, `src/service/workflows/queries.ts#publishProposal`, `test/workflow-contract.test.ts`, `test/workflow-v5-planning.test.ts`
 
 Source: internalized from engineering/worktree-delivery.md, 2026-11-22
 
@@ -30,7 +31,7 @@ Source: internalized from engineering/worktree-delivery.md, 2026-11-22
 
 Kind: contract
 
-Why: One readonly `route-planner` corrects submissions in its own context; `cadence_route` preflights with the owner over private IPC, never authorizing edits.
+Why: One readonly `route-planner` decomposes approved agreements by independently verifiable user outcome (one cohesive owner for a single cross-layer behavior; parallel writes only for disjoint separately verifiable outcomes) and submits `cadence_route` (with optional structured `evidence`) behind owner preflight gates.
 SDK and owner refusals share a worker-lifetime budget; a missing call gets a reminder, not a new worker.
 Only after normal closure does the owner validate the retained tool result against the candidate again (investigation IDs, links, ignored writes and scope), record the route, or stop with zero edits on `blocked`.
 

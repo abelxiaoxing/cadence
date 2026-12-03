@@ -12,6 +12,11 @@ import { Type } from "typebox";
 import { type ChangeBinding, createChangeTools } from "./change-tools.ts";
 import { createCoordinatorTools } from "./coordinator-tools.ts";
 import {
+  decodeEvidenceClaims,
+  EVIDENCE_LIMITS,
+  prepareEvidenceArguments,
+} from "./evidence-handoff.ts";
+import {
   createResearchTools,
   RESEARCH_INSTRUCTIONS,
 } from "./research-tools.ts";
@@ -158,6 +163,7 @@ export function createWorkerToolkit(
               "Usually omitted. Only what this work taught that the code does not show and a later worker here would have to rediscover: a constraint between parts, a trap you hit, a convention. One sentence each, naming the file or symbol. The owner checks each before keeping it.",
           }),
         ),
+        observations: Type.Optional(IMPLEMENTER_OBSERVATIONS),
       }),
       prepareArguments: prepareReportArguments,
       async execute(_id, input) {
@@ -165,6 +171,7 @@ export function createWorkerToolkit(
           status?: unknown;
           summary?: unknown;
           lessons?: unknown;
+          observations?: unknown;
         } | null;
         if (
           !record ||
@@ -173,7 +180,8 @@ export function createWorkerToolkit(
           typeof record.summary !== "string" ||
           !record.summary.trim() ||
           Object.keys(record).some(
-            (key) => !["status", "summary", "lessons"].includes(key),
+            (key) =>
+              !["status", "summary", "lessons", "observations"].includes(key),
           ) ||
           (record.lessons !== undefined &&
             (!Array.isArray(record.lessons) ||
@@ -186,6 +194,11 @@ export function createWorkerToolkit(
               )))
         )
           throw new Error("Invalid assignment report");
+        const observations = decodeEvidenceClaims(record.observations, {
+          label: "report.observations",
+          implementerOnly: true,
+          secrets: options.secrets ?? [],
+        });
         const lessons = record.lessons as string[] | undefined;
         const report = {
           status: record.status,
@@ -194,6 +207,13 @@ export function createWorkerToolkit(
             ? {
                 lessons: lessons.map((lesson) =>
                   sanitizeText(lesson, options.secrets ?? []),
+                ),
+              }
+            : {}),
+          ...(observations?.length
+            ? {
+                observations: observations.map(
+                  ({ kind: _kind, ...rest }) => rest,
                 ),
               }
             : {}),
@@ -347,6 +367,7 @@ export const SUBMISSION_LIMITS = Object.freeze({
   reviewClosedFamilies: 64,
   reviewPendingBrowser: 32,
   reviewBytes: 32768,
+  handoffEvidence: EVIDENCE_LIMITS.perSubmission,
 });
 
 const TASK_ID_PATTERN = /^[a-z][a-z0-9-]{0,47}$/u;
@@ -400,6 +421,91 @@ const READING = Type.Union(
     description: "A file (optionally one heading) or a recorded investigation.",
   },
 );
+
+const EVIDENCE_REF = Type.Object(
+  {
+    path: PATH,
+    symbol: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: EVIDENCE_LIMITS.symbolBytes,
+        description:
+          "Optional symbol name or line range (e.g. latencySample:20-45).",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const evidenceSchema = (implementerOnly: boolean) =>
+  Type.Array(
+    Type.Object(
+      {
+        acceptance: text(
+          EVIDENCE_LIMITS.acceptanceBytes,
+          "Acceptance item or non-goal this observation traces to (e.g. AC-1).",
+        ),
+        ...(!implementerOnly
+          ? {
+              kind: Type.Optional(
+                Type.Union(
+                  [Type.Literal("fact"), Type.Literal("counterexample")],
+                  {
+                    description:
+                      'Defaults to "fact". Use "counterexample" for a falsifying finding.',
+                  },
+                ),
+              ),
+            }
+          : {}),
+        scope: Type.Union([Type.Literal("locator"), Type.Literal("behavior")], {
+          description:
+            '"locator" for structural facts reusable whenever the cited file blob is unchanged; "behavior" for runtime/test conclusions invalidated if refs, callers, inputs, rules, tests or target branch change.',
+        }),
+        summary: text(
+          EVIDENCE_LIMITS.summaryBytes,
+          implementerOnly
+            ? "Concrete factual observation of where behavior and tests live; never an approval verdict."
+            : "Concrete observed fact or counterexample.",
+        ),
+        refs: Type.Array(EVIDENCE_REF, {
+          minItems: 1,
+          maxItems: EVIDENCE_LIMITS.refs,
+          description:
+            "Exact checkout-relative code or test files this entry rests on (the owner hashes their blobs).",
+        }),
+        dependsOn: Type.Optional(
+          Type.Array(PATH, {
+            maxItems: EVIDENCE_LIMITS.dependsOn,
+            description:
+              "Caller, input or test paths whose change invalidates a behavior conclusion.",
+          }),
+        ),
+        dependenciesComplete: Type.Optional(
+          Type.Boolean({
+            description:
+              "True only when all relevant callers/inputs/tests are listed in refs + dependsOn; omit/false when uncertain so changes trigger recheck.",
+          }),
+        ),
+        invalidatedWhen: Type.Optional(
+          text(
+            EVIDENCE_LIMITS.invalidatedBytes,
+            "Concise description of what change invalidates this fact.",
+          ),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    {
+      maxItems: EVIDENCE_LIMITS.perSubmission,
+      description: implementerOnly
+        ? "Optional factual observations handing off exact acceptance-to-code/test pointers and dependencies (never approval conclusions)."
+        : "Optional structured evidence handoff (locator facts for unchanged blobs and verified behavior facts/counterexamples) for downstream workers.",
+    },
+  );
+
+const IMPLEMENTER_OBSERVATIONS = evidenceSchema(true);
+const STRUCTURED_EVIDENCE = evidenceSchema(false);
 
 export const ROUTE_PLAN_PARAMETERS = Type.Object(
   {
@@ -476,6 +582,7 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
           "Existing Markdown documents the agreement requires updating; never under .cadence/.",
       }),
     ),
+    evidence: Type.Optional(STRUCTURED_EVIDENCE),
   },
   { additionalProperties: false },
 );
@@ -777,6 +884,7 @@ export const REVIEW_PARAMETERS = Type.Object(
         },
       ),
     ),
+    evidence: Type.Optional(STRUCTURED_EVIDENCE),
   },
   { additionalProperties: false },
 );
@@ -1002,6 +1110,7 @@ interface RouteSubmissionInput {
   tasks?: RouteTaskInput[];
   reviewReads?: ReadingInput[];
   documents?: unknown[];
+  evidence?: unknown;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -1043,7 +1152,10 @@ const prepareReading = (entry: unknown): unknown => {
  * into `"null"` or `["null"]` inside TypeBox unions. */
 export function prepareReportArguments(input: unknown): unknown {
   if (!isRecord(input)) return input;
-  return omitNullishKeys(input, ["lessons"]);
+  const out = omitNullishKeys(input, ["lessons", "observations"]);
+  if (out.observations !== undefined)
+    out.observations = prepareEvidenceArguments(out.observations);
+  return out;
 }
 
 export function prepareRouteArguments(input: unknown): unknown {
@@ -1060,7 +1172,10 @@ export function prepareRouteArguments(input: unknown): unknown {
     "tasks",
     "reviewReads",
     "documents",
+    "evidence",
   ]);
+  if (out.evidence !== undefined)
+    out.evidence = prepareEvidenceArguments(out.evidence);
   if (out.reason !== undefined) {
     if (typeof out.reason !== "string")
       throw shapeError("route.reason", "must be text");
@@ -1119,7 +1234,10 @@ export function prepareReviewArguments(input: unknown): unknown {
     "verifiedCases",
     "closedFamilies",
     "pendingBrowser",
+    "evidence",
   ]);
+  if (out.evidence !== undefined)
+    out.evidence = prepareEvidenceArguments(out.evidence);
   if (Array.isArray(out.blockingIssues))
     out.blockingIssues = out.blockingIssues.map((entry) => {
       if (!isRecord(entry)) return entry;
@@ -1158,6 +1276,7 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
     "verifiedCases",
     "closedFamilies",
     "pendingBrowser",
+    "evidence",
   ]);
   if (typeof normalized.approved !== "boolean")
     throw shapeError("review.approved", "must be true or false");
@@ -1311,6 +1430,9 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
       boundedText(item, `review.pendingBrowser[${i}]`, 256),
     );
   }
+  const evidence = decodeEvidenceClaims(normalized.evidence, {
+    label: "review.evidence",
+  });
   return {
     approved: normalized.approved,
     summary: normalized.summary,
@@ -1318,6 +1440,7 @@ export function reviewSubmission(input: unknown): Record<string, unknown> {
     ...(verified?.length ? { verifiedCases: verified } : {}),
     ...(closedFamilies !== undefined ? { closedFamilies } : {}),
     ...(pendingBrowser !== undefined ? { pendingBrowser } : {}),
+    ...(evidence?.length ? { evidence } : {}),
   };
 }
 
@@ -1332,7 +1455,7 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
     "route",
     blocked
       ? ["action", "reason"]
-      : ["tasks", "action", "reviewReads", "documents"],
+      : ["tasks", "action", "reviewReads", "documents", "evidence"],
   );
   if (!blocked && record.action !== undefined && record.action !== "plan")
     throw shapeError("route.action", 'give "plan", "blocked" or omit it');
@@ -1404,6 +1527,13 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
       "route.tasks",
       `combined write paths (${scopeBytes} bytes) exceed the 16384-byte limit`,
     );
+  if (record.evidence !== undefined) {
+    const evidence = decodeEvidenceClaims(record.evidence, {
+      label: "route.evidence",
+    });
+    if (evidence?.length) record.evidence = evidence;
+    else delete record.evidence;
+  }
   return record;
 }
 

@@ -23,7 +23,8 @@ Do not invoke workflow commands or approve your own work.
 Never reveal credentials, private diagnostics or session transcripts.
 Return the requested format with references and unresolved questions.
 For automatic review, judge the current candidate against immutable acceptance and real check evidence; the initial technical route is not an additional requirement.
-Submit automatic review verdicts through the `cadence_review` tool when available (then give a brief final answer with no JSON required).
+Trust owner-verified `VALID LOCATOR (same blob)` entries in the structured evidence handoff without re-reading unchanged files; independently verify every `RECHECK REQUIRED` item and every `IMPLEMENTER-OBS` entry (implementer observations are pointers only, never passing checks or approval).
+Submit automatic review verdicts through the `cadence_review` tool when available (including concise `evidence` entries — `locator` facts for unchanged/unrelated files you confirmed and verified `behavior` facts with `dependsOn`/`dependenciesComplete` so follow-up rounds avoid re-reading unchanged blobs), then give a brief final answer with no JSON required.
 An unmet explicit decision or acceptance item is a blocking issue, even when checks pass or the rest of the feature works; do not approve it as a non-blocking deviation.
 Only deviations explicitly recorded by the owner may change what is accepted, and each still requires evidence that the original item cannot be met and the alternative is necessary and minimal.
 Distinguish those departures from allowed changes to the technical route or write scope; report the concrete missing behavior so the owner can repair it within the approved delivery.

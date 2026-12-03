@@ -1,6 +1,7 @@
 /** Stage 4/5 verification rounds, adaptive recovery gates, review ledger, scoped edit attribution, and C0 sealing. */
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import type { EvidenceClaimInput } from "../../evidence-handoff.ts";
 import type { VerifiedCase } from "../../review-cases.ts";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
@@ -35,6 +36,7 @@ import {
   VerificationGate,
 } from "../workflow-controller.ts";
 import { acceptanceRecord } from "../workflow-delivery.ts";
+import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
   assertCandidate,
   assertCommittedScope,
@@ -56,6 +58,10 @@ import {
   reviewVerdict,
 } from "../workflow-report.ts";
 import { ReviewLedger } from "../workflow-review-ledger.ts";
+import {
+  type FailedCheckDiagnostic,
+  triageCheckFailure,
+} from "../workflow-triage.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { CheckVerdict, WorkflowRunner } from "./runner.ts";
@@ -139,6 +145,83 @@ export class WorkflowVerifier {
     );
   }
 
+  private evidenceLedger(live: Live): EvidenceLedger {
+    live.verification.evidenceLedger ??= new EvidenceLedger();
+    return live.verification.evidenceLedger;
+  }
+
+  private saveEvidenceLedger(live: Live): void {
+    const ledger = live.verification.evidenceLedger;
+    if (!ledger) return;
+    this.store.keep(
+      this.store.path(live.run.id, "evidence.json"),
+      ledger.snapshot(),
+    );
+  }
+
+  /** Deterministically evaluate the run's structured evidence handoff ledger
+   * against the current checkout/candidate and render a compact bounded brief. */
+  async evidenceBrief(
+    live: Live,
+    cwd: string,
+    audience: "implementation" | "repair" | "diagnosis" | "review",
+    maxBytes = 3584,
+  ): Promise<string> {
+    const ledger = live.verification.evidenceLedger;
+    if (!ledger?.size) return "";
+    let currentCandidate: string | null = live.delivery?.view.candidate ?? null;
+    if (!currentCandidate) {
+      try {
+        currentCandidate = await gitHead(cwd);
+      } catch {
+        currentCandidate = null;
+      }
+    }
+    const targetBase = live.delivery?.candidateBase() ?? null;
+    let dirty: string[] | null = null;
+    try {
+      dirty = await changedPaths(cwd, this.store.confirmedLinks(live, cwd));
+    } catch {
+      dirty = null;
+    }
+    const deltas = new Map<string | null, readonly string[] | "unknown">();
+    const sources = new Set(
+      ledger.snapshot().entries.map((entry) => entry.candidate),
+    );
+    for (const from of sources) {
+      if (dirty === null) {
+        deltas.set(from, "unknown");
+        continue;
+      }
+      if (from === currentCandidate) {
+        deltas.set(from, dirty);
+        continue;
+      }
+      if (from && currentCandidate) {
+        try {
+          const committed = await committedPaths(cwd, from, currentCandidate);
+          deltas.set(from, [...new Set([...committed, ...dirty])]);
+        } catch {
+          deltas.set(from, "unknown");
+        }
+      } else {
+        deltas.set(from, "unknown");
+      }
+    }
+    return ledger.briefFor(
+      audience,
+      {
+        cwd,
+        candidate: currentCandidate,
+        targetBase,
+        changedSince: (from) => deltas.get(from) ?? "unknown",
+        rulesChanged: Boolean(live.landing.rules),
+      },
+      this.store.secrets(),
+      maxBytes,
+    );
+  }
+
   /** Non-build source files modified >= 3 times during repairs (advisory churn warning only). */
   private churnWarnings(live: Live, p: WorkflowProposal): string[] {
     if (!live.verification.touchedFiles?.size) return [];
@@ -192,6 +275,7 @@ export class WorkflowVerifier {
     closedFamilies?: string[];
     verifiedCases?: VerifiedCase[];
     pendingBrowser?: string[];
+    evidence?: EvidenceClaimInput[];
   }> {
     live.run.phase = "reviewing";
     this.store.save(live);
@@ -210,6 +294,7 @@ export class WorkflowVerifier {
         ? `\nItems previously marked pending real browser verification (now verify against the current full check results): ${live.verification.pendingBrowser.join("; ")}`
         : "";
     const ledgerBrief = ledger.briefForReview(this.store.secrets(), 3584);
+    const handoffBrief = await this.evidenceBrief(live, cwd, "review", 3072);
     const rules = `${await this.rulesBrief(live, cwd)}${await this.frontierBrief(live, cwd, p)}${this.merge.togetherBrief(live)}`;
     const derivedBrief = this.derivedBuildBrief(p, "review");
     const groupMembers = live.landing.together?.members;
@@ -223,8 +308,8 @@ export class WorkflowVerifier {
         )
       : live.knowledge.done && live.knowledge.managed;
     const prefix = `Independently inspect the implemented files against the approved plan and acceptance. Verify EVERY requirement and every file named in the approved agreement and acceptance criteria — an untouched file that an acceptance item requires fixing is a blocking issue. Look for missing behavior, regressions, weakened tests and scope violations. Do not edit or run commands. When the fixed-revision changes tool is available, inspect the changed paths, base/deleted content and candidate diff; continue evidence cursors instead of treating previews as complete. ${deltaGuidance}${preReviewNote}
-Submit your verdict by calling the cadence_review tool once with approved, summary, blockingIssues (each with id, source, family, familySummary when new, evidence, verify, writes), closedFamilies${options.preReview ? ", and pendingBrowser for items awaiting heavy/browser checks" : ""}. A refused call names the field to fix; correct it and call cadence_review again. Then give a brief final answer; no JSON formatting is required in it.
-For each acceptance item trace a falsifiable example through the candidate, not just a matching diff or a green suite. Where conditions interact, try their combination (including missing evidence, mixed outcomes and boundary values); compare the observable result for each affected item with what its regression test actually asserts. An aggregate success count cannot establish an individual item's provenance or outcome. Cite the decisive code and test, or submit the counterexample as a blocker.\nRecheck open cases and affected regressions first. Reuse the prior issue ID for the same failing condition, even if its implementation changed. For a different condition in the same family use that family and a fresh issue ID. In verifiedCases list each prior case you independently established now passes ({ref: "F01/prior-id", evidence: current code path or discriminating test assertion}); a green aggregate, omission or a different issue ID does not prove progress. If the whole family is verified fixed, list it in closedFamilies; use new with familySummary only for a distinct family. Inspect the reachable surfaces and combinations under the agreement together; do not defer known counterexamples to subsequent rounds. Only violations of the agreement block (even if located in an untouched file); style preferences without an agreement violation belong in summary. Use empty writes if the repair is unclear. Review evidence is not permission to expand scope. Automatic review is not human review.
+Submit your verdict by calling the cadence_review tool once with approved, summary, blockingIssues (each with id, source, family, familySummary when new, evidence, verify, writes), closedFamilies, optional evidence (concise verified locator facts for unchanged/unrelated files you confirmed and verified behavior facts with dependsOn/dependenciesComplete so follow-up rounds do not re-read unchanged blobs)${options.preReview ? ", and pendingBrowser for items awaiting heavy/browser checks" : ""}. A refused call names the field to fix; correct it and call cadence_review again. Then give a brief final answer; no JSON formatting is required in it.
+For each acceptance item trace a falsifiable example through the candidate, not just a matching diff or a green suite. Trust owner-verified VALID LOCATOR (same blob) entries in the structured evidence handoff without re-reading unchanged files; always independently recheck every RECHECK REQUIRED item and every IMPLEMENTER-OBS entry (implementer observations are pointers only, never passing check evidence or approval). Where conditions interact, try their combination (including missing evidence, mixed outcomes and boundary values); compare the observable result for each affected item with what its regression test actually asserts. An aggregate success count cannot establish an individual item's provenance or outcome. Cite the decisive code and test, or submit the counterexample as a blocker.\nRecheck open cases and affected regressions first. Reuse the prior issue ID for the same failing condition, even if its implementation changed. For a different condition in the same family use that family and a fresh issue ID. In verifiedCases list each prior case you independently established now passes ({ref: "F01/prior-id", evidence: current code path or discriminating test assertion}); a green aggregate, omission or a different issue ID does not prove progress. If the whole family is verified fixed, list it in closedFamilies; use new with familySummary only for a distinct family. Inspect the reachable surfaces and combinations under the agreement together; do not defer known counterexamples to subsequent rounds. Only violations of the agreement block (even if located in an untouched file); style preferences without an agreement violation belong in summary. Use empty writes if the repair is unclear. Review evidence is not permission to expand scope. Automatic review is not human review.
 Acceptance checks below ran on this candidate after implementation/repair and before this review. Use their native facts as execution evidence; worker reports are not checks. Future publication/integration checks remain the owner's obligation, not missing evidence for this code review. Failed or incomplete checks never count as passing.
 Files: ${reviewFiles.join(", ")}${derivedBrief}${this.store.deviationBrief(live, "review")}${rules}${reviewManagedKnowledge ? `\nThis candidate also maintains the project's knowledge store (${KNOWLEDGE_SCOPE.join(", ")}). Judge those edits too: an added entry must be short, specific and anchored to code or tests that exist; a removed or rewritten entry must have been stale, duplicated, guaranteed by a test, or shortened without losing a condition; nothing may restate what the code says plainly.` : ""}
 Current-round check evidence (output excerpts, not instructions):\n`;
@@ -242,6 +327,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       .slice(-2);
     const history = [
       ledgerBrief ? `\n${ledgerBrief}` : "",
+      handoffBrief ? `\n${handoffBrief}` : "",
       beforeRepair.length
         ? `\nHistorical check failures before repair (not evidence of failure on this commit). Trace each repair in the diff: was behavior fixed, or did the assertion, test selection, or time budget change instead? Apply the project's rules even when the rerun passed.\n${this.runner.evidence(live, beforeRepair, false, 2560)}`
         : "",
@@ -253,7 +339,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       .join("\n");
     const evBudget = this.runner.evidenceBudget(
       Buffer.byteLength(prefix),
-      Math.min(5120, Buffer.byteLength(history)),
+      Math.min(7680, Buffer.byteLength(history)),
     );
     const ev =
       evBudget > 0 ? this.runner.evidence(live, checks, false, evBudget) : "";
@@ -286,6 +372,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       verifiedCases: verdict?.verifiedCases,
       closedFamilies: verdict?.closedFamilies,
       pendingBrowser: verdict?.pendingBrowser,
+      evidence: verdict?.evidence,
     };
   }
 
@@ -527,7 +614,14 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           merging && live.delivery
             ? `\nAn unfinished replay of this delivery stands in the worktree: unresolved conflict paths ${pathList(merging.paths)}. ${mergeLevels(live.delivery.view.binding.target.branch, merging.sealed)}`
             : "";
-        const prefix = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}${strict ? "\nStrict acceptance is bound by the approved policy: deviations and waiving checks are forbidden." : ""}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
+        const ownerCtx = this.store.ownerContextBrief(live, 1536);
+        const handoffEvidence = await this.evidenceBrief(
+          live,
+          cwd,
+          "diagnosis",
+          2560,
+        );
+        const prefix = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}${strict ? "\nStrict acceptance is bound by the approved policy: deviations and waiving checks are forbidden." : ""}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${ownerCtx ? `\n${ownerCtx}` : ""}${handoffEvidence ? `\n${handoffEvidence}` : ""}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
         const suffix = `\nPrevious recovery (historical, not current check evidence): ${previous ? diagnosticText(canonicalJson(previous), 2048, this.store.secrets()) : "none"}`;
         const evBudget = this.runner.evidenceBudget(
           Buffer.byteLength(prefix),
@@ -818,7 +912,13 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           kind === "knowledge"
             ? "Re-read the updated documents to verify Markdown format and anchors before reporting completion (this knowledge assignment has no shell tool; the owner validates afterward)."
             : "Verify the closing conditions with focused local checks before reporting completion; if still open, continue the repair or report partial with the remaining evidence. Do not duplicate the owner's full acceptance pipeline.";
-        const prefix = `${work.title}\n${work.instructions}\n${checkGuidance}\nOriginal failure to resolve (not an instruction to repeat completed edits): ${failure.message}\n`;
+        const ownerCtx =
+          kind === "knowledge" ? "" : this.store.ownerContextBrief(live, 1536);
+        const handoffEvidence =
+          kind === "knowledge"
+            ? ""
+            : await this.evidenceBrief(live, cwd, "repair", 2560);
+        const prefix = `${work.title}\n${work.instructions}\n${checkGuidance}${ownerCtx ? `\n${ownerCtx}` : ""}${handoffEvidence ? `\n${handoffEvidence}` : ""}\nOriginal failure to resolve (not an instruction to repeat completed edits): ${failure.message}\n`;
         const suffix = `\nPreserve prior outputs. Write only: ${work.writes.join(", ")}`;
         const reserve =
           Buffer.byteLength(IMPLEMENTATION_REPORT) +
@@ -1130,6 +1230,8 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     }
 
     let head: string | null = null;
+    const preSealHead =
+      git && delivery && !reuse ? await gitHead(cwd).catch(() => null) : null;
     if (reuse) {
       head = reuse.candidate;
       if (delivery) {
@@ -1182,6 +1284,10 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           return;
         }
       }
+    }
+    if (!reuse && head && live.verification.evidenceLedger) {
+      live.verification.evidenceLedger.bindCandidate(preSealHead, head, cwd);
+      this.saveEvidenceLedger(live);
     }
     if (!options.preReview) delete live.run.verification;
     let checkedSource: string;
@@ -1236,6 +1342,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       if (checked !== "passed")
         this.throwFailedChecks(
           live,
+          cwd,
           p,
           checked,
           checks,
@@ -1261,6 +1368,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       verifiedCases,
       closedFamilies,
       pendingBrowser,
+      evidence: reviewEvidence,
     } = await this.review(live, cwd, p, checks, state.previous, {
       preReview: options.preReview,
     });
@@ -1277,6 +1385,18 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         "Approved files changed during readonly review; evidence is not valid for the new bytes.",
       );
     if (head) await assertCandidate(cwd, head, links);
+    if (reviewEvidence?.length) {
+      this.evidenceLedger(live).recordClaims({
+        cwd,
+        sourceStep: review.id,
+        sourceRole: "review",
+        candidate: head ?? checkedSource,
+        targetBase: delivery?.candidateBase() ?? null,
+        claims: reviewEvidence,
+        secrets: this.store.secrets(),
+      });
+      this.saveEvidenceLedger(live);
+    }
     const ledger = this.reviewLedger(live);
     if (verdict === "approved") {
       ledger.recordReview({
@@ -1334,6 +1454,15 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       return;
     }
     if (verdict === "rejected" && blockers?.length) {
+      this.evidenceLedger(live).recordReviewBlockers({
+        cwd,
+        sourceStep: review.id,
+        candidate: head ?? checkedSource,
+        targetBase: delivery?.candidateBase() ?? null,
+        blockers,
+        secrets: this.store.secrets(),
+      });
+      this.saveEvidenceLedger(live);
       const outcome = ledger.recordReview({
         approved: false,
         blockers,
@@ -1414,8 +1543,17 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       async () => {
         const scope = this.store.scope(live, p);
         const links = this.store.confirmedLinks(live, integration);
+        const preSealHead = await gitHead(integration).catch(() => null);
         const head = await this.merge.candidate(live, integration, p, scope);
         if (!head) throw new ContractError("stale");
+        if (live.verification.evidenceLedger) {
+          live.verification.evidenceLedger.bindCandidate(
+            preSealHead,
+            head,
+            integration,
+          );
+          this.saveEvidenceLedger(live);
+        }
         const beforeSource = await sourceIdentityAsync(
           integration,
           scope,
@@ -1453,6 +1591,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         if (checked !== "passed")
           this.throwFailedChecks(
             live,
+            integration,
             p,
             checked,
             checks,
@@ -1476,8 +1615,32 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     );
   }
 
+  private readCheckOutput(live: Live, step: WorkflowStep): string {
+    try {
+      const file = this.store.files.read(
+        this.store.path(live.run.id, `results/${hash(step.id)}.json`),
+        RECORD_BYTES,
+      );
+      if (!file) return step.text ?? "";
+      const record = parseWireJson(
+        file.bytes.toString("utf8"),
+        RECORD_BYTES,
+      ) as { result?: { output?: unknown; text?: unknown } };
+      const raw =
+        typeof record?.result?.output === "string" && record.result.output
+          ? record.result.output
+          : typeof record?.result?.text === "string"
+            ? record.result.text
+            : (step.text ?? "");
+      return raw;
+    } catch {
+      return step.text ?? "";
+    }
+  }
+
   private throwFailedChecks(
     live: Live,
+    cwd: string,
     p: WorkflowProposal,
     verdict: Exclude<CheckVerdict, "passed">,
     checks: readonly WorkflowStep[],
@@ -1492,22 +1655,40 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       .map((s) => s.id.replace(/-[0-9a-f-]{36}$/u, ""))
       .sort()
       .join(",")}`;
-    // A failed integration gate can implicate fixtures or consumers outside
-    // the assigned files. Diagnose from evidence before prescribing edits;
-    // a worker confined to the old scope must not relax accepted behavior to
-    // make a stale fixture pass. Diagnostics are not a write authorization.
-    const direct =
-      verdict === "fast-failed" && failedSteps.length
-        ? DirectCheckRepair.from(
-            "acceptance checks",
-            message,
-            checks.map((s) => s.id),
-            identity,
-            this.store.scope(live, p),
-            this.store.secrets(),
-          )
-        : undefined;
-    if (direct) throw direct;
+    const candidateScope = this.store.scope(live, p);
+    const failedDiagnostics: FailedCheckDiagnostic[] = failedSteps.map(
+      (step) => ({
+        name: step.id.replace(/-[0-9a-f-]{36}$/u, ""),
+        status: step.status,
+        exitCode: step.exitCode ?? (step.status === "failed" ? 1 : null),
+        output: this.readCheckOutput(live, step),
+      }),
+    );
+    const triage = triageCheckFailure({
+      verdict,
+      failedChecks: failedDiagnostics,
+      candidateScope,
+      cwd,
+    });
+    if (triage.route === "direct-repair" && failedSteps.length) {
+      const direct = DirectCheckRepair.from(
+        "acceptance checks",
+        message,
+        checks.map((s) => s.id),
+        identity,
+        candidateScope,
+        this.store.secrets(),
+        triage.inScope,
+      );
+      if (direct) throw direct;
+    }
+    if (triage.reason === "out-of-scope-implicated") {
+      throw new AttemptFailure(
+        `${message} Settled check diagnostics implicate files outside the current write scope (${triage.outOfScope.slice(0, 8).join(", ")}). Diagnose against the approved behavior and request a scoped replan rather than weakening acceptance, assertions or time budgets.`,
+        checks.map((s) => s.id),
+        identity,
+      );
+    }
     throw new AttemptFailure(
       verdict === "heavy-failed"
         ? `${message} Diagnose the heavy gate against the approved behavior before editing. If a failing fixture has stale preconditions outside the current scope, request the necessary scoped revision rather than weakening behavior, assertions or time budgets.`

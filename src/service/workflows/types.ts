@@ -41,6 +41,7 @@ import {
   type VerificationGate,
 } from "../workflow-controller.ts";
 import type { WorkflowDelivery } from "../workflow-delivery.ts";
+import type { EvidenceLedger } from "../workflow-evidence.ts";
 import { gitText, WorkflowRefusal } from "../workflow-git.ts";
 import type { WorkflowTranscript } from "../workflow-report.ts";
 import type { ReviewLedger } from "../workflow-review-ledger.ts";
@@ -86,7 +87,7 @@ export const WIP_BACKUP_MS = 30 * 24 * 60 * 60 * 1000;
 export const CONFLICT_BYTES = 8 * 1024 * 1024;
 /** Proposed lessons one delivery keeps for its curator. */
 export const LESSONS = 32;
-export const IMPLEMENTATION_REPORT = `After the assigned work, call cadence_report with status completed, partial (useful outputs with remaining work), or blocked (a concrete unmet prerequisite) and a concrete summary of actual work and remaining gaps. Its optional lessons are for what this work taught that the code does not show and a later worker here would have to rediscover; usually there is none. Then give a short final answer. The report is not passing check evidence; the owner verifies and reviews independently. Never claim completion just because a tool exited zero.`;
+export const IMPLEMENTATION_REPORT = `After the assigned work, call cadence_report with status completed, partial (useful outputs with remaining work), or blocked (a concrete unmet prerequisite) and a concrete summary of actual work and remaining gaps. Optionally include observations (factual pointers mapping each acceptance item to exact code/test refs and callers/inputs that would invalidate them; never approval conclusions). Its optional lessons are for what this work taught that the code does not show and a later worker here would have to rediscover; usually there is none. Then give a short final answer. The report is not passing check evidence; the owner verifies and reviews independently. Never claim completion just because a tool exited zero.`;
 
 export const RESTARTED =
   "Interrupted: Cadence stopped before this run finished (machine restart, crash or automatic recovery). Nothing was replayed; its worktrees and any partial edits are kept for inspection. Start it again to continue.";
@@ -227,6 +228,17 @@ export interface WorkflowOptions {
   secrets(): readonly string[];
 }
 
+/** Settled work summary carried forward to direct repairs and diagnosis so
+ * the implementation owner's context continues cleanly without reviving exited
+ * processes or replaying commands. */
+export interface OwnerWorkEntry {
+  taskId: string;
+  title: string;
+  summary: string;
+  files: string[];
+  stepId: string;
+}
+
 /** Stage 2-3 route planning and parallel assignment ownership state. */
 export interface RoutingState {
   /** Stage 2 planned route for V5 agreements (persisted to route.json). */
@@ -245,6 +257,9 @@ export interface RoutingState {
   owned?: Map<string, string[]>;
   /** Route targets this delivery's workers were given, for the usage record. */
   routed?: Set<string>;
+  /** Compact settled work summaries from implementation/repair steps (persisted
+   * to owner-context.json) for continuable owner context across direct repairs. */
+  ownerContext?: OwnerWorkEntry[];
 }
 
 /** Stage 5 passing check evidence on exact C0, reusable in Stage 6 only on strict zero-edit learn(). */
@@ -269,6 +284,10 @@ export interface VerificationState {
   verifiedRevision?: number;
   /** Behavior-family review ledger, persisted privately in review-ledger.json. */
   reviewLedger?: ReviewLedger;
+  /** Structured evidence handoff ledger, persisted privately in evidence.json. */
+  evidenceLedger?: EvidenceLedger;
+  /** Observed check durations in this run, keyed by checkTimingKey(command). */
+  checkDurations?: Map<string, number>;
   /** Candidate OID reviewed in the previous round, bound as deltaBase on R2+. */
   lastReviewedCandidate?: string;
   /** Behavior families targeted by the active verification repair/replan. */

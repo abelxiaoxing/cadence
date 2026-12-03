@@ -40,8 +40,8 @@ Anchors: `src/service/investigations.ts#INVESTIGATIONS`, `test/investigations.te
 
 ### Shell-free Stage 6 curation and zero-edit reuse
 
-After Stage 5 review accepts a V5 delivery candidate, Stage 6 runs a shell-free curator inside the stable worktree to add or refresh verified `.cadence/project.md` and `.cadence/knowledge/*.md` entries reflecting newly discovered contracts or invariants.
-Only Git's confirmed not-ignored answer admits managed store edits in a local delivery; ignored paths leave named documents available and a Git error refuses.
-If the delivery needed no knowledge update (zero-edit `C0`), Stage 6 reuses the already-verified Stage 5 candidate commit without re-running checks; when knowledge files change, `lintKnowledge` must report zero findings before the candidate lands.
+After Stage 5 review accepts a V5 delivery candidate, Stage 6 runs a shell-free curator inside the stable worktree when curation signals exist (new store, affected anchors, `lintKnowledge` findings, named documents, lessons, revisions, deviations, idle routes, or periodic rotation).
+When an existing store already passes `lintKnowledge` cleanly with zero signals, `WorkflowKnowledge.learn` skips spawning a curator and marks zero-edit reuse directly; only Git's confirmed not-ignored answer admits managed store edits.
+Zero-edit `C0` reuses the verified Stage 5 candidate without re-running checks; modified knowledge files must pass `lintKnowledge` cleanly before landing.
 
-Anchors: `src/service/workflows.ts`, `test/workflow-knowledge.test.ts`
+Anchors: `src/service/workflows/knowledge.ts#learn`, `test/workflow-knowledge.test.ts`, `test/workflow-evidence-handoff.test.ts`

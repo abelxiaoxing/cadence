@@ -2,16 +2,15 @@
 
 ## Verification stages and evidence reuse
 
-### Stage 4 converges fast checks and pre-review before heavy checks and C0 sealing
+### Stage 4 pre-review runs only on slow heavy gates; otherwise checks run first
 
 Kind: contract
 
-Why: When both fast and heavy checks exist, Stage 4 converges fast checks fail-fast and runs code pre-review before paying for heavy checks on single-parent `C0`.
-Stage 5 runs optimistic `C0` checks and Stage 6 shell-free `learn()` before the run takes its landing turn; a zero-edit `learn()` reuses exact `C0` check evidence only when HEAD, tree, revision and source digest match identically.
-After repair, review gets bounded prior failure excerpts separately from current passing evidence to check for weakened assertions or time budgets.
-No check ever runs in the user's checkout: the commit that lands is the commit that was checked.
+Why: `shouldRunStage4PreReview` runs Stage 4 pre-review only when fast and heavy checks both exist and observed heavy timing >= `HEAVY_PRE_REVIEW_MS` (180s); otherwise Stage 5 runs deterministic checks first on `C0` before review.
+Zero-edit Stage 6 `learn()` reuses exact `C0` evidence when HEAD, tree, revision and source digest match; post-repair review receives prior failure excerpts separately to catch weakened tests.
+No check ever runs in the user's checkout.
 
-Anchors: `src/service/workflows/verifier.ts#sealAndCheckC0`, `src/service/workflow-review-ledger.ts#ReviewLedger`, `test/workflow-delivery-runtime.test.ts`
+Anchors: `src/service/workflow-triage.ts#shouldRunStage4PreReview`, `src/service/workflows/verifier.ts#sealAndCheckC0`, `test/workflow-evidence-handoff.test.ts`
 
 Source: internalized from engineering/checks-review.md, 2026-11-22
 
@@ -27,15 +26,14 @@ Anchors: `src/service/workflows/merge.ts#siblingChecks`, `src/service/merge-queu
 
 Source: this delivery, 2026-11-24
 
-### Timed-out checks and nonzero workers need confirmed settlement before recovery
+### Cause-based failure triage and settled cleanup gate recovery
 
 Kind: pitfall
 
-Why: An unwaived heavy-check failure enters diagnosis before repair: implicated fixtures may be outside the assignment scope, and a green rerun must not come from relaxing acceptance.
-Direct-child close alone cannot authorize another editing worker after nonzero exit without settled cleanup diagnostics, and a timed-out shell check enters diagnosis/replan only when its POSIX process group is confirmed settled (`ESRCH`, including after post-close `SIGKILL` of surviving group descendants).
-Unsettled timeouts and unknown closures never replay.
+Why: `triageCheckFailure` routes settled nonzero failures whose localized paths stay inside approved scope straight to `DirectCheckRepair` (including `heavy` gates), while out-of-scope files, unlocalized heavy failures, and settled timeouts escalate to diagnosis.
+Nonzero worker exits require settled cleanup diagnostics, and timed-out shell checks recover only once POSIX process groups settle (`ESRCH`); unsettled closures never replay.
 
-Anchors: `src/subagent-process.ts#runProcess`, `src/service/workflows.ts`, `test/workflow-runtime.test.ts`, `test/workflow-review-ledger.test.ts`, `test/workflow-recovery-regressions.test.ts`
+Anchors: `src/service/workflow-triage.ts#triageCheckFailure`, `src/subagent-process.ts#runProcess`, `src/service/workflows/verifier.ts#throwFailedChecks`, `test/workflow-evidence-handoff.test.ts`
 
 Source: internalized from engineering/checks-review.md, 2026-11-22
 
@@ -52,17 +50,27 @@ Anchors: `src/service/workflow-controller.ts#decodeRecoveryDecision`, `src/servi
 
 Source: engineering/checks-review.md, updated 2026-11-26
 
+### Structured evidence handoff and owner work context
+
+Kind: contract
+
+Why: `EvidenceLedger` (`runs/<id>/evidence.json`) hashes cited refs and `dependsOn`: identical blobs reuse `locator` facts, while `behavior` facts recheck if refs, delta callers/inputs/tests, `AGENTS.md`, target base, or incomplete/unknown deps change.
+Implementer `observations` reject approval verdicts (`decodeEvidenceClaims`) and stay unverified; `bindCandidate` rebinds only implementer observations.
+`owner-context.json` lets repairs continue without full rediscovery.
+
+Anchors: `src/evidence-handoff.ts#decodeEvidenceClaims`, `src/service/workflow-evidence.ts#EvidenceLedger`, `src/service/workflows/store.ts#recordOwnerWork`, `test/workflow-evidence-handoff.test.ts`
+
+Source: this delivery, 2026-12-03
+
 ### Distinguish a stalled repair from new cases under the same requirement
 
 Kind: contract
 
 Why: `verifiedCases` cites previously open case IDs and current candidate evidence.
-After a targeted repair, verifying all prior cases on a different candidate while finding distinct new ones advances that family's repair fingerprint, not its failure count.
-Omission, a renamed issue, or a green check alone never establishes progress.
-Widening scope at the repair floor does not spend an architectural attempt, nor does fixing a sibling alongside an escalated family.
-Verification re-entry clears `pendingReviewFamilies`.
+After a targeted repair, verifying all prior cases on a different candidate while finding distinct new ones advances that family's repair fingerprint, not its failure count; multiple distinct open families hitting one explicit acceptance source after repair trigger `auditSources` diagnosis.
+Omission, a renamed issue, or a green check alone never establishes progress; widening scope at the repair floor does not spend an architectural attempt, nor does fixing a sibling alongside an escalated family.
 
-Anchors: `src/service/workflow-review-ledger.ts#recordReview`, `src/service/workflow-controller.ts#VerificationGate`, `test/workflow-review-ledger.test.ts`
+Anchors: `src/service/workflow-review-ledger.ts#recordReview`, `src/service/workflow-controller.ts#VerificationGate`, `test/workflow-review-ledger.test.ts`, `test/workflow-evidence-handoff.test.ts`
 
 ### Deviations require independent Agent review confirmation and never silence all checks
 

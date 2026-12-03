@@ -179,9 +179,11 @@ export class ReviewLedger {
     const escalateFamilies: string[] = [];
     const exhaustedFamilies: string[] = [];
     const hitSources = new Set<string>();
+    const repairedSources = new Set<string>();
 
     for (const [fam, blockers] of findings) {
       hitSources.add(fam.source);
+      if (fam.repairedSinceReview) repairedSources.add(fam.source);
       if (updateCases(fam, blockers, verified, input.candidate)) {
         fam.progressRound = this.round;
         fam.unresolvedAfterRepair = 0;
@@ -214,7 +216,9 @@ export class ReviewLedger {
     }
 
     // Track frequent `new` allocations under one acceptance source to trigger
-    // classification audit rather than silently merging or discarding.
+    // classification audit rather than silently merging or discarding. Also
+    // escalate when multiple distinct open families hit the same explicit
+    // acceptance source after repair (multiple counterexamples breaking one design assumption).
     for (const [source, count] of createdThisRoundBySource) {
       if (source === "agreement") continue;
       const total = (this.newBySource.get(source) ?? 0) + count;
@@ -224,6 +228,13 @@ export class ReviewLedger {
       ).length;
       if (openUnderSource > 0 && (total >= 3 || openUnderSource >= 3))
         this.auditSources.add(source);
+    }
+    for (const source of repairedSources) {
+      if (source === "agreement") continue;
+      const openUnderSource = [...this.families.values()].filter(
+        (f) => f.source === source && f.status !== "verified",
+      ).length;
+      if (openUnderSource >= 2) this.auditSources.add(source);
     }
 
     // Prune sources whose families have all been closed so prior audits never

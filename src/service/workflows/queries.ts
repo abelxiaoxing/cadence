@@ -189,6 +189,24 @@ export class WorkflowQueries {
           );
       }
     }
+    if (
+      sanitized.version === 5 &&
+      !revalidatedFrom &&
+      Array.isArray(sanitized.build) &&
+      sanitized.build.length === 0
+    ) {
+      let declared: ReturnType<typeof readDerived> = [];
+      try {
+        declared = readDerived(this.store.cwd);
+      } catch {
+        // An invalid/unusable .cadence/derived.json may still be bypassed via explicit build: [].
+      }
+      if (declared.length)
+        throw new WorkflowRefusal(
+          "invalid",
+          `build: ${DERIVED_FILE} declares ${declared.map((b) => b.name).join(", ")}; omit build (or pass null) to bind repository-declared derived builds automatically instead of overriding them to empty [], or declare explicit replacement build steps`,
+        );
+    }
     const built =
       sanitized.version === 5 && sanitized.build === undefined
         ? this.withDerived(sanitized, secrets)

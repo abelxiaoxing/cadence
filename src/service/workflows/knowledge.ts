@@ -165,10 +165,15 @@ export class WorkflowKnowledge {
    * without a look and the routes no worker has needed for a long time. The
    * record is advisory: when it cannot be read or kept its bytes are left as
    * they are and this delivery picks a topic without it. */
+  /** Periodic maintenance rotation cadence (in deliveries) when a delivery has
+   * no direct curation signals (no affected anchors, findings, revisions,
+   * lessons, deviations, idle routes or named documents). */
+  private static readonly ROTATION_CADENCE = 8;
+
   private knowledgeTurn(
     live: Live,
     lint: KnowledgeLint,
-  ): { rotation: string | null; idle: string[] } {
+  ): { rotation: string | null; rotationDue: boolean; idle: string[] } {
     const topics = lint.usage.topics.map((t) => t.path);
     const path = join(this.store.root, "knowledge-use.json");
     try {
@@ -183,7 +188,13 @@ export class WorkflowKnowledge {
         live.routing.routed ?? [],
       );
       if (this.store.keep(path, next.use))
-        return { rotation: next.rotation, idle: next.idle };
+        return {
+          rotation: next.rotation,
+          rotationDue:
+            next.rotation !== null &&
+            next.use.deliveries % WorkflowKnowledge.ROTATION_CADENCE === 0,
+          idle: next.idle,
+        };
     } catch {
       /* Unreadable: handled below, bytes untouched. */
     }
@@ -194,6 +205,7 @@ export class WorkflowKnowledge {
       rotation: topics.length
         ? topics[Number.parseInt(live.run.id.slice(0, 8), 16) % topics.length]
         : null,
+      rotationDue: topics.length > 0,
       idle: [],
     };
   }
@@ -221,10 +233,37 @@ export class WorkflowKnowledge {
     if (!documents.length && !managed) return;
     live.knowledge.managed = managed;
     const paths = [...(managed ? KNOWLEDGE_SCOPE : []), ...documents];
+    const initialLint = managed
+      ? lintKnowledge(cwd, [...live.delivered])
+      : undefined;
     // Counted once per delivery, however often the step below is repeated.
-    const turn = managed
-      ? this.knowledgeTurn(live, lintKnowledge(cwd, [...live.delivered]))
-      : { rotation: null, idle: [] };
+    const turn =
+      managed && initialLint
+        ? this.knowledgeTurn(live, initialLint)
+        : { rotation: null, rotationDue: false, idle: [] };
+    // Allow zero modifications without spawning an LLM curator when the store
+    // already exists, passes lint cleanly, no anchored code changed, and this
+    // delivery produced no lessons, revisions, deviations, idle routes, named
+    // documents, or due periodic rotation.
+    const needsCurator =
+      documents.length > 0 ||
+      !managed ||
+      (initialLint !== undefined &&
+        (initialLint.usage.indexBytes === 0 ||
+          initialLint.revalidate.length > 0 ||
+          initialLint.findings.length > 0)) ||
+      (live.knowledge.lessons?.length ?? 0) > 0 ||
+      (live.run.revision ?? 0) > 0 ||
+      (live.run.deviations?.length ?? 0) > 0 ||
+      turn.idle.length > 0 ||
+      turn.rotationDue;
+    if (!needsCurator) {
+      live.notes.push(
+        "Project knowledge: no affected anchors, store findings, revisions, worker lessons, or documents to update; left unchanged.",
+      );
+      live.knowledge.done = true;
+      return;
+    }
     let lastKnowledgeStep = "";
     const knowledgeBrief = (continuation?: AssignmentContinuation) => {
       const before = lintKnowledge(cwd, [...live.delivered]);

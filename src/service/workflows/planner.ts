@@ -18,6 +18,7 @@ import {
   ROUTE_PLAN_BYTES,
   revisedRoute,
 } from "../workflow-controller.ts";
+import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
   assertWorkflowCommit,
   assertWorkflowScope,
@@ -83,7 +84,7 @@ export class WorkflowPlanner {
       plan.investigations?.length
         ? `Recorded investigations already injected into context (you may cite their UUIDs in reads/reviewReads): ${plan.investigations.join(", ")}`
         : "",
-      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Trust paths, line ranges and symbols already confirmed in the injected recorded investigations — only run 1–2 batched parallel grep/read turns for genuinely unconfirmed boundaries or shared-type callers/deep-equality assertions, and converge within roughly 6–12 batched turns instead of re-auditing every target file (Stage 3 implementation workers perform deep line-level reads in parallel). If acceptance distinguishes inputs that become identical after a lossy projection, trace the producer before setting write scope. Put the decision where the distinguishing information still exists and test both inputs through that producer; a consumer cannot reconstruct them from a preview. Target one distinct defect or cohesive concern per assignment (typically 2–6 files); do NOT bundle multiple independent defects or 8+ files into a single mega-assignment just because they share a source file. When multiple distinct defects touch the same file, split each defect into its own focused assignment and chain only the tasks sharing that file via after (e.g. def-a -> def-b -> def-c) while keeping disjoint defects running in parallel (after: []). Keep each source module and its directly coupled fast unit/regression test files in the SAME assignment (use 1 cohesive assignment for a single-module change rather than a serial src -> test chain; omit @module-tag slow test files from writes unless the agreement explicitly targets them). Whenever an assignment changes a shared type, interface, state shape or method signature, ensure every directly affected caller and fast test file is in writes (same assignment or dependent after task) so workers never hit out-of-scope test failures. Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 review reads and 16 documents; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on the specific recorded investigation UUID(s) and relevant .cadence/knowledge/ or docs/ card(s) needed by THAT assignment (do not attach unrelated investigations or pack large source/test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
+      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Trust paths, line ranges and symbols already confirmed in the injected recorded investigations — only run 1–2 batched parallel grep/read turns for genuinely unconfirmed boundaries or shared-type callers/deep-equality assertions, and converge within roughly 6–12 batched turns instead of re-auditing every target file (Stage 3 implementation workers perform deep line-level reads deeply). If acceptance distinguishes inputs that become identical after a lossy projection, trace the producer before setting write scope. Put the decision where the distinguishing information still exists and test both inputs through that producer; a consumer cannot reconstruct them from a preview. Decompose assignments by independently verifiable user outcome, NOT by repository directory or architectural layer: a single user-visible behavior spanning data sampling, state/wiring, UI rendering, localization and its regression tests defaults to ONE cohesive implementation assignment (even across 4–8 files in multiple subdirectories) so one implementation owner owns that behavior end-to-end. Split into parallel write assignments ONLY when multiple distinct user outcomes or independent defects can be verified separately, their write paths are strictly disjoint, and merging them does not require re-deciding the same behavior across module boundaries. When multiple distinct defects touch the same file, split each defect into its own focused assignment and chain only tasks sharing that file via after while keeping disjoint defects parallel (after: []). Keep each source change and its directly coupled fast unit/regression test files in the SAME assignment (never split into a serial src -> test chain; omit @module-tag slow test files unless explicitly targeted). Whenever an assignment changes a shared type, interface, state shape or method signature, include every directly affected caller and fast test file in writes so workers never hit out-of-scope test failures. Include concise structured evidence entries in cadence_route.evidence (locator facts for unchanged/out-of-scope files you confirmed irrelevant so later workers and reviewers never re-read those blobs, plus baseline behavior facts or counterexamples with exact refs and dependsOn). Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 review reads, 16 documents and 16 evidence entries; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on the specific recorded investigation UUID(s) and relevant .cadence/knowledge/ or docs/ card(s) needed by THAT assignment (do not attach unrelated investigations or pack large source/test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -216,6 +217,28 @@ export class WorkflowPlanner {
         version: 1,
         ...route,
       });
+      if (route.evidence?.length) {
+        let head: string | null = null;
+        try {
+          head = await gitHead(integration);
+        } catch {
+          head = null;
+        }
+        live.verification.evidenceLedger ??= new EvidenceLedger();
+        live.verification.evidenceLedger.recordClaims({
+          cwd: integration,
+          sourceStep: step.id,
+          sourceRole: "planning",
+          candidate: head,
+          targetBase: live.delivery?.candidateBase() ?? null,
+          claims: route.evidence,
+          secrets: this.store.secrets(),
+        });
+        this.store.keep(
+          this.store.path(live.run.id, "evidence.json"),
+          live.verification.evidenceLedger.snapshot(),
+        );
+      }
       live.routing.planned = {
         tasks: route.tasks,
         reviewReads: route.reviewReads,
@@ -343,12 +366,23 @@ export class WorkflowPlanner {
         initial: async () => {
           live.run.phase = "implementing";
           this.store.save(live);
+          const handoffEvidence = await this.verifier.evidenceBrief(
+            live,
+            cwd,
+            "implementation",
+            3072,
+          );
           await this.verifier.editAttempt(
             live,
             cwd,
             p,
             task.id,
-            this.runner.assignment(task, before, cwd !== integration),
+            this.runner.assignment(
+              task,
+              before,
+              cwd !== integration,
+              handoffEvidence,
+            ),
             owned.get(cwd) ?? task.writes,
           );
         },
@@ -356,6 +390,12 @@ export class WorkflowPlanner {
           live.run.phase = "implementing";
           this.store.save(live);
           const allowed = owned.get(cwd) ?? task.writes;
+          const handoffEvidence = await this.verifier.evidenceBrief(
+            live,
+            cwd,
+            "implementation",
+            3072,
+          );
           await this.verifier.editAttempt(
             live,
             cwd,
@@ -368,6 +408,7 @@ export class WorkflowPlanner {
               cwd !== integration,
               handoff,
               allowed,
+              handoffEvidence,
             ),
             allowed,
             "implementation",

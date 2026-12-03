@@ -212,14 +212,19 @@ it("an agreement that leaves build out is bound to the repository's own declarat
     expect(readableWorkflowPlan(bound.plan)).toContain(
       "bundle: make dist (no timeout) -> outputs: dist, gen.ts\npins: make pins (no timeout) -> refreshes: pins.json",
     );
-    // An explicit list is the agreement's own; an empty one declares none.
-    const none = propose({ ...plan(), build: [] });
-    expect(none.plan.build).toEqual([]);
-    expect(none.digest).not.toBe(bound.digest);
+    // Accidental empty build: [] is refused when valid .cadence/derived.json declares builds;
+    // explicit replacement builds are allowed, and invalid declarations can still be bypassed via [].
+    expect(() => propose({ ...plan(), build: [] })).toThrow(
+      expect.objectContaining({
+        code: "invalid",
+        detail: expect.stringContaining(".cadence/derived.json"),
+      }),
+    );
     const own = [{ name: "mine", command: "make mine", outputs: ["out"] }];
     expect(propose({ ...plan(), build: own }).plan.build).toEqual(own);
-    // What was bound stays bound when the same agreement is rebound.
+    // What was bound stays bound when the same agreement is rebound; once the repo declares none, [] is accepted.
     declare({ build: [] });
+    expect(propose({ ...plan(), build: [] }).plan.build).toEqual([]);
     expect(
       f.workflows.revalidate(randomUUID(), bound, f.version).plan.build,
     ).toEqual(bound.plan.build);
@@ -441,10 +446,10 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     expect(prompts[0]).toContain("src/core");
     expect(prompts[0]).toContain("node_modules");
     expect(prompts[0]).toContain(
-      "Target one distinct defect or cohesive concern per assignment",
+      "Decompose assignments by independently verifiable user outcome",
     );
     expect(prompts[0]).toContain(
-      "chain only the tasks sharing that file via after",
+      "chain only tasks sharing that file via after",
     );
     expect(workerSpy).toHaveBeenCalledTimes(1);
     expect(live1.routing.planned).toMatchObject({

@@ -23,6 +23,7 @@ import {
   contentsIdentityAsync,
   WorkflowRefusal,
 } from "./workflow-git.ts";
+import { shouldRunStage4PreReview } from "./workflow-triage.ts";
 import { WorkflowCarryOver } from "./workflows/carryover.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
@@ -260,12 +261,16 @@ export class Workflows {
     }
     if (!plan.tasks.length) await this.planner.planRoute(live, integration, p);
     await this.planner.assignments(live, integration, p);
-    // Stage 4: when both fast and heavy checks exist, converge fast checks and
-    // code pre-review before sealing C0 and paying for heavy browser/integration runs.
-    if (
-      plan.checks.some((c) => (c.tier ?? "fast") === "fast") &&
-      plan.checks.some((c) => c.tier === "heavy")
-    ) {
+    // Stage 4: pay for an upfront LLM code pre-review ahead of heavy checks
+    // ONLY when both fast and heavy tiers exist AND observed heavy-tier timing
+    // exceeds HEAVY_PRE_REVIEW_MS (3 minutes). Fast-finishing full gates run
+    // deterministic fast + heavy checks directly before independent review.
+    const preReviewDecision = shouldRunStage4PreReview(
+      plan.checks,
+      this.store.readCheckTimings(),
+      live.verification.checkDurations,
+    );
+    if (preReviewDecision.run) {
       await this.verifier.verifyAndRepair(live, integration, p, git, [], {
         tiers: ["fast"],
         preReview: true,

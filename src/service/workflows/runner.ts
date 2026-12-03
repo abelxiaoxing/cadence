@@ -18,6 +18,7 @@ import {
   decodeWorkerPublicRequest,
   type ModelRetry,
   type NativeSettlement,
+  roleForPurpose,
 } from "../../worker-public.ts";
 import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
 import { gitArguments, gitEnvironment } from "../../workspace.ts";
@@ -57,6 +58,7 @@ import {
   routeFailureText,
   settledWorkerCleanup,
 } from "../workflow-controller.ts";
+import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
   assertWorkflowCommit,
   assertWorkflowScope,
@@ -80,6 +82,7 @@ import {
   usableResearchAnswer,
   workflowResult,
 } from "../workflow-result.ts";
+import { checkTimingKey } from "../workflow-triage.ts";
 import type { WorkflowResearch } from "./research.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
@@ -347,16 +350,17 @@ export class WorkflowRunner {
     if (cwd !== this.store.cwd) await live.delivery?.assertTip(cwd);
     const runCwd = this.store.executionCwd(live, cwd);
     const temporary = live.environment?.forWorkspace(cwd);
+    const purpose = readonly
+      ? kind === "diagnosis"
+        ? "diagnosis"
+        : kind === "planning"
+          ? "plan"
+          : kind === "review"
+            ? "review"
+            : "research"
+      : "edit";
     const role = loadAgentDefinitions().find(
-      (r) =>
-        r.role ===
-        (readonly
-          ? kind === "diagnosis"
-            ? "diagnosis-worker"
-            : kind === "planning"
-              ? "route-planner"
-              : "design-explorer"
-          : "implementation-worker"),
+      (r) => r.role === roleForPurpose(purpose),
     );
     if (!role) throw new ContractError("unavailable");
     if (cwd !== this.store.cwd) await assertWorktree(this.store.cwd, cwd);
@@ -411,15 +415,7 @@ export class WorkflowRunner {
       runId: live.run.id,
       childRunId,
       assignmentId: id,
-      purpose: readonly
-        ? kind === "diagnosis"
-          ? "diagnosis"
-          : kind === "planning"
-            ? "plan"
-            : kind === "review"
-              ? "review"
-              : "research"
-        : "edit",
+      purpose,
       ...(readonly && kind === "review" && live.run.delivery?.candidate
         ? {
             changes: {
@@ -1011,6 +1007,19 @@ export class WorkflowRunner {
         live.verification.groupSettled ??= new Map();
         live.verification.groupSettled.set(step.id, groupSettled);
       }
+      if (
+        result.closed &&
+        (result.outcome === "completed" || result.outcome === "failed") &&
+        Number.isFinite(result.durationMs) &&
+        result.durationMs >= 0
+      ) {
+        live.verification.checkDurations ??= new Map();
+        live.verification.checkDurations.set(
+          checkTimingKey(command.command),
+          result.durationMs,
+        );
+        this.store.recordCheckTiming(command.command, result.durationMs);
+      }
       this.finishStep(
         live,
         step,
@@ -1577,11 +1586,12 @@ export class WorkflowRunner {
     task: WorkflowPlan["tasks"][number],
     completed: string[],
     isolated = false,
+    evidenceBrief = "",
   ): string {
     return `Execute the remaining work for assignment ${task.id}: ${task.title} in the admitted delivery. Inspect actual existing outputs first; an earlier failed attempt or recovery may already have completed part or all of it. Do not redo completed work. The initial implementation instructions are a route; equivalent in-scope implementations are allowed. Preserve the goal, explicit decisions and acceptance.
 Setup has completed for this checkout. The run's baseline checks passed before implementation (on the integration candidate for local-merge). Do not rerun initial cleanliness preconditions against predecessor outputs or restart the whole plan.
 Predecessor assignments already applied here: ${completed.join(", ") || "none"}. Preserve their outputs; their presence is not an authorization conflict. Unexpected edits still require reporting, not overwriting.
-The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — trust paths, line ranges and contracts already confirmed in the injected investigation(s) rather than auditing unrelated files outside writes. Batch generous 150–300 line read slices and grep calls in parallel across 1–3 turns instead of dozens of tiny sequential peeks, start editing promptly, and write concise, focused regression tests reusing existing local helpers.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here." : ""}
+The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — trust paths, line ranges and contracts already confirmed in the injected investigation(s) and VALID LOCATOR evidence handoff rather than auditing unrelated files outside writes. Batch generous 150–300 line read slices and grep calls in parallel across 1–3 turns instead of dozens of tiny sequential peeks, start editing promptly, and write concise, focused regression tests reusing existing local helpers.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
 ${task.instructions}
 Write only these exact files: ${task.writes.join(", ")} (a declared directory includes its contents)
 Verification for this assignment: run ONLY the test file(s) listed in your writes above (if any, using the project's fast-test filter such as --tags-filter=!slow when applicable) plus the local linter/formatter on your edited files; do not run whole-repository test suites, test files outside your writes, @module-tag slow suites, whole-repository typechecks requiring unbuilt generated files, full verify/build gates, or git checkout/backup-restore baseline experiments — the owner runs combined checks and review after all assignments. Run commands directly without piping through head/tail so diagnostics are never clipped, and submit cadence_report immediately in the very next turn once your assigned test files and lint pass (no post-green file re-reads, unrelated test suites or git diff victory laps).`;
@@ -1596,11 +1606,12 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     isolated: boolean,
     handoff: AssignmentContinuation,
     allowed: readonly string[],
+    evidenceBrief = "",
   ): string {
     const lead = handoff.afterPrecondition
       ? `A precondition repair completed for assignment ${task.id} (${task.title}). That repair resolved: ${handoff.reason}. Inspect existing files in this checkout and finish ONLY the remaining obligations of assignment ${task.id}; do not redo completed work.`
       : `Continue assignment ${task.id} (${task.title}) directly from its preserved partial progress. Previous worker summary of completed work and remaining items:\n${handoff.summary}\nInspect actual existing files first, preserve completed outputs, finish the remaining obligations of this assignment, run focused checks, and report completed once done.`;
-    const base = `${lead}\nOriginal assignment instructions:\n${task.instructions}\nPredecessor assignments already applied: ${completed.join(", ") || "none"}.${isolated ? " Detached assignment snapshot: judge only this assignment's obligations." : ""}\nWrite only: ${allowed.join(", ")}`;
+    const base = `${lead}\nOriginal assignment instructions:\n${task.instructions}${evidenceBrief ? `\n${evidenceBrief}` : ""}\nPredecessor assignments already applied: ${completed.join(", ") || "none"}.${isolated ? " Detached assignment snapshot: judge only this assignment's obligations." : ""}\nWrite only: ${allowed.join(", ")}`;
     const reserve =
       Buffer.byteLength(IMPLEMENTATION_REPORT) +
       Buffer.byteLength(this.store.deviationBrief(live, "work")) +
@@ -1658,6 +1669,30 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
       if (live.knowledge.lessons.length < LESSONS)
         live.knowledge.lessons.push({ from: id, text: lesson });
     }
+    // Capture implementer observations (factual pointers only, never approvals)
+    // with owner-computed digests on the current worktree bytes.
+    if (kind === "implementation" && report?.observations?.length) {
+      let currentHead: string | null = null;
+      try {
+        currentHead = await gitHead(cwd);
+      } catch {
+        currentHead = null;
+      }
+      live.verification.evidenceLedger ??= new EvidenceLedger();
+      live.verification.evidenceLedger.recordClaims({
+        cwd,
+        sourceStep: step.id,
+        sourceRole: "implementation",
+        candidate: currentHead,
+        targetBase: live.delivery?.candidateBase() ?? null,
+        claims: report.observations,
+        secrets: this.store.secrets(),
+      });
+      this.store.keep(
+        this.store.path(live.run.id, "evidence.json"),
+        live.verification.evidenceLedger.snapshot(),
+      );
+    }
     if (report?.status !== "completed") {
       step.status = report?.status ?? "failed";
       step.text = diagnosticText(
@@ -1687,6 +1722,21 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     step.truncated ||=
       Buffer.byteLength(report.summary) > Buffer.byteLength(step.text);
     this.store.save(live);
+    if (kind === "implementation") {
+      const task = (
+        live.routing.route?.tasks ??
+        live.routing.planned?.tasks ??
+        live.proposal?.plan.tasks ??
+        []
+      ).find((t) => t.id === id);
+      this.store.recordOwnerWork(live, {
+        taskId: id,
+        title: task?.title ?? stepLabel ?? id,
+        summary: report.summary,
+        files: live.delivered ? [...live.delivered] : [],
+        stepId: step.id,
+      });
+    }
     return step;
   }
 

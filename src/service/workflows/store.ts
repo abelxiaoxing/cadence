@@ -50,6 +50,11 @@ import {
   unlinkManagedLinks,
 } from "../workflow-links.ts";
 import {
+  type CheckTimingStore,
+  decodeCheckTimings,
+  recordCheckTiming as updateCheckTiming,
+} from "../workflow-triage.ts";
+import {
   clipBytes,
   type Live,
   markdownLiteral,
@@ -133,6 +138,84 @@ export class WorkflowStore {
     this.o.owner.lease.assert();
     const existing = this.files.read(path, RECORD_BYTES);
     this.write(path, value, existing ?? undefined);
+  }
+
+  /** Advisory project-level check duration cache used by Stage 4 scheduling.
+   * Unreadable or absent records fall back cleanly without failing a run. */
+  readCheckTimings(): CheckTimingStore {
+    try {
+      const file = this.files.read(
+        join(this.root, "check-timings.json"),
+        RECORD_BYTES,
+      );
+      if (!file) return { version: 1, checks: {} };
+      return decodeCheckTimings(
+        parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+      );
+    } catch {
+      return { version: 1, checks: {} };
+    }
+  }
+
+  recordCheckTiming(command: string, durationMs: number): void {
+    const next = updateCheckTiming(
+      this.readCheckTimings(),
+      command,
+      durationMs,
+    );
+    this.keep(join(this.root, "check-timings.json"), next);
+  }
+
+  /** Compact continuable owner context summary for repair and diagnosis prompts. */
+  ownerContextBrief(live: Live, maxBytes = 2048): string {
+    const entries = live.routing.ownerContext;
+    if (!entries?.length) return "";
+    const lines = entries
+      .slice(-6)
+      .map(
+        (entry) =>
+          `- ${entry.taskId} (${entry.title}, step ${entry.stepId}${entry.files.length ? `; files: ${entry.files.slice(0, 12).join(", ")}${entry.files.length > 12 ? ` +${entry.files.length - 12}` : ""}` : ""}): ${diagnosticText(entry.summary, 320, this.o.secrets())}`,
+      );
+    return diagnosticText(
+      `Implementation owner work context (settled prior steps; continue from here without redoing completed edits):\n${lines.join("\n")}`,
+      maxBytes,
+      this.o.secrets(),
+    );
+  }
+
+  recordOwnerWork(
+    live: Live,
+    entry: {
+      taskId: string;
+      title: string;
+      summary: string;
+      files: readonly string[];
+      stepId: string;
+    },
+  ): void {
+    live.routing.ownerContext ??= [];
+    const existing = live.routing.ownerContext.findIndex(
+      (e) => e.taskId === entry.taskId,
+    );
+    const normalized = {
+      taskId: entry.taskId,
+      title: entry.title,
+      summary: diagnosticText(entry.summary, 1024, this.o.secrets()),
+      files: [...new Set(entry.files)].sort().slice(0, 64),
+      stepId: entry.stepId,
+    };
+    if (existing >= 0) live.routing.ownerContext[existing] = normalized;
+    else live.routing.ownerContext.push(normalized);
+    if (live.routing.ownerContext.length > 16)
+      live.routing.ownerContext.splice(
+        0,
+        live.routing.ownerContext.length - 16,
+      );
+    if (live.run?.id)
+      this.keep(this.path(live.run.id, "owner-context.json"), {
+        version: 1,
+        entries: live.routing.ownerContext,
+      });
   }
 
   /** Advisory private records (which question an investigation answered, how

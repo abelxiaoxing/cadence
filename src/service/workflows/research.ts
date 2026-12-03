@@ -124,8 +124,10 @@ export class WorkflowResearch {
             }))
           : (task?.reads ?? []);
     const extra: NonNullable<KnowledgeNamed["extra"]>[number][] = [];
+    const loadedInvestigations = new Set<string>();
     for (const reading of reads)
       if ("research" in reading) {
+        loadedInvestigations.add(reading.research);
         const found = await this.investigation(reading.research, cwd);
         extra.push({
           label: `investigation ${reading.research}`,
@@ -136,6 +138,26 @@ export class WorkflowResearch {
             "No investigation is recorded under this identity, so there is no answer to give here. Read the code as it is now.",
         });
       }
+    // Repair and diagnosis workers (not matched to a specific Stage 3 task) still
+    // inherit freshness-checked V5 agreement investigations so they never re-audit
+    // already-investigated modules from scratch.
+    if (
+      (kind === "diagnosis" || (kind === "implementation" && !task)) &&
+      p.plan.investigations?.length
+    ) {
+      for (const research of p.plan.investigations) {
+        if (loadedInvestigations.has(research)) continue;
+        loadedInvestigations.add(research);
+        const found = await this.investigation(research, cwd);
+        if (found)
+          extra.push({
+            label: `investigation ${research}`,
+            reason:
+              "Recorded investigation linked by the agreement (rechecked against current files)",
+            body: found,
+          });
+      }
+    }
     return {
       writes: task
         ? (live.routing.owned?.get(cwd) ?? task.writes)
