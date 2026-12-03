@@ -742,6 +742,8 @@ it("folder setup uses the conversation shell, keeps input editable and cannot se
     "No active runs",
   ])
     expect(html).not.toContain(label);
+  // The folder-setup connection item never offers a latency measurement.
+  expect(html).not.toContain("Measuring latency");
   expect(open).not.toHaveBeenCalled();
   const chinese = renderToStaticMarkup(
     <LocaleProvider initial="zh">
@@ -758,6 +760,7 @@ it("folder setup uses the conversation shell, keeps input editable and cannot se
   expect(chinese).not.toContain("右下角");
   expect(chinese).not.toContain("从左侧");
   expect(chinese).not.toContain("你的工作台，你的项目");
+  expect(chinese).not.toContain("正在测量延迟");
 });
 
 it("the shared empty conversation has no central task creation shortcut", () => {

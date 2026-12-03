@@ -175,6 +175,7 @@ export const zh = {
   "Context size not observed yet": "尚未读取到上下文大小",
   "No completed model response is within reach of this path's end, so no context size is stated.":
     "这条路线末尾附近还没有完成的模型回复，因此没有上下文大小。",
+  "Measuring latency": "正在测量延迟",
   "Network latency: {ms}ms (the fastest request to the service in the last minute, from sending to the first byte of its reply).":
     "网络延迟：{ms}ms（最近一分钟内到服务最快的一次请求，从发出到收到回复首字节）。",
   "Cache hit": "缓存命中",

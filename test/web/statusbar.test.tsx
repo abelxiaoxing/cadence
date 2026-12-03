@@ -6,6 +6,7 @@ import type {
   WorkbenchRead,
   WorkbenchResult,
 } from "../../src/service/contracts/workbench.ts";
+import { AppStatusBar } from "../../web/src/app/AppStatusBar";
 import { cacheMetrics } from "../../web/src/client/cache-usage";
 import { ConversationReader } from "../../web/src/client/conversation-reader";
 import {
@@ -15,7 +16,8 @@ import {
 } from "../../web/src/client/latency";
 import { observedReplyClock } from "../../web/src/components/workspace/ChatWorkspace";
 import { WorkingFolderButton } from "../../web/src/components/workspace/WorkingFolderButton";
-import { LocaleProvider } from "../../web/src/i18n/locale";
+import { WorkspaceConnection } from "../../web/src/components/workspace/WorkspaceNotice";
+import { LocaleProvider, translate } from "../../web/src/i18n/locale";
 import { CacheStatus } from "../../web/src/layout/CacheStatus";
 import { ConnectionStatus, ReplyStatus } from "../../web/src/layout/StatusItem";
 
@@ -203,10 +205,22 @@ it("the latency is the fastest recent sample and nothing once every sample is ol
 it.each(["en", "zh"] as const)(
   "%s: the connection item appends the latency with pi's tones and says how it was measured",
   (locale) => {
-    const render = (latency: number | null, dot = "ok") =>
+    const placeholder = translate(locale, "Measuring latency");
+    // Models WorkspaceConnection's stable-phase wiring: the measuring label
+    // fills the figure slot until the first sample arrives.
+    const render = (
+      latency: number | null,
+      dot = "ok",
+      withPlaceholder = true,
+    ) =>
       renderToStaticMarkup(
         <LocaleProvider initial={locale}>
-          <ConnectionStatus dot={dot} tip="Tip." latency={latency}>
+          <ConnectionStatus
+            dot={dot}
+            tip="Tip."
+            latency={latency}
+            latencyPlaceholder={withPlaceholder ? placeholder : undefined}
+          >
             Chat ready
           </ConnectionStatus>
         </LocaleProvider>,
@@ -217,7 +231,9 @@ it.each(["en", "zh"] as const)(
     expect(fast).toContain(
       '<span class="bar-item-text" role="status">Chat ready</span>',
     );
+    // The first real sample replaces the measuring label without a refresh.
     expect(fast).toContain('<span class="status-latency ok">23ms</span>');
+    expect(fast).not.toContain(placeholder);
     expect(fast).toContain(
       locale === "zh" ? "网络延迟：23ms" : "Network latency: 23ms",
     );
@@ -226,10 +242,88 @@ it.each(["en", "zh"] as const)(
     expect(render(100)).toContain("status-latency mid");
     expect(render(299)).toContain("status-latency mid");
     expect(render(300)).toContain("status-latency warn");
-    // Without a figure the item is its statement alone.
+    // Without a sample the measuring label takes the figure's slot, plain.
     const unknown = render(null, "busy");
-    expect(unknown).not.toContain("status-latency");
+    expect(unknown).toContain(
+      `<span class="status-latency">${placeholder}</span>`,
+    );
     expect(unknown).toContain('title="Tip."');
+    // No placeholder (pending or unavailable): the item is its statement alone.
+    const bare = render(null, "busy", false);
+    expect(bare).not.toContain("status-latency");
+    expect(bare).toContain('title="Tip."');
+  },
+);
+
+it.each(["en", "zh"] as const)(
+  "%s: the workspace connection offers the measuring label only in a stable phase without a sample",
+  (locale) => {
+    const placeholder = translate(locale, "Measuring latency");
+    const render = (
+      phase: "chat" | "connecting" | "updating",
+      options: { entryError?: string; withPlaceholder?: boolean } = {},
+    ) =>
+      renderToStaticMarkup(
+        <LocaleProvider initial={locale}>
+          <WorkspaceConnection
+            phase={phase}
+            entryError={options.entryError}
+            retained
+            latency={null}
+            latencyPlaceholder={
+              options.withPlaceholder === false ? undefined : placeholder
+            }
+            onRefresh={() => {}}
+          />
+        </LocaleProvider>,
+      );
+    // Stable phase, no sample: the measuring label fills the figure slot.
+    expect(render("chat")).toContain(
+      `<span class="status-latency">${placeholder}</span>`,
+    );
+    // While connecting or updating the figure slot stays empty.
+    for (const phase of ["connecting", "updating"] as const)
+      expect(render(phase)).not.toContain("status-latency");
+    // A diagnosed problem keeps the figure slot empty until it clears.
+    expect(render("chat", { entryError: "socket-closed" })).not.toContain(
+      "status-latency",
+    );
+    // No label passed: the item is its statement alone.
+    expect(render("chat", { withPlaceholder: false })).not.toContain(
+      "status-latency",
+    );
+  },
+);
+
+it.each(["en", "zh"] as const)(
+  "%s: the status bar's connection item shows the measuring label until the first sample",
+  (locale) => {
+    const placeholder = translate(locale, "Measuring latency");
+    const html = renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <AppStatusBar
+          chatKey="k"
+          taskId={null}
+          chatId={null}
+          projectReadiness="not-started"
+          projectObserved
+          executionStopped={false}
+          independent={false}
+          observationFresh={true}
+          connecting={false}
+          conversationAvailable
+          historyActionsUnavailable=""
+          retained
+          latency={null}
+          onRefresh={() => {}}
+          draftNamespace={null}
+          activeRuns={[]}
+        />
+      </LocaleProvider>,
+    );
+    expect(html).toContain(
+      `<span class="status-latency">${placeholder}</span>`,
+    );
   },
 );
 

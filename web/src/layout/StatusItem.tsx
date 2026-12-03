@@ -45,11 +45,13 @@ export function StatusItem({
 }
 
 /** The connection item: its state dot and statement, then the round trip to
- * the service in milliseconds when recent requests have shown one. */
+ * the service in milliseconds when recent requests have shown one, or a
+ * localized measuring label in the figure slot while no sample is known. */
 export function ConnectionStatus({
   dot,
   tip,
   latency,
+  latencyPlaceholder,
   children,
 }: {
   dot: string;
@@ -57,6 +59,9 @@ export function ConnectionStatus({
   /** Whole milliseconds, or null while none is known or the state is not one
    * a round trip describes. */
   latency: number | null;
+  /** Localized measuring label shown in the figure slot while no sample is
+   * known; omitted when undefined or empty. */
+  latencyPlaceholder?: string;
   children: ReactNode;
 }) {
   const { t } = useT();
@@ -78,6 +83,9 @@ export function ConnectionStatus({
         >
           {latency}ms
         </span>
+      )}
+      {latency === null && latencyPlaceholder && (
+        <span className="status-latency">{latencyPlaceholder}</span>
       )}
     </span>
   );

@@ -51,6 +51,12 @@ A definite refusal arriving after unmount belongs to the original draft key and 
 
 Anchors: `web/src/components/workspace/chat/send-lifecycle.ts#independentChange`, `test/web/stale-banner.test.tsx`
 
+### SSR of the status bar's connection summary carries the measuring-latency chip
+
+`useLatency`'s `useSyncExternalStore` server snapshot is `null`, so a `renderToStaticMarkup` render of the status bar's `WorkspaceConnection` in a stable phase (not connecting/updating, no diagnosis) shows the "Measuring latency" chip inside the `<summary>`; the first real sample replaces it only in the client. `WorkspaceConnection` shows the measuring label only when its caller passes `latencyPlaceholder` (AppStatusBar does; FolderSetup does not) and the phase is stable, so the folder-setup view never renders the chip. stale-banner's summary assertions stay `toContain`/`not.toMatch` on labels and never exact-match the summary, because the placeholder sits in the same markup.
+
+Anchors: `web/src/client/latency.ts#useLatency`, `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/app/AppStatusBar.tsx#AppStatusBar`, `test/web/stale-banner.test.tsx`
+
 ## Activity and Agent Panel
 
 ### Background agent panel and Activity discovery

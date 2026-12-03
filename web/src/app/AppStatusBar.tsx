@@ -115,6 +115,7 @@ export function AppStatusBar({
         historyError={historyError}
         retained={retained}
         latency={latency}
+        latencyPlaceholder={t("Measuring latency")}
         onRefresh={onRefresh}
       />
       {activity && <ContextStatus usage={activity.context} />}

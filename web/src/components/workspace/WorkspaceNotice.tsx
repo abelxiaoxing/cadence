@@ -37,6 +37,7 @@ export function WorkspaceConnection({
   prepareOnly,
   retained,
   latency,
+  latencyPlaceholder,
   onRefresh,
 }: {
   phase: keyof typeof statements;
@@ -50,6 +51,9 @@ export function WorkspaceConnection({
   prepareOnly?: boolean;
   retained: boolean;
   latency: number | null;
+  /** Localized measuring label shown in the figure slot while no sample is
+   * known; omitted when undefined or empty. */
+  latencyPlaceholder?: string;
   onRefresh(): void;
 }) {
   const { t, tx } = useT();
@@ -117,6 +121,9 @@ export function WorkspaceConnection({
           dot={dot}
           tip={t("Connection freshness is not execution outcome.")}
           latency={pending || unavailable ? null : latency}
+          latencyPlaceholder={
+            pending || unavailable ? undefined : latencyPlaceholder
+          }
         >
           {label}
         </ConnectionStatus>
