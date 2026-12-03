@@ -1304,6 +1304,8 @@ it("each workflow list is read newest first, older ones only while the turns sho
   const readable = observed(newest.filter((i) => i !== 13));
   expect(nextRunWindow(ids, 8, readable, refused, at(5), false)).toBe(16);
 });
+// The title is the original one on purpose: the registration audit
+// (scripts/check-vitest-registrations.mjs) keys registrations by it.
 it("the subagent dock count leads with how many listed agents are still active", () => {
   const child = (lifecycle: RunProjection["lifecycle"]) =>
     ({
@@ -1312,23 +1314,45 @@ it("the subagent dock count leads with how many listed agents are still active",
       lifecycle,
       outcome: lifecycle === "settled" ? "completed" : null,
     }) as unknown as RunProjection;
-  const dock = (runs: RunProjection[], locale: "en" | "zh" = "en") =>
+  const dock = (
+    runs: RunProjection[],
+    locale: "en" | "zh" = "en",
+    unavailable = false,
+  ) =>
     renderToStaticMarkup(
       <LocaleProvider initial={locale}>
         <AgentDock
           kind="task"
           runs={runs}
-          unavailable={false}
+          unavailable={unavailable}
           onOpen={() => {}}
         />
       </LocaleProvider>,
     );
+  // The heading's two react-icons SVGs carry numeric path data: only the
+  // text is compared.
+  const heading = (html: string) =>
+    (
+      html.match(
+        /<button[^>]*class="agent-dock-heading"[^>]*>(.*?)<\/button>/s,
+      )?.[1] ?? ""
+    ).replace(/<svg.*?<\/svg>/gs, "");
+  // Agents still active: the title alone, never "N active · M total".
   const mixed = [child("queued"), child("running"), child("settled")];
-  expect(dock(mixed)).toContain(
-    '<span class="lp-count live">2 active · 3 total</span>',
-  );
-  expect(dock(mixed, "zh")).toContain("2 个进行中 · 共 3 个");
-  expect(dock([child("settled")])).toContain('<span class="lp-count">1</span>');
+  expect(heading(dock(mixed))).toBe("<span>Subagents</span>");
+  expect(heading(dock(mixed, "zh"))).toBe("<span>子代理</span>");
+  // No active agent, an empty (collapsed) dock and an unavailable roster all
+  // keep the same title: no bare count and no "—".
+  const idle = dock([child("settled")]);
+  expect(heading(idle)).toBe("<span>Subagents</span>");
+  expect(idle).toContain('class="agent-dock"'); // still open by default
+  const empty = dock([]);
+  expect(heading(empty)).toBe("<span>Subagents</span>");
+  expect(empty).toContain('class="agent-dock collapsed"');
+  expect(empty).not.toContain('class="agent-dock"');
+  const unavailable = dock([child("settled")], "en", true);
+  expect(heading(unavailable)).toBe("<span>Subagents</span>");
+  expect(unavailable).toContain("Subagent roster unavailable");
 });
 
 it("automatic recovery and knowledge progress remain live and do not request another approval", () => {

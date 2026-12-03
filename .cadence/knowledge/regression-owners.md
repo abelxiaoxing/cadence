@@ -26,5 +26,6 @@ Anchors: `test/workbench-cadence-control.test.ts`, `test/cadence-mode.test.ts`, 
 ### WebUI rendering, packaging and release audits
 
 Browser workflow approvals, streaming Markdown/timeline SSR identity, plan restoration, theme token checks, real-tarball packaging closure, npm release metadata and standalone independence invariants are owned by the Web and packaging suites.
+The subagent dock (`AgentDock`) heading contract is asserted in the workflow and stale-banner suites; every `web/src/i18n/zh.ts` key must stay referenced by production sources, so a removed `t("…")` call drops its key in the same change or `test/web/locale.test.tsx` fails.
 
-Anchors: `test/web/workflow.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/service-package.test.ts`, `test/package-audit.test.mjs`, `test/npm-release.test.mjs`, `test/independence.test.ts`
+Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/service-package.test.ts`, `test/package-audit.test.mjs`, `test/npm-release.test.mjs`, `test/independence.test.ts`

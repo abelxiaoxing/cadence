@@ -1115,12 +1115,6 @@
   background: transparent;
   font-size: 12px;
 }
-.agent-dock-heading .lp-count {
-  margin-left: auto;
-}
-.agent-dock-heading .lp-count.live {
-  color: var(--accent-text);
-}
 .agent-dock-body {
   overflow-y: auto;
   min-height: 0;

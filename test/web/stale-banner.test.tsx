@@ -2642,10 +2642,17 @@ it("the project roster stays global but the dock follows only the open Pi sessio
   );
   const dock = (html: string) =>
     html.match(/<section class="agent-dock(?: collapsed)?">(.*?)<main /s)?.[1];
+  // The dock heading names the list only (no count summary); its SVGs are icons.
+  const heading = (html: string) =>
+    (
+      dock(html)?.match(
+        /<button[^>]*class="agent-dock-heading"[^>]*>(.*?)<\/button>/s,
+      )?.[1] ?? ""
+    ).replace(/<svg.*?<\/svg>/gs, "");
   const first = await f.settle();
   expect(sidebar.workflows).toEqual([a, b, unbound]);
   expect(details).not.toContain(b.id); // never read another chat's project-only live ID
-  expect(dock(first.html)).toContain("1 active · 2 total");
+  expect(heading(first.html)).toBe("<span>Subagents</span>");
   expect(dock(first.html)).toContain(past.goal);
   expect(dock(first.html)).toContain(a.goal);
   expect(dock(first.html)).not.toMatch(/only-B|copied-from-B|no-session/);
@@ -2664,7 +2671,7 @@ it("the project roster stays global but the dock follows only the open Pi sessio
   release?.();
   const second = await f.settle();
   expect(lateSignal?.aborted).toBe(true);
-  expect(dock(second.html)).toContain("1 active · 1 total");
+  expect(heading(second.html)).toBe("<span>Subagents</span>");
   expect(dock(second.html)).toContain(b.goal);
   expect(dock(second.html)).not.toMatch(/only-A|retained-A|no-session/);
   sidebar.onNewConversation?.();

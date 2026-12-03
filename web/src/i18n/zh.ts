@@ -543,7 +543,6 @@ export const zh = {
   "Reading the rest of this message…": "正在读取这条消息的其余部分…",
   "Send outcome not yet observed:": "尚未观察到此次发送的结果：",
   Subagents: "子代理",
-  "{active} active · {total} total": "{active} 个进行中 · 共 {total} 个",
   "Subagent roster unavailable": "暂时无法观察子代理列表",
   "Refresh files": "刷新文件",
   "Download file {path}": "下载文件 {path}",

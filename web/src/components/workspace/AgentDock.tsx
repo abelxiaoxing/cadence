@@ -25,7 +25,6 @@ export interface ConversationAgents {
   groups: ReturnType<typeof dockGroups>;
   unavailable: boolean;
 }
-const LIVE = ["queued", "running"];
 /** One run's subagents in the dock. Its head names the run and where its
  * assignments stand (the queued ones have no agent row yet) and opens the
  * run's own view; each row is one subagent with its step's status, and under
@@ -128,9 +127,6 @@ export function AgentDock(props: DockProps) {
           )
       : [];
   const count = agents.length + children.length;
-  const live =
-    agents.filter((step) => LIVE.includes(step.status)).length +
-    children.filter(({ run }) => run.lifecycle !== "settled").length;
   const open = opened ?? count > 0;
   return (
     <section className={`agent-dock${open ? "" : " collapsed"}`}>
@@ -143,14 +139,6 @@ export function AgentDock(props: DockProps) {
         <FiChevronDown />
         <FiCpu />
         <span>{t("Subagents")}</span>
-        <span className={`lp-count${live ? " live" : ""}`}>
-          {live
-            ? t("{active} active · {total} total", {
-                active: live,
-                total: count,
-              })
-            : count || (props.unavailable ? "—" : 0)}
-        </span>
       </button>
       {open && (
         <div className="agent-dock-body">

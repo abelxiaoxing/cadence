@@ -18,6 +18,16 @@ Derived runtime executables (`src/operator-cli.mjs`, `src/native-build.ts`, `src
 
 Anchors: `scripts/build-web.mjs`, `package.json`
 
+### A Web-only edit typechecks through `web/tsconfig.json` without a build
+
+Kind: practice
+
+Why: `web/tsconfig.json` also includes `test/web/**/*.tsx`, which Vitest transforms without typechecking, and nothing under `web/src` or `test/web` imports the gitignored bundles, so `node scripts/tsc-check.mjs web -p web/tsconfig.json` (the gate's `web types` step) runs in a fresh worktree and catches test code that no longer matches the components' props.
+
+Anchors: `web/tsconfig.json#include`, `scripts/tsc-check.mjs#tscArgs`, `scripts/verify.mjs#web types`
+
+Source: this delivery, 2026-11-27
+
 ## Test Tagging and Fixtures
 
 ### Slow tag policy and no-fsync fast test harness
@@ -35,6 +45,17 @@ It compares Git blobs for changed test files: existing literal `it`/`test` and s
 It does not execute tests or prove helper semantics, assertion strength or dynamic case values; the real gate and independent diff review still apply.
 
 Anchors: `scripts/check-vitest-registrations.mjs#auditVitestRegistrations`, `test/vitest-registration-audit.test.mjs`
+
+### The registration audit reads committed trees only and treats a retitle as a removal
+
+Kind: pitfall
+
+Why: `auditVitestRegistrations` diffs `base..HEAD` through `git show`, so uncommitted test edits raise nothing; pre-flight them by importing `changedRegistrations(path, before, after)` with `git show <base>:<path>` and the working file.
+A registration is keyed by its exact title, so renaming an `it`/`describe` whose body now asserts a new contract is reported as removed: keep the old title and state the contract in a body comment.
+
+Anchors: `scripts/check-vitest-registrations.mjs#changedRegistrations`, `test/vitest-registration-audit.test.mjs#audits the explicit committed pair without executing candidate tests or consulting its dirty worktree`, `test/web/workflow.test.tsx#the subagent dock count leads with how many listed agents are still active`
+
+Source: this delivery, 2026-11-27
 
 ### Fixture hygiene
 

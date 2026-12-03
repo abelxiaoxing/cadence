@@ -9,7 +9,7 @@ Kind: contract
 Why: The reuse test hashes tracked local `destinations` (source adaptations and tests, never gitignored build outputs) and checks the shape of referenced upstream digests; the pack audit compares shipped paths (including built outputs inside the tarball) separately.
 `node scripts/sync-provenance.mjs` rewrites exactly those hashes in place and nothing else; adding or removing an entry (and `newIntegrationFiles`, package members) stays a hand edit.
 
-Anchors: `test/service-package.test.ts#reuse provenance pins every current adaptation and integration body`, `provenance/webui-reuse.json#destinations`, `scripts/sync-provenance.mjs#refreshDestinations`, `scripts/pack-check.mjs#expectedMembers`
+Anchors: `test/service-package.test.ts#reuse provenance pins every current adaptation and integration body, including builders and tests`, `provenance/webui-reuse.json#destinations`, `scripts/sync-provenance.mjs#refreshDestinations`, `scripts/pack-check.mjs#expectedMembers`
 
 Source: this delivery, 2026-11-20
 
