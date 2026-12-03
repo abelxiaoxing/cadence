@@ -56,7 +56,7 @@ Kind: contract
 
 Why: `EvidenceLedger` (`runs/<id>/evidence.json`) hashes cited refs and `dependsOn`: identical blobs reuse `locator` facts, while `behavior` facts recheck if refs, delta callers/inputs/tests, `AGENTS.md`, target base, or incomplete/unknown deps change.
 Implementer `observations` reject approval verdicts (`decodeEvidenceClaims`) and stay unverified; `bindCandidate` rebinds only implementer observations.
-`owner-context.json` lets repairs continue without full rediscovery.
+`owner-context.json` accumulates `repair-*` entries chronologically so repairs continue without full rediscovery; sequential `cadence_recovery.work` defaults to one cohesive repair item.
 
 Anchors: `src/evidence-handoff.ts#decodeEvidenceClaims`, `src/service/workflow-evidence.ts#EvidenceLedger`, `src/service/workflows/store.ts#recordOwnerWork`, `test/workflow-evidence-handoff.test.ts`
 

@@ -194,9 +194,9 @@ export class WorkflowStore {
     },
   ): void {
     live.routing.ownerContext ??= [];
-    const existing = live.routing.ownerContext.findIndex(
-      (e) => e.taskId === entry.taskId,
-    );
+    const existing = entry.taskId.startsWith("repair-")
+      ? -1
+      : live.routing.ownerContext.findIndex((e) => e.taskId === entry.taskId);
     const normalized = {
       taskId: entry.taskId,
       title: entry.title,

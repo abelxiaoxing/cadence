@@ -7,7 +7,7 @@ agents:
     sha256: a9b488685720ede75ad7ecb9381f4babb4b91cbbe2cba435077231bd8aa312fd
   - path: agents/diagnosis-worker.md
     role: diagnosis-worker
-    sha256: 7aa3649d8d7465ed9fe209c3a3884ce054ab4c9acf015cac14352095cc0fd0de
+    sha256: 79cd89a28e8c95599e612ab517cc3d60fb25688637b5597830dba532dc9618b3
   - path: agents/implementation-worker.md
     role: implementation-worker
     sha256: cd84363918a1ee7ef2fb16f87ae14274febd731db88795b5a41455792a633ef2

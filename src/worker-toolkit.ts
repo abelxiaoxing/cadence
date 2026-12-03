@@ -678,7 +678,7 @@ export const RECOVERY_PARAMETERS = Type.Object(
       {
         maxItems: SUBMISSION_LIMITS.work,
         description:
-          "Remaining editing assignments. [] only for a safe retry of the original operation.",
+          "Remaining editing assignments (executed sequentially in the same checkout: default to ONE cohesive item covering coupled source, test and doc/knowledge edits instead of a serial source -> test -> doc chain). [] only for a safe retry of the original operation.",
       },
     ),
     scope: Type.Optional(

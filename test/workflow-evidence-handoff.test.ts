@@ -11,6 +11,7 @@ import {
   prepareEvidenceArguments,
 } from "../src/evidence-handoff.ts";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
+import { RECOVERY_INSTRUCTIONS } from "../src/service/workflow-controller.ts";
 import {
   EvidenceLedger,
   evaluateEvidenceRecord,
@@ -28,7 +29,10 @@ import {
 } from "../src/service/workflow-triage.ts";
 import { WorkflowKnowledge } from "../src/service/workflows/knowledge.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { prepareReportArguments } from "../src/worker-toolkit.ts";
+import {
+  prepareReportArguments,
+  RECOVERY_PARAMETERS,
+} from "../src/worker-toolkit.ts";
 import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
@@ -1073,6 +1077,72 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
       "Initial edit to src/a.ts",
       "Fixed TS2322 type error in src/a.ts",
       "Fixed review blocker to return 2",
+    ]);
+  });
+
+  it("instructs diagnosis to coalesce sequential recovery work into one owner and preserves multiple repair entries in owner-context", () => {
+    expect(RECOVERY_INSTRUCTIONS).toContain(
+      "All items in work run sequentially",
+    );
+    expect(RECOVERY_INSTRUCTIONS).toContain(
+      "Default to ONE cohesive work item",
+    );
+    expect(
+      (RECOVERY_PARAMETERS.properties.work as { description?: string })
+        .description,
+    ).toContain("default to ONE cohesive item");
+
+    const dir = makeTempRepo();
+    const stack = createWorkflowStack({
+      cwd: dir,
+      root: resolve(dir, ".state"),
+      o: {
+        owner: { state: "idle", lease: { assert() {} }, quarantine() {} },
+        secrets: () => [],
+      },
+    });
+    const live = {
+      abort: new AbortController(),
+      delivered: new Set<string>(),
+      notes: [] as string[],
+      ...livePhases(),
+      run: { id: "" },
+    } as unknown as Live;
+
+    stack.store.recordOwnerWork(live, {
+      taskId: "feat-1",
+      title: "Feature",
+      summary: "First pass",
+      files: ["src/a.ts"],
+      stepId: "feat-1-1",
+    });
+    // Named Stage 3 task updates in place on continuation.
+    stack.store.recordOwnerWork(live, {
+      taskId: "feat-1",
+      title: "Feature",
+      summary: "Final pass",
+      files: ["src/a.ts"],
+      stepId: "feat-1-2",
+    });
+    // Multiple repair items sharing the same revision taskId ("repair-1") accumulate without clobbering.
+    stack.store.recordOwnerWork(live, {
+      taskId: "repair-1",
+      title: "Repair code",
+      summary: "Updated WorkspaceNotice",
+      files: ["web/src/WorkspaceNotice.tsx"],
+      stepId: "repair-1-a",
+    });
+    stack.store.recordOwnerWork(live, {
+      taskId: "repair-1",
+      title: "Repair tests",
+      summary: "Added negative FolderSetup test",
+      files: ["test/web/workbench.test.tsx"],
+      stepId: "repair-1-b",
+    });
+    expect(live.routing.ownerContext?.map((e) => e.summary)).toEqual([
+      "Final pass",
+      "Updated WorkspaceNotice",
+      "Added negative FolderSetup test",
     ]);
   });
 });

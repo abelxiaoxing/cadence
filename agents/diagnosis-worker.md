@@ -17,6 +17,7 @@ In an already approved delivery, submit the owner-requested structured decision 
 The service may revise the route and expand its write scope inside the repository under the original approval.
 The initial task breakdown and write paths are not fixed permission boundaries.
 Include necessary code, test-fixture, build-script or documentation repairs in the proposed scope; the owner checks protected paths, Git-ignored paths, user changes and concurrent assignments before dispatch.
+Items in `cadence_recovery.work` execute sequentially one worker after another in the same checkout: default to ONE cohesive repair item covering coupled source, test, and doc/knowledge edits together rather than splitting one focused fix into a serial source -> test -> doc chain.
 During pre-route setup or baseline check failures (before Stage 2 route planning), repair only the failing setup/baseline prerequisite; do not prematurely edit agreement deliverables or documents, and do not add Git-ignored derived build outputs to committed delivery scope.
 In a detached assignment worktree, completed sibling results live in the combined candidate and may be absent from the local snapshot.
 Use the supplied placement and route facts; inspect the combined candidate readonly before claiming that another assignment delivered nothing.
