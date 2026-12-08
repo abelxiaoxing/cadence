@@ -15,6 +15,7 @@ import { AppToolbar } from "./app/AppToolbar";
 import { useAppConnection } from "./app/use-app-connection";
 import { useAppNavigation } from "./app/use-app-navigation";
 import { useAppRosters } from "./app/use-app-rosters";
+import { useFilePreview } from "./app/use-file-preview";
 import type { BrowserClient } from "./client/browser";
 import type { PreparationProgress } from "./client/conversation-send";
 import type { FolderDraft } from "./client/folder-draft";
@@ -26,6 +27,7 @@ import { GlobalSearchModal } from "./components/history/GlobalSearchModal";
 import { SearchBar } from "./components/history/SearchBar";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { ChatWorkspace } from "./components/workspace/ChatWorkspace";
+import { FilePreviewLayer } from "./components/workspace/files/FilePreviewLayer";
 import { ProjectPicker } from "./components/workspace/ProjectPicker";
 import { WorkflowAgentView } from "./components/workspace/WorkflowAgentView";
 import { WorkingFolderButton } from "./components/workspace/WorkingFolderButton";
@@ -94,6 +96,9 @@ export function App({
     observedDiscovery,
     entryObservation,
   });
+  // One preview for the whole centre column, tied to the file panel's folder.
+  const filesCwd = rosters.fileLocation?.cwd ?? rosters.workingFolder ?? "";
+  const preview = useFilePreview({ baseCwd: filesCwd, csrf: entryCsrf });
 
   const selectChat = (selected?: string) =>
     nav.selectChat(selected, {
@@ -136,6 +141,15 @@ export function App({
         onOpenService={onOpenService}
         onRefresh={rosters.refreshConnection}
         onDisconnect={nav.disconnect}
+        overlay={
+          preview.path ? (
+            <FilePreviewLayer
+              path={preview.path}
+              cwd={filesCwd}
+              preview={preview}
+            />
+          ) : undefined
+        }
         inspectorLabel={
           nav.scope && nav.rightTab === "task"
             ? t("History details")
@@ -414,7 +428,11 @@ export function App({
             homeFolder={homeFolder}
             entryCsrf={entryCsrf}
             observed={`${conn.execution.readiness}:${conn.execution.value?.epoch ?? ""}`}
+            preview={preview}
             onReferenceFile={(path) => {
+              // A reference sends the reader back to the composer: the preview
+              // closes first, unless its unsaved edits still need a decision.
+              if (!preview.requestClose()) return;
               if (!nav.chatId) selectChat(nav.filesConversationId);
               const isAbs =
                 path.startsWith("/") || /^[A-Za-z]:(?:[\\/]|$)/.test(path);

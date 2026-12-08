@@ -802,19 +802,34 @@ button.file-item:hover:not(:disabled),
     animation: live-pulse 1.2s ease-in-out infinite;
   }
 }
-.file-preview {
-  flex: 0 1 55%;
+/* One preview layer covers the whole centre column (AppShell's overlay slot),
+ * so the file list alone fills the drawer. */
+.file-preview-layer {
+  position: absolute;
+  inset: 0;
+  /* Above the transcript's floating rail (15) and jump status (16); below the
+   * drawer scrim (19) and a narrow window's file drawer (20), which stays on
+   * top and clickable. */
+  z-index: 18;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.file-preview {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 .file-preview > header {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 6px 5px 12px;
+  padding: 8px 8px 8px 16px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text-dim);
   font-size: 12.5px;
@@ -868,10 +883,69 @@ button.file-item:hover:not(:disabled),
 .file-preview > p {
   flex: none;
   margin: 0;
-  padding: 6px 12px;
+  padding: 8px 16px;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+}
+/* A note under content is separated from it; a lone reading status is not. */
+.file-preview > :not(header) + p {
   border-top: 1px solid var(--border-soft);
-  color: var(--text-dim);
-  font-size: 11.5px;
+}
+.file-preview > p[role="alert"] {
+  color: var(--err-text);
+}
+/* Rendered / source switch for a Markdown file. */
+.file-view-toggle {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.file-view-toggle .crumb {
+  max-width: none;
+  padding: 2px 8px;
+}
+.file-view-toggle .crumb[aria-pressed="true"] {
+  background: var(--bg-elev2);
+  color: var(--accent-text);
+}
+/* Rendered Markdown reads at the conversation's size and width. */
+.file-preview-rendered {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px var(--chat-inset) 48px;
+}
+.file-preview-rendered > .md {
+  color: var(--workspace-prose-fg);
+  font-size: var(--workspace-prose-size);
+}
+.file-preview-rendered > .md > :first-child {
+  margin-top: 0;
+}
+/* The note under rendered Markdown is separated from the document like one
+ * under the source view; the pane's reading inset supplies the sides. */
+.file-preview-rendered > .inspector-note {
+  margin: 24px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border-soft);
+  font-size: var(--workspace-meta-size);
+  color: var(--workspace-meta-fg);
+}
+.file-preview-rendered a[href] {
+  color: var(--workspace-link-fg);
+}
+.file-preview-rendered h1 {
+  font-size: 1.75em;
+}
+.file-preview-rendered h2 {
+  font-size: 1.4em;
+}
+.file-preview-rendered h3 {
+  font-size: 1.17em;
+}
+.file-preview-rendered h4 {
+  font-size: 1em;
 }
 .files-policy {
   flex: none;
@@ -1084,8 +1158,12 @@ button.file-item:hover:not(:disabled),
   gap: 8px;
   min-height: 0;
   overflow: auto;
-  padding: 12px;
-  background: var(--code-bg);
+  padding: 24px;
+  background: var(--bg);
+}
+.file-preview-layer .inspector-note {
+  font-size: var(--workspace-meta-size);
+  color: var(--workspace-meta-fg);
 }
 .file-preview-image {
   max-width: 100%;

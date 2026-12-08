@@ -58,6 +58,6 @@ Kind: pitfall
 Why: Client-facing history reads enforce cooperative 100 ms / 8 MiB quantums (retrying up to twice on wall-clock host stalls with no progress) and use format-3 AES-256-GCM cursors that validate source/key incarnations without granting mutation authority.
 Owner-internal authority reads (current views, admission, publication, receipts) stay byte-bounded without wall-clock expiry so slow hosts never fail owner decisions.
 
-Anchors: `src/history/retained.ts`, `src/history/recovery.ts`, `test/service-history-projection.test.ts`
+Anchors: `src/history/files.ts#HistoryReadBudget`, `src/history/files.ts#retryStalled`, `src/history/retained.ts`, `test/service-history-projection.test.ts`
 
-Source: internalized from engineering/history.md, 2026-11-22
+Source: internalized from engineering/history.md, 2026-11-22, re-anchored 2026-12

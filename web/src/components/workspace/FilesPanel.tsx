@@ -1,14 +1,14 @@
 /* Adapted from pi-web-ui RightPanel.tsx: toolbar, path breadcrumbs, right-click
  * context menu, inline create/rename, cut/copy/paste/duplicate, drag-and-drop
- * upload, hidden-file toggle, recursive search tree, and inline text/image
- * preview & editing. MIT (c) 2026 xing-shuyin. */
+ * upload, hidden-file toggle and recursive search tree. MIT (c) 2026 xing-shuyin.
+ * Previewing and editing moved out to the centre layer (app/use-file-preview.ts
+ * and files/FilePreviewLayer.tsx); this panel opens files into it. */
 import { FiFile, FiFolder } from "react-icons/fi";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import {
   hostPath,
   lastSegment,
   type UserFileListing,
-  type UserFileReadResult,
   type UserFilesClient,
 } from "../../client/user-files";
 import { useT } from "../../i18n/locale";
@@ -24,7 +24,7 @@ import {
   type FileMenuTarget,
 } from "./files/file-menu";
 import { InlineNameForm } from "./files/InlineNameForm";
-import { useFilesPanel } from "./files/use-files-panel";
+import { type FilesPanelPreview, useFilesPanel } from "./files/use-files-panel";
 
 export {
   buildFileMenuItems,
@@ -32,8 +32,12 @@ export {
   type FileMenuTarget,
   FilePreview,
   FilePreviewText,
+  type FilesPanelPreview,
   hostPath,
 };
+
+/** Rows open nothing when no preview is wired in. */
+const noPreview = () => {};
 
 export function FilesPanel({
   cwd: explicitCwd,
@@ -43,8 +47,8 @@ export function FilesPanel({
   observed = "",
   filesClient: providedClient,
   initialListing,
-  initialPreview,
   initialError,
+  preview,
   onReference,
 }: {
   /** Base conversation directory; defaults to `location?.cwd`. */
@@ -57,8 +61,9 @@ export function FilesPanel({
   filesClient?: UserFilesClient;
   /** Optional initial state for SSR/unit tests. */
   initialListing?: UserFileListing;
-  initialPreview?: UserFileReadResult;
   initialError?: string;
+  /** The centre preview: its open file is the highlighted row. */
+  preview?: FilesPanelPreview;
   onReference(path: string): void;
 }) {
   const { t } = useT();
@@ -70,10 +75,12 @@ export function FilesPanel({
     observed,
     providedClient,
     initialListing,
-    initialPreview,
     initialError,
+    preview,
     onReference,
   });
+  const selected = preview?.path ?? null;
+  const openFilePreview = preview?.openFilePreview ?? noPreview;
 
   return (
     <div className="files-panel">
@@ -230,7 +237,7 @@ export function FilesPanel({
                 nodes={state.searchTree}
                 depth={0}
                 collapsed={state.collapsedDirs}
-                selected={state.selected}
+                selected={selected}
                 cutSrc={state.clipboard?.cut ? state.clipboard.src : null}
                 renaming={state.renaming}
                 renameDraft={state.renameDraft}
@@ -243,7 +250,7 @@ export function FilesPanel({
                   )
                 }
                 onOpenDir={state.navigateTo}
-                onOpenFile={state.openFilePreview}
+                onOpenFile={openFilePreview}
                 onStartRename={state.startRename}
                 onRenameChange={state.setRenameDraft}
                 onRenameSubmit={state.submitRename}
@@ -267,13 +274,13 @@ export function FilesPanel({
             listing={state.listing}
             visibleEntries={state.visibleEntries}
             listError={state.listError}
-            selected={state.selected}
+            selected={selected}
             cutSrc={state.clipboard?.cut ? state.clipboard.src : null}
             renaming={state.renaming}
             renameDraft={state.renameDraft}
             renameBusy={state.renameBusy}
             onNavigate={state.navigateTo}
-            onOpenFile={state.openFilePreview}
+            onOpenFile={openFilePreview}
             onReference={onReference}
             onStartRename={state.startRename}
             onRenameChange={state.setRenameDraft}
@@ -283,30 +290,6 @@ export function FilesPanel({
           />
         )}
       </section>
-
-      <FilePreview
-        path={state.selected}
-        cwd={baseCwd}
-        loading={state.previewLoading}
-        error={state.previewError}
-        file={state.previewData}
-        rawUrl={
-          state.selected && baseCwd
-            ? state.client.rawUrl(baseCwd, state.selected)
-            : undefined
-        }
-        downloadUrl={
-          state.selected && baseCwd
-            ? state.client.rawUrl(baseCwd, state.selected, true)
-            : undefined
-        }
-        pendingSwitch={state.pendingSelected}
-        onDirtyChange={state.handleDirtyChange}
-        onConfirmSwitch={state.confirmPendingSwitch}
-        onCancelSwitch={() => state.setPendingSelected(null)}
-        onSave={state.savePreviewText}
-        onClose={state.closePreview}
-      />
 
       {state.menu && state.menuItems.length > 0 && (
         <ContextMenu

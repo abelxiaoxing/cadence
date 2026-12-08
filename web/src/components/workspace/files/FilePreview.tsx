@@ -1,4 +1,6 @@
-/** Inline text, image, and binary file preview and editor pane. */
+/** A file's text, image or binary view and its source editor: the content of
+ * the centre preview layer. A Markdown file opens rendered and can be shown
+ * as numbered source instead; editing is always on the source. */
 import { memo, useEffect, useRef, useState } from "react";
 import { FiDownload, FiEdit2, FiFile, FiSave, FiX } from "react-icons/fi";
 import {
@@ -27,6 +29,11 @@ export const FilePreviewText = memo(function FilePreviewText({
   return <Markdown text={fencedCode(text, detectLanguage(path))} />;
 });
 
+/** Text files named as Markdown open rendered. Only the extension decides. */
+export function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path);
+}
+
 export function FilePreview({
   path,
   cwd,
@@ -36,6 +43,7 @@ export function FilePreview({
   rawUrl,
   downloadUrl,
   pendingSwitch,
+  pendingClose,
   onDirtyChange,
   onConfirmSwitch,
   onCancelSwitch,
@@ -49,9 +57,13 @@ export function FilePreview({
   file?: UserFileReadResult;
   rawUrl?: string;
   downloadUrl?: string;
+  /** Another file waits for these edits to be kept or discarded. */
   pendingSwitch?: string | null;
+  /** A requested close waits for these edits to be kept or discarded. */
+  pendingClose?: boolean;
   onDirtyChange?(dirty: boolean): void;
   onConfirmSwitch?(): void;
+  /** Nothing waits for these edits any more: keep editing. */
   onCancelSwitch?(): void;
   onSave?(path: string, text: string): Promise<void>;
   onClose(): void;
@@ -61,6 +73,8 @@ export function FilePreview({
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // Kept across editing, so saving returns to the view that was showing.
+  const [view, setView] = useState<"rendered" | "source">("rendered");
   const mountedRef = useRef(true);
   const pathRef = useRef(path);
   pathRef.current = path;
@@ -76,6 +90,7 @@ export function FilePreview({
   const currentFile = file && file.path === path ? file : undefined;
   const originalText = currentFile?.kind === "text" ? currentFile.text : "";
   const dirty = editing && draft !== originalText;
+  const markdown = path !== null && isMarkdownPath(path);
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -92,6 +107,7 @@ export function FilePreview({
     setDraft("");
     setSaving(false);
     setConfirmDiscard(false);
+    setView("rendered");
   }, [path]);
 
   const enterEdit = () => {
@@ -104,6 +120,8 @@ export function FilePreview({
   const requestCancelEdit = () => {
     if (saving) return;
     if (dirty) {
+      // Cancelling the edit replaces the file switch or close still waiting.
+      onCancelSwitch?.();
       setConfirmDiscard(true);
       return;
     }
@@ -148,6 +166,9 @@ export function FilePreview({
   const titleName = lastSegment(path);
   const canEdit =
     !!onSave && currentFile?.kind === "text" && currentFile.editable;
+  // Only a text file can be rendered; other kinds have a view of their own.
+  const renders = markdown && currentFile?.kind === "text";
+  const rendered = renders && view === "rendered";
 
   return (
     <section className="file-preview">
@@ -182,6 +203,31 @@ export function FilePreview({
           </>
         ) : (
           <>
+            {renders && (
+              // biome-ignore lint/a11y/useSemanticElements: a header's two-button view switch, not a form fieldset
+              <div
+                className="file-view-toggle"
+                role="group"
+                aria-label={t("View")}
+              >
+                <button
+                  type="button"
+                  className="crumb"
+                  aria-pressed={rendered}
+                  onClick={() => setView("rendered")}
+                >
+                  {t("Rendered")}
+                </button>
+                <button
+                  type="button"
+                  className="crumb"
+                  aria-pressed={!rendered}
+                  onClick={() => setView("source")}
+                >
+                  {t("Source")}
+                </button>
+              </div>
+            )}
             {canEdit && (
               <button
                 type="button"
@@ -206,7 +252,7 @@ export function FilePreview({
             )}
             <button
               type="button"
-              className="crumb"
+              className="crumb file-preview-close"
               aria-label={t("Close preview")}
               title={t("Close preview")}
               onClick={onClose}
@@ -217,7 +263,7 @@ export function FilePreview({
         )}
       </header>
 
-      {(confirmDiscard || pendingSwitch) && (
+      {(confirmDiscard || pendingSwitch || pendingClose) && (
         <div className="file-unsaved-bar" role="alert">
           <span>{t("Discard unsaved changes?")}</span>
           <button
@@ -239,9 +285,8 @@ export function FilePreview({
               if (saving) return;
               setEditing(false);
               setConfirmDiscard(false);
-              if (pendingSwitch && onConfirmSwitch) {
-                onConfirmSwitch();
-              }
+              if (pendingSwitch && onConfirmSwitch) onConfirmSwitch();
+              else if (pendingClose) onClose();
             }}
           >
             {t("Discard")}
@@ -277,6 +322,15 @@ export function FilePreview({
               }
             }}
           />
+        ) : rendered ? (
+          <div className="file-preview-rendered">
+            <Markdown text={currentFile.text} />
+            {currentFile.limited && (
+              <p className="inspector-note">
+                {t("File preview is limited; this is not the complete file.")}
+              </p>
+            )}
+          </div>
         ) : (
           <>
             <FilePreviewText path={currentFile.path} text={currentFile.text} />

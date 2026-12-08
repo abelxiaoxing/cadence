@@ -1328,6 +1328,8 @@ export const zh = {
   "Save file": "保存文件",
   "Cancel editing": "取消编辑",
   "Edit file": "编辑文件",
+  Rendered: "渲染",
+  Source: "源码",
   "Discard unsaved changes?": "放弃未保存的修改？",
   "Save or discard unsaved changes first.": "请先保存或放弃未保存的修改。",
   "Keep editing": "继续编辑",

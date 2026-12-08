@@ -790,6 +790,13 @@
   min-height: 0;
   --chat-pad: 24px;
   --chat-inset: max(var(--chat-pad), (100% - var(--chat-max)) / 2);
+  /* The containing block of the centre column's overlay layer. */
+  position: relative;
+}
+/* The column's content keeps its place among the flex children whether or not
+ * an overlay covers it; the wrapper itself draws nothing. */
+.main-content {
+  display: contents;
 }
 .scope-bar {
   flex: none;

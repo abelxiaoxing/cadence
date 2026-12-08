@@ -1,3 +1,5 @@
+import { act, isValidElement, type ReactElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -5,6 +7,7 @@ import {
   followsLatest,
 } from "../../web/src/components/workspace/ChatWorkspace";
 import { FolderSetup } from "../../web/src/components/workspace/FolderSetup";
+import { AppShell } from "../../web/src/layout/AppShell";
 import { ResizeHandle } from "../../web/src/layout/ResizeHandle";
 import { swipeShouldOpen } from "../../web/src/layout/swipe-drawer";
 import { mobileViewportMetrics } from "../../web/src/layout/use-mobile-viewport";
@@ -481,4 +484,147 @@ it("mobile shell moves statusbar and folder controls into the topbar detail shee
   expect(html).toContain('class="mobile-details-status"');
   expect(html).toContain('aria-label="Switch working folder"');
   expect(html).not.toContain('<footer class="statusbar">');
+});
+
+// ---- Centre overlay (AppShell's overlay slot) ----
+
+/** AppShell's layout controls as usePanelLayout returns them for a 1280px
+ * desktop window with default preferences; nothing here needs a window. */
+function shellPanels() {
+  return {
+    ...workspaceLayout(1280, DEFAULT_LAYOUT),
+    overlay: null,
+    navigation: true,
+    inspector: false,
+    className: "",
+    closeDrawer: () => {},
+    setDrawer: () => {},
+    toggle: () => {},
+    resize: () => {},
+  };
+}
+
+/** Elements of a captured React tree that match, in order. */
+function elementsWhere<P extends Record<string, unknown>>(
+  node: ReactNode,
+  match: (element: ReactElement<P>) => boolean,
+): ReactElement<P>[] {
+  if (Array.isArray(node))
+    return node.flatMap((child) => elementsWhere(child, match));
+  if (!isValidElement<P>(node)) return [];
+  return [
+    ...(match(node) ? [node] : []),
+    ...elementsWhere(node.props.children as ReactNode, match),
+  ];
+}
+
+const centreOf = (node: ReactNode) => {
+  const [main] = elementsWhere(node, (element) => element.type === "main");
+  if (!main) throw new Error("missing centre column");
+  return main.props.children as ReactElement<Record<string, unknown>>[];
+};
+
+it("an overlay covers the whole centre column while the content under it stays mounted, inert and in its place", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  const panels = shellPanels();
+  const content = <div className="probe-chat">chat</div>;
+  const overlay = <section className="probe-overlay">preview</section>;
+  const chrome = {
+    panels,
+    navigation: <nav>navigation</nav>,
+    inspector: <aside>inspector</aside>,
+    status: <span>status</span>,
+    folder: <span>folder</span>,
+    onRefresh: () => {},
+    content,
+  };
+  const centre = (html: string) => {
+    const start = html.indexOf('<main class="main">');
+    const end = html.indexOf("</main>", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return html.slice(start, end + "</main>".length);
+  };
+  // Closed: the wrapper draws nothing and the content is the column's own.
+  expect(centre(renderToStaticMarkup(<AppShell {...chrome} />))).toBe(
+    '<main class="main"><div class="main-content"><div class="probe-chat">chat</div></div></main>',
+  );
+  // Open: the same wrapper around the same content, now inert and hidden
+  // from assistive technology, with the layer after what it covers.
+  expect(
+    centre(renderToStaticMarkup(<AppShell {...chrome} overlay={overlay} />)),
+  ).toBe(
+    '<main class="main"><div class="main-content" inert="" aria-hidden="true"><div class="probe-chat">chat</div></div><section class="probe-overlay">preview</section></main>',
+  );
+
+  // Reconciliation: the content is the same element at the same index under
+  // an always-present wrapper, and the overlay is a separate sibling slot,
+  // so opening and closing the layer never remounts the chat under it.
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  let tree!: ReactNode;
+  function Probe({ cover }: { cover?: ReactNode }) {
+    tree = AppShell({ ...chrome, overlay: cover });
+    return null;
+  }
+  const draw = (cover?: ReactNode) =>
+    act(async () => root.render(<Probe cover={cover} />));
+  try {
+    await draw();
+    const [wrapper, layer] = centreOf(tree);
+    expect(wrapper.props.className).toBe("main-content");
+    expect(wrapper.props.inert).toBe(false);
+    expect(wrapper.props["aria-hidden"]).toBeUndefined();
+    expect(wrapper.props.children).toBe(content);
+    expect(layer).toBeUndefined();
+    await draw(overlay);
+    const [covered, shown] = centreOf(tree);
+    expect(covered.type).toBe(wrapper.type);
+    expect(covered.props.inert).toBe(true);
+    expect(covered.props["aria-hidden"]).toBe(true);
+    expect(covered.props.children).toBe(content);
+    expect(shown).toBe(overlay);
+    await draw();
+    const [restored, gone] = centreOf(tree);
+    expect(restored.props.inert).toBe(false);
+    expect(restored.props["aria-hidden"]).toBeUndefined();
+    expect(restored.props.children).toBe(content);
+    expect(gone).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("the centre overlay is positioned inside the column, under the narrow inspector drawer and its scrim", () => {
+  expect(declaration(".main", "position")).toBe("relative");
+  // A `display: contents` wrapper keeps the content a flex child of the column.
+  expect(declaration(".main-content", "display")).toBe("contents");
+  expect(declaration(".file-preview-layer", "position")).toBe("absolute");
+  expect(declaration(".file-preview-layer", "inset")).toBe("0");
+  const layer = Number(declaration(".file-preview-layer", "z-index"));
+  const scrim = Number(
+    declaration(
+      "@media (min-width: 901px) / .inspector-overlay .drawer-backdrop.on",
+      "z-index",
+    ),
+  );
+  const drawer = Number(
+    declaration(
+      "@media (min-width: 901px) / .inspector-overlay .drawer-right",
+      "z-index",
+    ),
+  );
+  expect(layer).toBeGreaterThan(0);
+  // The narrow window's file drawer stays on top of the preview and clickable.
+  expect(scrim).toBeGreaterThan(layer);
+  expect(drawer).toBeGreaterThan(scrim);
 });

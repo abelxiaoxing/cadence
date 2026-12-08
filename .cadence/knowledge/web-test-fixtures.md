@@ -11,3 +11,15 @@ Why: `sendCommand` decodes the captured command with the catalog's `ChoiceVersio
 Anchors: `test/web/workspace-states.test.tsx#modeToggle`, `web/src/client/conversation-send.ts#sendCommand`, `src/service/contracts/models.ts#decodeChoiceVersion`
 
 Source: this delivery, 2026-11-20
+
+## Headless React roots
+
+### A headless `createRoot` in the node-environment web tests inspects trees instead of rendering host elements
+
+Kind: pitfall
+
+Why: The container is an `EventTarget` with `nodeType`, `tagName` and a bare `EventTarget` as `ownerDocument`, so a component is called as a function inside a `Probe` that returns `null` and its element is read from the captured tree; call a hook-using component on every `Probe` render or React reports a changed hook count, keep the `window` stub (`location`, `HTMLIFrameElement`) that `root.unmount()` relies on, and judge focus effects by recorded `focus` calls, because react-dom's commit also reads `document.activeElement`.
+
+Anchors: `test/web/file-manager.test.tsx#headlessRoot`, `test/web/file-manager.test.tsx#layerHarness`, `test/web/workspace-layout.test.tsx#centreOf`
+
+Source: this delivery, 2026-12

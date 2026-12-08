@@ -19,6 +19,7 @@ import {
   FilePreview,
   FilesPanel,
 } from "../../web/src/components/workspace/FilesPanel";
+import { isMarkdownPath } from "../../web/src/components/workspace/files/FilePreview";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { transport } from "./fixtures";
 
@@ -337,6 +338,8 @@ it("files stay operable directly on disk whenever a folder is selected, and empt
   expect(selected).toContain("Project folder:");
   expect(selected).toContain("/project/subdir");
   expect(selected).toContain("Reading files…");
+  // Previewing belongs to the centre layer; the drawer lists files only.
+  expect(selected).not.toContain("file-preview");
   expect(selected).not.toContain('aria-label="New file" disabled=""');
 });
 it("only a successful empty file observation says there are no visible files", () => {
@@ -463,3 +466,84 @@ it.each(["en", "zh"] as const)(
     expect(render(false, file, undefined, null)).toBe("");
   },
 );
+
+it("a Markdown file opens rendered with a view switch to its numbered source; other files have no switch", () => {
+  expect(isMarkdownPath("README.md")).toBe(true);
+  expect(isMarkdownPath("notes.MARKDOWN")).toBe(true);
+  expect(isMarkdownPath("README.md.bak")).toBe(false);
+  expect(isMarkdownPath("notes.txt")).toBe(false);
+  const markdown = (path: string) => ({
+    kind: "text" as const,
+    path,
+    absPath: `/project/${path}`,
+    name: path,
+    text: "# Title\n\n- one\n\n```js\nconst a = 1;\n```\n",
+    size: 40,
+    limited: false,
+    editable: true,
+  });
+  const render = (path: string, locale: "en" | "zh" = "en") =>
+    renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <FilePreview
+          path={path}
+          loading={false}
+          file={markdown(path)}
+          onClose={() => {}}
+        />
+      </LocaleProvider>,
+    );
+  // Rendered by default: headings, lists and code blocks as Markdown, with no
+  // editor and none of the source view's numbered lines.
+  const rendered = render("README.md");
+  expect(rendered).toContain("<h1>Title</h1>");
+  expect(rendered).toContain("<li>one</li>");
+  expect(rendered).not.toContain("<textarea");
+  // The heading is markup, not a line of the numbered source.
+  expect(rendered).not.toContain("# Title");
+  expect(rendered).not.toContain('class="code-num"');
+  expect(rendered).toContain('role="group" aria-label="View"');
+  expect(rendered).toMatch(/aria-pressed="true"[^>]*>Rendered</);
+  expect(rendered).toMatch(/aria-pressed="false"[^>]*>Source</);
+  // A non-Markdown text file keeps the numbered highlighted source and has no
+  // switch to offer.
+  const source = render("notes.txt");
+  expect(source).toContain("code-line-body");
+  expect(source).not.toContain('aria-label="View"');
+  expect(source).not.toContain("<h1>");
+  expect(source).not.toContain("Rendered");
+  // An empty document renders as an empty page, without a status or warning.
+  const empty = renderToStaticMarkup(
+    <FilePreview
+      path="EMPTY.md"
+      loading={false}
+      file={{ ...markdown("EMPTY.md"), text: "", size: 0 }}
+      onClose={() => {}}
+    />,
+  );
+  expect(empty).toContain('class="file-preview-rendered"');
+  expect(empty).not.toMatch(/role="status"|role="alert"|inspector-note/);
+  const chinese = render("README.md", "zh");
+  expect(chinese).toContain('aria-label="视图"');
+  expect(chinese).toContain(">渲染</button>");
+  expect(chinese).toContain(">源码</button>");
+  // The extension only decides for a text file: a binary of that name has no
+  // rendered view to switch from.
+  const binary = renderToStaticMarkup(
+    <FilePreview
+      path="blob.md"
+      loading={false}
+      file={{
+        kind: "binary",
+        path: "blob.md",
+        absPath: "/project/blob.md",
+        name: "blob.md",
+        size: 10,
+        mimeType: "application/octet-stream",
+      }}
+      onClose={() => {}}
+    />,
+  );
+  expect(binary).toContain("Binary file");
+  expect(binary).not.toContain('aria-label="View"');
+});

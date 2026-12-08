@@ -18,6 +18,16 @@ Derived runtime executables (`src/operator-cli.mjs`, `src/native-build.ts`, `src
 
 Anchors: `scripts/build-web.mjs`, `package.json`
 
+### Biome caps the diagnostics it prints behind the stylesheet specificity warnings
+
+Kind: pitfall
+
+Why: `biome check .` (the gate's `lint` step) reports some two dozen pre-existing `noDescendingSpecificity` warnings from the stylesheets and then truncates its list ("Diagnostics not shown"), so a failing excerpt can omit the error that matters; rerun with `--max-diagnostics`, and read one file's remaining formatter diff with the dry `node_modules/.bin/biome format <file>` rather than `check --write`.
+
+Anchors: `scripts/verify.mjs#lint`, `package.json#lint`
+
+Source: this delivery, 2026-12
+
 ### A Web-only edit typechecks through `web/tsconfig.json` without a build
 
 Kind: practice

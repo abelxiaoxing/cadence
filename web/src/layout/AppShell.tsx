@@ -64,6 +64,7 @@ export function AppShell({
   onDisconnect,
   onOpenService,
   content,
+  overlay,
 }: {
   panels: ReturnType<typeof usePanelLayout>;
   navigation: ReactNode;
@@ -84,6 +85,10 @@ export function AppShell({
   onDisconnect?(): void;
   onOpenService?(): void;
   content: ReactNode;
+  /** A layer covering the whole centre column. The content under it stays
+   * mounted, but is inert and hidden from assistive technology until the
+   * overlay goes away. */
+  overlay?: ReactNode;
 }) {
   const { t, locale, setLocale } = useT();
   const [theme, setTheme] = useState(currentTheme);
@@ -349,8 +354,17 @@ export function AppShell({
           maximum={panels.leftMaximum}
           onResize={(width) => panels.resize("left", width)}
         />
+        {/* `.main-content` is `display: contents`: the content keeps its place
+            among the column's flex children whether or not an overlay covers it. */}
         <main className="main" inert={drawer !== null || detailsOpen}>
-          {content}
+          <div
+            className="main-content"
+            inert={overlay != null}
+            aria-hidden={overlay != null ? true : undefined}
+          >
+            {content}
+          </div>
+          {overlay}
         </main>
         <ResizeHandle
           side="right"

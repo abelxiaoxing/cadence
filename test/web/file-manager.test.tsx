@@ -1,14 +1,19 @@
 // File manager unit & SSR tests: ContextMenu layout, 3-target file menu,
-// smart rename selection, free breadcrumbs, recursive search tree, and preview.
-import { act, type ReactElement, type ReactNode } from "react";
+// smart rename selection, free breadcrumbs, recursive search tree, and the
+// centre preview the file list opens into.
+import { act, isValidElement, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { AppInspector } from "../../web/src/app/AppInspector";
+import { useFilePreview } from "../../web/src/app/use-file-preview";
+import type { BrowserClient } from "../../web/src/client/browser";
 import {
   breadcrumbsFor,
   buildSearchTree,
   hostPath,
   renameSelectionRange,
+  type UserFileEntry,
   type UserFileReadResult,
   type UserFilesClient,
 } from "../../web/src/client/user-files";
@@ -17,12 +22,16 @@ import {
   contextMenuRows,
   nextEnabledIndex,
 } from "../../web/src/components/ui/ContextMenu";
+import { BranchesPanel } from "../../web/src/components/workspace/BranchesPanel";
 import {
   buildFileMenuItems,
   type FileMenuActions,
   FilePreview,
   FilesPanel,
+  type FilesPanelPreview,
 } from "../../web/src/components/workspace/FilesPanel";
+import { FileDirectoryList } from "../../web/src/components/workspace/files/FileDirectoryList";
+import { FilePreviewLayer } from "../../web/src/components/workspace/files/FilePreviewLayer";
 import { useFilesPanel } from "../../web/src/components/workspace/files/use-files-panel";
 import { LocaleProvider, translate } from "../../web/src/i18n/locale";
 
@@ -272,6 +281,8 @@ it("hides dotfiles by default in FilesPanel and renders image, binary, and edita
   expect(html).toContain('aria-label="新建文件"');
   expect(html).toContain('aria-label="新建文件夹"');
   expect(html).toContain('aria-label="显示隐藏文件"');
+  // The preview is the centre layer's, not a pane inside the drawer.
+  expect(html).not.toContain("file-preview");
 
   const imgHtml = renderToStaticMarkup(
     <FilePreview
@@ -448,13 +459,17 @@ it("clears pendingSelected when edits become clean, protects dirty edits from ba
   const root = headlessRoot();
   let unmounted = false;
   let state!: ReturnType<typeof useFilesPanel>;
+  let preview!: ReturnType<typeof useFilePreview>;
   let observed = "running:1";
+  // Wired as App and FilesPanel wire them: one preview shared above the list.
   function Probe() {
+    preview = useFilePreview({ baseCwd: "/project", providedClient: client });
     state = useFilesPanel({
       baseCwd: "/project",
       providedHome: "/home/u",
       observed,
       providedClient: client,
+      preview,
       onReference: () => {},
     });
     return null;
@@ -462,41 +477,41 @@ it("clears pendingSelected when edits become clean, protects dirty edits from ba
   const draw = () => act(async () => root.render(<Probe />));
   try {
     await draw();
-    await act(async () => state.openFilePreview("a.ts"));
-    expect(state.selected).toBe("a.ts");
+    await act(async () => preview.openFilePreview("a.ts"));
+    expect(preview.path).toBe("a.ts");
     const readsAfterOpen = vi.mocked(client.read).mock.calls.length;
 
-    // 1. Mark dirty and request switching to b.ts -> sets pendingSelected.
-    await act(async () => state.handleDirtyChange(true));
-    await act(async () => state.openFilePreview("b.ts"));
-    expect(state.pendingSelected).toBe("b.ts");
+    // 1. Mark dirty and request switching to b.ts -> sets pendingPath.
+    await act(async () => preview.handleDirtyChange(true));
+    await act(async () => preview.openFilePreview("b.ts"));
+    expect(preview.pendingPath).toBe("b.ts");
 
     // 2. Background observed tick refreshes listing but must NOT re-read dirty a.ts.
     observed = "running:2";
     await draw();
     expect(vi.mocked(client.read).mock.calls.length).toBe(readsAfterOpen);
 
-    // 3. Reverting edits (dirty -> false) clears stuck pendingSelected.
-    await act(async () => state.handleDirtyChange(false));
-    expect(state.pendingSelected).toBeNull();
+    // 3. Reverting edits (dirty -> false) clears stuck pendingPath.
+    await act(async () => preview.handleDirtyChange(false));
+    expect(preview.pendingPath).toBeNull();
 
     // 4. Stale save for a.ts resolving after switching to b.ts does not clobber b.ts.
-    await act(async () => state.handleDirtyChange(true));
-    const savePromise = state.savePreviewText("a.ts", "edited-a");
-    await act(async () => state.openFilePreview("b.ts"));
-    await act(async () => state.confirmPendingSwitch());
-    expect(state.selected).toBe("b.ts");
-    await act(async () => state.handleDirtyChange(true));
-    await act(async () => state.openFilePreview("c.ts"));
-    expect(state.pendingSelected).toBe("c.ts");
+    await act(async () => preview.handleDirtyChange(true));
+    const savePromise = preview.savePreviewText("a.ts", "edited-a");
+    await act(async () => preview.openFilePreview("b.ts"));
+    await act(async () => preview.confirmPendingSwitch());
+    expect(preview.path).toBe("b.ts");
+    await act(async () => preview.handleDirtyChange(true));
+    await act(async () => preview.openFilePreview("c.ts"));
+    expect(preview.pendingPath).toBe("c.ts");
     resolveWrite({ path: "a.ts", absPath: "/project/a.ts", size: 8 });
     await act(async () => {
       await savePromise;
     });
     // b.ts's dirty state & pending switch to c.ts remain intact.
-    expect(state.selected).toBe("b.ts");
-    expect(state.pendingSelected).toBe("c.ts");
-    await act(async () => state.handleDirtyChange(false));
+    expect(preview.path).toBe("b.ts");
+    expect(preview.pendingPath).toBe("c.ts");
+    await act(async () => preview.handleDirtyChange(false));
 
     // 5. Renaming and deleting a parent folder keeps nested clipboard paths valid.
     await act(async () => {
@@ -536,6 +551,391 @@ it("clears pendingSelected when edits become clean, protects dirty edits from ba
     expect(uploadSignal?.aborted).toBe(true);
   } finally {
     if (!unmounted) await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+/** App's wiring of the list and the shared preview over one client. */
+function previewHarness(client: UserFilesClient) {
+  const root = headlessRoot();
+  const scope = { baseCwd: "/project" };
+  let state!: ReturnType<typeof useFilesPanel>;
+  let preview!: ReturnType<typeof useFilePreview>;
+  function Probe() {
+    preview = useFilePreview({
+      baseCwd: scope.baseCwd,
+      providedClient: client,
+    });
+    state = useFilesPanel({
+      baseCwd: scope.baseCwd,
+      providedHome: "/home/u",
+      observed: "",
+      providedClient: client,
+      preview,
+      onReference: () => {},
+    });
+    return null;
+  }
+  return {
+    scope,
+    state: () => state,
+    preview: () => preview,
+    draw: () => act(async () => root.render(<Probe />)),
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+const entry = (path: string, directory = false): UserFileEntry => ({
+  name: path.split("/").pop() ?? path,
+  path,
+  directory,
+});
+
+/** Elements of a captured React tree that match, in document order. */
+function elementsWhere<P extends Record<string, unknown>>(
+  node: ReactNode,
+  match: (element: ReactElement<P>) => boolean,
+): ReactElement<P>[] {
+  if (Array.isArray(node))
+    return node.flatMap((child) => elementsWhere(child, match));
+  if (!isValidElement<P>(node)) return [];
+  return [
+    ...(match(node) ? [node] : []),
+    ...elementsWhere(node.props.children as ReactNode, match),
+  ];
+}
+
+it("renaming, moving and deleting the file or folder of a dirty preview is refused; once clean the preview follows and closes with it", async () => {
+  const client = mockFilesClient();
+  const panel = previewHarness(client);
+  const { state, preview } = panel;
+  try {
+    await panel.draw();
+    await act(async () => preview().openFilePreview("dir/a.ts"));
+    await act(async () => preview().handleDirtyChange(true));
+
+    // The file, then its folder: neither request leaves for the service.
+    await act(async () => state().startRename(entry("dir/a.ts")));
+    await act(async () => state().setRenameDraft("b.ts"));
+    await act(async () => state().submitRename());
+    await act(async () => state().startRename(entry("dir", true)));
+    await act(async () => state().setRenameDraft("dir2"));
+    await act(async () => state().submitRename());
+    expect(client.rename).not.toHaveBeenCalled();
+    // Cut the folder and paste it elsewhere.
+    await act(async () =>
+      state().setMenu({
+        x: 0,
+        y: 0,
+        target: { kind: "dir", entry: entry("dir", true) },
+      }),
+    );
+    await act(async () =>
+      state()
+        .menuItems.find((item) => item.id === "cut")
+        ?.onSelect(),
+    );
+    await act(async () =>
+      state().setMenu({
+        x: 0,
+        y: 0,
+        target: { kind: "list", dir: "elsewhere", label: "elsewhere" },
+      }),
+    );
+    await act(async () =>
+      state()
+        .menuItems.find((item) => item.id === "paste")
+        ?.onSelect(),
+    );
+    expect(client.copy).not.toHaveBeenCalled();
+    await act(async () => state().setMenu(null));
+    await act(async () => state().setDeleting(entry("dir", true)));
+    await act(async () => state().confirmDelete());
+    expect(client.remove).not.toHaveBeenCalled();
+    expect(preview().path).toBe("dir/a.ts");
+    expect(preview().dirty).toBe(true);
+
+    // Clean: a rename, then a move, carries the open path along and reads it
+    // again under its new path.
+    await act(async () => preview().handleDirtyChange(false));
+    await act(async () => state().startRename(entry("dir", true)));
+    await act(async () => state().setRenameDraft("dir2"));
+    await act(async () => state().submitRename());
+    expect(preview().path).toBe("dir2/a.ts");
+    await act(async () =>
+      state().setMenu({
+        x: 0,
+        y: 0,
+        target: { kind: "list", dir: "elsewhere", label: "elsewhere" },
+      }),
+    );
+    const readsBeforeMove = vi.mocked(client.read).mock.calls.length;
+    // A blank-area menu pastes into the listed folder.
+    await act(async () =>
+      state()
+        .menuItems.find((item) => item.id === "paste")
+        ?.onSelect(),
+    );
+    expect(client.copy).toHaveBeenCalledWith("/project", "dir2", "", true);
+    expect(preview().path).toBe("copied/a.ts");
+    expect(vi.mocked(client.read).mock.calls.length).toBe(readsBeforeMove + 1);
+    // Deleting the folder that holds it closes the preview.
+    await act(async () => state().setDeleting(entry("copied", true)));
+    await act(async () => state().confirmDelete());
+    expect(client.remove).toHaveBeenCalledWith("/project", "copied");
+    expect(preview().path).toBeNull();
+  } finally {
+    await panel.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a requested close is immediate when clean and asks first while dirty; the latest request owns the confirmation; a save refreshes the listing", async () => {
+  const client = mockFilesClient();
+  const panel = previewHarness(client);
+  const { preview } = panel;
+  try {
+    await panel.draw();
+    await act(async () => {
+      expect(preview().requestClose()).toBe(true);
+    });
+    expect(preview().path).toBeNull();
+    await act(async () => preview().openFilePreview("a.ts"));
+    await act(async () => preview().handleDirtyChange(true));
+    await act(async () => {
+      expect(preview().requestClose()).toBe(false);
+    });
+    expect(preview().path).toBe("a.ts");
+    expect(preview().pendingClose).toBe(true);
+    // A file switch requested afterwards owns the confirmation instead.
+    await act(async () => preview().openFilePreview("b.ts"));
+    expect(preview().pendingPath).toBe("b.ts");
+    expect(preview().pendingClose).toBe(false);
+    await act(async () => {
+      expect(preview().requestClose()).toBe(false);
+    });
+    expect(preview().pendingPath).toBeNull();
+    expect(preview().pendingClose).toBe(true);
+    await act(async () => preview().cancelPendingSwitch());
+    expect(preview().pendingClose).toBe(false);
+
+    const lists = vi.mocked(client.list).mock.calls.length;
+    await act(async () => {
+      await preview().savePreviewText("a.ts", "edited");
+    });
+    expect(preview().dirty).toBe(false);
+    expect(preview().saved).toBe(1);
+    expect(vi.mocked(client.list).mock.calls.length).toBe(lists + 1);
+  } finally {
+    await panel.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("unmounting aborts the preview's in-flight read through the signal given to the client", async () => {
+  let readSignal: AbortSignal | undefined;
+  const client = mockFilesClient({
+    read: vi.fn((_cwd: string, _path: string, signal?: AbortSignal) => {
+      readSignal = signal;
+      return new Promise<UserFileReadResult>(() => {});
+    }),
+  });
+  const panel = previewHarness(client);
+  try {
+    await panel.draw();
+    await act(async () => panel.preview().openFilePreview("a.ts"));
+    expect(readSignal?.aborted).toBe(false);
+    await panel.unmount();
+    expect(readSignal?.aborted).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("selecting another folder closes the open preview and drops its edits before anything is read there", async () => {
+  const client = mockFilesClient();
+  const panel = previewHarness(client);
+  const { preview } = panel;
+  try {
+    await panel.draw();
+    await act(async () => preview().openFilePreview("a.ts"));
+    await act(async () => preview().handleDirtyChange(true));
+    const reads = vi.mocked(client.read).mock.calls.length;
+    panel.scope.baseCwd = "/other";
+    await panel.draw();
+    expect(preview().path).toBeNull();
+    expect(preview().dirty).toBe(false);
+    // Not even the same-named file in the new folder is read on the old path.
+    expect(vi.mocked(client.read).mock.calls.length).toBe(reads);
+    await act(async () => preview().openFilePreview("a.ts"));
+    expect(vi.mocked(client.read).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      "/other",
+      "a.ts",
+    ]);
+  } finally {
+    await panel.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a file row opens the centre preview through the panel's preview prop, which highlights the open file", async () => {
+  const listing = {
+    path: "",
+    absPath: "/project",
+    parent: null,
+    limited: false,
+    entries: [
+      { name: "src", path: "src", directory: true },
+      { name: "README.md", path: "README.md", directory: false },
+    ],
+  };
+  const preview: FilesPanelPreview = {
+    path: "README.md",
+    saved: 0,
+    openFilePreview: vi.fn(),
+    refresh: vi.fn(),
+    isDirtyUnder: () => false,
+    remapPath: vi.fn(),
+    dropPath: vi.fn(),
+  };
+  const rows = (tree: ReactNode) => {
+    const [found] = elementsWhere(
+      tree,
+      (element) => element.type === FileDirectoryList,
+    );
+    if (!found) throw new Error("missing file rows");
+    return found.props;
+  };
+  const client = mockFilesClient();
+  const root = headlessRoot();
+  let wired!: ReactNode;
+  let bare!: ReactNode;
+  function Wired() {
+    wired = FilesPanel({
+      cwd: "/project",
+      filesClient: client,
+      preview,
+      initialListing: listing,
+      onReference: () => {},
+    });
+    return null;
+  }
+  function Bare() {
+    bare = FilesPanel({
+      cwd: "/project",
+      filesClient: client,
+      initialListing: listing,
+      onReference: () => {},
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Wired />));
+    // The open file is the highlighted row; a click opens another through the
+    // shared preview rather than a pane inside the drawer.
+    expect(rows(wired).selected).toBe("README.md");
+    (rows(wired).onOpenFile as (path: string) => void)("src/notes.md");
+    expect(preview.openFilePreview).toHaveBeenCalledWith("src/notes.md");
+    await act(async () => root.render(<Bare />));
+    expect(rows(bare).selected).toBeNull();
+    expect(() =>
+      (rows(bare).onOpenFile as (path: string) => void)("README.md"),
+    ).not.toThrow();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+  const html = renderToStaticMarkup(
+    <FilesPanel
+      cwd="/project"
+      initialListing={listing}
+      preview={preview}
+      onReference={() => {}}
+    />,
+  );
+  expect(html).not.toContain("file-preview");
+  expect(html).toContain('class="file-item file selected"');
+  expect(html).toContain('aria-current="true"');
+  const unselected = renderToStaticMarkup(
+    <FilesPanel
+      cwd="/project"
+      initialListing={listing}
+      onReference={() => {}}
+    />,
+  );
+  expect(unselected).not.toContain("aria-current");
+  expect(unselected).not.toContain("file-preview");
+});
+
+it("a requested close of edited work shows the discard bar: Keep editing withdraws it and Discard closes", async () => {
+  expect(
+    renderToStaticMarkup(
+      <FilePreview
+        path="a.ts"
+        loading={false}
+        pendingClose
+        onClose={() => {}}
+      />,
+    ),
+  ).toContain("Discard unsaved changes?");
+  const root = headlessRoot();
+  const onClose = vi.fn();
+  const onCancelSwitch = vi.fn();
+  const onConfirmSwitch = vi.fn();
+  let pendingClose = true;
+  let tree!: ReactNode;
+  function Probe() {
+    tree = FilePreview({
+      path: "a.ts",
+      loading: false,
+      file: {
+        kind: "text",
+        path: "a.ts",
+        absPath: "/project/a.ts",
+        name: "a.ts",
+        text: "v1",
+        size: 2,
+        limited: false,
+        editable: true,
+      },
+      pendingClose,
+      onClose,
+      onCancelSwitch,
+      onConfirmSwitch,
+    });
+    return null;
+  }
+  const bars = () =>
+    elementsWhere(
+      tree,
+      (element) => element.props.className === "file-unsaved-bar",
+    ).length;
+  const click = (label: string) => {
+    const [button] = elementsWhere(
+      tree,
+      (element) =>
+        element.type === "button" && element.props.children === label,
+    );
+    if (!button) throw new Error(`missing ${label} button`);
+    return act(async () => (button.props.onClick as () => void)());
+  };
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(bars()).toBe(1);
+    await click("Keep editing");
+    expect(onCancelSwitch).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    // The host withdraws its request; the bar goes with it.
+    pendingClose = false;
+    await act(async () => root.render(<Probe />));
+    expect(bars()).toBe(0);
+    pendingClose = true;
+    await act(async () => root.render(<Probe />));
+    await click("Discard");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onConfirmSwitch).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
 });
@@ -630,6 +1030,275 @@ it("disables Discard while FilePreview is saving", async () => {
     await act(async () => {
       resolveSave();
     });
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+// ---- Centre preview layer (files/FilePreviewLayer.tsx) ----
+
+/** What the layer's layout effect may focus: an element the `HTMLElement`
+ * global it tests against accepts, with a recorded focus call. */
+class Focusable {
+  isConnected = true;
+  readonly focus = vi.fn();
+  /** A file row carrying `data-path`, whose main button is `button`. */
+  static row(path: string, button: Focusable): Focusable {
+    return Object.assign(new Focusable(), {
+      dataset: { path },
+      querySelector: (selector: string) =>
+        selector === "button.file-main" ? button : null,
+    });
+  }
+}
+
+/** The layer reads the document for the element to hand focus back to. */
+function stubDocument(activeElement: unknown, rows: Focusable[] = []) {
+  vi.stubGlobal("HTMLElement", Focusable);
+  vi.stubGlobal("document", {
+    activeElement,
+    querySelectorAll: (selector: string) =>
+      selector === ".file-item[data-path]" ? rows : [],
+  });
+}
+
+const focusCalls = (element: Focusable) => element.focus.mock.calls;
+
+/** The layer over one shared preview, wired as App wires them: shown while
+ * a file is open. Its hooks belong to the Probe, so it is called on every
+ * render to keep their count stable, and unmounting is its close. */
+function layerHarness(client: UserFilesClient) {
+  const root = headlessRoot();
+  let preview!: ReturnType<typeof useFilePreview>;
+  let tree!: ReactNode;
+  function Probe() {
+    preview = useFilePreview({ baseCwd: "/project", providedClient: client });
+    const element = FilePreviewLayer({
+      path: preview.path ?? "",
+      cwd: "/project",
+      preview,
+    });
+    tree = preview.path ? element : null;
+    return null;
+  }
+  return {
+    preview: () => preview,
+    tree: () => tree,
+    draw: () => act(async () => root.render(<Probe />)),
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+type KeyPress = {
+  key: string;
+  defaultPrevented: boolean;
+  preventDefault: () => void;
+};
+
+/** A key delivered to the layer's own handler, as React would after the
+ * editor or a context menu let it bubble. */
+async function press(
+  tree: ReactNode,
+  key: string,
+  defaultPrevented = false,
+): Promise<KeyPress> {
+  const [layer] = elementsWhere(
+    tree,
+    (element) => element.props.className === "file-preview-layer",
+  );
+  if (!layer) throw new Error("missing preview layer");
+  const event: KeyPress = { key, defaultPrevented, preventDefault: vi.fn() };
+  await act(async () => {
+    (layer.props.onKeyDown as (event: KeyPress) => void)(event);
+  });
+  return event;
+}
+
+/** Mounts the layer over an open file, then unmounts it: the cleanup is the close. */
+async function closeLayer(client: UserFilesClient) {
+  const layer = layerHarness(client);
+  try {
+    await layer.draw();
+    await act(async () => layer.preview().openFilePreview("README.md"));
+  } finally {
+    await layer.unmount();
+  }
+}
+
+it("an Escape reaching the preview layer closes a clean file at once and asks before discarding edits; an Escape already handled is left alone", async () => {
+  const client = mockFilesClient();
+  stubDocument(null);
+  const layer = layerHarness(client);
+  const { preview, tree } = layer;
+  try {
+    await layer.draw();
+    await act(async () => preview().openFilePreview("a.ts"));
+    expect(
+      (await press(tree(), "Escape")).preventDefault,
+    ).toHaveBeenCalledTimes(1);
+    expect(preview().path).toBeNull();
+    expect(tree()).toBeNull();
+
+    await act(async () => preview().openFilePreview("a.ts"));
+    await act(async () => preview().handleDirtyChange(true));
+    expect(
+      (await press(tree(), "Escape")).preventDefault,
+    ).toHaveBeenCalledTimes(1);
+    // Unsaved edits keep the file open under the discard bar.
+    expect(preview().path).toBe("a.ts");
+    expect(preview().pendingClose).toBe(true);
+    const shown = renderToStaticMarkup(tree() as ReactElement);
+    expect(shown).toContain('class="file-unsaved-bar"');
+    expect(shown).toContain("Discard unsaved changes?");
+    await act(async () => preview().cancelPendingSwitch());
+
+    // The editor cancels its own editing and a context menu closes itself
+    // first; the layer leaves a key either of them handled alone.
+    expect(
+      (await press(tree(), "Escape", true)).preventDefault,
+    ).not.toHaveBeenCalled();
+    expect(preview().pendingClose).toBe(false);
+    expect(preview().path).toBe("a.ts");
+    expect((await press(tree(), "a")).preventDefault).not.toHaveBeenCalled();
+    expect(preview().path).toBe("a.ts");
+  } finally {
+    await layer.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("closing the preview layer returns focus to the file row that opened it, or to what was focused before once the row is gone", async () => {
+  const client = mockFilesClient();
+  // The row is still listed: its main button, not the element focused before.
+  const opener = new Focusable();
+  const button = new Focusable();
+  stubDocument(opener, [Focusable.row("README.md", button)]);
+  try {
+    await closeLayer(client);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(focusCalls(button)).toEqual([[{ preventScroll: true }]]);
+  expect(focusCalls(opener)).toEqual([]);
+
+  // The file left the list: whatever had focus before, as the drawers do.
+  const before = new Focusable();
+  stubDocument(before);
+  try {
+    await closeLayer(client);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(focusCalls(before)).toEqual([[{ preventScroll: true }]]);
+
+  // With nothing connected to focus, nothing is focused.
+  const detached = Object.assign(new Focusable(), { isConnected: false });
+  stubDocument(detached);
+  try {
+    await closeLayer(client);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(focusCalls(detached)).toEqual([]);
+});
+
+it("switching to another file keeps one preview layer and reads only the new file", async () => {
+  const client = mockFilesClient();
+  const rowButton = new Focusable();
+  stubDocument(null, [
+    Focusable.row("a.ts", rowButton),
+    Focusable.row("b.ts", rowButton),
+  ]);
+  const layer = layerHarness(client);
+  const sections = (tree: ReactNode) =>
+    elementsWhere(
+      tree,
+      (element) => element.props.className === "file-preview-layer",
+    );
+  const previews = (tree: ReactNode) =>
+    elementsWhere(tree, (element) => element.type === FilePreview);
+  const reads = () =>
+    vi.mocked(client.read).mock.calls.map((call) => call.slice(0, 2));
+  try {
+    await layer.draw();
+    expect(layer.tree()).toBeNull();
+    await act(async () => layer.preview().openFilePreview("a.ts"));
+    expect(reads()).toEqual([["/project", "a.ts"]]);
+    expect(sections(layer.tree())).toHaveLength(1);
+    const [first] = previews(layer.tree());
+    await act(async () => layer.preview().openFilePreview("b.ts"));
+    // One layer: its unmount cleanup (a return of focus to the row) did not
+    // run, and the same unkeyed preview now shows the new file; nothing else
+    // was read.
+    expect(sections(layer.tree())).toHaveLength(1);
+    expect(focusCalls(rowButton)).toEqual([]);
+    const [second] = previews(layer.tree());
+    expect(second.type).toBe(first.type);
+    expect(second.key).toBe(first.key);
+    expect(second.props.path).toBe("b.ts");
+    expect(layer.preview().path).toBe("b.ts");
+    expect(layer.preview().file?.path).toBe("b.ts");
+    expect(reads()).toEqual([
+      ["/project", "a.ts"],
+      ["/project", "b.ts"],
+    ]);
+  } finally {
+    await layer.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("switching the right inspector's tabs keeps the open preview and reads nothing", async () => {
+  const client = mockFilesClient();
+  const root = headlessRoot();
+  let preview!: ReturnType<typeof useFilePreview>;
+  let tree!: ReactNode;
+  function Probe({ tab }: { tab: "files" | "branches" }) {
+    preview = useFilePreview({ baseCwd: "/project", providedClient: client });
+    tree = AppInspector({
+      branchesTab: tab === "branches",
+      filesTab: tab === "files",
+      chatId: "c1",
+      closeDrawer: () => {},
+      workingFolder: "/project",
+      observed: "",
+      preview,
+      onReferenceFile: () => {},
+      seed: null,
+      historyKey: "c1",
+      taskId: null,
+      historyClient: {} as BrowserClient["client"],
+      historyPlaceholder: "",
+    });
+    return null;
+  }
+  const draw = (tab: "files" | "branches") =>
+    act(async () => root.render(<Probe tab={tab} />));
+  const reads = () => vi.mocked(client.read).mock.calls.length;
+  /** The open file, as the file list's rows highlight it. */
+  const highlighted = (tree: ReactNode) => {
+    const [files] = elementsWhere<{ preview: { path: string | null } }>(
+      tree,
+      (element) => element.type === FilesPanel,
+    );
+    return files.props.preview.path;
+  };
+  try {
+    await draw("files");
+    await act(async () => preview.openFilePreview("README.md"));
+    expect(reads()).toBe(1);
+    expect(highlighted(tree)).toBe("README.md");
+    // The tree tab replaces the file list; the preview lives above the tabs.
+    await draw("branches");
+    expect(tree).toMatchObject({ type: BranchesPanel });
+    expect(preview.path).toBe("README.md");
+    expect(reads()).toBe(1);
+    await draw("files");
+    // Back on the file tab, the same open file is still the highlighted row.
+    expect(highlighted(tree)).toBe("README.md");
+    expect(preview.path).toBe("README.md");
+    expect(reads()).toBe(1);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

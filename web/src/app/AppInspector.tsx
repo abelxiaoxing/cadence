@@ -7,7 +7,10 @@ import {
   type BranchesView,
   ConversationTreeIcon,
 } from "../components/workspace/BranchesPanel";
-import { FilesPanel } from "../components/workspace/FilesPanel";
+import {
+  FilesPanel,
+  type FilesPanelPreview,
+} from "../components/workspace/FilesPanel";
 import { InspectorPanel } from "../components/workspace/InspectorPanel";
 import { useT } from "../i18n/locale";
 import type { ListRequest, Scope } from "../types";
@@ -79,6 +82,7 @@ export function AppInspector({
   homeFolder,
   entryCsrf,
   observed,
+  preview,
   onReferenceFile,
   seed,
   historyKey,
@@ -96,6 +100,9 @@ export function AppInspector({
   homeFolder?: string;
   entryCsrf?: string;
   observed: string;
+  /** The centre preview. It lives above these tabs, so another tab does not
+   * close an open file. */
+  preview?: FilesPanelPreview;
   onReferenceFile(path: string): void;
   seed: ListRequest | null;
   historyKey: string;
@@ -120,6 +127,7 @@ export function AppInspector({
         home={homeFolder}
         csrf={entryCsrf}
         observed={observed}
+        preview={preview}
         onReference={onReferenceFile}
       />
     );

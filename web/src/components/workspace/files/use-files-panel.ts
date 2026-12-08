@@ -1,4 +1,6 @@
-/** Custom hooks separating file browsing, search, CRUD mutations, and uploads for FilesPanel. */
+/** Custom hook separating file browsing, search, CRUD mutations and uploads
+ * for FilesPanel. Previewing lives above it in app/use-file-preview.ts: this
+ * list opens that preview and refuses mutations of its unsaved edits. */
 import {
   type DragEvent,
   type MouseEvent,
@@ -18,13 +20,11 @@ import {
   isAbsolutePath,
   isHiddenName,
   isProtectedRootPath,
-  lastSegment,
   MACHINE_ROOT,
   normalizeWireDir,
   parentWireOf,
   type UserFileEntry,
   type UserFileListing,
-  type UserFileReadResult,
   type UserFileSearchHit,
   type UserFilesClient,
 } from "../../../client/user-files";
@@ -48,7 +48,8 @@ function readShowHidden(): boolean {
   }
 }
 
-function matchesPathOrDescendant(
+/** Whether `candidate` is `base` itself or, for a folder, lies under it. */
+export function matchesPathOrDescendant(
   candidate: string,
   base: string,
   isDir = true,
@@ -56,7 +57,9 @@ function matchesPathOrDescendant(
   return candidate === base || (isDir && candidate.startsWith(`${base}/`));
 }
 
-function remapPath(
+/** `candidate` after `oldBase` was renamed or moved to `newBase`; null when
+ * `candidate` is some other path. */
+export function remapPath(
   candidate: string,
   oldBase: string,
   newBase: string,
@@ -66,6 +69,24 @@ function remapPath(
   if (isDir && candidate.startsWith(`${oldBase}/`))
     return `${newBase}${candidate.slice(oldBase.length)}`;
   return null;
+}
+
+/** What the file list needs from the app-level file preview
+ * (app/use-file-preview.ts). */
+export interface FilesPanelPreview {
+  /** The open file, highlighted in the list; null while closed. */
+  path: string | null;
+  /** Counts preview saves; the listing reads again when it changes. */
+  saved: number;
+  openFilePreview(path: string): void;
+  /** Reads the open file again unless it has unsaved edits. */
+  refresh(): void;
+  /** True while a file at or under `base` has unsaved edits. */
+  isDirtyUnder(base: string, isDir: boolean): boolean;
+  /** A rename or move changed the paths under `oldPath`. */
+  remapPath(oldPath: string, newPath: string, isDir: boolean): void;
+  /** A delete removed `path` together with anything under it. */
+  dropPath(path: string): void;
 }
 
 function useFileUploads({
@@ -241,8 +262,8 @@ export function useFilesPanel({
   observed,
   providedClient,
   initialListing,
-  initialPreview,
   initialError,
+  preview,
   onReference,
 }: {
   baseCwd: string;
@@ -251,8 +272,9 @@ export function useFilesPanel({
   observed: string;
   providedClient?: UserFilesClient;
   initialListing?: UserFileListing;
-  initialPreview?: UserFileReadResult;
   initialError?: string;
+  /** The app-level preview rows open into; rows open nothing without it. */
+  preview?: FilesPanelPreview;
   onReference(path: string): void;
 }) {
   const { t } = useT();
@@ -303,13 +325,6 @@ export function useFilesPanel({
   );
 
   const [currentPath, setCurrentPath] = useState("");
-  const [selected, setSelected] = useState<string | null>(
-    initialPreview?.path ?? null,
-  );
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
-  const previewDirtyRef = useRef(false);
-  const [pendingSelected, setPendingSelected] = useState<string | null>(null);
   const copyBusyRef = useRef(false);
   const [showHidden, setShowHidden] = useState(readShowHidden);
   const [searching, setSearching] = useState(false);
@@ -334,13 +349,8 @@ export function useFilesPanel({
     initialError ?? null,
   );
   const [listVersion, setListVersion] = useState(0);
-
-  const [previewData, setPreviewData] = useState<
-    UserFileReadResult | undefined
-  >(initialPreview);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [previewVersion, setPreviewVersion] = useState(0);
+  // A preview save changes a listed size, like a listing mutation does.
+  const saved = preview?.saved ?? 0;
 
   const [clipboard, setClipboard] = useState<{
     src: string;
@@ -367,38 +377,11 @@ export function useFilesPanel({
     target: FileMenuTarget;
   } | null>(null);
 
-  const handleDirtyChange = useCallback((dirty: boolean) => {
-    previewDirtyRef.current = dirty;
-    if (!dirty) setPendingSelected(null);
-  }, []);
-
-  const confirmPendingSwitch = useCallback(() => {
-    setPendingSelected((pending) => {
-      if (pending) {
-        selectedRef.current = pending;
-        setSelected(pending);
-        previewDirtyRef.current = false;
-      }
-      return null;
-    });
-  }, []);
-
-  const closePreview = useCallback(() => {
-    setPendingSelected(null);
-    previewDirtyRef.current = false;
-    selectedRef.current = null;
-    setSelected(null);
-  }, []);
-
   const prevBaseCwdRef = useRef(baseCwd);
   useEffect(() => {
     if (prevBaseCwdRef.current === baseCwd) return;
     prevBaseCwdRef.current = baseCwd;
     setCurrentPath("");
-    selectedRef.current = null;
-    setSelected(null);
-    previewDirtyRef.current = false;
-    setPendingSelected(null);
     setSearching(false);
     setSearchQuery("");
     setCreating(null);
@@ -413,8 +396,8 @@ export function useFilesPanel({
   const bumpList = useCallback(() => setListVersion((v) => v + 1), []);
   const refreshAll = useCallback(() => {
     setListVersion((v) => v + 1);
-    if (!previewDirtyRef.current) setPreviewVersion((v) => v + 1);
-  }, []);
+    preview?.refresh();
+  }, [preview]);
 
   const upload = useFileUploads({
     baseCwd,
@@ -444,6 +427,7 @@ export function useFilesPanel({
 
   useEffect(() => {
     void listVersion;
+    void saved;
     if (!baseCwd) return;
     const requestedPath = currentPath;
     const abort = new AbortController();
@@ -461,36 +445,7 @@ export function useFilesPanel({
         );
       });
     return () => abort.abort();
-  }, [baseCwd, currentPath, listVersion, client]);
-
-  useEffect(() => {
-    void previewVersion;
-    if (!baseCwd || !selected) {
-      setPreviewData(undefined);
-      setPreviewError(null);
-      setPreviewLoading(false);
-      return;
-    }
-    const abort = new AbortController();
-    setPreviewLoading(true);
-    setPreviewError(null);
-    void client
-      .read(baseCwd, selected, abort.signal)
-      .then((next) => {
-        if (abort.signal.aborted) return;
-        setPreviewData(next);
-        setPreviewLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (abort.signal.aborted) return;
-        setPreviewData(undefined);
-        setPreviewError(
-          fileErrorMessage(error, tRef.current("Failed to read file")),
-        );
-        setPreviewLoading(false);
-      });
-    return () => abort.abort();
-  }, [baseCwd, selected, previewVersion, client]);
+  }, [baseCwd, currentPath, listVersion, saved, client]);
 
   const trimmedSearch = searchQuery.trim();
   useEffect(() => {
@@ -502,6 +457,7 @@ export function useFilesPanel({
 
   useEffect(() => {
     void listVersion;
+    void saved;
     if (!baseCwd || !trimmedSearch) {
       setSearchHits([]);
       setSearchTruncated(false);
@@ -530,7 +486,15 @@ export function useFilesPanel({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [baseCwd, trimmedSearch, currentPath, showHidden, listVersion, client]);
+  }, [
+    baseCwd,
+    trimmedSearch,
+    currentPath,
+    showHidden,
+    listVersion,
+    saved,
+    client,
+  ]);
 
   const searchTree = useMemo(
     () => (trimmedSearch ? buildSearchTree(searchHits, currentPath) : []),
@@ -548,24 +512,6 @@ export function useFilesPanel({
       setSearchQuery("");
     },
     [normBaseCwd],
-  );
-
-  const openFilePreview = useCallback(
-    (filePath: string) => {
-      if (selected === filePath) {
-        setPendingSelected(null);
-        if (!previewDirtyRef.current) setPreviewVersion((v) => v + 1);
-        return;
-      }
-      if (previewDirtyRef.current) {
-        setPendingSelected(filePath);
-        return;
-      }
-      setPendingSelected(null);
-      selectedRef.current = filePath;
-      setSelected(filePath);
-    },
-    [selected],
   );
 
   const triggerDownload = useCallback(
@@ -655,11 +601,7 @@ export function useFilesPanel({
     }
     const oldPath = renaming.path;
     const isDir = renaming.directory;
-    if (
-      previewDirtyRef.current &&
-      selectedRef.current &&
-      matchesPathOrDescendant(selectedRef.current, oldPath, isDir)
-    ) {
+    if (preview?.isDirtyUnder(oldPath, isDir)) {
       setRenaming(null);
       notify("error", t("Save or discard unsaved changes first."));
       return;
@@ -672,18 +614,7 @@ export function useFilesPanel({
         if (!mountedRef.current || cwdRef.current !== targetCwd) return;
         setRenaming(null);
         setListVersion((v) => v + 1);
-        const currentSelected = selectedRef.current;
-        const nextSelected = currentSelected
-          ? remapPath(currentSelected, oldPath, renamed.path, isDir)
-          : null;
-        if (nextSelected !== null) {
-          selectedRef.current = nextSelected;
-          setSelected(nextSelected);
-          setPreviewVersion((v) => v + 1);
-        }
-        setPendingSelected((prev) =>
-          prev ? (remapPath(prev, oldPath, renamed.path, isDir) ?? prev) : prev,
-        );
+        preview?.remapPath(oldPath, renamed.path, isDir);
         setClipboard((prev) => {
           if (!prev) return prev;
           const remapped = remapPath(prev.src, oldPath, renamed.path, isDir);
@@ -703,17 +634,12 @@ export function useFilesPanel({
       .finally(() => {
         if (mountedRef.current) setRenameBusy(false);
       });
-  }, [baseCwd, renaming, renameBusy, renameDraft, client, t]);
+  }, [baseCwd, renaming, renameBusy, renameDraft, client, t, preview]);
 
   const runCopyOrMove = useCallback(
     (src: string, destDir: string, move: boolean) => {
       if (!baseCwd || copyBusyRef.current) return;
-      if (
-        move &&
-        previewDirtyRef.current &&
-        selectedRef.current &&
-        matchesPathOrDescendant(selectedRef.current, src, true)
-      ) {
+      if (move && preview?.isDirtyUnder(src, true)) {
         notify("error", t("Save or discard unsaved changes first."));
         return;
       }
@@ -729,18 +655,7 @@ export function useFilesPanel({
                 ? null
                 : prev,
             );
-            setPendingSelected((prev) =>
-              prev ? (remapPath(prev, src, res.path, true) ?? prev) : prev,
-            );
-            const currentSelected = selectedRef.current;
-            const nextSelected = currentSelected
-              ? remapPath(currentSelected, src, res.path, true)
-              : null;
-            if (nextSelected !== null) {
-              selectedRef.current = nextSelected;
-              setSelected(nextSelected);
-              setPreviewVersion((v) => v + 1);
-            }
+            preview?.remapPath(src, res.path, true);
           }
           setListVersion((v) => v + 1);
           notify(
@@ -761,13 +676,18 @@ export function useFilesPanel({
           copyBusyRef.current = false;
         });
     },
-    [baseCwd, client, t],
+    [baseCwd, client, t, preview],
   );
 
   const confirmDelete = useCallback(() => {
     if (!baseCwd || !deleting || deleteBusy) return;
     const target = deleting;
     const targetCwd = baseCwd;
+    if (preview?.isDirtyUnder(target.path, true)) {
+      setDeleting(null);
+      notify("error", t("Save or discard unsaved changes first."));
+      return;
+    }
     setDeleteBusy(true);
     void client
       .remove(targetCwd, target.path)
@@ -779,19 +699,7 @@ export function useFilesPanel({
             ? null
             : prev,
         );
-        setPendingSelected((prev) =>
-          prev && matchesPathOrDescendant(prev, target.path, true)
-            ? null
-            : prev,
-        );
-        if (
-          selectedRef.current &&
-          matchesPathOrDescendant(selectedRef.current, target.path, true)
-        ) {
-          previewDirtyRef.current = false;
-          selectedRef.current = null;
-          setSelected(null);
-        }
+        preview?.dropPath(target.path);
         setListVersion((v) => v + 1);
         notify("info", t("Deleted {name}", { name: target.name }));
       })
@@ -807,39 +715,11 @@ export function useFilesPanel({
       .finally(() => {
         if (mountedRef.current) setDeleteBusy(false);
       });
-  }, [baseCwd, deleting, deleteBusy, client, t]);
-
-  const savePreviewText = useCallback(
-    async (filePath: string, text: string) => {
-      if (!baseCwd) throw new Error("No folder");
-      const targetCwd = baseCwd;
-      const saved = await client.write(targetCwd, filePath, text);
-      if (!mountedRef.current || cwdRef.current !== targetCwd) return;
-      if (selectedRef.current === filePath) {
-        setPreviewData((prev) =>
-          prev && prev.path === filePath && prev.kind === "text"
-            ? {
-                ...prev,
-                text,
-                size: saved.size,
-                limited: false,
-                editable: true,
-              }
-            : prev,
-        );
-        previewDirtyRef.current = false;
-        setPendingSelected(null);
-        setPreviewVersion((v) => v + 1);
-      }
-      setListVersion((v) => v + 1);
-      notify("info", t("Saved {name}", { name: lastSegment(filePath) }));
-    },
-    [baseCwd, client, t],
-  );
+  }, [baseCwd, deleting, deleteBusy, client, t, preview]);
 
   const menuActions = useMemo<FileMenuActions>(
     () => ({
-      onPreview: (entry) => openFilePreview(entry.path),
+      onPreview: (entry) => preview?.openFilePreview(entry.path),
       onOpenDir: (path) => navigateTo(path),
       onDownload: triggerDownload,
       onReference: (entry) => onReference(entry.path),
@@ -862,7 +742,6 @@ export function useFilesPanel({
       onRefresh: refreshAll,
     }),
     [
-      openFilePreview,
       navigateTo,
       triggerDownload,
       onReference,
@@ -874,6 +753,7 @@ export function useFilesPanel({
       copyWithFeedback,
       baseCwd,
       refreshAll,
+      preview,
     ],
   );
 
@@ -932,16 +812,9 @@ export function useFilesPanel({
   const canMutateHere = !!baseCwd && currentPath !== MACHINE_ROOT;
 
   return {
-    client,
     listRef,
     homeDir,
     currentPath,
-    selected,
-    handleDirtyChange,
-    confirmPendingSwitch,
-    closePreview,
-    pendingSelected,
-    setPendingSelected,
     showHidden,
     toggleShowHidden,
     searching,
@@ -957,9 +830,6 @@ export function useFilesPanel({
     listing,
     visibleEntries,
     listError,
-    previewData,
-    previewLoading,
-    previewError,
     clipboard,
     creating,
     setCreating,
@@ -983,13 +853,11 @@ export function useFilesPanel({
     canMutateHere,
     upload,
     navigateTo,
-    openFilePreview,
     startCreate,
     submitCreate,
     startRename,
     submitRename,
     confirmDelete,
-    savePreviewText,
     refreshAll,
     openContextMenu,
     openButtonMenu,

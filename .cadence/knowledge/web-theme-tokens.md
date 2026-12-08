@@ -18,9 +18,9 @@ Kind: pitfall
 
 Why: A selected reasoning level sits on the selected model card, not directly on the menu.
 Compose menu, card and button fills before measuring the label, including the opaque menu fallback.
-Workspace font roles must reach the elements that render status text, including right-inspector error and truncation paragraphs, in source and canonical CSS.
+Workspace font roles must reach the elements that render status text, including right-inspector error and truncation paragraphs and the centre preview layer's notes on `var(--bg)`, in source and canonical CSS.
 
-Anchors: `web/src/styles/composer.css#.model-item.current`, `web/src/styles/layout.css#.workbench-right-body .inspector-note`, `test/web/theme.test.tsx#pressed level`
+Anchors: `web/src/styles/composer.css#.model-item.current`, `web/src/styles/layout.css#.workbench-right-body .inspector-note`, `web/src/styles/files.css#.file-preview-layer .inspector-note`, `test/web/theme.test.tsx#pressed level`
 
 ### A timeline swatch must override both the vendor border and fill
 
@@ -51,3 +51,15 @@ Why: `declaration()` stores each value with its whitespace runs collapsed to one
 Anchors: `test/web/workspace-style-checks.ts#declaration`, `test/web/theme.test.tsx#gives the no-project welcome a soft brand glow and a glass card`, `web/src/styles/shell.css#.folder-setup .chat-messages`
 
 Source: this delivery, 2026-11-24
+
+## Centre column stacking
+
+### The centre preview layer must stay above the transcript's floating parts and below the drawers
+
+Kind: contract
+
+Why: `.file-preview-layer` (18) covers the question rail (15) and jump status (16) of the chat it replaces, while the drawer scrim (19) and inspector drawer (20) stay over it so a narrow window's file tree remains clickable; only the upper half of that order is asserted, so changing 15, 16 or 18 in `transcript.css` or `files.css` must preserve it by hand.
+
+Anchors: `web/src/styles/files.css#.file-preview-layer`, `web/src/styles/transcript.css#.qn-rail`, `web/src/styles/transcript.css#.chat-jump-status`, `test/web/workspace-layout.test.tsx#the centre overlay is positioned inside the column, under the narrow inspector drawer and its scrim`
+
+Source: this delivery, 2026-12
