@@ -378,7 +378,7 @@ const pageCells: Record<"tasks" | "messages" | "runs", unknown[]> = {
 const chatCells: unknown[] = [];
 // The interleaving cases keep this same visible conversation mounted while
 // either source can complete. A fresh SSR ref each frame would miss the event.
-let feedbackCells: { ordinary: unknown[]; branch: unknown[] } | undefined;
+let feedbackCells: { ordinary: unknown[] } | undefined;
 vi.mock("../../web/src/components/workspace/ChatWelcome", async (original) => {
   const real =
     await original<
@@ -390,9 +390,6 @@ vi.mock("../../web/src/components/workspace/ChatWelcome", async (original) => {
       props: ComponentProps<typeof real.OrdinarySendFeedback>,
     ) =>
       retain(feedbackCells?.ordinary, () => real.OrdinarySendFeedback(props)),
-    ConversationFeedback: (
-      props: ComponentProps<typeof real.ConversationFeedback>,
-    ) => retain(feedbackCells?.branch, () => real.ConversationFeedback(props)),
   };
 });
 const retainedCells: unknown[] = [];
@@ -514,7 +511,6 @@ vi.mock("react", async (original) => {
         active !== workspaceCells &&
         active !== workbenchCells &&
         active !== retainedCells &&
-        !(active && active === feedbackCells?.branch) &&
         !(active && Object.values(pageCells).includes(active))
       )
         return;
@@ -2934,6 +2930,9 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
     '<span class="visually-hidden" role="status">Preparing execution for this Send…</span>',
   );
   expect(preparing.html).not.toContain('class="composer-status"');
+  // The message is already the user's own row, over a reply slot that only spins.
+  expect(chatSurface(preparing.html)).toContain(echoRows("my draft"));
+  expect(chatSurface(preparing.html)).toMatch(lockedEmpty);
   expect(preparing.html).not.toContain("Send outcome not yet observed");
   expect(command).not.toHaveBeenCalled();
   attachViewer();
@@ -2964,6 +2963,14 @@ const routineReceipt =
   '<span class="ordinary-send-feedback visually-hidden" role="status"><span>Message received</span></span>';
 const lockedDraft =
   /<textarea\b[^>]*(?:disabled|readOnly)[^>]*>my draft<\/textarea>/i;
+/** The composer while this tab's own message stands in the transcript. */
+const lockedEmpty = /<textarea\b[^>]*(?:disabled|readOnly)[^>]*><\/textarea>/i;
+/** This tab's own message at once, over a reply slot that only spins. */
+const echoRows = (text: string) =>
+  `<article class="chat-attempt" aria-label="Message"><p class="chat-attempt-text">${text}</p></article><article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article>`;
+/** What nothing delivered waits as: its reason, then the way back. */
+const undeliveredRow = (text: string, status: "failed" | "unknown") =>
+  `<article class="chat-attempt chat-undelivered"><p class="chat-attempt-text">${text}</p><p class="inspector-note"><span class="ep-state ${status}">${status}</span> ${status === "failed" ? "Not delivered." : ""}</p>`;
 const messageRows = (html: string) =>
   html.match(/<article class="msg msg-user">.*?<\/article>/gs)?.join("\n") ??
   "";
@@ -2983,7 +2990,7 @@ it.each([
   "reader before HTTP (%s): only a matching transcript settles the original Send",
   async (outcome) => {
     const f = openedChat(false);
-    feedbackCells = { ordinary: [], branch: [] };
+    feedbackCells = { ordinary: [] };
     await f.settle();
     vi.spyOn(f.api.client, "models").mockResolvedValue(sendCatalog());
     type CommandReply = Awaited<
@@ -3004,7 +3011,9 @@ it.each([
     const draft = /<textarea\b[^>]*>([^<]*)<\/textarea>/;
     const conversation = () => chatSurface(f.draw().html);
     const sending = conversation();
-    expect(sending.match(draft)?.[1]).toBe("my draft");
+    // The message stands in the transcript at once; only the reply slot spins.
+    expect(sending).toContain(echoRows("my draft"));
+    expect(sending).toMatch(lockedEmpty);
     expect(controls.get("Send")?.disabled).toBe(true);
     expect(sending).not.toMatch(unknownSend);
     expect(sending).not.toMatch(/Message received|composer-status/);
@@ -3022,7 +3031,10 @@ it.each([
       expect(
         html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
       ).toContain(">my draft<");
-      expect(html.match(draft)?.[1]).toBe(match ? "" : "my draft");
+      expect(html.match(draft)?.[1]).toBe("");
+      // An unrelated record leaves this tab's own row in place.
+      if (!match)
+        expect(html).toContain('<p class="chat-attempt-text">my draft</p>');
       if (match) expect(html).toContain(routineReceipt);
       expect(match ? html.replace(routineReceipt, "") : html).not.toMatch(
         /Message received|messages received/,
@@ -3048,9 +3060,9 @@ it.each([
         /disabled|readOnly/i,
       );
     } else {
-      expect(after.match(/<textarea\b[^>]*>/)?.[0]).toMatch(
-        /disabled|readOnly/i,
-      );
+      expect(after).toMatch(lockedEmpty);
+      expect(after).toContain(undeliveredRow("my draft", "unknown"));
+      expect(after).toContain(">Put back in the message box</button>");
       expect(after).toContain("Send outcome is unknown");
       expect(after).toContain("The last Send is not yet confirmed");
       expect(after).toContain(`<code>${cmd.commandId}</code>`);
@@ -3073,7 +3085,7 @@ it.each(["none", "accepted", "uncertain"] as const)(
   async (outcome) => {
     const leaf = id();
     const f = openedChat(false, { leaf });
-    feedbackCells = { ordinary: [], branch: [] };
+    feedbackCells = { ordinary: [] };
     f.stageMessage(id(), "Latest branch");
     expect(messageRows((await f.settle()).html)).toContain(">Pinned message<");
     vi.spyOn(f.api.client, "models").mockResolvedValue(sendCatalog());
@@ -3089,6 +3101,9 @@ it.each(["none", "accepted", "uncertain"] as const)(
     );
     const [{ commandId }] = command.mock.calls[0];
     expect(f.draw().html).toContain(">Show the latest</button>");
+    // On the branch it was written on, the message already stands in the
+    // transcript; the draft is only hidden behind it.
+    expect(chatSurface(f.draw().html)).toContain(echoRows("my draft"));
     const beforeSwitch = f.headReads.length;
     controls.get("Show the latest")?.onClick();
     const waiting = chatSurface((await f.settle()).html);
@@ -3147,10 +3162,10 @@ it.each(["none", "accepted", "uncertain"] as const)(
 );
 
 it.each(["retired attempt", "replaced suffix"])(
-  "an accepted message replacing the %s is not an independent visible update",
+  "an accepted message replacing the %s is never a visible update about the conversation",
   async (path) => {
     const f = openedChat(false);
-    feedbackCells = { ordinary: [], branch: [] };
+    feedbackCells = { ordinary: [] };
     for (let i = 0; i < 4; i++) f.stageMessage(id(), `Prior ${i}`);
     if (path === "retired attempt")
       f.readback.attempt = {
@@ -3182,7 +3197,7 @@ it.each(["retired attempt", "replaced suffix"])(
     expectRoutineReceipt(html);
     f.stageMessage(id(), "Another client", "running");
     refreshConversation?.();
-    expect((await f.settle()).html).toContain(">Conversation updated</span>");
+    expect((await f.settle()).html).not.toContain("Conversation updated");
   },
 );
 
@@ -3193,7 +3208,7 @@ it.each([
   "feedback follows the displayed turn of A when %s",
   async (order) => {
     const f = openedChat(false);
-    feedbackCells = { ordinary: [], branch: [] };
+    feedbackCells = { ordinary: [] };
     await f.settle();
     const models = vi
       .spyOn(f.api.client, "models")
@@ -3250,9 +3265,8 @@ it.each([
       expect(messageRows(queued)).toContain(
         "Another client&#x27;s queued input",
       );
-      expect(queued).toContain(
-        '<span role="status" class="conversation-feedback">Conversation updated</span>',
-      );
+      // Another client's turn is not a flash over this conversation either.
+      expect(queued).not.toContain("Conversation updated");
       expect(command).toHaveBeenCalledOnce();
     }
   },
@@ -3292,7 +3306,7 @@ it.each([
       pending: commandId,
       modelCommand: order === "no model marker" ? undefined : commandId,
     });
-    feedbackCells = { ordinary: [], branch: [] };
+    feedbackCells = { ordinary: [] };
     const command = vi.spyOn(f.api.client, "workbenchCommand");
     const text = "The recorded message";
     const firstReadFailed = order === "observe after failed first read";
@@ -3350,7 +3364,7 @@ it("a recovered ordinary Send follows a commands-only pinned confirmation by rea
     modelCommand: pending,
     presentation: { view: leaf },
   });
-  feedbackCells = { ordinary: [], branch: [] };
+  feedbackCells = { ordinary: [] };
   const command = vi.spyOn(f.api.client, "workbenchCommand");
   const release = f.holdHead(null);
   const initial = (await f.settle()).html;
@@ -3391,7 +3405,7 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
     modelCommand: pending,
     presentation: { view: null, exitRevision },
   });
-  feedbackCells = { ordinary: [], branch: [] };
+  feedbackCells = { ordinary: [] };
   const command = vi.spyOn(f.api.client, "workbenchCommand");
   f.stageMessage(id(), "Before exit");
   f.mode.enabled = true;
@@ -3435,9 +3449,7 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
   await vi.advanceTimersByTimeAsync(10000);
   const independent = (await f.settle()).html;
   expect(independent).toContain('class="mode-toggle on"');
-  expect(independent).toContain(
-    '<span role="status" class="conversation-feedback">Conversation updated</span>',
-  );
+  expect(independent).not.toContain("Conversation updated");
   expect(command).not.toHaveBeenCalled();
   expect(prepare).not.toHaveBeenCalled();
 });
@@ -3480,4 +3492,39 @@ it("clicking New conversation enters the centered new view immediately without f
     settledReads,
   );
   expect(prepare).not.toHaveBeenCalled();
+});
+
+/** What a sighted reader sees of the page: every visually hidden span removed. */
+function seen(html: string) {
+  return html.replace(/<span class="visually-hidden"[^>]*>.*?<\/span>/gs, "");
+}
+const readFrame = (word: string) =>
+  `<div class="chat-reading-shell" role="status"><div class="chat-reading-skeleton" aria-hidden="true"><span class="chat-reading-bar user"></span><span class="chat-reading-bar reply long"></span><span class="chat-reading-bar reply short"></span></div><span class="visually-hidden">${word}</span></div>`;
+it("a selected conversation shows only reading silhouettes in the shell's frame before its project is observed", () => {
+  const options = { project: true };
+  const pending = render("en", options).html;
+  expect(pending).not.toContain('class="chat-workspace"');
+  expect(pending).toContain(readFrame("Reading this conversation…"));
+  expect(seen(pending)).not.toContain("Reading this conversation…");
+  expect(seen(pending)).not.toContain(
+    'panel-empty" role="status">Reading this conversation…',
+  );
+  const zhPending = render("zh", options).html;
+  expect(zhPending).toContain(readFrame("正在读取对话…"));
+  expect(seen(zhPending)).not.toContain("正在读取对话…");
+  observed();
+  const mounted = render("en", options).html;
+  expect(mounted).toContain('class="chat-workspace"');
+  expect(mounted).not.toContain('class="chat-reading-shell"');
+  expect(prepare).not.toHaveBeenCalled();
+});
+it("a selected conversation shows only reading silhouettes on a direct owner until its workspace is read", () => {
+  const pending = render().html;
+  expect(pending).not.toContain('class="chat-workspace"');
+  expect(pending).toContain(readFrame("Reading this conversation…"));
+  expect(seen(pending)).not.toContain("Reading this conversation…");
+  ready();
+  const mounted = render().html;
+  expect(mounted).toContain('class="chat-workspace"');
+  expect(mounted).not.toContain('class="chat-reading-shell"');
 });

@@ -226,11 +226,58 @@ it.each([
       { status },
       read(undefined, { error: "stale", loading: false }),
     );
-    expect(html).toContain(message);
+    // The state is the closed control's name and tooltip. Preparing is the
+    // one routine stage whose word is not written: its place holds the ring.
+    const written = status !== "preparing";
+    expect(html).toContain(`aria-label="Model: ${message}"`);
+    expect(html).toContain(`title="${message}"`);
+    expect(html).toContain(
+      written
+        ? `<span class="model-trigger-text">${message}</span>`
+        : '<span class="model-trigger-text"><span class="working-spin" aria-hidden="true"></span></span>',
+    );
     expect(html).not.toContain("The model list could not be read");
     expect(html).not.toContain('role="option"');
   },
 );
+it("preparing shows only the ring until a model is known, and a known model's name stays", () => {
+  const ring =
+    '<span class="model-trigger-text"><span class="working-spin" aria-hidden="true"></span></span>';
+  for (const [locale, word] of [
+    ["en", "Preparing execution…"],
+    ["zh", "正在准备执行环境…"],
+  ] as const) {
+    const html = picker(
+      { status: "preparing" },
+      read(undefined, { loading: false }),
+      { open: false },
+      locale,
+    );
+    // Only the control's name keeps the words; no text on screen does.
+    expect(html).toContain(
+      `aria-label="${translate(locale, "Model: {model}", { model: word })}"`,
+    );
+    expect(html.replace(/<[^>]*>/g, "")).not.toContain(word);
+    expect(html).toContain(ring);
+  }
+  // A chosen or last-used model is still what the closed control shows.
+  const chosen = picker(
+    { status: "preparing" },
+    read(undefined, { loading: false }),
+    { open: false, draftModel: catalog().remembered },
+  );
+  expect(chosen).toContain('<span class="model-trigger-text">m</span>');
+  expect(chosen).not.toContain("working-spin");
+  const remembered = picker(
+    { status: "preparing" },
+    read(undefined, { loading: false }),
+    { open: false, lastModel: catalog().remembered },
+  );
+  expect(remembered).toContain(
+    '<span class="model-trigger-text">Last used: m</span>',
+  );
+  expect(remembered).not.toContain("working-spin");
+});
 it("only a failed live catalog read offers a retry; loading is neither failure nor no configured models", () => {
   const failed = picker(
     ready,

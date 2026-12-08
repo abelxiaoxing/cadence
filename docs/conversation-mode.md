@@ -77,9 +77,11 @@ Browsing, reconnecting and choosing a model alone never start the execution serv
 
 An ordinary browser turn starts independently of turns in other Pi sessions, even in the same directory.
 **Starting** means the service has accepted the turn and is preparing it, not that it is queued or the model has replied.
+The browser shows it as a spinner in the conversation header and in the reply's place; screen readers still read the status word.
 You can stop it without stopping the other sessions.
 Only one browser run at a time is allowed in a session.
-If the owner refuses a new Send (for example because storage is full), no turn is created; your draft stays editable and nothing sends it later.
+If the owner refuses a new Send (for example because storage is full), no turn is created; the message waits in the conversation as not delivered, with **Put back in the message box** for its text, and nothing sends it later.
+Until that text is put back or something new is typed, the empty message box sends nothing and takes no image.
 The owner does not limit how many sessions have a turn running.
 
 The service accepts a further message for a reply that is still running, in one of two ways.
@@ -108,7 +110,8 @@ A stale or unavailable observation keeps readable history but cannot establish t
 Unsent text and images are not synchronized across devices.
 Text drafts and pending model choices are local to that browser session when storage is available; images remain local to the tab.
 For an ordinary Send, the message appearing in the conversation is the visible confirmation; routine progress and the matching receipt are announced to screen readers without adding a row to the composer.
-A preparation failure keeps the local draft and explains whether preparation was never dispatched, is unconfirmed, or was confirmed before a later wait failed.
+While a Send prepares execution, the model control shows a spinner in place of a status word and keeps a known model's name; its name for screen readers and its tooltip still say what is happening.
+A preparation failure keeps your text the same way, as a not-delivered message with its way back into the message box, and explains whether preparation was never dispatched, is unconfirmed, or was confirmed before a later wait failed.
 An uncertain final Send keeps its original command identity for observation only: do not send it again merely because its reply was lost.
 
 ## Images in the WebUI

@@ -3,9 +3,6 @@
  * Error codes, identifiers, commands and recorded content are never translated. */
 export const zh = {
   "Message received": "消息已接收",
-  "{count} messages received": "已接收 {count} 条消息",
-  "Conversation updated": "会话已更新",
-  "Conversation updated {count} times": "会话已更新 {count} 次",
   "Show the latest path before acting on the current plan.":
     "请先回到最新路线，再验证或批准当前计划。",
   "View current plan": "查看当前计划",
@@ -300,6 +297,8 @@ export const zh = {
   "Invalid image.": "图片格式无效。",
   "Wait for the current reply to finish before adding images.":
     "当前回复进行中，请等回复结束后再添加图片。",
+  "Put the undelivered message back in the message box before adding images.":
+    "请先将未送达的消息放回输入框，再添加图片。",
   "Add images": "添加图片",
   "Remove image: {name}": "移除图片：{name}",
   "Attached image": "附加图片",

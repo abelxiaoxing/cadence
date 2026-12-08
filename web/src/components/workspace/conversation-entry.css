@@ -84,9 +84,6 @@
 .chat-reading-bar.reply.short {
   width: min(52%, 360px);
 }
-.chat-reading-shell > .chat-reading {
-  margin: 4px 0 0;
-}
 
 @media (prefers-reduced-motion: no-preference) {
   /* Optical focus entrance for a fresh new conversation: plays once on entry,
@@ -277,8 +274,7 @@
   color: var(--accent-text);
   font-size: 12px;
 }
-.chat-messages-wrap[data-reviewing]
-  > :not(.current-plan-panel, .conversation-feedback) {
+.chat-messages-wrap[data-reviewing] > :not(.current-plan-panel) {
   visibility: hidden;
 }
 .current-plan-panel {
@@ -294,40 +290,4 @@
 .current-plan-panel > .workflow-plan {
   min-width: 0;
   margin-inline: auto;
-}
-
-/* Branch events overlay the transcript. The empty live region reserves no
- * space; ordinary Send receipts use a separate screen-reader-only region. */
-.conversation-feedback:not(:empty) {
-  position: absolute;
-  z-index: 2;
-  top: 8px;
-  inset-inline-end: var(--chat-inset);
-  pointer-events: none;
-  padding: 4px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--workspace-meta-fg);
-  font-size: var(--workspace-meta-size);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .app[data-feedback-event] .brand-logo svg {
-    animation: entry-received 680ms ease-out;
-  }
-  /* Replay for a second event before the first announcement expires. */
-  .app[data-feedback-replay] .brand-logo svg {
-    animation-name: entry-received-again;
-  }
-  @keyframes entry-received {
-    42% {
-      transform: scale(1.14) rotate(-6deg);
-    }
-  }
-  @keyframes entry-received-again {
-    42% {
-      transform: scale(1.14) rotate(6deg);
-    }
-  }
 }

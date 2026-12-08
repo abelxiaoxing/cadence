@@ -8,9 +8,22 @@ Kind: pitfall
 
 Why: `rootTokens` reads two-space `:root` declarations from `SHEETS`, including the `--tl-*` palette in `optical-tokens.css`; the design-input border test also checks canonical `cadence.css` because a source sheet can pass without being imported.
 
-Anchors: `test/web/workspace-style-checks.ts#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom input:not(:focus)`
+Anchors: `test/web/workspace-style-checks.ts#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme-shipped.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom input:not(:focus)`
 
 Source: this delivery, 2026-11-20
+
+### Built-bundle cases need web/dist, so they live apart from the source-sheet cases
+
+Kind: pitfall
+
+Why: `test/web/theme-shipped.test.tsx` reads `web/dist/assets/cadence.css`, which only `node scripts/build-web.mjs` writes (gitignored, absent in a fresh worktree).
+A targeted `vitest run --config web/vitest.config.ts <files>` does not build, so a shipped case there fails with ENOENT, asserting nothing.
+Keep source-sheet cases in `test/web/theme.test.tsx`, shipped ones in `test/web/theme-shipped.test.tsx`, each calling `expectWorkspaceReadingSizes`; `bun run verify` runs that file after "web build".
+After a stylesheet change, run it against a real build.
+
+Anchors: `test/web/theme-shipped.test.tsx#browserStylesheet`, `test/web/theme.test.tsx#workspace sheets: workspace reading sizes reach component, compact and inherited text`, `test/web/workspace-style-checks.ts#expectWorkspaceReadingSizes`, `scripts/verify.mjs#web build`
+
+Source: this delivery, 2026-12-09
 
 ### Contrast depends on every painted surface
 

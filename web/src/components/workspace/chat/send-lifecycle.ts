@@ -1,6 +1,7 @@
 /** Presentation state for one mounted conversation/draft namespace. A recovered
- * operation has no execution continuation. Only captureSend/dispatchSend and
- * the reader, not transcript presentation identity, can admit/confirm a Send. */
+ * operation has no execution continuation and no message to echo. Only
+ * captureSend/dispatchSend and the reader, not transcript presentation
+ * identity, can admit/confirm a Send. */
 import type { CadenceConversation } from "../../../../../src/service/contracts/workbench.ts";
 import { decodeAnchor } from "../../../client/conversation-anchor";
 import {
@@ -34,14 +35,70 @@ export interface SendOperation extends SendPresentation {
   rememberPrompt: boolean;
   resolving: boolean;
   error?: string;
+  /** The message this tab shows at once. Only the Send that captured its text
+   * carries it: it is never stored, so a recovered operation has none. */
+  text?: string;
+  /** The draft the message was sent from, by identity. Its composer stays
+   * empty only while it is still that very draft. Never stored. */
+  entry?: object;
 }
 
 export const dispatched = (op: SendOperation) =>
   op.phase === "dispatched" ||
   op.phase === "recovered" ||
   op.phase === "unknown";
+/** An ordinary message and a Cadence message alike: their own receipt and
+ * their own turn are the user's Send coming back, not news about the
+ * conversation. */
 const quiet = (op: SendPresentation) =>
-  op.source === "send" || op.source === "legacy-message";
+  op.source === "send" ||
+  op.source === "legacy-message" ||
+  op.source === "cadence-send";
+
+/** The user's own message standing in the transcript from its Send's first
+ * frame until the reader shows that command's own row, or, when nothing was
+ * delivered, among the rows waiting to be put back. Its text lives in this
+ * tab only. */
+export interface SendEcho {
+  commandId: string;
+  text: string;
+  /** The branch it was written on; null is latest. */
+  view: string | null;
+  /** The draft it was sent from, while nothing has edited that draft. */
+  entry?: object;
+  /** Nothing reached the conversation: a definite refusal or an abandoned
+   * preparation, or an outcome still being observed. */
+  undelivered?: "failed" | "unknown";
+}
+const echoOf = (op: SendOperation): SendEcho | null =>
+  op.text === undefined
+    ? null
+    : {
+        commandId: op.commandId,
+        text: op.text,
+        view: op.view ?? null,
+        ...(op.entry ? { entry: op.entry } : {}),
+      };
+
+/** A Send that delivered nothing leaves its message with the undelivered
+ * rows; nothing here sends it again. */
+function notDelivered(
+  state: Lifecycle,
+  status: "failed" | "unknown",
+): Partial<Pick<Lifecycle, "echo" | "undelivered">> {
+  const echo = state.echo;
+  return echo
+    ? {
+        echo: null,
+        undelivered: [...state.undelivered, { ...echo, undelivered: status }],
+      }
+    : {};
+}
+
+/** A message whose Send delivered nothing, waiting to be put back. */
+export type UndeliveredEcho = SendEcho & {
+  undelivered: "failed" | "unknown";
+};
 
 /** A receipt unlocks immediately. Keep just enough attribution to consume the
  * terminal turn/attempt and, for an atomic exit, its independent mode read. */
@@ -51,6 +108,10 @@ interface Readback {
 }
 export interface Lifecycle {
   active: SendOperation | null;
+  /** The in-flight message standing in the transcript. */
+  echo: SendEcho | null;
+  /** Messages whose Send delivered nothing, oldest first. */
+  undelivered: UndeliveredEcho[];
   reads: ReadonlyMap<string, Readback>;
   receipt?: { id: string; audience: "routine" | "visible" | "history" };
 }
@@ -70,17 +131,39 @@ export type SendEvent =
   | { type: "unknown"; id: string; error: string }
   | { type: "navigate" }
   | { type: "input-received"; id: string }
-  | { type: "readback"; id: string; turnDone: boolean; modeDone: boolean };
+  | { type: "readback"; id: string; turnDone: boolean; modeDone: boolean }
+  /** The conversation shows this command's own row, or the user put its
+   * undelivered text back; either way this tab's copy of it yields. */
+  | { type: "echo-retired"; id: string };
 
 export function advance(state: Lifecycle, event: SendEvent): Lifecycle {
   const op = state.active;
   if (event.type === "begin")
-    return op ? state : { ...state, active: event.operation };
+    return op
+      ? state
+      : { ...state, active: event.operation, echo: echoOf(event.operation) };
   if (event.type === "input-received")
     return { ...state, receipt: { id: event.id, audience: "visible" } };
+  if (event.type === "echo-retired") {
+    const echoed = state.echo?.commandId === event.id;
+    const waiting = state.undelivered.findIndex(
+      (echo) => echo.commandId === event.id,
+    );
+    if (!echoed && waiting < 0) return state;
+    return {
+      ...state,
+      echo: echoed ? null : state.echo,
+      undelivered:
+        waiting < 0
+          ? state.undelivered
+          : state.undelivered.filter((_, at) => at !== waiting),
+    };
+  }
   if (event.type === "navigate") {
     if (!op) return state;
-    if (!dispatched(op)) return { ...state, active: null };
+    // Abandoned before its dispatch: nothing reached the conversation.
+    if (!dispatched(op))
+      return { ...state, active: null, ...notDelivered(state, "failed") };
     return op.follow ? { ...state, active: { ...op, follow: false } } : state;
   }
   if (event.type === "readback") {
@@ -104,7 +187,9 @@ export function advance(state: Lifecycle, event: SendEvent): Lifecycle {
   if (!op || event.id !== op.commandId) return state;
   switch (event.type) {
     case "cancel":
-      return dispatched(op) ? state : { ...state, active: null };
+      return dispatched(op)
+        ? state
+        : { ...state, active: null, ...notDelivered(state, "failed") };
     case "model":
       return op.phase === "preparing"
         ? { ...state, active: { ...op, phase: "model" } }
@@ -130,20 +215,48 @@ export function advance(state: Lifecycle, event: SendEvent): Lifecycle {
         : state;
     case "unknown":
       return op.phase === "dispatched"
-        ? { ...state, active: { ...op, phase: "unknown", error: event.error } }
+        ? {
+            ...state,
+            active: { ...op, phase: "unknown", error: event.error },
+            ...notDelivered(state, "unknown"),
+          }
         : state;
     case "none": {
       if (op.phase !== "dispatched" && op.phase !== "recovered") return state;
       const reads = new Map(state.reads);
       reads.delete(event.id);
-      return { ...state, active: null, reads };
+      return {
+        ...state,
+        active: null,
+        reads,
+        ...notDelivered(state, "failed"),
+      };
     }
     case "matched": {
       if (!dispatched(op)) return state;
       const history = op.phase === "recovered" && !op.resolving;
+      // An outcome that was unknown is now confirmed: the message is on its
+      // way again, not waiting to be put back. A followed Send is read on
+      // latest, where its own row turns up.
+      const uncertain = state.undelivered.find(
+        (echo) => echo.commandId === event.id && echo.undelivered === "unknown",
+      );
+      const echoed = state.echo ?? uncertain;
       return {
         ...state,
         active: null,
+        echo: echoed
+          ? {
+              commandId: echoed.commandId,
+              text: echoed.text,
+              view: op.follow ? null : echoed.view,
+              ...(echoed.entry ? { entry: echoed.entry } : {}),
+            }
+          : null,
+        undelivered:
+          uncertain && !state.echo
+            ? state.undelivered.filter((echo) => echo !== uncertain)
+            : state.undelivered,
         receipt: op.consumesModel
           ? {
               id: event.id,
@@ -241,7 +354,8 @@ export function observeDetachedRefusal(
 
 export function recoverSend(key: string): Lifecycle {
   const id = stored(`${key}:pending`);
-  if (!id) return { active: null, reads: new Map() };
+  if (!id)
+    return { active: null, echo: null, undelivered: [], reads: new Map() };
   const model = modelDraftConsumed(id, stored(`${key}:model-command`));
   const anchor = decodeAnchor(stored(`${key}:anchor`));
   const presentation: SendPresentation = savedPresentation(
@@ -266,6 +380,9 @@ export function recoverSend(key: string): Lifecycle {
       rememberPrompt: model,
       resolving: false,
     },
+    // Nothing captured here holds the text, so a recovered Send never echoes.
+    echo: null,
+    undelivered: [],
     reads: quiet(presentation)
       ? new Map([
           [id, { turnDone: false, exitRevision: presentation.exitRevision }],
@@ -332,7 +449,7 @@ export function projectSend(
   };
 }
 
-/** These identities classify a displayed change; they do not confirm a send. */
+/** These identities classify a displayed turn; they do not confirm a send. */
 function turnOwner(turn: LoadedTurn | undefined, reads: Lifecycle["reads"]) {
   if (!turn) return undefined;
   const match = /^command:(.+):user$/.exec(turn.renderId ?? "");
@@ -340,83 +457,20 @@ function turnOwner(turn: LoadedTurn | undefined, reads: Lifecycle["reads"]) {
   return reads.has(turn.header.id) ? turn.header.id : undefined;
 }
 
-type Frame = Pick<ConversationView, "count" | "turns" | "attempt"> & {
-  branch: string | null;
-  status?: string;
-  mode: CadenceConversation;
-  proposal?: string;
-};
-export function independentChange(
-  last: Frame | null,
-  next: Frame | null,
-  reads: Lifecycle["reads"],
+/** The conversation itself shows this command's message, as a turn or as an
+ * attempt: this tab's echo of it yields in that same frame. An accepted
+ * command ID alone is not a displayed message. */
+export function viewOwns(
+  id: string,
+  view: Pick<ConversationView, "turns" | "attempt" | "undelivered">,
 ) {
-  if (!last || !next || last.branch !== next.branch) return false;
-  const mode = next.mode;
-  if (last.mode.enabled !== mode.enabled || last.proposal !== next.proposal) {
-    const revision = mode.head ? reads.get(mode.head)?.exitRevision : undefined;
-    if (
-      !(
-        revision !== undefined &&
-        last.mode.enabled &&
-        last.mode.revision === revision &&
-        mode.revision === revision + 1 &&
-        !mode.enabled &&
-        mode.proposal === null
-      )
-    )
-      return true;
-  }
-  let showsOwnTurn = false;
-  let replacesTail = false;
-  const prior = new Map(last.turns.map((turn) => [turn.ordinal, turn]));
-  for (const turn of next.turns) {
-    const was = prior.get(turn.ordinal);
-    // Loading earlier history alone isn't a conversation update.
-    const identityChanged =
-      (was?.renderId ?? was?.header.id) !== (turn.renderId ?? turn.header.id);
-    const shortenedTail =
-      next.count < last.count &&
-      turn.ordinal === next.count - 1 &&
-      identityChanged;
-    const changed = was
-      ? identityChanged ||
-        was.header.status !== turn.header.status ||
-        was.header.activity?.kind !== turn.header.activity?.kind
-      : turn.ordinal >= last.count || shortenedTail;
-    if (changed) {
-      if (!turnOwner(turn, reads)) return true;
-      showsOwnTurn = true;
-      if (shortenedTail) replacesTail = true;
-    }
-  }
-  // Continuing an earlier turn replaces the old suffix with the accepted
-  // message. A shortened path alone is not independent of that replacement.
-  if (next.count < last.count && !replacesTail) return true;
-  if (
-    next.count > last.count &&
-    !next.turns.some((turn) => turn.ordinal === last.count)
-  )
-    return true;
-  const attemptChanged =
-    JSON.stringify(last.attempt) !== JSON.stringify(next.attempt);
-  if (
-    attemptChanged &&
-    (next.attempt
-      ? !reads.has(next.attempt.commandId)
-      : last.attempt && !reads.has(last.attempt.commandId) && !showsOwnTurn)
-  )
-    return true;
-  if (last.status === next.status) return false;
-  const latest = next.turns.at(-1);
-  const turnStatus =
-    latest && latest.header.status === next.status && turnOwner(latest, reads);
-  const attemptStatus =
-    attemptChanged &&
-    next.attempt &&
-    next.attempt.status === next.status &&
-    reads.has(next.attempt.commandId);
-  return !turnStatus && !attemptStatus;
+  return (
+    view.turns.some(
+      (turn) => turn.renderId === `command:${id}:user` || turn.header.id === id,
+    ) ||
+    view.attempt?.commandId === id ||
+    view.undelivered.some((input) => input.commandId === id)
+  );
 }
 
 export function readbacks(
@@ -449,5 +503,3 @@ export function readbacks(
       mode.revision > read.exitRevision,
   }));
 }
-
-export type FeedbackFrame = Frame;

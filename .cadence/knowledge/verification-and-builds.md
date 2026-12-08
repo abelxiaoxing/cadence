@@ -60,12 +60,12 @@ Anchors: `scripts/check-vitest-registrations.mjs#auditVitestRegistrations`, `tes
 
 Kind: pitfall
 
-Why: `auditVitestRegistrations` diffs `base..HEAD` through `git show`, so uncommitted test edits raise nothing; pre-flight them by importing `changedRegistrations(path, before, after)` with `git show <base>:<path>` and the working file.
-A registration is keyed by its exact title, so renaming an `it`/`describe` whose body now asserts a new contract is reported as removed: keep the old title and state the contract in a body comment.
+Why: `auditVitestRegistrations` diffs `base..HEAD` through `git show`, so uncommitted test edits raise nothing; pre-flight them with `changedRegistrations(path, before, after)` over `git show <base>:<path>` and the working file.
+The key is parents, exact title, printed call expression and non-function options, so a retitled `it`/`describe` or a changed inline `it.each` table counts as removed: keep both and put the new contract or expectation in the body.
 
-Anchors: `scripts/check-vitest-registrations.mjs#changedRegistrations`, `test/vitest-registration-audit.test.mjs#audits the explicit committed pair without executing candidate tests or consulting its dirty worktree`, `test/web/workflow.test.tsx#the subagent dock count leads with how many listed agents are still active`
+Anchors: `scripts/check-vitest-registrations.mjs#changedRegistrations`, `test/vitest-registration-audit.test.mjs#audits the explicit committed pair without executing candidate tests or consulting its dirty worktree`, `test/web/workflow.test.tsx#the subagent dock count leads with how many listed agents are still active`, `test/web/model-picker.test.tsx#%s explains the execution state`
 
-Source: this delivery, 2026-11-27
+Source: this delivery, updated 2026-12
 
 ### Fixture hygiene
 

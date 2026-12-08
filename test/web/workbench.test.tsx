@@ -215,10 +215,11 @@ it("a tool card states what was recorded for its call, live or settled", () => {
   expect(
     renderTurn({ items: [user, { ...read, state: "completed" }] }),
   ).toContain('<div class="toolcall ok">');
-  expect(running).toMatch(/class="msg-working" role="status">.*Working…/);
-  expect(renderTurn({ status: "running", items: [user] })).toContain(
-    "Working…",
-  );
+  // The reply slot is a spinner only; its status word is for page readers.
+  const working =
+    '<p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p>';
+  expect(running).toContain(working);
+  expect(renderTurn({ status: "running", items: [user] })).toContain(working);
   // Only observed execution, not stable/parts, says a call is in progress.
   const settled = sourceOf({
     status: "running",
@@ -466,7 +467,9 @@ it("a readable thinking block is a folded card in its recorded place, never the 
     items: [user, think("k", "Working it out")],
   });
   const waiting = renderToStaticMarkup(<ChatTurnView turn={settled} />);
-  expect(waiting).toMatch(/class="msg-working" role="status">.*Working…/);
+  expect(waiting).toContain(
+    '<p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p>',
+  );
   expect(waiting).toContain('<div class="thinking">');
   // An explicit body-free event says so, without inventing readable details.
   const recording = renderToStaticMarkup(

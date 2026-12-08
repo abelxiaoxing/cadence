@@ -36,7 +36,6 @@ import {
   assignmentRows,
   checkSetAside,
   describeCounts,
-  sideBySideCounts,
   workflowAgentLabel,
 } from "../../navigation/workflow-assignments";
 import { Markdown } from "../rich/Markdown";
@@ -165,10 +164,11 @@ function useNow(active: boolean, fast: boolean): number {
   return now;
 }
 /** One workflow in the conversation: a line saying what it is doing or how it
- * ended. Its chevron opens an in-place progress view (stages, current work,
- * recent activity, assignments and outcome); the full steps, checks, delivery
- * and diagnostics open in the main-area workflow view, its subagents in the
- * dock. */
+ * ended. While live the line says only its phase and how long the owner has
+ * had it, with a spinner between. Its chevron opens an in-place progress view
+ * (stages, current work, recent activity, assignments and outcome); the full
+ * steps, checks, delivery and diagnostics open in the main-area workflow view,
+ * its subagents in the dock. */
 export function WorkflowLine({
   client,
   run,
@@ -210,9 +210,6 @@ export function WorkflowLine({
   const fastTick =
     live || (newestStepAt > 0 && Date.now() - newestStepAt < 65_000);
   const now = useNow(live || expanded, fastTick);
-  // Assignments that run side by side are counted, not named: their names
-  // would not fit the line, and the queued ones have no step to name.
-  const counts = live ? sideBySideCounts(run) : null;
   // A completed delivery that departed from its agreement says so here.
   const deviations =
     run.status === "completed" ? (run.deviations?.length ?? 0) : 0;
@@ -232,18 +229,7 @@ export function WorkflowLine({
         )
       : "";
   const lead = join(
-    live
-      ? [
-          tx(workflowActivity(run)),
-          counts
-            ? describeCounts(counts, t)
-            : run.steps
-                .filter((step) => step.status === "running")
-                .map((step) => workflowAgentLabel(step.id))
-                .join(", "),
-          elapsed,
-        ]
-      : [tx(run.status)],
+    live ? [tx(workflowActivity(run)), elapsed] : [tx(run.status)],
   );
   // Verified work that stayed on its task branch is not an ordinary completion.
   const unmerged =
@@ -297,7 +283,16 @@ export function WorkflowLine({
             className={`workflow-line-meta ep-state ${run.status}`}
             title={state}
           >
-            {deviated ? (
+            {live ? (
+              // Phase · spinner · age. The spinner is not words: the tooltip and
+              // screen readers get the same text without it.
+              <>
+                {tx(workflowActivity(run))}
+                {" · "}
+                <span className="working-spin" aria-hidden="true" />
+                {elapsed && ` · ${elapsed}`}
+              </>
+            ) : deviated ? (
               <>
                 {`${lead} · `}
                 <span className="workflow-line-deviation">

@@ -23,7 +23,7 @@ import "./conversation-entry.css";
 import { ChatComposerDock } from "./chat/ChatComposerDock";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatTranscript } from "./chat/ChatTranscript";
-import { projectSend } from "./chat/send-lifecycle";
+import { projectSend, type SendEcho, viewOwns } from "./chat/send-lifecycle";
 import {
   type ChatActs,
   type ChatDiagnostics,
@@ -196,15 +196,41 @@ export function ChatWorkspace({
     draftState.setPendingMode,
   ]);
 
+  // This tab's own message stands in the transcript from its Send's first
+  // frame, on the branch it was written on. The draft it was sent from is
+  // only hidden, and only while nothing has edited it (even recalling the
+  // same text is an edit): the draft itself is kept until the Send's receipt,
+  // exactly as before, so nothing is lost on the way. A hidden draft is
+  // inert: Send, steer, queue, the Send control, the mode button and the
+  // images all read what the composer shows, so its text leaves the row
+  // only through "Put back", or is replaced by what the user types.
+  const branch = conversation.pinned ? conversation.leaf : null;
+  const onBranch = (echo: SendEcho) => echo.view === branch;
+  const sent = sendState.lifecycle.echo;
+  const echo =
+    sent && onBranch(sent) && !viewOwns(sent.commandId, conversation)
+      ? sent
+      : null;
+  const unsent = sendState.lifecycle.undelivered.filter(onBranch);
+  const draftHidden = [echo, ...unsent].some(
+    (standing) =>
+      standing?.entry !== undefined && standing.entry === draftState.entry,
+  );
+  // Like its receipt, a Send on its way (or waiting to be put back) leaves
+  // the empty entry at once.
+  const shownDraft = draftHidden ? "" : draftState.draft;
+  const shownImages = draftHidden ? [] : draftState.imageDraft.files;
+  const received =
+    sendState.received || echo?.commandId || unsent[0]?.commandId || "";
+
   const effectivePendingMode =
     cadenceKnown &&
     ((cadence && draftState.pendingMode === "enter") ||
       (!cadence && draftState.pendingMode === "exit"))
       ? null
       : draftState.pendingMode;
-  const slashCadence =
-    cadenceInput(draftState.draft, "chat").mode === "cadence";
-  const phraseExit = cadence && cadenceExit(draftState.draft);
+  const slashCadence = cadenceInput(shownDraft, "chat").mode === "cadence";
+  const phraseExit = cadence && cadenceExit(shownDraft);
   const nextCadence = slashCadence
     ? true
     : phraseExit
@@ -311,7 +337,7 @@ export function ChatWorkspace({
     activitySelected,
     draft: draftState.draft,
     imageCount: draftState.imageDraft.files.length,
-    received: sendState.received,
+    received,
     pending: sendState.pending,
     busy: sendState.busy,
     preparing: sendState.preparing,
@@ -336,13 +362,17 @@ export function ChatWorkspace({
     focusRequest,
     hidden,
     centerEntry: presence.centerEntry,
-    received: sendState.received,
+    received,
     summary,
     conversation,
     approving: wf.approving,
     state,
     error: sendState.error,
     pending: sendState.pending,
+    echo: [
+      echo?.commandId ?? "",
+      ...unsent.map((waiting) => waiting.commandId),
+    ].join(),
   });
 
   const matchedPending = readerConfirms(sendState.pending, conversation);
@@ -356,9 +386,9 @@ export function ChatWorkspace({
     observed || !!conversation.error || !available,
   );
   const { receipt } = sendState.lifecycle;
-  const ordinaryReceipt =
-    receipt?.audience === "routine" ? receipt.id : undefined;
-  const otherReceipt = receipt?.audience === "visible" ? receipt.id : "";
+  // One screen-reader region announces a receipt as it arrives; a recovered
+  // one is history, not an event. Nothing flashes over the conversation.
+  const receiptId = receipt?.audience === "history" ? undefined : receipt?.id;
   const waitingReason = sendInFlight
     ? t(sendState.preparing ? "Preparing execution for this Send…" : "Sending…")
     : unconfirmedCommandId
@@ -374,9 +404,13 @@ export function ChatWorkspace({
     : draftState.sendAnchor.attaching
       ? t("Reading the message's images…")
       : (waitingReason ??
-        (sendState.pending
-          ? t("Current action context unavailable; observe again.")
-          : undefined));
+        (draftHidden
+          ? t(
+              "Put the undelivered message back in the message box before adding images.",
+            )
+          : sendState.pending
+            ? t("Current action context unavailable; observe again.")
+            : undefined));
 
   const editing = useDraftEditing({
     id,
@@ -457,9 +491,7 @@ export function ChatWorkspace({
     id,
     workspaceId,
     actionsReady,
-    displayed: !hidden && available,
     displayedUnresolved: hidden ? "" : unconfirmedCommandId,
-    proposalId: wf.proposal?.id,
     canResume,
     matchedPending,
     canInterrupt,
@@ -468,10 +500,11 @@ export function ChatWorkspace({
     alive,
     acts,
     sendState,
-    draft: draftState.draft,
+    draft: shownDraft,
+    draftEntry: draftState.entry,
     setDraft: draftState.setDraft,
     setEntry: draftState.setEntry,
-    imageFiles: draftState.imageDraft.files,
+    imageFiles: shownImages,
     removeImages: draftState.imageDraft.remove,
     sentImages: draftState.sentImages,
     sentDraft: draftState.sentDraft,
@@ -617,10 +650,14 @@ export function ChatWorkspace({
     presence.waitingInitialRead &&
     (!presence.readingShown ||
       (presence.freshEntry &&
-        draftState.draft.trim() === "" &&
-        draftState.imageDraft.files.length === 0));
+        shownDraft.trim() === "" &&
+        shownImages.length === 0));
+  // A Send on its way, or another input action in flight, is routine: it is
+  // announced to readers of the page and locks the controls. The row under
+  // the composer is for what the user still has to do.
+  const routine = routineSend || sendState.busy;
   const composerStatus =
-    routineSend || matchedPending
+    routine || matchedPending
       ? undefined
       : running
         ? sendCtrl.liveInputStatus
@@ -669,10 +706,7 @@ export function ChatWorkspace({
       t("Current action context unavailable; observe again."));
 
   const composerHint =
-    liveRun &&
-    sendCtrl.canInput &&
-    !sendCtrl.inputBlock &&
-    draftState.draft.trim()
+    liveRun && sendCtrl.canInput && !sendCtrl.inputBlock && shownDraft.trim()
       ? t("Enter steers this reply · Alt+Enter queues behind it")
       : displayModeHint
         ? t(displayModeHint)
@@ -681,17 +715,17 @@ export function ChatWorkspace({
   const composerProps: Omit<ChatComposerProps, "anchor"> = {
     flow: sendCtrl.flow,
     inputRef: scrollState.textarea,
-    draft: draftState.draft,
+    draft: shownDraft,
     onDraft: editing.editDraft,
     locked: sendState.busy || !!sendState.pending || sendState.awaitingModel,
-    images: draftState.imageDraft.files,
+    images: shownImages,
     imageKey: draftState.imageDraft.key,
     imagesLocked: !!imageLockReason,
     imageLockReason,
     onAddImages: editing.addImages,
     onRemoveImage: (file) => draftState.imageDraft.remove([file]),
     status: composerStatus,
-    announcement: routineSend ? waitingReason : undefined,
+    announcement: routine ? waitingReason : undefined,
     cadence: {
       active: displayModeFacts.active,
       armed: displayModeFacts.armed,
@@ -733,14 +767,12 @@ export function ChatWorkspace({
     canSend:
       ((phraseExit ? canExit : canSend) || canPrepareOnly) &&
       !draftState.sendAnchor.attaching &&
-      (!!draftState.draft.trim() || draftState.imageDraft.files.length > 0),
+      (!!shownDraft.trim() || shownImages.length > 0),
     onSend: () => void sendCtrl.send(),
     input: liveRun
       ? {
           enabled:
-            sendCtrl.canInput &&
-            !sendCtrl.inputBlock &&
-            !!draftState.draft.trim(),
+            sendCtrl.canInput && !sendCtrl.inputBlock && !!shownDraft.trim(),
           onInput: (mode) => void sendCtrl.sendInput(mode),
         }
       : undefined,
@@ -761,13 +793,26 @@ export function ChatWorkspace({
       ? wf.validation.before
       : undefined;
 
+  // An undelivered text goes back into the message box; nothing is sent. The
+  // hidden draft is still that text unless another was written since.
+  const putBack = (commandId: string) => {
+    const waiting = sendState.lifecycle.undelivered.find(
+      (echo) => echo.commandId === commandId,
+    );
+    if (!waiting) return;
+    const kept = draftState.draft === waiting.text;
+    sendState.apply({ type: "echo-retired", id: commandId });
+    if (!kept && waiting.text !== "") editing.appendDiscussion(waiting.text);
+    scrollState.textarea.current?.focus();
+  };
+
   return (
     <section
       className="chat-workspace"
       data-entry={
         presence.centerEntry
           ? "new"
-          : sendState.received
+          : received
             ? "received"
             : presence.hasRecord
               ? "history"
@@ -782,7 +827,7 @@ export function ChatWorkspace({
             : t("Ordinary conversation")
       }
     >
-      {!hidden && <OrdinarySendFeedback key={id} receipt={ordinaryReceipt} />}
+      {!hidden && <OrdinarySendFeedback key={id} receipt={receiptId} />}
       {showHeader && (
         <ChatHeader
           t={t}
@@ -807,15 +852,11 @@ export function ChatWorkspace({
         t={t}
         tx={tx}
         client={client}
-        id={id}
         hidden={hidden}
         observed={observed}
         available={available}
         activitySelected={activitySelected}
-        conversationError={conversation.error}
         summary={summary}
-        leaf={conversation.leaf}
-        pinned={conversation.pinned}
         count={conversation.count}
         earlier={conversation.earlier}
         loadingEarlier={conversation.loadingEarlier}
@@ -826,8 +867,9 @@ export function ChatWorkspace({
         onScroll={scrollState.handleScroll}
         slowReading={presence.slowReading}
         showTranscriptReading={presence.showTranscriptReading}
-        feedbackSequence={sendCtrl.feedbackSequence}
-        otherReceipt={otherReceipt}
+        echo={echo}
+        unsent={unsent}
+        onPutBack={putBack}
         planOpen={wf.planOpen}
         planPanelId={wf.planPanelId}
         binding={wf.binding}

@@ -206,8 +206,11 @@ it.each(["en", "zh"] as const)(
       expect(reader.view().summary?.status).toBe("starting");
       const first = body();
       expect(first).toContain("Hello");
-      expect(first).toMatch(
-        locale === "zh" ? /正在启动<\/p>/ : /starting<\/p>/,
+      // The reply slot shows only its spinner; the status word is hidden text.
+      const hidden = (word: string) =>
+        `<span class="visually-hidden">${word}</span></p>`;
+      expect(first).toContain(
+        `<p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span>${hidden(locale === "zh" ? "正在启动" : "starting")}`,
       );
       expect(first).not.toMatch(
         /queued|排队中|Working…|处理中…|ep-state starting|msg-part/,
@@ -216,7 +219,9 @@ it.each(["en", "zh"] as const)(
       turn.status = "running";
       await vi.advanceTimersByTimeAsync(LIVE_MS);
       expect(kinds(o.reads)).toEqual(["conversation", "turn 0/null"]);
-      expect(body()).toContain(locale === "zh" ? "处理中…" : "Working…");
+      expect(body()).toContain(
+        `<p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span>${hidden(locale === "zh" ? "处理中…" : "Working…")}`,
+      );
       turn.steps.push({
         ...step(0),
         id: "answer",

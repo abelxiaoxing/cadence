@@ -2,16 +2,52 @@
  * (QueuedMessage): a message waiting for the running reply is shown as the
  * user's own row with a tag for how it was sent and actions to take it back.
  * MIT (c) 2026 xing-shuyin.
- * Cadence: the rows are what the conversation's head read states, never a
- * local guess. Taking one back is a command the service may refuse once Pi
- * holds the message, and a message its reply ended without delivering is
- * shown with its reason; nothing here sends anything again. */
+ * Cadence: the waiting rows are what the conversation's head read states,
+ * never a local guess. Taking one back is a command the service may refuse
+ * once Pi holds the message, and a message its reply ended without delivering
+ * is shown with its reason; nothing here sends anything again. This tab's own
+ * Send that delivered nothing waits in the same undelivered row. */
+import { Fragment } from "react";
 import { FiCornerUpLeft, FiX } from "react-icons/fi";
 import type {
   ChatAttempt,
   ChatPending,
 } from "../../../../src/service/contracts/workbench.ts";
-import { useT } from "../../i18n/locale";
+import { type Translator, useT } from "../../i18n/locale";
+
+/** A message nothing delivered, with its reason and the one action: its text
+ * goes back into the message box. The row is built where it is shown, not a
+ * component of its own: it stands directly in the tree of the waiting list or
+ * of the transcript that holds it, which is also read before any mount. */
+export function undeliveredRow({
+  t,
+  tx,
+  text,
+  status,
+  notice,
+  onRestore,
+}: {
+  t: Translator["t"];
+  tx: Translator["tx"];
+  text: string;
+  status: ChatAttempt["status"];
+  /** Already worded for the reader. */
+  notice: string;
+  onRestore(): void;
+}) {
+  return (
+    <article className="chat-attempt chat-undelivered">
+      <p className="chat-attempt-text">{text}</p>
+      <p className="inspector-note">
+        <span className={`ep-state ${status}`}>{tx(status)}</span> {notice}
+      </p>
+      <button type="button" className="ghost" onClick={onRestore}>
+        <FiCornerUpLeft aria-hidden="true" />
+        {t("Put back in the message box")}
+      </button>
+    </article>
+  );
+}
 
 export function WaitingMessages({
   pending,
@@ -75,26 +111,16 @@ export function WaitingMessages({
         </article>
       ))}
       {undelivered.map((input) => (
-        <article
-          className="chat-attempt chat-undelivered"
-          key={input.commandId}
-        >
-          <p className="chat-attempt-text">{input.text}</p>
-          <p className="inspector-note">
-            <span className={`ep-state ${input.status}`}>
-              {tx(input.status)}
-            </span>{" "}
-            {input.notice ? tx(input.notice) : t("Not delivered.")}
-          </p>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => onRestore(input.text)}
-          >
-            <FiCornerUpLeft aria-hidden="true" />
-            {t("Put back in the message box")}
-          </button>
-        </article>
+        <Fragment key={input.commandId}>
+          {undeliveredRow({
+            t,
+            tx,
+            text: input.text,
+            status: input.status,
+            notice: input.notice ? tx(input.notice) : t("Not delivered."),
+            onRestore: () => onRestore(input.text),
+          })}
+        </Fragment>
       ))}
     </section>
   );

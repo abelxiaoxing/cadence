@@ -39,6 +39,18 @@ const clock = (at: number, locale: string) =>
     minute: "2-digit",
     hour12: false,
   });
+/** The reply's place while the model has said nothing readable yet. Only
+ * the spinner is seen; the status word is for readers of the page and the
+ * tests that look for it. */
+export function WorkingRow({ label }: { label: string }) {
+  return (
+    <p className="msg-working" role="status">
+      <span className="working-spin" aria-hidden="true" />
+      <span className="visually-hidden">{label}</span>
+    </p>
+  );
+}
+
 /** Memoized: a settled turn keeps its source, so polling never re-renders it. */
 export const ChatTurnView = memo(function ChatTurnView({
   turn,
@@ -375,12 +387,13 @@ export const ChatTurnView = memo(function ChatTurnView({
           <div className="msg-body" ref={replyBody}>
             {timeline}
             {waiting && (
-              <p className="msg-working" role="status">
-                <span className="working-spin" aria-hidden="true" />
-                {header.status === "running"
-                  ? t("Working…")
-                  : tx(header.status)}
-              </p>
+              <WorkingRow
+                label={
+                  header.status === "running"
+                    ? t("Working…")
+                    : tx(header.status)
+                }
+              />
             )}
             {omitted.map((note) => (
               <p className="msg-omitted" key={note}>

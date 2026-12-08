@@ -376,6 +376,9 @@ export function ModelPicker({
   const deferred =
     availability.status === "stopped" || availability.status === "not-started";
   const history = !catalog ? lastModel : null;
+  // Preparing is said by the button's name and tooltip, not by its text: the
+  // text's place holds the ring until a model is known.
+  const preparing = availability.status === "preparing";
   const statusText =
     read.preview ||
     (read.loading && onPreviewChoice) ||
@@ -459,7 +462,12 @@ export function ModelPicker({
           {current?.model ??
             (history
               ? t("Last used: {model}", { model: history.model })
-              : (visualPlaceholder?.model ?? statusText))}
+              : (visualPlaceholder?.model ??
+                (preparing ? (
+                  <span className="working-spin" aria-hidden="true" />
+                ) : (
+                  statusText
+                ))))}
         </span>
         <span className="model-trigger-level" title={t("Thinking")}>
           {t("Thinking")} · {shown ? t(LEVEL_LABELS[shown.thinking]) : "—"}

@@ -65,7 +65,6 @@ import {
   assignmentRows,
   checkSetAside,
   dockGroups,
-  sideBySideCounts,
   workflowAgentLabel,
 } from "../../web/src/navigation/workflow-assignments";
 import type { RunProjection } from "../../web/src/types";
@@ -346,22 +345,46 @@ it("workflow-cancel rechecks the supplied attachment gate at dispatch, not just 
     },
   ]);
 });
-it("a workflow is one line: what it is doing while live, never its step list", () => {
+/** What the collapsed line's state pill says: its tooltip, then what it shows.
+ * A live pill turns a spinner where the tooltip has only words. */
+function pill(html: string): [string, string] {
+  const found =
+    /<span class="workflow-line-meta ep-state [\w-]+" title="([^"]*)">([\s\S]*?)<\/span>(?=<svg)/.exec(
+      html,
+    );
+  if (!found) throw Error("the line's state pill is missing");
+  return [found[1], found[2]];
+}
+const SPIN = '<span class="working-spin" aria-hidden="true"></span>';
+it("a workflow is one line: its phase, a spinner and its age while live, never its step list", () => {
   const live = run();
   const html = line(live);
   expect(html).toContain("Two independent outputs");
-  expect(html).toContain("implementing · a, b");
   expect(html).toContain('aria-label="Cancel workflow — request stop"');
+  // Phase · spinner · age: nothing else, in the pill or in its tooltip.
+  const [tip, shown] = pill(html);
+  expect(tip).toMatch(/^implementing · \d+h \d+m$/u);
+  expect(shown).toBe(
+    tip.replace("implementing · ", `implementing · ${SPIN} · `),
+  );
+  expect(html).not.toContain("a, b");
   expect(html).not.toContain("worktree-a");
   expect(html).not.toContain("Writing a.txt");
   expect(html).not.toContain("Owner timing");
-  expect(line(live, "zh")).toContain("实施中 · a, b");
+  const [zhTip, zhShown] = pill(line(live, "zh"));
+  expect(zhTip).toMatch(/^实施中 · \d+ 小时 \d+ 分$/u);
+  expect(zhShown).toBe(zhTip.replace("实施中 · ", `实施中 · ${SPIN} · `));
   expect(line(live, "zh")).toContain("停止");
   const research = run({
     phase: "research",
     steps: [step("research-1", "research", "running")],
   });
-  expect(line(research, "zh")).toContain("调研中 · research-1");
+  const [researchTip, researchShown] = pill(line(research, "zh"));
+  expect(researchTip).toMatch(/^调研中 · \d+ 小时 \d+ 分$/u);
+  expect(researchShown).toBe(
+    researchTip.replace("调研中 · ", `调研中 · ${SPIN} · `),
+  );
+  expect(line(research, "zh")).not.toContain("research-1");
 });
 it("a settled line keeps its outcome, owner-clock duration and, when unsuccessful, the reason", () => {
   const merged = run(
@@ -495,7 +518,7 @@ function parallel(over: Partial<WorkflowRun> = {}): WorkflowRun {
     ...over,
   });
 }
-it("assignments are counted from the run, and only a side-by-side run replaces names with counts", () => {
+it("assignments are counted from the run for the board and the dock; a live line never counts or names them", () => {
   const current = parallel();
   expect(assignmentCounts(current)).toEqual({
     queued: 1,
@@ -504,36 +527,17 @@ it("assignments are counted from the run, and only a side-by-side run replaces n
     failed: 0,
     superseded: 0,
   });
-  expect(sideBySideCounts(current)).not.toBeNull();
-  const html = line(current);
-  expect(html).toContain("implementing · 2 running · 1 queued · 2 done");
-  expect(html).not.toContain("repair-1");
-  expect(html).not.toContain("ui, ");
-  expect(line(current, "zh")).toContain(
-    "实施中 · 2 个运行中 · 1 个排队中 · 2 个已完成",
-  );
-  // One running after others ran in their own worktrees is still side by side.
-  const tail = parallel({
-    tasks: [task("a", "completed"), task("b", "running"), task("c", "failed")],
-  });
-  expect(line(tail)).toContain("implementing · 1 running · 1 done · 1 failed");
-  // A serial run keeps naming what runs: nothing ran beside anything.
+  // Side by side, serial, verifying or revised: the live line is always the
+  // same phase, spinner and age, whatever its assignments are doing.
   const serial = run({
     tasks: [task("a", "running"), task("b", "queued", ["a"])],
     steps: [step("a", "implementation", "running")],
   });
-  expect(sideBySideCounts(serial)).toBeNull();
-  // The live line also carries its ticking elapsed time after the step names.
-  expect(line(serial)).toMatch(/implementing · a · \d+h \d+m<\/span>/);
-  // Once every assignment is in the candidate the steps are named again.
   const verifying = parallel({
     phase: "verifying",
     tasks: [task("a", "completed"), task("b", "completed")],
     steps: [step("unit", "check", "running")],
   });
-  expect(sideBySideCounts(verifying)).toBeNull();
-  expect(line(verifying)).toMatch(/verifying · unit · \d+h \d+m<\/span>/);
-  // A revised route: what a revision dropped is counted apart, never as waiting.
   const revised = parallel({
     tasks: [
       task("a", "running"),
@@ -542,10 +546,19 @@ it("assignments are counted from the run, and only a side-by-side run replaces n
       { ...task("d", "queued", ["a"]), revision: 2 },
     ],
   });
-  expect(line(revised)).toContain(
-    "implementing · 2 running · 1 queued · 1 superseded",
-  );
-  expect(line(revised, "zh")).toContain("1 个已被取代");
+  for (const r of [current, serial, verifying, revised]) {
+    const [tip, shown] = pill(line(r));
+    expect(tip).toMatch(/^(implementing|verifying) · \d+h \d+m$/u);
+    expect(shown).toBe(tip.replace(/^(\S+) · /u, `$1 · ${SPIN} · `));
+    for (const html of [line(r), line(r, "zh")]) {
+      expect(html).not.toMatch(/\d+ (running|queued|done|failed|superseded)/u);
+      expect(html).not.toMatch(/\d+ 个/u);
+    }
+  }
+  // Neither a running agent's name nor a repair step's is on the line.
+  const html = line(current);
+  for (const name of ["repair-1", "ui", "cli"])
+    expect(pill(html)[1].indexOf(name)).toBe(-1);
   // An older service lists no assignments: nothing is counted or invented.
   expect(assignmentCounts(run())).toBeNull();
   expect(assignmentRows(run())).toEqual([]);

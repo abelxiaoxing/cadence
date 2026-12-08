@@ -183,6 +183,13 @@
   white-space: nowrap;
   font-size: 12px;
 }
+/* While live the pill is the phase, a spinner and the age. The spinner is the
+ * reply placeholder's ring, set in the text like a glyph; its colour is the
+ * pill's. */
+.workflow-line-meta .working-spin {
+  display: inline-block;
+  margin: 0 1px;
+}
 .workflow-line .agent-dot.queued,
 .workflow-line .agent-dot.running {
   @media (prefers-reduced-motion: no-preference) {
@@ -735,6 +742,12 @@
 .chat-workspace > .conversation-header .ep-state {
   max-width: none;
   font-size: var(--workspace-meta-size);
+}
+/* Starting is the reply placeholder's ring, set like a glyph; the status word
+ * beside it is hidden text. */
+.chat-workspace > .conversation-header .ep-state > .working-spin {
+  display: inline-block;
+  margin: 0 1px;
 }
 .conversation-branch > button {
   display: inline-flex;

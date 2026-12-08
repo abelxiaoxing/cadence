@@ -25,7 +25,21 @@ Anchors: `test/workbench-cadence-control.test.ts`, `test/cadence-mode.test.ts`, 
 
 ### WebUI rendering, packaging and release audits
 
-Browser workflow approvals, streaming Markdown/timeline SSR identity, plan restoration, theme token checks, real-tarball packaging closure, npm release metadata and standalone independence invariants are owned by the Web and packaging suites.
-The subagent dock (`AgentDock`) heading contract is asserted in the workflow and stale-banner suites; every `web/src/i18n/zh.ts` key must stay referenced by production sources, so a removed `t("…")` call drops its key in the same change or `test/web/locale.test.tsx` fails.
+The Web and packaging suites own browser approvals, streaming Markdown/timeline SSR, plan restoration, theme tokens, packaging closure, npm release metadata and standalone independence.
+Each `web/src/i18n/zh.ts` key needs a production reference, or `test/web/locale.test.tsx` fails: a removed `t("…")` call drops its key in the same change.
+`AgentDock` heading contract: workflow and stale-banner suites.
+Theme cases split by input; see web-theme-tokens.
+Plan-phrase approval, detached refusal and message recovery: `test/web/current-plan-entry.test.tsx`.
 
-Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/service-package.test.ts`, `test/package-audit.test.mjs`, `test/npm-release.test.mjs`, `test/independence.test.ts`
+Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`, `test/service-package.test.ts`, `test/package-audit.test.mjs`, `test/npm-release.test.mjs`, `test/independence.test.ts`
+
+### Web suites run only through web/vitest.config.ts, which declares no tags
+
+Kind: pitfall
+
+Why: The root config includes `test/**/*.test.{ts,mjs}` only, so `vitest run test/web/<file>.tsx` finds no test file; the Web config lists no `slow` tag, so adding `--tags-filter` there is rejected.
+Run one file with `bun run test:web <file>` or `node_modules/.bin/vitest run --config web/vitest.config.ts <file>`.
+
+Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.json#test:web`
+
+Source: this delivery, 2026-12

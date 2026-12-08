@@ -3,20 +3,27 @@
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ChatSummary } from "../../src/service/contracts/workbench.ts";
+import {
+  type DesignDraft,
+  designMessage,
+  newDesign,
+  reviseDesign,
+} from "../../src/service/contracts/design.ts";
+import {
+  type ChatSummary,
+  CONVERSATION_SEND_BYTES,
+} from "../../src/service/contracts/workbench.ts";
 import type { WorkflowProposal } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
 import type { LoadedTurn } from "../../web/src/client/conversation-reader";
 import { recordedTurn } from "../../web/src/client/turn-source";
 import type { ChatComposerProps } from "../../web/src/components/workspace/ChatComposer";
-import {
-  ConversationFeedback,
-  OrdinarySendFeedback,
-} from "../../web/src/components/workspace/ChatWelcome";
+import { OrdinarySendFeedback } from "../../web/src/components/workspace/ChatWelcome";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { currentToasts } from "../../web/src/layout/toasts";
+import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import { pngBytes } from "../helpers/images.ts";
 import { transport } from "./fixtures";
 
@@ -28,6 +35,10 @@ const f = vi.hoisted(() => ({
   commitHooks: false,
   edit: undefined as (() => void) | undefined,
   showLatest: undefined as (() => void) | undefined,
+  putBack: undefined as (() => void) | undefined,
+  designSubmit: undefined as (() => void) | undefined,
+  design: undefined as DesignDraft | undefined,
+  submit: undefined as ((event: unknown) => void) | undefined,
   commands: [] as string[],
   head: null as string | null,
   revision: 0,
@@ -47,7 +58,7 @@ const f = vi.hoisted(() => ({
   error: "",
   no: () => {},
 }));
-// Commit send reconciliation, branch actions and both feedback components.
+// Commit send reconciliation, branch actions and the receipt region.
 // Unrelated readers and browser layout remain under fixture control.
 function withEffects<T>(fn: () => T) {
   f.commitHooks = true;
@@ -111,12 +122,21 @@ vi.mock("react/jsx-dev-runtime", async (load) => {
         f.edit = element.props.onClick;
       if (element.props.children === "Show the latest")
         f.showLatest = element.props.onClick;
+      if (
+        React.Children.toArray(element.props.children).includes(
+          "Put back in the message box",
+        )
+      )
+        f.putBack = element.props.onClick;
+      // The design card's submit button, as the user clicks it.
+      if (
+        React.Children.toArray(element.props.children).includes(
+          "Submit design and use recommendations for unanswered questions",
+        )
+      )
+        f.designSubmit = element.props.onClick;
     }
-    if (
-      !f.track ||
-      (type !== OrdinarySendFeedback && type !== ConversationFeedback)
-    )
-      return element;
+    if (!f.track || type !== OrdinarySendFeedback) return element;
     return real.jsxDEV(
       () => {
         const slot = `${type.name}:${key}`;
@@ -127,13 +147,9 @@ vi.mock("react/jsx-dev-runtime", async (load) => {
         f.cursor = 0;
         f.commitHooks = true;
         try {
-          return type === OrdinarySendFeedback
-            ? OrdinarySendFeedback(
-                props as React.ComponentProps<typeof OrdinarySendFeedback>,
-              )
-            : ConversationFeedback(
-                props as React.ComponentProps<typeof ConversationFeedback>,
-              );
+          return OrdinarySendFeedback(
+            props as React.ComponentProps<typeof OrdinarySendFeedback>,
+          );
         } finally {
           f.commitHooks = false;
           f.cursor = -1;
@@ -212,6 +228,7 @@ vi.mock("../../web/src/components/workspace/ChatComposer", async (load) => {
       if (!React.isValidElement<{ onKeyDown(event: unknown): void }>(field))
         throw Error("missing textarea");
       f.keyDown = field.props.onKeyDown;
+      f.submit = form.props.onSubmit;
       return form;
     },
   };
@@ -263,6 +280,7 @@ vi.mock("../../web/src/client/use-workbench", async (load) => ({
                 head: f.head,
                 runs: [],
                 proposal: f.proposal,
+                design: f.design,
               },
             }
           : undefined,
@@ -285,7 +303,9 @@ afterEach(() => {
   f.leaf = f.head = null;
   f.revision = 0;
   f.commands = [];
-  f.edit = f.showLatest = undefined;
+  f.edit = f.showLatest = f.putBack = f.designSubmit = undefined;
+  f.design = undefined;
+  f.submit = undefined;
   f.pinned = f.hidden = false;
   f.turns = [];
   f.choose.mockReset();
@@ -414,6 +434,20 @@ it("only an observed new session renders the minimal welcome without redundant h
   expect(html).not.toContain("What would you like to work on?");
   expect(w.command).not.toHaveBeenCalled();
 });
+/** This tab's own message standing in the transcript. */
+const attemptRow = (text: string) =>
+  `<article class="chat-attempt" aria-label="Message"><p class="chat-attempt-text">${text}</p></article>`;
+/** Over a reply slot that only spins: no tag and no visible status word. */
+const spinningRow =
+  '<article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article>';
+const echoRows = (text: string) => attemptRow(text) + spinningRow;
+/** The one way back for a draft kept behind its undelivered row. */
+const imageReason =
+  "Put the undelivered message back in the message box before adding images.";
+/** What nothing delivered waits as: its reason, then the way back. */
+const undeliveredRow = (text: string, status: "failed" | "unknown") =>
+  `<article class="chat-attempt chat-undelivered"><p class="chat-attempt-text">${text}</p><p class="inspector-note"><span class="ep-state ${status}">${status}</span> ${status === "failed" ? "Not delivered." : ""}</p>`;
+
 it.each([
   "accepted",
   "refused",
@@ -421,7 +455,7 @@ it.each([
   "wrong ID",
   "wrong kind",
 ] as const)(
-  "%s first Send: pending is not admission; only confirmation moves the composer",
+  "%s first Send: the message stands in the transcript at once; only confirmation clears the draft",
   async (outcome) => {
     let settle!: (value: unknown) => void;
     const w = workspace(
@@ -451,14 +485,16 @@ it.each([
     expect(before.model.draftModel).toEqual(choice);
     const expectSending = () => {
       const { input, html } = w.draw();
+      // The composer is empty and locked; the draft itself waits for the receipt.
       expect(input).toMatchObject({
-        draft: "first draft",
-        images: [image],
+        draft: "",
+        images: [],
         locked: true,
         imagesLocked: true,
         canSend: false,
       });
-      expect(html).toContain('data-entry="new"');
+      expect(html).toContain('data-entry="received"');
+      expect(html).toContain(echoRows("first draft"));
       expect(html).toContain(
         '<span class="visually-hidden" role="status">Sending…</span>',
       );
@@ -470,7 +506,6 @@ it.each([
       ).not.toContain(">Sending…<");
       expectQuiet(html, "");
       expect(html).not.toContain("The last Send is not yet confirmed");
-      expect(html).toContain('<div class="chat-messages"></div>');
     };
     before.onSend();
     before.onSend();
@@ -512,19 +547,32 @@ it.each([
             },
     );
     const accepted = outcome === "accepted",
-      waiting = !accepted && outcome !== "refused";
+      refused = outcome === "refused",
+      waiting = !accepted && !refused;
     await vi.waitFor(() => {
       const next = w.draw();
-      expect(next.html).toContain(
-        accepted ? 'data-entry="received"' : 'data-entry="new"',
-      );
-      expect(next.input.draft).toBe(accepted ? "" : "first draft");
-      expect(next.input.images).toEqual(accepted ? [] : [image]);
+      expect(next.html).toContain('data-entry="received"');
+      expect(next.input.draft).toBe("");
+      expect(next.input.images).toEqual([]);
       expect(next.input.model.draftModel).toEqual(accepted ? null : choice);
       expect(next.input.locked).toBe(waiting);
       expect(next.input.inputRef).toBe(before.inputRef);
-      expect(next.input.imagesLocked).toBe(waiting);
+      // Unlocked only once its receipt clears the draft: a refusal keeps the
+      // draft behind its row, where no image can join it.
+      expect(next.input.imagesLocked).toBe(!accepted);
       expect(next.input.announcement).toBeUndefined();
+      if (accepted) {
+        // Until the service's own row is read, the message stays where it stood.
+        expect(next.html).toContain(echoRows("first draft"));
+        expectQuiet(next.html, "Message received");
+      } else {
+        // Nothing was delivered: the same row says so and offers the way back.
+        expect(next.html).toContain(
+          undeliveredRow("first draft", waiting ? "unknown" : "failed"),
+        );
+        expect(next.html).toContain(">Put back in the message box</button>");
+        expect(next.html).not.toContain('class="msg msg-assistant"');
+      }
       if (waiting) {
         expect(next.input.canSend).toBe(false);
         expect(next.html).toContain(
@@ -534,25 +582,126 @@ it.each([
         expect(next.html).toContain(`<code>${commandId}</code>`);
         expect(next.html).toContain(">Observe current state</button>");
       } else {
-        // A receipt is not a transcript row, even when it matches.
-        expect(next.html).toContain('<div class="chat-messages"></div>');
         expect(next.html).not.toContain('class="composer-status"');
-        if (accepted) {
-          expect(next.html).not.toContain("first draft");
-          expectQuiet(next.html, "Message received");
-        } else {
-          expect(next.input.canSend).toBe(true);
+        if (refused) {
+          // The kept draft waits behind its row, not in the composer: the
+          // empty composer offers nothing to send and locks its images.
+          expect(next.input).toMatchObject({
+            draft: "",
+            images: [],
+            locked: false,
+            canSend: false,
+            imagesLocked: true,
+            imageLockReason: imageReason,
+          });
+          expect(next.html).toContain(
+            `aria-label="Add images" title="${imageReason}" aria-description="${imageReason}"`,
+          );
           expect(currentToasts().at(-1)?.text).toBe(
             "The message was not accepted (stale). Its draft is kept.",
           );
         }
       }
     });
+    if (refused) {
+      // Enter, the form, the Send handler and a pasted image all reach the
+      // same rule: nothing dispatches or attaches text the composer hides.
+      const idle = w.draw().input;
+      f.keyDown?.({ key: "Enter", nativeEvent: {}, preventDefault: f.no });
+      f.submit?.({ preventDefault: f.no, nativeEvent: {} });
+      idle.onSend();
+      idle.onAddImages([
+        new File([pngBytes()], "late.png", { type: "image/png" }),
+      ]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const inert = w.draw();
+      expect(w.command).toHaveBeenCalledTimes(2);
+      expect(inert.input).toMatchObject({
+        draft: "",
+        images: [],
+        canSend: false,
+      });
+      expect(currentToasts().at(-1)?.text).toBe(imageReason);
+      expect(
+        inert.html.match(/class="chat-attempt chat-undelivered"/g),
+      ).toHaveLength(1);
+      expect(inert.html).not.toContain('class="msg msg-assistant"');
+    }
+    if (accepted) {
+      // The service's own row takes over in the same frame: one message, once.
+      f.turns = [userTurn(commandId, "first draft")];
+      const read = w.draw();
+      expect(read.html).not.toContain("chat-attempt");
+      expect(read.html).toContain('<article class="msg msg-user">');
+      expect(read.html).not.toContain('class="msg msg-assistant"');
+      expect(read.input.draft).toBe("");
+    } else {
+      // A refusal put nothing anywhere: text and image come back together.
+      expect(f.putBack).toBeDefined();
+      f.putBack?.();
+      const back = w.draw();
+      expect(back.input).toMatchObject({
+        draft: "first draft",
+        images: [image],
+        locked: waiting,
+      });
+      expect(back.html).not.toContain("chat-undelivered");
+      expect(w.command).toHaveBeenCalledTimes(2);
+    }
     if (waiting)
       f.keyDown?.({ key: "Enter", nativeEvent: {}, preventDefault: f.no });
     expect(w.command).toHaveBeenCalledTimes(2);
   },
 );
+
+it("typing after a refused Send replaces the hidden draft: only the new text is sent, and the row keeps the old one", async () => {
+  let calls = 0;
+  let refuse!: () => void;
+  const w = workspace(
+    transport({
+      workbenchCommand: (cmd) =>
+        ++calls > 1
+          ? Promise.resolve({
+              kind: "ok",
+              value: { kind: "accepted", commandId: cmd.commandId },
+            })
+          : new Promise((resolve) => {
+              refuse = () =>
+                resolve({ kind: "error", error: publicError("stale", "none") });
+            }),
+    }),
+  );
+  w.draw().input.onDraft("first draft");
+  w.draw().input.onSend();
+  await vi.waitFor(() => expect(w.command).toHaveBeenCalledOnce());
+  refuse();
+  await vi.waitFor(() =>
+    expect(w.draw().html).toContain(undeliveredRow("first draft", "failed")),
+  );
+  expect(w.draw().input).toMatchObject({ draft: "", canSend: false });
+  // Typing is a new draft: shown and sendable on its own, while the row
+  // keeps the refused text with its way back.
+  w.draw().input.onDraft("second draft");
+  const typed = w.draw();
+  expect(typed.input).toMatchObject({
+    draft: "second draft",
+    canSend: true,
+    imagesLocked: false,
+    imageLockReason: undefined,
+  });
+  expect(typed.html).toContain(undeliveredRow("first draft", "failed"));
+  typed.input.onSend();
+  await vi.waitFor(() => expect(w.command).toHaveBeenCalledTimes(2));
+  expect(w.command.mock.calls[1][0]).toMatchObject({
+    kind: "send",
+    text: "second draft",
+  });
+  const sent = w.draw();
+  expect(sent.input.draft).toBe(""); // the second Send's receipt
+  expect(sent.html).toContain(undeliveredRow("first draft", "failed"));
+  expect(sent.html).toContain(echoRows("second draft"));
+  expect(f.putBack).toBeDefined();
+});
 
 it("a matched exit receipt consumes the mode control, not a first message", async () => {
   f.cadence = true;
@@ -660,8 +809,7 @@ it.each(["steer", "queue"])(
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(w.draw().input.draft).toBe(""); // receipt commit
     const accepted = w.draw().html; // branch effect published its notice
-    expectRegion(accepted, "ordinary-send-feedback", "");
-    expectRegion(accepted, "conversation-feedback", "Message received", false);
+    expectRegion(accepted, "Message received");
     expect(w.command.mock.calls.map(([c]) => c)).toEqual([
       {
         kind: "conversation-input",
@@ -793,6 +941,200 @@ it("mode toggle defers entering and exiting Cadence until explicit Send, and /ca
   });
 });
 
+it("a Cadence Send is as quiet as an ordinary one: the message stands at once and only the receipt is announced", async () => {
+  let accept!: () => void;
+  const w = workspace(
+    transport({
+      workbenchCommand: (cmd) =>
+        new Promise((resolve) => {
+          accept = () =>
+            resolve({
+              kind: "ok",
+              value: { kind: "accepted", commandId: cmd.commandId },
+            });
+        }),
+    }),
+  );
+  f.cadence = true;
+  f.summary = {
+    id: "chat",
+    title: "Cadence",
+    origin: "webui",
+    leaf: null,
+    updatedAt: 1,
+    status: "completed",
+  };
+  const text = "规划登录重构";
+  w.draw().input.onDraft(text);
+  w.draw().input.onSend();
+  await vi.waitFor(() => expect(w.command).toHaveBeenCalledOnce());
+  const [cmd] = w.command.mock.calls[0];
+  expect(cmd).toMatchObject({ kind: "cadence-send", intent: "message", text });
+  const sending = w.draw();
+  // Preparing and sending are routine: announced, never written.
+  expect(sending.html).toContain(echoRows(text));
+  expect(sending.html).toContain(
+    '<span class="visually-hidden" role="status">Sending…</span>',
+  );
+  expect(sending.html).not.toContain('class="composer-status"');
+  expect(sending.input).toMatchObject({ draft: "", locked: true });
+  accept();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const received = w.draw();
+  expectRegion(received.html, "Message received");
+  expect(received.html).toContain(echoRows(text)); // its own row is not read yet
+  f.turns = [userTurn(cmd.commandId, text)];
+  const read = w.draw();
+  expect(read.html).not.toContain("chat-attempt");
+  expect(
+    read.html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
+  ).toContain(text);
+  expectRegion(read.html, "Message received");
+});
+
+it.each(["accepted", "refused"] as const)(
+  "a design-card Send (%s) never hides the composer's own draft: it stays, with its images, untouched",
+  async (outcome) => {
+    let sends = 0;
+    let settle!: () => void;
+    const accepted = (commandId: string) => ({
+      kind: "ok" as const,
+      value: { kind: "accepted" as const, commandId },
+    });
+    const w = workspace(
+      transport({
+        workbenchCommand: (cmd) =>
+          cmd.kind === "image-upload"
+            ? Promise.resolve({
+                kind: "ok",
+                value: {
+                  kind: cmd.kind,
+                  commandId: cmd.commandId,
+                  imageId: cmd.imageId,
+                  offset: cmd.data.length,
+                },
+              })
+            : ++sends > 1
+              ? Promise.resolve(accepted(cmd.commandId))
+              : new Promise((resolve) => {
+                  settle = () =>
+                    resolve(
+                      outcome === "accepted"
+                        ? accepted(cmd.commandId)
+                        : {
+                            kind: "error",
+                            error: publicError("stale", "none"),
+                          },
+                    );
+                }),
+      }),
+    );
+    f.cadence = true;
+    f.summary = {
+      id: "chat",
+      title: "Cadence",
+      origin: "webui",
+      leaf: null,
+      updatedAt: 1,
+      status: "completed",
+    };
+    const design = newDesign(
+      crypto.randomUUID(),
+      { questions: designQuestionsFixture },
+      undefined,
+      1_500,
+    );
+    f.design = design;
+    const image = new File([pngBytes()], "draft.png", { type: "image/png" });
+    // An unsent draft, with an image, sits in the composer when the design
+    // card is submitted: its message is not that draft.
+    const initial = w.draw().input;
+    initial.onDraft("unsent draft");
+    initial.onAddImages([image]);
+    expect(w.draw().html).toContain("<dialog");
+    if (!f.designSubmit) throw Error("missing design submit");
+    f.designSubmit();
+    const message = designMessage(
+      reviseDesign(design, design.answers, true),
+      CONVERSATION_SEND_BYTES,
+    );
+    /** The composer, for the whole Send: the same draft and the same images,
+     * shown; only the Send's own lock comes and goes. */
+    const kept = (input: ChatComposerProps, locked: boolean) => {
+      expect(input).toMatchObject({
+        draft: "unsent draft",
+        images: [image],
+        locked,
+      });
+      expect(input.imagesLocked).toBe(locked);
+      expect(input.imageLockReason).toBe(locked ? "Sending…" : undefined);
+    };
+    // In flight: the design message stands at once over the reply slot that
+    // only spins, while the composer still shows the unrelated draft.
+    const sending = w.draw();
+    expect(sending.html).toContain(echoRows(message));
+    expect(sending.html).not.toContain("chat-undelivered");
+    kept(sending.input, true);
+    await vi.waitFor(() =>
+      expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+        "cadence-send",
+      ]),
+    );
+    expect(w.command.mock.calls[0][0]).toMatchObject({
+      kind: "cadence-send",
+      intent: "design",
+      text: message,
+    });
+    kept(w.draw().input, true); // dispatched, before the reply
+    settle();
+    await vi.waitFor(() => expect(w.draw().input.locked).toBe(false));
+    const settled = w.draw();
+    kept(settled.input, false);
+    expect(settled.input.canSend).toBe(true);
+    expect(w.command).toHaveBeenCalledOnce();
+    const text = "unsent draft";
+    if (outcome === "refused") {
+      // Nothing was delivered: the design message waits as its own row, and
+      // its way back appends only that text to the draft still in the box.
+      expect(settled.html).toContain(undeliveredRow(message, "failed"));
+      expect(settled.html).not.toContain('class="msg msg-assistant"');
+      if (!f.putBack) throw Error("missing Put back");
+      f.putBack();
+      const back = w.draw();
+      expect(back.input).toMatchObject({
+        draft: `${text}\n${message}`,
+        images: [image],
+        locked: false,
+      });
+      expect(back.html).not.toContain("chat-undelivered");
+      expect(w.command).toHaveBeenCalledOnce(); // nothing is sent again
+    } else {
+      // Accepted: the receipt consumes neither the draft nor its images; the
+      // service's own row then takes over from the echo.
+      expect(settled.html).toContain(echoRows(message));
+      const [{ commandId }] = w.command.mock.calls[0];
+      f.turns = [userTurn(commandId, message)];
+      expect(w.draw().html).not.toContain("chat-attempt");
+      kept(w.draw().input, false);
+    }
+    // The draft was never replaced or merged: Send dispatches exactly it.
+    const expected = outcome === "refused" ? `${text}\n${message}` : text;
+    w.draw().input.onSend();
+    await vi.waitFor(() =>
+      expect(
+        w.command.mock.calls
+          .map(([cmd]) => cmd)
+          .filter((cmd) => cmd.kind === "cadence-send"),
+      ).toHaveLength(2),
+    );
+    expect(
+      w.command.mock.calls
+        .map(([cmd]) => cmd)
+        .filter((cmd) => cmd.kind === "cadence-send")[1],
+    ).toMatchObject({ intent: "message", text: expected });
+  },
+);
+
 it("freshNew opens directly in the centered new-conversation layout without flashing reading notices, while keeping Send strictly gated and failing honestly on error", () => {
   const w = workspace();
   f.summary = undefined;
@@ -830,50 +1172,35 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   expect(failed.html).toContain("读取当前上下文后才能发送");
 });
 
-function expectRegion(
-  html: string,
-  name: "ordinary-send-feedback" | "conversation-feedback",
-  text: string,
-  srOnly = true,
-) {
+/** The one receipt region: off screen, a live status, saying exactly `text`. */
+function expectRegion(html: string, text: string) {
   const status = html.match(
-    new RegExp(
-      `<span\\b(?=[^>]*class="[^"]*\\b${name}\\b)[^>]*>(?:<span>[^<]*</span>|[^<]*)</span>`,
-      "g",
-    ),
+    /<span\b(?=[^>]*class="[^"]*\bordinary-send-feedback\b)[^>]*>(?:<span>[^<]*<\/span>|[^<]*)<\/span>/g,
   );
   expect(status).toHaveLength(1);
   const region = status?.[0] ?? "";
   expect(region).toContain('role="status"');
   expect(region).not.toMatch(/\s(?:hidden|aria-hidden)\b/);
-  expect(region.includes("visually-hidden")).toBe(srOnly);
+  expect(region).toContain("visually-hidden");
   expect(region.replace(/<[^>]*>/g, "")).toBe(text);
   return html.replace(region, "");
 }
 
-function expectQuiet(html: string, receipt: string, readable = true) {
-  const outside = expectRegion(html, "ordinary-send-feedback", receipt);
-  if (readable) expectRegion(outside, "conversation-feedback", "");
-  else expect(outside).not.toContain("conversation-feedback");
+/** A receipt is announced once, off screen. No conversation flash and no
+ * routine status text says anything more about it. */
+function expectQuiet(html: string, receipt: string) {
+  const outside = expectRegion(html, receipt);
+  expect(outside).not.toContain("conversation-feedback");
   expect(outside).not.toMatch(
     /Message received|Conversation updated|composer-status|Send outcome (?:is unknown|not yet observed)|The last Send is not yet confirmed/,
   );
+  return outside;
 }
 
-it("opens existing feedback silently; independent mode and proposal changes remain visible", () => {
+it("opens existing feedback silently; independent mode and proposal changes never flash", () => {
   const historical = () =>
     frame(() =>
-      renderToStaticMarkup(
-        <>
-          <OrdinarySendFeedback receipt="prior-send" />
-          <ConversationFeedback
-            receipt="prior-steer"
-            branch={null}
-            readable
-            update={0}
-          />
-        </>,
-      ),
+      renderToStaticMarkup(<OrdinarySendFeedback receipt="prior-send" />),
     );
   expectQuiet(historical(), "");
   expectQuiet(historical(), ""); // including the initial effects
@@ -881,21 +1208,9 @@ it("opens existing feedback silently; independent mode and proposal changes rema
   const w = workspace();
   expectQuiet(w.draw().html, "");
   f.cadence = true;
-  w.draw();
-  expectRegion(
-    w.draw().html,
-    "conversation-feedback",
-    "Conversation updated",
-    false,
-  );
+  expectQuiet(w.draw().html, "");
   f.proposal = proposedPlan(w.epoch);
-  w.draw();
-  expectRegion(
-    w.draw().html,
-    "conversation-feedback",
-    "Conversation updated 2 times",
-    false,
-  );
+  expectQuiet(w.draw().html, "");
   expect(w.command).not.toHaveBeenCalled();
 });
 
@@ -927,7 +1242,7 @@ function proposedPlan(epoch: string): WorkflowProposal {
 }
 
 it.each(["own exit", "other head", "other revision"] as const)(
-  "atomic exit (%s): only its own mode and proposal transition is quiet",
+  "atomic exit (%s): one announced receipt, and no flash for any mode or proposal change",
   async (outcome) => {
     const w = workspace(
       transport({
@@ -962,7 +1277,10 @@ it.each(["own exit", "other head", "other revision"] as const)(
       exitRevision: 8,
       text: "ordinary message",
     });
-    expectQuiet(w.draw().html, "Message received"); // HTTP first
+    const sent = w.draw().html;
+    expectQuiet(sent, "Message received"); // HTTP first
+    // The service's row is not read yet: the message stays where it stood.
+    expect(sent).toContain(echoRows("ordinary message"));
     f.head = outcome === "other head" ? "independent" : cmd.commandId;
     f.revision += outcome === "other revision" ? 2 : 1;
     f.cadence = false;
@@ -971,24 +1289,21 @@ it.each(["own exit", "other head", "other revision"] as const)(
       ...f.turns,
       { ...userTurn(cmd.commandId, "ordinary message"), ordinal: 1 },
     ];
-    expectQuiet(w.draw().html, "Message received"); // before feedback effect publishes
+    const read = w.draw().html;
+    expectQuiet(read, "Message received");
+    expect(read).not.toContain("chat-attempt");
     if (outcome === "own exit") {
       expectQuiet(w.draw().html, "Message received");
       f.cadence = true; // an independent mode change compares to the advanced baseline
       f.revision++;
       w.draw();
     }
-    expectRegion(
-      w.draw().html,
-      "conversation-feedback",
-      "Conversation updated",
-      false,
-    );
+    expectQuiet(w.draw().html, "Message received");
     expect(w.command).toHaveBeenCalledOnce();
   },
 );
 
-it("editing an old turn on latest retains visible progress, receipt, captured head and parked draft", async () => {
+it("editing an old turn on latest retains announced progress, receipt, captured head and parked draft", async () => {
   let accept!: () => void;
   const w = workspace(
     transport({
@@ -1033,9 +1348,13 @@ it("editing an old turn on latest retains visible progress, receipt, captured he
     head: "prior-entry",
   });
   const inFlight = w.draw();
+  // Routine progress is announced, never written under the composer; the
+  // rewritten message stands in the transcript with only a spinning slot.
+  expect(inFlight.html).toContain(echoRows("rewrite"));
   expect(inFlight.html).toContain(
-    'class="composer-status" role="status">Sending…',
+    '<span class="visually-hidden" role="status">Sending…</span>',
   );
+  expect(inFlight.html).not.toContain('class="composer-status"');
   expect(inFlight.input.locked).toBe(true);
   accept();
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1045,8 +1364,7 @@ it("editing an old turn on latest retains visible progress, receipt, captured he
   expect(restored.input.locked).toBe(false);
   expect(f.choose.mock.calls).toEqual([[null, undefined]]);
   const accepted = w.draw().html;
-  expectRegion(accepted, "ordinary-send-feedback", "");
-  expectRegion(accepted, "conversation-feedback", "Message received", false);
+  expectRegion(accepted, "Message received");
 });
 
 function userTurn(
@@ -1099,7 +1417,7 @@ function pinHistory(oldTurn: LoadedTurn) {
 }
 
 it.each(["observed pending", "already recorded", "hidden during follow"])(
-  "recovered pinned rewrite (%s): its visible receipt belongs to the displayed conversation, not the leaf",
+  "recovered pinned rewrite (%s): its receipt is announced once, off screen",
   (order) => {
     const w = workspace();
     const oldTurn = userTurn("older", "Before the rewrite");
@@ -1159,16 +1477,16 @@ it.each(["observed pending", "already recorded", "hidden during follow"])(
     expect(f.summary).toBeUndefined();
     const gap = w.draw(); // Commit the unreadable frame before publishing latest.
     expect(gap.input).toMatchObject({ draft: parked, locked: false });
-    expect(gap.html).not.toMatch(
-      /conversation-feedback|Rewriting a message|Observe current state/,
+    expect(gap.html).not.toMatch(/Rewriting a message|Observe current state/);
+    // The receipt arrived with the pinned confirmation; it is said from then on.
+    expectQuiet(
+      gap.html,
+      order === "already recorded" ? "" : "Message received",
     );
-    expectRegion(gap.html, "ordinary-send-feedback", "");
     expect(gap.html).toContain('<div class="chat-messages"></div>');
     if (order === "hidden during follow") {
       f.hidden = true;
-      expect(w.draw().html).not.toMatch(
-        /ordinary-send-feedback|conversation-feedback/,
-      );
+      expect(w.draw().html).not.toContain("ordinary-send-feedback");
       f.hidden = false;
     }
 
@@ -1184,38 +1502,31 @@ it.each(["observed pending", "already recorded", "hidden during follow"])(
     expect(
       latest.html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
     ).toContain(text);
-    expectRegion(latest.html, "ordinary-send-feedback", "");
-    expect(latest.html).not.toContain("Conversation updated");
-    if (order !== "observed pending") expectQuiet(latest.html, "");
+    expectQuiet(
+      latest.html,
+      order === "observed pending" ? "Message received" : "",
+    );
     for (let read = 0; read < 2; read++) {
       f.summary = { ...history };
       f.turns = [userTurn(id, text)];
-      const html = w.draw().html;
-      if (order === "observed pending") {
-        expectRegion(html, "ordinary-send-feedback", "");
-        const outside = expectRegion(
-          html,
-          "conversation-feedback",
-          "Message received",
-          false,
-        );
-        expect(outside).not.toMatch(/Message received|Conversation updated/);
-      } else expectQuiet(html, "");
+      // A receipt first observed now is announced; it is never said twice.
+      expectQuiet(
+        w.draw().html,
+        order === "observed pending" ? "Message received" : "",
+      );
     }
     if (order === "observed pending") {
-      // The receipt is consumed: a new branch read must not publish it again.
+      // The receipt is consumed: a new branch read neither repeats nor
+      // withdraws the one announcement.
       f.choose("older");
-      expect(w.draw().html).not.toContain("conversation-feedback");
       f.leaf = "older";
       f.summary = history;
       f.turns = [oldTurn];
-      expectQuiet(w.draw().html, "");
-      expectQuiet(w.draw().html, "");
+      expectQuiet(w.draw().html, "Message received");
+      expectQuiet(w.draw().html, "Message received");
     }
     f.hidden = true;
-    expect(w.draw().html).not.toMatch(
-      /ordinary-send-feedback|conversation-feedback/,
-    );
+    expect(w.draw().html).not.toContain("ordinary-send-feedback");
     f.hidden = false;
     expectQuiet(w.draw().html, "");
     expectQuiet(w.draw().html, "");
@@ -1276,6 +1587,7 @@ it.each([
     expect(cmd).toMatchObject({ kind: "send", head: "older", text });
     const pending = w.draw().html;
     expectQuiet(pending, "");
+    expect(pending).toContain(echoRows(text));
     expect(pending).toContain(
       '<span class="visually-hidden" role="status">Sending…</span>',
     );
@@ -1299,11 +1611,7 @@ it.each([
       if (order !== "unmatched") {
         expect(f.choose.mock.calls).toEqual([[null, undefined]]);
         const confirmed = w.draw();
-        expectQuiet(
-          confirmed.html,
-          "Message received",
-          order === "manual navigation",
-        );
+        expectQuiet(confirmed.html, "Message received");
         expect(confirmed.input.draft).toBe("");
       }
     }
@@ -1311,11 +1619,14 @@ it.each([
     await new Promise<void>((resolve) => setImmediate(resolve));
     if (order === "unmatched") {
       const unknown = w.draw();
+      // Unknown is not delivered: the row says so and keeps the way back.
       expect(unknown.input).toMatchObject({
-        draft: text,
+        draft: "",
         locked: true,
         canSend: false,
       });
+      expect(unknown.html).toContain(undeliveredRow(text, "unknown"));
+      expect(unknown.html).toContain(">Put back in the message box</button>");
       expect(unknown.html).toContain(`<code>${cmd.commandId}</code>`);
       expect(unknown.html).toContain(">Observe current state</button>");
       expect(f.choose).not.toHaveBeenCalled();
@@ -1329,10 +1640,10 @@ it.each([
     }
     expect(f.summary).toBeUndefined();
     const gap = w.draw();
-    expectQuiet(gap.html, "Message received", false);
+    expectQuiet(gap.html, "Message received");
     expect(gap.input.draft).toBe("");
-    expect(gap.html).not.toContain(text);
-    expect(gap.html).toContain('<div class="chat-messages"></div>');
+    // The message it follows to latest stays in view while latest is read.
+    expect(gap.html).toContain(echoRows(text));
 
     f.leaf = "latest";
     f.summary = {
@@ -1352,15 +1663,13 @@ it.each([
     expectQuiet(w.draw().html, "Message received"); // after the branch effects
 
     f.choose("older");
-    expectQuiet(w.draw().html, "Message received", false);
+    expectQuiet(w.draw().html, "Message received");
     f.summary = history;
     f.leaf = "older";
     f.turns = [oldTurn];
     expectQuiet(w.draw().html, "Message received");
     f.hidden = true;
-    expect(w.draw().html).not.toMatch(
-      /ordinary-send-feedback|conversation-feedback/,
-    );
+    expect(w.draw().html).not.toContain("ordinary-send-feedback");
     f.hidden = false;
     expectQuiet(w.draw().html, "");
     expectQuiet(w.draw().html, "");
@@ -1371,7 +1680,7 @@ it.each([
 it("omits the header on an empty new conversation while keeping feedback mounted, and drops redundant mode/origin notes on existing conversations", () => {
   const w = workspace();
   // Observed empty new conversation: no header bar, no "New conversation"/"Ordinary"
-  // text, but ConversationFeedback stays mounted inside chat-messages-wrap.
+  // text, but the receipt region stays mounted.
   const emptyZh = w.draw(true, "zh");
   expect(emptyZh.html).toContain('data-entry="new"');
   expect(emptyZh.html).not.toContain('class="conversation-header"');

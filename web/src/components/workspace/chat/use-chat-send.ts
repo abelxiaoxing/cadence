@@ -65,8 +65,6 @@ import type { CadenceSend, SendPresentation } from "./plan-disclosure";
 import {
   advance,
   dispatched,
-  type FeedbackFrame,
-  independentChange,
   observeDetachedRefusal,
   persistSend,
   readbacks,
@@ -74,6 +72,7 @@ import {
   type SendEvent,
   type SendOperation,
   saveDetachedRefusal,
+  viewOwns,
 } from "./send-lifecycle";
 import type { ChatActsRef, PrepareChat, ViewerTicket } from "./types";
 import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
@@ -198,10 +197,8 @@ export function useChatSend({
   id,
   workspaceId,
   actionsReady,
-  displayed,
   displayedUnresolved,
   matchedPending,
-  proposalId,
   canResume,
   canInterrupt,
   viewer,
@@ -210,6 +207,7 @@ export function useChatSend({
   acts,
   sendState,
   draft,
+  draftEntry,
   setDraft,
   setEntry,
   imageFiles,
@@ -259,9 +257,7 @@ export function useChatSend({
   id: string;
   workspaceId: string;
   actionsReady: boolean;
-  displayed: boolean;
   displayedUnresolved: string;
-  proposalId?: string;
   canResume: boolean;
   matchedPending: boolean;
   canInterrupt: boolean;
@@ -270,11 +266,16 @@ export function useChatSend({
   alive: RefObject<boolean>;
   acts: ChatActsRef;
   sendState: ReturnType<typeof useChatSendState>;
+  /** What the composer shows. A draft hidden behind its own echo or
+   * undelivered row is never what a Send, a steer or a queue dispatches. */
   draft: string;
+  /** The draft as one identity: unchanged only while nothing edits it. */
+  draftEntry: DraftEntry;
   setDraft(update: string | ((text: string) => string)): void;
   setEntry(
     edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry,
   ): void;
+  /** The composer's shown images, for the same reason as `draft`. */
   imageFiles: readonly File[];
   removeImages(files: readonly File[]): void;
   sentImages: RefObject<readonly File[]>;
@@ -486,39 +487,19 @@ export function useChatSend({
     confirm,
   ]);
 
-  // Compare adjacent completed observations of the displayed branch, not
-  // command ledger snapshots. The notice component only needs an event key.
-  const baseline = useRef<{ frame: FeedbackFrame | null; sequence: number }>({
-    frame: null,
-    sequence: 0,
-  });
-  const frame: FeedbackFrame | null =
-    displayed &&
-    conversation.summary !== undefined &&
-    !conversation.error &&
-    cadenceKnown &&
-    state
-      ? {
-          branch: conversation.pinned ? conversation.leaf : null,
-          mode: state,
-          proposal: proposalId,
-          count: conversation.count,
-          turns,
-          attempt: conversation.attempt,
-          status: summary?.status,
-        }
-      : null;
-  const sequence =
-    baseline.current.sequence +
-    Number(independentChange(baseline.current.frame, frame, lifecycle.reads));
+  // Each read settles what the conversation itself shows: a followed Send's
+  // turn or attempt, and the moment this tab's echo of a message yields to
+  // that message's own row.
+  const { echo, reads } = lifecycle;
   useEffect(() => {
-    baseline.current = { frame, sequence };
     for (const event of readbacks(
-      lifecycle.reads,
+      reads,
       conversation,
       cadenceKnown ? state : undefined,
     ))
       apply(event);
+    if (echo && viewOwns(echo.commandId, conversation))
+      apply({ type: "echo-retired", id: echo.commandId });
   });
 
   const send = async (
@@ -725,8 +706,16 @@ export function useChatSend({
                     : "ordinary",
         });
       commandId = intent.command.commandId;
+      // The message stands in the transcript at once. Leaving Cadence is no
+      // message and echoes nothing.
+      const text = intent.command.kind === "cadence-exit" ? undefined : message;
       const operation: SendOperation = {
         commandId,
+        text,
+        // Only the composer's own draft hides behind its message. An override
+        // (the design card's message) was never that draft: whatever is written
+        // in the composer stays there, untouched, for the whole Send.
+        ...(text === undefined || override ? {} : { entry: draftEntry }),
         source:
           intent.command.kind === "send" && anchor?.kind === "edit"
             ? "edit"
@@ -1209,7 +1198,6 @@ export function useChatSend({
   );
 
   return {
-    feedbackSequence: sequence,
     send,
     sendInput,
     withdrawInput,

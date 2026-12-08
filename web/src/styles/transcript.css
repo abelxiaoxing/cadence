@@ -1775,12 +1775,15 @@ div.chead[role="button"]:focus-visible,
 .transcript-note > button {
   font-size: inherit;
 }
-.chat-earlier,
-.chat-reading {
+/* A read state shows the reply placeholder's ring alone; its status word is
+ * hidden for readers of the page. The earlier row keeps its height so the
+ * first turn does not jump when the page arrives. */
+.chat-earlier {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-height: 24px;
-  text-align: center;
   color: var(--text-faint);
-  font-size: 12px;
 }
 /* A turn (pi .msg / .msg-meta / .msg-body): the user's message in its bubble,
  * then the reply as message text and tool cards in recorded order. Turns are
@@ -2207,14 +2210,18 @@ div.chead[role="button"]:focus-visible,
   outline: 2px solid currentColor;
   outline-offset: -4px;
 }
-/* A jump to a turn not shown yet reads back to it first. */
+/* A jump to a turn not shown yet reads back to it first: the ring alone in
+ * the transcript's pill; its status word is hidden for readers of the page. */
 .chat-jump-status {
   position: absolute;
   top: 10px;
   left: 50%;
   z-index: 16;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   margin: 0;
-  padding: 4px 12px;
+  padding: 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--bg-elev2);

@@ -27,6 +27,7 @@ export function useChatScroll({
   state,
   error,
   pending,
+  echo,
 }: {
   freshNew: boolean;
   focusRequest: number;
@@ -43,6 +44,9 @@ export function useChatScroll({
   state?: CadenceConversation;
   error: string;
   pending: string;
+  /** This tab's own message standing in the transcript: it grows into an
+   * undelivered row and leaves like any row at the end. */
+  echo: string;
 }) {
   const { turns, earlier, loadEarlier } = conversation;
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -190,6 +194,7 @@ export function useChatScroll({
     void state?.design;
     void error;
     void pending;
+    void echo;
     const el = scroll.current;
     if (!el) return;
     const previous = inserted.current;
@@ -217,6 +222,7 @@ export function useChatScroll({
     state?.design,
     error,
     pending,
+    echo,
     keepEnd,
   ]);
 

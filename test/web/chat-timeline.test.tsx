@@ -568,6 +568,36 @@ function elements<P = { children?: ReactNode }>(
     ...expanded,
   ];
 }
+/** The words under a node, split into what a sighted reader sees and what
+ * only readers of the page get from visually hidden text. */
+function words(
+  node: ReactNode,
+  hidden = false,
+): { seen: string[]; hidden: string[] } {
+  if (Array.isArray(node))
+    return node.reduce(
+      (all, item) => {
+        const part = words(item, hidden);
+        return {
+          seen: [...all.seen, ...part.seen],
+          hidden: [...all.hidden, ...part.hidden],
+        };
+      },
+      { seen: [], hidden: [] },
+    );
+  if (typeof node === "string" || typeof node === "number")
+    return {
+      seen: hidden ? [] : [String(node)],
+      hidden: hidden ? [String(node)] : [],
+    };
+  if (!isValidElement<{ className?: string; children?: ReactNode }>(node))
+    return { seen: [], hidden: [] };
+  return words(
+    node.props.children,
+    hidden ||
+      (node.props.className ?? "").split(/\s+/).includes("visually-hidden"),
+  );
+}
 it("presents one batch after settlement, preserves dismissal across edits, only submits on click and keeps the modal open while revising submitted choices", () => {
   let draft = newDesign(
     crypto.randomUUID(),
@@ -1758,6 +1788,43 @@ it("observing initial, advancing live and settled chat heads never requests an o
   expect(f.client.workbenchCommand).not.toHaveBeenCalled();
 });
 
+it.each(["en", "zh"] as const)(
+  "%s: a starting conversation header shows only the ring and keeps the status word for readers",
+  (locale) => {
+    workspace.t = (key: string) => translate(locale, key);
+    const start = loaded("admitted", undefined, 0);
+    start.header = { ...start.header, entry: null, status: "starting" };
+    const f = workspaceFixture([start]);
+    Object.assign(required(f.conversation.summary), { status: "starting" });
+    const header = required(
+      elements<{ className?: string; children: ReactNode }>(
+        f.draw().tree,
+        "header",
+      ).find((el) => el.props.className === "conversation-header"),
+    );
+    const badge = required(
+      elements<{
+        className?: string;
+        role?: string;
+        children?: ReactNode;
+      }>(header, "span").find(
+        (el) => el.props.className === "ep-state starting",
+      ),
+    );
+    // The badge is the ring and the hidden word, nothing else on screen.
+    expect(badge.props.role).toBe("status");
+    expect(badge.props.children).toMatchObject([
+      { props: { className: "working-spin", "aria-hidden": "true" } },
+      {
+        props: {
+          className: "visually-hidden",
+          children: translate(locale, "starting"),
+        },
+      },
+    ]);
+  },
+);
+
 it("a starting turn is navigable, accepts only in-reply input, and Stop names that exact run", async () => {
   vi.useFakeTimers();
   const prior = loaded("prior", undefined, 0);
@@ -1835,7 +1902,7 @@ it("a starting turn is navigable, accepts only in-reply input, and Stop names th
 });
 
 it.each(["none", "uncertain"] as const)(
-  "a Send with effect:%s keeps its draft; only a definite refusal unlocks it for editing",
+  "a Send with effect:%s keeps its message in the transcript; only a definite refusal unlocks the composer",
   async (effect) => {
     vi.useFakeTimers();
     const f = workspaceFixture([]);
@@ -1855,15 +1922,48 @@ it.each(["none", "uncertain"] as const)(
     expect(command).toMatchObject({ kind: "send", text: "original draft" });
     const view = f.draw();
     expect(view.rows).toHaveLength(0);
-    expect(view.composer.draft).toBe("original draft");
+    // The message stands in the transcript and hides the draft it was sent
+    // from; the draft itself is kept until the Send's own receipt.
+    const waiting = () =>
+      elements<ComponentProps<typeof ChatTranscript>>(
+        f.draw().tree,
+        ChatTranscript,
+      )[0].props.unsent;
+    expect(view.composer.draft).toBe("");
     expect(view.composer.locked).toBe(effect !== "none");
     const pending = "cadence:draft:workspace:chat:pending";
     if (effect === "none") {
+      expect(waiting()).toMatchObject([
+        {
+          commandId: command.commandId,
+          text: "original draft",
+          view: null,
+          undelivered: "failed",
+        },
+      ]);
       expect(f.storage.has(pending)).toBe(false);
-      expect(view.composer.canSend).toBe(true);
+      // The kept draft waits behind its row, not in the composer: the empty
+      // composer offers nothing to send, and no image can join that text.
+      expect(view.composer.canSend).toBe(false);
+      expect(view.composer.imagesLocked).toBe(true);
+      view.composer.onSend();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.client.workbenchCommand).toHaveBeenCalledTimes(1);
       view.composer.onDraft("edited after refusal");
-      expect(f.draw().composer.draft).toBe("edited after refusal");
+      const edited = f.draw();
+      expect(edited.composer.draft).toBe("edited after refusal");
+      expect(edited.composer.canSend).toBe(true);
+      // Writing something else does not discard what was not delivered.
+      expect(waiting()).toHaveLength(1);
     } else {
+      expect(waiting()).toMatchObject([
+        {
+          commandId: command.commandId,
+          text: "original draft",
+          view: null,
+          undelivered: "unknown",
+        },
+      ]);
       expect(f.storage.get(pending)).toBe(command.commandId);
       expect(view.composer.canSend).toBe(false);
       // Another tab's admission is not a receipt for this draft, nor a
@@ -1884,6 +1984,15 @@ it.each(["none", "uncertain"] as const)(
         live: { epoch: "owner", commandId: command.commandId },
       };
       f.draw();
+      // Its own command observed: the message is on its way again, and the
+      // service's row takes it over when that is read.
+      expect(waiting()).toEqual([]);
+      expect(
+        elements<ComponentProps<typeof ChatTranscript>>(
+          f.draw().tree,
+          ChatTranscript,
+        )[0].props.echo,
+      ).toMatchObject({ text: "original draft" });
       expect(f.draw().composer.draft).toBe("");
       expect(f.storage.has(pending)).toBe(false);
     }
@@ -3449,6 +3558,24 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
   const slow = draw(false);
   expect(messagesWrapOf(slow).props["data-reading" as never]).toBe("");
   expect(readingShells(slow)).toHaveLength(1);
+  // On screen the slow read is only its silhouettes: the status word stays
+  // hidden for readers of the page.
+  const shell = required(readingShells(slow)[0]);
+  expect(shell.props.role).toBe("status");
+  expect(
+    elements<{ className?: string }>(shell, "span").map(
+      (span) => span.props.className,
+    ),
+  ).toEqual([
+    "chat-reading-bar user",
+    "chat-reading-bar reply long",
+    "chat-reading-bar reply short",
+    "visually-hidden",
+  ]);
+  expect(words(shell)).toEqual({
+    seen: [],
+    hidden: ["Reading this conversation…"],
+  });
   expect(composerOf(slow).props.status).toContain("Sending is unavailable");
   expect(composerOf(slow).props.cadence.known).toBe(false);
   // Resolve all reads: reading chrome clears immediately and the empty welcome drops its header.
@@ -3534,6 +3661,56 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
     "Sending is unavailable",
   );
   expect(composerOf(freshSlowDraft).props.canSend).toBe(false);
+});
+
+it("reading an earlier page and a jump to an unread turn show only a ring, keeping their status words for readers of the page", () => {
+  const first = loaded("pi-first", undefined, 0);
+  const second = loaded("pi-second", undefined, 1);
+  first.header.status = second.header.status = "completed";
+  const f = workspaceFixture([first, second]);
+  type Host = { className?: string; role?: string; children?: ReactNode };
+  const find = (tree: ReactNode, type: "div" | "p", className: string) =>
+    elements<Host>(tree, type).find((el) => el.props.className === className);
+  const earlierRow = (tree: ReactNode) => find(tree, "div", "chat-earlier");
+  const jumpStatus = (tree: ReactNode) => find(tree, "p", "chat-jump-status");
+  // A read state is a status region holding the ring and its hidden word.
+  const ringOnly = (node: ReactElement<Host>, word: string) => {
+    expect(node.props.role).toBe("status");
+    expect(
+      elements<{ className?: string; "aria-hidden"?: string }>(
+        node,
+        "span",
+      ).map((span) => span.props),
+    ).toMatchObject([
+      { className: "working-spin", "aria-hidden": "true" },
+      { className: "visually-hidden" },
+    ]);
+    expect(words(node)).toEqual({ seen: [], hidden: [word] });
+  };
+
+  // No earlier page to read, and no jump in progress: neither is shown.
+  let view = f.draw();
+  expect(earlierRow(view.tree)).toBeUndefined();
+  expect(jumpStatus(view.tree)).toBeUndefined();
+  // An earlier page exists but is not being read: the row keeps its place as
+  // an empty status region, so the first turn does not jump later.
+  f.conversation.earlier = true;
+  view = f.draw();
+  expect(required(earlierRow(view.tree)).props.role).toBe("status");
+  expect(words(earlierRow(view.tree))).toEqual({ seen: [], hidden: [] });
+  // While that page is read only the ring shows.
+  f.conversation.loadingEarlier = true;
+  view = f.draw();
+  ringOnly(required(earlierRow(view.tree)), "Reading earlier messages…");
+  expect(jumpStatus(view.tree)).toBeUndefined();
+  // A jump to a turn not shown yet reads back to it first: the same ring at
+  // the top of the transcript, gone once that turn is shown.
+  f.conversation.loadingEarlier = false;
+  view = f.draw();
+  expect(words(earlierRow(view.tree))).toEqual({ seen: [], hidden: [] });
+  required(view.rail).onJump("pi-first");
+  ringOnly(required(jumpStatus(f.draw().tree)), "Reading earlier messages…");
+  expect(jumpStatus(f.draw().tree)).toBeUndefined();
 });
 
 it("TaskSidebar collapses Earlier by default, filters running rows and auto-expands Earlier on search, and shows a live pill when collapsed", () => {

@@ -266,9 +266,18 @@ export function App({
           <>
             {nav.chatId &&
               (!conn.draftNamespace || (project && !conn.projectObserved)) && (
-                <p className="panel-empty" role="status">
-                  {t("Reading this conversation…")}
-                </p>
+                // The shell's own read frame before the transcript mounts: only
+                // the silhouettes are seen; the word is for readers of the page.
+                <div className="chat-reading-shell" role="status">
+                  <div className="chat-reading-skeleton" aria-hidden="true">
+                    <span className="chat-reading-bar user" />
+                    <span className="chat-reading-bar reply long" />
+                    <span className="chat-reading-bar reply short" />
+                  </div>
+                  <span className="visually-hidden">
+                    {t("Reading this conversation…")}
+                  </span>
+                </div>
               )}
             {nav.agent && !conn.signInRequired && (
               <WorkflowAgentView

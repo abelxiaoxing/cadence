@@ -1,6 +1,6 @@
-/** What a workflow run records about its assignments, for the chat line, the
- * workflow view's board and the subagent dock. Everything here is read from
- * the run: an older service that lists no assignments yields nothing. */
+/** What a workflow run records about its assignments, for the workflow view's
+ * board and the subagent dock. Everything here is read from the run: an older
+ * service that lists no assignments yields nothing. */
 import type {
   DeliveryArtifact,
   WorkflowRun,
@@ -51,17 +51,6 @@ export function describeCounts(
     .map(([state, text]) => t(text, { count: counts[state] }))
     .join(" · ");
 }
-/** The counts a live run's chat line shows in place of step names: only while
- * assignments are still queued or running, and only once they run side by
- * side (several at once, or one in its own worktree). */
-export function sideBySideCounts(run: WorkflowRun): AssignmentCounts | null {
-  const counts = assignmentCounts(run);
-  if (!counts || counts.queued + counts.running === 0) return null;
-  return counts.running > 1 || (run.delivery?.artifacts?.length ?? 0) > 0
-    ? counts
-    : null;
-}
-
 /** One assignment on the board: where it stands, the listed steps that carry
  * its ID as their label, and its own worktree when it ran beside others. */
 export interface AssignmentRow {

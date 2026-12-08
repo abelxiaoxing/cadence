@@ -494,6 +494,12 @@
 .model-trigger.remembered .model-trigger-text {
   color: var(--text-faint);
 }
+/* While execution is prepared the text's place holds the reply's ring, set
+ * like a glyph; the control's name and tooltip still say what happens. */
+.model-trigger-text > .working-spin {
+  display: inline-block;
+  margin: 0 1px;
+}
 .model-trigger.empty {
   border-color: var(--accent);
   color: var(--accent-text);

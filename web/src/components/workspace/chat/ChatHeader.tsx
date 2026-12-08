@@ -88,7 +88,11 @@ export function ChatHeader({
             </span>
           )}
           {status === "starting" && (
-            <span className="ep-state starting">{tx(status)}</span>
+            // Only the ring is seen; the status word is for readers of the page.
+            <span className="ep-state starting" role="status">
+              <span className="working-spin" aria-hidden="true" />
+              <span className="visually-hidden">{tx(status)}</span>
+            </span>
           )}
           {/* Read by link while the history leaves it out; shown on phones too. */}
           {archived && (

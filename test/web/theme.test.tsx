@@ -2,8 +2,6 @@
 // computed from the stylesheet sources; no browser renders them here.
 // Adapted from pi-web-ui tests/unit/theme-text-contrast.test.ts and
 // tests/helpers/theme-contrast.ts @ b627452c; MIT (c) 2026 xing-shuyin.
-import { readFileSync } from "node:fs";
-import { parse } from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyTheme,
@@ -20,7 +18,7 @@ import {
   contrast,
   declaration,
   declarations,
-  declarationsFor,
+  expectWorkspaceReadingSizes,
   GRAPHIC,
   over,
   ruleColor,
@@ -887,305 +885,20 @@ it.each(["dark", "light"] as const)(
   },
 );
 
-const browserStylesheet = () =>
-  readFileSync(
-    new URL("../../web/dist/assets/cadence.css", import.meta.url),
-    "utf8",
-  );
-
-it("ships the design input's resting border in the canonical browser stylesheet", () => {
-  const selector = ".design-custom input:not(:focus)";
-  const css = browserStylesheet();
-  const borders: string[] = [];
-  parse(css).walkRules((rule) => {
-    if (rule.selectors.includes(selector))
-      rule.walkDecls("border-color", (decl) => {
-        borders.push(decl.value);
-      });
-  });
-  expect(borders).toContain(declaration(selector, "border-color"));
-  expect(css).not.toContain("--tw-");
-  expect(css).toContain(".sr-only");
-  expect(css).toContain("@layer base");
-});
-
-it.each([
-  [
-    "workspace sheets",
-    () =>
-      [
-        ...SHEETS,
-        ...[
-          "trace-row",
-          "trace-groups",
-          "history-activity",
-          "conversation-entry",
-        ].map((name) => source(`components/workspace/${name}.css`)),
-      ].join("\n"),
-  ],
-  ["canonical browser stylesheet", browserStylesheet],
-] as const)(
-  "%s: workspace reading sizes reach component, compact and inherited text",
-  (_, css) => {
-    const sheet = parse(css());
-    // Index font resets in the same slot and source order as font-size. A later
-    // `font: 11px var(--mono)` on a caption must not pass as a 12px label.
-    sheet.walkDecls("font", (d) => {
-      d.prop = "font-size";
-      d.value =
-        d.value.match(
-          /(?:^|\s)(\d*\.?\d+px|var\(--workspace-[\w-]+-size\))(?=[/\s]|$)/,
-        )?.[1] ?? d.value;
-    });
-    sheet.walkAtRules("media", (at) => {
-      if (/^\((?:max-width:\s*900px|width\s*<=\s*900px)\)$/.test(at.params))
-        at.params = "(max-width: 900px)";
-    });
-    const rules = declarationsFor([sheet.toString()]);
-    const compact = "@media (max-width: 900px) / ";
-    const prose = ".chat-turn .msg-text-main > .md"; // StepText, for both roles
-    const editor = ".chat-composer textarea";
-    const placeholder = `${editor}::placeholder`;
-    const group = ".trace-group-head .chead-title";
-    const required = {
-      prose: [
-        prose,
-        ".chat-attempt-text",
-        editor,
-        `${compact}.chat-composer > textarea`,
-      ],
-      item: [
-        ".toolcall-name",
-        ".toolcall-path",
-        group,
-        ".termline code",
-        ".toolcall-args pre",
-        ".toolcall-output pre",
-        ".session-item",
-        ".file-item",
-        ".file-upload-name",
-        ".branch-row",
-      ],
-      meta: [
-        ".chat-turn .msg-time",
-        ".chat-turn .msg-role",
-        ".msg-model",
-        ".msg-context",
-        ".session-time",
-        ".session-sub",
-        ".panel-hint",
-        readingHint,
-        readingAlert,
-        transcriptNote,
-        ".file-upload-state",
-        ".branch-meta time",
-        ".lp-live-pill",
-        ".conversation-meta",
-        ".chat-workspace > .conversation-header .ep-state",
-        ".conversation-feedback:not(:empty)",
-        ".workbench-right-body .inspector-note",
-        ".model-thinking button",
-        ".model-trigger",
-        ".model-trigger-level",
-        ".model-popover-lead",
-        ".model-group-label",
-        ".model-option-note",
-        ".model-empty",
-        ".model-thinking-label",
-        ".model-popover-notes p",
-        ".composer-hint",
-        ".composer-status",
-        ".mode-toggle",
-        ".toolcall-output-label",
-        ".statusbar",
-        ".status-item",
-        ".status-cwd",
-        `${compact}.chat-composer > .composer-status`,
-        `${compact}.chat-composer .composer-toolbar .model-trigger`,
-        `${compact}.chat-composer .composer-toolbar .model-trigger-level`,
-      ],
-    };
-    for (const [role, px] of [
-      ["prose", 16],
-      ["item", 14],
-      ["meta", 12],
-    ] as const) {
-      const token = `--workspace-${role}-size`;
-      expect(declaration(":root", token, rules)).toBe(`${px}px`);
-      for (const s of required[role])
-        expect(declaration(s, "font-size", rules), s).toBe(`var(${token})`);
-    }
-    // Keep the intermediate file button and the text children at their parent's size.
-    for (const s of [
-      ".file-main",
-      ".msg-context code",
-      ".transcript-note > code",
-      ".transcript-note > button",
-      placeholder,
-    ])
-      expect(declaration(s, "font-size", rules), s).toBe("inherit");
-    for (const [s, role] of [
-      [prose, "prose"],
-      [".chat-turn .msg-text-main a[href]", "link"],
-      [editor, "prose"],
-      [placeholder, "meta"],
-      [group, "item"],
-      [".file-upload-name", "item"],
-      [".file-upload-state", "meta"],
-      [".panel-hint", "meta"],
-      [".workbench-right-body .inspector-note", "meta"],
-      ['.model-thinking button[aria-pressed="true"]', "item"],
-      [readingHint, "meta"],
-      [transcriptNote, "meta"],
-      [".model-trigger-level", "meta"],
-      [".status-cwd", "meta"],
-    ] as const)
-      expect(declaration(s, "color", rules), s).toBe(
-        `var(--workspace-${role}-fg)`,
-      );
-
-    // Only the scoped banner must be 12px. The shell's ordinary 12.5px
-    // banner cannot override it (including by making its reset important).
-    sheet.walkRules((rule) => {
-      if (rule.selectors.includes(".banner-notice"))
-        rule.walkDecls("font-size", (d) => {
-          expect(d.important).not.toBe(true);
-        });
-    });
-    for (const [property, value] of [
-      ["color", "var(--err-text)"],
-      ["background", "var(--notice-err-bg)"],
-    ])
-      expect(declaration(alertRule(property, rules), property, rules)).toBe(
-        value,
-      );
-
-    // ActivityList's unavailable button still names the work. Its local
-    // disabled cue and the inks measured on glass/fallback in workspace-layout
-    // must ship without changing the generic disabled button.
-    const row = ".session-item";
-    const disabled = `.lp-panel ${row}:disabled`;
-    expect(declaration(disabled, "opacity", rules)).toBe("1");
-    expect(declaration(disabled, "border-style", rules)).toBe("dashed");
-    expect(declaration(disabled, "border-color", rules)).toBe(
-      declaration(disabled, "border-color"),
-    );
-    const genericDisabled = ":where(button:disabled)";
-    expect(Number(declaration(genericDisabled, "opacity", rules))).toBe(0.45);
-    expect(
-      rules.get(`${disabled} { cursor }`) ??
-        rules.get(`${row} { cursor }`) ??
-        declaration(genericDisabled, "cursor", rules),
-    ).toBe("not-allowed");
-    for (const [leaf, ink] of [
-      [".session-title", "var(--workspace-item-fg)"],
-      [".session-sub", "var(--workspace-meta-fg)"],
-    ]) {
-      const foreground = [
-        [`${disabled} ${leaf}`, leaf],
-        [`${disabled} .session-info`, ".session-info"],
-        [disabled, row],
-      ]
-        .map(
-          ([specific, base]) =>
-            rules.get(`${specific} { color }`) ??
-            rules.get(`${base} { color }`),
-        )
-        .find((value) => value && value !== "inherit");
-      expect(foreground, leaf).toBe(ink);
-    }
-
-    // The scoped link override keeps the shared underline; the build must
-    // include the same two ink colours measured against the canvas and bubble.
-    expect(
-      declaration(":is(.msg-text, .md) a[href]", "text-decoration", rules),
-    ).toBe("underline");
-    const pair = declaration(":root", "--workspace-link-fg").replaceAll(
-      " ",
-      "",
-    );
-    const shippedPair = declaration(":root", "--workspace-link-fg", rules)
-      .replaceAll(" ", "")
-      .replace(
-        /^var\(--lightningcss-light,(#[\da-f]+)\)var\(--lightningcss-dark,(#[\da-f]+)\)$/i,
-        "light-dark($1,$2)",
-      );
-    expect(shippedPair).toBe(pair);
-
-    // Guard the text leaves too: the group's title is not the tool name, the
-    // folded `$ …` is .toolcall-path, and the folder is a *button* with a span.
-    // Check size declarations targeting those leaves even inside a nested
-    // component or media rule, not just the earlier unqualified declarations.
-    const inheriting = {
-      prose: [
-        ".msg-text p",
-        ".msg-text-main p",
-        ".msg-user p",
-        ".msg-assistant p",
-        placeholder,
-      ],
-      item: [
-        ".session-info",
-        ".session-title",
-        ".file-main",
-        ".file-name",
-        ".branch-text",
-      ],
-      meta: [
-        ".model-trigger-text",
-        ".transcript-note",
-        ".msg-context code",
-        ".status-cwd>span",
-        ".status-latency",
-        ".bar-item-duration",
-        ".bar-item-text",
-        ".ctx-val",
-        ".ctx-max",
-        ".cache-pct",
-      ],
-    };
-    for (const [key, size] of rules) {
-      if (!key.endsWith(" { font-size }")) continue;
-      // Native nesting is indexed as `parent / child`; the minifier may flatten it.
-      const s = key
-        .slice(0, -" { font-size }".length)
-        .replaceAll(" / ", " ")
-        .replace(
-          /(?:\.(?:active|running|selected|muted)|:(?:disabled|focus-visible|hover))+$/,
-          "",
-        );
-      // The phone Details sheet mounts a separate WorkingFolderButton, outside the footer.
-      if (s.includes(".mobile-details-folder")) continue;
-      for (const role of ["prose", "item", "meta"] as const) {
-        // Both transcript roles render paragraphs under .md, but e.g. a
-        // .dialog-body .md paragraph belongs to a different reading surface.
-        const paragraph =
-          role === "prose" &&
-          /\.md[ >]+p$/.test(s) &&
-          (/\.msg-(?:text|user|assistant)|\.chat-turn/.test(s) ||
-            /^\.md[ >]+p$/.test(s));
-        const inherits =
-          paragraph || inheriting[role].some((tail) => s.endsWith(tail));
-        const toolTitle =
-          role === "item" &&
-          /\.toolcall-head\b/.test(s) &&
-          s.endsWith(".chead-title");
-        if (
-          !inherits &&
-          !toolTitle &&
-          !required[role].some((tail) => s.endsWith(selectorKey(tail)))
-        )
-          continue;
-        if (inherits && size === "inherit") continue;
-        const alias = /^var\((--[\w-]+)\)$/.exec(size);
-        const value = alias ? declaration(":root", alias[1], rules) : size;
-        expect(value, s).toBe(
-          declaration(":root", `--workspace-${role}-size`, rules),
-        );
-      }
-    }
-  },
-);
+// The same contract over the built bundle's cadence.css lives in
+// theme-shipped.test.tsx, which needs web/dist and runs after "web build".
+it("workspace sheets: workspace reading sizes reach component, compact and inherited text", () =>
+  expectWorkspaceReadingSizes(
+    [
+      ...SHEETS,
+      ...[
+        "trace-row",
+        "trace-groups",
+        "history-activity",
+        "conversation-entry",
+      ].map((name) => source(`components/workspace/${name}.css`)),
+    ].join("\n"),
+  ));
 
 it("sizes the shared user and streaming reply Markdown root, plain sends and their bylines", () => {
   for (const selector of [
@@ -1228,6 +941,25 @@ it("applies the reading budget to shared Markdown prose, not all controls", () =
   expect(declaration(".md :is(p, li, blockquote, td, th)", "line-height")).toBe(
     "var(--reading-leading)",
   );
+});
+
+it("sets the rings that stand in for a status word as inline boxes", () => {
+  // An inline empty span has no box, so the ring would not be drawn.
+  for (const selector of [
+    ".chat-workspace > .conversation-header .ep-state > .working-spin",
+    ".model-trigger-text > .working-spin",
+  ])
+    expect(declaration(selector, "display"), selector).toBe("inline-block");
+  // The ring itself is the shell's, shared with the reply's placeholder.
+  for (const [property, value] of [
+    ["width", "8px"],
+    ["height", "8px"],
+    ["border-radius", "50%"],
+  ] as const)
+    expect(declaration(".working-spin", property)).toBe(value);
+  // The transcript's read states set their ring in a centred flex row instead.
+  for (const selector of [".chat-earlier", ".chat-jump-status"])
+    expect(declaration(selector, "display"), selector).toBe("flex");
 });
 
 it.each([".chat-attempt-text", ".thinking-body"])(

@@ -25,32 +25,28 @@ import type { useLazyWindow } from "../../../transcript/use-lazy-window";
 import { LazyMount } from "../../transcript/LazyMount";
 import type { WorkflowAgent } from "../AgentDock";
 import { ConversationTreeIcon } from "../BranchesPanel";
-import { ChatTurnView } from "../ChatTurnView";
-import { ConversationFeedback } from "../ChatWelcome";
+import { ChatTurnView, WorkingRow } from "../ChatTurnView";
 import type { placeDesign } from "../DesignCard";
 import { QuestionRail } from "../QuestionRail";
-import { WaitingMessages } from "../WaitingMessages";
+import { undeliveredRow, WaitingMessages } from "../WaitingMessages";
 import {
   type CanCancelWorkflow,
   PlanCard,
   type placeWorkflows,
   WorkflowLine,
 } from "../WorkflowPanel";
+import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { Target } from "./types";
 
 export interface ChatTranscriptProps {
   t: Translator["t"];
   tx: Translator["tx"];
   client: ServiceClient;
-  id: string;
   hidden: boolean;
   observed: boolean;
   available: boolean;
   activitySelected: boolean;
-  conversationError?: string;
   summary?: ChatSummary;
-  leaf: string | null;
-  pinned: boolean;
   count: number;
   earlier: boolean;
   loadingEarlier: boolean;
@@ -66,8 +62,14 @@ export interface ChatTranscriptProps {
   onScroll(): void;
   slowReading: boolean;
   showTranscriptReading: boolean;
-  feedbackSequence: number;
-  otherReceipt: string;
+  /** This tab's own Send on the branch shown: its message stands here at
+   * once, with only a spinning reply slot, until the reader shows that
+   * message's own row. */
+  echo: Pick<SendEcho, "commandId" | "text"> | null;
+  /** Earlier Sends of this tab on this branch that delivered nothing; each
+   * waits here until its text is put back. */
+  unsent: readonly UndeliveredEcho[];
+  onPutBack(commandId: string): void;
   planOpen: boolean;
   planPanelId: string;
   binding: string;
@@ -137,15 +139,11 @@ export function ChatTranscript({
   t,
   tx,
   client,
-  id,
   hidden,
   observed,
   available,
   activitySelected,
-  conversationError,
   summary,
-  leaf,
-  pinned,
   count,
   earlier,
   loadingEarlier,
@@ -156,8 +154,9 @@ export function ChatTranscript({
   onScroll,
   slowReading,
   showTranscriptReading,
-  feedbackSequence,
-  otherReceipt,
+  echo,
+  unsent,
+  onPutBack,
   planOpen,
   planPanelId,
   binding,
@@ -234,20 +233,6 @@ export function ChatTranscript({
       data-reading={slowReading ? "" : undefined}
       data-reviewing={planOpen || undefined}
     >
-      {!hidden && (
-        <ConversationFeedback
-          key={id}
-          branch={pinned ? leaf : null}
-          readable={
-            observed &&
-            available &&
-            !conversationError &&
-            (!summary || summary.id === id)
-          }
-          receipt={otherReceipt}
-          update={feedbackSequence}
-        />
-      )}
       {planOpen && proposal && (
         <div className="current-plan-panel" id={planPanelId}>
           <PlanCard
@@ -289,6 +274,8 @@ export function ChatTranscript({
             )}
           </p>
         )}
+        {/* Only the silhouettes are seen while a slow read runs; the status
+            word is for readers of the page. */}
         {showTranscriptReading && (
           <div className="chat-reading-shell" role="status">
             <div className="chat-reading-skeleton" aria-hidden="true">
@@ -296,14 +283,23 @@ export function ChatTranscript({
               <span className="chat-reading-bar reply long" />
               <span className="chat-reading-bar reply short" />
             </div>
-            <p className="inspector-note chat-reading">
+            <span className="visually-hidden">
               {t("Reading this conversation…")}
-            </p>
+            </span>
           </div>
         )}
+        {/* The row keeps its place: a ring while the earlier page is read,
+            with the status word for readers of the page. */}
         {turns.length > 0 && earlier && (
           <div className="chat-earlier" role="status">
-            {loadingEarlier && t("Reading earlier messages…")}
+            {loadingEarlier && (
+              <>
+                <span className="working-spin" aria-hidden="true" />
+                <span className="visually-hidden">
+                  {t("Reading earlier messages…")}
+                </span>
+              </>
+            )}
           </div>
         )}
         {placed.start.map(workflowLine)}
@@ -367,6 +363,32 @@ export function ChatTranscript({
         })}
         {placed.end.map(workflowLine)}
         {designSlot.kind === "end" && designLine}
+        {unsent.map((waiting) => (
+          <Fragment key={waiting.commandId}>
+            {undeliveredRow({
+              t,
+              tx,
+              text: waiting.text,
+              status: waiting.undelivered,
+              notice:
+                waiting.undelivered === "unknown" ? "" : t("Not delivered."),
+              onRestore: () => onPutBack(waiting.commandId),
+            })}
+          </Fragment>
+        ))}
+        {/* The message at once; no tag says it is still on its way. */}
+        {echo && echo.text !== "" && (
+          <article className="chat-attempt" aria-label={t("Message")}>
+            <p className="chat-attempt-text">{echo.text}</p>
+          </article>
+        )}
+        {echo && (
+          <article className="msg msg-assistant">
+            <div className="msg-body">
+              <WorkingRow label={t("Working…")} />
+            </div>
+          </article>
+        )}
         {attempt && (
           <article className="chat-attempt" aria-label={t("Message")}>
             <p className="chat-attempt-text">{attempt.text}</p>
@@ -433,10 +455,15 @@ export function ChatTranscript({
           {t("Latest messages")}
         </button>
       )}
-      {/* A jump to a turn not shown yet reads back to it first. */}
+      {/* A jump to a turn not shown yet reads back to it first: a ring at
+          the top of the transcript; the status word is for readers of the
+          page. */}
       {target && (
         <p className="chat-jump-status" role="status">
-          {t("Reading earlier messages…")}
+          <span className="working-spin" aria-hidden="true" />
+          <span className="visually-hidden">
+            {t("Reading earlier messages…")}
+          </span>
         </p>
       )}
       {questions.length > 1 && (
