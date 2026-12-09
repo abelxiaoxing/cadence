@@ -13,7 +13,7 @@ it("compares budgets at every existing registration, not just one named test", (
     'describe("s",()=>{ it("same",()=>before()); it.each([1,2])("case %i", value=>before(value)); });';
   const compare = (next) => changedRegistrations("test/a.test.ts", src, next);
   expect(
-    compare(src.replaceAll("before", "after") + '\nit("added",()=>run());'),
+    compare(`${src.replaceAll("before", "after")}\nit("added",()=>run());`),
   ).toEqual([]);
   for (const candidate of [
     src.replace("()=>before()", "()=>before(),20000"),
@@ -21,10 +21,10 @@ it("compares budgets at every existing registration, not just one named test", (
     src.replace("it.each", "it.skip.each"),
     src.replace("describe(", "describe.skip("),
     src.replace("[1,2]", "[1]"),
-    src + '\nit.only("new",()=>{});',
+    `${src}\nit.only("new",()=>{});`,
   ])
     expect(compare(candidate).length).toBeGreaterThan(0);
-  expect(compare("// @module-" + "tag slow\n" + src)).toContain(
+  expect(compare(`// @module-${"tag slow"}\n${src}`)).toContain(
     "test/a.test.ts: added slow module tag",
   );
 });

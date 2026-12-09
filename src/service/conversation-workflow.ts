@@ -19,6 +19,7 @@ import {
   parseWireJson,
 } from "./contracts/core.ts";
 import {
+  clearDesignInvestigations,
   type DesignDraft,
   designMessage,
   newDesign,
@@ -36,7 +37,7 @@ import {
   type WorkbenchResult,
 } from "./contracts/workbench.ts";
 import {
-  investigationId,
+  recordedInvestigations,
   researchInput,
   type WorkflowPlan,
   type WorkflowRun,
@@ -49,6 +50,10 @@ import {
   CONTROL_SCHEMA as SCHEMA,
   type Usable,
 } from "./conversation-controls.ts";
+import type {
+  DeliveredMessage,
+  PublicationPin,
+} from "./conversation-records.ts";
 import type { ConversationControl, Conversations } from "./conversations.ts";
 import type { ServiceCoordination } from "./coordination.ts";
 import type { OwnerModelChoice } from "./model-choice.ts";
@@ -74,14 +79,6 @@ const RESULT_UNITS = 8192;
  * to keep. One plan, corrected, never a reduced variant of it. */
 const CORRECT_PLAN =
   "Nothing was published. Correct that exact field and publish the same plan again in this turn; if a field exceeded a byte limit, trim redundant wording without dropping user requirements, splitting or reducing the plan.";
-/** The identity an agreement's reading names a completed research step by. */
-const investigation = (s: WorkflowRun["steps"][number]) => {
-  const id =
-    s.kind === "research" && s.status === "completed"
-      ? (s.childRunId ?? investigationId(s.id))
-      : null;
-  return id ? { investigation: id } : {};
-};
 const PLAN_REFUSALS: Partial<Record<string, string>> = {
   stale:
     "The project, model selection or owner changed while publishing. No plan card was published; ask the user before trying again.",
@@ -109,6 +106,25 @@ export { buildCoordinatorContext, COORDINATOR_CONTEXT_BYTES };
  * route table live in request.context via coordinator-context.ts. */
 export const BROWSER_COORDINATOR_INSTRUCTIONS = `${CADENCE_INSTRUCTIONS}\nBROWSER: Use cadence_knowledge, cadence_research, cadence_design, cadence_plan and cadence_status (no cadence_start or cadence_cancel). Approval is the plan card's Implement button (or exact approval phrase); cancellation is the workflow card's Cancel button. A prefix-only activation asks for the goal. A tool result with "refused" did nothing: retry "invalid" / "invalid-plan" in the same turn by fixing the named field; never retry other refusals (stale, conflict, checkout-busy, capacity, forbidden, unavailable) — explain their notice to the user. Check cadence_status before describing delivery results.`;
 
+/** File-instance proofs and deferred owner reads are not coordinator fields. */
+function visibleDesign({
+  publication,
+  pendingPublication: _pending,
+  ...draft
+}: DesignDraft) {
+  return {
+    ...draft,
+    ...(publication
+      ? {
+          publication: {
+            session: publication.session,
+            entry: publication.entry,
+          },
+        }
+      : {}),
+  };
+}
+
 type Send = Extract<WorkbenchCommand, { kind: "cadence-send" }>;
 type Approval = Extract<
   WorkbenchCommand,
@@ -121,6 +137,9 @@ export class ConversationWorkflow {
   readonly records: ConversationControls;
   /** conversationId -> active coordinator turn. */
   private readonly active = new Map<string, string>();
+  /** Only for files without a durable generation. The card, not this pin,
+   * owns the evidence; replacing or consuming it releases the descriptor. */
+  private readonly designPins = new Map<string, PublicationPin>();
   private readonly grants = new Map<
     string,
     {
@@ -204,6 +223,16 @@ export class ConversationWorkflow {
           body,
           BYTES,
         );
+      const pin = this.designPins.get(state.id);
+      if (
+        pin &&
+        pin.source !==
+          (state.design?.publication ?? state.design?.pendingPublication)
+            ?.source
+      ) {
+        this.designPins.delete(state.id);
+        pin.release();
+      }
     } catch (e) {
       this.o.owner.quarantine();
       throw e;
@@ -291,7 +320,6 @@ export class ConversationWorkflow {
         const text = clip(s.text, bytes);
         return {
           ...s,
-          ...investigation(s),
           text,
           truncated: s.truncated || text !== s.text,
           result: { runId: run.id, stepId: s.id },
@@ -323,7 +351,7 @@ export class ConversationWorkflow {
       return {
         question: i + 1,
         status: s.status,
-        ...investigation(s),
+        ...(s.investigation ? { investigation: s.investigation } : {}),
         text,
         truncated,
         result: { runId: run.id, stepId: s.id },
@@ -589,6 +617,17 @@ export class ConversationWorkflow {
       (design && c.intent === "message" && recommendsDesign(c.text));
     if (submitting) {
       if (!design || !state.enabled) throw new ContractError("stale");
+      if (design.pendingPublication) {
+        const publication = this.o.conversations.records.resolvePublication(
+          c.conversationId,
+          design,
+          this.designPins.get(c.conversationId),
+        );
+        if (publication) {
+          const { pendingPublication: _verified, ...card } = design;
+          design = { ...card, publication };
+        }
+      }
       design = reviseDesign(design, design.answers, true);
       if (
         c.intent === "design" &&
@@ -606,6 +645,23 @@ export class ConversationWorkflow {
       proposal: enabled && !submitting ? state.proposal : null,
       runs: state.runs,
     };
+    let submission: DesignDraft | undefined;
+    let message:
+      | (DeliveredMessage & { batches: Map<string, string[]> })
+      | undefined;
+    const scope = (origin: DeliveredMessage | undefined) => {
+      // A failed observation cannot use the last message's evidence, but is
+      // not a delivery of a different message either.
+      if (!origin) return undefined;
+      if (
+        message?.commandId !== origin.commandId ||
+        message.user !== origin.user ||
+        message.source !== origin.source
+      )
+        message = { ...origin, batches: new Map() };
+      return message;
+    };
+    let publishedCard: { origin: DeliveredMessage; id: string } | undefined;
     const originals = new Set<Promise<unknown>>();
     const shownProposal =
       next.proposal && state.proposal ? state.proposal : null;
@@ -629,12 +685,15 @@ export class ConversationWorkflow {
             reply:
               "Cadence is off. Accepted work continues; exit does not cancel it.",
           }),
-      accept: () => {
+      publication: submitting ? design?.publication : undefined,
+      pin: submitting ? this.designPins.get(c.conversationId) : undefined,
+      accept: (fromPublication) => {
+        if (fromPublication) submission = design;
         this.o.conversations.bindControl(c.conversationId);
         this.save(next, file);
         if (enabled) this.active.set(c.conversationId, c.commandId);
       },
-      onTool: (name, args, signal) => {
+      onTool: (name, args, signal, delivered) => {
         const original = (async () => {
           if (
             signal.aborted ||
@@ -697,8 +756,9 @@ export class ConversationWorkflow {
               return page;
             }
             closed(effectiveArgs, []);
+            const draft = current.state.design;
             return {
-              ...(current.state.design ? { design: current.state.design } : {}),
+              ...(draft ? { design: visibleDesign(draft) } : {}),
               runs: current.state.runs.slice(-4).map((id) => {
                 try {
                   return this.preview(this.run(id), 256, 8);
@@ -751,6 +811,11 @@ export class ConversationWorkflow {
               );
             }
           }
+          const delivery = delivered();
+          const origin = scope(delivery);
+          const investigations = origin
+            ? [...origin.batches.values()].flat()
+            : [];
           if (name === "cadence_design") {
             let design: DesignDraft;
             try {
@@ -759,6 +824,7 @@ export class ConversationWorkflow {
                 args,
                 current.state.design,
                 Date.now(),
+                investigations,
               );
             } catch (error) {
               return refusal(
@@ -784,6 +850,10 @@ export class ConversationWorkflow {
               },
               current.file,
             );
+            publishedCard =
+              origin && design.investigations
+                ? { origin, id: design.id }
+                : undefined;
             return {
               designId: design.id,
               notice:
@@ -805,17 +875,72 @@ export class ConversationWorkflow {
               "The model selection changed after this message was sent. Nothing was started; ask the user to send again.",
             );
           if (name === "cadence_plan")
-            return this.plan(current, args, epoch, model);
+            return this.plan(
+              current,
+              args,
+              epoch,
+              model,
+              investigations,
+              delivery?.fromPublication && delivery.commandId === c.commandId
+                ? submission
+                : undefined,
+            );
           if (name !== "cadence_research") throw new ContractError("invalid");
-          return this.research(current, args, epoch, model);
+          return this.research(
+            current,
+            args,
+            epoch,
+            model,
+            origin?.batches,
+            signal,
+            () => {
+              // A new delivery retires the old batch. A read gap does not:
+              // plan/design must independently prove delivery before using it.
+              scope(delivered());
+              return message === origin;
+            },
+          );
         })();
         const tracked = original.finally(() => originals.delete(tracked));
         originals.add(tracked);
         return tracked;
       },
-      settle: async () => {
+      settle: async (publication) => {
         try {
           await Promise.allSettled(originals);
+          if (
+            publishedCard &&
+            this.active.get(c.conversationId) === c.commandId
+          ) {
+            const { state, file } = this.records.usable(c.conversationId);
+            if (
+              state.enabled &&
+              state.head === c.commandId &&
+              state.design?.id === publishedCard.id
+            ) {
+              const binding = publication(
+                publishedCard.origin,
+                publishedCard.id,
+              );
+              if (binding) {
+                const { pin, ...record } = binding;
+                try {
+                  this.save(
+                    {
+                      ...state,
+                      revision: state.revision + 1,
+                      design: { ...state.design, ...record },
+                    },
+                    file,
+                  );
+                } catch (error) {
+                  pin?.release();
+                  throw error;
+                }
+                if (pin) this.designPins.set(state.id, pin);
+              }
+            }
+          }
         } finally {
           if (this.active.get(c.conversationId) === c.commandId)
             this.active.delete(c.conversationId);
@@ -829,15 +954,27 @@ export class ConversationWorkflow {
     args: unknown,
     epoch: string,
     model: ChoiceVersion,
+    investigations: string[],
+    submission?: DesignDraft,
   ) {
-    if (current.state.design && !current.state.design.submitted)
+    const draft = current.state.design;
+    if (draft && !draft.submitted)
       return refusal(
         "design-pending",
         "The user is editing the displayed questions. Finish this turn; the user submits the batch.",
       );
+    const inherited =
+      submission &&
+      draft?.investigations &&
+      canonicalJson(draft) === canonicalJson(submission)
+        ? draft.investigations
+        : undefined;
     let plan: WorkflowPlan;
     try {
-      plan = workflowPlanInput(args);
+      plan = workflowPlanInput(args, {
+        current: investigations,
+        design: inherited,
+      });
     } catch (error) {
       return refusal(
         "invalid-plan",
@@ -846,36 +983,11 @@ export class ConversationWorkflow {
     }
     // An investigation reference that names no recorded answer gives Stage 2 nothing.
     for (const [i, id] of (plan.investigations ?? []).entries())
-      if (!this.o.workflows.investigated(id)) {
-        const known: string[] = [];
-        const seen = new Set<string>();
-        for (const runId of current.state.runs.slice(-16)) {
-          let run: WorkflowRun;
-          try {
-            run = this.run(runId);
-          } catch {
-            continue;
-          }
-          for (const step of run.steps) {
-            const recorded = investigation(step).investigation;
-            if (
-              recorded &&
-              !seen.has(recorded) &&
-              this.o.workflows.investigated(recorded)
-            ) {
-              seen.add(recorded);
-              known.push(recorded);
-            }
-          }
-        }
-        const recent = known.slice(-16);
+      if (!this.o.workflows.investigated(id))
         return refusal(
           "invalid-plan",
-          recent.length
-            ? `investigations[${i}]: no answer is recorded under "${id}". Completed investigations recorded in this conversation: ${recent.join(", ")}. Copy the exact UUID for each completed investigation instead of dropping it. ${CORRECT_PLAN}`
-            : `investigations[${i}]: no answer is recorded under "${id}" (a research step that failed records none); give the "investigation" value of a completed step, or leave it out. ${CORRECT_PLAN}`,
+          `investigations[${i}]: no answer is recorded under "${id}". ${CORRECT_PLAN}`,
         );
-      }
     let published: WorkbenchResult;
     try {
       // Publication writes nothing before all of its checks pass. Another
@@ -912,6 +1024,9 @@ export class ConversationWorkflow {
         ...current.state,
         revision: current.state.revision + 1,
         proposal,
+        ...(inherited && draft
+          ? { design: clearDesignInvestigations(draft) }
+          : {}),
       },
       current.file,
     );
@@ -954,6 +1069,9 @@ export class ConversationWorkflow {
     args: unknown,
     epoch: string,
     model: ChoiceVersion,
+    batches: Map<string, string[]> | undefined,
+    signal: AbortSignal,
+    stillDelivered: () => boolean,
   ) {
     let goal: string, questions: string[], roots: string[] | undefined;
     try {
@@ -1011,9 +1129,20 @@ export class ConversationWorkflow {
     // Admission transferred ownership to Workflows. A bridge/observer abort has
     // no cancellation authority. Join the original even if nobody can receive
     // its result; explicit workflow Cancel and owner Stop remain independent.
+    batches?.set(id, []);
     await this.o.workflows.join(id);
+    const run = this.run(id);
+    if (
+      run.id === id &&
+      batches &&
+      !signal.aborted &&
+      stillDelivered() &&
+      this.active.get(conversationId) === current.state.head &&
+      this.records.usable(conversationId).state.head === current.state.head
+    )
+      batches.set(id, recordedInvestigations([run]));
     // Every question's answer, or why it has none, each within its bound.
-    return this.answers(this.run(id), questions.length);
+    return this.answers(run, questions.length);
   }
   /** An explicit preparation action, never approval. No model prompt, grant,
    * worktree or worker is created. Both the conversation and model intent are

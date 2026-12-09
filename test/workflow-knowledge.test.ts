@@ -7,13 +7,19 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
+import {
+  type WorkflowProposal,
+  workflowPlanInput,
+} from "../src/service/contracts/workflow.ts";
 import { INVESTIGATIONS, questionKey } from "../src/service/investigations.ts";
 import { KNOWLEDGE_STORE } from "../src/service/knowledge-store.ts";
 import { hash } from "../src/service/private-files.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import {
+  plan as agreement,
+  stagedPlan as plan,
+} from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const git = vi.hoisted(() => ({
@@ -466,6 +472,23 @@ it("a recorded investigation is given only while the files it cites read as they
       answer: "Outputs are written by write.ts into a.txt.",
     },
   });
+  // The same new-agreement decoder used for publication binds the original
+  // observation. Stage 2 reads through that plan, not its own recent history.
+  const { investigations: _omitted, ...draft } = agreement();
+  f.proposal.plan = workflowPlanInput(draft, { current: [id] });
+  const planning = () =>
+    f.research.reader(
+      f.live as unknown as Live,
+      f.cwd,
+      "route-planner",
+      "planning",
+    );
+  expect((await planning()).named.extra).toEqual([
+    expect.objectContaining({
+      label: `investigation ${id}`,
+      body: "Question: Where are outputs written?\nOutputs are written by write.ts into a.txt.",
+    }),
+  ]);
   // Another question, or the same one about other directories, is not it.
   expect(f.research.answered("Where are inputs read?", undefined)).toBeNull();
   expect(f.research.answered(record.question, ["src"])).toBeNull();
@@ -500,6 +523,7 @@ it("a recorded investigation is given only while the files it cites read as they
   expect(stale).toContain("out of date: a.txt changed since it was made");
   expect(stale).toContain("Where are outputs written?");
   expect(stale).not.toContain("write.ts");
+  expect((await planning()).named.extra?.[0].body).toBe(stale);
   expect(f.research.answered(record.question, undefined)).toBeNull();
 });
 

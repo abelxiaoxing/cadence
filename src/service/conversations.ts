@@ -9,10 +9,10 @@ import { randomUUID } from "node:crypto";
 import { opendirSync, statfsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { conversationContextLine } from "../coordinator-context.ts";
+import { WRITER_PIN } from "../coordinator-tools.ts";
 import type { InputImage } from "../image-content.ts";
 import {
   launchConversation,
-  type ProcessSpec,
   renameSession,
   type WorkerInput,
 } from "../subagent-process.ts";
@@ -28,6 +28,7 @@ import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
 import { resolveWorkspace } from "../workspace.ts";
 import { managedActivity } from "./contracts/activity.ts";
 import { ContractError, canonicalJson } from "./contracts/core.ts";
+import type { DesignDraft } from "./contracts/design.ts";
 import type { ExecutionContext } from "./contracts/models.ts";
 import {
   type ChatActivity,
@@ -45,8 +46,12 @@ import {
 import { ConversationContexts } from "./conversation-contexts.ts";
 import {
   ConversationRecords,
+  type DeliveredMessage,
+  type DesignBinding,
   INDEXED_COMMANDS,
   NOT_DELIVERED,
+  onPublicationBranch,
+  type PublicationPin,
   UNOBSERVED,
   WITHDRAWN,
 } from "./conversation-records.ts";
@@ -110,9 +115,24 @@ export interface ConversationControl {
     execution: Pick<ExecutionContext, "cwd" | "checkoutRoot">,
   ) => string;
   reply?: string;
-  accept(): void;
-  onTool: NonNullable<ProcessSpec["onCoordinator"]>;
-  settle(): Promise<void>;
+  /** Only a submission asks to carry a published card's evidence. */
+  publication?: DesignDraft["publication"];
+  pin?: PublicationPin;
+  accept(fromPublication: boolean): void;
+  onTool(
+    name: string,
+    args: unknown,
+    signal: AbortSignal,
+    delivered: () =>
+      | (DeliveredMessage & { fromPublication: boolean })
+      | undefined,
+  ): Promise<unknown>;
+  settle(
+    publication: (
+      origin: DeliveredMessage,
+      designId: string,
+    ) => DesignBinding | undefined,
+  ): Promise<void>;
 }
 /** A browser message's durable admission: what was sent, where from. A
  * message sent into a running reply names that reply's command, copies its
@@ -154,6 +174,10 @@ export interface LiveInput {
   withdrawal?: { result: Promise<void>; answer(removed: boolean): void };
 }
 export interface LiveTurn {
+  /** Original session instance, pinned at acceptance or the first verified delivery. */
+  source?: string;
+  /** Holds the inode for the Send; may transfer to the design it published. */
+  releaseFile?: () => void;
   runtime?: WorkerRuntime;
   images?: InputImage[];
   execution: ExecutionContext;
@@ -699,7 +723,11 @@ export class Conversations {
     if (this.records.liveFor(input.conversationId))
       throw new ContractError("conflict");
     const index = this.records.index(input.conversationId);
-    const session = this.records.sessions.session(input.conversationId);
+    const listed = this.records.sessions.find(input.conversationId);
+    const session = this.records.sessions.session(
+      input.conversationId,
+      listed ?? null,
+    );
     if (input.head !== null && !session?.byId.has(input.head))
       throw new ContractError("stale");
     if (!input.text.trim() && !input.images?.length)
@@ -721,9 +749,6 @@ export class Conversations {
     const space = statfsSync(this.o.coordination.directory);
     if (space.bavail * space.bsize < LIMITS.freeSpaceFloorBytes)
       throw new ContractError("capacity");
-    const listed = session
-      ? this.records.sessions.find(input.conversationId)
-      : undefined;
     const accepted: Accepted = {
       execution,
       directory: this.records.sessions.directoryFor(execution.cwd),
@@ -747,6 +772,7 @@ export class Conversations {
       fail = reject;
     });
     const live: LiveTurn = {
+      source: session?.read?.source,
       coordinator: !!control,
       inputs: [],
       worker: null,
@@ -771,12 +797,24 @@ export class Conversations {
       stateFile: null,
       capture: null,
       abort,
-      original: ready.then(() => this.run(live, control)),
+      original: ready
+        .then(() => this.run(live, control))
+        .finally(() => live.releaseFile?.()),
     };
     // Beyond this point even a failed registration/control write is uncertain.
     beforeAccept?.();
     this.active.set(input.commandId, live);
     try {
+      if (control && !control.reply && session) {
+        live.releaseFile = session.pinLiveFile();
+        if (
+          live.releaseFile &&
+          (session.read?.source !== live.source ||
+            session.read?.size !== accepted.offset ||
+            (input.head !== null && !session.byId.has(input.head)))
+        )
+          throw new ContractError("stale");
+      }
       this.o.owner.trackConversation(live.original, () =>
         abort.abort({
           source: "service",
@@ -813,7 +851,14 @@ export class Conversations {
       );
       // Control state commits last: it never names a message that is not durably
       // recorded. A failure here leaves an older, still-valid control record.
-      control?.accept();
+      control?.accept(
+        onPublicationBranch(
+          session,
+          input.head,
+          control.publication,
+          control.pin,
+        ),
+      );
       afterAccept?.();
     } catch (error) {
       abort.abort();
@@ -1241,7 +1286,10 @@ export class Conversations {
       );
       live.capture = capture;
       const existing = this.records.sessions.find(accepted.session);
-      if ((existing?.path ?? null) !== accepted.file)
+      if (
+        (existing?.path ?? null) !== accepted.file ||
+        existing?.source !== live.source
+      )
         throw new ContractError("stale");
       const running = Promise.resolve().then(() =>
         launchConversation(
@@ -1260,7 +1308,45 @@ export class Conversations {
           {
             images: live.images,
             ownerSecrets: this.o.secrets,
-            onCoordinator: control?.onTool,
+            onCoordinator:
+              control &&
+              ((name, args, signal, writer) => {
+                // For a new session the writer witnessed its exclusive create;
+                // stdout frames neither establish nor invalidate that proof.
+                const source =
+                  accepted.file === null ? writer?.source : live.source;
+                const eligible =
+                  source &&
+                  writer?.run === commandId &&
+                  (!live.source || live.source === source) &&
+                  (accepted.file === null || writer.source === null);
+                if (name === WRITER_PIN)
+                  return Promise.resolve(
+                    !!eligible && this.records.pinWriterFile(live, source),
+                  );
+                let verified = false;
+                return control.onTool(name, args, signal, () => {
+                  if (!eligible || !writer) return undefined;
+                  const delivery = this.records.deliveredMessage(
+                    live,
+                    control.publication,
+                    control.pin,
+                    source,
+                  );
+                  if (!verified) {
+                    if (
+                      delivery?.commandId !== writer.command ||
+                      delivery.user !== writer.user
+                    )
+                      return undefined;
+                    live.source = source;
+                    // Subsequent observations by this tool only check whether
+                    // its admitted research was superseded while it waited.
+                    verified = true;
+                  }
+                  return delivery;
+                });
+              }),
             inputs: {
               open: (send) => {
                 live.worker = send;
@@ -1312,7 +1398,14 @@ export class Conversations {
       live.ended = true;
       live.worker = null;
       for (const input of live.inputs) input.withdrawal?.answer(false);
-      await control?.settle();
+      try {
+        await control?.settle((origin, designId) =>
+          this.records.designPublication(live, origin, designId),
+        );
+      } catch {
+        // Finish recording native closure even if the control write failed.
+        uncertain = true;
+      }
       await authSettled;
       uncertain ||= this.o.owner.state === "quarantined";
       if (uncertain) state.status = "unknown";

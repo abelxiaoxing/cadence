@@ -5,6 +5,7 @@
  * what it returns. */
 import { createHash, randomUUID } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -13,10 +14,10 @@ import {
   readdirSync,
   readSync,
   realpathSync,
-  type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { liveFileKey, sessionFileSource } from "../conversation-identity.ts";
 import {
   decodeImageBase64,
   IMAGE_LIMITS,
@@ -226,8 +227,14 @@ function parseLine(text: string, pos: number): Line | undefined {
     },
   };
 }
+function readIdentity(path: string, st: BigIntStats) {
+  const fileSource = sessionFileSource(path, st);
+  // A filesystem without generation evidence still supports ordinary reads.
+  return { fileSource, source: fileSource ?? liveFileKey(path, st) };
+}
 interface Read {
-  ino: number;
+  fileSource?: string;
+  source: string;
   size: number;
   mtimeMs: number;
   /** Offset after the last complete line read. */
@@ -235,10 +242,11 @@ interface Read {
 }
 /** A service account never adopts another account's sessions, even if a
  * configured sessionDir makes them readable (notably under uid 0). */
-function assertSessionFile(st: Stats): void {
+function assertSessionFile(st: BigIntStats): void {
   if (
     !st.isFile() ||
-    (typeof process.getuid === "function" && st.uid !== process.getuid())
+    (typeof process.getuid === "function" &&
+      Number(st.uid) !== process.getuid())
   )
     throw new ContractError("forbidden");
 }
@@ -246,29 +254,25 @@ function assertSessionFile(st: Stats): void {
  * or shortened. A final line without its newline is left for the next read. */
 function readLines(
   path: string,
-  from: { ino: number; end: number } | undefined,
-  onLine: (text: string, pos: number) => void,
+  from: Pick<Read, "source" | "end"> | undefined,
+  onLine: (text: string, pos: number, source: string) => void,
   restart?: () => void,
 ): Read & { restarted: boolean } {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     assertSessionFile(st);
-    const restarted = !from || from.ino !== st.ino || st.size < from.end;
+    const { source, fileSource } = readIdentity(path, st);
+    const size = Number(st.size);
+    const restarted = !from || from.source !== source || size < from.end;
     const start = restarted ? 0 : from.end;
     if (restarted) restart?.();
     let end = start;
     const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
     let at = start;
     let parts: Buffer[] = [];
-    while (at < st.size) {
-      const n = readSync(
-        fd,
-        buffer,
-        0,
-        Math.min(buffer.length, st.size - at),
-        at,
-      );
+    while (at < size) {
+      const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - at), at);
       if (!n) break;
       let begin = 0;
       for (
@@ -280,7 +284,7 @@ function readLines(
         const text = parts.length
           ? Buffer.concat([...parts, piece]).toString("utf8")
           : piece.toString("utf8");
-        if (text.trim()) onLine(text, end);
+        if (text.trim()) onLine(text, end, source);
         parts = [];
         begin = i + 1;
         end = at + begin;
@@ -288,7 +292,14 @@ function readLines(
       if (begin < n) parts.push(Buffer.from(buffer.subarray(begin, n)));
       at += n;
     }
-    return { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, end, restarted };
+    return {
+      source,
+      fileSource,
+      size,
+      mtimeMs: Number(st.mtimeNs) / 1e6,
+      end,
+      restarted,
+    };
   } finally {
     closeSync(fd);
   }
@@ -667,8 +678,9 @@ export class ParsedSession {
   private body(
     pos: number,
     bytes: number,
-    ino: number,
+    source: string,
   ): Record<string, unknown> {
+    if (this.read?.source !== source) throw new ContractError("stale");
     const hit = this.bodies.get(pos);
     if (hit) {
       this.bodies.delete(pos);
@@ -681,9 +693,12 @@ export class ParsedSession {
     );
     let value: Record<string, unknown>;
     try {
-      const st = fstatSync(fd);
+      const st = fstatSync(fd, { bigint: true });
       assertSessionFile(st);
-      if (st.ino !== ino || st.size < pos + bytes)
+      if (
+        readIdentity(this.path, st).source !== source ||
+        st.size < pos + bytes
+      )
         throw new ContractError("stale");
       const buffer = Buffer.allocUnsafe(bytes);
       let at = 0;
@@ -724,12 +739,42 @@ export class ParsedSession {
     add("read", "cacheRead");
     add("write", "cacheWrite");
   }
-  refresh(): this {
-    const ino = lstatSync(this.path).ino;
+  /** Without a durable file generation, hold the inode for the Send or its
+   * published design. Re-index under the pin: a cached dev/ino alone cannot
+   * prove what was read before it opened. Later reads must match this source. */
+  pinLiveFile(): (() => void) | undefined {
+    if (!this.read || this.read.fileSource) return undefined;
+    const { source } = this.read;
+    const header = this.header;
+    const fd = openSync(
+      this.path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const st = fstatSync(fd, { bigint: true });
+      assertSessionFile(st);
+      if (readIdentity(this.path, st).source !== source)
+        throw new ContractError("stale");
+      this.refresh(true);
+      if (
+        this.read.source !== source ||
+        !header ||
+        this.header?.id !== header.id ||
+        this.header.cwd !== header.cwd ||
+        this.header.version !== header.version
+      )
+        throw new ContractError("stale");
+      return () => closeSync(fd);
+    } catch (error) {
+      closeSync(fd);
+      throw error;
+    }
+  }
+  refresh(reindex = false): this {
     const next = readLines(
       this.path,
-      this.read,
-      (text, pos) => {
+      reindex ? undefined : this.read,
+      (text, pos, source) => {
         const line = parseLine(text, pos);
         if (!line) return;
         if (line.kind === "header") {
@@ -773,7 +818,7 @@ export class ParsedSession {
         // the callback's source text. No original history is rewritten or copied.
         Object.defineProperty(entry, "raw", {
           enumerable: true,
-          get: this.body.bind(this, pos, bytes, ino),
+          get: this.body.bind(this, pos, bytes, source),
         });
         this.entries.push(entry);
         this.byId.set(entry.id, entry);
@@ -1431,12 +1476,8 @@ export function listTurn(turn: Omit<BuiltTurn, "steps" | "parts">): BuiltTurn {
   return { ...turn, steps, parts };
 }
 
-interface Listed {
+interface Listed extends Read {
   path: string;
-  ino: number;
-  size: number;
-  mtimeMs: number;
-  end: number;
   summary: SessionSummary;
 }
 /** The project's sessions as Pi stores them, listed and opened on demand. */
@@ -1558,21 +1599,20 @@ export class PiSessions {
     );
   }
   private summary(path: string): Listed {
-    const st = lstatSync(path);
+    const st = lstatSync(path, { bigint: true });
     assertSessionFile(st);
+    const { source } = readIdentity(path, st);
     const cached = this.listed.get(path);
-    if (cached && cached.ino === st.ino && cached.size === st.size) {
-      cached.mtimeMs = st.mtimeMs;
+    if (cached && cached.source === source && cached.size === Number(st.size)) {
+      cached.mtimeMs = Number(st.mtimeNs) / 1e6;
       return cached;
     }
-    const prior = cached;
-    let summary =
-      prior && prior.ino === st.ino && st.size >= prior.end
-        ? { ...prior.summary, runs: [...prior.summary.runs] }
-        : emptySummary();
+    let summary = cached
+      ? { ...cached.summary, runs: [...cached.summary.runs] }
+      : emptySummary();
     const read = readLines(
       path,
-      prior,
+      cached,
       (text, pos) => {
         const line = parseLine(text, pos);
         if (!line) return;
@@ -1628,6 +1668,7 @@ export class PiSessions {
     this.open.delete(found.path);
     parsed ??= new ParsedSession(found.path);
     parsed.refresh();
+    if (parsed.read?.source !== found.source) throw new ContractError("stale");
     if (parsed.header?.id !== id) throw new ContractError("corrupt-selected");
     this.open.set(found.path, parsed);
     if (this.open.size > OPEN_SESSIONS)

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
+import type { WriterDelivery } from "./coordinator-tools.ts";
 import type { InputImage } from "./image-content.ts";
 import { ROUTE_INPUT_BYTES } from "./route-session.ts";
 import {
@@ -17,6 +18,7 @@ import {
 export { safeChildEnv } from "./sdk-network.ts";
 
 import type { CheckRecording } from "./service/check-recording.ts";
+import { decodeEntryId } from "./service/contracts/workbench.ts";
 import type { PreparedModelContext } from "./service/model-context.ts";
 import type { CaptureReservation, CaptureSink } from "./service/ports.ts";
 import { temporaryEnvironment } from "./service/run-environment.ts";
@@ -29,6 +31,7 @@ import {
   ContractError,
   closed,
   decodeCaptureFrame,
+  decodeId,
   decodeRecordingLink,
   decodeStopCause,
   decodeWorkerPublicRequest,
@@ -130,6 +133,7 @@ export interface ProcessSpec {
     name: string,
     args: unknown,
     signal: AbortSignal,
+    writer?: WriterDelivery,
   ) => Promise<unknown>;
   /** Owner-initiated messages for a conversation worker, on its IPC channel. */
   inputs?: WorkerInputs;
@@ -686,7 +690,16 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
           // other refusal answers that one call; the coordinator keeps running.
           let row: Record<string, unknown>;
           try {
-            row = closed(message, ["id", "name", "args"]);
+            row = closed(message, [
+              "id",
+              "name",
+              "args",
+              ...(message &&
+              typeof message === "object" &&
+              Object.hasOwn(message, "writer")
+                ? ["writer"]
+                : []),
+            ]);
             if (
               !Number.isSafeInteger(row.id) ||
               (row.id as number) < 1 ||
@@ -710,8 +723,15 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
             refuse("conflict");
             return;
           }
+          // Three UUIDs and a Pi entry id fit in 256 envelope bytes. They
+          // neither reduce nor enlarge the coordinator's model argument budget.
           if (
-            Buffer.byteLength(JSON.stringify(message)) > LIMITS.coordinatorBytes
+            Buffer.byteLength(JSON.stringify(message)) >
+              LIMITS.coordinatorBytes + (row.writer ? 256 : 0) ||
+            (row.writer &&
+              Buffer.byteLength(
+                JSON.stringify({ id, name: row.name, args: row.args }),
+              ) > LIMITS.coordinatorBytes)
           ) {
             refuse("oversize");
             return;
@@ -728,10 +748,31 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
               row.args === undefined
                 ? undefined
                 : JSON.parse(sanitizeData(row.args, secrets));
+            let writer: WriterDelivery | undefined;
+            if (row.writer) {
+              try {
+                const w = closed(row.writer, [
+                  "run",
+                  "command",
+                  "user",
+                  "source",
+                ]);
+                if (w.run === spec.expectedRequest?.runId)
+                  writer = {
+                    run: decodeId(w.run),
+                    command: decodeId(w.command),
+                    user: decodeEntryId(w.user),
+                    source: w.source === null ? null : decodeId(w.source),
+                  };
+              } catch {
+                /* Optional evidence, not a malformed tool call. */
+              }
+            }
             const value = await spec.onCoordinator?.(
               name,
               args,
               ingressStop.signal,
+              writer,
             );
             const text =
               value === undefined ? "null" : sanitizeData(value, secrets);

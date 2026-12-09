@@ -12,14 +12,17 @@ Anchors: `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`, `src/service/gate
 
 Source: internalized from engineering/lifetimes.md, 2026-11-22
 
-### waitForRegistry backs off only on provably live registry locks
+### waitForRegistry retries live contention and transient lock reads without reclaiming
 
 Kind: contract
 
-Why: The global registry lock never expires by age and synchronous `ServiceCoordination.acquire()` stays fail-closed.
-Async startup paths (`host.ts`, `cli.ts`, `self-heal.ts`, `gateway.ts`) wrap registry operations in `waitForRegistry` (up to 2s at 30ms intervals) only while `registryLockDiagnostic()?.owner === "live"`; dead, foreign or unreadable locks fail immediately for self-heal or `cadence doctor`.
+Why: Synchronous acquisition stays fail-closed.
+On `registry-locked`, `waitForRegistry` retries if the holder is live or the lock has already disappeared (default 2s at 30ms intervals).
+An empty or unreadable lock gets at most two consecutive retries to allow for creation or unlink; a decoded absent or ambiguous holder is refused immediately.
+The waiter never removes the lock.
+Separately, `RegistryHealer` can recover a torn or unreadable lock older than a minute when it names no holder; age does not expire a live holder.
 
-Anchors: `src/service/coordination.ts#waitForRegistry`, `src/service/self-heal.ts#healProjectAt`, `test/gateway-prepare.test.ts`
+Anchors: `src/service/coordination.ts#waitForRegistry`, `src/service/self-heal.ts#RegistryHealer`, `test/audit-regressions.test.ts#waitForRegistry tolerates a brief transient empty lock`, `test/gateway-prepare.test.ts`
 
 Source: internalized from engineering/lifetimes.md, 2026-11-22
 
@@ -42,7 +45,9 @@ Source: this delivery, 2026-11-24
 Kind: contract
 
 Why: `RepositoryCoordination.mutate` takes turns inside one process and polls another process's lease only while its holder is live, without a deadline.
-A dead, foreign or unreadable holder is named and refused at once, and a lease this owner kept after an unconfirmed settlement refuses until restart; only the holder's own healer settles a dead epoch, whose resources are not counted.
+A decoded dead, foreign or unknown holder is refused immediately; an unreadable record gets three transient polls to allow for concurrent creation or unlink.
+Neither case grants the waiter ownership.
+A lease this owner kept after uncertain settlement refuses until restart; only the holder's healer settles a dead epoch.
 
 Anchors: `src/service/repository-coordination.ts#assertWaitable`, `src/service/repository-coordination.ts#recoverDeliveryResources`, `test/repository-coordination.test.ts`
 

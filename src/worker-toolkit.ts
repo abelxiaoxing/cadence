@@ -10,7 +10,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type ChangeBinding, createChangeTools } from "./change-tools.ts";
-import { createCoordinatorTools } from "./coordinator-tools.ts";
+import {
+  createCoordinatorTools,
+  type WriterObservation,
+} from "./coordinator-tools.ts";
 import {
   decodeEvidenceClaims,
   EVIDENCE_LIMITS,
@@ -48,6 +51,7 @@ export interface WorkerToolkitOptions {
   purpose: Purpose;
   changes?: ChangeBinding;
   coordinator?: boolean;
+  writerDelivery?: WriterObservation;
   reporting?: boolean;
   checkRoute?: (text: string, signal?: AbortSignal) => Promise<void>;
   secrets?: string[];
@@ -91,7 +95,7 @@ export function createWorkerToolkit(
   const owned: { close?: () => void | Promise<void> }[] = [];
   const customTools: ToolDefinition[] = [];
   if (coordinator) {
-    const bridge = createCoordinatorTools();
+    const bridge = createCoordinatorTools(options.writerDelivery);
     owned.push(bridge);
     customTools.push(...bridge.tools);
     names.splice(0, names.length, ...bridge.tools.map((tool) => tool.name));

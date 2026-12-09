@@ -6,23 +6,35 @@
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import * as identity from "../src/conversation-identity.ts";
+import { WRITER_PIN, type WriterDelivery } from "../src/coordinator-tools.ts";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import { decodeActivity } from "../src/service/contracts/activity.ts";
 import { ContractError } from "../src/service/contracts/core.ts";
+import {
+  designSummary,
+  reviseDesign,
+} from "../src/service/contracts/design.ts";
 import {
   decodeWorkbenchResult,
   RUN_INPUTS,
   WAITING_INPUTS,
   type WorkbenchResult,
 } from "../src/service/contracts/workbench.ts";
+import type { WorkflowRun } from "../src/service/contracts/workflow.ts";
 import {
   NOT_DELIVERED,
   UNOBSERVED,
@@ -34,13 +46,20 @@ import { ServiceOwner } from "../src/service/owner.ts";
 import { Workbench } from "../src/service/workbench.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
 import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
-import type {
-  launchConversation,
-  WorkerInput,
+import {
+  type launchConversation,
+  runProcess,
+  type WorkerInput,
 } from "../src/subagent-process.ts";
 import type { RunResult } from "../src/task-types.ts";
-import type { CaptureFrame, NativeSettlement } from "../src/worker-public.ts";
+import {
+  type CaptureFrame,
+  decodeWorkerPublicRequest,
+  type NativeSettlement,
+} from "../src/worker-public.ts";
+import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { coverage, deferred } from "./helpers/service-http-fixture.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 
 type Launch = typeof launchConversation;
 const child = vi.hoisted(() => ({ launch: vi.fn() }));
@@ -63,8 +82,14 @@ class Standin {
   private connected = true;
   private close!: (result: RunResult) => void;
   private readonly file: string;
+  private pinnedCommand?: string;
+  private creating?: number;
+  private proof?: identity.SessionFileProof;
+  writerTransport = (writer: WriterDelivery): WriterDelivery | undefined =>
+    writer;
   private leaf: string | null;
   private written = 0;
+  private delivery?: { commandId: string; userId: string; run?: string };
   /** Entry ids stay unique when a later run continues the same session. */
   private readonly prefix = randomUUID().slice(0, 4);
   constructor(
@@ -82,8 +107,9 @@ class Standin {
       join(session.dir, `2026-11-02T00-00-00-000Z_${session.id}.jsonl`);
     if (session.file === null) {
       mkdirSync(session.dir, { recursive: true });
+      if (options.onCoordinator) this.creating = openSync(this.file, "wx");
       writeFileSync(
-        this.file,
+        this.creating ?? this.file,
         `${JSON.stringify({ type: "session", version: 3, id: session.id, timestamp: new Date(0).toISOString(), cwd })}\n`,
       );
     }
@@ -96,10 +122,12 @@ class Standin {
       if (this.closeOnAbort) this.end("canceled");
     });
   }
-  private append(entry: Record<string, unknown>): string {
-    const id = `${this.prefix}${(++this.written).toString(16).padStart(4, "0")}`;
+  private append(entry: Record<string, unknown>, entryId?: string): string {
+    this.written++;
+    const id =
+      entryId ?? `${this.prefix}${this.written.toString(16).padStart(4, "0")}`;
     appendFileSync(
-      this.file,
+      this.creating ?? this.file,
       `${JSON.stringify({ ...entry, id, parentId: this.leaf, timestamp: new Date(1_800_000_000_000 + this.written).toISOString() })}\n`,
     );
     this.leaf = id;
@@ -118,6 +146,8 @@ class Standin {
     text: string,
     run?: string,
     stopReason: "stop" | "toolUse" | "error" | "aborted" | null = "stop",
+    observeDelivery?: (file: string, frame: () => void) => void,
+    userId?: string,
   ) {
     const boundary = (userId: string) =>
       this.append({
@@ -125,11 +155,47 @@ class Standin {
         customType: BROWSER_COMMAND_ENTRY,
         data: { commandId: command, userId, ...(run ? { run } : {}) },
       });
-    const user = this.append({
-      type: "message",
-      message: { role: "user", content: [{ type: "text", text }] },
-    });
+    const user = this.append(
+      {
+        type: "message",
+        message: { role: "user", content: [{ type: "text", text }] },
+      },
+      userId,
+    );
+    this.delivery = {
+      commandId: command,
+      userId: user,
+      ...(run ? { run } : {}),
+    };
     boundary(user);
+    if (this.creating !== undefined) {
+      this.proof = identity.writerFileProof(
+        this.file,
+        this.creating,
+        identity.sessionFileSource,
+      );
+      closeSync(this.creating);
+      this.creating = undefined;
+    }
+    const messageEnd = () =>
+      this.options.onFrame(
+        {
+          protocol: 2,
+          childRunId: command,
+          workerSeq: this.written,
+          observedMs: 1,
+          event: {
+            kind: "message-end",
+            messageId: randomUUID(),
+            finalDetailId: null,
+            finalBlockCount: 0,
+            stopReason: "unknown",
+          },
+        },
+        [],
+      );
+    if (observeDelivery) observeDelivery(this.file, messageEnd);
+    else messageEnd();
     if (stopReason) {
       this.append({
         type: "message",
@@ -143,8 +209,67 @@ class Standin {
         },
       });
       boundary(user);
+      messageEnd();
     }
     return user;
+  }
+  async tool(name: string, args: unknown, recordDesign = true) {
+    const writer =
+      this.delivery &&
+      this.writerTransport({
+        source: this.proof?.key ?? null,
+        run: this.delivery.run ?? this.delivery.commandId,
+        command: this.delivery.commandId,
+        user: this.delivery.userId,
+      });
+    if (
+      writer &&
+      this.proof?.release &&
+      this.pinnedCommand !== writer.command
+    ) {
+      const pinned = await this.options.onCoordinator!(
+        WRITER_PIN,
+        {},
+        this.signal,
+        writer,
+      );
+      if (pinned === true) this.pinnedCommand = writer.command;
+    }
+    const reply = (await this.options.onCoordinator!(
+      name,
+      args,
+      this.signal,
+      writer,
+    )) as Record<string, unknown>;
+    if (
+      recordDesign &&
+      name === "cadence_design" &&
+      typeof reply.designId === "string"
+    )
+      this.designResult(reply);
+    return reply;
+  }
+  designResult(reply: Record<string, unknown>, isError = false) {
+    this.append({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: randomUUID(),
+        toolName: "cadence_design",
+        isError,
+        details: { designId: reply.designId },
+        content: [{ type: "text", text: JSON.stringify(reply) }],
+      },
+    });
+    this.append({
+      type: "custom",
+      customType: BROWSER_COMMAND_ENTRY,
+      data: this.delivery,
+    });
+  }
+  branchFrom(parent: string) {
+    this.leaf = parent;
+    return this.append({ type: "branch_summary", summary: "another branch" });
   }
   /** The terminal writes into the same session meanwhile. */
   terminal(text: string) {
@@ -162,6 +287,8 @@ class Standin {
   end(outcome: RunResult["outcome"] = "completed") {
     if (!this.connected) return;
     this.connected = false;
+    if (this.creating !== undefined) closeSync(this.creating);
+    this.proof?.release?.();
     if (outcome === "completed") this.frame("final");
     const closed = outcome !== "unknown";
     this.options.onNative({
@@ -357,6 +484,36 @@ function fixture(root = mkdtempSync(join(tmpdir(), "conversation-input-"))) {
       } finally {
         launches.delete(conversationId);
       }
+    },
+    async coordinator(
+      conversationId: string,
+      head: string | null,
+      text: string,
+      intent?: "design",
+      observeDelivery?: Parameters<Standin["turn"]>[4],
+      stopReason: Parameters<Standin["turn"]>[3] = "toolUse",
+    ) {
+      const command = message(conversationId, text, head);
+      const state = workbench.cadence.records.state(conversationId);
+      const launch = deferred<Standin>();
+      launches.set(conversationId, launch.resolve);
+      await workbench.command({
+        ...command,
+        kind: "cadence-send",
+        revision: state.revision,
+        intent: intent ?? (state.enabled ? "message" : "enter"),
+      });
+      const worker = await launch.promise;
+      launches.delete(conversationId);
+      worker.ready();
+      const user = worker.turn(
+        command.commandId,
+        text,
+        undefined,
+        stopReason,
+        observeDelivery,
+      );
+      return { ...command, worker, user };
     },
     input(
       run: { conversationId: string; commandId: string },
@@ -1075,6 +1232,763 @@ it("an unknown closure leaves every message of the run unknown and refuses the n
     steps: [{ role: "user", text: "Delivered before the crash" }],
   });
   expect(head.summary).not.toHaveProperty("live");
+});
+
+// The workbench and its control/session stores are real. Only research workers
+// and proposal publication are stood in for; no model or Git checkout is needed.
+function coordinatorFixture() {
+  const f = fixture();
+  const { workflows, cadence } = f.workbench;
+  const id = randomUUID();
+  const answers = new Map<string, string>();
+  const runs = new Map<string, WorkflowRun>();
+  const view = (commandId: string): WorkbenchResult => ({
+    kind: "workflow",
+    commandId,
+    response: { type: "run", run: runs.get(commandId)! },
+  });
+  vi.spyOn(workflows, "view").mockImplementation(view);
+  vi.spyOn(workflows, "investigated").mockImplementation((id) =>
+    [...answers.values()].includes(id),
+  );
+  const join = vi.spyOn(workflows, "join").mockResolvedValue(undefined);
+  const command = vi
+    .spyOn(workflows, "command")
+    .mockImplementation((commandId, epoch, r) => {
+      if (r.action === "propose")
+        return {
+          kind: "workflow",
+          commandId,
+          response: {
+            type: "proposal",
+            proposal: {
+              id: commandId,
+              epoch,
+              plan: r.plan,
+              model: r.model,
+              cwd: f.root,
+              digest: "a".repeat(64),
+              observation: "b".repeat(64),
+            },
+          },
+        };
+      if (r.action !== "research") throw Error(r.action);
+      const investigation = randomUUID();
+      answers.set(r.goal, investigation);
+      runs.set(commandId, {
+        id: commandId,
+        epoch,
+        goal: r.goal,
+        phase: "research",
+        status: "completed",
+        notice: "",
+        mergedCommit: null,
+        humanReviewed: false,
+        steps: [
+          {
+            kind: "research",
+            id: `research-1-${randomUUID()}`,
+            investigation,
+            status: "completed",
+            text: "recorded",
+            truncated: false,
+            exitCode: 0,
+          },
+        ],
+      });
+      return view(commandId);
+    });
+  const state = () => cadence.records.state(id);
+  const publish = async (worker: Standin, expected: string[]) => {
+    const { investigations: _omit, ...agreement } = plan();
+    expect(await worker.tool("cadence_plan", agreement)).toMatchObject({
+      proposalId: expect.any(String),
+    });
+    expect(state().proposal?.plan).toEqual({
+      ...agreement,
+      investigations: expected,
+    });
+  };
+  return {
+    ...f,
+    id,
+    answers,
+    command,
+    join,
+    state,
+    publish,
+    startAt: (head: string | null, text = "A") => f.coordinator(id, head, text),
+    ask: (worker: Standin, goal: string) =>
+      worker.tool("cadence_research", { goal, questions: ["q"] }),
+    design: (worker: Standin) =>
+      worker.tool("cadence_design", { questions: designQuestionsFixture }),
+    finish: async (worker: Standin) => {
+      worker.end();
+      await f.settled.at(-1);
+    },
+  };
+}
+
+it.each(["steer", "queue"] as const)(
+  "a delivered %s, not its admission or withdrawal, switches the coordinator's evidence",
+  async (mode) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "R");
+    const original = f.answers.get("R")!;
+    const enqueue = () => f.input(a, mode, "B", { coordinator: true });
+    const withdrawn = enqueue();
+    await f.publish(a.worker, [original]);
+    const removing = f.withdraw(a, withdrawn);
+    a.worker.withdrawn(true);
+    await removing;
+    await f.publish(a.worker, [original]);
+    const b = enqueue();
+    const hold = deferred();
+    f.join.mockReturnValueOnce(hold.promise);
+    const late = f.ask(a.worker, "late A answer");
+    expect(f.join).toHaveBeenCalledTimes(2);
+    a.worker.turn(b, "B", a.commandId);
+    hold.resolve();
+    expect(await late).toMatchObject({ status: "completed" });
+    await f.publish(a.worker, []);
+    if (mode === "queue") {
+      await f.design(a.worker);
+      expect(f.state().design?.investigations).toBeUndefined();
+    }
+    await f.ask(a.worker, "S");
+    const newer = f.answers.get("S")!;
+    if (mode === "steer") await f.publish(a.worker, [newer]);
+    await f.design(a.worker);
+    expect(f.state().design?.investigations).toEqual([newer]);
+    await f.finish(a.worker);
+    expect(f.state().design?.publication?.session).toBe(f.id);
+  },
+);
+
+it.each(["original", "copy"])(
+  "a tool on an existing session answers the worker's actual steer written on the %s",
+  async (where) => {
+    const f = coordinatorFixture();
+    const first = await f.startAt(null);
+    await f.finish(first.worker);
+    const a = await f.startAt(f.head(f.id).leaf, "X");
+    await f.ask(a.worker, "R");
+    const steer = f.input(a, "steer", "Y", { coordinator: true });
+    await f.publish(a.worker, [f.answers.get("R")!]); // Queuing isn't delivery.
+    const file = f.records.sessions.find(f.id)!.path;
+    const saved = join(f.root, "original");
+    if (where === "copy") {
+      renameSync(file, saved);
+      copyFileSync(saved, file);
+    }
+    a.worker.turn(steer, "Y", a.commandId, "toolUse");
+    if (where === "copy") renameSync(saved, file);
+    await f.ask(a.worker, "S");
+    const ids = where === "copy" ? [] : [f.answers.get("S")!];
+    await f.publish(a.worker, ids);
+    await f.design(a.worker);
+    expect(f.state().design?.investigations).toEqual(
+      ids.length ? ids : undefined,
+    );
+    await f.finish(a.worker);
+  },
+);
+
+it.each(["readable", "missing at delivery", "copy at delivery"])(
+  "a new coordinator session binds research only to its written first delivery (%s)",
+  async (scenario) => {
+    const f = coordinatorFixture();
+    const a = await f.coordinator(
+      f.id,
+      null,
+      "first goal",
+      undefined,
+      (file, frame) => {
+        if (scenario === "readable") return frame();
+        const retained = join(f.root, "retained");
+        renameSync(file, retained);
+        if (scenario === "missing at delivery") frame();
+        copyFileSync(retained, file); // Same user and command marker; different instance.
+        if (scenario === "copy at delivery") frame();
+      },
+    );
+    f.head(f.id); // A passive read must not establish a binding either.
+    await f.ask(a.worker, "R");
+    const id = f.answers.get("R")!;
+    await f.publish(a.worker, scenario === "readable" ? [id] : []);
+    await f.design(a.worker);
+    expect(f.state().design?.investigations).toEqual(
+      scenario === "readable" ? [id] : undefined,
+    );
+    await f.finish(a.worker);
+  },
+);
+
+it.each(["steer", "queue"] as const)(
+  "a fresh %s on the writer's restored original survives a first delivery gap",
+  async (mode) => {
+    const identify = identity.sessionFileSource;
+    const stat = vi.spyOn(identity, "sessionFileSource");
+    if (mode === "queue")
+      stat.mockImplementation((path, st) =>
+        identify(path, { ...st, birthtimeNs: 0n }),
+      );
+    try {
+      const f = coordinatorFixture();
+      const a = await f.coordinator(
+        f.id,
+        null,
+        "X",
+        undefined,
+        (file, frame) => {
+          const saved = join(f.root, "original");
+          renameSync(file, saved);
+          frame();
+          renameSync(saved, file);
+        },
+      );
+      await f.ask(a.worker, "R");
+      await f.publish(a.worker, [f.answers.get("R")!]); // Same Send, no frame replay.
+      expect(f.join).toHaveBeenCalledTimes(1);
+      const next = f.input(a, mode, "Y", { coordinator: true });
+      a.worker.turn(next, "Y", a.commandId, "toolUse");
+      await f.ask(a.worker, "S");
+      await f.publish(a.worker, [f.answers.get("S")!]);
+      await f.finish(a.worker);
+    } finally {
+      stat.mockRestore();
+    }
+  },
+);
+
+it.each(["original", "copy"])(
+  "after status cannot hand off the file pin, research in the same Send sees the %s",
+  async (restored) => {
+    const stat = vi
+      .spyOn(identity, "sessionFileSource")
+      .mockReturnValue(undefined);
+    try {
+      const f = coordinatorFixture();
+      const a = await f.startAt(null);
+      const file = f.records.sessions.find(f.id)!.path;
+      const held = join(f.root, "original");
+      renameSync(file, held); // The first frame was readable; only the pin offer finds a gap.
+      expect(await a.worker.tool("cadence_status", {})).toEqual({ runs: [] });
+      if (restored === "original") renameSync(held, file);
+      else copyFileSync(held, file);
+      await f.ask(a.worker, "S");
+      const answer = f.answers.get("S");
+      expect(answer).toBeDefined();
+      await f.publish(a.worker, restored === "original" ? [answer!] : []);
+      if (restored === "copy") {
+        renameSync(held, file);
+        await f.publish(a.worker, []); // Recovery doesn't adopt the unbound result.
+      }
+      expect(f.join).toHaveBeenCalledTimes(1);
+      await f.finish(a.worker);
+    } finally {
+      stat.mockRestore();
+    }
+  },
+);
+
+it("first coordinator IPC before the stdout delivery frame still binds exactly the writer", async () => {
+  const f = coordinatorFixture();
+  let frame!: () => void;
+  const a = await f.coordinator(
+    f.id,
+    null,
+    "first",
+    undefined,
+    (_file, emit) => {
+      frame = emit;
+    },
+    null,
+  );
+  await f.ask(a.worker, "R");
+  frame();
+  await f.publish(a.worker, [f.answers.get("R")!]);
+  await f.finish(a.worker);
+});
+
+it("coordinator IPC binds a full Pi user UUID only to its exact delivery marker", async () => {
+  const f = coordinatorFixture();
+  const a = await f.startAt(null);
+  const command = f.input(a, "steer", "next", { coordinator: true });
+  const user = randomUUID();
+  a.worker.turn(command, "next", a.commandId, "toolUse", undefined, user);
+  const writer = {
+    source: f.records.sessions.find(f.id)!.source,
+    run: a.commandId,
+    command,
+    user,
+  };
+  const typo = (user[0] === "a" ? "b" : "a") + user.slice(1);
+  const { investigations: _omit, ...agreement } = plan();
+  const frames = [
+    { name: WRITER_PIN, args: {}, writer },
+    ...["invalid/user", typo, user].map((id) => ({
+      name: "cadence_research",
+      args: { goal: id, questions: ["q"] },
+      writer: { ...writer, user: id },
+    })),
+    { name: "cadence_plan", args: agreement, writer },
+  ].map((frame, i) => ({ id: i + 1, ...frame }));
+  const onCoordinator: NonNullable<Parameters<Launch>[3]["onCoordinator"]> =
+    child.launch.mock.lastCall![3].onCoordinator;
+  const observed: (string | undefined)[] = [];
+  const result = await runProcess({
+    command: process.execPath,
+    args: [
+      "-e",
+      `const frames = JSON.parse(process.argv[1]);
+      const next = () => frames.length ? process.send(frames.shift()) : process.disconnect();
+      process.on('message', reply => reply.ok ? next() : process.exit(1)); next();`,
+      JSON.stringify(frames),
+    ],
+    cwd: f.root,
+    expectedRequest: decodeWorkerPublicRequest(f.preparedRequests.at(-1)),
+    signal: a.worker.signal,
+    onCoordinator(name, args, signal, proof) {
+      observed.push(proof?.user);
+      return onCoordinator(name, args, signal, proof);
+    },
+  });
+  expect(result.outcome, result.output).toBe("completed");
+  expect(observed).toEqual([user, undefined, typo, user, user]);
+  expect(f.join).toHaveBeenCalledTimes(3);
+  expect(f.answers.get(user)).toBeDefined();
+  expect(f.state().proposal?.plan).toEqual({
+    ...agreement,
+    investigations: [f.answers.get(user)],
+  });
+  await f.finish(a.worker);
+});
+
+it.each(["absent", "source", "run", "command", "user"] as const)(
+  "a new coordinator's %s writer proof cannot bind research even with readable markers",
+  async (fault) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    a.worker.writerTransport = (writer) =>
+      fault === "absent" ? undefined : { ...writer, [fault]: randomUUID() };
+    await f.ask(a.worker, "unbound");
+    expect(f.answers.get("unbound")).toBeDefined();
+    a.worker.writerTransport = (writer) => writer;
+    await f.publish(a.worker, []);
+    await f.ask(a.worker, "bound");
+    a.worker.writerTransport = () => undefined;
+    await f.publish(a.worker, []);
+    await f.design(a.worker);
+    expect(f.state().design?.investigations).toBeUndefined();
+    await f.finish(a.worker);
+  },
+);
+
+it.each(["original", "steered"])(
+  "a delivery read gap cannot lend or erase the last message's research (%s)",
+  async (message) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "R");
+    const file = f.records.sessions.find(f.id)!.path;
+    const retained = join(f.root, "retained");
+    renameSync(file, retained);
+    const { investigations: _omit, ...agreement } = plan();
+    expect(
+      await a.worker.tool("cadence_plan", { ...agreement, checks: [] }),
+    ).toMatchObject({ refused: "invalid-plan" });
+    // An unobservable call can publish, but not with the last observed IDs.
+    if (message === "steered") await f.publish(a.worker, []);
+    renameSync(retained, file);
+    if (message === "steered") {
+      const b = f.input(a, "steer", "B", { coordinator: true });
+      a.worker.turn(b, "B", a.commandId);
+    }
+    await f.publish(
+      a.worker,
+      message === "original" ? [f.answers.get("R")!] : [],
+    );
+    expect(f.join).toHaveBeenCalledTimes(1);
+    await f.finish(a.worker);
+  },
+);
+
+it.each(["original", "steered", "copy"])(
+  "a research result settling during a delivery read gap belongs only to its proven origin (%s)",
+  async (resume) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    const hold = deferred();
+    f.join.mockReturnValueOnce(hold.promise);
+    const pending = f.ask(a.worker, "R");
+    expect(f.join).toHaveBeenCalledTimes(1);
+    const file = f.records.sessions.find(f.id)!.path;
+    const retained = join(f.root, "held");
+    renameSync(file, retained);
+    hold.resolve();
+    const id = f.answers.get("R")!;
+    expect(await pending).toMatchObject({ questions: [{ investigation: id }] });
+    await f.publish(a.worker, []);
+    if (resume === "copy") copyFileSync(retained, file);
+    else renameSync(retained, file);
+    if (resume === "steered") {
+      const b = f.input(a, "steer", "B", { coordinator: true });
+      a.worker.turn(b, "B", a.commandId);
+    }
+    await f.publish(a.worker, resume === "original" ? [id] : []);
+    expect(f.join).toHaveBeenCalledTimes(1);
+    await f.finish(a.worker);
+  },
+);
+
+it("a live coordinator Send can bind its readable session without a file birth time", async () => {
+  const identify = identity.sessionFileSource;
+  const stat = vi
+    .spyOn(identity, "sessionFileSource")
+    .mockImplementation((path, st) =>
+      identify(path, { dev: st.dev, ino: st.ino, birthtimeNs: 0n }),
+    );
+  try {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "A");
+    await f.publish(a.worker, [f.answers.get("A")!]);
+    const steer = f.input(a, "steer", "B", { coordinator: true });
+    a.worker.turn(steer, "B", a.commandId);
+    await f.publish(a.worker, []);
+    await f.ask(a.worker, "B");
+    await f.design(a.worker);
+    expect(f.state().design?.investigations).toEqual([f.answers.get("B")]);
+    await f.finish(a.worker);
+
+    const same = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+    expect(
+      await same.worker.tool("cadence_plan", { ...plan(), checks: [] }),
+    ).toMatchObject({ refused: "invalid-plan" });
+    await f.publish(same.worker, [f.answers.get("B")!]);
+    await f.publish(same.worker, []);
+    await f.ask(same.worker, "new card");
+    await f.design(same.worker);
+    await f.finish(same.worker);
+
+    const file = f.records.sessions.find(f.id)!.path;
+    const replace = () => {
+      const bytes = readFileSync(file);
+      unlinkSync(file);
+      writeFileSync(file, bytes);
+    };
+    const original = join(f.root, "original");
+    renameSync(file, original);
+    copyFileSync(original, file); // Only the pending design still holds the original.
+    const c = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+    await f.publish(c.worker, []);
+    await f.ask(c.worker, "C");
+    await f.publish(c.worker, [f.answers.get("C")!]);
+    replace(); // Even with C's recorded user boundary, this isn't its pinned file.
+    await f.publish(c.worker, []);
+    expect(f.state().design?.investigations).toEqual([
+      f.answers.get("new card"),
+    ]);
+    await f.finish(c.worker);
+    renameSync(original, file);
+    const d = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+    expect(
+      await d.worker.tool("cadence_plan", { ...plan(), checks: [] }),
+    ).toMatchObject({ refused: "invalid-plan" });
+    await f.publish(d.worker, [f.answers.get("new card")!]);
+    await f.publish(d.worker, []);
+    await f.finish(d.worker);
+  } finally {
+    stat.mockRestore();
+  }
+});
+
+it("a confirmed design belongs to the delivered submission, not a steer in that run", async () => {
+  const f = coordinatorFixture();
+  const design = await f.startAt(null);
+  await f.ask(design.worker, "R");
+  await f.design(design.worker);
+  await f.finish(design.worker);
+  const a = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+  const b = f.input(a, "steer", "B", { coordinator: true });
+  a.worker.turn(b, "B", a.commandId);
+  await f.publish(a.worker, []);
+  expect(f.state().design?.investigations).toEqual([f.answers.get("R")]);
+  await f.finish(a.worker);
+});
+
+it.each(["original part", "later part", "duplicate", "error"])(
+  "only one successful design result in its original part binds (%s)",
+  async (scenario) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "R");
+    const reply = await a.worker.tool(
+      "cadence_design",
+      { questions: designQuestionsFixture },
+      false,
+    );
+    if (scenario !== "later part")
+      a.worker.designResult(reply, scenario === "error");
+    if (scenario === "duplicate") a.worker.designResult(reply);
+    const b = randomUUID();
+    await f.workbench.command({
+      kind: "conversation-input",
+      commandId: b,
+      conversationId: f.id,
+      turnId: a.commandId,
+      mode: "steer",
+      text: "B",
+      epoch: f.epoch,
+    });
+    a.worker.turn(b, "B", a.commandId);
+    if (scenario === "later part") a.worker.designResult(reply);
+    await f.finish(a.worker);
+    const expected = scenario === "original part";
+    expect(!!f.state().design?.publication).toBe(expected);
+    const confirm = await f.startAt(
+      f.head(f.id).leaf,
+      "use your recommendations",
+    );
+    await f.publish(confirm.worker, expected ? [f.answers.get("R")!] : []);
+    await f.finish(confirm.worker);
+  },
+);
+
+it("a design handoff follows its publication entry, not a shared user, latest turn or approval head", async () => {
+  const f = coordinatorFixture();
+  const a = await f.startAt(null);
+  await f.ask(a.worker, "R");
+  const beforeDesign = f.records.sessions.session(f.id)!.current()!;
+  const { designId } = await f.design(a.worker);
+  await f.finish(a.worker);
+  const source = f.state().design!.publication!;
+  const record = f.records.sessions.session(f.id)!.byId.get(source.entry);
+  expect(record?.raw.message).toMatchObject({
+    role: "toolResult",
+    details: { designId },
+  });
+  const descendant = a.worker.terminal("unrelated terminal discussion");
+  expect(() => f.records.approvalHead(f.id, a.commandId)).toThrow("stale");
+  const sibling = a.worker.branchFrom(beforeDesign);
+  const submit = "use your recommendations";
+  const b = await f.startAt(sibling, submit);
+  await f.publish(b.worker, []);
+  await f.finish(b.worker);
+  const ordinary = await f.startAt(descendant, "another topic");
+  await f.publish(ordinary.worker, []);
+  await f.finish(ordinary.worker);
+  expect(f.state().design?.publication).toEqual(source);
+  const confirmed = await f.startAt(f.head(f.id).leaf, submit);
+  expect(
+    await confirmed.worker.tool("cadence_plan", { ...plan(), checks: [] }),
+  ).toMatchObject({ refused: "invalid-plan" });
+  await f.publish(confirmed.worker, [f.answers.get("R")!]);
+  await f.publish(confirmed.worker, []);
+  await f.finish(confirmed.worker);
+  expect(
+    f.command.mock.calls.filter(([, , r]) => r.action === "research"),
+  ).toHaveLength(1);
+});
+
+it.each(["new path", "reused path"])(
+  "a design on the original file cannot be claimed or consumed by a copy (%s)",
+  async (where) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "R");
+    await f.design(a.worker);
+    await f.finish(a.worker);
+    const publication = f.state().design!.publication!;
+    const original = f.records.sessions.find(f.id)!.path;
+    const retained = join(f.root, "retained-A");
+    const copy =
+      where === "new path" ? join(dirname(original), "import.jsonl") : original;
+    const head = f.head(f.id).leaf;
+    const submit = () => {
+      const d = f.state().design!;
+      return f.coordinator(
+        f.id,
+        head,
+        designSummary(reviseDesign(d, d.answers, true)),
+        "design",
+      );
+    };
+    renameSync(original, retained);
+    copyFileSync(retained, copy);
+    expect(f.records.sessions.list().map((row) => row.path)).toEqual([copy]);
+    const b = await submit();
+    await f.publish(b.worker, []);
+    expect(f.state().design).toMatchObject({
+      publication,
+      investigations: [f.answers.get("R")],
+    });
+    await f.ask(b.worker, "B only");
+    await f.publish(b.worker, [f.answers.get("B only")!]);
+    await f.finish(b.worker);
+    renameSync(copy, join(f.root, "retained-B"));
+    renameSync(retained, original);
+    expect(f.records.sessions.list().map((row) => row.path)).toEqual([
+      original,
+    ]);
+    const back = await submit();
+    expect(
+      await back.worker.tool("cadence_plan", { ...plan(), checks: [] }),
+    ).toMatchObject({ refused: "invalid-plan" });
+    await f.publish(back.worker, [f.answers.get("R")!]);
+    await f.publish(back.worker, []);
+    await f.finish(back.worker);
+  },
+);
+
+it("an import recycling a deleted inode cannot submit the browser design's evidence", async () => {
+  const identify = identity.sessionFileSource;
+  let birthtimeNs = 1000n;
+  const stat = vi
+    .spyOn(identity, "sessionFileSource")
+    .mockImplementation((path) =>
+      identify(path, { dev: 1n, ino: 2n, birthtimeNs }),
+    );
+  try {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "R");
+    await f.design(a.worker);
+    await f.finish(a.worker);
+    const publication = f.state().design!.publication!;
+    expect(publication.source).toBeTruthy();
+    const head = f.head(f.id).leaf;
+    const file = f.records.sessions.find(f.id)!.path;
+    const bytes = readFileSync(file);
+    unlinkSync(file);
+    writeFileSync(file, bytes);
+    birthtimeNs++;
+    expect(f.head(f.id).leaf).toEqual(head);
+    const b = await f.startAt(head, "use your recommendations");
+    await f.publish(b.worker, []);
+    expect(f.state().design).toMatchObject({
+      publication,
+      investigations: [f.answers.get("R")],
+    });
+    await f.finish(b.worker);
+  } finally {
+    stat.mockRestore();
+  }
+});
+
+it("pins the accepted file before the submitting worker's first tool call", async () => {
+  const f = coordinatorFixture();
+  const a = await f.startAt(null);
+  await f.ask(a.worker, "R");
+  await f.design(a.worker);
+  await f.finish(a.worker);
+  const b = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+  const file = f.records.sessions.find(f.id)!.path;
+  const retained = join(f.root, "retained");
+  renameSync(file, retained);
+  copyFileSync(retained, file); // Includes B's delivered submission.
+  await f.ask(b.worker, "unbound");
+  await f.publish(b.worker, []);
+  expect(f.state().design?.investigations).toEqual([f.answers.get("R")]);
+  await f.finish(b.worker);
+});
+
+it.each(["session and entry", "no publication"])(
+  "a legacy design with %s stays readable but cannot hand off research",
+  async (legacy) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    await f.ask(a.worker, "R");
+    await f.design(a.worker);
+    await f.finish(a.worker);
+    const path = f.workbench.cadence.records.path(f.id);
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    if (legacy === "no publication") delete record.state.design.publication;
+    else delete record.state.design.publication.source;
+    writeFileSync(path, JSON.stringify(record));
+    const b = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+    expect(f.state().design).toMatchObject({
+      id: record.state.design.id,
+      submitted: true,
+    });
+    await f.publish(b.worker, []);
+    expect(f.state().design?.investigations).toEqual([f.answers.get("R")]);
+    await f.finish(b.worker);
+  },
+);
+
+it.each([
+  "original",
+  "copy",
+  "sibling",
+  "error",
+  "duplicate",
+  "error and success",
+])(
+  "a design settlement read gap is resolved only by its original successful result (%s)",
+  async (scenario) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    const steer = f.input(a, "steer", "B", { coordinator: true });
+    const at = a.worker.turn(steer, "B", a.commandId);
+    await f.ask(a.worker, "R");
+    const result = await a.worker.tool(
+      "cadence_design",
+      { questions: designQuestionsFixture },
+      false,
+    );
+    a.worker.designResult(
+      result,
+      scenario === "error" || scenario === "error and success",
+    );
+    if (scenario === "duplicate" || scenario === "error and success")
+      a.worker.designResult(result);
+    const file = f.records.sessions.find(f.id)!.path;
+    const retained = join(f.root, "held");
+    renameSync(file, retained);
+    await f.finish(a.worker);
+    if (scenario === "copy") copyFileSync(retained, file);
+    else renameSync(retained, file);
+    const head =
+      scenario === "sibling" ? a.worker.branchFrom(at) : f.head(f.id).leaf;
+    const confirm = await f.startAt(head, "use your recommendations");
+    await f.publish(
+      confirm.worker,
+      scenario === "original" ? [f.answers.get("R")!] : [],
+    );
+    await f.finish(confirm.worker);
+    if (scenario === "copy") {
+      renameSync(retained, file);
+      const original = await f.startAt(
+        f.head(f.id).leaf,
+        "use your recommendations",
+      );
+      await f.publish(original.worker, [f.answers.get("R")!]);
+      await f.finish(original.worker);
+    }
+    expect(f.join).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not attest a copied tool result when the file changes before settlement", async () => {
+  const f = coordinatorFixture();
+  const a = await f.startAt(null);
+  await f.ask(a.worker, "R");
+  await f.design(a.worker);
+  const original = f.records.sessions.find(f.id)!.path;
+  const retained = join(f.root, "retained-A");
+  renameSync(original, retained);
+  copyFileSync(retained, original);
+  await f.finish(a.worker);
+  expect(f.state().design!.publication).toBeUndefined();
+  const confirm = await f.startAt(
+    f.head(f.id).leaf,
+    "use your recommendations",
+  );
+  await f.publish(confirm.worker, []);
+  await f.finish(confirm.worker);
 });
 
 it("plan approval binds the run of the newest message: a coordinator turn takes messages and stays the approvable head once all of it settled", async () => {

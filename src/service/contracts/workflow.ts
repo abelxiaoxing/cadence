@@ -312,6 +312,8 @@ export interface WorkflowStep {
   runtime?: { sdkVersion: string; workerHash: string };
   id: string;
   childRunId?: string;
+  /** Owner-recorded answer (the original observation on a cache hit), not a worker identity. */
+  investigation?: string;
   kind:
     | "research"
     | "planning"
@@ -517,6 +519,21 @@ const INVESTIGATION =
  * kept. Null when the text is neither. */
 export function investigationId(reference: string): string | null {
   return INVESTIGATION.exec(reference)?.[1] ?? null;
+}
+/** The caller supplies only its own research batches, in request order. Put
+ * retries back in question order; never infer an answer from a legacy step. */
+export function recordedInvestigations(runs: readonly WorkflowRun[]): string[] {
+  const ids = new Set<string>();
+  for (const run of runs) {
+    const answers = run.steps.flatMap((s) => {
+      if (s.kind !== "research" || !s.investigation) return [];
+      const question = /^research-([0-9]+)-/u.exec(s.id);
+      return [{ question: Number(question?.[1] ?? 0), id: s.investigation }];
+    });
+    for (const answer of answers.sort((a, b) => a.question - b.question))
+      ids.add(answer.id);
+  }
+  return [...ids];
 }
 /** Clip by UTF-16 units without leaving a lone surrogate (unencodable on the wire). */
 export function clipUnits(value: string, units: number): string {
@@ -1188,7 +1205,10 @@ export function decodeWorkflowPlan(
  * takes its empty value when left out, and the agreement is the current
  * version. The result is decoded as a new agreement, so everything that cannot
  * be accepted, an unknown field included, is refused by name. */
-export function workflowPlanInput(v: unknown): WorkflowPlan {
+export function workflowPlanInput(
+  v: unknown,
+  handoff: { design?: readonly string[]; current?: readonly string[] } = {},
+): WorkflowPlan {
   if (v === null || typeof v !== "object" || Array.isArray(v))
     return issue("plan", "must be an object");
   const completed = (
@@ -1205,7 +1225,7 @@ export function workflowPlanInput(v: unknown): WorkflowPlan {
     version: CURRENT_WORKFLOW_PLAN_VERSION,
     decisions: "",
     assumptions: "",
-    investigations: [],
+    investigations: [...(handoff.design ?? []), ...(handoff.current ?? [])],
     areas: [],
     documents: [],
     policy: {},
@@ -1978,7 +1998,13 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         ...(Object.hasOwn(v ?? {}, "timing") ? ["timing"] : []),
         ...(Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []),
         ...(linked ? ["childRunId"] : []),
+        ...(Object.hasOwn(v ?? {}, "investigation") ? ["investigation"] : []),
       ]);
+      if (
+        s.investigation !== undefined &&
+        (s.kind !== "research" || s.status !== "completed")
+      )
+        throw new ContractError("invalid");
       return {
         ...(s.timing === undefined
           ? {}
@@ -1996,6 +2022,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
             }),
         id: text(s.id, 160, true),
         ...(linked ? { childRunId: decodeId(s.childRunId) } : {}),
+        ...(s.investigation === undefined
+          ? {}
+          : { investigation: decodeId(s.investigation) }),
         kind: oneOf(s.kind, [
           "research",
           "planning",

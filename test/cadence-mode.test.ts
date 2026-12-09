@@ -1,7 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import fs, {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  SessionManager,
+  type SessionShutdownEvent,
+  type SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   CADENCE_MODE_ENTRY,
@@ -12,6 +26,8 @@ import {
   restoreCadenceMode,
   transcriptText,
 } from "../src/cadence-mode.ts";
+import * as identity from "../src/conversation-identity.ts";
+import { ServiceCoordination } from "../src/service/coordination.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 
@@ -65,7 +81,10 @@ const refusal = (code: string, effect: string) => ({
   kind: "error",
   error: { code, effect, recovery: "operator" },
 });
-function host(entries: any[] = []) {
+function host(
+  entries: any[] = [],
+  earlierMessageEnd?: (event: any) => unknown,
+) {
   const root = mkdtempSync(join(tmpdir(), "cadence-mode-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
   // Private state lives outside the project, as the owner requires.
@@ -114,6 +133,7 @@ function host(entries: any[] = []) {
     plan: plan(),
   };
   const effects: string[] = [];
+  const redact = vi.fn((p: ReturnType<typeof plan>) => p);
   /** Run IDs the owner knows; others read as unavailable. */
   const known = new Set<string>();
   const live = new Set<string>();
@@ -151,10 +171,11 @@ function host(entries: any[] = []) {
       if (c.request.action === "propose") {
         proposal.id = c.commandId;
         proposal.model = c.request.model;
+        proposal.plan = redact(structuredClone(c.request.plan));
       }
       const r =
         c.request.action === "propose"
-          ? { type: "proposal", proposal }
+          ? { type: "proposal", proposal: structuredClone(proposal) }
           : c.request.action === "prepare"
             ? {
                 type: "grant",
@@ -231,7 +252,13 @@ function host(entries: any[] = []) {
       active = v;
     },
     appendEntry: (customType: string, data: any) =>
-      entries.push({ type: "custom", customType, data: structuredClone(data) }),
+      entries.push({
+        id: randomUUID().slice(0, 8),
+        parentId: entries.at(-1)?.id ?? null,
+        type: "custom",
+        customType,
+        data: structuredClone(data),
+      }),
     sendMessage: (m: any) => messages.push(m),
     sendUserMessage: (text: string) => user.push(text),
     exec: vi.fn(async () => ({
@@ -242,6 +269,7 @@ function host(entries: any[] = []) {
     })),
   };
   let idle = true;
+  const queued: string[] = [];
   const sessionId = randomUUID();
   const ctx: any = {
     cwd: root,
@@ -251,8 +279,15 @@ function host(entries: any[] = []) {
     thinkingLevel: "off",
     isIdle: () => idle,
     isProjectTrusted: () => true,
-    hasPendingMessages: () => false,
-    sessionManager: { getBranch: () => entries, getSessionId: () => sessionId },
+    hasPendingMessages: () => queued.length > 0,
+    sessionManager: {
+      getBranch: () => entries,
+      getLeafId: () => entries.at(-1)?.id ?? null,
+      getLeafEntry: () => entries.at(-1),
+      getEntry: (id: string) => entries.find((entry) => entry.id === id),
+      getSessionId: () => sessionId,
+      getSessionFile: () => undefined,
+    },
     ui: {
       onTerminalInput: (f: any) => {
         raw.add(f);
@@ -265,10 +300,20 @@ function host(entries: any[] = []) {
       select: vi.fn(async () => undefined),
     },
   };
+  if (earlierMessageEnd) pi.on("message_end", earlierMessageEnd);
   registerCadenceMode(pi);
   const emit = async (name: string, event: any = {}) => {
     const result = [];
-    for (const h of handlers.get(name) ?? []) result.push(await h(event, ctx));
+    let current = event;
+    for (const h of handlers.get(name) ?? []) {
+      const value = await h(current, ctx);
+      result.push(value);
+      if (name === "message_end" && value?.message)
+        current = { ...event, message: value.message };
+    }
+    // AgentSession applies the runner's final replacement to the original
+    // object, then passes that original to SessionManager.appendMessage.
+    if (current !== event) Object.assign(event.message, current.message);
     return result;
   };
   const enter = (text: string) => {
@@ -281,6 +326,22 @@ function host(entries: any[] = []) {
     await emit("session_start");
     enter("/cadence");
     await commands.get("cadence").handler("", ctx);
+  };
+  const startUser = async (text: string, source = "interactive") => {
+    if (source === "interactive") enter(text);
+    await emit("input", { text, source });
+    await emit("before_agent_start", {
+      messageType: "user",
+      prompt: text,
+      systemPrompt: "BASE",
+    });
+    const message = {
+      role: "user" as const,
+      content: text,
+      timestamp: Date.now(),
+    };
+    await emit("message_start", { message });
+    return message;
   };
   return {
     root,
@@ -299,6 +360,44 @@ function host(entries: any[] = []) {
     refuse,
     emit,
     enter,
+    async followUp(text: string) {
+      await emit("input", {
+        source: "interactive",
+        text,
+        streamingBehavior: "followUp",
+      });
+      queued.push(text);
+    },
+    withdrawFollowUp: () => queued.shift(),
+    async deliverFollowUp() {
+      const text = queued.shift();
+      if (!text) throw Error("no pending follow-up");
+      const message = {
+        role: "user" as const,
+        content: text,
+        timestamp: Date.now(),
+      };
+      await emit("message_start", { message });
+      return message;
+    },
+    async reopen(
+      shutdown: SessionShutdownEvent["reason"],
+      start: SessionStartEvent["reason"],
+      between?: () => void,
+    ) {
+      await emit("session_shutdown", { reason: shutdown });
+      between?.();
+      handlers.clear();
+      tools.clear();
+      commands.clear();
+      registerCadenceMode(pi);
+      await emit("session_start", { reason: start });
+    },
+    startUser,
+    async send(text: string, source = "interactive") {
+      await startUser(text, source);
+    },
+    redact,
     call,
     start,
     raw: () => [...raw],
@@ -312,6 +411,100 @@ function host(entries: any[] = []) {
     proposal,
     run,
     last: () => entries.at(-1)?.data,
+  };
+}
+/** Use Pi's real append parent and reopen leaf, with independent views of one file. */
+function fileHost(
+  newSession = false,
+  earlierMessageEnd?: (event: any) => unknown,
+) {
+  const h = host([], earlierMessageEnd);
+  const dir = mkdtempSync(join(tmpdir(), "cadence-pi-sessions-"));
+  let manager = SessionManager.create(h.root, dir);
+  if (!newSession)
+    manager.appendMessage({
+      role: "user",
+      content: "hello",
+      timestamp: Date.now(),
+    });
+  const file = manager.getSessionFile()!;
+  const assistant = (
+    text: string,
+  ): Parameters<SessionManager["appendMessage"]>[0] => {
+    const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    return {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      api: "openai-completions",
+      provider: "fixture",
+      model: "fixed",
+      stopReason: "stop",
+      timestamp: Date.now(),
+      usage: { ...tokens, totalTokens: 0, cost: { ...tokens, total: 0 } },
+    };
+  };
+  h.ctx.sessionManager = manager;
+  h.pi.appendEntry = (type: string, data: unknown) =>
+    manager.appendCustomEntry(type, structuredClone(data));
+  const finishUser = async (
+    message: Awaited<ReturnType<typeof h.startUser>>,
+    beforeAppend?: () => void,
+  ) => {
+    await h.emit("message_end", { message });
+    beforeAppend?.();
+    manager.appendMessage(message);
+    return message;
+  };
+  return {
+    ...h,
+    file,
+    get manager() {
+      return manager;
+    },
+    open: (path = file) => SessionManager.open(path, dir, h.root),
+    finishUser,
+    async deliverFollowUp() {
+      return finishUser(await h.deliverFollowUp());
+    },
+    async send(text: string, source = "interactive") {
+      const user = await finishUser(await h.startUser(text, source));
+      await h.emit("context", { messages: [user] });
+    },
+    async deliverUser(text: string, beforeAppend?: () => void) {
+      return finishUser(await h.startUser(text), beforeAppend);
+    },
+    replaceFile() {
+      const retained = join(dir, "original.jsonl");
+      renameSync(file, retained);
+      copyFileSync(retained, file);
+      return () => renameSync(retained, file);
+    },
+    async navigate(newLeafId: string) {
+      const oldLeafId = manager.getLeafId();
+      await h.emit("session_before_tree");
+      manager.branch(newLeafId); // /tree without a generated summary.
+      await h.emit("session_tree", { oldLeafId, newLeafId });
+    },
+    reply(text = "Please review the choices.") {
+      return manager.appendMessage(assistant(text));
+    },
+    async deliverReply() {
+      const message = assistant("Calling the tool.");
+      await h.emit("message_end", { message });
+      return manager.appendMessage(message);
+    },
+    use(view: SessionManager) {
+      manager = view;
+      h.ctx.sessionManager = view;
+    },
+    last: () => {
+      const saved = manager
+        .getBranch()
+        .findLast(
+          (e) => e.type === "custom" && e.customType === CADENCE_MODE_ENTRY,
+        );
+      return saved?.type === "custom" ? (saved.data as any) : undefined;
+    },
   };
 }
 /** The user picks `choice` with a typed Enter after the dialog settled. */
@@ -500,6 +693,24 @@ it("an aborted signal while the cancel confirm is open sends no cancel request",
     expect(c.request.action).not.toBe("cancel");
   await h.emit("session_shutdown");
 });
+it("a navigation picker retires terminal consent even when the send stays live", async () => {
+  const h = host();
+  await h.start();
+  await h.call("cadence_plan", plan());
+  const command = injected.client.workbenchCommand.getMockImplementation();
+  injected.client.workbenchCommand.mockImplementationOnce(
+    async (c: unknown) => {
+      const grant = await command(c);
+      await h.emit("session_before_switch");
+      return grant;
+    },
+  );
+  typedChoice(h, "Start this exact plan");
+  await expect(h.call("cadence_start")).rejects.toThrow("stale");
+  expect(h.effects).toEqual(["propose", "prepare"]);
+  await h.emit("session_shutdown");
+});
+
 it("a lost execution reply retains the attempted ID and consumes the proposal rather than replaying Start", async () => {
   const h = host();
   await h.start();
@@ -581,7 +792,10 @@ it("a plan is shown through its own tool result, never injected mid-tool; owner 
   const h = host();
   await h.start();
   const before = h.messages.length;
-  h.proposal.plan = { ...plan(), design: "Use [redacted] here." };
+  h.redact.mockImplementationOnce((p) => ({
+    ...p,
+    design: "Use [redacted] here.",
+  }));
   const out = await h.call("cadence_plan", plan());
   expect(h.messages).toHaveLength(before);
   expect(out.details.plan).toContain("[redacted]");
@@ -1262,6 +1476,1444 @@ it("native sessions own their model scope; tree navigation keeps it but a fork c
   await h.emit("session_shutdown");
 });
 
+const omittedPlan = () => {
+  const { investigations: _omit, ...agreement } = plan();
+  return agreement;
+};
+const batch = { questions: designQuestionsFixture };
+const submit = "Submit design (use recommendations for unanswered questions)";
+async function submitDesignCommand(
+  h: ReturnType<typeof host>,
+  beforeDelivery?: () => void,
+) {
+  // The command reattaches to the fixture owner, then Pi delivers its summary
+  // as extension input within the original sendUserMessage dispatch.
+  vi.spyOn(ServiceCoordination.prototype, "inspect").mockReturnValue({
+    status: "unavailable",
+    epoch: injected.epoch,
+  });
+  let delivered: Promise<void> | undefined;
+  h.pi.sendUserMessage = (text: string) => {
+    h.user.push(text);
+    delivered = Promise.resolve().then(() => {
+      beforeDelivery?.();
+      return h.send(text, "extension");
+    });
+  };
+  h.ctx.ui.select.mockResolvedValueOnce(submit);
+  h.enter("/cadence design");
+  await h.commands.get("cadence").handler("design", h.ctx);
+  expect(delivered).toBeDefined();
+  await delivered;
+}
+function research(h: ReturnType<typeof host>, ...answers: (string | null)[]) {
+  h.run.steps = answers.map((answer, i) => ({
+    kind: "research",
+    id: `research-${i + 1}-${randomUUID()}`,
+    childRunId: randomUUID(),
+    status: answer ? "completed" : "failed",
+    text: "preview is not evidence",
+    exitCode: answer ? 0 : 1,
+    truncated: false,
+    ...(answer ? { investigation: answer } : {}),
+  }));
+  return h.call("cadence_research", {
+    goal: "goal",
+    questions: answers.map((_, i) => `q${i}`),
+  });
+}
+
+it("publishes the whole native agreement with this send's recorded answers, without approval or copied IDs", async () => {
+  const h = host();
+  await h.start();
+  await h.send("investigate the goal");
+  const first = randomUUID(),
+    second = randomUUID();
+  await research(h, first, null);
+  await h.emit("turn_end");
+  await research(h, first, second);
+  const out = await h.call("cadence_plan", omittedPlan());
+  const expected = { ...plan(), investigations: [first, second] };
+  expect(
+    injected.client.workbenchCommand.mock.calls.at(-1)[0].request.plan,
+  ).toEqual(expected);
+  expect(h.proposal.plan).toEqual(expected);
+  expect(out.details.plan).toContain(`${first}\n${second}`);
+  expect(out.details.redacted).toBe(false);
+  expect(
+    (await h.call("cadence_status", { proposal: true })).content[0].text,
+  ).toContain(out.details.plan);
+  expect(h.effects).toEqual(["research", "research", "propose"]);
+  // Explicit low-level input still goes to the owner's exact validator as-is.
+  const other = first.slice(0, -1) + (first.endsWith("a") ? "b" : "a");
+  h.refuse.set("propose", refusal("invalid", "none"));
+  await expect(
+    h.call("cadence_plan", { ...plan(), investigations: [other] }),
+  ).rejects.toThrow("invalid");
+  expect(
+    injected.client.workbenchCommand.mock.calls.at(-1)[0].request.plan
+      .investigations,
+  ).toEqual([other]);
+  expect(
+    (await h.call("cadence_status", { proposal: true })).content[0].text,
+  ).toContain(out.details.plan);
+  await h.call("cadence_plan", plan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  await h.emit("agent_settled");
+  await h.send("another goal");
+  await research(h, null);
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  await h.emit("session_shutdown");
+});
+
+it("a native design keeps the recorded answers from multiple full research batches until plan validation", async () => {
+  const h = fileHost();
+  await h.start();
+  await h.send("research for the design");
+  const ids = Array.from({ length: 33 }, () => randomUUID());
+  await research(h, ...ids.slice(0, 17));
+  await research(h, ...ids.slice(17));
+  await h.call("cadence_design", batch);
+  const card = h.last().design.id;
+  await h.reopen("quit", "startup", () => h.use(h.open()));
+  await h.send("use your recommendations");
+  expect(h.last().design).toMatchObject({
+    id: card,
+    submitted: true,
+    investigations: ids,
+  });
+  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    "investigations: has 33 entries",
+  );
+  expect(h.last().design.investigations).toEqual(ids);
+  await h.emit("session_shutdown");
+});
+
+it.each(["command", "recommendations", "tool"])(
+  "carries research through %s design submission; a refused publication does not consume it",
+  async (path) => {
+    const h = host();
+    await h.start();
+    await h.send("research for the design");
+    const original = randomUUID(),
+      additional = randomUUID();
+    await research(h, original);
+    if (path === "tool") h.ctx.ui.select.mockResolvedValueOnce(submit);
+    await h.call("cadence_design", batch);
+    const saved = h.last().design;
+    expect(saved.investigations).toEqual([original]);
+    if (path !== "tool") {
+      await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+        "Design choices are open",
+      );
+      await h.emit("agent_settled");
+      if (path === "command") {
+        await submitDesignCommand(h);
+        expect(h.user).toHaveLength(1);
+      } else await h.send("use your recommendations");
+    }
+    expect(h.last().design.submitted).toBe(true);
+    await h.call("cadence_status", { design: true });
+    if (path === "command") await research(h, additional);
+    h.refuse.set("propose", refusal("invalid", "none"));
+    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+      "invalid",
+    );
+    expect(h.last().design.investigations).toEqual([original]);
+    const expected = path === "command" ? [original, additional] : [original];
+    const out = await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(expected);
+    expect(out.details.plan).toContain(expected.join("\n"));
+    expect(h.last().design).toMatchObject({ id: saved.id, submitted: true });
+    expect(h.last().design.investigations).toBeUndefined();
+    expect(h.effects).not.toContain("prepare");
+    expect(h.effects.filter((v) => v === "research")).toHaveLength(
+      expected.length,
+    );
+    await h.emit("agent_settled");
+    await h.send("use your recommendations");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("an old submitted design, its exact summary and an extension input are not confirmations", async () => {
+  const h = host();
+  await h.start();
+  await h.send("goal");
+  await research(h, randomUUID());
+  h.ctx.ui.select.mockResolvedValueOnce(submit);
+  await h.call("cadence_design", batch);
+  const summary = (await h.call("cadence_status", { design: true })).content[0]
+    .text;
+  for (const source of ["interactive", "extension"]) {
+    await h.send(summary, source);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+  }
+  const old = h.last().design.id;
+  await h.call("cadence_design", batch);
+  expect(h.last().design.id).not.toBe(old);
+  await h.send("use your recommendations");
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  await h.emit("session_shutdown");
+});
+
+it.each(["tree", "fork"])(
+  "a %s can see the ancestor's draft but cannot submit its research handoff",
+  async (path) => {
+    const h = host();
+    await h.start();
+    await h.send("ancestor");
+    await research(h, randomUUID());
+    await h.call("cadence_design", batch);
+    const id = h.last().design.id;
+    if (path === "tree") {
+      await h.emit("session_before_tree");
+      await h.emit("session_tree");
+    } else {
+      await h.emit("session_before_fork");
+      const fork = randomUUID();
+      h.ctx.sessionManager.getSessionId = () => fork;
+      await h.emit("session_start", { reason: "fork" });
+    }
+    await h.send("use your recommendations");
+    expect(h.last().design).toMatchObject({ id, submitted: true });
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each([
+  "same leaf",
+  "different session",
+  "different leaf",
+  "tree then reload",
+])("reload restores only a current design checkpoint: %s", async (scenario) => {
+  const h = host();
+  await h.start();
+  await h.send("design a change");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  await h.emit("agent_settled");
+  if (scenario === "tree then reload") {
+    await h.reopen("reload", "reload");
+    await h.emit("session_before_tree");
+    await h.emit("session_tree");
+  }
+  await h.reopen("reload", "reload", () => {
+    if (scenario === "different session") {
+      const other = randomUUID();
+      h.ctx.sessionManager.getSessionId = () => other;
+    } else if (scenario === "different leaf") {
+      h.entries.push({
+        type: "branch_summary",
+        id: "deadbeef",
+        parentId: h.ctx.sessionManager.getLeafId(),
+      });
+    }
+  });
+  expect(h.effects).toEqual(["research"]);
+  await h.send("use your recommendations");
+  h.refuse.set("propose", refusal("invalid", "none"));
+  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    "invalid",
+  );
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual(
+    scenario === "same leaf" ? [id] : [],
+  );
+  expect(h.effects).toEqual(["research", "propose", "propose"]);
+  await h.emit("session_shutdown");
+});
+
+it.each(["startup", "resume", "reload"] as const)(
+  "%s at the saved leaf retains the unconsumed design, not its submission or approval",
+  async (reason) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("design a change");
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    const draft = h.last().design;
+    // The tool result advances Pi past the entry that saved the card.
+    h.manager.appendMessage({
+      role: "toolResult",
+      toolName: "cadence_design",
+      toolCallId: "call",
+      content: [{ type: "text", text: "Draft saved" }],
+      isError: false,
+      timestamp: Date.now(),
+    });
+    await h.emit("agent_settled");
+    const messages = [...h.messages];
+    if (reason === "resume") {
+      await h.emit("session_before_switch", { reason });
+      // /resume can open the same file before the outgoing runtime shuts down.
+      const opened = h.open();
+      await h.reopen(reason, reason, () => h.use(opened));
+    } else if (reason === "reload") {
+      await h.reopen(reason, reason); // Pi retains its in-memory view on reload.
+    } else {
+      // A rename after settlement advances the leaf before normal terminal quit.
+      h.manager.appendSessionInfo("design");
+      await h.reopen("quit", reason, () => h.use(h.open()));
+    }
+    expect(h.effects).toEqual(["research"]);
+    expect(h.messages).toEqual(messages);
+    expect(h.user).toEqual([]);
+    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+      "Design choices are open",
+    );
+    await h.send("use your recommendations");
+    expect(h.last().design).toMatchObject({ id: draft.id, submitted: true });
+    h.refuse.set("propose", refusal("invalid", "none"));
+    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+      "invalid",
+    );
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan).toEqual({ ...plan(), investigations: [id] });
+    expect(h.effects).toEqual(["research", "propose", "propose"]);
+    await h.reopen("quit", "startup", () => h.use(h.open()));
+    await h.send("use your recommendations");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["original file", "in memory", "submit on sibling"])(
+  "returning through /tree to the exact design reply restores its one-use handoff (%s)",
+  async (scenario) => {
+    const h = fileHost();
+    if (scenario === "in memory") h.use(SessionManager.inMemory(h.root));
+    await h.start();
+    await h.send("design A");
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    const draft = h.last().design;
+    const atDraft = h.manager.getLeafId()!;
+    const reply = h.reply();
+    await h.emit("agent_settled");
+    // Leave from a renamed session, then select the reply itself, not its name.
+    h.manager.appendLabelChange(reply, "design");
+    h.manager.appendSessionInfo("Review A");
+    await h.navigate(atDraft);
+    if (scenario === "in memory") await h.reopen("reload", "reload");
+    const confirm = async (expected: string[]) => {
+      await h.send("use your recommendations");
+      expect(h.last().design).toMatchObject({
+        id: draft.id,
+        revision: draft.revision + 1,
+      });
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual(expected);
+      await h.emit("agent_settled");
+    };
+    if (scenario === "submit on sibling" || scenario === "in memory")
+      await confirm([]);
+    await h.navigate(reply);
+    await confirm([id]);
+    await h.navigate(reply);
+    await confirm([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each([
+  "discussion",
+  "queued discussion",
+  "thinking level",
+  "after-turn annotation",
+  "reopened discussion",
+])(
+  "returning to the original design reply after %s retains its answers once",
+  async (after) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("design A");
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    const reply = h.reply();
+    if (after === "after-turn annotation") {
+      await h.emit("turn_end", {
+        messageEntryId: reply,
+        toolResultEntryIds: [],
+      });
+      h.manager.appendCustomEntry("fixture-annotation", {});
+    }
+    if (after !== "queued discussion") await h.emit("agent_settled");
+    if (after === "thinking level") h.manager.appendThinkingLevelChange("high");
+    else if (after !== "after-turn annotation") {
+      const clarification = "Explain the recommendation";
+      if (after === "queued discussion") {
+        await h.followUp(clarification);
+        await h.deliverFollowUp();
+      } else await h.send(clarification);
+      h.reply("The recommended option meets the acceptance criteria.");
+      await h.emit("agent_settled");
+    }
+    if (after === "reopened discussion")
+      await h.reopen("quit", "startup", () => h.use(h.open()));
+    await h.navigate(reply);
+    await h.send("use your recommendations");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.navigate(reply);
+    await h.send("use your recommendations");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["original", "replaced", "reload"])(
+  "a live persistent manager without file birth time keeps only the original design reply (%s)",
+  async (scenario) => {
+    const identify = identity.sessionFileSource;
+    vi.spyOn(identity, "sessionFileSource").mockImplementation((path, st) =>
+      identify(path, { ...st, birthtimeNs: 0n }),
+    );
+    const h = fileHost();
+    await h.start();
+    await h.send("design A");
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    const fork = h.manager.getLeafId()!;
+    const reply = h.reply();
+    await h.emit("agent_settled");
+    h.manager.appendLabelChange(reply, "A");
+    await h.navigate(fork);
+    h.reply(); // A distinct assistant reply descending from the same draft.
+    const sibling = h.manager.appendLabelChange(reply, "also marked from here");
+    await h.navigate(sibling);
+    const publish = async (expected: string[]) => {
+      await h.send("use your recommendations");
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual(expected);
+      await h.emit("agent_settled");
+    };
+    await publish([]); // The label's target is not its position.
+    if (scenario === "reload") await h.reopen("reload", "reload");
+    if (scenario === "replaced") {
+      const original = join(h.root, "retained");
+      renameSync(h.file, original);
+      copyFileSync(original, h.file);
+      await h.navigate(reply);
+      await publish([]);
+      renameSync(original, h.file);
+    }
+    await h.navigate(reply);
+    await publish([id]);
+    await h.navigate(reply);
+    await publish([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("two branches of an in-memory session keep independent one-use design positions", async () => {
+  const h = fileHost();
+  h.use(SessionManager.inMemory(h.root));
+  await h.start();
+  const fork = h.manager.getLeafId()!;
+  const design = async (goal: string) => {
+    await h.send(goal);
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    const draft = h.last().design.id;
+    const reply = h.reply();
+    await h.emit("agent_settled");
+    return { id, draft, reply };
+  };
+  const a = await design("A");
+  await h.navigate(fork);
+  const b = await design("B");
+  for (const [branch, expected] of [
+    [a, [a.id]],
+    [b, [b.id]],
+    [a, []],
+    [b, []],
+  ] as const) {
+    await h.navigate(branch.reply);
+    await h.send("use your recommendations");
+    expect(h.last().design.id).toBe(branch.draft);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(expected);
+    await h.emit("agent_settled");
+  }
+  await h.emit("session_shutdown");
+});
+
+it("a session renamed after quit still submits the bookmarked design", async () => {
+  const h = fileHost();
+  await h.start();
+  await h.send("design A");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  const draft = h.last().design;
+  await h.emit("agent_settled");
+  const saved = h.manager.getLeafId();
+  await h.reopen("quit", "startup", () => {
+    const web = h.open();
+    expect(web.getLeafId()).toBe(saved);
+    web.appendSessionInfo("Review");
+    const renamed = web.appendSessionInfo("Final name");
+    h.use(h.open());
+    expect(h.manager.getLeafId()).toBe(renamed);
+  });
+  await h.send("use your recommendations");
+  expect(h.last().design.id).toBe(draft.id);
+  h.refuse.set("propose", refusal("invalid", "none"));
+  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    "invalid",
+  );
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([id]);
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  await h.emit("session_shutdown");
+});
+
+it("witnesses Pi's first exclusive create, not a later copy or an unrelated open", async () => {
+  const h = fileHost(true);
+  const message = {
+    role: "user" as const,
+    content: "first",
+    timestamp: Date.now(),
+  };
+  const opened = fs.openSync;
+  const accept = vi.fn();
+  const stop = identity.witnessFirstAppend(h.manager, message, accept);
+  try {
+    fs.closeSync(fs.openSync(h.file, "wx")); // Not this manager's append.
+    await Promise.resolve();
+    expect(accept).not.toHaveBeenCalled();
+    unlinkSync(h.file);
+    const id = h.manager.appendMessage(message);
+    h.replaceFile(); // Before any context, subsequent read, or microtask.
+    await Promise.resolve();
+    const original = join(h.file, "..", "original.jsonl");
+    const st = statSync(original, { bigint: true });
+    const location = fs.realpathSync(h.file);
+    const key =
+      identity.sessionFileSource(location, st) ??
+      identity.liveFileKey(location, st);
+    expect(accept).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key }),
+      id,
+    );
+    expect(fs.openSync).toBe(opened);
+    accept.mock.calls[0][0].release?.();
+  } finally {
+    stop?.();
+  }
+});
+
+it("an unflushed delivery or a rolled-back Pi append cannot issue a witness or keep its hook", async () => {
+  const a = fileHost(true),
+    b = fileHost(true);
+  const before = fs.openSync;
+  const missing = {
+    role: "user" as const,
+    content: "not delivered",
+    timestamp: 1,
+  };
+  const failing = {
+    ...missing,
+    toJSON() {
+      throw Error("fixture write failed");
+    },
+  };
+  const accept = vi.fn();
+  const stopA = identity.witnessFirstAppend(a.manager, missing, accept);
+  const stopB = identity.witnessFirstAppend(b.manager, failing, accept);
+  try {
+    stopA?.();
+    expect(fs.openSync).not.toBe(before); // B still awaits its append.
+    a.manager.appendMessage(missing);
+    const previous = b.manager.getLeafId();
+    expect(() => b.manager.appendMessage(failing)).toThrow(
+      "fixture write failed",
+    );
+    expect(b.manager.getLeafId()).toBe(previous);
+    await Promise.resolve();
+    expect(accept).not.toHaveBeenCalled();
+    expect(fs.openSync).toBe(before);
+  } finally {
+    stopA?.();
+    stopB?.();
+  }
+});
+
+it("a generation-less writer acquires a separate read pin only on the still-open instance", () => {
+  const h = fileHost(true);
+  const writer = fs.openSync(h.file, "wx");
+  const identify = () => undefined;
+  try {
+    const opened = vi.spyOn(fs, "openSync");
+    const proof = identity.writerFileProof(h.file, writer, identify)!;
+    const pin = opened.mock.results.at(-1)!.value;
+    expect(pin).not.toBe(writer);
+    h.replaceFile();
+    expect(identity.writerFileProof(h.file, writer, identify)).toBeUndefined();
+    const rejected = opened.mock.results.at(-1)!.value;
+    expect(() => fs.fstatSync(rejected)).toThrow();
+    expect(fs.fstatSync(pin).ino).toEqual(fs.fstatSync(writer).ino);
+    proof.release!();
+    expect(() => fs.fstatSync(pin)).toThrow();
+  } finally {
+    fs.closeSync(writer);
+  }
+});
+
+it.each(["agent_settled", "session_shutdown"])(
+  "an undelivered first append drops the native hook on %s",
+  async (end) => {
+    const h = fileHost(true);
+    await h.start();
+    const original = fs.openSync;
+    const message = await h.startUser("not persisted");
+    await h.emit("message_end", { message });
+    expect(fs.openSync).not.toBe(original);
+    await h.emit(end, { reason: "reload" });
+    expect(fs.openSync).toBe(original);
+    if (end !== "session_shutdown") await h.emit("session_shutdown");
+  },
+);
+
+it("binds a new persistent session when Pi materializes its first delivered message", async () => {
+  const h = fileHost(true);
+  await h.start();
+  const user = await h.deliverUser("first send");
+  await h.emit("context", { messages: [user] });
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  await h.emit("agent_settled");
+  await h.reopen("quit", "startup", () => h.use(h.open()));
+  await h.send("use your recommendations");
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([id]);
+  await h.emit("session_shutdown");
+});
+
+it("a prior message_end extension can replace the user message before Pi's first append", async () => {
+  const replace = vi.fn(({ message }) => ({ message: { ...message } }));
+  const h = fileHost(true, replace);
+  await h.start();
+  for (const goal of ["first", "next"]) {
+    await h.send(goal);
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.emit("agent_settled");
+  }
+  expect(replace).toHaveBeenCalledTimes(2);
+  await h.emit("session_shutdown");
+});
+
+it("an extension-replaced submission can consume the design only if Pi delivers the submission", async () => {
+  let redirect = false;
+  const h = fileHost(false, ({ message }) => ({
+    message: {
+      ...message,
+      content: redirect ? "different goal" : message.content,
+    },
+  }));
+  await h.start();
+  await h.send("design A");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  await h.emit("agent_settled");
+  for (const expected of [[], [id]]) {
+    redirect = expected.length === 0;
+    await h.send("use your recommendations");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(expected);
+    await h.emit("agent_settled");
+  }
+  await h.emit("session_shutdown");
+});
+
+it.each([false, true])(
+  "an idle custom trigger binds only on the file that received it (append on copy: %s)",
+  async (onCopy) => {
+    const h = fileHost();
+    await h.start();
+    await h.emit("agent_start");
+    const message = {
+      role: "custom",
+      customType: "fixture-goal",
+      content: "A".repeat(9000),
+      display: false,
+      timestamp: Date.now(),
+    };
+    await h.emit("message_start", { message });
+    await h.emit("message_end", { message });
+    const restore = onCopy ? h.replaceFile() : undefined;
+    h.manager.appendCustomMessageEntry(
+      message.customType,
+      message.content,
+      message.display,
+    );
+    restore?.();
+    await h.emit("context", { messages: [message] });
+    await h.deliverReply();
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(onCopy ? [] : [id]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["copy at message_end", "copy only during append"])(
+  "a confirmation written away from its original file cannot consume the design (%s)",
+  async (when) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("design A");
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    await h.emit("agent_settled");
+    const prompt = "use your recommendations";
+    const deliverOnCopy = async (text: string) => {
+      const user = await h.startUser(text);
+      let restore!: () => void;
+      const replace = () => {
+        restore = h.replaceFile();
+      };
+      if (when === "copy at message_end") replace();
+      await h.finishUser(
+        user,
+        when === "copy only during append" ? replace : undefined,
+      );
+      const entry = h.manager.getLeafId()!;
+      expect(h.open().getEntry(entry)).toMatchObject({ message: user });
+      if (when === "copy only during append") restore();
+      await h.emit("context", { messages: [user] });
+      if (when === "copy at message_end") restore();
+      expect(h.open().getEntry(entry)).toBeUndefined();
+    };
+    await deliverOnCopy(prompt);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("agent_settled");
+    await h.send(prompt);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("agent_settled");
+    await deliverOnCopy("a new goal");
+    await research(h, randomUUID());
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.call("cadence_design", batch);
+    expect(h.last().design.investigations).toBeUndefined();
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["copy before context", "missing at context"])(
+  "a new session never adopts a copy at its first read or strands the next Send (%s)",
+  async (scenario) => {
+    const h = fileHost(true);
+    await h.start();
+    const first = await h.deliverUser("first goal");
+    const retained = join(h.root, "retained");
+    renameSync(h.file, retained);
+    if (scenario === "copy before context") copyFileSync(retained, h.file);
+    await h.emit("context", { messages: [first] });
+    if (scenario === "copy before context") {
+      await h.emit("message_start", { message: { role: "assistant" } });
+      await research(h, randomUUID());
+      await h.call("cadence_plan", omittedPlan());
+      expect.soft(h.proposal.plan.investigations).toEqual([]);
+      h.ctx.ui.select.mockResolvedValueOnce(submit);
+      await h.call("cadence_design", batch);
+      expect.soft(h.last().design.investigations).toBeUndefined();
+    }
+    renameSync(retained, h.file);
+    if (scenario === "copy before context") {
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual([]);
+    } else {
+      const answer = randomUUID();
+      await research(h, answer);
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual([answer]);
+      expect(h.effects).toEqual(["research", "propose"]);
+    }
+    await h.emit("agent_settled");
+
+    const second = await h.deliverUser("another goal");
+    await h.emit("context", { messages: [second] });
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("an existing file can verify the appended design submission after a context read gap", async () => {
+  const h = fileHost();
+  await h.start();
+  await h.send("design A");
+  const design = randomUUID();
+  await research(h, design);
+  await h.call("cadence_design", batch);
+  await h.emit("agent_settled");
+  const confirmation = await h.deliverUser("use your recommendations");
+  const restore = h.replaceFile();
+  await h.emit("context", { messages: [confirmation] });
+  restore();
+  const current = randomUUID();
+  await research(h, current);
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([design, current]);
+  await h.emit("session_shutdown");
+});
+
+it.each(["context", "assistant start", "custom tool start", "reload on copy"])(
+  "a new session keeps its first file across a temporary replacement (%s)",
+  async (boundary) => {
+    const h = fileHost(true);
+    await h.start();
+    if (boundary === "custom tool start") {
+      // No user message: only the first assistant append creates this file.
+      await h.emit("agent_start");
+      await h.emit("context", { messages: [] });
+      await h.emit("message_start", { message: { role: "assistant" } });
+      await h.deliverReply();
+      await h.emit("tool_execution_start", { toolName: "cadence_research" });
+    } else {
+      const user = await h.deliverUser("first send");
+      if (boundary === "context") await h.emit("context", { messages: [user] });
+      else await h.emit("message_start", { message: { role: "assistant" } });
+    }
+    const restore = h.replaceFile();
+    if (boundary === "reload on copy") {
+      await h.reopen("reload", "reload");
+      await h.deliverUser("send on the copy");
+    }
+    if (boundary === "context")
+      await h.emit("message_start", { message: { role: "assistant" } });
+    if (boundary !== "custom tool start")
+      await h.emit("tool_execution_start", { toolName: "cadence_research" });
+    await research(h, randomUUID());
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    h.ctx.ui.select.mockResolvedValueOnce(submit);
+    await h.call("cadence_design", batch);
+    expect(h.last().design.investigations).toBeUndefined();
+    await h.emit("agent_settled");
+
+    restore(); // Same manager, new delivery on its original file.
+    const user = await h.deliverUser("another goal");
+    await h.emit("context", { messages: [user] });
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("a file occupying a fresh session's path at delivery cannot claim that Send", async () => {
+  const h = fileHost(true);
+  await h.start();
+  writeFileSync(h.file, "not Pi's first append");
+  const user = await h.deliverUser("first send", () => unlinkSync(h.file));
+  await h.emit("context", { messages: [user] });
+  await research(h, randomUUID());
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  await h.emit("agent_settled");
+  await h.deliverUser("new send");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([id]);
+  await h.emit("session_shutdown");
+});
+
+it.each(["sibling", "unbound entry", "legacy checkpoint"])(
+  "reopening a %s restores design choices without borrowing their investigations",
+  async (scenario) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("design a change");
+    await research(h, randomUUID());
+    await h.call("cadence_design", batch);
+    const draft = h.last().design;
+    const atDraft = h.open();
+    const saved = h.last();
+    h.reply(); // The unbound entry precedes the reply, not just its display name.
+    h.manager.appendSessionInfo("Review");
+    await h.emit("agent_settled");
+    await h.reopen("quit", "startup", () => {
+      if (scenario === "legacy checkpoint")
+        atDraft.appendCustomEntry(CADENCE_MODE_ENTRY, {
+          ...saved,
+          reload: {
+            session: atDraft.getSessionId(),
+            from: atDraft.getLeafId(),
+          },
+        });
+      if (scenario === "sibling")
+        atDraft.branchWithSummary(atDraft.getLeafId(), "sibling");
+      h.use(atDraft);
+    });
+    await h.send("use your recommendations");
+    expect(h.last().design).toMatchObject({ id: draft.id, submitted: true });
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    expect(h.effects).toEqual(["research", "propose"]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["startup", "resume", "reload then resume"] as const)(
+  "%s opens the browser continuation, not the stale terminal's design",
+  async (path) => {
+    const h = fileHost();
+    await h.start();
+    const beforeDesign = h.manager.getLeafId()!;
+    await h.send("A");
+    await research(h, randomUUID());
+    await h.call("cadence_design", batch);
+    await h.emit("agent_settled");
+    const web = h.open();
+    web.branch(beforeDesign);
+    const b = web.appendMessage({
+      role: "user",
+      content: "B",
+      timestamp: Date.now(),
+    });
+    const continued = readFileSync(h.file);
+    expect(h.manager.getEntry(b)).toBeUndefined();
+    if (path === "reload then resume") await h.reopen("reload", "reload");
+    const reason = path === "startup" ? "startup" : "resume";
+    if (reason === "resume") await h.emit("session_before_switch", { reason });
+    const opened = reason === "resume" ? h.open() : undefined;
+    await h.reopen(reason === "resume" ? "resume" : "quit", reason, () =>
+      h.use(opened ?? h.open()),
+    );
+    expect(h.manager.getLeafId()).toBe(b);
+    expect(readFileSync(h.file)).toEqual(continued);
+    expect(
+      (await h.call("cadence_status", { design: true })).content[0].text,
+    ).toBe("No current design choices.");
+    await h.send("use your recommendations");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("an imported copy with the same header and leaf cannot take or replay the original file's handoff", async () => {
+  const h = fileHost();
+  await h.start();
+  await h.send("design a change");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  const draft = h.last().design.id;
+  await h.emit("agent_settled");
+  const copy = join(h.root, "imported.jsonl");
+  const backup = join(h.root, "retained.jsonl");
+  await h.reopen("quit", "startup", () => {
+    copyFileSync(h.file, copy);
+    copyFileSync(copy, backup);
+    const imported = h.open(copy);
+    expect(imported.getSessionId()).toBe(h.manager.getSessionId());
+    expect(imported.getLeafId()).toBe(h.manager.getLeafId());
+    h.use(imported);
+  });
+  for (const file of [copy, h.file, backup]) {
+    if (file !== copy) {
+      await h.emit("session_before_switch", { reason: "resume" });
+      const incoming = h.open(file);
+      await h.reopen("resume", "resume", () => h.use(incoming));
+    }
+    await h.send("use your recommendations");
+    expect(h.last().design).toMatchObject({ id: draft, submitted: true });
+    if (file === h.file) {
+      h.refuse.set("propose", refusal("invalid", "none"));
+      await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+        "invalid",
+      );
+    }
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(file === h.file ? [id] : []);
+  }
+  await h.emit("session_shutdown");
+});
+
+it("an import recycling a deleted inode cannot take the native bookmark", async () => {
+  const h = fileHost();
+  const identify = identity.sessionFileSource;
+  let birthtimeNs = 1000n;
+  vi.spyOn(identity, "sessionFileSource").mockImplementation((path) =>
+    identify(path, { dev: 1n, ino: 2n, birthtimeNs }),
+  );
+  await h.start();
+  await h.send("design A");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  const draft = h.last().design;
+  await h.emit("agent_settled");
+  await h.reopen("quit", "startup", () => {
+    const bytes = readFileSync(h.file);
+    unlinkSync(h.file);
+    writeFileSync(h.file, bytes);
+    birthtimeNs++;
+    const imported = h.open();
+    expect(imported.getLeafId()).toBe(h.manager.getLeafId());
+    h.use(imported);
+  });
+  await h.send("use your recommendations");
+  expect(h.last().design.id).toBe(draft.id);
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  await h.emit("session_shutdown");
+});
+
+it.each([
+  "recommendations",
+  "command",
+  "command before dispatch",
+  "recommendation before delivery",
+  "delivery only",
+])(
+  "a submission on a replacement file cannot spend the original's answers after the file returns (%s)",
+  async (path) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("design A");
+    const id = randomUUID();
+    await research(h, id);
+    await h.call("cadence_design", batch);
+    h.reply();
+    await h.emit("agent_settled");
+    const retained = join(h.root, "original.jsonl");
+    const replace = () => {
+      renameSync(h.file, retained);
+      copyFileSync(retained, h.file);
+    };
+    const restore = () => renameSync(retained, h.file);
+    const prompt = "按你推荐的来";
+    if (path !== "delivery only") replace();
+    if (path.startsWith("command")) {
+      await submitDesignCommand(
+        h,
+        path === "command before dispatch" ? restore : undefined,
+      );
+    } else {
+      h.enter(prompt);
+      await h.emit("input", { text: prompt, source: "interactive" });
+      if (path === "recommendation before delivery") restore();
+      await h.emit("before_agent_start", {
+        messageType: "user",
+        prompt,
+        systemPrompt: "BASE",
+      });
+      if (path === "delivery only") replace();
+      const message = {
+        role: "user" as const,
+        content: prompt,
+        timestamp: Date.now(),
+      };
+      await h.emit("message_start", { message });
+      await h.finishUser(message);
+      await h.emit("context", { messages: [message] });
+    }
+    expect(h.last().design.submitted).toBe(true);
+    if (
+      path !== "command before dispatch" &&
+      path !== "recommendation before delivery"
+    )
+      restore();
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("agent_settled");
+    await h.send(prompt);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each([false, true])(
+  "the replacement file gets neither current answers nor a design handoff (confirmed: %s)",
+  async (confirmed) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("goal A");
+    const original = randomUUID(),
+      current = randomUUID();
+    if (confirmed) {
+      await research(h, original);
+      await h.call("cadence_design", batch);
+      await h.emit("agent_settled");
+      await h.send("按你推荐的来");
+    }
+    await research(h, current);
+    const restore = h.replaceFile();
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    restore();
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(
+      confirmed ? [original, current] : [current],
+    );
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["delivery", "research", "both", "custom delivery"])(
+  "a Send on a replacement during %s cannot bind those answers to the original plan or design",
+  async (when) => {
+    const h = fileHost();
+    await h.start();
+    let restore = when === "research" ? undefined : h.replaceFile();
+    if (when === "custom delivery") await h.emit("agent_start");
+    else await h.send("investigate");
+    if (when === "delivery" || when === "custom delivery") {
+      restore?.();
+      restore = undefined;
+    }
+    if (when === "research") restore = h.replaceFile();
+    await research(h, randomUUID());
+    restore?.();
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.call("cadence_design", batch);
+    expect(h.last().design.investigations).toBeUndefined();
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["before dispatch", "after dispatch"])(
+  "a pending research call can bind to the original only if admitted there (file replaced %s)",
+  async (when) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("goal A");
+    const id = randomUUID();
+    const boundary =
+      when === "before dispatch"
+        ? injected.client.models
+        : injected.client.workbenchCommand;
+    const respond = boundary.getMockImplementation();
+    let restore!: () => void;
+    boundary.mockImplementationOnce(async (...args: unknown[]) => {
+      const reply = await respond(...args);
+      restore = h.replaceFile();
+      return reply;
+    });
+    await research(h, id);
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    restore();
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(
+      when === "after dispatch" ? [id] : [],
+    );
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["current answers", "design handoff"])(
+  "rechecks the original file before sending a plan with %s to the owner",
+  async (source) => {
+    const h = fileHost();
+    await h.start();
+    await h.send("goal A");
+    const id = randomUUID();
+    await research(h, id);
+    if (source === "design handoff") {
+      await h.call("cadence_design", batch);
+      await h.emit("agent_settled");
+      await h.send("按你推荐的来");
+    }
+    let restore!: () => void;
+    const models = injected.client.models.getMockImplementation();
+    injected.client.models.mockImplementationOnce((...args: unknown[]) => {
+      restore = h.replaceFile();
+      return models(...args);
+    });
+    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+      "stale",
+    );
+    expect(h.effects).toEqual(["research"]);
+    restore();
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it("opening an import at the outgoing manager's path cannot take its design bookmark", async () => {
+  const h = fileHost();
+  await h.start();
+  await h.send("design a change");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  const draft = h.last().design.id;
+  await h.emit("agent_settled");
+  const retained = join(h.root, "original.jsonl");
+  renameSync(h.file, retained);
+  copyFileSync(retained, h.file);
+  expect(statSync(h.file).ino).not.toEqual(statSync(retained).ino);
+  const imported = h.open(); // Pi opens the destination before shutting down the old runtime.
+  expect(imported.getSessionId()).toBe(h.manager.getSessionId());
+  expect(imported.getLeafId()).toBe(h.manager.getLeafId());
+  await h.reopen("resume", "resume", () => h.use(imported));
+  await h.send("use your recommendations");
+  expect(h.last().design.id).toBe(draft);
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  renameSync(retained, h.file);
+  await h.reopen("resume", "resume", () => h.use(h.open()));
+  await h.send("use your recommendations");
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([id]);
+  await h.emit("session_shutdown");
+});
+
+it.each(["switch", "fork", "tree"])(
+  "canceling a proposed %s keeps the delivered send and its confirmed design",
+  async (operation) => {
+    for (const confirmed of [false, true]) {
+      const h = host();
+      await h.start();
+      await h.send("A");
+      const id = randomUUID();
+      await research(h, id);
+      if (confirmed) {
+        await h.call("cadence_design", batch);
+        await h.emit("agent_settled");
+        await h.send("use your recommendations");
+      }
+      await h.emit(`session_before_${operation}`);
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual([id]);
+      await h.emit("session_shutdown");
+    }
+  },
+);
+
+it.each([false, true])(
+  "pending research returns after a switch attempt (committed: %s)",
+  async (committed) => {
+    const h = host();
+    await h.start();
+    await h.send("A");
+    const command = injected.client.workbenchCommand.getMockImplementation();
+    let release!: () => void;
+    injected.client.workbenchCommand.mockImplementationOnce(
+      async (c: unknown) => {
+        const reply = await command(c);
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        return reply;
+      },
+    );
+    const id = randomUUID();
+    const pending = research(h, id);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await h.emit("session_before_switch");
+    if (committed) {
+      await h.reopen("resume", "resume");
+      await h.send("B");
+    }
+    release();
+    if (committed) await expect(pending).rejects.toThrow("stale");
+    else await pending;
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual(committed ? [] : [id]);
+    await h.emit("session_shutdown");
+  },
+);
+
+it.each(["current research", "confirmed design", "withdrawn follow-up"])(
+  "pending follow-up does not retire %s",
+  async (scenario) => {
+    const h = host();
+    const id = randomUUID();
+    await h.start();
+    await h.send("A");
+    await research(h, id);
+    if (scenario === "confirmed design") {
+      await h.call("cadence_design", batch);
+      await h.emit("agent_settled");
+      await h.send("use your recommendations");
+    }
+    h.busy(true);
+    await h.followUp("B");
+    if (scenario === "withdrawn follow-up")
+      expect(h.withdrawFollowUp()).toBe("B");
+    // Pi emits no message_start for an input removed from the queue.
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([id]);
+    if (scenario !== "withdrawn follow-up") {
+      await h.deliverFollowUp();
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual([]);
+    }
+    await h.emit("session_shutdown");
+  },
+);
+
+it("preparing the submission does not confirm a different delivered user message", async () => {
+  const h = host();
+  await h.start();
+  await h.send("design");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  await h.emit("agent_settled");
+  const prompt = "use your recommendations";
+  h.enter(prompt);
+  await h.emit("input", { text: prompt, source: "interactive" });
+  await h.emit("before_agent_start", {
+    messageType: "user",
+    prompt,
+    systemPrompt: "BASE",
+  });
+  await h.emit("message_start", {
+    message: { role: "user", content: "another goal" },
+  });
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  expect(h.last().design.investigations).toEqual([id]);
+  await h.emit("session_shutdown");
+});
+
+it("a follow-up during prompt preparation neither takes nor replaces the first user's submission", async () => {
+  const h = host();
+  await h.start();
+  await h.send("design");
+  const id = randomUUID();
+  await research(h, id);
+  await h.call("cadence_design", batch);
+  await h.emit("agent_settled");
+  const prompt = "use your recommendations";
+  h.enter(prompt);
+  await h.emit("input", { text: prompt, source: "interactive" });
+  h.busy(true);
+  await h.followUp("B");
+  await h.emit("before_agent_start", {
+    messageType: "user",
+    prompt,
+    systemPrompt: "BASE",
+  });
+  await h.emit("message_start", {
+    message: { role: "user", content: [{ type: "text", text: prompt }] },
+  });
+  h.refuse.set("propose", refusal("invalid", "none"));
+  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    "invalid",
+  );
+  expect(
+    injected.client.workbenchCommand.mock.calls.at(-1)[0].request.plan
+      .investigations,
+  ).toEqual([id]);
+  await h.deliverFollowUp();
+  await h.call("cadence_plan", omittedPlan());
+  expect(h.proposal.plan.investigations).toEqual([]);
+  expect(h.last().design.investigations).toEqual([id]);
+  await h.emit("session_shutdown");
+});
+
+it.each(["before", "after"])(
+  "a late research result settles %s a queued input reaches Pi",
+  async (when) => {
+    const h = host();
+    await h.start();
+    await h.send("initial send");
+    const command = injected.client.workbenchCommand.getMockImplementation();
+    let release!: () => void;
+    injected.client.workbenchCommand.mockImplementationOnce(
+      async (c: unknown) => {
+        const reply = await command(c);
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        return reply;
+      },
+    );
+    const id = randomUUID();
+    const pending = research(h, id);
+    const late =
+      when === "after" ? expect(pending).rejects.toThrow("stale") : pending;
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await h.emit("input", {
+      source: "interactive",
+      text: "new goal",
+      streamingBehavior: "steer",
+    });
+    const deliver = () =>
+      h.emit("message_start", {
+        message: { role: "user", content: "new goal" },
+      });
+    if (when === "after") await deliver();
+    release();
+    await late;
+    if (when === "before") {
+      await h.call("cadence_plan", omittedPlan());
+      expect(h.proposal.plan.investigations).toEqual([id]);
+      await deliver();
+    }
+    await h.call("cadence_status");
+    // Even a valid recorded step in a matching run reply is not adopted once
+    // Pi has aborted the request. Reading that outcome later doesn't adopt it.
+    const controller = new AbortController();
+    injected.client.workbenchCommand.mockImplementationOnce(
+      async (c: unknown) => {
+        const reply = await command(c);
+        controller.abort();
+        return reply;
+      },
+    );
+    await h.tools
+      .get("cadence_research")
+      .execute(
+        "aborted",
+        { goal: "new goal", questions: ["q"] },
+        controller.signal,
+        undefined,
+        h.ctx,
+      );
+    await h.call("cadence_status");
+    await h.call("cadence_plan", omittedPlan());
+    expect(h.proposal.plan.investigations).toEqual([]);
+    await h.emit("session_shutdown");
+  },
+);
+
 it("a native batch returns confirmed answers in one tool result and editing it retires the earlier plan", async () => {
   const h = host();
   await h.start();
@@ -1361,11 +3013,6 @@ it("native before_agent_start shares bounded working-memory projection and caden
   ).toBe("No current pending proposal.");
   const longGoal =
     "Deliver unified V5 working memory without 256-byte clipping. ".repeat(6);
-  h.proposal.plan = {
-    ...plan(),
-    goal: longGoal,
-    links: [{ path: "node_modules", placement: "worktree" }],
-  };
   await h.call("cadence_plan", {
     ...plan(),
     goal: longGoal,

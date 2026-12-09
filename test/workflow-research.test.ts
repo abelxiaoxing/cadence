@@ -7,7 +7,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { CheckoutGate } from "../src/service/checkout-gate.ts";
 import {
   investigationId,
+  recordedInvestigations,
   type WorkflowRun,
+  workflowPlanInput,
 } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { INVESTIGATIONS } from "../src/service/investigations.ts";
@@ -17,6 +19,7 @@ import type { RunResult } from "../src/task-types.ts";
 import { UNATTENDED_RETRY } from "../src/worker-model.ts";
 import { message } from "./helpers/capture-frames.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 
 const worker = vi.hoisted(() => vi.fn());
 vi.mock("../src/subagent-process.ts", async (original) => ({
@@ -164,7 +167,7 @@ function fixture() {
       throw Error("run");
     return view.response.run;
   };
-  return { workflows, research, owner, runtimes };
+  return { workflows, research, owner, runtimes, epoch, version };
 }
 it("a question whose worker failed is asked once more, alone, and every answer is recorded as it settles", async () => {
   const f = fixture();
@@ -200,6 +203,10 @@ it("a question whose worker failed is asked once more, alone, and every answer i
       ["research-3", "completed"],
       ["research-1", "completed"],
     ]);
+    expect(run.steps[0]).not.toHaveProperty("investigation");
+    expect(recordedInvestigations([run])).toEqual(
+      [3, 1, 2].map((i) => run.steps[i].childRunId),
+    );
     // A failed step says why in the provider's words, not only that it closed.
     expect(run.steps[0].text).toBe(
       "The model request failed and automatic retries did not recover it.\nProvider: 429 Too Many Requests: concurrency limit reached (12 automatic retries)",
@@ -243,6 +250,7 @@ it("an answered question survives its sibling failing twice; the run completes a
     );
     const answered = run.steps.filter((s) => s.status === "completed");
     expect(answered).toHaveLength(1);
+    expect(recordedInvestigations([run])).toEqual([answered[0].childRunId]);
     expect(f.workflows.investigated(answered[0].childRunId as string)).toBe(
       true,
     );
@@ -267,11 +275,17 @@ it("cache hits point to the original observation, not a newly dated copy of its 
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   worker.mockImplementation(answer("Observation in notes.md"));
   try {
-    await f.research(["cached"]);
+    const original = await f.research(["cached"]);
+    const id = original.steps[0].childRunId!;
+    expect(original.steps[0].investigation).toBe(id);
     clock.mockReturnValue(now + INVESTIGATIONS.reuseMs - 1);
     const hit = await f.research(["cached"]);
     const alias = investigationId(hit.steps[0].id)!;
     expect(worker).toHaveBeenCalledTimes(1);
+    expect(hit.steps[0]).not.toHaveProperty("childRunId");
+    expect(alias).not.toBe(id);
+    expect(hit.steps[0].investigation).toBe(id);
+    expect(recordedInvestigations([original, hit, hit])).toEqual([id]);
     expect(f.workflows.investigationSummary(alias)).toMatchObject({
       answer: "Observation in notes.md",
       observedAt: now,
@@ -282,6 +296,34 @@ it("cache hits point to the original observation, not a newly dated copy of its 
     );
   } finally {
     clock.mockRestore();
+    f.workflows.closeHistory();
+  }
+});
+
+it("publication refuses an explicit unknown UUID even one character from its own recorded answer", async () => {
+  const f = fixture();
+  worker.mockImplementation(answer("Observation in notes.md"));
+  try {
+    const current = recordedInvestigations([await f.research(["fact"])]);
+    const [id] = current;
+    const typo = `${id.startsWith("0") ? "1" : "0"}${id.slice(1)}`;
+    expect(investigationId(typo)).toBe(typo);
+    expect(() =>
+      f.workflows.command(randomUUID(), f.epoch, {
+        action: "propose",
+        plan: workflowPlanInput(
+          { ...plan(), investigations: [id, typo] },
+          { current },
+        ),
+        model: f.version,
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "invalid",
+        detail: `investigations[1]: "${typo}" is not a recorded investigation in this project`,
+      }),
+    );
+  } finally {
     f.workflows.closeHistory();
   }
 });
@@ -317,6 +359,8 @@ it("a zero exit with only whitespace yields no reusable evidence or retry", asyn
       exitCode: 0,
       text: "Research worker returned no usable answer.",
     });
+    expect(run.steps[0]).not.toHaveProperty("investigation");
+    expect(recordedInvestigations([run])).toEqual([]);
     const saved = f.workflows.detail(run.id, run.steps[0].id);
     expect(saved.kind).toBe("file");
     if (saved.kind === "file")

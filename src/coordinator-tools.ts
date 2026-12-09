@@ -5,6 +5,7 @@ import type { KnowledgeLookup } from "./service/contracts/workbench.ts";
 import {
   canonicalJson,
   closed,
+  decodeId,
   knowledgeFields,
   LIMITS,
 } from "./worker-public.ts";
@@ -242,14 +243,6 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
         "What you decided on the user's behalf without asking; approval confirms it. Leave out when there is none.",
     }),
   ),
-  investigations: Type.Optional(
-    Type.Array(
-      Type.String({
-        description:
-          'A recorded investigation UUID ("investigation" value from a completed cadence_research step) for the post-approval route planner to reuse.',
-      }),
-    ),
-  ),
   areas: Type.Optional(
     Type.Array(
       Type.String({
@@ -338,7 +331,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
 
 export interface CoordinatorToolResult {
   content: { type: "text"; text: string }[];
-  details: undefined;
+  details: { designId: string } | undefined;
 }
 
 export interface CoordinatorTool {
@@ -354,7 +347,22 @@ export interface CoordinatorTool {
   ): Promise<CoordinatorToolResult>;
 }
 
-export function createCoordinatorTools(): {
+/** Private launch metadata, never model arguments or tool results. */
+export interface WriterDelivery {
+  run: string;
+  command: string;
+  user: string;
+  /** Exclusive-create proof for a new session; existing files are pinned at acceptance. */
+  source: string | null;
+}
+
+// Private IPC prelude for generation-less files, never a registered tool.
+export const WRITER_PIN = "pin-first-delivery";
+export type WriterObservation = () =>
+  | { writer: WriterDelivery; pinned: boolean }
+  | undefined;
+
+export function createCoordinatorTools(writerDelivery?: WriterObservation): {
   tools: CoordinatorTool[];
   close(): Promise<void>;
 } {
@@ -409,12 +417,22 @@ export function createCoordinatorTools(): {
     if (!p) return;
     pending.delete(reply.id);
     if (reply.ok === true && typeof reply.text === "string") {
+      let details: CoordinatorToolResult["details"];
       if (p.design || p.plan) {
-        let value: { refused?: unknown; notice?: unknown } | undefined;
+        let value:
+          | { refused?: unknown; notice?: unknown; designId?: unknown }
+          | undefined;
         try {
           value = JSON.parse(reply.text);
+          if (
+            p.design &&
+            value &&
+            !("refused" in value) &&
+            value.designId !== undefined
+          )
+            details = { designId: decodeId(value.designId) };
         } catch {
-          /* Not a structured refusal. */
+          /* Not a structured owner publication. */
         }
         if (
           (value?.refused === "invalid" || value?.refused === "invalid-plan") &&
@@ -427,7 +445,7 @@ export function createCoordinatorTools(): {
       }
       p.resolve({
         content: [{ type: "text", text: reply.text }],
-        details: undefined,
+        details,
       });
     } else
       p.reject(
@@ -483,12 +501,43 @@ export function createCoordinatorTools(): {
       }),
     },
   ];
+  let pinnedCommand: string | undefined;
+  const exchange = (
+    request: {
+      id: number;
+      name: string;
+      args: unknown;
+      writer?: WriterDelivery;
+    },
+    design?: string,
+  ) =>
+    new Promise<CoordinatorToolResult>((resolve, reject) => {
+      pending.set(request.id, {
+        resolve,
+        reject,
+        design,
+        plan: request.name === "cadence_plan",
+      });
+      const unavailable = () => {
+        pending.delete(request.id);
+        reject(new Error("Coordinator request unavailable"));
+      };
+      try {
+        if (!process.send) return unavailable();
+        process.send(request, (error: Error | null) => {
+          if (error) unavailable();
+        });
+      } catch {
+        unavailable();
+      }
+    });
   const tools: CoordinatorTool[] = specs.map((tool) => ({
     ...tool,
     label: tool.name,
     execute: async (_callId, args, signal) => {
       if (retiring) throw new Error("Coordinator closed");
       if (signal?.aborted) throw new Error("Coordinator canceled");
+      const observation = writerDelivery?.();
       const request = {
         id: ++counter,
         name: tool.name,
@@ -499,56 +548,43 @@ export function createCoordinatorTools(): {
         throw new Error(
           `This call is larger than ${LIMITS.coordinatorBytes} bytes and was not sent; nothing happened.`,
         );
-      const original = chain.then(
-        () =>
-          new Promise<CoordinatorToolResult>((resolve, reject) => {
-            if (signal?.aborted) throw new Error("Coordinator canceled");
-            if (disconnected) throw new Error("Coordinator disconnected");
-            if (retiring) throw new Error("Coordinator closed");
-            const design =
-              tool.name === "cadence_design"
-                ? createHash("sha256")
-                    .update(canonicalJson(args, LIMITS.coordinatorBytes))
-                    .digest("hex")
-                : undefined;
-            if (design && invalidDesign?.key === design)
-              return reject(
-                new Error(
-                  `Unchanged invalid design was not sent. ${invalidDesign.notice}`,
-                ),
-              );
-            pending.set(request.id, {
-              resolve,
-              reject,
-              design,
-              plan: tool.name === "cadence_plan",
-            });
-            const unavailable = () => {
-              pending.delete(request.id);
-              reject(new Error("Coordinator request unavailable"));
-            };
-            try {
-              const send = process.send as
-                | ((
-                    this: NodeJS.Process,
-                    message: unknown,
-                    callback: (error: Error | null) => void,
-                  ) => boolean)
-                | undefined;
-              if (!send) {
-                unavailable();
-                return;
-              }
-              send.call(process, request, (error) => {
-                if (error) unavailable();
-              });
-            } catch {
-              // Synchronous transport failures own the same cleanup as the
-              // callback path; never retain pending entries or expose raw errors.
-              unavailable();
-            }
-          }),
-      );
+      const original = chain.then(async () => {
+        const check = () => {
+          if (signal?.aborted) throw new Error("Coordinator canceled");
+          if (disconnected) throw new Error("Coordinator disconnected");
+          if (retiring) throw new Error("Coordinator closed");
+        };
+        check();
+        const design =
+          tool.name === "cadence_design"
+            ? createHash("sha256")
+                .update(canonicalJson(args, LIMITS.coordinatorBytes))
+                .digest("hex")
+            : undefined;
+        if (design && invalidDesign?.key === design)
+          throw new Error(
+            `Unchanged invalid design was not sent. ${invalidDesign.notice}`,
+          );
+        // The real request is sent only after the owner has taken (or
+        // declined) the pin. A queued IPC frame from a dead worker alone
+        // can therefore never certify an inode that has since been reused.
+        if (
+          observation?.pinned &&
+          pinnedCommand !== observation.writer.command
+        ) {
+          const reply = await exchange({
+            id: ++counter,
+            name: WRITER_PIN,
+            args: {},
+            writer: observation.writer,
+          });
+          // A read gap declines this offer, not the rest of this Send.
+          if (reply.content[0]?.text === "true")
+            pinnedCommand = observation.writer.command;
+          check();
+        }
+        return exchange({ ...request, writer: observation?.writer }, design);
+      });
       chain = original.catch(() => {});
       return original;
     },

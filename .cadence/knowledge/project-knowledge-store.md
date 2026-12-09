@@ -27,21 +27,31 @@ Anchors: `src/service/project-knowledge.ts#projectKnowledge`, `test/project-know
 
 ## Investigation Reuse and Curation
 
-### Citation-backed investigation notes with 14-day reuse
+### Publication binds recorded answers; consumption checks freshness
 
-Readonly research and diagnosis workers persist compact, file-and-symbol-cited investigation notes under `INVESTIGATIONS` in private service storage rather than polluting the checkout.
-A reuse alias names the original observation (result, time, commit and citations), never a new observation of a cached preview.
-Worker reads revalidate cited files in the consuming worktree; even uncited historical leads stop including the answer at expiry.
-Stage 1 also withholds the citable completed-step status when a zero-exit worker has no usable text, preserving its native result separately.
-Clipping measures the normalized answer: removing a whitespace prefix does not invalidate complete citations, but actual omission does.
-Partial-result notices report the actual attempt count for each unanswered question.
+Kind: contract
 
-Anchors: `src/service/investigations.ts#INVESTIGATIONS`, `test/investigations.test.ts`
+Why: Auto-link only the owner's indexed `step.investigation`; a step ID, zero exit or preview alone proves no answer.
+Cache hits retain the original result, time, commit and citations.
+New plans default to confirmed-design then current-Send IDs, deduplicated; explicit lists (even `[]`) override, and unknown IDs fail publication.
+Revalidation uses the snapshot.
+Workers recheck cited files in their own checkout; even uncited answers expire after 14 days.
+Clipping normalized text invalidates its citations; trimming whitespace does not.
+Partial results report attempts per unanswered question.
+
+Anchors: `src/service/workflows/research.ts#investigate`, `src/service/contracts/workflow.ts#workflowPlanInput`, `src/service/workflows/queries.ts#publishProposal`, `src/service/investigations.ts#INVESTIGATIONS`
+
+Source: this delivery, workflow research and contract tests.
 
 ### Shell-free Stage 6 curation and zero-edit reuse
 
-After Stage 5 review accepts a V5 delivery candidate, Stage 6 runs a shell-free curator inside the stable worktree when curation signals exist (new store, affected anchors, `lintKnowledge` findings, named documents, lessons, revisions, deviations, idle routes, or periodic rotation).
-When an existing store already passes `lintKnowledge` cleanly with zero signals, `WorkflowKnowledge.learn` skips spawning a curator and marks zero-edit reuse directly; only Git's confirmed not-ignored answer admits managed store edits.
-Zero-edit `C0` reuses the verified Stage 5 candidate without re-running checks; modified knowledge files must pass `lintKnowledge` cleanly before landing.
+Kind: contract
 
-Anchors: `src/service/workflows/knowledge.ts#learn`, `test/workflow-knowledge.test.ts`, `test/workflow-evidence-handoff.test.ts`
+Why: After Stage 5 review, a new store, changed anchors, lint findings, named documents, lessons, revisions, deviations, idle routes or periodic rotation can trigger shell-free curation in the stable worktree.
+With a clean existing store and no signal, `learn` skips the worker.
+Only a confirmed not-ignored result admits managed edits for local delivery; edits must leave no blocking lint findings.
+Zero edits reuse exact `C0` check evidence.
+
+Anchors: `src/service/workflows/knowledge.ts#learn`, `src/service/workflows/knowledge.ts#storeDeliverable`
+
+Source: `test/workflow-knowledge.test.ts`, `test/workflow-evidence-handoff.test.ts`.

@@ -20,14 +20,16 @@ import { ConversationContexts } from "../src/service/conversation-contexts.ts";
 import { CONTROL_SCHEMA } from "../src/service/conversation-controls.ts";
 import { ConversationWorkflow } from "../src/service/conversation-workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { hash } from "../src/service/private-files.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 
 // Real proposal/control/context persistence and admission checks. Stand-in model
 // sources and settled-turn facts; no owner process, model request or worker.
-function fixture() {
+function fixture(withResearch = false) {
   const dir = mkdtempSync(join(tmpdir(), "plan-revalidation-"));
   const cwd = join(dir, "project");
   mkdirSync(cwd, { mode: 0o700 });
@@ -142,21 +144,47 @@ function fixture() {
     model,
     false,
   );
+  // Retained observation fixtures, in the same store the real publisher and
+  // Stage 2 reader use. No worker is launched to construct these snapshots.
+  const record = (answer: string) => {
+    const run = randomUUID(),
+      id = randomUUID(),
+      step = `research-1-${id}`;
+    const { store } = first.workflows;
+    store.write(store.path(run, `results/${hash(step)}.json`), {
+      result: { text: answer },
+    });
+    store.write(join(store.root, "investigations", `${id}.json`), {
+      run,
+      step,
+      question: "q",
+      commit: null,
+      at: Date.now(),
+      files: [],
+    });
+    return { run, id };
+  };
+  const linked = withResearch ? record("Original answer") : undefined;
   const proposed = first.workflows.command(randomUUID(), first.epoch, {
     action: "propose",
     model: choice.version,
-    plan: { ...plan(), delivery: "working-copy" },
+    plan: {
+      ...plan(),
+      delivery: "working-copy",
+      investigations: linked ? [linked.id] : [],
+    },
   });
   if (proposed.kind !== "workflow" || proposed.response.type !== "proposal")
     throw Error("fixture");
   const original = proposed.response.proposal;
+  const later = withResearch ? record("Later answer") : undefined;
   const state: CadenceConversation = {
     id: location.id,
     revision: 2,
     enabled: true,
     head: turn,
     proposal: original,
-    runs: [],
+    runs: linked && later ? [linked.run, later.run] : [],
   };
   coordination.files.create(
     first.control.records.path(location.id),
@@ -183,6 +211,8 @@ function fixture() {
     first,
     boot,
     original,
+    linked,
+    later,
     state,
     location,
     model,
@@ -358,14 +388,29 @@ it.each([
   },
 );
 
-it("changed effective settings and working-copy evidence are re-observed, not hidden behind the same plan digest", () => {
-  const f = fixture();
+it("re-observes settings and working-copy evidence but keeps the same investigations and plan digest", async () => {
+  const f = fixture(true);
   f.runtime();
   writeFileSync(join(f.location.cwd, "changed.txt"), "outside change");
   const live = f.boot();
   const result = live.control.revalidate(f.request(live), f.caller);
   if (result.kind !== "cadence-revalidated") throw Error("result");
-  expect(result.state.proposal?.plan).toEqual(f.original.plan);
+  const fresh = result.state.proposal!;
+  expect(live.workflows.investigated(f.later!.id)).toBe(true);
+  expect(fresh.plan.investigations).toEqual([f.linked!.id]);
+  expect(fresh.plan).toEqual(f.original.plan);
+  const reading = await live.workflows.research.reader(
+    { proposal: fresh, run: {}, knowledge: {} } as Live,
+    f.location.cwd,
+    "plan-route",
+    "planning",
+  );
+  expect(reading.named.extra).toEqual([
+    expect.objectContaining({
+      label: `investigation ${f.linked!.id}`,
+      body: expect.stringContaining("Original answer"),
+    }),
+  ]);
   expect(result.state.proposal?.digest).toEqual(f.original.digest);
   expect(result.state.proposal?.observation).not.toBe(f.original.observation);
   expect(result.state.proposal?.display?.runtime).not.toBe(

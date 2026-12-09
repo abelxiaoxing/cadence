@@ -18,25 +18,46 @@ afterEach(() => vi.useRealTimers());
 
 it("bridge loss only detaches; accepted investigations retain their original settlement and results", async () => {
   vi.useFakeTimers();
-  const command = vi.fn();
+  let run;
+  const command = vi.fn((id) => {
+    run = {
+      id,
+      status: "completed",
+      steps: [
+        {
+          id: `research-1-${randomUUID()}`,
+          kind: "research",
+          status: "completed",
+          investigation: randomUUID(),
+          text: "Recorded answer",
+          exitCode: 0,
+          truncated: false,
+        },
+      ],
+    };
+  });
   let finish;
   const original = new Promise((resolve) => {
     finish = resolve;
   });
-  const run = { id: "retained", status: "completed" };
-  // Exercise the real admission/join method at its owner port, without a live
-  // server or UI. The old implementation consumed the fifth abort argument.
+  const join = vi.fn(() => original);
+  const current = {
+    state: { id: randomUUID(), head: randomUUID(), revision: 0, runs: [] },
+  };
+  const batches = new Map();
   const coordinator = Object.create(ConversationWorkflow.prototype);
   Object.assign(coordinator, {
     o: {
       workflows: {
         activeRuns: () => ({ runs: [] }),
         command,
-        join: () => original,
+        join,
       },
     },
+    active: new Map([[current.state.id, current.state.head]]),
+    records: { usable: () => current },
     save: vi.fn(),
-    run: () => run,
+    run: (id) => (id === run.id ? run : undefined),
     answers: (value) => value,
   });
   const bridge = new AbortController();
@@ -44,25 +65,33 @@ it("bridge loss only detaches; accepted investigations retain their original set
     Reflect.get(ConversationWorkflow.prototype, "research"),
     coordinator,
     [
-      { state: { id: randomUUID(), revision: 0, runs: [] } },
+      current,
       { goal: "Investigate", questions: ["Evidence?"] },
       randomUUID(),
       {},
+      batches,
       bridge.signal,
+      () => true,
     ],
   );
   let settled = false;
-  void pending.then(() => {
+  const markSettled = () => {
     settled = true;
-  });
+  };
+  void pending.then(markSettled, markSettled);
+  expect(join).toHaveBeenCalledWith(run.id);
   bridge.abort(new Error("coordinator disconnected"));
   await vi.advanceTimersByTimeAsync(1_800_000);
+  const settledBeforeRelease = settled;
   expect(command.mock.calls.map((call) => call[2].action)).toEqual([
     "research",
   ]);
-  expect(settled).toBe(false);
   finish();
   expect(await pending).toBe(run);
+  expect(settledBeforeRelease).toBe(false);
+  expect(join).toHaveBeenCalledTimes(1);
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(batches).toEqual(new Map([[run.id, []]]));
 });
 
 it("slow recording is backpressure, not a five-second failure or release", async () => {

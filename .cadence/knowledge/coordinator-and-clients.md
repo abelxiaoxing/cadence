@@ -2,20 +2,46 @@
 
 ## Dual-Surface Coordination
 
-### Unified coordinator memory with static-first layout
+### Coordinator memory is for display; the Send owns the research handoff
 
-Native `/cadence` and browser conversations share one working memory built by `buildCoordinatorContext` under the 32 KiB `COORDINATOR_CONTEXT_BYTES` budget: static instructions and the project-knowledge summary lead for prompt-cache stability, then dynamic active-workflow state, current-plan binding and recent investigation citations.
-With a current plan or `proposal: false`, `cadence_status` stays lightweight and re-emits no stale proposal; `cadence_status({ proposal: true })` surfaces the active delivery proposal.
+Kind: contract
 
-Anchors: `src/coordinator-context.ts#buildCoordinatorContext`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`
+Why: Both surfaces use static-first prompts and 32 KiB memory.
+Neither retained runs nor status bind evidence.
+Queueing and canceled navigation leave the delivered message intact.
+The browser checks file instance and tool-result ancestry at submission and publication.
+Pi bookmarks the design Send's reply and the departure leaf together; submission, delivery and plan publication must match the bound file.
+Keep bookmarks outside Pi's JSONL so a stale append cannot mask a browser continuation.
+Refusal keeps the handoff; first bound publication consumes it.
+Status stays compact unless asked for the proposal.
+
+Anchors: `src/conversation-identity.ts#sessionFileSource`, `src/service/conversation-records.ts#onPublicationBranch`, `src/service/conversation-records.ts#designPublication`, `src/cadence-mode.ts#designCheckpoint`
+
+Source: this delivery, browser and native design-submission tests.
+
+### A new Pi session is identified at the writer, not the first read
+
+Kind: pitfall
+
+Why: Pi applies message_end replacements to the original user object before appending it.
+Witness its exclusive create and surviving entry; on an existing file verify the new entry after the pre-append EOF.
+For every browser tool, match the worker's run, command and user to the marker on the bound file.
+Without birth time the writer holds a pin across the owner's acknowledgement.
+A temporary read gap cannot invalidate writer proof: research begun after the original returns can bind to the same delivery, but recovery never adopts research begun on a copy.
+
+Anchors: `src/conversation-identity.ts#witnessFirstAppend`, `src/sdk-worker-entry.ts#writerDelivery`, `src/service/conversation-records.ts#deliveredMessage`, `src/cadence-mode.ts#boundSend`
 
 ### Raw-terminal native consent vs browser approval binding
 
-Native `/cadence` and `/cadence-history` keep raw-terminal guards; `commandTerminalInput` observes Pi's autocomplete provider so Enter completion updates the pending raw entry only in that synchronous dispatch (keeping timestamp, exact args, paste and one-use guards).
-Browser auth is never action consent: `approveWorkflow` binds conversation, revision, proposal id, digest and an expiring grant; `decide` also checks caller and head.
-Owner-held mode survives refresh; the bounded SDK coordinator cannot edit or self-approve and holds neither the checkout nor a landing turn while waiting for subagents.
+Kind: contract
 
-Anchors: `src/cadence-mode.ts#registerCadenceMode`, `src/native-command-input.ts#commandTerminalInput`, `src/service/conversation-workflow.ts#BROWSER_COORDINATOR_INSTRUCTIONS`, `web/src/client/workflow-entry.ts#approveWorkflow`, `test/native-command-completion.test.mjs`
+Why: Native `/cadence` and `/cadence-history` recognize autocomplete only during Enter dispatch, retaining the timestamp, exact-args, paste and one-use guards.
+Browser login is not consent: approval binds caller, head, conversation, revision, proposal ID, digest and an expiring grant.
+Mode survives refresh; the coordinator cannot edit or self-approve and holds no checkout or landing turn while awaiting subagents.
+
+Anchors: `src/native-command-input.ts#commandTerminalInput`, `src/service/conversation-workflow.ts#decide(`, `web/src/client/workflow-entry.ts#approveWorkflow`
+
+Source: `test/native-command-completion.test.mjs`, `test/workbench-cadence-control.test.ts`.
 
 ### Publication evidence is not approval evidence
 

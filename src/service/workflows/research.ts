@@ -432,7 +432,8 @@ export class WorkflowResearch {
         : answer.result.truncated
           ? []
           : citedFiles(this.store.cwd, answer.result.text, citationBases);
-      for (const identity of [childRunId, investigationId(id)])
+      const stepId = investigationId(id);
+      for (const identity of [childRunId, stepId])
         if (identity)
           this.store.write(this.investigationPath(identity), {
             run: known ? known.record.run : live.run.id,
@@ -442,6 +443,13 @@ export class WorkflowResearch {
             at: known ? known.record.at : Date.now(),
             files,
           });
+      // Only a successfully indexed answer is handed off. A cache hit has
+      // its own step alias, but cites the original observation.
+      const canonical = known?.id ?? childRunId ?? stepId;
+      if (canonical) {
+        answer.step.investigation = canonical;
+        this.store.save(live);
+      }
       if (childRunId && files.length)
         this.store.keep(this.questionPath(question, keyRoots), {
           id: childRunId,

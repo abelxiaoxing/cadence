@@ -1,4 +1,5 @@
 /** Shared readonly Pi session and browser-command records. No SDK, execution owner or writes. */
+import { randomUUID } from "node:crypto";
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { sanitizeText } from "../worker-redaction.ts";
@@ -12,6 +13,7 @@ import {
   parseWireJson,
   text,
 } from "./contracts/core.ts";
+import type { DesignDraft } from "./contracts/design.ts";
 import { decodeNativeSettlement } from "./contracts/domain.ts";
 import type { ExecutionContext } from "./contracts/models.ts";
 import { decodeExecutionContext } from "./contracts/models.ts";
@@ -188,6 +190,44 @@ function decodeState(value: unknown): CommandState {
 
 /** A live run's entries, one part for each message Pi was given. */
 type Parts = ReturnType<ParsedSession["runEntries"]>;
+export interface DeliveredMessage {
+  commandId: string;
+  user: string;
+  source: string;
+}
+
+export interface PublicationPin {
+  source: string;
+  fileKey: string;
+  release(): void;
+}
+export type DesignBinding = Pick<
+  DesignDraft,
+  "publication" | "pendingPublication"
+> & { pin?: PublicationPin };
+
+function publicationSource(session?: ParsedSession, pin?: PublicationPin) {
+  const read = session?.read;
+  return (
+    read?.fileSource ??
+    (pin && pin.fileKey === read?.source ? pin.source : undefined)
+  );
+}
+
+/** Check the submitted branch, not Pi's latest leaf or an approval head. */
+export function onPublicationBranch(
+  session: ParsedSession | undefined,
+  head: string | null,
+  publication: DesignDraft["publication"],
+  pin?: PublicationPin,
+) {
+  return (
+    !!publication?.source &&
+    publicationSource(session, pin) === publication.source &&
+    session?.header?.id === publication.session &&
+    session.contains(head, publication.entry)
+  );
+}
 
 export class ConversationRecords {
   readonly root: string;
@@ -417,13 +457,14 @@ export class ConversationRecords {
   }
   /** What Pi wrote for a run: a part for each of its messages Pi was given. */
   private written(
-    session: ParsedSession,
+    session: ParsedSession | undefined,
     run: {
       commandId: string;
       accepted: Accepted;
       inputs: readonly { commandId: string; accepted: Accepted }[];
     },
   ): Parts {
+    if (!session) return [];
     return session.runEntries(
       {
         commandId: run.commandId,
@@ -524,7 +565,7 @@ export class ConversationRecords {
       if (indexKey === "absent") {
         this.summaryStatuses.delete(id);
       } else {
-        const listedKey = `${listed.path}\0${listed.ino}\0${listed.size}\0${listed.end}\0${s.leaf ?? ""}\0${s.stop?.status ?? ""}`;
+        const listedKey = `${listed.source}\0${listed.size}\0${listed.end}\0${s.leaf ?? ""}\0${s.stop?.status ?? ""}`;
         const liveInput = this.hasLiveInput(id);
         const cached = !liveInput ? this.summaryStatuses.get(id) : undefined;
         if (
@@ -717,7 +758,7 @@ export class ConversationRecords {
     const running = this.liveFor(id);
     let parts: Parts | undefined;
     try {
-      parts = running && this.liveParts(session, running);
+      parts = running && this.written(session, running);
     } catch (error) {
       if (!(error instanceof ContractError)) throw error;
     }
@@ -745,9 +786,172 @@ export class ConversationRecords {
     const live = running && end === view ? running : undefined;
     return { session, leaf: view, turns, live, parts: live && parts };
   }
-  /** What a live run has written, a part for each message Pi was given. */
-  private liveParts(session: ParsedSession | undefined, live: LiveTurn): Parts {
-    return session ? this.written(session, live) : [];
+  /** The writer still has its read pin and waits for our reply before calling a tool. */
+  pinWriterFile(live: LiveTurn, source: string): boolean {
+    if (live.source) return live.source === source && !!live.releaseFile;
+    try {
+      const session = this.sessions.session(live.accepted.session);
+      if (session?.read?.source !== source) return false;
+      const release = session.pinLiveFile();
+      if (!release) return false;
+      live.releaseFile = release;
+      live.source = source;
+      return true;
+    } catch {
+      // An unverified file cannot furnish evidence.
+      return false;
+    }
+  }
+  private coordinatorParts(live: LiveTurn, source = live.source) {
+    if (!source) return undefined;
+    try {
+      const session = this.sessions.session(live.accepted.session);
+      const parts = this.written(session, live);
+      const read = session?.read;
+      if (
+        read &&
+        read.source === source &&
+        (read.fileSource || live.releaseFile)
+      )
+        return { parts, session, source: read.source };
+    } catch {
+      // As at run settlement, an unreadable session proves no delivery. It
+      // cannot turn a retained research result into a failure or a new call.
+    }
+    return undefined;
+  }
+  /** Delivery, file identity and submission ancestry come from one read. */
+  deliveredMessage(
+    live: LiveTurn,
+    publication?: DesignDraft["publication"],
+    pin?: PublicationPin,
+    source = live.source,
+  ) {
+    const observed = this.coordinatorParts(live, source);
+    const part = observed?.parts.at(-1);
+    return (
+      observed &&
+      part && {
+        commandId: part.commandId,
+        user: part.entries[0].id,
+        source: observed.source,
+        fromPublication: onPublicationBranch(
+          observed.session,
+          live.accepted.parent,
+          publication,
+          pin,
+        ),
+      }
+    );
+  }
+  /** Only the successful tool result for this owner's card, in the part of
+   * the run that made the call, can anchor an evidence-bearing design. */
+  private designResult(
+    parts: Parts,
+    command: string,
+    user: string,
+    designId: string,
+  ) {
+    const part = parts.find(
+      (p) => p.commandId === command && p.entries[0].id === user,
+    );
+    let result: string | undefined;
+    for (const entry of part?.entries ?? []) {
+      if (entry.role !== "toolResult") continue;
+      const m = entry.raw.message as {
+        toolName?: unknown;
+        isError?: unknown;
+        details?: { designId?: unknown } | null;
+      };
+      if (m.toolName !== "cadence_design" || m.details?.designId !== designId)
+        continue;
+      if (result || m.isError !== false) return undefined;
+      result = entry.id;
+    }
+    return result;
+  }
+  designPublication(
+    live: LiveTurn,
+    origin: DeliveredMessage,
+    designId: string,
+  ): DesignBinding | undefined {
+    if (live.source !== origin.source) return undefined;
+    let entry: string | undefined;
+    try {
+      const observed = this.coordinatorParts(live);
+      if (observed) {
+        entry = this.designResult(
+          observed.parts,
+          origin.commandId,
+          origin.user,
+          designId,
+        );
+        if (!entry) return undefined;
+      }
+    } catch {
+      // Reading a result body can fail after the index was observed too.
+    }
+    // Transfer the Send's descriptor to this card only. Its random token is
+    // useless after release or owner restart; never persist a bare inode.
+    const pin = live.releaseFile && {
+      source: randomUUID(),
+      fileKey: live.source,
+      release: live.releaseFile,
+    };
+    live.releaseFile = undefined;
+    const source = pin?.source ?? origin.source;
+    return {
+      pin,
+      ...(entry
+        ? { publication: { session: live.accepted.session, entry, source } }
+        : {
+            pendingPublication: {
+              source,
+              command: origin.commandId,
+              user: origin.user,
+              inputs: live.inputs.map((i) => i.commandId),
+            },
+          }),
+    };
+  }
+  /** Resolve a settlement read gap from this card's exact admitted messages.
+   * Neither the latest run nor a search of the conversation is evidence. */
+  resolvePublication(
+    id: string,
+    draft: DesignDraft,
+    pin?: PublicationPin,
+  ): DesignDraft["publication"] {
+    const pending = draft.pendingPublication;
+    if (!pending) return undefined;
+    try {
+      const session = this.sessions.session(id);
+      if (
+        session?.header?.id !== id ||
+        publicationSource(session, pin) !== pending.source
+      )
+        return undefined;
+      const run = this.runOf(pending.command);
+      if (!run || run.accepted.session !== id) return undefined;
+      const inputs = pending.inputs.map((commandId) => {
+        const accepted = this.accepted(commandId);
+        if (
+          accepted?.command.kind !== "conversation-input" ||
+          accepted.command.turnId !== run.commandId ||
+          accepted.session !== id
+        )
+          throw new ContractError("stale");
+        return { commandId, accepted };
+      });
+      const entry = this.designResult(
+        this.written(session, { ...run, inputs }),
+        pending.command,
+        pending.user,
+        draft.id,
+      );
+      return entry ? { session: id, entry, source: pending.source } : undefined;
+    } catch {
+      return undefined;
+    }
   }
   /** The user entry Pi wrote for a command whose record names none. */
   private userEntry(
@@ -959,8 +1163,8 @@ export class ConversationRecords {
       // A running turn is shown after the branch end. Only its worker-recorded
       // command prefix, never an arbitrary descendant, extends that read view.
       const chain =
-        (view.parts ?? this.liveParts(view.session, view.live)).at(-1)
-          ?.entries ?? [];
+        (view.parts ?? this.written(view.session, view.live)).at(-1)?.entries ??
+        [];
       if (!chain.some((entry) => entry.id === request.entry))
         throw new ContractError("stale");
       imageLeaf = chain.at(-1)?.id ?? imageLeaf;
@@ -1054,7 +1258,7 @@ export class ConversationRecords {
     if (!live || ordinal !== view.turns.length)
       throw new ContractError("stale");
     // An unusable record of the run is reported here, by its turn.
-    const parts = view.parts ?? this.liveParts(view.session, live);
+    const parts = view.parts ?? this.written(view.session, live);
     const chain = parts.at(-1)?.entries ?? [];
     // Preserve all explicit identities, including messages with no visible items.
     const session = view.session;

@@ -514,10 +514,6 @@
   background: var(--bg-elev2);
 }
 
-.fp-code.dragging .fp-line.sel {
-  background: color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
 .fp-line.sel .fp-code-text {
   color: var(--text);
 }
@@ -597,6 +593,9 @@
 }
 .fp-line.sel {
   background: var(--accent-soft);
+}
+.fp-code.dragging .fp-line.sel {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .fp-num {
   padding-right: 12px;

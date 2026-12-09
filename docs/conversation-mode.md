@@ -330,6 +330,30 @@ The service asks all of them at once; a provider's own rate limits are absorbed 
 Every question has its own outcome.
 An answer is recorded as soon as it is given, whatever happens to the other questions; a question whose subagent failed is asked once more by itself after the others, and if it still has no answer the result says why in the provider's own words.
 The investigation is complete when any question was answered.
+
+In both the browser and Pi, a new plan automatically links the answers recorded during the same send.
+You don't need to copy investigation IDs.
+A steer or queued follow-up starts its own set of answers when the model receives the message, not when you queue it.
+Withdrawing it before delivery leaves the current message unchanged.
+In Pi, opening a session or branch picker and then canceling also leaves the current send's research in place, including answers still on their way.
+A partial result contributes only its recorded answers; if there are none, the plan can still be published.
+If Cadence asks you to choose a design first, the design keeps the answers available when it was shown.
+Submit that design as usual: the first plan published in response includes those answers and any newly recorded ones.
+A refused publication does not use up the design's answers.
+In the browser, you can return to the branch containing the published design in its original session file and submit it even after an intervening discussion, provided the card has not been replaced.
+If the filesystem does not provide a file creation time, the browser owner keeps the original file open for that design.
+Submit it before the owner restarts.
+In Pi, you can return to the original design reply in `/tree` after discussing it, or reopen the original session file where you left it, and submit the saved design.
+Renaming the session, labeling the reply or changing the thinking level does not prevent you from returning to that reply.
+Without a file creation time, return to the reply while the same Pi session is open.
+With `--no-session`, you can leave the reply in `/tree` and return to it even after `/reload` in the same Pi session.
+If the browser continued on another branch, reopening follows that branch.
+On either surface, an imported or replacement file can show the same choices, but submitting them there neither inherits nor uses up the original file's answers.
+You still submit the design yourself; restoring it neither sends a message nor approves a plan.
+An ordinary follow-up, a different branch or a replacement design does not inherit evidence just because an older card or investigation is visible.
+Cadence does not search old chats for similar goals.
+Publishing a plan is not approval; later validation keeps the plan's recorded references.
+
 Provide the actual investigation directory, especially for large mounted/backup trees; do not begin by enumerating `/` or broad parent directories.
 Research tools are readonly and bounded.
 Search limits and omitted coverage are reported explicitly; a partial search does not prove that no other matching file exists.

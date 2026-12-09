@@ -78,9 +78,10 @@ Kind: contract
 
 Why: V5 `policy.strictAcceptance` refuses every deviation at the owner, stops at a deviation-only recovery floor, and never sets a check aside.
 Otherwise a declared check is set aside only by a recorded deviation naming it (`waived` in the acceptance record); it still runs and shows as failed, and a candidate whose every check was set aside is never accepted.
-Automatic Agent review parses the complete selected message before display clipping, must confirm every deviation as necessary and minimal, and never sets `humanReviewed: true`.
+Automatic review must confirm each deviation is necessary and minimal.
+The verdict comes from `cadence_review` or the retained complete selected message, never a clipped preview; neither is human review.
 
-Anchors: `src/service/workflows.ts`, `src/service/contracts/workflow.ts#WORKFLOW_DEVIATIONS`, `test/workflow-review-ledger.test.ts`
+Anchors: `src/service/workflows/store.ts#deviationBrief`, `src/service/workflows/runner.ts#reviewSubmitted`, `src/service/workflows/verifier.ts#throwFailedChecks`, `src/service/contracts/workflow.ts#WORKFLOW_DEVIATIONS`
 
 Source: internalized from engineering/checks-review.md, 2026-11-22
 

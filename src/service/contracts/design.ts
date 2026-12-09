@@ -9,6 +9,7 @@ import {
   list,
   text,
 } from "./core.ts";
+import { decodeSessionId } from "./models.ts";
 import { entries, fields, issue, words } from "./workflow.ts";
 
 export interface DesignQuestion {
@@ -29,6 +30,19 @@ export interface DesignDraft {
   /** Owner clock timestamp when this batch was published, used to anchor the
    * submitted summary line in conversation history. */
   at?: number;
+  /** Host-owned snapshot from the send that published this batch; never a tool input. */
+  investigations?: string[];
+  /** Browser only: the original file and successful tool result. Older cards
+   * without a file source remain readable, but cannot hand off evidence. */
+  publication?: { session: string; entry: string; source?: string };
+  /** The publishing Send could not be read at settlement. This identifies
+   * only the original message to recheck; it is not proof of a tool result. */
+  pendingPublication?: {
+    source: string;
+    command: string;
+    user: string;
+    inputs: string[];
+  };
   questions: DesignQuestion[];
   answers: DesignAnswer[];
   submitted: boolean;
@@ -173,6 +187,11 @@ export function decodeDesign(v: unknown): DesignDraft {
     "answers",
     "submitted",
     ...(hasAt ? ["at"] : []),
+    ...(Object.hasOwn(v ?? {}, "investigations") ? ["investigations"] : []),
+    ...(Object.hasOwn(v ?? {}, "publication") ? ["publication"] : []),
+    ...(Object.hasOwn(v ?? {}, "pendingPublication")
+      ? ["pendingPublication"]
+      : []),
   ]);
   const questions = designQuestions({ questions: o.questions }, "record");
   const submitted = bool(o.submitted);
@@ -182,20 +201,83 @@ export function decodeDesign(v: unknown): DesignDraft {
     canonicalJson(answers)
   )
     throw new ContractError("invalid");
+  let publication: DesignDraft["publication"];
+  if (o.publication !== undefined) {
+    const hasSource = Object.hasOwn(o.publication ?? {}, "source");
+    const p = closed(o.publication, [
+      "session",
+      "entry",
+      ...(hasSource ? ["source"] : []),
+    ]);
+    publication = {
+      session: decodeSessionId(p.session),
+      entry: entryId(p.entry),
+      ...(hasSource ? { source: decodeId(p.source) } : {}),
+    };
+  }
+  let pendingPublication: DesignDraft["pendingPublication"];
+  if (o.pendingPublication !== undefined) {
+    if (publication) throw new ContractError("invalid");
+    const p = closed(o.pendingPublication, [
+      "source",
+      "command",
+      "user",
+      "inputs",
+    ]);
+    pendingPublication = {
+      source: decodeId(p.source),
+      command: decodeId(p.command),
+      user: entryId(p.user),
+      inputs: idList(p.inputs),
+    };
+  }
   return {
     id: decodeId(o.id),
+    ...(pendingPublication ? { pendingPublication } : {}),
+    ...(publication ? { publication } : {}),
     revision: integer(o.revision, 1),
     ...(hasAt ? { at: integer(o.at, 0) } : {}),
+    ...designInvestigations(o.investigations),
     questions,
     answers,
     submitted,
   };
+}
+function entryId(v: unknown) {
+  const id = text(v, 64, true);
+  if (!/^[A-Za-z0-9_-]+$/u.test(id)) throw new ContractError("invalid");
+  return id;
+}
+// The enclosing record has a byte budget. The number of questions in one
+// research run is not a limit on a design's snapshot across multiple runs.
+function idList(ids: unknown) {
+  return list(ids, Number.MAX_SAFE_INTEGER, decodeId);
+}
+function designInvestigations(
+  ids: unknown,
+): Pick<DesignDraft, "investigations"> {
+  if (ids === undefined) return {};
+  const investigations = idList(ids);
+  if (new Set(investigations).size !== investigations.length)
+    throw new ContractError("invalid");
+  return investigations.length ? { investigations } : {};
+}
+/** Drop a consumed handoff without editing the user's decisions or revision. */
+export function clearDesignInvestigations(d: DesignDraft): DesignDraft {
+  const {
+    investigations: _consumed,
+    publication: _source,
+    pendingPublication: _pending,
+    ...draft
+  } = d;
+  return draft;
 }
 export function newDesign(
   id: string,
   input: unknown,
   previous?: DesignDraft,
   at?: number,
+  investigations?: readonly string[],
 ): DesignDraft {
   const questions = designQuestions(input, "tool");
   const retained =
@@ -208,6 +290,7 @@ export function newDesign(
     id,
     revision: 1,
     ...(at === undefined ? {} : { at: integer(at, 0) }),
+    ...designInvestigations([...new Set(investigations)]),
     questions,
     answers: selectDesign(questions, retained),
     submitted: false,

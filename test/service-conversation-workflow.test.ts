@@ -5,12 +5,23 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import {
+  liveFileKey,
+  sessionFileSource,
+} from "../src/conversation-identity.ts";
+import { WRITER_PIN } from "../src/coordinator-tools.ts";
 import type {
   WorkbenchCommand,
   WorkbenchRead,
@@ -18,8 +29,195 @@ import type {
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { ServiceClient } from "../src/service-client.ts";
 import { HttpServiceTransport } from "../src/service-http-client.ts";
+import {
+  legacyWorkerEnvelope,
+  runProcess,
+  safeChildEnv,
+} from "../src/subagent-process.ts";
 import { acceptingFixture } from "./helpers/accepting-fixture.ts";
 import { nativeBuild } from "./helpers/source-build.ts";
+
+async function sdkWriter(birthtime: boolean, existing = false) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "coordinator-writer-")));
+  const sessions = join(root, "sessions");
+  mkdirSync(sessions);
+  const plan = {
+    delivery: "working-copy",
+    goal: "goal",
+    design: "design",
+    acceptance: "test",
+    checks: [{ name: "test", command: "true" }],
+  };
+  let requests = 0;
+  const provider = createServer(async (req, res) => {
+    for await (const _ of req) {
+      /* drain */
+    }
+    const first = ++requests === 1;
+    const delta = first
+      ? {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "call-plan",
+              type: "function",
+              function: {
+                name: "cadence_plan",
+                arguments: JSON.stringify(plan),
+              },
+            },
+          ],
+        }
+      : { role: "assistant", content: "Done" };
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      connection: "close",
+    });
+    for (const [part, reason] of [
+      [delta, null],
+      [{}, first ? "tool_calls" : "stop"],
+    ])
+      res.write(
+        `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixed", choices: [{ index: 0, delta: part, finish_reason: reason }] })}\n\n`,
+      );
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) =>
+    provider.listen(0, "127.0.0.1", resolve),
+  );
+  try {
+    const address = provider.address();
+    if (!address || typeof address === "string") throw Error("fixture address");
+    const envelope = legacyWorkerEnvelope({
+      cwd: root,
+      model: {
+        id: "fixed",
+        name: "Fixture",
+        provider: "fixture",
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 64000,
+        maxTokens: 1024,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      },
+      kind: "research",
+      auth: { ok: true, apiKey: "fixture-only" },
+      prompt: "Publish an agreement.",
+      instructions: "Use cadence_plan.",
+    });
+    const id = randomUUID();
+    const original = existing ? join(sessions, `existing_${id}.jsonl`) : null;
+    if (original)
+      writeFileSync(
+        original,
+        [
+          {
+            type: "session",
+            version: 3,
+            id,
+            cwd: root,
+            timestamp: new Date().toISOString(),
+          },
+          {
+            type: "message",
+            id: "aabbccdd",
+            parentId: null,
+            timestamp: new Date().toISOString(),
+            message: {
+              role: "user",
+              content: "earlier",
+              timestamp: Date.now(),
+            },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n") + "\n",
+      );
+    const calls: unknown[] = [];
+    const noBirthtime = `import fs from 'node:fs';const stat=fs.fstatSync;fs.fstatSync=(...args)=>{const s=stat(...args);if(typeof s.birthtimeNs==='bigint')s.birthtimeNs=0n;return s}`;
+    const result = await runProcess({
+      command: process.execPath,
+      args: [
+        ...(!birthtime
+          ? [
+              "--import",
+              `data:text/javascript,${encodeURIComponent(noBirthtime)}`,
+            ]
+          : []),
+        fileURLToPath(new URL("../src/sdk-worker-entry.ts", import.meta.url)),
+      ],
+      cwd: root,
+      env: {
+        ...safeChildEnv(),
+        HOME: root,
+        USERPROFILE: root,
+        PI_CODING_AGENT_DIR: root,
+      },
+      input: JSON.stringify({
+        ...envelope,
+        conversation: {
+          coordinator: true,
+          agentDir: root,
+          session: {
+            id,
+            file: original,
+            head: original ? "aabbccdd" : null,
+            dir: sessions,
+          },
+        },
+      }),
+      protocol: true,
+      expectedRequest: envelope.request,
+      childRunId: envelope.request.childRunId,
+      signal: new AbortController().signal,
+      onCoordinator: async (name, args, _signal, writer) => {
+        calls.push({ name, args, writer });
+        return { notice: "published" };
+      },
+    });
+    expect(result.outcome, result.output).toBe("completed");
+    const file = join(sessions, readdirSync(sessions)[0]);
+    const history = readFileSync(file, "utf8");
+    const user = history
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .findLast((e) => e.message?.role === "user").id;
+    const stat = statSync(file, { bigint: true });
+    const source =
+      (birthtime && sessionFileSource(file, stat)) || liveFileKey(file, stat);
+    expect(history).not.toContain(source);
+    const pinned = !original && (!birthtime || !sessionFileSource(file, stat));
+    const writer = {
+      source: original ? null : source,
+      run: envelope.request.runId,
+      command: envelope.request.runId,
+      user,
+    };
+    expect(calls).toEqual([
+      ...(pinned ? [{ name: WRITER_PIN, args: {}, writer }] : []),
+      { name: "cadence_plan", args: plan, writer },
+    ]);
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>((resolve) => provider.close(() => resolve()));
+  }
+}
+
+it.each([true, false])(
+  "the SDK writer carries the first user and file identity across coordinator IPC, outside plan arguments (birthtime: %s)",
+  async (birthtime) => sdkWriter(birthtime),
+  30000,
+);
+
+it(
+  "the SDK writer of an existing session sends the actual command and user over IPC",
+  async () => sdkWriter(true, true),
+  30000,
+);
 
 it("persistent SDK coordinator investigates, clarifies, proposes without editing; one exact approval integrates and exit does not inherit authority", async () => {
   const f = await acceptingFixture("generated");

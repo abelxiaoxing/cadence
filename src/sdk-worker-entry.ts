@@ -25,7 +25,12 @@ import {
   SettingsManager,
   VERSION,
 } from "@earendil-works/pi-coding-agent";
+import {
+  type SessionFileProof,
+  witnessFirstAppend,
+} from "./conversation-identity.ts";
 import { conversationResources } from "./conversation-resources.ts";
+import type { WriterDelivery } from "./coordinator-tools.ts";
 import { decodeImageBase64, validateImageBytes } from "./image-content.ts";
 import { RouteSession, routeCheckClient } from "./route-session.ts";
 import {
@@ -98,6 +103,8 @@ let ownsChannel = false;
 let ownedAgent: CloseableDispatcher | undefined;
 let unsubscribe: (() => void | Promise<void>) | undefined;
 let unsubscribeRetry: (() => void | Promise<void>) | undefined;
+let cancelWitness: (() => void) | undefined;
+let createdFile: (SessionFileProof & { entry: string }) | undefined;
 let unsubscribeInputs: (() => void | Promise<void>) | undefined;
 let inputs: ReturnType<typeof conversationInputs> | undefined;
 let modelState: WorkerModelState | undefined;
@@ -597,6 +604,8 @@ try {
       refuse("session", "route-check-unavailable");
     planning = new RouteSession(secrets);
   }
+  let firstUser: string | undefined;
+  let delivery: Omit<WriterDelivery, "source"> | undefined;
   toolkit = createWorkerToolkit({
     checkRoute: planning
       ? routeCheckClient(process, () => {
@@ -609,6 +618,16 @@ try {
     purpose: publicRequest.purpose,
     changes: publicRequest.changes,
     coordinator,
+    writerDelivery: () => {
+      if (!delivery) return;
+      if (target?.file)
+        return { writer: { ...delivery, source: null }, pinned: false };
+      if (createdFile && createdFile.entry === firstUser)
+        return {
+          writer: { ...delivery, source: createdFile.key },
+          pinned: !!createdFile.release,
+        };
+    },
     reporting: !conversation && publicRequest.purpose === "edit",
     secrets,
     fail: captureFailure,
@@ -682,9 +701,27 @@ try {
     providerWords,
   );
   modelState = activeModelState;
-  unsubscribeRetry = activeSession.subscribe((event) =>
-    activeModelState.event(event),
-  );
+  unsubscribeRetry = activeSession.subscribe((event) => {
+    // AgentSession forwards message_end immediately before its synchronous
+    // append; the core subscriber below sees the written entry afterwards.
+    if (
+      coordinator &&
+      target?.file === null &&
+      !firstUser &&
+      event.type === "message_end" &&
+      event.message.role === "user"
+    ) {
+      cancelWitness?.();
+      cancelWitness = witnessFirstAppend(
+        manager,
+        event.message,
+        (proof, entry) => {
+          createdFile = { ...proof, entry };
+        },
+      );
+    }
+    return activeModelState.event(event);
+  });
   // AgentSession alone retries a failed model response. No provider retries,
   // second prompt, worker restart, model substitution or tool replay.
   const stream = session.agent.streamFunction;
@@ -837,6 +874,14 @@ try {
               ? {}
               : { run: publicRequest.runId }),
           });
+          if (messageRole === "user") {
+            firstUser ??= recordedUser;
+            delivery = {
+              run: publicRequest.runId,
+              command,
+              user: recordedUser,
+            };
+          }
         }
         if (messageRole === "assistant") {
           const reason = own(message, "stopReason");
@@ -1008,6 +1053,7 @@ try {
   // The stage is a location, not a complete diagnosis of an SDK/provider cause.
   fail(stage, stage === "parse" ? "parse-failed" : "sdk-failure");
 } finally {
+  cancelWitness?.();
   // No message arriving from here on is delivered.
   inputs?.close();
   try {
@@ -1065,6 +1111,7 @@ try {
     closingTools,
     emitter?.drain(),
   ]);
+  createdFile?.release?.();
   // A final snapshot exists only after the actual cleanup attempts settle.
   if (stdoutFailureListener)
     process.stdout.removeListener("error", stdoutFailureListener);

@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { createCoordinatorTools } from "../src/coordinator-tools.ts";
+import {
+  createCoordinatorTools,
+  WRITER_PIN,
+} from "../src/coordinator-tools.ts";
 
 // Explicit IPC seam: no SDK, owner or real process channel.
 afterEach(() => vi.restoreAllMocks());
-function fixture() {
+function fixture(writerDelivery) {
   const listeners = new Map();
   vi.spyOn(process, "on").mockImplementation((event, listener) => {
     listeners.set(event, listener);
@@ -15,7 +19,7 @@ function fixture() {
     listeners.delete(event);
   });
   vi.stubGlobal("process", { ...process, send, removeListener });
-  const kit = createCoordinatorTools();
+  const kit = createCoordinatorTools(writerDelivery);
   const tool = kit.tools.find((t) => t.name === "cadence_status");
   return {
     tools: kit.tools,
@@ -30,6 +34,42 @@ function fixture() {
   };
 }
 afterEach(() => vi.unstubAllGlobals());
+
+it("a generation-less writer waits for the owner's pin before sending the actual call", async () => {
+  let writer = {
+    source: randomUUID(),
+    run: randomUUID(),
+    command: randomUUID(),
+    user: "aabbccdd",
+  };
+  const f = fixture(() => ({ pinned: true, writer }));
+  const status = async (pinReply) => {
+    const start = f.send.mock.calls.length;
+    const result = f.call();
+    await Promise.resolve();
+    if (pinReply !== undefined) {
+      const calls = f.send.mock.calls.slice(start).map(([r]) => r);
+      expect(calls).toEqual([
+        expect.objectContaining({ name: WRITER_PIN, writer }),
+      ]);
+      f.reply({ id: calls[0].id, ok: true, text: JSON.stringify(pinReply) });
+      await Promise.resolve();
+    }
+    expect(f.send.mock.calls.at(-1)[0]).toMatchObject({
+      name: "cadence_status",
+      args: {},
+      writer,
+    });
+    f.reply();
+    expect((await result).content[0].text).toBe("observed");
+  };
+  await status(false); // Declined: retry the handoff on the same message's next tool.
+  await status(true);
+  await status(); // The owner has the descriptor; no further offer on this message.
+  writer = { ...writer, command: randomUUID(), user: "00112233" };
+  await status(true);
+  await f.close();
+});
 
 it("serialized calls have no cumulative quota", async () => {
   const f = fixture();
@@ -164,6 +204,29 @@ it("an identical rejected design, including a queued call, is not sent twice; co
   await Promise.resolve();
   f.reply();
   await changed;
+  await f.close();
+});
+it("only a successful design reply carries its owner-issued publication identity into Pi", async () => {
+  const f = fixture();
+  const designId = randomUUID();
+  for (const [name, reply, details] of [
+    ["cadence_design", { designId }, { designId }],
+    ["cadence_design", { refused: "forbidden", designId }, undefined],
+    ["cadence_design", { notice: designId }, undefined],
+    ["cadence_status", { designId }, undefined],
+    ["cadence_plan", { designId }, undefined],
+  ]) {
+    const pending = f.tools
+      .find((tool) => tool.name === name)
+      .execute("call", { designId: randomUUID() });
+    await Promise.resolve();
+    f.reply({
+      id: f.send.mock.calls.at(-1)[0].id,
+      ok: true,
+      text: JSON.stringify(reply),
+    });
+    expect((await pending).details).toEqual(details);
+  }
   await f.close();
 });
 it("the browser SDK knowledge tool rejects wrong types before SDK coercion", async () => {

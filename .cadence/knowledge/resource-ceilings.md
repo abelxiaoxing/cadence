@@ -4,21 +4,30 @@
 
 ### No wall-clock Agent timeouts or repair-round quotas
 
-Cadence enforces no wall-clock runtime deadline and no fixed repair-round cap on autonomous Agent work (`WORKER_POLICY`).
-Workers stop only on completion, explicit user Cancel/Stop, unrecoverable external/process failure or owner shutdown.
-All concrete numeric ceilings live directly beside their owning constants in `src/worker-public.ts` (`LIMITS`) rather than duplicated in Markdown tables, so updating a constant never causes documentation drift.
+Kind: contract
 
-Anchors: `src/worker-model.ts#WORKER_POLICY`, `src/worker-public.ts#LIMITS`, `test/agent-lifetime.test.mjs`
+Why: Workers run to settlement, explicit Cancel/Stop, unrecoverable failure or owner shutdown; losing an observer is none of these.
+In the browser research fixture, bind the delivered message's batch map separately from its delivery check and the bridge signal.
+Assert that `join` receives the admitted ID before disconnect, stays pending until release, and that the tool returns the retained run without adding evidence to the detached Send.
+Advancing fake time alone does not prove settlement.
+
+Anchors: `src/worker-model.ts#WORKER_POLICY`, `src/service/conversation-workflow.ts#stillDelivered`, `test/agent-lifetime.test.mjs#bridge loss only detaches`
+
+Source: this delivery, bridge-loss regression.
 
 ## Service and Workflow Bounds
 
 ### Workflow, coordinator and gateway ceilings
 
-Plan-shape and reading bounds are centralized in `WORKFLOW_LIMITS` (task, check, build and link counts, context bytes, history pages and the roster reply); nothing limits how many runs, workers or conversations are live.
-Coordinator working memory is capped at `COORDINATOR_CONTEXT_BYTES` (32 KiB) so static prefixes and dynamic state stay prompt-cache friendly.
-Gateway directory preparation caps parallel owner startups via `MAX_CONCURRENT_PREPARATIONS` so bursts of concurrent browser Send/revalidation calls do not exhaust file descriptors or memory.
+Kind: contract
 
-Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`, `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`
+Why: `WORKFLOW_LIMITS` bounds plan shape, context, history pages and roster replies, not the number of live runs.
+A research run can bound its own parallel questions without limiting other conversations.
+Coordinator memory has its own byte budget, and gateway preparation separately bounds concurrent cold starts on Send or revalidation.
+
+Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/service/workflows/research.ts#this.maxParallel`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`, `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`
+
+Source: owner research, coordinator context and gateway admission.
 
 ### Session walks, workflow results and storage floor
 

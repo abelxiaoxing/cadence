@@ -9,6 +9,13 @@ import {
   RESEARCH_PARAMETERS,
 } from "../src/coordinator-tools.ts";
 import {
+  clearDesignInvestigations,
+  decodeDesign,
+  designMessage,
+  newDesign,
+  reviseDesign,
+} from "../src/service/contracts/design.ts";
+import {
   clipUnits,
   decodeWorkflowPlan,
   decodeWorkflowProposal,
@@ -17,6 +24,7 @@ import {
   deliveryLabels,
   investigationId,
   readableWorkflowPlan,
+  recordedInvestigations,
   researchInput,
   WORKFLOW_LIMITS,
   WorkflowInputError,
@@ -379,7 +387,7 @@ it("the tool schemas state no count, so only the service's named refusal turns a
     .properties;
   expect(planProps).not.toHaveProperty("tasks");
   expect(planProps).not.toHaveProperty("reviewReads");
-  expect(planProps).toHaveProperty("investigations");
+  expect(planProps).not.toHaveProperty("investigations");
   expect(planProps).toHaveProperty("areas");
   expect(
     (planProps.baselineChecks as { description?: string }).description,
@@ -411,6 +419,112 @@ it("the tool schemas state no count, so only the service's named refusal turns a
         .map((_, i) => `r${i}`),
     }),
   ).toThrow("roots: has 9 directories; at most 8");
+});
+
+it("only omitted or null investigations default to the confirmed design followed by this send", () => {
+  const { investigations: _omitted, ...draft } = plan();
+  const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+  const handoff = { design: [a, b], current: [b, c, a] };
+  const expected = { ...draft, investigations: [a, b, c] };
+  expect(workflowPlanInput(draft, handoff)).toEqual(expected);
+  expect(
+    workflowPlanInput({ ...draft, investigations: null }, handoff),
+  ).toEqual(expected);
+  expect(workflowPlanInput(draft).investigations).toEqual([]);
+  for (const explicit of [[], [c]])
+    expect(
+      workflowPlanInput({ ...draft, investigations: explicit }, handoff),
+    ).toEqual({ ...draft, investigations: explicit });
+  expect(() =>
+    workflowPlanInput({ ...draft, investigations: "" }, handoff),
+  ).toThrow("investigations: must be a list");
+  expect(() =>
+    workflowPlanInput({ ...draft, investigations: [b, "research-1"] }, handoff),
+  ).toThrow("investigations[1]");
+  expect(() =>
+    workflowPlanInput(draft, {
+      current: Array.from({ length: WORKFLOW_LIMITS.questions + 1 }, () =>
+        randomUUID(),
+      ),
+    }),
+  ).toThrow("investigations: has 33 entries");
+});
+
+it("a retained completed step with no owner-recorded binding does not supply a default", () => {
+  const step = {
+    id: `research-1-${randomUUID()}`,
+    childRunId: randomUUID(),
+    kind: "research",
+    status: "completed",
+    text: "Historical answer",
+    exitCode: 0,
+    truncated: false,
+  };
+  const wire = {
+    id: randomUUID(),
+    epoch: randomUUID(),
+    goal: "Research",
+    status: "completed",
+    phase: "finished",
+    notice: "",
+    humanReviewed: false,
+    mergedCommit: null,
+    steps: [step],
+  };
+  const legacy = decodeWorkflowRun(wire);
+  expect(legacy.steps[0]).toEqual(step);
+  expect(recordedInvestigations([legacy])).toEqual([]);
+  expect(() =>
+    decodeWorkflowRun({
+      ...wire,
+      steps: [{ ...step, investigation: "research-1" }],
+    }),
+  ).toThrow();
+});
+
+it("a draft binds only its own batch and keeps its snapshot through edits and submission", () => {
+  const input = {
+    questions: [
+      {
+        id: "shape",
+        question: "Which shape?",
+        options: [
+          { id: "a", label: "A", cost: "Small" },
+          { id: "b", label: "B", cost: "Large" },
+        ],
+        recommended: "a",
+        reason: "Simpler",
+        acceptance: "Shape is explicit",
+      },
+    ],
+  };
+  const legacy = newDesign(randomUUID(), input);
+  expect(decodeDesign(legacy)).toEqual(legacy);
+  const id = randomUUID();
+  const draft = newDesign(randomUUID(), input, legacy, 1, [id]);
+  const edited = reviseDesign(
+    draft,
+    [{ question: "shape", option: "b" }],
+    false,
+  );
+  const submitted = decodeDesign(reviseDesign(edited, edited.answers, true));
+  expect(submitted.investigations).toEqual([id]);
+  expect(designMessage(submitted, 8192)).not.toContain(id);
+  const cleared = clearDesignInvestigations(submitted);
+  expect(cleared).not.toHaveProperty("investigations");
+  expect({ ...cleared, investigations: [id] }).toEqual(submitted);
+  expect(newDesign(randomUUID(), input, submitted)).not.toHaveProperty(
+    "investigations",
+  );
+  expect(newDesign(randomUUID(), input, submitted, 2, [])).not.toHaveProperty(
+    "investigations",
+  );
+  expect(() =>
+    newDesign(randomUUID(), { ...input, investigations: [id] }),
+  ).toThrow("has no field");
+  expect(() =>
+    decodeDesign({ ...legacy, investigations: ["research-1"] }),
+  ).toThrow();
 });
 
 it("a v5 plan input preserves omitted vs empty links, completes defaults and names every refusal field", () => {
