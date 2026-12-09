@@ -82,7 +82,7 @@ export function LocalSearchBar({
       <span>
         {count ? active + 1 : 0}/{count}
         {count >= 1000 ? t(" (first 1000 visual highlights)") : ""}
-        {t("; not whole-history search")}
+        {t("; this page only")}
       </span>
       <button type="button" disabled={!count} onClick={() => move(-1)}>
         {t("Previous match")}

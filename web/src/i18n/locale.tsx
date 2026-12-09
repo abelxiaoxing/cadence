@@ -36,16 +36,16 @@ export function translate(locale: Locale, text: string, vars?: Vars): string {
 const ERROR_TEXT: Readonly<Record<string, MessageKey>> = {
   unavailable: "The service is unavailable right now ({code}).",
   conflict:
-    "Another operation is still in progress ({code}). Try again when it finishes.",
+    "Another operation is still in progress ({code}); try again when it finishes.",
   stale:
-    "The context changed ({code}). Read the current state before trying this action again.",
+    "The context changed ({code}); read the current state before trying again.",
   "auth-unavailable":
-    "Model credentials are unavailable ({code}). Check auth.json or the provider's API key.",
+    "Model credentials are unavailable ({code}); check auth.json or the provider's API key.",
   // A project owner refused its Pi sources (or damaged state) before starting.
   "corrupt-selected":
     "A selected file was refused ({code}); nothing was changed. Run cadence doctor to see which file and field.",
   "retired-conversation":
-    "This Cadence conversation format is no longer supported. Start a new conversation; existing files are kept ({code}).",
+    "This Cadence conversation format is no longer supported ({code}); start a new conversation. Existing files are kept.",
   "unsupported-context": "This is not supported here ({code}).",
   capacity: "A limit was reached ({code}).",
 };

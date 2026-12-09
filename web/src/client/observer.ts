@@ -397,7 +397,7 @@ export class WorkspaceObserver {
         return workspace.value;
       } catch {
         if (current() && !signal.aborted && ticket === readDemand) {
-          state.error = "Observation unavailable.";
+          state.error = "State unavailable.";
           state.actions = false;
           state.transportStatus = "stale";
         }

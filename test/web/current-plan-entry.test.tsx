@@ -426,7 +426,7 @@ it.each([2, 3, 4, undefined, 5] as const)(
       );
       if (version !== 5) {
         expect(card).toMatch(
-          /class="plan-status" role="status">This plan is read-only. A new proposal is required for implementation.<\/p>/,
+          /class="plan-status" role="status">This plan is read-only; implementation needs a new proposal.<\/p>/,
         );
         expect(card).not.toMatch(/<button|Awaiting plan approval/);
       } else {
@@ -819,18 +819,16 @@ it("renders pending send and approval observations as transcript notes without a
   );
   const paragraph = (html: string, text: string) =>
     html.match(/<p\b[^>]*>.*?<\/p>/gs)?.find((p) => p.includes(text));
-  const sendLabel = "Send outcome not yet observed:";
-  const approvalLabel = "Observing approval request";
+  const sendLabel = "Send outcome not yet confirmed:";
+  const approvalLabel = "Checking approval request";
   const sendNote = paragraph(send, `${sendLabel} <code>${sendId}</code>`);
   expect(sendNote).toContain('class="transcript-note"');
-  expect(sendNote).toContain(
-    '<button type="button">Observe current state</button>',
-  );
+  expect(sendNote).toContain('<button type="button">Refresh</button>');
   expect(sendNote).not.toContain('role="status"');
   expect(send).not.toContain(approvalLabel);
   const approvalNote = paragraph(
     approval,
-    `${approvalLabel} ${approvalId}; no approval is replayed.`,
+    `${approvalLabel} ${approvalId}; it is not sent again.`,
   );
   expect(approvalNote).toContain('class="transcript-note"');
   expect(approvalNote).toContain('role="status"');
@@ -930,7 +928,7 @@ it.each([2, 3, undefined] as const)(
         editor.onSend();
         expect(currentToasts().at(-1)).toMatchObject({
           level: "error",
-          text: "This plan is read-only. A new proposal is required for implementation.",
+          text: "This plan is read-only; implementation needs a new proposal.",
         });
         expect(currentToasts().at(-1)?.id).not.toBe(before);
       } else if (step === 2) {
@@ -2341,7 +2339,7 @@ it.each(["refused while away", "refused after return", "uncertain while away"])(
         }),
       );
       if (order !== "refused after return") {
-        expect(ui.container.textContent).not.toContain("Observe current state");
+        expect(ui.container.textContent).not.toContain("Refresh");
         expect(sessionStorage.getItem("cadence:draft:workspace:other")).toBe(
           "other draft",
         );
@@ -2356,10 +2354,9 @@ it.each(["refused while away", "refused after return", "uncertain while away"])(
         input.getAttribute("readonly") !== null ||
           input.getAttribute("disabled") !== null,
       ).toBe(unknown);
-      if (unknown)
-        expect(ui.container.textContent).toContain("Observe current state");
+      if (unknown) expect(ui.container.textContent).toContain("Refresh");
       else {
-        expect(ui.container.textContent).not.toContain("Observe current state");
+        expect(ui.container.textContent).not.toContain("Refresh");
         expect(currentToasts().at(-1)?.text).toContain(
           "The message was not accepted (conflict)",
         );

@@ -232,8 +232,8 @@ export function ProjectPicker({
       <p>
         {t(
           selectOnly
-            ? "Choose a folder on the service host. Conversations stay with their folder and running work continues. Nothing starts until you send."
-            : "Choose a folder on the service host. Opening reuses or starts that project's independent service; current work keeps running.",
+            ? "Choose a folder on the service host. Nothing starts until you send."
+            : "Choose a folder on the service host. Opening starts that project's service if needed; current work keeps running.",
         )}
       </p>
       {projects.length > 0 && (

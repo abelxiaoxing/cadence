@@ -69,7 +69,10 @@ export function ConnectionStatus({
   const title =
     latency === null
       ? tip
-      : `${t("Network latency: {ms}ms (the fastest request to the service in the last minute, from sending to the first byte of its reply).", { ms: latency })} ${tip}`;
+      : `${t(
+          "Network latency: {ms}ms (fastest request of the last minute, from send to the first reply byte).",
+          { ms: latency },
+        )} ${tip}`;
   return (
     <span className="status-item status-conn" title={title}>
       <span className={`status-dot ${dot}`} aria-hidden="true" />

@@ -784,7 +784,7 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             !local
               ? "Edit the working copy directly; keep edits on failure. No commit or merge."
               : target
-                ? "Create a task branch and isolated worktrees. Commit locally and move the target branch to the commit that passed checks and automatic Agent review, following the branch if it moves meanwhile. No source, profile or dependency copying."
+                ? "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review."
                 : "This plan requests local branch delivery but has no bound target.",
           )}
         </li>
@@ -793,8 +793,8 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             plan.version === CURRENT_WORKFLOW_PLAN_VERSION
               ? plan.policy?.strictAcceptance
                 ? "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check."
-                : "Approval confirms the goal, decisions, acceptance and assumptions. After approval the service plans parallel tasks from the codebase, may adjust the route and repository write scope, records reviewed deviations and updates project knowledge to finish on its own."
-              : "This retained agreement is read-only. Its declared paths and commands are fixed.",
+                : "Approval confirms the goal, decisions, acceptance and assumptions; the service then plans parallel tasks, may adjust the route and repository write scope, records deviations and updates project knowledge to finish on its own."
+              : "This saved agreement is read-only; its declared paths and commands are fixed.",
           )}
         </li>
         <li>
@@ -810,7 +810,7 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             !!plan.links?.length && (
               <>
                 {t(
-                  "Managed dependency links ({count}): {paths} — owner-created and unlinked only after identity verification.",
+                  "Managed dependency links ({count}): {paths}; created by the service and unlinked only after identity verification.",
                   {
                     count: plan.links.length,
                     paths: plan.links.map((l) => l.path).join(", "),
@@ -859,9 +859,7 @@ export function PlanCard({
     previous?.id === proposal.revalidatedFrom ? previous : undefined;
   const status =
     action === "readonly"
-      ? t(
-          "This plan is read-only. A new proposal is required for implementation.",
-        )
+      ? t("This plan is read-only; implementation needs a new proposal.")
       : validating
         ? t("Validating plan…")
         : disabled
@@ -877,7 +875,7 @@ export function PlanCard({
               ? t("Validation required before approval.")
               : proposal.revalidatedFrom
                 ? t(
-                    "The plan content is unchanged. Its execution context was revalidated; review it below and confirm implementation. Nothing was approved.",
+                    "The plan is unchanged; its execution context was revalidated. Confirm implementation below. Nothing was approved.",
                   )
                 : t("Awaiting plan approval");
   return (
@@ -972,7 +970,7 @@ export function PlanCard({
           {action !== "approve" && (
             <p className="inspector-note">
               {t(
-                "Validation may start the execution service and install the displayed model choice. It sends no message and runs no implementation; confirmation comes afterward.",
+                "Validation may start the execution service and apply this model choice; nothing is sent or implemented, and confirmation comes afterward.",
               )}
             </p>
           )}
@@ -1073,13 +1071,15 @@ function WorkflowCardView({
       aria-label={t("Workflow progress")}
     >
       <header>
-        <strong>{run?.goal ?? t("Observing workflow")}</strong>
+        <strong>{run?.goal ?? t("Reading workflow…")}</strong>
         {run && <WorkflowRunState run={run} />}
       </header>
       {(page.error || history.error || error) && (
         <p role="alert">
           {error || page.error || history.error} ·{" "}
-          {t("State unavailable is not completion. No automatic resubmission.")}
+          {t(
+            "State unavailable is not completion; nothing is resubmitted automatically.",
+          )}
         </p>
       )}
       {/* What the delivery could not meet leads the view, before anything
@@ -1087,7 +1087,8 @@ function WorkflowCardView({
       {run && <Deviations run={run} />}
       {run?.execution && (
         <p className="inspector-note">
-          {t("Context fixed at admission:")} <code>{run.execution.cwd}</code> ·{" "}
+          {t("Context fixed when the reply started:")}{" "}
+          <code>{run.execution.cwd}</code> {"·"}
           {run.execution.model
             ? `${run.execution.model.provider}/${run.execution.model.model} · ${run.execution.model.thinking}`
             : t("No model")}
@@ -1136,7 +1137,7 @@ function WorkflowCardView({
       )}
       {run && (
         <details>
-          <summary>Owner timing and runtime</summary>
+          <summary>{t("Timing and runtime")}</summary>
           <pre className="workflow-detail">{workflowDiagnostics(run)}</pre>
         </details>
       )}
@@ -1148,7 +1149,7 @@ function WorkflowCardView({
       {run && (
         <p className="inspector-note">
           {t(
-            "Agent review is not human review. Worktrees and retained results are preserved.",
+            "Agent review is not human review; isolated checkouts and their results are kept.",
           )}
         </p>
       )}
@@ -1215,7 +1216,7 @@ function WorkflowCardView({
               setDetail((current) => (current === step.id ? null : step.id))
             }
           >
-            {t("Read retained step result")}
+            {t("Read recorded step result")}
           </button>
           {detail === step.id && result.value?.kind === "file" && (
             <RetainedStepResult file={result.value} />
@@ -1257,7 +1258,7 @@ function WorkflowCardView({
           if (detail) result.refresh();
         }}
       >
-        {t("Observe current state")}
+        {t("Refresh")}
       </button>
     </article>
   );
@@ -1335,7 +1336,7 @@ export function Deviations({ run }: { run: WorkflowRun }) {
       </h3>
       <p className="workflow-deviations-note">
         {t(
-          "Each is an acceptance item or decision that could not be met as written, with what was delivered instead. The automatic Agent review is asked to confirm each one; it is not human review.",
+          "Each is an acceptance item or decision that could not be met as written, with what was delivered instead; the automatic Agent review, not a person, confirms each one.",
         )}
       </p>
       <ol>

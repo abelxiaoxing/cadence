@@ -615,7 +615,7 @@ it.each(["en", "zh"] as const)(
       ["stopped", t("Execution stopped", "执行服务已停止")],
       ["not-started", t("Execution not started", "执行服务尚未启动")],
       ["independent", t("Browsing only", "仅浏览")],
-      ["folder", t("Choose a working folder", "选择工作文件夹")],
+      ["folder", t("Choose a working folder", "选择工作目录")],
     ] as const) {
       const html = (await item({ phase })).html;
       expect(html).toMatch(
@@ -646,9 +646,7 @@ it.each(["en", "zh"] as const)(
       expect(open.html).toContain('class="connection-details"');
       expect(open.html).not.toContain("status-latency");
       expect(open.html.match(/<button/g)).toHaveLength(1);
-      expect(open.html).toContain(
-        `>${t("Observe current state", "重新观察当前状态")}</button>`,
-      );
+      expect(open.html).toContain(`>${t("Refresh", "刷新")}</button>`);
       expect(refresh).not.toHaveBeenCalled();
       open.button?.();
       expect(refresh).toHaveBeenCalledTimes(1);

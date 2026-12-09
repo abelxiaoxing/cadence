@@ -396,7 +396,7 @@ export function useChatSend({
         clearModelWait();
         refuse(
           t(
-            "The connection changed. Your model choice and draft are kept; send again when ready.",
+            "The connection changed; your model and draft are kept. Send again when ready.",
           ),
         );
         return;
@@ -568,7 +568,7 @@ export function useChatSend({
     if (!canPrepareOnly && (cadence || entering) && !cadenceKnown) {
       refuse(
         t(
-          "Cadence state unavailable. Observe the conversation before sending.",
+          "Cadence state unavailable; refresh the conversation before sending.",
         ),
       );
       return;
@@ -666,7 +666,7 @@ export function useChatSend({
         onChanged();
         setError(
           t(
-            "Execution was prepared, but the conversation was unreadable before Send. Review its restored context and send again; this message was not sent.",
+            "Execution was prepared, but the conversation was unreadable, so this message was not sent. Review it and send again.",
           ),
         );
         return;
@@ -780,7 +780,7 @@ export function useChatSend({
           clearModelWait();
           refuse(
             t(
-              "The connection changed. Your model choice and draft are kept; send again when ready.",
+              "The connection changed; your model and draft are kept. Send again when ready.",
             ),
           );
         }
@@ -942,7 +942,7 @@ export function useChatSend({
       notify(
         "error",
         t(
-          "The connection changed. Your model choice and draft are kept; send again when ready.",
+          "The connection changed; your model and draft are kept. Send again when ready.",
         ),
         toastKey,
       );
@@ -1173,12 +1173,12 @@ export function useChatSend({
       : inputBlock
         ? t(
             inputBlock === "images"
-              ? "A message into a running reply carries no images. Remove them, or send after the reply ends."
+              ? "A steer carries no images; remove them or wait for the reply to end."
               : inputBlock === "mode"
-                ? "Cadence mode is not changed by a message into a running reply. Send this after the reply ends."
+                ? "A steer does not switch the mode; send this after the reply ends."
                 : inputBlock === "full"
                   ? "Eight messages already wait for this reply. Withdraw one, or wait."
-                  : "A message into a running reply continues that reply, not another entry.",
+                  : "A steer continues this reply instead of starting a new entry.",
           )
         : !canInput
           ? t("Cannot steer or queue: {reason}", {
@@ -1186,7 +1186,7 @@ export function useChatSend({
                 waitingReason ??
                 (attaching
                   ? t("Reading the message's images…")
-                  : t("Current action context unavailable; observe again.")),
+                  : t("Action context unavailable; refresh to read it again.")),
             })
           : undefined;
 

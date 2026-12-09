@@ -40,13 +40,13 @@ const LEVEL_LABELS: Record<Level, MessageKey> = {
 };
 const MODEL_ERRORS: Record<string, MessageKey> = {
   conflict:
-    "A reply or workflow is still running in this project. Switch models after it finishes.",
-  stale: "The model list changed. Read the current list before choosing again.",
+    "A reply or workflow is still running here; switch models after it finishes.",
+  stale: "The model list changed; choose again from the current list.",
   "auth-unavailable":
-    "This model's credentials are unavailable. Check auth.json or the provider's API key.",
+    "This model's credentials are unavailable; check auth.json or the provider's API key.",
   "unsupported-context": "This model or thinking level is not supported.",
   uncertain:
-    "The choice was not confirmed. Read the current model before choosing again.",
+    "The choice was not confirmed; check the current model before choosing again.",
 };
 
 const same = (a: ModelSelector, b: ModelSelector) =>
@@ -500,10 +500,10 @@ export function ModelPicker({
               <p className="model-popover-lead" role="status">
                 {availability.status === "preparing"
                   ? t(
-                      "Execution is being prepared for your Send. Models will load when it is ready.",
+                      "Execution is being prepared for your Send; models load when it is ready.",
                     )
                   : t(
-                      "Model selection is unavailable until the current conversation and execution state are observed.",
+                      "Models can be chosen once the conversation and execution state are read.",
                     )}
               </p>
             )}
@@ -630,7 +630,7 @@ export function ModelPicker({
                 {catalog?.status === "complete" && groups.length === 0 && (
                   <p className="model-empty">
                     {t(
-                      "No models are configured. Add a provider to Pi's models.json or auth.json, then reopen the model picker.",
+                      "No models are configured; add a provider to Pi's models.json or auth.json, then reopen the picker.",
                     )}
                   </p>
                 )}
@@ -647,7 +647,7 @@ export function ModelPicker({
                 {catalog?.status === "capacity" && (
                   <p role="alert">
                     {t(
-                      "Catalog capacity exceeded; no partial model list is selectable.",
+                      "Too many models are configured to list; none can be chosen here.",
                     )}
                   </p>
                 )}
@@ -655,8 +655,8 @@ export function ModelPicker({
                   <p role="alert">
                     {t(
                       catalog.withheld === 1
-                        ? "{count} model withheld: its provider or model ID contains a credential value (such as an apiKey equal to the provider name) or control characters. Give each credential a value that matches no provider or model ID; reopen the picker after editing models.json."
-                        : "{count} models withheld: their provider or model IDs contain a credential value (such as an apiKey equal to the provider name) or control characters. Give each credential a value that matches no provider or model ID; reopen the picker after editing models.json.",
+                        ? "{count} model not shown: its provider or model ID contains a credential value or control characters. Change that value or ID, then reopen the picker."
+                        : "{count} models not shown: their provider or model IDs contain a credential value or control characters. Change those values or IDs, then reopen the picker.",
                       { count: catalog.withheld },
                     )}
                   </p>

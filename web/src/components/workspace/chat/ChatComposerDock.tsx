@@ -70,10 +70,10 @@ export function ChatComposerDock({
         <span>
           {anchor.kind === "edit"
             ? t(
-                "Send starts a new path beside it; that message and the turns after it stay on their own path and are not in the new context.",
+                "Send starts a new path beside this message; it and the turns after it stay on the old path, outside the new context.",
               )
             : t(
-                "Send starts a new path after that turn; the turns after it stay on their own path and are not in the new context.",
+                "Send starts a new path after that turn; the turns after it stay on the old path, outside the new context.",
               )}{" "}
           {t(
             "Only the conversation is rewound: files on disk stay as they are.",
@@ -82,7 +82,7 @@ export function ChatComposerDock({
         {attaching && <span>{t("Reading the message's images…")}</span>}
         {anchor.media && (
           <span>
-            {t("Attachments that were not retained are not attached again.")}
+            {t("Attachments that were not kept are not attached again.")}
           </span>
         )}
       </div>

@@ -25,7 +25,7 @@ export function ObservationPanel({
       <PageControls pager={pager} />
       <p>
         {t(
-          "Captured observations include pre-existing dirt. They do not attribute every change to Cadence; bounded fingerprints are not filesystem snapshots.",
+          "Captured observations include changes that were already there; they do not attribute every change to Cadence.",
         )}
       </p>
       <div className="scm-files-list">
@@ -66,7 +66,7 @@ export function ObservationPanel({
                       }
                     }}
                   >
-                    {t("Inspect full retained {field}", {
+                    {t("Inspect full {field}", {
                       field: tx(content.field),
                     })}
                   </button>

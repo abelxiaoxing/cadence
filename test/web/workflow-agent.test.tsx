@@ -177,13 +177,13 @@ it.each([
             "Tool call in progress",
             "Tool result recorded",
             "Tool error recorded",
-            "No tool result observed",
+            "No tool result yet",
           ]
         : [
             "工具调用进行中",
             "已记录工具结果",
             "已记录工具错误",
-            "未观察到工具结果",
+            "暂无工具结果",
           ];
     const classes = [
       status === "running" ? "run" : "idle",
@@ -267,7 +267,7 @@ it("retains transcript and step result access for archived steps when stepsBefor
     </LocaleProvider>,
   );
   expect(html).toContain("Archived subagent reply");
-  expect(html).toContain("Read retained step result");
+  expect(html).toContain("Read recorded step result");
   expect(
     observed.reads.find((r) => r.request?.kind === "workflow-transcript"),
   ).toEqual({

@@ -944,7 +944,7 @@ function workflowAgentFixture() {
       "aria-expanded": boolean;
       onClick(): void;
     }>(tree, "button").find(
-      (button) => button.props.children === "Read retained step result",
+      (button) => button.props.children === "Read recorded step result",
     )?.props;
     let tool:
       | {
@@ -1056,7 +1056,7 @@ it("the overview offers the selected step's returned file only, not its preview 
   await settle();
   const read = (tree: ReactNode, index: number) =>
     elements<{ children: ReactNode; onClick(): void }>(tree, "button")
-      .filter((b) => b.props.children === "Read retained step result")
+      .filter((b) => b.props.children === "Read recorded step result")
       [index].props.onClick();
   const closed = draw();
   expect(f.reads("workflow-detail")).toHaveLength(0);

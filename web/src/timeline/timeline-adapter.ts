@@ -69,13 +69,13 @@ export function timelineBridge(
       ...(tool ? { meta: { tool } } : {}),
       lane,
       group: `${child ?? "owner"}:${lane}`,
-      groupLabel: `${child ?? t("Owner")} · ${translate(lang, lane)}`,
+      groupLabel: `${child ?? t("Main run")} · ${translate(lang, lane)}`,
       kind: lane === "tools" ? "tool" : lane === "model" ? "text" : "system",
       title: `#${r.committedSeq} ${kind}`,
       summary: kind,
       source: t("Committed #{seq}; {who}", {
         seq: r.committedSeq,
-        who: child ?? t("owner"),
+        who: child ?? t("Main run"),
       }),
       status: t("recorded fact"),
       clock:
@@ -89,7 +89,7 @@ export function timelineBridge(
               },
             )
           : t(
-              "Owner observation ({epoch}): {ms} ms; clock origin not established by this reader.",
+              "Main-run observation ({epoch}): {ms} ms; clock origin not established by this reader.",
               { epoch: r.link.epoch, ms: r.observedMs },
             ),
       ...(r.kind === "owner-fact" && r.fact.kind === "check-settled"

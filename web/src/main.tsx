@@ -11,13 +11,9 @@ function PresentationUnavailable() {
   return (
     <main className="entry">
       <h1>{t("Presentation unavailable")}</h1>
-      <p>
-        {t(
-          "No execution result is inferred. Reconnect to observe the owner; accepted work continues.",
-        )}
-      </p>
+      <p>{t("Reload to reconnect; accepted work keeps running.")}</p>
       <button type="button" onClick={() => window.location.reload()}>
-        {t("Reload observation")}
+        {t("Reload page")}
       </button>
     </main>
   );

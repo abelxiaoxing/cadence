@@ -15,8 +15,8 @@ export function SearchBar({
     <button
       type="button"
       className="chip search-toggle"
-      aria-label={t("Search all retained pages in selected scope")}
-      data-tip={t("Search all retained pages in selected scope")}
+      aria-label={t("Search all pages in this scope")}
+      data-tip={t("Search all pages in this scope")}
       disabled={disabled}
       onClick={onOpen}
     >

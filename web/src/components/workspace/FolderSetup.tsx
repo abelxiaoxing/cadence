@@ -121,11 +121,7 @@ export function FolderSetup({
           aria-label={t("Ordinary conversation")}
         >
           <div className="chat-messages">
-            <ChatWelcome
-              hint={t(
-                "Choose a working folder to start. You can write a draft below.",
-              )}
-            >
+            <ChatWelcome hint={t("Choose a working folder to start.")}>
               <button
                 type="button"
                 className="primary welcome-action"

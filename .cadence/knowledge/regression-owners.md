@@ -55,3 +55,13 @@ Run one file with `bun run test:web <file>` or `node_modules/.bin/vitest run --c
 Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.json#test:web`
 
 Source: this delivery, 2026-12
+
+### Web copy tests pin the Chinese value as often as the English key
+
+Kind: pitfall
+
+Why: Suites that render in zh (`test/web/workflow.test.tsx`, `model-picker`, `plan-proposal-presentation`, `service-dialog`, `context-usage`, `conversation-inputs`) assert `zh.ts` values with `toContain`, so searching `test/web` for the English key alone misses them; rewording either side of a `zh.ts` entry updates those exact-copy assertions in the same change with behaviour assertions untouched, then runs each touched file with `bun run test:web <file>`.
+
+Anchors: `test/web/model-picker.test.tsx#%s explains the execution state instead of a model catalog error`, `test/web/plan-proposal-presentation.test.tsx`, `test/web/service-dialog.test.tsx`
+
+Source: this delivery, 2026-12

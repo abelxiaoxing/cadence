@@ -113,7 +113,7 @@ it("an unavailable roster is not empty or inferred from historical lifecycle", (
       onScope={() => {}}
     />,
   );
-  for (const label of ["Conversation history", "Active roster unavailable"])
+  for (const label of ["Conversation history", "Active runs unavailable"])
     expect(html).toContain(label);
   expect(html).not.toContain("Running work");
   expect(html).not.toContain("Recent projects");
@@ -326,7 +326,7 @@ it("sidebar task-record controls offer no manual refresh", () => {
     /<div class="page-controls compact">.*?<\/div>/s,
   )?.[0];
   expect(controls).toBeDefined();
-  expect(controls).not.toContain("Observe a new snapshot");
+  expect(controls).not.toContain('aria-label="Refresh"');
   expect(controls).not.toContain("<svg");
   expect(controls).not.toContain("<button");
   // Without a workspace there is no task-record read and therefore no controls.
@@ -445,7 +445,7 @@ it("pins a direct owner's reply by roster membership until settlement, independe
     draw(undefined, false, settling),
   ]) {
     expect(stale).toContain(staleRow);
-    expect(stale).toContain('aria-label="Stale observation"');
+    expect(stale).toContain('aria-label="Status out of date"');
     expect(stale).toContain(outcome);
   }
 });
@@ -564,20 +564,20 @@ it("joins shared terminal reports to their project's history without consuming u
   expect(history.match(/class="conversation-stop"/g)).toHaveLength(2);
   expect(history).toContain('title="Conversation unwritten"');
   expect(history).not.toContain('aria-label="Rename Conversation unwritten');
-  expect(outside).not.toMatch(/Owner workflow|Owner turn/);
-  expect(outside.match(/Terminal turn \(observe only\)/g)).toHaveLength(3);
+  expect(outside).not.toMatch(/Cadence workflow|Cadence turn/);
+  expect(outside.match(/Terminal turn \(read-only\)/g)).toHaveLength(3);
   expect(outside).toContain("/other");
   expect(outside).toContain("History configuration differs");
   expect(outside).toContain("Unattributed work");
   const stale = draw([{ ...second, freshness: "unknown" }], false, [], true);
-  expect(stale).toContain("Missing work is not known to have finished");
+  expect(stale).toContain("Activity list may be incomplete");
   expect(stale).toContain(
     `class="session-item stale-running" title="${listed.title}"`,
   );
   expect(stale).toContain(
-    'class="status-dot busy history-activity-mark" role="img" aria-label="Stale observation"',
+    'class="status-dot busy history-activity-mark" role="img" aria-label="Status out of date"',
   );
-  expect(stale).toContain('class="lp-count">Not observed');
+  expect(stale).toContain('class="lp-count">Not read yet');
   expect(
     draw([], false, []).split('<header class="lp-section-header"')[1],
   ).toContain(`title="${listed.title}"`);
@@ -639,7 +639,7 @@ it("promotes the session from owner discovery alone; only matching viewer runs a
   const reports = [report(a), report(b)];
   for (const roster of [undefined, [a], [b, a]]) {
     const [outside, above, history] = draw(reports, roster);
-    expect(outside.match(/Owner workflow/g)).toHaveLength(1);
+    expect(outside.match(/Cadence workflow/g)).toHaveLength(1);
     expect(outside).toContain("/elsewhere");
     expect(above).not.toContain(listed.title);
     expect(history.match(/class="session-title">Gem log</g)).toHaveLength(1);
@@ -664,7 +664,7 @@ it("promotes the session from owner discovery alone; only matching viewer runs a
   const orphans = reports.map((r) => ({ ...r, sessionId: null }));
   for (const roster of [undefined, [a], [a, b]]) {
     const [outside, above, history] = draw(orphans, roster, false);
-    expect(outside.match(/Owner workflow/g)).toHaveLength(1);
+    expect(outside.match(/Cadence workflow/g)).toHaveLength(1);
     expect(outside).toContain("/elsewhere");
     expect(above).not.toContain("conversation-row");
     expect(history).toContain(listed.title);
@@ -741,14 +741,14 @@ it("replaces only the exact unattributed owner turn when its viewer session appe
     )?.[1];
     expect(details).toContain(`Unattributed work · ${roster ? 1 : 2}`);
     expect(details).not.toContain("<button");
-    expect(details).toContain(`Owner turn · <code>${second.id}</code>`);
+    expect(details).toContain(`Cadence turn · <code>${second.id}</code>`);
     if (roster) {
       expect(details).not.toContain(first.id);
       expect(html.match(/class="session-title">Viewer reply</g)).toHaveLength(
         1,
       );
     } else {
-      expect(details).toContain(`Owner turn · <code>${first.id}</code>`);
+      expect(details).toContain(`Cadence turn · <code>${first.id}</code>`);
       expect(html).not.toContain('class="conversation-row');
     }
   }
@@ -795,10 +795,10 @@ it("keeps off-page, archived, unwritten and unlinked activity discoverable witho
     workflowError: true,
     chatActivityKnown: false,
   });
-  expect(stale).toContain("retained work may still be running");
+  expect(stale).toContain("work may still be running");
   expect(stale).toContain("Conversation activity unavailable.");
-  expect(stale).toContain('aria-label="Stale observation"');
-  expect(stale).toContain('class="lp-count">Not observed');
+  expect(stale).toContain('aria-label="Status out of date"');
+  expect(stale).toContain('class="lp-count">Not read yet');
   expect(stale).toContain(orphan.goal);
 });
 it("message text has a default field viewer without first expanding inspection", () => {

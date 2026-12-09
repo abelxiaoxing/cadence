@@ -537,19 +537,19 @@ it("expanding Earlier or typing a filter asks for the pages not shown yet, one a
   tree = await setMore({ hasMore: true, loading: true, loadMore });
   const searching = renderToStaticMarkup(tree);
   expect(searching).toContain("Loading older conversations…");
-  expect(searching).not.toContain("Pages not loaded are not searched.");
+  expect(searching).not.toContain("pages not loaded are not searched");
   expect(searching).toContain('aria-expanded="true"');
   tree = await setMore({ hasMore: true, loading: false, loadMore });
   expect(loadMore).toHaveBeenCalledTimes(4);
   expect(renderToStaticMarkup(tree)).toContain(
-    "No listed conversation matches. Pages not loaded are not searched.",
+    "No listed conversation matches; pages not loaded are not searched.",
   );
   tree = await setMore({ hasMore: false, loading: false, loadMore });
   expect(renderToStaticMarkup(tree)).not.toContain(
-    "Pages not loaded are not searched.",
+    "pages not loaded are not searched.",
   );
   // A failed read holds the asks while Earlier stays expanded, and clearing
-  // it (Observe current state) releases them without another click.
+  // it (Refresh) releases them without another click.
   tree = await setMore({
     hasMore: true,
     loading: false,
@@ -615,7 +615,7 @@ const sidebar = (
   </LocaleProvider>
 );
 
-it("with Earlier expanded, a failed older page holds the asks; Observe current state clears it and the pages left load by themselves", async () => {
+it("with Earlier expanded, a failed older page holds the asks; Refresh clears it and the pages left load by themselves", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 10, 10, 12));
   const today = chat("Today note");
@@ -671,16 +671,16 @@ it("with Earlier expanded, a failed older page holds the asks; Observe current s
   expect(html()).not.toContain("Older audit");
   await view.tick(6000);
   expect(source.older()).toHaveLength(1);
-  // Observe current state reads the first page again and clears the failure;
+  // Refresh reads the first page again and clears the failure;
   // with Earlier still expanded and a page left, the sidebar asks for it by
   // itself, behind the first page as re-read.
   olderPage = page([olderChat]);
-  await press(labelled("Observe current state"));
+  await press(labelled("Refresh"));
   await view.tick(0);
   await view.tick(0);
   expect(behind(source.older())).toEqual([legacy.id, legacy.id]);
   expect(html()).not.toContain('role="alert"');
-  expect(html()).not.toContain("Observe current state");
+  expect(html()).not.toContain(">Refresh</button>");
   expect(html()).toContain("Older audit");
   await view.tick(6000);
   expect(source.older()).toHaveLength(2);
@@ -707,7 +707,7 @@ it("the sidebar history offers no paging buttons: a failed read keeps its statem
   expect(ready).not.toMatch(
     /Newer conversations|Latest conversations|Older conversations/,
   );
-  expect(ready).not.toContain("Observe current state");
+  expect(ready).not.toContain(">Refresh</button>");
   // An unread page is the only thing that makes the shown count partial.
   expect(ready.match(/class="lp-count">[^<]*</)?.[0]).toBe(
     'class="lp-count">1<',
@@ -716,7 +716,7 @@ it("the sidebar history offers no paging buttons: a failed read keeps its statem
   expect(unread.match(/class="lp-count">[^<]*</)?.[0]).toBe(
     'class="lp-count">1+<',
   );
-  expect(unread).not.toContain("Observe current state");
+  expect(unread).not.toContain(">Refresh</button>");
   const failed = draw({
     ...base,
     entries: [listed],
@@ -725,14 +725,14 @@ it("the sidebar history offers no paging buttons: a failed read keeps its statem
   expect(failed).toContain("Kept session");
   expect(failed).toContain('role="alert"');
   expect(failed).toContain("unavailable");
-  expect(failed.match(/Observe current state/g)).toHaveLength(1);
+  expect(failed.match(/>Refresh<\/button>/g)).toHaveLength(1);
   const reading = draw({
     ...base,
     entries: undefined,
     loading: true,
   });
   expect(reading).toContain("Reading conversation history…");
-  expect(reading).not.toContain("Observe current state");
+  expect(reading).not.toContain(">Refresh</button>");
   for (const html of [unread, failed, reading])
     expect(html).not.toMatch(
       /Newer conversations|Latest conversations|Older conversations/,

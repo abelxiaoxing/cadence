@@ -154,14 +154,14 @@ export function AppSidebar({
           {!executionStopped && (projectError || viewerError) && (
             <p className="panel-hint">
               {t(
-                "Activity observation is partial. Missing work is not known to have finished.",
+                "Activity list may be incomplete; work not shown here may still be running.",
               )}
             </p>
           )}
           <p className="panel-empty" role="status">
             {projectError || viewerError
               ? t(
-                  "Conversation history could not be read. This is not an empty history.",
+                  "Conversation history could not be read; this is not an empty history.",
                 )
               : t("Reading conversation history…")}
           </p>
@@ -203,7 +203,7 @@ export function AppSidebar({
               )}
               {chats.error && (
                 <button type="button" onClick={chats.refresh}>
-                  {t("Observe current state")}
+                  {t("Refresh")}
                 </button>
               )}
             </>

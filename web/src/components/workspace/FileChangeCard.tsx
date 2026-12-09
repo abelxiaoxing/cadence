@@ -95,7 +95,7 @@ export function FileChangeCard({
           <CopyButton
             text={data.content}
             className="write-copy"
-            label={`${t("Copy full retained field")} · ${t("Requested content")}`}
+            label={`${t("Copy full recorded content")} · ${t("Requested content")}`}
           />
         )}
       </div>

@@ -41,7 +41,7 @@ export function RunBrowser({
                   })
                 }
               >
-                {t("Open retained episode/child details")}
+                {t("Open run details")}
               </button>
               {r.projection.admission.graph && (
                 <button
@@ -60,7 +60,7 @@ export function RunBrowser({
                       });
                   }}
                 >
-                  {t("Inspect admitted graph and plan")}
+                  {t("Inspect graph and plan")}
                 </button>
               )}
             </article>

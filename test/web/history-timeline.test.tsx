@@ -141,7 +141,7 @@ it("unknown native outcomes stay unknown even in historical summaries", () => {
   const html = renderToStaticMarkup(<RunSummary run={run} historical />);
   expect(html).toContain("unknown");
   expect(html).toContain("No settlement recorded");
-  expect(html).toContain("historical projection");
+  expect(html).toContain("Recorded view");
   expect(html).not.toContain("completed");
 });
 

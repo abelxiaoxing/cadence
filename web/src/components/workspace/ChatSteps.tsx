@@ -98,7 +98,7 @@ const STATE_LABEL: Readonly<Record<ToolState, MessageKey>> = {
   run: "Tool call in progress",
   ok: "Tool result recorded",
   err: "Tool error recorded",
-  idle: "No tool result observed",
+  idle: "No tool result yet",
 };
 
 export function HalfRingSpinner() {
@@ -352,7 +352,7 @@ export function ThinkingStep({
             <span className="chead-title thinking-label" role="status">
               {t(
                 recording
-                  ? "Thinking activity observed"
+                  ? "Thinking in progress"
                   : step.state === "completed"
                     ? "Thinking activity ended"
                     : "Thinking content unavailable",

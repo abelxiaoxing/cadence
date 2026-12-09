@@ -409,7 +409,7 @@ export function ChatWorkspace({
               "Put the undelivered message back in the message box before adding images.",
             )
           : sendState.pending
-            ? t("Current action context unavailable; observe again.")
+            ? t("Action context unavailable; refresh to read it again.")
             : undefined));
 
   const editing = useDraftEditing({
@@ -667,7 +667,7 @@ export function ChatWorkspace({
             (quietInitialRead
               ? undefined
               : t(
-                  "Sending is unavailable until the current context is observed. Your draft stays here.",
+                  "Sending is unavailable until the conversation is read; your draft stays here.",
                 )));
 
   const cadenceDisabledReason = !displayModeFacts.known
@@ -703,7 +703,7 @@ export function ChatWorkspace({
   const modelLockReason = running
     ? undefined
     : (waitingReason ??
-      t("Current action context unavailable; observe again."));
+      t("Action context unavailable; refresh to read it again."));
 
   const composerHint =
     liveRun && sendCtrl.canInput && !sendCtrl.inputBlock && shownDraft.trim()
@@ -762,7 +762,8 @@ export function ChatWorkspace({
     running: !!running,
     canStop: !sendState.busy && sendCtrl.turnCurrent(),
     stopBlocked:
-      waitingReason ?? t("Current action context unavailable; observe again."),
+      waitingReason ??
+      t("Action context unavailable; refresh to read it again."),
     onStop: () => void sendCtrl.interrupt(),
     canSend:
       ((phraseExit ? canExit : canSend) || canPrepareOnly) &&

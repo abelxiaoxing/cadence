@@ -258,7 +258,7 @@ export function FilesPanel({
               />
               {state.searchTruncated && (
                 <p className="inspector-note">
-                  {t("More matches exist; refine the search query.")}
+                  {t("Too many matches; narrow the search.")}
                 </p>
               )}
             </>

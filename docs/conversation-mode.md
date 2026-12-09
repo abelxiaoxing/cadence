@@ -313,7 +313,7 @@ The WebUI uses the same execution engine with a separate, context-bound browser 
 Its main composer stays in the same conversation; the agreement card appears inline, and each workflow is one line after the turn it started in, showing what it is doing (with **Stop**) or how it ended: its merge commit, or the reason it did not complete.
 Select the line to open the workflow's steps, checks, delivery and diagnostics in the main area; while it runs, the conversation's status names its phase.
 Research, implementation, diagnosis, knowledge and review subagents are listed in the lower-left **Subagents** dock, together with legacy task children; selecting one (or **Open subagent context** on a step) opens its full transcript and retained result in the main area, and **Back to conversation** returns.
-Active workflows are listed under **Running conversations** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
+Active workflows are listed at the top of **Conversation history** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
 The old task creation/Save/Start/check/human-Review controls are retired on both clients and refused by the service.
 Existing task records remain readonly; they are not converted into workflows.
 Existing browser conversations enter the new mode only on explicit Send/activation; old tasks are not converted into workflows.
@@ -370,7 +370,7 @@ A timeout that confirms direct-child close does not prove all descendants stoppe
 Research replies include `runId` and step identities.
 Ask for `cadence_status` with the exact `runId`, `stepId`, and optionally `transcript: true` to inspect an earlier result after another run.
 Selecting a retained run is readonly and does not replace the current run or restart work.
-Native status/history and the browser's **Owner timing and runtime** details show the actual owner build/epoch and recorded queue/worker timestamps; the worker SDK version can differ from the terminal Pi host.
+Native status/history and the browser's **Timing and runtime** details show the actual owner build/epoch and recorded queue/worker timestamps; the worker SDK version can differ from the terminal Pi host.
 A parent session may record a whole batch of tool results together, so those timestamps are not the service's completion times.
 
 Long workflows retain earlier steps in readonly pages rather than stopping at a step count.
@@ -382,7 +382,7 @@ A revision may also change the assignments that have not started yet (drop, rewr
 
 The unified WebUI sidebar automatically lists active work in this account and state home, including projects you have never selected.
 An interactive terminal must load the Cadence extension: a real model/tool round appears even without `/cadence`, but an idle terminal or idle owner does not.
-Terminal rounds are observe-only; owner turns and workflows show their actual phases (including ordinary turn startup and workflow queueing) and existing authorized controls.
+Terminal rounds are listed as read-only; Cadence turns and workflows show their actual phases (including ordinary turn startup and workflow queueing) and existing authorized controls.
 In the selected project, a conversation with a live reply or linked workflow stays at the front of history.
 Its workflow disclosure names each run; work without a reliable conversation link has a separate details entry.
 Readonly discovery still distinguishes separate terminal instances and does not repeat owner work already represented here.
@@ -394,7 +394,7 @@ A different session-directory configuration can leave an activity visible but it
 A fixed observed branch stays fixed until you choose another branch; background discovery cannot take over your open page.
 
 Finished activity leaves the list without closing its history page.
-Lost or partial observations are explicitly stale/unknown, not evidence of success or completion; uncertain rows have a short retention window.
+Lost or partial reads are marked out of date or unknown, not evidence of success or completion; uncertain rows have a short retention window.
 This discovers neither idle terminals nor other accounts/hosts, and does not provide remote control of ordinary CLI Pi.
 
 ## Investigating installed packages

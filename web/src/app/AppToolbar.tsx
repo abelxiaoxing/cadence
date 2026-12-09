@@ -123,7 +123,7 @@ export function AppToolbar({
                   ).then((ok) =>
                     ok
                       ? notify("info", t("Link copied."))
-                      : notify("error", t("Link copy unavailable.")),
+                      : notify("error", t("Could not copy the link.")),
                   );
               }}
             >

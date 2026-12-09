@@ -202,7 +202,7 @@ function RetainedConversations({
           />
           {page.records.length === 0 && (
             <p className="panel-hint">
-              {t("No retained conversations on this page.")}
+              {t("No recorded conversations on this page.")}
             </p>
           )}
         </>
@@ -343,7 +343,7 @@ export function TaskSidebar({
   chatHistoryPartial?: boolean;
   /** The history's pages beyond the first: expanding Earlier (or typing a
    * filter) loads them in turn until none is left; a failed read (`error`)
-   * holds the asks until Observe current state clears it. */
+   * holds the asks until Refresh clears it. */
   chatHistoryMore?: {
     hasMore: boolean;
     loading: boolean;
@@ -623,7 +623,7 @@ export function TaskSidebar({
     const workCount = (flows?.length ?? 0) + (reports?.length ?? 0);
     const details = reports
       ? !flows && reports.every((a) => a.source === "terminal")
-        ? t("Terminal turn (observe only)")
+        ? t("Terminal turn (read-only)")
         : t("Details")
       : t("Open workflow details");
     const busy = pinned.has(id);
@@ -633,7 +633,7 @@ export function TaskSidebar({
     const activityLabel = busy
       ? busyLive
         ? t("Working")
-        : t("Stale observation")
+        : t("Status out of date")
       : undefined;
     const activityState = busy
       ? busyLive
@@ -657,7 +657,7 @@ export function TaskSidebar({
           activityState={activityState}
           state={
             staleReply
-              ? t("Not observed")
+              ? t("Not read yet")
               : status && status !== "completed" && !unsettled(status)
                 ? tx(status)
                 : ""
@@ -747,7 +747,7 @@ export function TaskSidebar({
     : tasks.canPrevious || !!page?.next || chatHistoryPartial;
   const count = countKnown
     ? `${(archivedOpen ? 0 : pinned.size) + total}${partial ? "+" : ""}`
-    : t("Not observed");
+    : t("Not read yet");
   const collapsedActive = pinned.size + unlinkedCount + active.length;
   const collapsedLive =
     orderedPinned.some(isPinnedLive) || unlinkedCurrent || active.length > 0;
@@ -787,12 +787,12 @@ export function TaskSidebar({
                   title={
                     collapsedLive
                       ? t("{count} running", { count: collapsedActive })
-                      : t("Stale observation")
+                      : t("Status out of date")
                   }
                   aria-label={
                     collapsedLive
                       ? t("{count} running", { count: collapsedActive })
-                      : t("Stale observation")
+                      : t("Status out of date")
                   }
                 >
                   <span
@@ -833,15 +833,13 @@ export function TaskSidebar({
             {!executionStopped && activeRuns?.status !== "complete" && (
               <p className="panel-hint">
                 {t(
-                  "Active roster unavailable; absence is not proof of settlement.",
+                  "Active runs unavailable; missing work may still be running.",
                 )}
               </p>
             )}
             {!executionStopped && workflowError && (
               <p className="panel-hint">
-                {t(
-                  "Workflow activity unavailable; retained work may still be running.",
-                )}
+                {t("Workflow activity unavailable; work may still be running.")}
               </p>
             )}
             {!executionStopped && !chatActivityKnown && (
@@ -879,7 +877,7 @@ export function TaskSidebar({
                     className={`status-dot ${unlinkedCurrent ? "live" : "busy"}`}
                     role="img"
                     aria-label={
-                      unlinkedCurrent ? t("Working") : t("Stale observation")
+                      unlinkedCurrent ? t("Working") : t("Status out of date")
                     }
                   />
                   {t("Unattributed work")} · {unlinkedCount}
@@ -1010,7 +1008,7 @@ export function TaskSidebar({
               (!historyMore || (hasMore && !loadingMore)) && (
                 <p className="panel-hint" role="status">
                   {t(
-                    "No listed conversation matches. Pages not loaded are not searched.",
+                    "No listed conversation matches; pages not loaded are not searched.",
                   )}
                 </p>
               )}

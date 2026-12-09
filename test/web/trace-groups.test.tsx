@@ -181,7 +181,7 @@ it("only readable completed thinking counts; an inactive body-free observation t
     [step("one"), { ...empty, state: "streaming" }, step("two"), readable],
     "running",
   );
-  expect(live).toContain("已观察到思考活动");
+  expect(live).toContain("思考进行中");
   expect(live).not.toContain("trace-summary");
   const unknown = render([
     step("one"),

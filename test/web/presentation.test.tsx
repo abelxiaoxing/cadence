@@ -185,8 +185,8 @@ describe("durable reader adaptation", () => {
           }}
         />,
       );
-      expect(html).toContain("No data page yet");
-      expect(html).not.toContain("End of this retained snapshot");
+      expect(html).toContain("no data page yet");
+      expect(html).not.toContain("End of snapshot");
     },
   );
   it("compact PageControls hide only the refresh icon when asked", () => {
@@ -223,20 +223,20 @@ describe("durable reader adaptation", () => {
       renderToStaticMarkup(
         <PageControls pager={{ ...base, ...pager }} {...props} />,
       );
-    const refresh = /aria-label="Observe a new snapshot"|<svg/;
+    const refresh = /aria-label="Refresh"|<svg/;
     // A quiescent compact list shows nothing at all once the icon is hidden.
     expect(draw({})).toBe('<div class="page-controls compact"></div>');
     // Without the flag the compact refresh icon is still offered.
     const shown = draw({}, { compact: true, hideRefresh: false });
     expect(shown).toMatch(refresh);
-    expect(shown).toContain("Observe a new snapshot");
+    expect(shown).toContain("Refresh");
     // Error, busy and next-page controls keep their conditions under the flag.
     const error = draw({ error: "forbidden" });
     expect(error).toContain('role="alert"');
     expect(error).toContain("Read refused: forbidden");
     expect(error).not.toMatch(refresh);
     const busy = draw({ busy: true });
-    expect(busy).toContain("Reading bounded history page…");
+    expect(busy).toContain("Reading…");
     expect(busy).not.toMatch(refresh);
     const more = draw({
       page: { ...data, next: { ...request, after: {} as never } },
@@ -247,7 +247,7 @@ describe("durable reader adaptation", () => {
     expect(previous).toContain("Previous page");
     // Non-compact controls never pass the flag; the full button stays.
     const full = draw({}, { compact: false, hideRefresh: false });
-    expect(full).toContain(">Observe a new snapshot</button>");
+    expect(full).toContain(">Refresh</button>");
     expect(full).toContain("Previous page");
   });
   it("immutable text append preserves prior bytes and rejects noncontiguous version/hash", () => {

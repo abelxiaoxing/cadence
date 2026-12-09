@@ -78,8 +78,8 @@ it("shows distinct terminal and owner rows without a visible heading, counts or 
     </LocaleProvider>,
   );
   expect(html).not.toMatch(/>Active Pi work<|projects ·|not duplicated/);
-  expect(html.match(/Terminal turn \(observe only\)/g)).toHaveLength(2);
-  expect(html).toContain("Owner workflow");
+  expect(html.match(/Terminal turn \(read-only\)/g)).toHaveLength(2);
+  expect(html).toContain("Cadence workflow");
   expect(html).toContain("recovering");
   expect(html).not.toMatch(/Stop|Cancel|completed/);
 });
@@ -164,7 +164,8 @@ it("groups the selected project's associated work on first discovery, before his
   );
   expect(work(list)?.match(/<button/g)).toHaveLength(3);
   for (const report of [reply, run, secondRun]) {
-    const source = report.source === "turn" ? "Owner turn" : "Owner workflow";
+    const source =
+      report.source === "turn" ? "Cadence turn" : "Cadence workflow";
     expect(work(list)).toContain(
       `title="${source} · ${report.cwd} · ${report.leaf} · ${report.epoch} · ${report.id}"`,
     );
@@ -190,22 +191,22 @@ it("groups the selected project's associated work on first discovery, before his
     work(html)?.match(/<button[^>]*title="[^"]*"/g);
   expect(targets(next)).toEqual(targets(list));
   const disconnected = draw(local, "unavailable");
-  expect(disconnected).toContain("Missing work is not known to have finished");
-  expect(primary(disconnected)).toContain('aria-label="Stale observation"');
+  expect(disconnected).toContain("Activity list may be incomplete");
+  expect(primary(disconnected)).toContain('aria-label="Status out of date"');
   const details = list.match(
     /<details class="history-unlinked">(.*?)<\/details>/s,
   )?.[1];
   expect(details).toContain("Unattributed work · 4");
-  expect(details?.match(/Owner turn · <code>/g)).toHaveLength(2);
+  expect(details?.match(/Cadence turn · <code>/g)).toHaveLength(2);
   for (const turn of [orphanTurn, otherTurn])
     expect(details).toContain(
-      `Owner turn · <code>${turn.id}</code><br/>turn · Current observation · /project`,
+      `Cadence turn · <code>${turn.id}</code><br/>turn · Status up to date · /project`,
     );
   expect(details).toContain(
-    `<code>${a.id}</code><br/>implementing · Current observation`,
+    `<code>${a.id}</code><br/>implementing · Status up to date`,
   );
   expect(details).toContain(
-    `<code>${b.id}</code><br/>implementing · Stale observation`,
+    `<code>${b.id}</code><br/>implementing · Status out of date`,
   );
   expect(details).not.toMatch(/<button|Stop|Cancel/i);
   // The other directory keeps its ordinary rows, even for the very same
@@ -228,7 +229,7 @@ it("groups the selected project's associated work on first discovery, before his
       `<span class="session-info"><span class="session-title">${title}</span>`,
     );
     expect(body).toContain(
-      `<span class="session-sub">Owner workflow · ${phase} · Current observation</span>`,
+      `<span class="session-sub">Cadence workflow · ${phase} · Status up to date</span>`,
     );
     expect(body).toContain('<span class="session-sub">/other</span>');
   }
@@ -328,7 +329,7 @@ it("keeps same-session terminals with unshared history in exact, read-only detai
       expect(row).toContain(`<code>id: ${report.id}</code>`);
       expect(row).toContain(`<code>leaf: ${report.leaf}</code>`);
       expect(row).toContain(
-        "History configuration differs. Activity remains observe-only.",
+        "History configuration differs; this activity is read-only.",
       );
     }
     expect(html).not.toContain("history-activity-mark");
@@ -351,7 +352,7 @@ it("partial empty observation never claims everything finished; Chinese text and
       <ActivityList value={value} error="" opening={false} onOpen={() => {}} />
     </LocaleProvider>,
   );
-  expect(html).toContain("未显示的工作不代表已经结束");
+  expect(html).toContain("未显示的工作可能仍在运行");
   expect(html).toContain("无法归属的工作");
   expect(html).toContain("disabled");
   const empty = renderToStaticMarkup(
@@ -364,7 +365,7 @@ it("partial empty observation never claims everything finished; Chinese text and
       />
     </LocaleProvider>,
   );
-  expect(empty).toContain("Activity observation is partial");
+  expect(empty).toContain("Activity list may be incomplete");
 });
 it("leaves no sidebar block while loading, when empty or when every row is represented in history", () => {
   const flow = activity({ source: "workflow", epoch, instance: null });
@@ -500,18 +501,18 @@ it("pins only the selected directory's exact work through expired and incomplete
     expect(check(2, "Working", true)).toContain(`<code>${orphan.id}</code>`);
     response = undefined;
     await tick();
-    check(2, "Stale observation", true);
+    check(2, "Status out of date", true);
     await tick(120000);
     expect(read.mock.calls.length).toBeGreaterThan(40);
     expect(observed.value?.projects).toEqual([]);
-    const expired = check(2, "Stale observation");
+    const expired = check(2, "Status out of date");
     const details = (html: string) =>
       html.match(/<details class="history-unlinked">(.*?)<\/details>/s)?.[1];
     expect(details(expired)).toContain("Unattributed work · 1");
     expect(details(expired)).toContain(
-      `<code>${orphan.id}</code><br/>research · Stale observation`,
+      `<code>${orphan.id}</code><br/>research · Status out of date`,
     );
-    expect(details(expired)).not.toMatch(/<button|Current observation/);
+    expect(details(expired)).not.toMatch(/<button|Status up to date/);
     // The gateway is still unavailable. A matching real roster replaces that
     // exact display identity; only its row can offer the owner's Stop.
     workflows = [
@@ -538,12 +539,12 @@ it("pins only the selected directory's exact work through expired and incomplete
     workflows = [];
     response = { ...discovery([]), completeness: "partial", unavailable: 1 };
     await tick();
-    const partial = check(2, "Stale observation");
+    const partial = check(2, "Status out of date");
     for (const report of [a, b])
       expect(partial).toContain(`${report.instance} · ${report.id}`);
     response = { ...response, projects: discovery([a]).projects };
     await tick();
-    expect(check(2, "Working")).toContain("Stale observation ·");
+    expect(check(2, "Working")).toContain("Status out of date ·");
     response = discovery([b]);
     await tick();
     const complete = check(1, "Working");
@@ -564,7 +565,7 @@ it("pins only the selected directory's exact work through expired and incomplete
       `<code>instance: ${unshared.instance}</code>`,
     );
     expect(details(stale)).toContain(`<code>id: ${unshared.id}</code>`);
-    expect(details(stale)).toContain("Stale observation");
+    expect(details(stale)).toContain("Status out of date");
     expect(details(stale)).not.toMatch(/<button|<a |Stop|Cancel/);
     expect(stale).not.toContain("history-activity-mark");
     response = discovery([]);
@@ -730,17 +731,17 @@ it("R4: deduplication hides only exact owner work actually represented, never un
         />
       </LocaleProvider>,
     );
-  expect(render([])).toContain("Owner workflow");
+  expect(render([])).toContain("Cadence workflow");
   expect(render([activityKey("/project", flow)])).not.toContain(
-    "Owner workflow",
+    "Cadence workflow",
   );
   expect(render([activityKey("/project", flow)])).toContain(
-    "Terminal turn (observe only)",
+    "Terminal turn (read-only)",
   );
   expect(
     render([activityKey("/project", { ...flow, epoch: randomUUID() })]),
-  ).toContain("Owner workflow");
-  expect(render([activityKey("/other", flow)])).toContain("Owner workflow");
+  ).toContain("Cadence workflow");
+  expect(render([activityKey("/other", flow)])).toContain("Cadence workflow");
 });
 
 it("terminal identity uses the instance, not its absent owner epoch or shared session", () => {
@@ -757,7 +758,7 @@ it("terminal identity uses the instance, not its absent owner epoch or shared se
       />
     </LocaleProvider>,
   );
-  expect(html.match(/Terminal turn \(observe only\)/g)).toHaveLength(1);
+  expect(html.match(/Terminal turn \(read-only\)/g)).toHaveLength(1);
   expect(html).toContain("History configuration differs");
   expect(html).toContain("disabled");
 });

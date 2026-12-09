@@ -118,7 +118,7 @@ export function GlobalSearchModal({
       pane.scrollTop += Math.ceil(row.bottom - bottom);
   }, [selected]);
   return (
-    <ActionDialog title={t("Search retained history")} onClose={onClose}>
+    <ActionDialog title={t("Search history")} onClose={onClose}>
       <div className="gs-modal">
         <div className="gs-input-row">
           <FiSearch />
@@ -152,7 +152,7 @@ export function GlobalSearchModal({
         </div>
         <p>
           {t(
-            "Case-sensitive literal UTF-8 search. Scope {kind} {id}; snapshot {seq}. No regex, provider request or history repair.",
+            "Case-sensitive literal search of {kind} {id} (snapshot {seq}); read-only, no model request.",
             {
               kind: tx(frozenSeed.scope.kind),
               id: frozenSeed.scope.id,
@@ -161,15 +161,13 @@ export function GlobalSearchModal({
           )}
         </p>
         <div className="gs-results" ref={results}>
-          {pending && (
-            <p role="status">{t("Searching bounded retained range…")}</p>
-          )}
+          {pending && <p role="status">{t("Searching…")}</p>}
           {error && (
             <p role="alert">
               {t("Search refused: {error}", { error: tx(error) })}
             </p>
           )}
-          {!query && <p>{t("Enter a query to search this selected scope.")}</p>}
+          {!query && <p>{t("Type to search this scope.")}</p>}
           {page && <Coverage value={page.coverage} />}
           <div className="gs-section" hidden={!page}>
             <div className="gs-section-head" id={`${listId}-label`}>
@@ -235,14 +233,12 @@ export function GlobalSearchModal({
                 void search(page.next, ++lastReqRef.current);
               }}
             >
-              {t("Continue same snapshot search")}
+              {t("Continue search")}
             </button>
           )}
         </div>
         <footer className="gs-foot">
-          {t(
-            "↑↓ Navigate · Enter Open exact hit · Escape Close. Reopening never resumes execution.",
-          )}
+          {t("↑↓ Navigate · Enter Open hit · Escape Close")}
         </footer>
       </div>
     </ActionDialog>

@@ -32,7 +32,7 @@ export function ReceiptPanel({
       {value.error && <p role="alert">{tx(value.error)}</p>}
       {receipt && (
         <dl>
-          <dt>{t("Admission")}</dt>
+          <dt>{t("Request")}</dt>
           <dd>{tx(receipt.admission)}</dd>
           <dt>{t("Execution")}</dt>
           <dd>
@@ -46,7 +46,7 @@ export function ReceiptPanel({
       )}
       {value.lookup && value.lookup.status !== "found" && (
         <p>
-          {t("{status}. This observation does not authorize replay.", {
+          {t("{status}. Nothing is re-executed.", {
             status: tx(value.lookup.status),
           })}
         </p>
@@ -66,7 +66,7 @@ export function ReceiptPanel({
             });
         }}
       >
-        {t("Observe exact receipt")}
+        {t("Read receipt again")}
       </button>
     </section>
   );

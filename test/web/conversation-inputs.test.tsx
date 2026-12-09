@@ -178,7 +178,7 @@ it("waiting messages are the user's own rows with how each was sent and a way to
       "zh",
     );
     expect(zh).not.toContain(notice);
-    expect(zh).toContain("没有任何内容被重放");
+    expect(zh).toContain("系统没有重新发送任何内容");
     expect(zh).toContain("放回输入框");
   }
   expect(undelivered).toContain("Put back in the message box</button>");

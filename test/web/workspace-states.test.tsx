@@ -387,9 +387,9 @@ it.each(["en", "zh"] as const)(
         .filter((label) => label.includes(name));
     expect(actions("notes.md")).toEqual(
       locale === "zh"
-        ? ["仅引用路径 notes.md（AI 按需读取）", "notes.md 的更多操作"]
+        ? ["在对话中引用 notes.md（AI 需要时读取）", "notes.md 的更多操作"]
         : [
-            "Reference path only: notes.md (the agent reads it on demand)",
+            "Reference notes.md in the chat (the agent reads it when needed)",
             "More actions for notes.md",
           ],
     );

@@ -63,7 +63,7 @@ function SelectedEntity({
   }, [client, request]);
   return (
     <section aria-label={t("Exact entity metadata")}>
-      {busy && <p>{t("Reading exact entity version…")}</p>}
+      {busy && <p>{t("Reading…")}</p>}
       {error && (
         <p role="alert">{t("Entity refused: {error}", { error: tx(error) })}</p>
       )}
@@ -71,13 +71,13 @@ function SelectedEntity({
       {page &&
         ("kind" in page ? (
           <>
-            <p>{t("Entity validation in progress, not missing.")}</p>
+            <p>{t("Validation in progress; not missing.")}</p>
             <button
               type="button"
               disabled={busy}
               onClick={() => setRequest(page.next)}
             >
-              {t("Continue exact entity validation")}
+              {t("Continue validation")}
             </button>
           </>
         ) : (

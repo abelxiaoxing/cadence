@@ -22,7 +22,7 @@ export function TimelineView({
     <section className="timeline-view">
       <p>
         {t(
-          "Committed order, not wall time. Replay advances visualization only. Raw observations retain clock/sequence provenance; unknown timing is not reconstructed.",
+          "Ordered by commit, not wall time; replay only moves the view, and unknown timing is not reconstructed.",
         )}
       </p>
       <PageControls pager={pager} />
@@ -87,9 +87,7 @@ function MountedTimeline({
     <>
       {error && (
         <p role="alert">
-          {t(
-            "Bundled timeline unavailable; retained events remain accessible, no CDN fallback.",
-          )}
+          {t("Timeline view unavailable; recorded events are unchanged.")}
         </p>
       )}
       <div className="timeline-mount" ref={ref} />

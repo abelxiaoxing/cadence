@@ -60,10 +60,10 @@ Anchors: `scripts/check-vitest-registrations.mjs#auditVitestRegistrations`, `tes
 
 Kind: pitfall
 
-Why: `auditVitestRegistrations` diffs `base..HEAD` through `git show`, so uncommitted test edits raise nothing; pre-flight them with `changedRegistrations(path, before, after)` over `git show <base>:<path>` and the working file.
-The key is parents, exact title, printed call expression and non-function options, so a retitled `it`/`describe` or a changed inline `it.each` table counts as removed: keep both and put the new contract or expectation in the body.
+Why: `auditVitestRegistrations` diffs `base..HEAD` via `git show`, so uncommitted test edits raise nothing; pre-flight with `changedRegistrations(path, before, after)` over `git show <base>:<path>` and the working file.
+The key is parents, exact title, printed call expression and non-function options, so a retitled `it`/`describe` or changed inline `it.each` table is a removal: keep both and put the new contract or expectation in the body.
 
-Anchors: `scripts/check-vitest-registrations.mjs#changedRegistrations`, `test/vitest-registration-audit.test.mjs#audits the explicit committed pair without executing candidate tests or consulting its dirty worktree`, `test/web/workflow.test.tsx#the subagent dock count leads with how many listed agents are still active`, `test/web/model-picker.test.tsx#%s explains the execution state`
+Anchors: `scripts/check-vitest-registrations.mjs#changedRegistrations`, `test/vitest-registration-audit.test.mjs#audits the explicit committed pair without executing candidate tests or consulting its dirty worktree`, `test/web/workflow.test.tsx#the subagent dock count leads with how many listed agents are still active`, `test/web/model-picker.test.tsx#%s explains the execution state instead of a model catalog error`
 
 Source: this delivery, updated 2026-12
 

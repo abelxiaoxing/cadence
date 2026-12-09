@@ -234,7 +234,7 @@ it("a tool card states what was recorded for its call, live or settled", () => {
   // A turn that ended badly right after a call never claims its result.
   const failed = renderTurn({ status: "failed", items: [user, read] });
   expect(failed).toContain('<div class="toolcall idle">');
-  expect(failed).toContain('aria-label="No tool result observed"');
+  expect(failed).toContain('aria-label="No tool result yet"');
   expect(failed).not.toContain("Tool result recorded");
   const plain = renderTurn({
     items: [user, chatItem("a", "assistant", { text: "Hi" })],
@@ -266,18 +266,18 @@ it.each(["en", "zh"] as const)(
       {
         fields: { state: "running" as const },
         state: "idle",
-        label: locale === "en" ? "No tool result observed" : "未观察到工具结果",
+        label: locale === "en" ? "No tool result yet" : "暂无工具结果",
       },
       ...(["unavailable", "canceled"] as const).map((state) => ({
         fields: { state, error: false },
         state: "idle",
-        label: locale === "en" ? "No tool result observed" : "未观察到工具结果",
+        label: locale === "en" ? "No tool result yet" : "暂无工具结果",
       })),
       // A readable legacy body is not evidence of tool-end. A recorded error is.
       {
         fields: {},
         state: "idle",
-        label: locale === "en" ? "No tool result observed" : "未观察到工具结果",
+        label: locale === "en" ? "No tool result yet" : "暂无工具结果",
       },
       {
         fields: { error: true },
@@ -375,11 +375,11 @@ it("each omitted content kind gets its own line, also when nothing else was reco
   const all = omitted(true, true, true);
   expect(all.match(/class="msg-omitted"/g)).toHaveLength(3);
   expect(all).toContain("Thinking that could not be read is not shown.");
-  expect(all).toContain("Other content is not retained.");
+  expect(all).toContain("Other content is not kept.");
   expect(all.match(/class="msg-role">Cadence</g)).toHaveLength(1);
   const other = omitted(false, false, true);
   expect(other.match(/class="msg-omitted"/g)).toHaveLength(1);
-  expect(other).not.toContain("Media is not retained.");
+  expect(other).not.toContain("Media is not kept.");
   expect(omitted(false, false, false)).not.toContain("msg-assistant");
 });
 it("a readable thinking block is a folded card in its recorded place, never the answer and never a tool", async () => {
@@ -488,12 +488,12 @@ it("a readable thinking block is a folded card in its recorded place, never the 
       }}
     />,
   );
-  expect(recording).toContain("Thinking activity observed");
+  expect(recording).toContain("Thinking in progress");
   expect(recording).not.toContain('title="Show thinking"');
   expect(recording).not.toContain("msg-working");
   expect(recording).not.toContain("Working it out");
 });
-it("a turn names its speakers, start time and the context fixed at admission", () => {
+it("a turn names its speakers, start time and the context fixed when the reply started", () => {
   const turn = sourceOf({
     items: [
       chatItem("user", "user", { text: "Analyze" }),
@@ -533,7 +533,7 @@ it("a turn names its speakers, start time and the context fixed at admission", (
   expect(html).toContain(`dateTime="${new Date(at).toISOString()}"`);
   // The model is the admitted one; its folder stays behind the disclosure.
   expect(html).toMatch(
-    /class="msg-model" aria-expanded="false" title="Context fixed at admission:">fabricated\/selected</,
+    /class="msg-model" aria-expanded="false" title="Context fixed when the reply started:">fabricated\/selected</,
   );
   expect(html).not.toContain("/project/sub");
   // A record without a snapshot invents neither a model nor a time.
@@ -755,9 +755,9 @@ it("folder setup uses the conversation shell, keeps input editable and cannot se
   );
   expect(chinese).not.toContain("环境光");
   expect(chinese).toContain("选择目录…");
-  expect(chinese).toContain("选择工作文件夹即可开始，也可以先在下方写草稿");
+  expect(chinese).toContain("选择工作目录即可开始");
   expect(chinese).toContain("发送前请选择文件夹");
-  expect(chinese).toContain("先选择工作文件夹");
+  expect(chinese).toContain("先选择工作目录");
   expect(chinese).not.toContain("Cadence 状态未确认");
   // The welcome and the composer no longer point in different directions.
   expect(chinese).not.toContain("右下角");
@@ -1507,7 +1507,7 @@ it.each(["en", "zh"] as const)(
       </LocaleProvider>,
     );
     expect(activity).toContain(
-      locale === "en" ? "Thinking activity observed" : "已观察到思考活动",
+      locale === "en" ? "Thinking in progress" : "思考进行中",
     );
     expect(activity).toContain('class="thinking run"');
     expect(activity).not.toContain("aria-expanded");

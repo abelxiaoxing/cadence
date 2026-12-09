@@ -127,7 +127,7 @@ export function WorkspaceConnection({
   const item = (
     <ConnectionStatus
       dot={dot}
-      tip={t("Connection freshness is not execution outcome.")}
+      tip={t("Connection status is not execution outcome.")}
       latency={pending || unavailable || revoked ? null : latency}
       latencyPlaceholder={
         pending || unavailable || revoked ? undefined : latencyPlaceholder
@@ -178,7 +178,7 @@ export function WorkspaceConnection({
         <FiChevronUp aria-hidden="true" />
       </summary>
       <div className="connection-details">
-        <strong>{t("Observation status")}</strong>
+        <strong>{t("Status details")}</strong>
         {projectStatus && (
           <p>
             {t("Execution service: {status}", { status: tx(projectStatus) })}
@@ -187,7 +187,7 @@ export function WorkspaceConnection({
         {phase === "independent" && (
           <p>
             {t(
-              "This owner is running independently. Browsing history does not connect it to this workbench.",
+              "The execution service runs independently; browsing history does not attach it to this workbench.",
             )}
           </p>
         )}
@@ -212,7 +212,7 @@ export function WorkspaceConnection({
         )}
         {cause?.historyError && (
           <p>
-            {t("Recorded history unavailable: {reason}.", {
+            {t("History unavailable: {reason}.", {
               reason: diagnostic(cause.historyError),
             })}
           </p>
@@ -220,7 +220,7 @@ export function WorkspaceConnection({
         {prepareOnly && (
           <p>
             {t(
-              "Conversation context is unavailable. Send can prepare execution, but cannot submit this draft until the context is observed.",
+              "The conversation is unreadable; Send can prepare but not submit this draft.",
             )}
           </p>
         )}
@@ -237,17 +237,13 @@ export function WorkspaceConnection({
         )}
         {(cause?.viewerError === "stale" ||
           cause?.projectError === "stale") && (
-          <p>
-            {t(
-              "Context changed. Read the current state before confirming a plan.",
-            )}
-          </p>
+          <p>{t("Context changed; refresh before confirming a plan.")}</p>
         )}
         {pending && !cause && (
           <p>{t("Waiting for current state from this connection.")}</p>
         )}
         <button type="button" onClick={onRefresh}>
-          {t("Observe current state")}
+          {t("Refresh")}
         </button>
       </div>
     </details>

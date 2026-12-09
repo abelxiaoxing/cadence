@@ -181,14 +181,14 @@ export function AppHistoryContent({
                     ) : (
                       <p className="panel-empty">
                         {hasTaskObservation
-                          ? t("No owner run projection in this snapshot.")
+                          ? t("No runs recorded in this snapshot.")
                           : t(
-                              "No snapshot observed yet; absence is not proof of settlement.",
+                              "No snapshot read yet; an empty list does not mean no work ran.",
                             )}
                       </p>
                     )}
                   </section>
-                  <h3>{t("Retained runs")}</h3>
+                  <h3>{t("Recorded runs")}</h3>
                   <RunBrowser
                     key={taskId}
                     client={historyClient}

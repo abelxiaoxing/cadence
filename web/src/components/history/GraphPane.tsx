@@ -61,7 +61,7 @@ function SelectedGraph({
   }, [client, request]);
   return (
     <section>
-      <h3>{t("Immutable admitted graph")}</h3>
+      <h3>{t("Task graph")}</h3>
       {error && (
         <p role="alert">{t("Graph refused: {error}", { error: tx(error) })}</p>
       )}
@@ -70,13 +70,13 @@ function SelectedGraph({
       {page &&
         ("kind" in page ? (
           <>
-            <p>{t("Graph validation in progress; not an empty graph.")}</p>
+            <p>{t("Validation in progress; not an empty graph.")}</p>
             <button
               type="button"
               disabled={busy}
               onClick={() => setRequest(page.next)}
             >
-              {t("Continue graph validation")}
+              {t("Continue validation")}
             </button>
           </>
         ) : (

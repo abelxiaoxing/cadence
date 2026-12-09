@@ -20,13 +20,13 @@ export function ContentExplorer({
   const [selected, setSelected] = useState<ReadCursor>();
   const page = pager.page;
   return (
-    <section aria-label={t("Retained content fields")}>
+    <section aria-label={t("Recorded content fields")}>
       <PageControls pager={pager} />
       {entityId && (
         <p>
           <Template
             text={t(
-              "Showing matches for entity {entity} on this page only. Continue paging for other fields/versions.",
+              "Matches for {entity} on this page only; continue paging for other fields/versions.",
             )}
             slots={{ entity: <code>{entityId}</code> }}
           />
@@ -56,7 +56,7 @@ export function ContentExplorer({
                 {tx(record.owner.entity.kind)}{" "}
                 <code>{record.owner.entity.id}</code> ·{" "}
                 {tx(record.content.field)} ·{" "}
-                {t("{bytes} retained bytes", { bytes: record.content.bytes })}
+                {t("{bytes} bytes", { bytes: record.content.bytes })}
               </p>
               <pre>{JSON.stringify(record.descriptor.owner)}</pre>
               <Coverage value={record.coverage} />
@@ -77,7 +77,7 @@ export function ContentExplorer({
                     );
                 }}
               >
-                {t("Inspect complete retained field")}
+                {t("Inspect full field")}
               </button>
             </article>
           );

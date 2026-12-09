@@ -150,7 +150,7 @@ function AgentView({
             <p role="alert" className="banner-notice">
               {page.error} ·{" "}
               {t(
-                "State unavailable is not completion. No automatic resubmission.",
+                "State unavailable is not completion; nothing is resubmitted automatically.",
               )}
             </p>
           )}
@@ -177,7 +177,7 @@ function AgentView({
             ) : (
               <p className="inspector-note">
                 {t(
-                  "No retained transcript observed yet; absence is not proof of no activity.",
+                  "No transcript recorded yet; this does not mean there was no activity.",
                 )}
               </p>
             ))}
@@ -206,7 +206,7 @@ function AgentView({
                 aria-expanded={detail}
                 onClick={() => setDetail((shown) => !shown)}
               >
-                {t("Read retained step result")}
+                {t("Read recorded step result")}
               </button>
               {detail && result.value?.kind === "file" && (
                 <RetainedStepResult file={result.value} />

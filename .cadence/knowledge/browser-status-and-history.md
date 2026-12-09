@@ -6,7 +6,7 @@
 
 Kind: contract
 
-Why: `useLatency`'s server snapshot is `null`, so a ready item (phase chat or task, no cause or read error) shows the "Measuring latency" chip in the `role="group"` `div.workspace-connection`, named by `aria-label` alone; every other phase is a `div` with text, and only a non-refused cause or read error opens `<details>`, whose one button is "Observe current state"; FolderSetup passes no `latencyPlaceholder`; stale-banner `connectionMarkup` accepts both forms and `expectReady` finds no `<summary>`, `<svg>`, `<button>`.
+Why: `useLatency`'s server snapshot is `null`, so a ready item (phase chat or task, no cause or read error) shows the "Measuring latency" figure that `AppStatusBar` passes as `latencyPlaceholder` in the `role="group"` `div.workspace-connection`, named by `aria-label` ("Connection status: Connected") alone; every other phase is a `div` with text, and only a non-refused cause or read error opens `<details>`, whose one button is "Refresh" (`onRefresh`); stale-banner `connectionMarkup` accepts both forms and `expectReady` finds no `<summary>`, `<svg>`, `<button>`.
 
 Anchors: `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/layout/StatusItem.tsx#ConnectionStatus`, `web/src/client/latency.ts#useLatency`, `test/web/stale-banner.test.tsx#expectReady`, `test/web/statusbar.test.tsx#commitConnection`
 
@@ -51,11 +51,11 @@ Source: this delivery, 2026-12
 
 Kind: contract
 
-Why: `TaskSidebar` calls `loadMore` from an effect while "Earlier" is expanded by click or filter and pages remain.
-The effect also lists `loadingMore` (any walk, so it re-runs when a re-read ends) and the history's `error`: a failed read stops the asks until "Observe current state" clears it; pages then load in turn until `next` is empty without another click.
-"Pages not loaded are not searched" shows only when nothing matches and pages remain unread; "Loading older conversations…" is the one status row while a page is read.
-Only `ArchivedList` keeps an "Older conversations" button; it appends too.
+Why: `TaskSidebar` calls `loadMore` from an effect while "Earlier" is expanded by click or filter and pages remain, showing only "Loading older conversations…" while a page is read.
+It also lists `loadingMore` (any walk, so it re-runs after a re-read) and `failed` (`error`): a failed read stops the asks until "Refresh" clears it; pages then load in turn until `next` is empty.
+The notice "No listed conversation matches; pages not loaded are not searched." shows only when nothing matches and pages remain unread.
+Only `ArchivedList` keeps an "Older conversations" button and a post-failure "Refresh".
 
-Anchors: `web/src/components/workspace/TaskSidebar.tsx#earlierExpanded`, `web/src/components/workspace/ConversationRow.tsx#ArchivedList`, `test/web/conversation-history.test.tsx`
+Anchors: `web/src/components/workspace/TaskSidebar.tsx#earlierExpanded`, `web/src/components/workspace/ConversationRow.tsx#ArchivedList`, `web/src/app/AppSidebar.tsx#chatHistoryControls`, `test/web/conversation-history.test.tsx`
 
 Source: this delivery, 2026-12

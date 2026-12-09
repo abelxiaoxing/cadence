@@ -785,7 +785,7 @@ export function useFilesPanel({
   }, [listing, showHidden]);
 
   const crumbs = useMemo(
-    () => breadcrumbsFor(baseCwd || undefined, currentPath, t("Not observed")),
+    () => breadcrumbsFor(baseCwd || undefined, currentPath, t("Not read yet")),
     [baseCwd, currentPath, t],
   );
 

@@ -121,8 +121,8 @@ export const ChatTurnView = memo(function ChatTurnView({
   const { thinking, media, other } = header.omitted;
   const omitted = [
     thinking && t("Thinking that could not be read is not shown."),
-    media && t("Media is not retained."),
-    other && t("Other content is not retained."),
+    media && t("Media is not kept."),
+    other && t("Other content is not kept."),
   ].filter((note) => note !== false);
   const notice = header.notice
     .split("\n")
@@ -357,7 +357,7 @@ export const ChatTurnView = memo(function ChatTurnView({
                 type="button"
                 className="msg-model"
                 aria-expanded={context}
-                title={t("Context fixed at admission:")}
+                title={t("Context fixed when the reply started:")}
                 onClick={() => setContext((shown) => !shown)}
               >
                 {execution.model
@@ -377,7 +377,8 @@ export const ChatTurnView = memo(function ChatTurnView({
           </div>
           {execution && context && (
             <p className="msg-context">
-              {t("Context fixed at admission:")} <code>{execution.cwd}</code>
+              {t("Context fixed when the reply started:")}{" "}
+              <code>{execution.cwd}</code>
               {" · "}
               {execution.model
                 ? `${execution.model.provider}/${execution.model.model} · ${execution.model.thinking}`
@@ -407,7 +408,7 @@ export const ChatTurnView = memo(function ChatTurnView({
         <p className="inspector-note chat-turn-retry" role="status">
           {header.retry.phase === "waiting"
             ? t(
-                "Upstream interrupted. Retry {attempt}/{maxAttempts} is scheduled after {seconds}s; completed tool results are kept.",
+                "Upstream interrupted; retry {attempt}/{maxAttempts} in {seconds}s. Completed tool results are kept.",
                 {
                   attempt: header.retry.attempt,
                   maxAttempts: header.retry.maxAttempts,

@@ -93,7 +93,7 @@ export function ArtifactPreview({
       </div>
       <p className="fp-notice">
         {t(
-          "Captured page only, not a current filesystem read. Line numbers are page-local. Full retained paging and copy are available above.",
+          "A captured page, not the file's current content; full paging and copy are above.",
         )}
       </p>
       <div style={{ fontSize: `${zoom}em` }}>

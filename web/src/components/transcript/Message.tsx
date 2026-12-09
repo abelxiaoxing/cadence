@@ -46,10 +46,9 @@ export const Message = memo(function Message({
       <div className="msg-body">
         {message.role === "tool-result" && (
           <p className="msg-note">
-            {t(
-              "Result call: {call}. Kept visible independently of the tool card.",
-              { call: message.resultCallId ?? t("unassociated / orphan") },
-            )}
+            {t("Result of call {call}.", {
+              call: message.resultCallId ?? t("unassociated / orphan"),
+            })}
           </p>
         )}
         <div className="msg-text">
@@ -68,11 +67,7 @@ export const Message = memo(function Message({
                 )}
               />
             ) : (
-              <p>
-                {t(
-                  "No finalized text field in this snapshot. Inspect retained partial/final blocks and omission metadata below.",
-                )}
-              </p>
+              <p>{t("No final text recorded; see the blocks below.")}</p>
             )}
             {expanded && (
               <div className="message-inspection">

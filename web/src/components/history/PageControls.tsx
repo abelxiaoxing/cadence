@@ -19,18 +19,17 @@ export function PageControls({
     <div className={`page-controls${compact ? " compact" : ""}`}>
       {error && (
         <p role="alert">
-          {t("Read refused: {error}. Retained state has not been repaired.", {
+          {t("Read refused: {error}; nothing was repaired.", {
             error: tx(error),
           })}
         </p>
       )}
-      {busy && <p role="status">{t("Reading bounded history page…")}</p>}
+      {busy && <p role="status">{t("Reading…")}</p>}
       {page && "kind" in page && (
         <p role="status">
           {page.kind === "snapshot"
-            ? t("Snapshot selected")
-            : t("Validating retained history")}
-          {t("; continue this exact read. No data page yet.")}
+            ? t("Snapshot selected; no data page yet.")
+            : t("Validating history; no data page yet.")}
         </p>
       )}
       {/* A compact list (the sidebar) notes only partial, redacted or
@@ -66,21 +65,17 @@ export function PageControls({
           type="button"
           disabled={busy}
           onClick={pager.refresh}
-          aria-label={t("Observe a new snapshot")}
-          title={t("Observe a new snapshot")}
+          aria-label={t("Refresh")}
+          title={t("Refresh")}
         >
-          {compact ? (
-            <FiRefreshCw aria-hidden="true" />
-          ) : (
-            t("Observe a new snapshot")
-          )}
+          {compact ? <FiRefreshCw aria-hidden="true" /> : t("Refresh")}
         </button>
       )}
       {!compact && page && !("kind" in page) && !page.next && (
         <span className="page-end">
           {page.coverage.observed === "incomplete"
-            ? t("End of this retained snapshot (incomplete).")
-            : t("End of this retained snapshot.")}
+            ? t("End of snapshot (incomplete).")
+            : t("End of snapshot.")}
         </span>
       )}
     </div>

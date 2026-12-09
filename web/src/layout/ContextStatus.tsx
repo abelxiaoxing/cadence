@@ -24,7 +24,7 @@ export function ContextStatus({ usage }: { usage?: ContextUsage }) {
   const percent =
     tokens !== null && window ? contextPercent(tokens, window) : null;
   const text = !usage
-    ? t("Context size not observed yet")
+    ? t("Context size not read yet")
     : tokens === null
       ? t("Context unknown after compaction")
       : window && percent !== null
@@ -35,9 +35,7 @@ export function ContextStatus({ usage }: { usage?: ContextUsage }) {
           })
         : t("Context {used} tokens", { used: formatTokens(tokens) });
   const tip = !usage
-    ? t(
-        "No completed model response is within reach of this path's end, so no context size is stated.",
-      )
+    ? t("No completed model response yet, so no context size is shown.")
     : [
         t(
           "Context size as of the last completed model response ({model}). Messages after that response are not counted.",

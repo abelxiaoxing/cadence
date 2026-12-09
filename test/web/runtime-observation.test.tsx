@@ -225,7 +225,7 @@ it.each(timelineOrders)(
         switch (point.action) {
           case "thinking":
             preview = turn;
-            expect(html).toContain("Thinking activity observed");
+            expect(html).toContain("Thinking in progress");
             expect(turn.steps[2]).toMatchObject({ parts: 0, text: "" });
             break;
           case "write-pi":

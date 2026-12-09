@@ -435,16 +435,14 @@ export function useChatWorkflow({
   const approvalHint = historicalBranch
     ? t("Show the latest path before acting on the current plan.")
     : revalidating
-      ? t(
-          "Preparing execution and validating the plan; no implementation is approved.",
-        )
+      ? t("Validating the plan; nothing is approved yet.")
       : validationPending
         ? t("Reading the validated plan…")
         : modelPending
           ? t("Validate the plan with this model before approving it.")
           : summary?.status === "unknown"
             ? t(
-                "The latest turn's outcome is unknown. Approval waits until it is observed.",
+                "The latest turn's outcome is unknown; approval waits until it is confirmed.",
               )
             : !actionsReady
               ? t(
@@ -455,7 +453,7 @@ export function useChatWorkflow({
                 : running
                   ? t("Wait for the current reply before approving this plan.")
                   : approving
-                    ? t("Observing plan approval…")
+                    ? t("Confirming plan approval…")
                     : !canSend
                       ? t(
                           "Read the current conversation context before approving this plan.",
@@ -721,7 +719,7 @@ export function useChatWorkflow({
       if (alive.current && sendGeneration.current === generation)
         setError(
           t(
-            "Plan validation did not finish ({code}). No implementation was approved; observe the plan before trying again.",
+            "Plan validation did not finish ({code}). Nothing was approved; read the plan before trying again.",
             {
               code: err instanceof Error ? err.message : "unavailable",
             },

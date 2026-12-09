@@ -81,7 +81,7 @@ export function DetailPane({
     if (copying.current) return;
     const controller = new AbortController();
     copying.current = controller;
-    setCopyState(t("Reading all retained field pages…"));
+    setCopyState(t("Reading the full field…"));
     try {
       const text = await readFullText(client, cursor, controller.signal);
       if (controller.signal.aborted) return;
@@ -90,17 +90,13 @@ export function DetailPane({
       setCopyState(
         copied
           ? text.recordingComplete
-            ? t(
-                "Copied all retained field bytes (source omissions still apply).",
-              )
-            : t(
-                "Copied retained field bytes; recording is incomplete. No complete-source claim.",
-              )
+            ? t("Copied the full field; source omissions still apply.")
+            : t("Copied the field; the recording is incomplete.")
           : t("Clipboard unavailable."),
       );
     } catch {
       if (!controller.signal.aborted)
-        setCopyState(t("Full-field copy refused/incomplete."));
+        setCopyState(t("Copy refused or incomplete."));
     } finally {
       if (copying.current === controller) copying.current = null;
     }
@@ -127,7 +123,7 @@ export function DetailPane({
   return (
     <section
       className={`detail-pane${compact ? " message-field" : ""}`}
-      aria-label={t("Retained field")}
+      aria-label={t("Recorded field")}
     >
       <details className="field-details" open={compact ? undefined : true}>
         <summary>{t("Field details")}</summary>
@@ -166,7 +162,7 @@ export function DetailPane({
               onClick={() => {
                 copying.current?.abort();
                 copying.current = null;
-                setCopyState(t("Copy canceled; execution unchanged."));
+                setCopyState(t("Copy canceled."));
               }}
             >
               {t("Cancel copy")}
@@ -181,7 +177,7 @@ export function DetailPane({
       {busy && <p role="status">{t("Reading…")}</p>}
       {page && <Coverage value={page.coverage} compact={compact} />}
       {page && "kind" in page && (
-        <p>{t("Validation in progress. The retained field is not empty.")}</p>
+        <p>{t("Validation in progress; not an empty field.")}</p>
       )}
       {data && (
         <>
@@ -192,9 +188,7 @@ export function DetailPane({
                 end: data.range?.end ?? 0,
                 total: data.content.bytes,
               })}{" "}
-              {data.next
-                ? t("More retained data available.")
-                : t("End of field.")}
+              {data.next ? t("More data.") : t("End of field.")}
             </p>
           )}
           {!compact && (

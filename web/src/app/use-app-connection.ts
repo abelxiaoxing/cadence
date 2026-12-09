@@ -291,10 +291,10 @@ export function useAppConnection({
           : "Execution not started"
         : undefined);
   const historyPlaceholder = unavailableReason
-    ? t("Recorded history unavailable: {reason}.", {
+    ? t("History unavailable: {reason}.", {
         reason: tx(unavailableReason),
       })
-    : t("Reading recorded history…");
+    : t("Reading history…");
   const seed: ListRequest | null =
     nav.scope && storeId && snapshotSeq
       ? {
@@ -518,7 +518,7 @@ export function useAppConnection({
             : {
                 commandId,
                 error: t(
-                  "{code}; cancellation effect {effect}. Observe exact receipt.",
+                  "{code}; cancellation effect {effect}. Read the receipt again.",
                   { code: reply.error.code, effect: reply.error.effect },
                 ),
               },
@@ -527,7 +527,7 @@ export function useAppConnection({
       .catch(() =>
         setReceipt({
           commandId,
-          error: t("Cancellation effect uncertain. Observe exact receipt."),
+          error: t("Cancellation effect uncertain. Read the receipt again."),
         }),
       )
       .finally(() => {

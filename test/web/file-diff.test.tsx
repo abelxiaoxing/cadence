@@ -213,7 +213,7 @@ describe("file change card", () => {
     );
     expect(write).toContain(">Requested content</span>");
     expect(write).toContain(
-      'aria-label="Copy full retained field · Requested content"',
+      'aria-label="Copy full recorded content · Requested content"',
     );
     expect(write).toContain('<span class="add">+1</span>');
     expect(write).not.toContain('class="del"');

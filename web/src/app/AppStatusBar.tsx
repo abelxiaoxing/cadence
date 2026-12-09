@@ -141,7 +141,7 @@ export function AppStatusBar({
         <StatusItem tone="warn">
           {t(
             !observationFresh
-              ? "Last observed: {count} active runs"
+              ? "Last seen: {count} active runs"
               : activeRuns.length === 1
                 ? "{count} active run"
                 : "{count} active runs",

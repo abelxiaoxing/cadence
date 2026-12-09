@@ -45,11 +45,15 @@ Source: `test/native-command-completion.test.mjs`, `test/workbench-cadence-contr
 
 ### Publication evidence is not approval evidence
 
+Kind: contract
+
 Why: Independent plan and chat reads can skip a turn's entry or settlement.
 The first GET after a reader or attachment gap is a baseline, while a local Send's exact handoff and accepted command can identify its turn without polling a live frame.
 Presentation never grants or transfers approval from an older draft.
 
 Anchors: `web/src/components/workspace/chat/plan-disclosure.ts#planDisplay`, `test/web/current-plan-entry.test.tsx`
+
+Source: re-verified this delivery, 2026-12
 
 ## Activity and Agent Panel
 

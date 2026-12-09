@@ -77,7 +77,7 @@ export async function waitForPreparation(
 
 export function unsentMessage(stage: PreparationStage, effect?: string) {
   if (effect === "none")
-    return "Execution preparation was refused with no effect ({code}). This attempt started no execution service; the message was not sent and its draft is kept.";
+    return "Execution preparation was refused with no effect ({code}): no execution service started, the message was not sent and its draft is kept.";
   switch (stage) {
     case "dispatched":
       return "Preparation outcome is unknown ({code}); an execution service may have started. The message was not sent and its draft is kept.";
@@ -97,7 +97,7 @@ export function preparationEffect(error: unknown): string | undefined {
 export function sendFailureMessage(effect?: string) {
   return effect === "none"
     ? "The message was not accepted ({code}). Its draft is kept."
-    : "Send outcome is unknown ({code}). Observe the original command before sending again; no automatic retry.";
+    : "Send outcome is unknown ({code}). Check the original command before sending again; nothing is retried automatically.";
 }
 
 /** The only final dispatch. Uncertain replies retain the original ID for

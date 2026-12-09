@@ -111,8 +111,8 @@ export function MessageList({
           {page.records.length === 0 && (
             <p className="empty-note panel-empty">
               {page.next
-                ? t("No message records on this page; more history remains.")
-                : t("No message records on this page.")}
+                ? t("No messages on this page; more history remains.")
+                : t("No messages on this page.")}
             </p>
           )}
           <WindowedMessages

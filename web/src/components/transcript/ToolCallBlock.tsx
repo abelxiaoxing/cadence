@@ -21,11 +21,11 @@ export const ToolCallBlock = memo(function ToolCallBlock({
   const [open, setOpen] = useState(false);
   const status = record.result
     ? record.result.isError
-      ? t("SDK tool error observed")
-      : t("SDK tool end observed")
+      ? t("Error recorded")
+      : t("End recorded")
     : record.startObserved
-      ? t("Start observed; end not observed in this snapshot")
-      : t("No start observed");
+      ? t("Started; end not recorded")
+      : t("Start not recorded");
   const tone = record.result
     ? record.result.isError
       ? "err"
@@ -93,7 +93,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({
             <pre>
               {record.result
                 ? JSON.stringify(record.result, null, 2)
-                : t("No end fact in this snapshot.")}
+                : t("No end recorded in this snapshot.")}
             </pre>
           </div>
           <div className="toolcall-args">

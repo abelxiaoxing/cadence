@@ -255,7 +255,7 @@ export function AppShell({
                 <div className="more-menu-items">
                   <button
                     type="button"
-                    aria-label={t("Observe current state")}
+                    aria-label={t("Refresh status")}
                     onClick={() => {
                       closeMore();
                       onRefresh();
@@ -479,7 +479,7 @@ export function AppShell({
                   </button>
                   <button
                     type="button"
-                    aria-label={t("Observe current state")}
+                    aria-label={t("Refresh status")}
                     onClick={() => {
                       setDetailsOpen(false);
                       onRefresh();

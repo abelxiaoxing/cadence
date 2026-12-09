@@ -175,7 +175,7 @@ it("preserves a reliable no-effect preparation refusal", async () => {
   });
   expect(progress.mock.calls).toEqual([["dispatched"]]);
   expect(unsentMessage("dispatched", "none")).toContain(
-    "started no execution service",
+    "no execution service started",
   );
   expect(unsentMessage("dispatched", "none")).not.toContain(
     "outcome is unknown",

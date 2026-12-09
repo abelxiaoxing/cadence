@@ -327,7 +327,7 @@ export function FilePreview({
             <Markdown text={currentFile.text} />
             {currentFile.limited && (
               <p className="inspector-note">
-                {t("File preview is limited; this is not the complete file.")}
+                {t("Preview truncated; this is not the whole file.")}
               </p>
             )}
           </div>
@@ -336,7 +336,7 @@ export function FilePreview({
             <FilePreviewText path={currentFile.path} text={currentFile.text} />
             {currentFile.limited && (
               <p className="inspector-note">
-                {t("File preview is limited; this is not the complete file.")}
+                {t("Preview truncated; this is not the whole file.")}
               </p>
             )}
           </>

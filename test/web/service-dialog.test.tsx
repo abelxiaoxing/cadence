@@ -123,6 +123,8 @@ it.each([0, 3])(
       expect(html).toContain("sample-conversation");
     }
     expect(html).toContain("升级成功后页面会自动刷新");
+    // A rollback is reported afterwards; it is never promised up front.
+    expect(html).not.toMatch(/restore the previous version|恢复旧版本/);
     const actions = Children.toArray(offer.props.children).filter(
       (item): item is ReactElement<{ onClick(): void }> =>
         isValidElement(item) && item.type === "button",

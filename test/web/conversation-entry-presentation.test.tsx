@@ -580,7 +580,7 @@ it.each([
         );
         expect(next.html).toContain("Send outcome is unknown");
         expect(next.html).toContain(`<code>${commandId}</code>`);
-        expect(next.html).toContain(">Observe current state</button>");
+        expect(next.html).toContain(">Refresh</button>");
       } else {
         expect(next.html).not.toContain('class="composer-status"');
         if (refused) {
@@ -783,7 +783,7 @@ it.each(["steer", "queue"])(
     const empty = blocked();
     expect(empty.input.status).toBeUndefined();
     empty.input.onDraft(text);
-    const reason = "暂时无法插队或排队：当前操作上下文不可用；请重新观察。";
+    const reason = "暂时无法插队或排队：操作上下文暂不可用，刷新后会重新读取。";
     for (const alt of [false, true]) {
       const { input, html } = blocked();
       expect(input.canStop).toBe(true);
@@ -1145,7 +1145,7 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   expect(unobserved.html).toContain('data-entry="unobserved"');
   expect(unobserved.html).not.toContain("chat-welcome");
   expect(unobserved.html).not.toContain("正在读取对话…");
-  expect(unobserved.html).not.toContain("读取当前上下文后才能发送");
+  expect(unobserved.html).not.toContain("读取会话前无法发送");
   expect(unobserved.input.canSend).toBe(false);
   // Explicit New conversation click (freshNew) enters the centered welcome view
   // immediately without flashing reading notices, an unavailable mode toggle,
@@ -1159,7 +1159,7 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   expect(fresh.html).not.toContain("entry-starters");
   expect(fresh.html).toContain('class="mode-toggle off"');
   expect(fresh.html).not.toContain("正在读取对话…");
-  expect(fresh.html).not.toContain("读取当前上下文后才能发送");
+  expect(fresh.html).not.toContain("读取会话前无法发送");
   expect(fresh.input.canSend).toBe(false);
   fresh.input.onDraft("Too early");
   fresh.input.onSend();
@@ -1169,7 +1169,7 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   const failed = w.draw(true, "zh", true);
   expect(failed.html).not.toContain('data-entry="new"');
   expect(failed.html).not.toContain("chat-welcome");
-  expect(failed.html).toContain("读取当前上下文后才能发送");
+  expect(failed.html).toContain("读取会话前无法发送");
 });
 
 /** The one receipt region: off screen, a live status, saying exactly `text`. */
@@ -1192,7 +1192,7 @@ function expectQuiet(html: string, receipt: string) {
   const outside = expectRegion(html, receipt);
   expect(outside).not.toContain("conversation-feedback");
   expect(outside).not.toMatch(
-    /Message received|Conversation updated|composer-status|Send outcome (?:is unknown|not yet observed)|The last Send is not yet confirmed/,
+    /Message received|Conversation updated|composer-status|Send outcome (?:is unknown|not yet confirmed)|The last Send is not yet confirmed/,
   );
   return outside;
 }
@@ -1461,7 +1461,7 @@ it.each(["observed pending", "already recorded", "hidden during follow"])(
       });
       expect(pending.html).toContain("Rewriting a message");
       expect(pending.html).toContain(`<code>${id}</code>`);
-      expect(pending.html).toContain(">Observe current state</button>");
+      expect(pending.html).toContain(">Refresh</button>");
       expect(f.choose).not.toHaveBeenCalled();
     }
     f.commands = [id]; // The pinned head confirms the command, not the rewritten turn.
@@ -1477,7 +1477,7 @@ it.each(["observed pending", "already recorded", "hidden during follow"])(
     expect(f.summary).toBeUndefined();
     const gap = w.draw(); // Commit the unreadable frame before publishing latest.
     expect(gap.input).toMatchObject({ draft: parked, locked: false });
-    expect(gap.html).not.toMatch(/Rewriting a message|Observe current state/);
+    expect(gap.html).not.toMatch(/Rewriting a message|>Refresh<\/button>/);
     // The receipt arrived with the pinned confirmation; it is said from then on.
     expectQuiet(
       gap.html,
@@ -1628,7 +1628,7 @@ it.each([
       expect(unknown.html).toContain(undeliveredRow(text, "unknown"));
       expect(unknown.html).toContain(">Put back in the message box</button>");
       expect(unknown.html).toContain(`<code>${cmd.commandId}</code>`);
-      expect(unknown.html).toContain(">Observe current state</button>");
+      expect(unknown.html).toContain(">Refresh</button>");
       expect(f.choose).not.toHaveBeenCalled();
       expect(w.command).toHaveBeenCalledOnce();
       return;

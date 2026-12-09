@@ -115,10 +115,10 @@ export function App({
           C
         </span>
         <h1>{t("Detached")}</h1>
-        <p>{t("Accepted service work continues. No Cancel was requested.")}</p>
+        <p>{t("Accepted work keeps running; nothing was cancelled.")}</p>
         {conn.receipts.map((value) => (
           <p key={value.commandId}>
-            {t("Observe command after reconnect:")}{" "}
+            {t("Command to check after reconnecting:")}{" "}
             <code>{value.commandId}</code>
           </p>
         ))}

@@ -263,15 +263,13 @@ export function ChatTranscript({
         {activitySelected && !summary && (
           <p role="status" className="panel-hint">
             {t(
-              "Activity was discovered; session history is not yet readable. No transcript was created.",
+              "Activity was found, but its history is not readable yet and no transcript was created.",
             )}
           </p>
         )}
         {!available && !observed && (
           <p role="status" className="panel-hint">
-            {t(
-              "Conversation content has not been read. You can keep a draft; nothing is sent until the context is available.",
-            )}
+            {t("Conversation content has not been read yet.")}
           </p>
         )}
         {/* Only the silhouettes are seen while a slow read runs; the status
@@ -410,7 +408,7 @@ export function ChatTranscript({
         />
         {approving && (
           <TranscriptNote role="status">
-            {t("Observing approval request {id}; no approval is replayed.", {
+            {t("Checking approval request {id}; it is not sent again.", {
               id: approving,
             })}
           </TranscriptNote>
@@ -437,10 +435,10 @@ export function ChatTranscript({
         )}
         {unconfirmedCommandId && (
           <TranscriptNote>
-            {t("Send outcome not yet observed:")}{" "}
+            {t("Send outcome not yet confirmed:")}{" "}
             <code>{unconfirmedCommandId}</code>{" "}
             <button type="button" onClick={onRefreshConversation}>
-              {t("Observe current state")}
+              {t("Refresh")}
             </button>
           </TranscriptNote>
         )}

@@ -98,7 +98,7 @@ export function useRetainedTaskWorkspace(
           const value = reply.value; // ServiceClient already decoded the bounded workspace reply.
           if (value.workspaceId !== workspaceId || value.epoch !== epoch)
             return failed(
-              "History workspace does not match the selected owner",
+              "History workspace does not match the selected project",
             );
           clearTimeout(timer);
           setRead({

@@ -111,15 +111,15 @@ export function ActivityRow({
   const { t, tx } = useT();
   const source =
     activity.source === "terminal"
-      ? t("Terminal turn (observe only)")
+      ? t("Terminal turn (read-only)")
       : activity.source === "turn"
-        ? t("Owner turn")
-        : t("Owner workflow");
+        ? t("Cadence turn")
+        : t("Cadence workflow");
   const fresh =
     activity.freshness === "current"
-      ? t("Current observation")
+      ? t("Status up to date")
       : activity.freshness === "stale"
-        ? t("Stale observation")
+        ? t("Status out of date")
         : t("Unknown activity");
   // Already under the session title: identify the particular work and its
   // producer, not just the session (or a terminal leaf shared by two turns).
@@ -146,7 +146,7 @@ export function ActivityRow({
           </>
         )}
         <br />
-        {t("History configuration differs. Activity remains observe-only.")}
+        {t("History configuration differs; this activity is read-only.")}
       </p>
     ) : grouped && !activity.sessionId ? (
       <p className="panel-hint">
@@ -182,9 +182,7 @@ export function ActivityRow({
           </span>
           {activity.history === "unavailable" && (
             <span className="session-sub">
-              {t(
-                "History configuration differs. Activity remains observe-only.",
-              )}
+              {t("History configuration differs; this activity is read-only.")}
             </span>
           )}
           <span className="session-sub">
@@ -261,7 +259,7 @@ export function ActivityList({
         {partial && (
           <p role="status" className="panel-hint">
             {t(
-              "Activity observation is partial. Missing work is not known to have finished.",
+              "Activity list may be incomplete; work not shown here may still be running.",
             )}
             {error ? ` (${error})` : ""}
           </p>
@@ -281,7 +279,7 @@ export function ActivityList({
                       activityLabel={
                         !error && reports.some((a) => a.freshness === "current")
                           ? t("Working")
-                          : t("Stale observation")
+                          : t("Status out of date")
                       }
                       activityState={
                         !error && reports.some((a) => a.freshness === "current")
@@ -311,7 +309,7 @@ export function ActivityList({
                     aria-label={
                       !error && unlinked.some((a) => a.freshness === "current")
                         ? t("Working")
-                        : t("Stale observation")
+                        : t("Status out of date")
                     }
                   />
                   {t("Unattributed work")} · {unlinked.length}

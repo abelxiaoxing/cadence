@@ -13,7 +13,7 @@ export function RunSummary({
     <article className="run-summary">
       <h3>
         {run.assignmentId ?? run.admission.kind} ·{" "}
-        {historical ? t("historical projection") : t("owner projection")}
+        {historical ? t("Recorded view") : t("Current view")}
       </h3>
       <p>
         <code>{run.childRunId ?? run.runId}</code>

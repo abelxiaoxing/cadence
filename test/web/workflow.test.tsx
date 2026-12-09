@@ -370,7 +370,7 @@ it("a workflow is one line: its phase, a spinner and its age while live, never i
   expect(html).not.toContain("a, b");
   expect(html).not.toContain("worktree-a");
   expect(html).not.toContain("Writing a.txt");
-  expect(html).not.toContain("Owner timing");
+  expect(html).not.toContain("Timing and runtime");
   const [zhTip, zhShown] = pill(line(live, "zh"));
   expect(zhTip).toMatch(/^实施中 · \d+ 小时 \d+ 分$/u);
   expect(zhShown).toBe(zhTip.replace("实施中 · ", `实施中 · ${SPIN} · `));
@@ -1163,7 +1163,9 @@ it("a completed delivery states its deviations on its line and leads its view wi
   );
   expect(list).toContain("<dt>Checks set aside</dt><dd>None</dd>");
   expect(list).toContain("<dd>route revision 3</dd>");
-  expect(list).toContain("it is not human review");
+  expect(list).toContain(
+    "the automatic Agent review, not a person, confirms each one",
+  );
   expect(view(delivered, "zh")).toContain("与约定的偏离：2 处");
   expect(view(run())).toBe("");
 });
@@ -1391,9 +1393,7 @@ it("automatic recovery and knowledge progress remain live and do not request ano
   expect(html).toContain("Complete delivery agreement");
   expect(html).toContain("<details>");
   // The statement of what one approval covers stands beside the plan.
-  expect(html).toContain(
-    "After approval the service plans parallel tasks from the codebase",
-  );
+  expect(html).toContain("the service then plans parallel tasks");
   expect(html).toContain("Assumptions (confirmed by approval)");
   expect(html).not.toContain("At most 2 repair rounds");
   const strict = renderToStaticMarkup(
@@ -1410,7 +1410,7 @@ it("automatic recovery and knowledge progress remain live and do not request ano
     />,
   );
   expect(strict).toContain("cannot relax acceptance or waive a declared check");
-  expect(strict).not.toContain("records reviewed deviations");
+  expect(strict).not.toContain("records deviations");
 });
 it("delivery UI distinguishes an accepted candidate from an applied merge and names retained workspaces", () => {
   const d = deliveryObservation(

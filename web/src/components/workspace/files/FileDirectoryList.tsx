@@ -123,13 +123,13 @@ export function FileDirectoryList({
                 aria-label={t(
                   entry.directory
                     ? "Link folder path {path} to the chat"
-                    : "Reference path only: {path} (the agent reads it on demand)",
+                    : "Reference {path} in the chat (the agent reads it when needed)",
                   { path: entry.name },
                 )}
                 title={t(
                   entry.directory
                     ? "Link folder path {path} to the chat"
-                    : "Reference path only: {path} (the agent reads it on demand)",
+                    : "Reference {path} in the chat (the agent reads it when needed)",
                   { path: entry.name },
                 )}
                 onClick={() => onReference(entry.path)}

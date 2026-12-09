@@ -298,6 +298,26 @@ it("only a failed live catalog read offers a retry; loading is neither failure n
   expect(empty).toContain("Choose a model");
   expect(empty).toContain("No models are configured");
 });
+it("a full or withheld catalog says what was left out and the next step, in at most two sentences", () => {
+  const full = picker(
+    ready,
+    read({ ...catalog(), status: "capacity", entries: [] }),
+  );
+  expect(full).toContain(
+    "Too many models are configured to list; none can be chosen here.",
+  );
+  const one = picker(ready, read({ ...catalog(), withheld: 1 }));
+  expect(one).toContain(
+    "1 model not shown: its provider or model ID contains a credential value or control characters. Change that value or ID, then reopen the picker.",
+  );
+  const many = picker(ready, read({ ...catalog(), withheld: 2 }));
+  expect(many).toContain("2 models not shown:");
+  for (const html of [full, one, many])
+    for (const note of html.matchAll(/<p role="alert">(.*?)<\/p>/g))
+      expect(note[1].split(/[.?!] /)).toHaveLength(
+        note[1].includes("not shown") ? 2 : 1,
+      );
+});
 it.each(["live-reply", "read-error", "obsolete", "loading", "ready"])(
   "%s: inspecting a catalog never unlocks invalid model or thinking choices",
   (status) => {

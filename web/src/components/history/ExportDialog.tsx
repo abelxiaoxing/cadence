@@ -15,7 +15,7 @@ export function ExportDialog({
   const [format, setFormat] = useState(request.format),
     [status, setStatus] = useState("");
   return (
-    <ActionDialog title={t("Export retained history")} onClose={onClose}>
+    <ActionDialog title={t("Export history")} onClose={onClose}>
       <p>
         {t("Selected {kind}: {id} · snapshot {seq}", {
           kind: tx(frozenRequest.scope.kind),
@@ -39,12 +39,12 @@ export function ExportDialog({
       </label>
       <p>
         {t(
-          "Includes retained context, messages/tools, graph, lifecycle, changes, checks, human review and coverage beyond loaded pages. Redactions and source omissions remain.",
+          "Exports the whole retained scope, not only the loaded pages; redactions and source omissions remain.",
         )}
       </p>
       <p>
         {t(
-          "A native browser download request cannot establish completion. Inspect the original EOF and completion trailer/counts/digest in the downloaded artifact; missing footer means incomplete. Revoked access may terminate without a trailer.",
+          "Completion is not verified here: check the downloaded file's footer; a missing footer means the download is incomplete.",
         )}
       </p>
       <button
@@ -52,17 +52,13 @@ export function ExportDialog({
         onClick={() => {
           try {
             requestDownload({ ...frozenRequest, format });
-            setStatus(
-              t(
-                "Download requested — completion not verified by this browser UI.",
-              ),
-            );
+            setStatus(t("Download requested; completion not verified here."));
           } catch {
-            setStatus(t("Download unavailable; no archive claimed complete."));
+            setStatus(t("Download unavailable."));
           }
         }}
       >
-        {t("Request selected-scope download")}
+        {t("Download")}
       </button>
       <p role="status">{status}</p>
     </ActionDialog>

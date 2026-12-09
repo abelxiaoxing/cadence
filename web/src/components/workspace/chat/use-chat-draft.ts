@@ -368,11 +368,11 @@ export function useDraftEditing({
       refuse(
         t(
           exitingOrdinary
-            ? "This approval phrase was entered before turning Cadence off. Edit the message to send normally, or keep Cadence on to confirm the plan."
+            ? "This approval phrase was entered before turning Cadence off; keep Cadence on to confirm the plan, or edit the message to send normally."
             : !proposal
               ? "No plan is awaiting approval."
               : approvalAction === "readonly"
-                ? "This plan is read-only. A new proposal is required for implementation."
+                ? "This plan is read-only; implementation needs a new proposal."
                 : "This draft does not confirm the current plan. Review it from the conversation title and enter the approval phrase again.",
         ),
       ),

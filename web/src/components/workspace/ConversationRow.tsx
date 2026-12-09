@@ -408,13 +408,13 @@ export function ArchivedList({
       </button>
       <p className="panel-hint">
         {t(
-          "Archiving only leaves a conversation out of the history. Its session file is not moved or deleted.",
+          "Archiving hides a conversation from the history; its session file stays.",
         )}
       </p>
       {list.error && (
         <p role="alert" className="panel-hint">
           {t(
-            "Archived conversations could not be read. This is not an empty list.",
+            "Archived conversations could not be read; this is not an empty list.",
           )}{" "}
           {describeError(t, list.error)}
         </p>
@@ -445,7 +445,7 @@ export function ArchivedList({
       )}
       {list.error && (
         <button type="button" onClick={list.refresh}>
-          {t("Observe current state")}
+          {t("Refresh")}
         </button>
       )}
     </nav>

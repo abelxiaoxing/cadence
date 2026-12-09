@@ -149,7 +149,7 @@ it("the statusbar item states tokens, the window and percentage when known, and 
   expect(compacted).toContain("A compaction followed that response");
   // No observation at all is a dash that says so, not a figure.
   const absent = status(undefined);
-  expect(absent).toContain("Context size not observed yet");
+  expect(absent).toContain("Context size not read yet");
   expect(absent).toContain("status-ctx is-zero");
   expect(absent).not.toMatch(/ctx-val|ctx-ring-fill|meter|%/);
   const zh = status(

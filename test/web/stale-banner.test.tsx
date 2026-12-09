@@ -176,7 +176,7 @@ vi.mock("react/jsx-dev-runtime", async (original) => {
       const label =
         el.props["aria-label"] ??
         Children.toArray(el.props.children).find((c) => typeof c === "string");
-      // The footer's identically named Observe button has its own capture.
+      // The footer's identically named Refresh button has its own capture.
       if (typeof label === "string" && active !== footerCells)
         controls.set(label, el.props as StopButton);
     }
@@ -815,9 +815,7 @@ for (const locale of ["en", "zh"] as const) {
       expect(conversation).not.toMatch(/conversation-cwd|\/fixture/);
       expect(footer).toContain("<span>fixture</span>");
       expect(footer).toContain(
-        zh
-          ? 'aria-label="切换工作文件夹"'
-          : 'aria-label="Switch working folder"',
+        zh ? 'aria-label="切换工作目录"' : 'aria-label="Switch working folder"',
       );
       expect(html).toContain(zh ? "选择模型" : "Choose a model");
       expect(reads.observe.mock.lastCall?.[2]).toBe(false);
@@ -911,9 +909,7 @@ for (const locale of ["en", "zh"] as const) {
   });
   const signIn = zh ? "需要重新登录" : "Sign-in required";
   const again = zh ? ">重新登录</button>" : ">Sign in again</button>";
-  const observe = zh
-    ? ">重新观察当前状态</button>"
-    : ">Observe current state</button>";
+  const observe = zh ? ">刷新</button>" : ">Refresh</button>";
   /** A refused sign-in is a statement: no disclosure, no latency, no retry. */
   function expectRefused(view: ReturnType<typeof connectionMarkup>) {
     expect(view.details).toBeUndefined();
@@ -1254,7 +1250,7 @@ it("the direct owner's first failure is visible without falsely claiming retaine
   const { details, summary, html } = render();
   expect(summary).toContain(">Connection<");
   expect(details).toContain(
-    "Context changed. Read the current state before confirming a plan.",
+    "Context changed; refresh before confirming a plan.",
   );
   expect(details).not.toMatch(
     /models\.json|systemctl|restart|Retained history is shown/,
@@ -1761,7 +1757,7 @@ for (const locale of ["en", "zh"] as const) {
         zh ? "需要重新登录" : "Sign-in required",
       );
       expect(refused.footer).not.toContain(
-        zh ? ">重新观察当前状态</button>" : ">Observe current state</button>",
+        zh ? ">刷新</button>" : ">Refresh</button>",
       );
       expect(page.calls.length).toBe(stage === "entry" ? 1 : 2);
       expect(page.move).not.toHaveBeenCalled();
@@ -2403,7 +2399,7 @@ it.each(["en", "zh"] as const)(
     const failed = render(locale, f.options);
     expect(failed.details).toContain("timeout");
     expect(failed.html).toContain(
-      locale === "en" ? "Recorded history unavailable:" : "无法读取历史记录：",
+      locale === "en" ? "History unavailable:" : "无法读取历史记录：",
     );
     await vi.advanceTimersByTimeAsync(5000);
     f.workspaces[1].reply(f.bootstrap("12"));
@@ -2456,7 +2452,7 @@ it("an incomplete or mismatched history identity cannot open pages; an authentic
   );
   await flush();
   expect(render("en", f.options).details).toContain(
-    "History workspace does not match the selected owner",
+    "History workspace does not match the selected project",
   );
   expect(sidebar.retained).toBeUndefined();
   connectionAction();
@@ -3152,7 +3148,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   // The message is already the user's own row, over a reply slot that only spins.
   expect(chatSurface(preparing.html)).toContain(echoRows("my draft"));
   expect(chatSurface(preparing.html)).toMatch(lockedEmpty);
-  expect(preparing.html).not.toContain("Send outcome not yet observed");
+  expect(preparing.html).not.toContain("Send outcome not yet confirmed");
   expect(command).not.toHaveBeenCalled();
   attachViewer();
   ready();
@@ -3168,7 +3164,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   connectionAction();
   const after = await f.settle();
   expect(after.html).toContain("Send outcome is unknown");
-  expect(after.html).toContain("Send outcome not yet observed");
+  expect(after.html).toContain("Send outcome not yet confirmed");
   expect(command).toHaveBeenCalledOnce();
   expect(prepare).toHaveBeenCalledOnce();
 });
@@ -3177,7 +3173,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
 const chatSurface = (html: string) =>
   html.split('class="chat-workspace"')[1].split("</form>")[0];
 const unknownSend =
-  /Send outcome is unknown|Send outcome not yet observed|The last Send is not yet confirmed|>Observe current state<\/button>/;
+  /Send outcome is unknown|Send outcome not yet confirmed|The last Send is not yet confirmed|>Refresh<\/button>/;
 const routineReceipt =
   '<span class="ordinary-send-feedback visually-hidden" role="status"><span>Message received</span></span>';
 const lockedDraft =
@@ -3285,11 +3281,11 @@ it.each([
       expect(after).toContain("Send outcome is unknown");
       expect(after).toContain("The last Send is not yet confirmed");
       expect(after).toContain(`<code>${cmd.commandId}</code>`);
-      expect(after).toContain(">Observe current state</button>");
+      expect(after).toContain(">Refresh</button>");
       expect(controls.get("Send")?.disabled).toBe(true);
       const beforeObserve = f.calls.length;
       submit?.();
-      controls.get("Observe current state")?.onClick();
+      controls.get("Refresh")?.onClick();
       const observed = await f.settle();
       expect(f.calls.slice(beforeObserve)).toContain("conversation");
       expect(observed.html).toContain(`<code>${cmd.commandId}</code>`);
@@ -3352,11 +3348,11 @@ it.each(["none", "accepted", "uncertain"] as const)(
       expect(surface).toContain("Send outcome is unknown");
       expect(surface).toContain("The last Send is not yet confirmed");
       expect(surface).toContain(`<code>${commandId}</code>`);
-      expect(surface).toContain(">Observe current state</button>");
+      expect(surface).toContain(">Refresh</button>");
       expect(controls.get("Send")?.disabled).toBe(true);
       const reads = f.headReads.length;
       submit?.();
-      controls.get("Observe current state")?.onClick();
+      controls.get("Refresh")?.onClick();
       expect((await f.settle()).html).toContain(`<code>${commandId}</code>`);
       expect(f.headReads.length).toBeGreaterThan(reads);
     } else {
@@ -3503,7 +3499,7 @@ it("a recovered pending Send offers a read of the original command, never a rese
   expect(controls.get("Send")?.disabled).toBe(true);
   const readsBefore = f.calls.length;
   submit?.();
-  controls.get("Observe current state")?.onClick();
+  controls.get("Refresh")?.onClick();
   const after = await f.settle();
   expect(f.calls.slice(readsBefore)).toContain("conversation");
   expect(after.html).toContain(`<code>${commandId}</code>`);
@@ -3536,9 +3532,7 @@ it.each([
     if (order !== "already recorded") {
       expect(initial.html).toContain(`<code>${commandId}</code>`);
       expect(initial.html).toMatch(lockedDraft);
-      expect(chatSurface(initial.html)).toContain(
-        ">Observe current state</button>",
-      );
+      expect(chatSurface(initial.html)).toContain(">Refresh</button>");
       if (firstReadFailed) {
         expect(initial.details).toContain("Conversation read: unavailable.");
         expect(f.calls).not.toContain("conversation-turn");
@@ -3547,7 +3541,7 @@ it.each([
       expect(controls.get("Send")?.disabled).toBe(true);
       const readsBefore = f.calls.length;
       f.stageMessage(commandId, text); // only the button issues the read
-      controls.get("Observe current state")?.onClick();
+      controls.get("Refresh")?.onClick();
       await flush();
       expect(f.calls.slice(readsBefore)).toContain("conversation-turn");
     }
@@ -3590,13 +3584,13 @@ it("a recovered ordinary Send follows a commands-only pinned confirmation by rea
   expect(messageRows(initial)).toContain(">Pinned message<");
   expect(initial).toMatch(lockedDraft);
   expect(initial).toContain(`<code>${pending}</code>`);
-  expect(chatSurface(initial)).toContain(">Observe current state</button>");
+  expect(chatSurface(initial)).toContain(">Refresh</button>");
   expect(initial).not.toMatch(/Message received|Conversation updated/);
   expect(f.headReads).toEqual([leaf]);
 
   f.commands.push(pending); // Session-wide ID in the old head; its branch has no such turn.
   f.stageMessage(pending, "Recorded on latest");
-  controls.get("Observe current state")?.onClick();
+  controls.get("Refresh")?.onClick();
   await flush();
   const pinned = f.draw().html;
   expect(messageRows(pinned)).toContain(">Pinned message<");
@@ -3644,7 +3638,7 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
   expect(initial).toContain('class="mode-toggle on"');
   expect(initial).not.toMatch(/Message received|Conversation updated/);
   f.stageMessage(pending, "Sent on exit");
-  controls.get("Observe current state")?.onClick();
+  controls.get("Refresh")?.onClick();
   const confirmed = (await f.settle()).html;
   expectRoutineReceipt(confirmed);
   expect(messageRows(confirmed)).toContain(">Sent on exit<");
@@ -3694,7 +3688,7 @@ it("clicking New conversation enters the centered new view immediately without f
   expect(firstFrame.html).not.toContain("What would you like to work on?");
   expect(firstFrame.html).not.toContain("Reading this conversation…");
   expect(firstFrame.html).not.toContain(
-    "Sending is unavailable until the current context is observed.",
+    "Sending is unavailable until the conversation is read",
   );
   await f.settle();
   const settledReads = f.calls.filter((kind) => kind === "conversation").length;

@@ -291,7 +291,7 @@ it("the archived view lists what was read, and a failed read is never an empty l
   const old = chat("Old migration notes", { archived: true });
   const read = view({ entries: [old] });
   expect(read).toContain("Back to history");
-  expect(read).toContain("Its session file is not moved or deleted.");
+  expect(read).toContain("its session file stays.");
   expect(read).toContain('aria-label="Unarchive Old migration notes"');
   expect(read).not.toContain("Rename");
   expect(read).not.toContain("No archived conversations.");
@@ -301,15 +301,15 @@ it("the archived view lists what was read, and a failed read is never an empty l
   // Unreadable: said so, with the code's sentence, and never shown as empty.
   const failed = view({ error: "unavailable" });
   expect(failed).toContain(
-    "Archived conversations could not be read. This is not an empty list.",
+    "Archived conversations could not be read; this is not an empty list.",
   );
   expect(failed).toContain("The service is unavailable right now");
   expect(failed).not.toContain("No archived conversations.");
-  expect(failed).toContain("Observe current state");
+  expect(failed).toContain(">Refresh</button>");
   // Rows read before a failed re-read stay, beside the statement.
   const stale = view({ entries: [old], error: "unavailable" });
   expect(stale).toContain("Old migration notes");
-  expect(stale).toContain("This is not an empty list.");
+  expect(stale).toContain("this is not an empty list.");
   // Stopped: only Unarchive changes, not the list's visible text.
   const reason =
     "Rename and archive need the execution service; it starts with your next Send.";

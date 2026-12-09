@@ -25,8 +25,8 @@ it("restored owner progress is visible in both locales without a client retry ac
         <ChatTurnView turn={turn} />
       </LocaleProvider>,
     );
-  expect(render("en")).toContain("Retry 2/6 is scheduled after 10s");
-  expect(render("zh")).toContain("第 2/6 次重试安排在 10 秒后");
+  expect(render("en")).toContain("Upstream interrupted; retry 2/6 in 10s");
+  expect(render("zh")).toContain("10 秒后进行第 2/6 次重试");
   expect(render("en")).toContain('role="status"');
   expect(render("en")).not.toContain("<button");
   expect(render("en")).not.toContain("The provider said");

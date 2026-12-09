@@ -90,8 +90,11 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
   expect(summary).toContain("<strong>plain-text</strong>");
   expect(summary).toContain("/fixture</code> · <code>release/reader");
   expect(summary).toContain("not in a sandbox");
-  expect(summary).toContain("Create a task branch and isolated worktrees.");
-  expect(summary).toContain("No source, profile or dependency copying.");
+  expect(summary).toContain(
+    "Create a task branch in an isolated checkout, commit locally",
+  );
+  expect(summary).toContain("passed checks and automatic Agent review.");
+  expect(summary).not.toContain("dependency copying");
   expect(summary).toContain("route and repository write scope");
   expect(summary).toContain("No dependency installation.");
   for (const term of [
@@ -128,7 +131,7 @@ it("takes delivery and installation rights from this plan, including exact setup
   expect(direct.summary).not.toContain("Decisions and non-goals");
   expect(direct.summary).toContain("No commit or merge.");
   expect(direct.summary).toContain("keep edits on failure");
-  expect(direct.summary).not.toContain("isolated worktrees");
+  expect(direct.summary).not.toContain("isolated checkout");
   expect(direct.summary).toContain(
     "Dependency installs are limited to the listed setup commands.",
   );
@@ -139,7 +142,7 @@ it("takes delivery and installation rights from this plan, including exact setup
   delete p.plan.policy;
   const retained = card(p, { canApprove: false });
   expect(retained.summary).toContain(
-    "This retained agreement is read-only. Its declared paths and commands are fixed.",
+    "This saved agreement is read-only; its declared paths and commands are fixed.",
   );
   expect(retained.summary).not.toContain("adjust the route");
   p.plan.delivery = "local-merge";

@@ -67,7 +67,7 @@ export function mergeObservation(
       ? { status: "found", receipt }
       : (next.lookup ?? previous.lookup),
     error: conflict
-      ? "Conflicting receipt observation refused; prior committed facts preserved."
+      ? "Conflicting receipt refused; earlier committed facts are kept."
       : receipt
         ? undefined
         : (next.error ?? previous.error),

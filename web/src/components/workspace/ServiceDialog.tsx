@@ -87,7 +87,7 @@ export function installationMessage(
       return t("Installation: Pi-managed (Bun).");
     case "pinned":
       return t(
-        "Pi pins this package version; change its package declaration explicitly before upgrading.",
+        "Pi pins this package version; change its declaration before upgrading.",
       );
     case "not-writable":
       return t(
@@ -95,7 +95,7 @@ export function installationMessage(
       );
     case "unsupported-install":
       return t(
-        "The installation method could not be safely identified; update it using its original installation method.",
+        "The installation method is unknown; update it the way it was installed.",
       );
   }
 }
@@ -125,9 +125,7 @@ export function ServiceDialog({
   const workUnavailable = service?.unit && !work && (
     <section>
       <p role="alert">
-        {t(
-          "Cadence could not confirm which work would stop. Refresh the service status to continue.",
-        )}
+        {t("Cadence could not confirm which work would stop.")}
       </p>
       <button type="button" onClick={() => observe((n) => n + 1)}>
         {t("Refresh status")}
@@ -244,7 +242,7 @@ export function ServiceDialog({
           {result === undefined ? (
             <p>
               {t(
-                "This runs outside the service: closing or reloading the page does not stop it, and running work is stopped in order.",
+                "This runs outside the service; closing or reloading the page does not stop it.",
               )}
             </p>
           ) : kept ? (
@@ -301,11 +299,7 @@ export function ServiceDialog({
       >
         <section>
           <h3>{t("Restart Cadence?")}</h3>
-          <p>
-            {t(
-              "The service stops in order and starts again; this page waits for the result.",
-            )}
-          </p>
+          <p>{t("The service stops in order and starts again.")}</p>
           {items.length > 0 && (
             <>
               <WorkToStop items={items} t={t} />
@@ -372,7 +366,7 @@ export function ServiceDialog({
                     scope: service.unit.scope,
                   })
                 : t(
-                    "This Cadence instance was not started by its systemd service, so the page cannot restart or upgrade it. Use cadence server restart in a terminal.",
+                    "Cadence is not running as a systemd service here, so this page cannot restart or upgrade it. Use cadence server restart in a terminal.",
                   )}
             </p>
             {service.job && (
@@ -401,9 +395,7 @@ export function ServiceDialog({
                   </button>
                 </>
               ) : latest === "checking" ? (
-                <p role="status">
-                  {t("Asking the package registry for the latest version…")}
-                </p>
+                <p role="status">{t("Checking for updates…")}</p>
               ) : !newer ? (
                 <p>
                   {t("Cadence {version} is the latest version.", {
@@ -424,7 +416,7 @@ export function ServiceDialog({
                         { version: latest.version },
                       )
                     : t(
-                        "{version} is available, but this installation requires a manual update using its original installation method.",
+                        "{version} is available, but this installation must be updated the way it was installed.",
                         { version: latest.version },
                       )}
                 </p>
@@ -474,7 +466,7 @@ function WorkToStop({
       <ul className="service-work">
         {items.map(({ project, source, id, sessionId }) => (
           <li key={JSON.stringify([project, source, id])}>
-            {project} · {t(source === "turn" ? "Owner turn" : "Owner workflow")}{" "}
+            {project} · {t(source === "turn" ? "Turn" : "Workflow")}{" "}
             <code>{id}</code>
             {sessionId && <> · {t("Conversation {id}", { id: sessionId })}</>}
           </li>
@@ -502,7 +494,7 @@ export function UpgradeOffer({
     <>
       <p>
         {t(
-          "Cadence downloads the update before stopping. If startup fails, it tries to restore the previous version. After a successful upgrade, this page reloads automatically; unsent images must be attached again.",
+          "Cadence downloads the update before it stops. After a successful upgrade, this page reloads automatically; unsent images must be attached again.",
         )}
       </p>
       {work.length > 0 && <WorkToStop items={work} t={t} />}
