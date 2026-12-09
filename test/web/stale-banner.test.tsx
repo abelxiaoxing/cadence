@@ -5,6 +5,7 @@ import {
   type ComponentProps,
   type EffectCallback,
   isValidElement,
+  type ReactNode,
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
@@ -29,6 +30,12 @@ import {
   ObservationAccess,
   type ViewerState,
 } from "../../web/src/client/observer";
+import {
+  LOGIN_RETURN_AT,
+  LOGIN_RETURN_FRESH_MS,
+  loginReturnFresh,
+  restoreLoginReturn,
+} from "../../web/src/client/project-route";
 import { recordedTurn } from "../../web/src/client/turn-source";
 import type { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { FolderSetup } from "../../web/src/components/workspace/FolderSetup";
@@ -554,6 +561,18 @@ vi.mock("../../web/src/components/workspace/TaskSidebar", async (original) => {
   };
 });
 let connectionAction: () => void;
+/** The one footer control, when the connection item has one: a disclosure's
+ * read retry or a refused sign-in's way back. */
+function connectionButton(node: ReactNode): { onClick(): void } | undefined {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<{ children?: ReactNode; onClick(): void }>(child))
+      continue;
+    if (child.type === "button") return child.props;
+    const inner = connectionButton(child.props.children);
+    if (inner) return inner;
+  }
+  return undefined;
+}
 vi.mock(
   "../../web/src/components/workspace/WorkspaceNotice",
   async (original) => {
@@ -566,17 +585,15 @@ vi.mock(
       WorkspaceConnection: (
         props: ComponentProps<typeof real.WorkspaceConnection>,
       ) => {
-        const disclosure = retain(footerCells, () =>
+        const connection = retain(footerCells, () =>
           real.WorkspaceConnection(props),
         );
-        const panel = disclosure.props.children[1];
-        const action = Children.toArray(panel.props.children).find(
-          (child) => isValidElement(child) && child.type === "button",
-        );
-        if (!isValidElement<{ onClick: () => void }>(action))
-          throw new Error("missing disclosure action");
-        connectionAction = action.props.onClick;
-        return disclosure;
+        // A ready, pending or automatically returning connection is a
+        // statement without a control; its caller's read retry still exists.
+        connectionAction =
+          connectionButton(connection.props.children)?.onClick ??
+          props.onRefresh;
+        return connection;
       },
     };
   },
@@ -599,13 +616,18 @@ function render(
     location?: URL;
   } = {},
 ) {
-  vi.stubGlobal("window", {
-    location:
-      options.location ??
-      new URL(
-        `http://127.0.0.1:43210/app#${options.task ? `task=${task}` : `chat=${chat}`}`,
-      ),
-  });
+  // A refused sign-in reloads window.location; a test that reaches it
+  // asserts this spy, any other must never see it called.
+  const location =
+    options.location ??
+    new URL(
+      `http://127.0.0.1:43210/app#${options.task ? `task=${task}` : `chat=${chat}`}`,
+    );
+  const page = location as URL & { reload?: ReturnType<typeof vi.fn> };
+  page.reload ??= vi.fn();
+  // project-route reads the bare `location`; keep it the same page.
+  vi.stubGlobal("location", location);
+  vi.stubGlobal("window", { location });
   const html = renderToStaticMarkup(
     <LocaleProvider initial={locale}>
       <RetainedApp
@@ -653,17 +675,68 @@ function connectionMarkup(html: string) {
     expect(transcript.split("</header>")[1]).toMatch(
       /^<div class="chat-messages-wrap">/,
     );
-  const details = footer.match(
+  // Exactly one form: the diagnostic disclosure (a diagnosed problem), or the
+  // same slot as a plain statement (ready, pending, stopped, browse-only,
+  // folder, or a refused sign-in with its inline way back).
+  const disclosure = footer.match(
     /<details class="workspace-connection">(.*?)<\/details>/s,
-  )?.[1];
-  expect(details).toBeDefined();
-  const summary = details?.match(/<summary (.*?)<\/summary>/s)?.[1] ?? "";
-  expect(summary).toContain('aria-label="');
+  );
+  const plain = disclosure
+    ? undefined
+    : footer.match(/<div class="workspace-connection"[^>]*>(.*?)<\/div>/s);
+  const body = disclosure?.[1] ?? plain?.[1];
+  expect(body).toBeDefined();
+  const tag = disclosure
+    ? `<summary ${disclosure[1].match(/<summary (.*?)>/s)?.[1]}>`
+    : plain?.[0].slice(0, plain[0].indexOf(">") + 1);
+  const details = disclosure?.[1];
+  const summary = details
+    ? (details.match(/<summary (.*?)<\/summary>/s)?.[1] ?? "")
+    : (body ?? "");
   expect(summary).not.toMatch(
     /Connecting…|Updating state…|Last known state|Latest state unavailable|正在连接…|正在更新状态…|仅有上次读取的状态/,
   );
   expect(html).not.toContain('class="banner-notice recovery-notice"');
-  return { html, top, footer, details, summary };
+  return { html, top, footer, details, summary, tag };
+}
+/** A ready connection: its dot and the latency figure or its measuring label,
+ * nothing stated, nothing to open, nothing to click. */
+function expectReady(
+  view: ReturnType<typeof connectionMarkup>,
+  placeholder: string,
+  ariaLabel: string,
+) {
+  expect(view.details).toBeUndefined();
+  expect(view.tag).toContain(`aria-label="${ariaLabel}"`);
+  expect(view.summary).toMatch(
+    /^<span class="status-item status-conn" title="[^"]*"><span class="status-dot ok" aria-hidden="true"><\/span><span class="bar-item-text" role="status"><\/span>/,
+  );
+  expect(view.summary).toContain(
+    `<span class="status-latency">${placeholder}</span>`,
+  );
+  expect(view.summary).not.toMatch(/<svg|<button/);
+}
+/** The ready item as the App renders it: no latency sample, so the measuring
+ * label fills the figure slot. */
+function readyItem(
+  locale: "en" | "zh",
+  view: ReturnType<typeof connectionMarkup>,
+) {
+  expectReady(
+    view,
+    locale === "zh" ? "正在测量延迟" : "Measuring latency",
+    locale === "zh" ? "连接状态：已连接" : "Connection status: Connected",
+  );
+}
+/** A connection that only states its phase: the text, no disclosure, no
+ * control. A latency figure may follow, as it did inside the summary. */
+function expectStatement(
+  view: ReturnType<typeof connectionMarkup>,
+  text: string,
+) {
+  expect(view.details).toBeUndefined();
+  expect(view.summary).toContain(`role="status">${text}</span>`);
+  expect(view.summary).not.toMatch(/<svg|<button/);
 }
 afterEach(() => {
   workflow = undefined;
@@ -707,14 +780,16 @@ afterEach(() => {
 });
 for (const locale of ["en", "zh"] as const) {
   const zh = locale === "zh";
+  const readyView = (view: ReturnType<typeof connectionMarkup>) =>
+    readyItem(locale, view);
   it.each(["stopped", "not-started"] as const)(
     `${locale}: positive %s in the footer, folder and model picker remain usable`,
     (status) => {
       observed(status);
-      const { html, footer, summary, details } = render(locale, {
-        project: true,
-      });
-      expect(summary).toContain(
+      const view = render(locale, { project: true });
+      const { html, footer, summary } = view;
+      expectStatement(
+        view,
         status === "stopped"
           ? zh
             ? "执行服务已停止"
@@ -723,7 +798,8 @@ for (const locale of ["en", "zh"] as const) {
             ? "执行服务尚未启动"
             : "Execution not started",
       );
-      expect(details).toContain(
+      // A positive stop is a statement, not a problem to open or act on.
+      expect(footer).not.toContain(
         zh ? "可按需准备执行服务" : "Ready to prepare execution",
       );
       expect(summary).not.toMatch(/status-dot (ok|error)/);
@@ -747,34 +823,33 @@ for (const locale of ["en", "zh"] as const) {
       expect(reads.observe.mock.lastCall?.[2]).toBe(false);
     },
   );
-  it(`${locale}: initial load, healthy viewer, model refresh, failed read and recovery keep the same connection disclosure`, () => {
+  it(`${locale}: initial load, healthy viewer, model refresh, failed read and recovery keep the same connection item`, () => {
     const options = { project: true };
-    const connection = zh ? ">连接<" : ">Connection<";
-    expect(render(locale, options).summary).toContain(connection);
+    const connection = zh ? "连接" : "Connection";
+    expectStatement(render(locale, options), connection);
     observed();
-    expect(render(locale, options).summary).toContain(connection);
+    expectStatement(render(locale, options), connection);
     expect(reads.observe.mock.lastCall?.slice(1, 4)).toEqual([
       null,
       true,
       epoch,
     ]);
     ready();
-    const readyLabel = zh ? "可以开始对话" : "Chat ready";
-    expect(render(locale, options).summary).toContain(readyLabel);
+    readyView(render(locale, options));
     expect(chatProps.actionsReady).toBe(true);
     // Switching a conversation model stays local to ConversationContexts and
     // must not tear down project/viewer readiness or flash Connection.
     chatProps.onModelChanged?.();
     expect(reads.project).not.toHaveBeenCalled();
     expect(reads.viewer).not.toHaveBeenCalled();
-    expect(render(locale, options).summary).toContain(readyLabel);
+    readyView(render(locale, options));
     expect(chatProps.actionsReady).toBe(true);
     // An explicit refresh still checks both project and viewer observations.
     connectionAction();
     expect(reads.project).toHaveBeenCalledTimes(1);
     expect(reads.viewer).toHaveBeenCalledTimes(1);
     execution.fresh = false;
-    expect(render(locale, options).summary).toContain(connection);
+    expectStatement(render(locale, options), connection);
     expect(chatProps.actionsReady).toBe(false);
     expect(reads.observe.mock.lastCall?.slice(1, 4)).toEqual([
       null,
@@ -794,11 +869,12 @@ for (const locale of ["en", "zh"] as const) {
     expect(render(locale, options).details).toContain("timeout");
     execution.fresh = true;
     viewer.readCurrent = false; // the project has replied; this viewer has not
-    expect(render(locale, options).summary).not.toContain(readyLabel);
+    // Not ready yet: the retained problem stays disclosed until this viewer is current.
+    expect(render(locale, options).details).toContain("timeout");
     expect(chatProps.actionsReady).toBe(false);
     expect(chatProps.modelAvailability.status).not.toBe("ready");
     viewer.readCurrent = true;
-    expect(render(locale, options).summary).toContain(readyLabel);
+    readyView(render(locale, options));
     expect(chatProps.actionsReady).toBe(true);
   });
   it(`${locale}: readonly task resync stays updating after the HTTP snapshot, until live evidence arrives`, () => {
@@ -806,9 +882,8 @@ for (const locale of ["en", "zh"] as const) {
     ready();
     taskData();
     const options = { project: true, task: true };
-    const current = zh ? "任务状态已更新" : "Task up to date";
-    const updating = zh ? ">连接<" : ">Connection<";
-    expect(render(locale, options).summary).toContain(current);
+    const updating = zh ? "连接" : "Connection";
+    readyView(render(locale, options));
 
     // A resync frame marks the transport stale, without a socket error.
     viewer.transportStatus = "stale";
@@ -817,32 +892,51 @@ for (const locale of ["en", "zh"] as const) {
     const reason = zh
       ? "当前连接暂不能重命名或归档对话。"
       : "Renaming and archiving are unavailable on this connection.";
-    expect(resync.summary).toContain(updating);
+    expectStatement(resync, updating);
+    // The reason stays with the controls it disables, not in the footer.
     expect(sidebar.actionsUnavailable).toBe(reason);
-    expect(resync.details).toContain(reason);
-    expect(resync.summary).not.toContain(reason);
+    expect(resync.footer).not.toContain(reason);
 
     // A new HTTP snapshot makes the projection current, not the transport.
     taskData("2");
-    expect(render(locale, options).summary).toContain(updating);
+    expectStatement(render(locale, options), updating);
     expect(sidebar.snapshot).toBe("2");
     expect(sidebar.actionsUnavailable).toBeTruthy();
 
     // Observer accepted a matching live frame for this subscription.
     viewer.transportStatus = "current";
     viewer.actions = true;
-    const recovered = render(locale, options);
-    expect(recovered.summary).toContain(current);
-    expect(recovered.details).not.toContain(reason);
+    readyView(render(locale, options));
     expect(sidebar.actionsUnavailable).toBe("");
   });
+  const signIn = zh ? "需要重新登录" : "Sign-in required";
+  const again = zh ? ">重新登录</button>" : ">Sign in again</button>";
+  const observe = zh
+    ? ">重新观察当前状态</button>"
+    : ">Observe current state</button>";
+  /** A refused sign-in is a statement: no disclosure, no latency, no retry. */
+  function expectRefused(view: ReturnType<typeof connectionMarkup>) {
+    expect(view.details).toBeUndefined();
+    expect(view.summary).toContain(`role="status">${signIn}</span>`);
+    expect(view.summary).not.toMatch(/status-latency|<svg/);
+    expect(view.footer).not.toContain(observe);
+  }
+  const reloadOf = (location: URL) =>
+    vi.mocked((location as URL & { reload: () => void }).reload);
   it.each(["project", "viewer"] as const)(
-    `${locale}: %s access refusal shows sign-in instead of a read retry`,
+    `${locale}: a %s access refusal returns to sign-in instead of retrying a read`,
     async (source) => {
       observed();
       ready();
       const access = new ObservationAccess();
-      const options = { project: true, access };
+      const location = new URL(`http://127.0.0.1:43210/app#chat=${chat}`);
+      const storage = new Map<string, string>();
+      vi.stubGlobal("sessionStorage", {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => void storage.set(key, value),
+        removeItem: (key: string) => void storage.delete(key),
+      });
+      const options = { project: true, access, location };
       render(locale, options);
       const oldRefresh = connectionAction;
       const oldPrepare = chatProps.prepareForSend;
@@ -850,19 +944,25 @@ for (const locale of ["en", "zh"] as const) {
       access.refuse(source, code);
       if (source === "project") execution.error = code;
       const result = render(locale, options);
-      expect(result.summary).toContain(
-        zh ? "需要重新登录" : "Sign-in required",
+      expectRefused(result);
+      const reload = reloadOf(location);
+      if (source === "project") {
+        // A missing key needs no choice: the page returns at once, once.
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(result.summary).not.toContain("<button");
+        render(locale, options); // a later frame does not return again
+        expect(reload).toHaveBeenCalledTimes(1);
+      } else {
+        // A new key cannot repair a forbidden page: the way back is a button.
+        expect(reload).not.toHaveBeenCalled();
+        expect(result.summary).toContain(again);
+        connectionAction();
+        expect(reload).toHaveBeenCalledTimes(1);
+      }
+      // Either way this entry's conversation is kept for the way back.
+      expect(JSON.parse(storage.get("cadence:login-return") ?? "null")).toEqual(
+        ["", `#chat=${chat}`],
       );
-      expect(result.details).toContain(
-        zh ? ">重新登录</button>" : ">Sign in again</button>",
-      );
-      expect(result.details).not.toContain(
-        zh ? "读取当前状态</button>" : "Observe current state</button>",
-      );
-      const reload = vi.fn();
-      Object.assign(window.location, { reload });
-      connectionAction();
-      expect(reload).toHaveBeenCalledTimes(1);
       expect(reads.project).not.toHaveBeenCalled();
       expect(reads.viewer).not.toHaveBeenCalled();
       expect(chatProps.actionsReady).toBe(false);
@@ -881,13 +981,97 @@ for (const locale of ["en", "zh"] as const) {
       viewer.error = execution.error = undefined;
       observed();
       if (execution.value) execution.value.epoch = id();
-      expect(
-        render(locale, { ...options, selectedEpoch: id() }).summary,
-      ).toContain(zh ? "需要重新登录" : "Sign-in required");
+      expectRefused(render(locale, { ...options, selectedEpoch: id() }));
+      expect(reload).toHaveBeenCalledTimes(1);
       expect(reads.observe.mock.lastCall?.[2]).toBe(false);
       expect(result.html).toContain(
         zh ? 'aria-label="Cadence 服务"' : 'aria-label="Cadence service"',
       );
+    },
+  );
+  it.each([1_000, LOGIN_RETURN_FRESH_MS + 1_000])(
+    `${locale}: an unauthenticated refusal %sms after a sign-in return offers the button inside the loop window, and returns by itself outside it`,
+    (age) => {
+      observed();
+      ready();
+      const access = new ObservationAccess();
+      const location = new URL(`http://127.0.0.1:43210/app#chat=${chat}`);
+      vi.stubGlobal("sessionStorage", {
+        getItem: (key: string) =>
+          key === LOGIN_RETURN_AT ? String(Date.now() - age) : null,
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      });
+      const options = { project: true, access, location };
+      render(locale, options);
+      access.refuse("viewer", "unauthenticated");
+      const result = render(locale, options);
+      expectRefused(result);
+      const reload = reloadOf(location);
+      if (age < LOGIN_RETURN_FRESH_MS) {
+        expect(reload).not.toHaveBeenCalled();
+        expect(result.summary).toContain(again);
+        connectionAction();
+      } else expect(result.summary).not.toContain("<button");
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(reads.project).not.toHaveBeenCalled();
+      expect(reads.viewer).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    ["a project", `http://127.0.0.1:43210/app?project=${hash}`],
+    ["no project", "http://127.0.0.1:43210/app"],
+  ])(
+    `${locale}: a sign-in return to an entry with no conversation selected (%s) is marked too: a refusal right after it keeps the button, and one outside the window returns once keeping only the entry`,
+    (_kind, entry) => {
+      observed();
+      ready();
+      const access = new ObservationAccess();
+      const location = new URL(entry);
+      const storage = new Map<string, string>();
+      vi.stubGlobal("sessionStorage", {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => void storage.set(key, value),
+        removeItem: (key: string) => void storage.delete(key),
+      });
+      vi.stubGlobal("history", { replaceState: vi.fn(), state: null });
+      const options = { project: true, access, location };
+      const kept = [location.search, null];
+      render(locale, options);
+      access.refuse("viewer", "unauthenticated");
+      // A first refusal returns by itself, keeping the entry alone.
+      expectRefused(render(locale, options));
+      const reload = reloadOf(location);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.get("cadence:login-return") ?? "null")).toEqual(
+        kept,
+      );
+      // The way back (main.tsx) restores nothing, and still marks it.
+      restoreLoginReturn();
+      expect(history.replaceState).not.toHaveBeenCalled();
+      expect(storage.has("cadence:login-return")).toBe(false);
+      expect(loginReturnFresh()).toBe(true);
+      const guarded = render(locale, options);
+      expectRefused(guarded);
+      expect(guarded.summary).toContain(again);
+      expect(reload).toHaveBeenCalledTimes(1);
+      connectionAction();
+      expect(reload).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(storage.get("cadence:login-return") ?? "null")).toEqual(
+        kept,
+      );
+      // Outside the window the page returns once more, keeping only the
+      // entry; there is nothing to click.
+      storage.set(LOGIN_RETURN_AT, String(Date.now() - LOGIN_RETURN_FRESH_MS));
+      const outside = render(locale, options);
+      expectRefused(outside);
+      expect(outside.summary).not.toContain("<button");
+      expect(reload).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(storage.get("cadence:login-return") ?? "null")).toEqual(
+        kept,
+      );
+      expect(reads.project).not.toHaveBeenCalled();
+      expect(reads.viewer).not.toHaveBeenCalled();
     },
   );
 }
@@ -895,7 +1079,7 @@ it("an independent owner is browse-only until explicit preparation; even a same-
   observed();
   execution.association = "unassociated";
   const options = { project: true };
-  expect(render("en", options).summary).toContain("Browsing only");
+  expectStatement(render("en", options), "Browsing only");
   expect(reads.observe.mock.lastCall?.slice(1, 4)).toEqual([null, false, null]);
   expect(chatProps.available).toBe(true);
   expect(chatProps.enabled).toBe(true);
@@ -942,7 +1126,11 @@ it("an independent owner is browse-only until explicit preparation; even a same-
   await Promise.resolve();
   render("en", options); // commit the new viewer and claim its ticket
   await pending;
-  expect(render("en", options).summary).toContain("Chat ready");
+  expectReady(
+    render("en", options),
+    "Measuring latency",
+    "Connection status: Connected",
+  );
   expect(chatProps.actionsReady).toBe(true);
   expect(prepare).toHaveBeenCalledTimes(1);
 });
@@ -957,7 +1145,7 @@ it("does not infer association from even a remembered non-null entry epoch", () 
 });
 it("a direct viewer reconnecting after a good read does not diagnose a history read failure", () => {
   ready();
-  expect(render().summary).toContain("Chat ready");
+  expectReady(render(), "Measuring latency", "Connection status: Connected");
   retireViewer();
   viewer.workspace = undefined;
   viewer.transportStatus = "closed";
@@ -973,7 +1161,8 @@ it("neither a mismatched workspace nor the previous selected epoch supplies acti
   const options = { project: true };
   if (!viewer.workspace) throw new Error("fixture");
   viewer.workspace.workspaceId = id();
-  expect(render("en", options).summary).not.toContain("Chat ready");
+  // A wrong workspace is a diagnosed problem, never the ready item.
+  expect(render("en", options).details).toContain("stale");
   expect(chatProps.actionsReady).toBe(false);
   expect(chatProps.canInterrupt).toBe(false);
   execution.fresh = false;
@@ -981,7 +1170,11 @@ it("neither a mismatched workspace nor the previous selected epoch supplies acti
   expect(sidebar.canCancel).toBe(false);
   execution.fresh = true;
   viewer.workspace.workspaceId = workspaceId;
-  expect(render("en", options).summary).toContain("Chat ready");
+  expectReady(
+    render("en", options),
+    "Measuring latency",
+    "Connection status: Connected",
+  );
   // A new project selection arrives before its own read or effect cleanup.
   execution.fresh = false;
   render("en", { ...options, selectedEpoch: id() });
@@ -996,7 +1189,11 @@ it("a task needs a matching snapshot AND live transport; quiet resync is not fai
   taskData();
   const options = { task: true, project: true };
   observed();
-  expect(render("en", options).summary).toContain("Task up to date");
+  expectReady(
+    render("en", options),
+    "Measuring latency",
+    "Connection status: Connected",
+  );
   expect(reads.observe.mock.lastCall?.slice(1, 4)).toEqual([
     { kind: "task", id: task },
     true,
@@ -1017,11 +1214,9 @@ it("a task needs a matching snapshot AND live transport; quiet resync is not fai
   viewer.transportStatus = "closed";
   expect(render("en", options).summary).toContain(">Connection<");
   vi.advanceTimersByTime(LIMITS.staleMs);
+  // A quiet wait is still only a statement: the chains keep retrying by themselves.
   const delayed = render("en", options);
-  expect(delayed.summary).toContain(">Connection<");
-  expect(delayed.details).toContain(
-    "Waiting for current state from this connection.",
-  );
+  expectStatement(delayed, "Connection");
   connectionAction();
   expect(prepare).not.toHaveBeenCalled();
   expect(reads.reconnect).not.toHaveBeenCalled();
@@ -1032,7 +1227,11 @@ it("a task needs a matching snapshot AND live transport; quiet resync is not fai
   );
   viewer.error = undefined;
   viewer.transportStatus = "current";
-  expect(render("en", options).summary).toContain("Task up to date");
+  expectReady(
+    render("en", options),
+    "Measuring latency",
+    "Connection status: Connected",
+  );
 });
 it.each(["stopped", "not-started", "running"] as const)(
   "retained %s after a failed project read is neither positive stop nor ready",
@@ -1092,7 +1291,11 @@ it("the explicit workflow Cancel refusal stays visible independently of project 
   expect(failed.details).toContain("Viewer observation: stale.");
   connectionAction();
   execution.error = viewer.error = undefined;
-  expect(render("en", options).summary).toContain("Chat ready");
+  expectReady(
+    render("en", options),
+    "Measuring latency",
+    "Connection status: Connected",
+  );
   expect(command).toHaveBeenCalledTimes(1);
 });
 
@@ -1319,7 +1522,10 @@ const gatewayEntry = (project = true): WorkbenchEntry => ({
 });
 function entryView(searchHash: string, locale: "en" | "zh" = "en") {
   vi.useFakeTimers();
-  const location = new URL(`http://127.0.0.1:43210/app${searchHash}`);
+  const location = Object.assign(
+    new URL(`http://127.0.0.1:43210/app${searchHash}`),
+    { reload: vi.fn() },
+  );
   const window = Object.assign(new EventTarget(), { location });
   vi.stubGlobal("window", window);
   vi.stubGlobal("location", location);
@@ -1458,7 +1664,7 @@ for (const locale of ["en", "zh"] as const) {
     ready();
     if (zh) taskData();
     await flush();
-    expect(page.draw().summary).toContain(zh ? "任务状态已更新" : "Chat ready");
+    readyItem(locale, page.draw());
     if (zh) old.finish();
     else page.calls[0].resolve(Response.json(gatewayEntry(false)));
     await flush();
@@ -1486,7 +1692,7 @@ for (const locale of ["en", "zh"] as const) {
     page.calls[4].resolve(Response.json(gatewayEntry()));
     page.calls[3].resolve(Response.json(gatewayEntry(false)));
     await vi.advanceTimersByTimeAsync(15000);
-    expect(page.draw().summary).toContain(zh ? "任务状态已更新" : "Chat ready");
+    readyItem(locale, page.draw());
     expect(page.calls.map((c) => [c.url, c.init?.method ?? "GET"])).toEqual(
       Array(5).fill(["/workbench/v1", "GET"]),
     );
@@ -1550,15 +1756,26 @@ for (const locale of ["en", "zh"] as const) {
       await vi.advanceTimersByTimeAsync(30000);
       const refused = page.draw();
       expect(refused.setup).toBeDefined();
+      expect(refused.details).toBeUndefined();
       expect(refused.summary).toContain(
         zh ? "需要重新登录" : "Sign-in required",
       );
-      expect(refused.details).toContain(
-        zh ? ">重新登录</button>" : ">Sign in again</button>",
+      expect(refused.footer).not.toContain(
+        zh ? ">重新观察当前状态</button>" : ">Observe current state</button>",
       );
-      expect(refused.details).toContain(zh ? "forbidden" : "unauthenticated");
       expect(page.calls.length).toBe(stage === "entry" ? 1 : 2);
       expect(page.move).not.toHaveBeenCalled();
+      // A missing key returns the page by itself, once. A forbidden entry keeps
+      // the way back as the footer's one button.
+      const reload = vi.mocked(page.location.reload);
+      if (zh) {
+        expect(reload).not.toHaveBeenCalled();
+        expect(refused.summary).toContain(">重新登录</button>");
+        connectionAction();
+      } else {
+        expect(refused.summary).not.toContain("<button");
+      }
+      expect(reload).toHaveBeenCalledTimes(1);
     },
   );
 }
@@ -1769,7 +1986,10 @@ it("an activity denial retires a simultaneous entry read; late 200, More refresh
   await vi.advanceTimersByTimeAsync(30000);
   const refused = page.draw();
   expect(refused.summary).toContain("Sign-in required");
-  expect(refused.details).toContain("forbidden");
+  // Forbidden: no automatic return, the footer's one button is the way back.
+  expect(refused.details).toBeUndefined();
+  expect(refused.summary).toContain(">Sign in again</button>");
+  expect(page.location.reload).not.toHaveBeenCalled();
   expect(reads.observe.mock.lastCall?.[2]).toBe(false);
   expect(page.calls.map((c) => [c.url, c.init?.method ?? "GET"])).toEqual(
     Array(2).fill(["/workbench/v1", "GET"]),
@@ -1885,7 +2105,7 @@ async function connectedTaskViewer() {
   const socket = sockets[0];
   socket.dispatchEvent(new Event("open"));
   socket.frame({ kind: "snapshot", snapshot });
-  expect(render("en", options).summary).toContain("Task up to date");
+  readyItem("en", render("en", options));
   return {
     options,
     snapshot,
@@ -1912,7 +2132,7 @@ it("a successful project refresh cannot settle the viewer's outstanding snapshot
   expect(sidebar.actionsUnavailable).toBeTruthy();
   f.waiting.get("snapshot")?.reply(f.ok(f.snapshot));
   await flush();
-  expect(render("en", f.options).summary).toContain("Task up to date");
+  readyItem("en", render("en", f.options));
   expect(sidebar.actionsUnavailable).toBe("");
 });
 it.each(["project", "viewer"])(
@@ -1954,8 +2174,9 @@ it.each(["project", "viewer"])(
     socket.dispatchEvent(new Event("close"));
     refresh();
     const refused = render("en", { ...options, selectedEpoch: id() });
-    expect(refused.summary).toContain("Sign-in required");
-    expect(refused.details).toContain("forbidden");
+    expect(refused.details).toBeUndefined();
+    expect(refused.summary).toContain("Sign-in required</span>");
+    expect(refused.summary).toContain(">Sign in again</button>");
     await vi.advanceTimersByTimeAsync(2 * LIMITS.reconcileMs);
     expect(calls.filter((c) => c.path === hash)).toHaveLength(2);
     const sessions = calls.filter((c) => c.path === "session");
@@ -2552,10 +2773,8 @@ for (const locale of ["en", "zh"] as const) {
       connectionAction();
       const recovered = await f.settle(locale);
       for (const kind of sources) expect(f.calls.slice(before)).toContain(kind);
-      expect(recovered.summary).toContain(
-        locale === "en" ? "Chat ready" : "可以开始对话",
-      );
-      expect(recovered.details).not.toContain("unavailable");
+      readyItem(locale, recovered);
+      expect(recovered.details).toBeUndefined();
       expect(prepare).not.toHaveBeenCalled();
     },
   );
@@ -2697,7 +2916,7 @@ it("retrying an unreadable live workflow retains its line until a new observatio
   connectionAction();
   const recovered = await f.settle();
   expect(attempts()).toBe(before + 2);
-  expect(recovered.details).not.toContain("Recorded workflows:");
+  expect(recovered.details).toBeUndefined();
   expect(recovered.html).toContain(line);
   expect(prepare).not.toHaveBeenCalled();
 });

@@ -18,10 +18,7 @@ import {
   observeMaintenance,
   unchanged,
 } from "../../client/maintenance-observation";
-import {
-  reloadToLatestBuild,
-  rememberLoginReturn,
-} from "../../client/project-route";
+import { reloadToLatestBuild, signInAgain } from "../../client/project-route";
 import {
   readRelease,
   readService,
@@ -280,12 +277,8 @@ export function ServiceDialog({
                 type="button"
                 className="primary"
                 onClick={() => {
-                  if (result === "access-denied") {
-                    rememberLoginReturn();
-                    window.location.reload();
-                  } else {
-                    void reloadToLatestBuild(nextBuild);
-                  }
+                  if (result === "access-denied") signInAgain();
+                  else void reloadToLatestBuild(nextBuild);
                 }}
               >
                 {t(

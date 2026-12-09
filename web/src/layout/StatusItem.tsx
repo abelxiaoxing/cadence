@@ -46,7 +46,8 @@ export function StatusItem({
 
 /** The connection item: its state dot and statement, then the round trip to
  * the service in milliseconds when recent requests have shown one, or a
- * localized measuring label in the figure slot while no sample is known. */
+ * localized measuring label in the figure slot while no sample is known. A
+ * ready connection states nothing beside its dot and figure. */
 export function ConnectionStatus({
   dot,
   tip,
@@ -62,7 +63,7 @@ export function ConnectionStatus({
   /** Localized measuring label shown in the figure slot while no sample is
    * known; omitted when undefined or empty. */
   latencyPlaceholder?: string;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const { t } = useT();
   const title =

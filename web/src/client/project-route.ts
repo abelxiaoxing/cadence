@@ -147,9 +147,15 @@ export function chatFromLocation(
 ): string | null {
   return projectRoute("", hash).chat;
 }
-// A native password form cannot see a fragment. Preserve only validated chat /
-// branch IDs on explicit sign-in, once in this tab and for the exact entry.
+// A native password form cannot see a fragment. Keep this entry for the way
+// back, with only its validated chat / branch ID when one is selected, once
+// in this tab and for the exact entry. An entry without a conversation is
+// kept too, so that every return from sign-in can be marked below.
 const loginReturn = "cadence:login-return";
+// When this tab last came back from a sign-in. A refusal inside the window is
+// not answered by another automatic return: the way back stays a button.
+export const LOGIN_RETURN_AT = "cadence:login-return-at";
+export const LOGIN_RETURN_FRESH_MS = 60_000;
 function loginChatHash(hash: string) {
   const { chat } = projectRoute("", hash);
   if (!chat) return null;
@@ -161,7 +167,6 @@ export function rememberLoginReturn() {
     const hash = loginChatHash(location.hash);
     sessionStorage.removeItem(loginReturn);
     if (
-      hash &&
       location.pathname === "/app" &&
       (!location.search || /^\?project=[a-f0-9]{64}$/.test(location.search))
     )
@@ -178,6 +183,9 @@ export function restoreLoginReturn() {
     const saved = sessionStorage.getItem(loginReturn);
     if (!saved) return;
     sessionStorage.removeItem(loginReturn);
+    // Marked whether or not a conversation comes back: the next refusal
+    // inside the window is answered by the button, never by another return.
+    sessionStorage.setItem(LOGIN_RETURN_AT, String(Date.now()));
     const [search, hash] = JSON.parse(saved);
     if (
       location.hash ||
@@ -191,6 +199,27 @@ export function restoreLoginReturn() {
   } catch {
     /* A missing or invalid return must not prevent entry. */
   }
+}
+/** Whether this tab's sign-in return is still recent. Without a readable
+ * marker there is no loop guard, so this is false: blocked storage never
+ * keeps a refused page from returning to sign-in. */
+export function loginReturnFresh(
+  now = Date.now(),
+  windowMs = LOGIN_RETURN_FRESH_MS,
+): boolean {
+  try {
+    const at = Number(sessionStorage.getItem(LOGIN_RETURN_AT));
+    return Number.isFinite(at) && at <= now && now - at < windowMs;
+  } catch {
+    return false;
+  }
+}
+/** Leave for the service's script-free password page, keeping this entry (and
+ * its conversation, when one is selected) for the way back. The page asks for
+ * the key itself. */
+export function signInAgain() {
+  rememberLoginReturn();
+  window.location.reload();
 }
 export function projectPrefix(): string {
   const id = currentProject();

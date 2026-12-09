@@ -399,7 +399,7 @@ export function ArchivedList({
   row(chat: ChatSummary): ReactNode;
 }) {
   const { t } = useT();
-  const rows = list.value?.entries ?? [];
+  const rows = list.entries ?? [];
   return (
     <nav aria-label={t("Archived conversations")} className="task-list">
       <button type="button" className="ghost lp-back" onClick={onBack}>
@@ -425,18 +425,23 @@ export function ArchivedList({
         </p>
       )}
       {rows.map(row)}
-      {list.value && !list.error && rows.length === 0 && (
+      {list.entries && !list.error && rows.length === 0 && (
         <p className="panel-hint">{t("No archived conversations.")}</p>
       )}
-      {list.canPrevious && (
-        <button type="button" onClick={list.previous}>
-          {t("Newer conversations")}
-        </button>
-      )}
-      {list.value?.next && (
-        <button type="button" onClick={list.next}>
+      {/* Older pages join the rows already shown; nothing is replaced. */}
+      {list.hasMore && (
+        <button
+          type="button"
+          disabled={list.loadingMore}
+          onClick={list.loadMore}
+        >
           {t("Older conversations")}
         </button>
+      )}
+      {list.loadingMore && (
+        <p className="panel-hint" role="status">
+          {t("Loading older conversations…")}
+        </p>
       )}
       {list.error && (
         <button type="button" onClick={list.refresh}>

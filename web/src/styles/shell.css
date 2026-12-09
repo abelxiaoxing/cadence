@@ -1311,6 +1311,24 @@ button.status-cwd:disabled {
 .workspace-connection > summary > svg {
   flex: none;
 }
+/* The same slot without a disclosure: a ready connection is its dot and
+ * latency alone; a pending, stopped, browse-only or folder phase is its one
+ * statement; a refused sign-in keeps its way back inline. */
+.workspace-connection:not(details) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.workspace-connection:not(details) > button {
+  flex: none;
+  min-height: 22px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  background: var(--bg-elev);
+  color: var(--workspace-meta-fg);
+  font-size: inherit;
+}
 .connection-details {
   position: absolute;
   bottom: calc(100% + 4px);

@@ -183,15 +183,16 @@ export function AppSidebar({
           canCancel={attached}
           canceling={canceling}
           onCancel={onCancel}
-          chats={chats.value?.entries}
+          chats={chats.entries}
           activeChats={historyRosterChats}
           chatActivityKnown={chatActivityKnown}
-          chatHistoryPartial={
-            !chats.value ||
-            !!chats.error ||
-            chats.canPrevious ||
-            !!chats.value.next
-          }
+          chatHistoryPartial={!chats.entries || !!chats.error || chats.hasMore}
+          chatHistoryMore={{
+            hasMore: chats.hasMore,
+            loading: chats.loadingMore,
+            error: chats.error,
+            loadMore: chats.loadMore,
+          }}
           chatHistoryControls={
             <>
               {chats.error && <p role="alert">{chats.error}</p>}
@@ -199,29 +200,6 @@ export function AppSidebar({
                 <p className="panel-hint">
                   {t("Reading conversation history…")}
                 </p>
-              )}
-              {chats.canPrevious && (
-                <button
-                  type="button"
-                  disabled={chats.loading}
-                  onClick={chats.previous}
-                >
-                  {t("Newer conversations")}
-                </button>
-              )}
-              {chats.value?.next && (
-                <button
-                  type="button"
-                  disabled={chats.loading}
-                  onClick={chats.next}
-                >
-                  {t("Older conversations")}
-                </button>
-              )}
-              {chats.canPrevious && (
-                <button type="button" onClick={chats.first}>
-                  {t("Latest conversations")}
-                </button>
               )}
               {chats.error && (
                 <button type="button" onClick={chats.refresh}>

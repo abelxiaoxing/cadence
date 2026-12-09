@@ -238,7 +238,7 @@ export function useAppRosters({
   };
 
   const listedChatTitle = nav.chatId
-    ? chats.value?.entries.find((entry) => entry.id === nav.chatId)?.title
+    ? chats.entries?.find((entry) => entry.id === nav.chatId)?.title
     : undefined;
   const mobileTitle = nav.agent
     ? nav.agent.label

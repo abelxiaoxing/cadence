@@ -1,6 +1,8 @@
 // A conversation's rename and archive: the two owner commands, what their
 // outcomes leave with a row, and the sidebar markup. Pure and SSR only: no
 // pointer, focus or real owner is exercised here.
+import { act, Children, isValidElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -25,7 +27,10 @@ import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { id, transport } from "./fixtures";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 const chat = (title: string, more: Partial<ChatSummary> = {}): ChatSummary => ({
   id: id(),
   title,
@@ -257,14 +262,13 @@ it("the archived view lists what was read, and a failed read is never an empty l
   vi.setSystemTime(new Date(2026, 10, 10, 12));
   type List = ReturnType<typeof useConversationHistory>;
   const list = (over: Partial<List>): List => ({
-    value: undefined,
+    entries: undefined,
     error: undefined,
     loading: false,
+    loadingMore: false,
+    hasMore: false,
+    loadMore: () => {},
     refresh: () => {},
-    canPrevious: false,
-    first: () => {},
-    previous: () => {},
-    next: () => {},
     ...over,
   });
   const view = (over: Partial<List>, unavailable = "") =>
@@ -284,19 +288,14 @@ it("the archived view lists what was read, and a failed read is never an empty l
         )}
       />,
     );
-  const page = (entries: ChatSummary[]) => ({
-    kind: "conversations" as const,
-    entries,
-    next: null,
-  });
   const old = chat("Old migration notes", { archived: true });
-  const read = view({ value: page([old]) });
+  const read = view({ entries: [old] });
   expect(read).toContain("Back to history");
   expect(read).toContain("Its session file is not moved or deleted.");
   expect(read).toContain('aria-label="Unarchive Old migration notes"');
   expect(read).not.toContain("Rename");
   expect(read).not.toContain("No archived conversations.");
-  expect(view({ value: page([]) })).toContain("No archived conversations.");
+  expect(view({ entries: [] })).toContain("No archived conversations.");
   expect(view({ loading: true })).toContain("Reading archived conversations…");
   expect(view({ loading: true })).not.toContain("No archived conversations.");
   // Unreadable: said so, with the code's sentence, and never shown as empty.
@@ -308,14 +307,103 @@ it("the archived view lists what was read, and a failed read is never an empty l
   expect(failed).not.toContain("No archived conversations.");
   expect(failed).toContain("Observe current state");
   // Rows read before a failed re-read stay, beside the statement.
-  const stale = view({ value: page([old]), error: "unavailable" });
+  const stale = view({ entries: [old], error: "unavailable" });
   expect(stale).toContain("Old migration notes");
   expect(stale).toContain("This is not an empty list.");
   // Stopped: only Unarchive changes, not the list's visible text.
   const reason =
     "Rename and archive need the execution service; it starts with your next Send.";
-  const stopped = view({ value: page([old]) }, reason);
+  const stopped = view({ entries: [old] }, reason);
   expect(stopped.replace(/<[^>]+>/g, "")).toBe(read.replace(/<[^>]+>/g, ""));
   expect(stopped).toContain(`aria-description="${reason}"`);
   expect(stopped).toContain('class="session-action" disabled=""');
+});
+it("the archived view appends its older pages on request, one read at a time, and never pages back", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 10, 10, 12));
+  type List = ReturnType<typeof useConversationHistory>;
+  const loadMore = vi.fn();
+  const base: List = {
+    entries: [],
+    error: undefined,
+    loading: false,
+    loadingMore: false,
+    hasMore: false,
+    loadMore,
+    refresh: () => {},
+  };
+  const props = (over: Partial<List>) => ({
+    list: { ...base, ...over },
+    onBack: () => {},
+    row: (entry: ChatSummary) => (
+      <ConversationRow
+        key={entry.id}
+        chat={entry}
+        selected={false}
+        onOpen={() => {}}
+      />
+    ),
+  });
+  const html = (over: Partial<List>) =>
+    renderToStaticMarkup(<ArchivedList {...props(over)} />);
+  // Only a page still to read offers a control; it is the one that appends.
+  expect(html({ hasMore: false })).not.toContain("Older conversations");
+  expect(html({ hasMore: true })).toContain("Older conversations");
+  expect(html({ hasMore: true })).not.toContain("Loading older conversations");
+  for (const over of [{}, { hasMore: true }] as Partial<List>[])
+    expect(html(over)).not.toMatch(/Newer conversations|Latest conversations/);
+  // While the page is read, the control waits and one line says so.
+  const busy = html({ hasMore: true, loadingMore: true });
+  expect(busy).toMatch(
+    /<button type="button" disabled="">Older conversations<\/button>/,
+  );
+  expect(busy).toMatch(
+    /<p class="panel-hint" role="status">Loading older conversations…<\/p>/,
+  );
+  // The control asks the list for its next page, nothing else.
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  vi.stubGlobal("document", { documentElement: {}, title: "" });
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  let tree!: ReactNode;
+  const Probe = () => {
+    // Called as a component, so its own hooks run inside the probe's render.
+    tree = ArchivedList(props({ hasMore: true }));
+    return null;
+  };
+  const find = (node: ReactNode): (() => void) | undefined => {
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement<{ children?: ReactNode; onClick?(): void }>(child))
+        continue;
+      if (
+        child.type === "button" &&
+        child.props.children === "Older conversations"
+      )
+        return child.props.onClick;
+      const inner = find(child.props.children);
+      if (inner) return inner;
+    }
+    return undefined;
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+  } finally {
+    await act(async () => root.unmount());
+  }
+  const older = find(tree);
+  expect(older).toBeTypeOf("function");
+  older?.();
+  expect(loadMore).toHaveBeenCalledTimes(1);
 });

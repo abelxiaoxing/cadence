@@ -305,6 +305,33 @@ function historyView(props: Partial<ComponentProps<typeof TaskSidebar>>) {
     />,
   );
 }
+it("sidebar task-record controls offer no manual refresh", () => {
+  // A workspace prop enables the sidebar's compact tasks pager. Its SSR render
+  // is the quiescent state (no page, not busy), which otherwise shows only the
+  // refresh icon; the sidebar's read follows scope and client on its own.
+  const props = {
+    workspace: {
+      workspaceId: id(),
+      storeId: id(),
+      epoch: id(),
+      committedSeq: "1",
+      rootLabel: "/repo",
+      context: { status: "available", version: context() },
+      models: [],
+    },
+  } satisfies Partial<ComponentProps<typeof TaskSidebar>>;
+  const html = historyView(props);
+  expect(html).toContain('class="page-controls compact"');
+  const controls = html.match(
+    /<div class="page-controls compact">.*?<\/div>/s,
+  )?.[0];
+  expect(controls).toBeDefined();
+  expect(controls).not.toContain("Observe a new snapshot");
+  expect(controls).not.toContain("<svg");
+  expect(controls).not.toContain("<button");
+  // Without a workspace there is no task-record read and therefore no controls.
+  expect(historyView({})).not.toContain("page-controls");
+});
 it("pins one session until its last independent reply or linked run leaves the roster", () => {
   const listed = summary("Pinned session", "completed");
   const idle = summary("Earlier discussion", "completed");

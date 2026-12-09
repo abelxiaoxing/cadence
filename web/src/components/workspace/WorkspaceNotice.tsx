@@ -1,30 +1,37 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { FiChevronUp } from "react-icons/fi";
 import { refusedAccess } from "../../client/observation-read";
-import { rememberLoginReturn } from "../../client/project-route";
+import { loginReturnFresh, signInAgain } from "../../client/project-route";
 import { type MessageKey, useT } from "../../i18n/locale";
 import { ConnectionStatus } from "../../layout/StatusItem";
 
+type Phase =
+  | "folder"
+  | "connecting"
+  | "updating"
+  | "chat"
+  | "task"
+  | "stopped"
+  | "not-started"
+  | "independent";
+/** What a phase states while it is neither ready nor a diagnosed problem. The
+ * ready phases (chat, task) show their dot and latency alone. */
 const statements = {
   folder: "Choose a working folder",
   connecting: "Connection",
   updating: "Connection",
-  chat: "Chat ready",
-  task: "Task up to date",
   stopped: "Execution stopped",
   "not-started": "Execution not started",
   independent: "Browsing only",
-} as const satisfies Record<string, MessageKey>;
+} as const satisfies Partial<Record<Phase, MessageKey>>;
 
 export function accessRevoked(error?: string) {
-  return (
-    refusedAccess(error) ||
-    error === "Access revoked; explicit token re-entry required."
-  );
+  return refusedAccess(error);
 }
 
-/** This disclosure occupies the same footer slot throughout a handoff. It
- * observes no service and supplies no authority to callers. */
+/** This item occupies the same footer slot throughout a handoff. It observes
+ * no service and supplies no authority to callers. Only a diagnosed problem
+ * opens a disclosure; a ready, pending or refused connection is a statement. */
 export function WorkspaceConnection({
   phase,
   entryError,
@@ -40,7 +47,7 @@ export function WorkspaceConnection({
   latencyPlaceholder,
   onRefresh,
 }: {
-  phase: keyof typeof statements;
+  phase: Phase;
   entryError?: string;
   projectStatus?: string;
   projectError?: string;
@@ -82,19 +89,25 @@ export function WorkspaceConnection({
     failure.current = { entryError, projectError, viewerError, historyError };
   else if (!pending) failure.current = undefined;
   const cause = failure.current;
-  const revoked =
-    accessRevoked(cause?.entryError) ||
-    accessRevoked(cause?.projectError) ||
-    accessRevoked(cause?.viewerError);
+  const refusal = [
+    cause?.entryError,
+    cause?.projectError,
+    cause?.viewerError,
+  ].find(refusedAccess);
+  const revoked = refusal !== undefined;
   // Read retries are silent. Only show diagnostics when deliberately opened;
   // never announce a transient failure or imply the old view is current.
   const unavailable = !!cause || readErrors.some(([, code]) => code);
+  const ready =
+    !revoked && !unavailable && (phase === "chat" || phase === "task");
   const label = t(
     revoked
       ? "Sign-in required"
       : unavailable
         ? "Connection"
-        : statements[phase],
+        : ready
+          ? "Connected"
+          : statements[phase as keyof typeof statements],
   );
   const dot = revoked
     ? "error"
@@ -103,6 +116,50 @@ export function WorkspaceConnection({
       : phase === "task" || phase === "chat"
         ? "ok"
         : "";
+  // A missing key returns to the password page by itself, once per refusal.
+  // A refusal right after a sign-in return, or one a new key cannot fix,
+  // leaves the way back to the inline button below.
+  const returns =
+    revoked && refusal === "unauthenticated" && !loginReturnFresh();
+  useEffect(() => {
+    if (returns) signInAgain();
+  }, [returns]);
+  const item = (
+    <ConnectionStatus
+      dot={dot}
+      tip={t("Connection freshness is not execution outcome.")}
+      latency={pending || unavailable || revoked ? null : latency}
+      latencyPlaceholder={
+        pending || unavailable || revoked ? undefined : latencyPlaceholder
+      }
+    >
+      {ready ? undefined : label}
+    </ConnectionStatus>
+  );
+  // A refusal is never a disclosure: it states itself, and either returns
+  // to the password page or offers the one button that does.
+  if (revoked || !unavailable) {
+    const again = (
+      <button type="button" onClick={signInAgain}>
+        {t("Sign in again")}
+      </button>
+    );
+    return ready ? (
+      // biome-ignore lint/a11y/useSemanticElements: the ready connection item, a dot and its latency, not a form fieldset
+      <div
+        className="workspace-connection"
+        role="group"
+        aria-label={t("Connection status: {state}", { state: label })}
+      >
+        {item}
+      </div>
+    ) : (
+      <div className="workspace-connection">
+        {item}
+        {revoked && !returns && again}
+      </div>
+    );
+  }
   return (
     <details
       className="workspace-connection"
@@ -117,16 +174,7 @@ export function WorkspaceConnection({
       }}
     >
       <summary aria-label={t("Connection status: {state}", { state: label })}>
-        <ConnectionStatus
-          dot={dot}
-          tip={t("Connection freshness is not execution outcome.")}
-          latency={pending || unavailable ? null : latency}
-          latencyPlaceholder={
-            pending || unavailable ? undefined : latencyPlaceholder
-          }
-        >
-          {label}
-        </ConnectionStatus>
+        {item}
         <FiChevronUp aria-hidden="true" />
       </summary>
       <div className="connection-details">
@@ -177,8 +225,8 @@ export function WorkspaceConnection({
           </p>
         )}
         {readErrors.map(
-          ([label, code]) =>
-            code && <p key={label}>{t(label, { code: diagnostic(code) })}</p>,
+          ([source, code]) =>
+            code && <p key={source}>{t(source, { code: diagnostic(code) })}</p>,
         )}
         {cause?.viewerError && (
           <p>
@@ -198,21 +246,9 @@ export function WorkspaceConnection({
         {pending && !cause && (
           <p>{t("Waiting for current state from this connection.")}</p>
         )}
-        {revoked ? (
-          <button
-            type="button"
-            onClick={() => {
-              rememberLoginReturn();
-              window.location.reload();
-            }}
-          >
-            {t("Sign in again")}
-          </button>
-        ) : (
-          <button type="button" onClick={onRefresh}>
-            {t("Observe current state")}
-          </button>
-        )}
+        <button type="button" onClick={onRefresh}>
+          {t("Observe current state")}
+        </button>
       </div>
     </details>
   );

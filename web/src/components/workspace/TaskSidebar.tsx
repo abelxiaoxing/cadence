@@ -5,6 +5,7 @@
  * are explicit owner commands (`ConversationRow.tsx`). */
 import {
   type ReactNode,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -304,6 +305,7 @@ export function TaskSidebar({
   activeChats,
   chatActivityKnown = true,
   chatHistoryPartial = false,
+  chatHistoryMore,
   chatHistoryControls,
   conversationId,
   onConversation,
@@ -339,6 +341,15 @@ export function TaskSidebar({
   activeChats?: ChatSummary[];
   chatActivityKnown?: boolean;
   chatHistoryPartial?: boolean;
+  /** The history's pages beyond the first: expanding Earlier (or typing a
+   * filter) loads them in turn until none is left; a failed read (`error`)
+   * holds the asks until Observe current state clears it. */
+  chatHistoryMore?: {
+    hasMore: boolean;
+    loading: boolean;
+    error?: string;
+    loadMore(): void;
+  };
   chatHistoryControls?: ReactNode;
   conversationId?: string | null;
   onConversation?: (id: string) => void;
@@ -436,7 +447,7 @@ export function TaskSidebar({
   // not by phase/mtime or by which of several associated runs was seen last.
   const chats = listedChats ?? [];
   const summaries = new Map(
-    [...chats, ...(archived.value?.entries ?? []), ...(activeChats ?? [])].map(
+    [...chats, ...(archived.entries ?? []), ...(activeChats ?? [])].map(
       (chat) => [chat.id, chat],
     ),
   );
@@ -701,21 +712,38 @@ export function TaskSidebar({
     timeGroups.find((g) => g.key === "yesterday")?.items ?? [];
   const earlierChats = timeGroups.find((g) => g.key === "earlier")?.items ?? [];
   const earlierExpanded = earlierOpen || filter.trim().length > 0;
+  const historyMore =
+    historyOpen && !archivedOpen ? chatHistoryMore : undefined;
+  const hasMore = historyMore?.hasMore;
+  const loadingMore = historyMore?.loading;
+  const failed = !!historyMore?.error;
+  const loadMore = historyMore?.loadMore;
+  // Earlier stays folded until expanded or filtered; once it is, every page
+  // it has not shown yet is read in turn, so a filter can reach all of it. A
+  // failed read stops the asks (its statement has its own way back); when a
+  // refresh clears it, the asks resume from where the list stopped.
+  useEffect(() => {
+    if (!earlierExpanded || !hasMore || loadingMore || failed) return;
+    loadMore?.();
+  }, [earlierExpanded, hasMore, loadingMore, failed, loadMore]);
   const page = tasks.page && !("kind" in tasks.page) ? tasks.page : undefined;
   const countKnown =
     activityKnown &&
     (!discovery ||
       (!discovery.error && discovery.value?.completeness === "complete")) &&
     (archivedOpen
-      ? !!archived.value && !archived.error
+      ? !!archived.entries && !archived.error
       : !!listedChats && (!historyWorkspace || (!!page && !tasks.error)));
   const total = archivedOpen
-    ? (archived.value?.entries ?? []).length
+    ? (archived.entries ?? []).length
     : pastChats.length +
       history.length +
       new Set(active.map((run) => run.taskId)).size;
   const partial = archivedOpen
-    ? archived.canPrevious || !!archived.value?.next
+    ? archived.hasMore ||
+      tasks.canPrevious ||
+      !!page?.next ||
+      chatHistoryPartial
     : tasks.canPrevious || !!page?.next || chatHistoryPartial;
   const count = countKnown
     ? `${(archivedOpen ? 0 : pinned.size) + total}${partial ? "+" : ""}`
@@ -919,7 +947,7 @@ export function TaskSidebar({
                 {yesterdayChats.map((chat) => chatRow(chat.id, chat))}
               </div>
             )}
-            {earlierChats.length > 0 && (
+            {(earlierChats.length > 0 || (earlierExpanded && loadingMore)) && (
               <div className="lp-time-group" key="earlier">
                 <button
                   type="button"
@@ -937,6 +965,11 @@ export function TaskSidebar({
                 </button>
                 {earlierExpanded &&
                   earlierChats.map((chat) => chatRow(chat.id, chat))}
+                {earlierExpanded && loadingMore && (
+                  <p className="panel-hint" role="status">
+                    {t("Loading older conversations…")}
+                  </p>
+                )}
               </div>
             )}
             {shownTasks.length > 0 && (
@@ -971,7 +1004,10 @@ export function TaskSidebar({
             {shownPinned.length === 0 &&
               shownChats.length === 0 &&
               shownTasks.length === 0 &&
-              hasFilterable && (
+              hasFilterable &&
+              // While a page is still being read its own line says so; the
+              // statement is for pages that remain unread and are not searched.
+              (!historyMore || (hasMore && !loadingMore)) && (
                 <p className="panel-hint" role="status">
                   {t(
                     "No listed conversation matches. Pages not loaded are not searched.",
@@ -989,7 +1025,9 @@ export function TaskSidebar({
                 <p className="panel-hint">{t("No conversations yet.")}</p>
               )}
             {chatHistoryControls}
-            {historyWorkspace && <PageControls pager={tasks} compact />}
+            {historyWorkspace && (
+              <PageControls pager={tasks} compact hideRefresh />
+            )}
           </nav>
           {historyOpen &&
             !archivedOpen &&

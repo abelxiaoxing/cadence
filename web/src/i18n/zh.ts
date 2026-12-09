@@ -116,13 +116,13 @@ export const zh = {
     "上下文已变化（{code}）。请先读取当前状态，再决定是否重新操作。",
   "Observation status": "状态读取",
   "Connection status: {state}": "连接状态：{state}",
-  "Task up to date": "任务状态已更新",
   "Execution stopped": "执行服务已停止",
   "Execution not started": "执行服务尚未启动",
   "Browsing only": "仅浏览",
   "Last known state": "仅有上次读取的状态",
   "Sign-in required": "需要重新登录",
   "Sign in again": "重新登录",
+  Connected: "已连接",
   "Viewer access not confirmed": "未能确认此入口可连接执行服务",
   "No recent update from the task connection": "最近未收到任务实时连接的更新",
   "The task connection closed": "任务实时连接已关闭",
@@ -364,8 +364,7 @@ export const zh = {
   "Last observed: {count} active runs": "上次观察：{count} 个活动运行",
   "not-started": "尚未启动",
 
-  "Newer conversations": "较新的会话",
-  "Latest conversations": "最近会话",
+  "Loading older conversations…": "正在加载更早的会话…",
   "Reading conversation history…": "正在读取会话历史…",
   "Older conversations": "更早的会话",
   "Conversation activity unavailable.": "当前无法读取会话运行状态。",
@@ -462,7 +461,6 @@ export const zh = {
   "This folder is unavailable. Choose another folder; nothing was moved or recreated.":
     "此文件夹不可用，请选择其他文件夹；没有移动或重建任何目录。",
   "Project registry": "项目注册表",
-  "Chat ready": "可以开始对话",
   "Conversation capture limit exceeded.": "对话记录已达到容量上限。",
   Files: "文件",
   "File list": "文件列表",
@@ -644,8 +642,6 @@ export const zh = {
   "Cancellation effect uncertain. Observe exact receipt.":
     "取消效果不确定。请观察确切回执。",
   "Observation unavailable.": "观察不可用。",
-  "Access revoked; explicit token re-entry required.":
-    "访问已被撤销；需要显式重新输入令牌。",
 
   // Create task dialog
   Code: "代码",

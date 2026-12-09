@@ -442,7 +442,8 @@
   .mobile-details-status .workspace-connection {
     width: 100%;
   }
-  .mobile-details-status .workspace-connection > summary {
+  .mobile-details-status .workspace-connection > summary,
+  .mobile-details-status .workspace-connection:not(details) {
     min-height: 30px;
     padding: 2px 4px;
   }

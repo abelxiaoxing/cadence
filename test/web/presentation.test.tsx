@@ -22,6 +22,7 @@ import { requestDownload } from "../../web/src/history/download-export";
 import { historyUrl } from "../../web/src/history/history-url";
 import { readFullText, readPage } from "../../web/src/history/readers";
 import { searchRequest } from "../../web/src/history/search-request";
+import type { usePage } from "../../web/src/history/use-page";
 import {
   buildNavigationRows,
   type NavigationNode,
@@ -188,6 +189,67 @@ describe("durable reader adaptation", () => {
       expect(html).not.toContain("End of this retained snapshot");
     },
   );
+  it("compact PageControls hide only the refresh icon when asked", () => {
+    const request: ListRequest = {
+      storeId: id(),
+      scope: { kind: "workspace", id: id() },
+      snapshotSeq: "1",
+      reader: "tasks",
+      after: null,
+      limit: 50,
+    };
+    const data: HistoryReadResult = {
+      request,
+      next: null,
+      coverage,
+      records: [],
+    };
+    const base: ReturnType<typeof usePage> = {
+      page: data,
+      busy: false,
+      error: undefined,
+      canPrevious: false,
+      previous() {},
+      more() {},
+      refresh() {},
+    };
+    const draw = (
+      pager: Partial<ReturnType<typeof usePage>> = {},
+      props: { compact?: boolean; hideRefresh?: boolean } = {
+        compact: true,
+        hideRefresh: true,
+      },
+    ) =>
+      renderToStaticMarkup(
+        <PageControls pager={{ ...base, ...pager }} {...props} />,
+      );
+    const refresh = /aria-label="Observe a new snapshot"|<svg/;
+    // A quiescent compact list shows nothing at all once the icon is hidden.
+    expect(draw({})).toBe('<div class="page-controls compact"></div>');
+    // Without the flag the compact refresh icon is still offered.
+    const shown = draw({}, { compact: true, hideRefresh: false });
+    expect(shown).toMatch(refresh);
+    expect(shown).toContain("Observe a new snapshot");
+    // Error, busy and next-page controls keep their conditions under the flag.
+    const error = draw({ error: "forbidden" });
+    expect(error).toContain('role="alert"');
+    expect(error).toContain("Read refused: forbidden");
+    expect(error).not.toMatch(refresh);
+    const busy = draw({ busy: true });
+    expect(busy).toContain("Reading bounded history page…");
+    expect(busy).not.toMatch(refresh);
+    const more = draw({
+      page: { ...data, next: { ...request, after: {} as never } },
+    });
+    expect(more).toContain(">Next page</button>");
+    expect(more).not.toMatch(refresh);
+    const previous = draw({ canPrevious: true });
+    expect(previous).toContain("Previous page");
+    // Non-compact controls never pass the flag; the full button stays.
+    const full = draw({}, { compact: false, hideRefresh: false });
+    expect(full).toContain(">Observe a new snapshot</button>");
+    expect(full).toContain("Previous page");
+  });
   it("immutable text append preserves prior bytes and rejects noncontiguous version/hash", () => {
     const ref = content("final-text", 5),
       seed = {

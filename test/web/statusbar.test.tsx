@@ -1,4 +1,12 @@
 // Statusbar observations, rendered items and their workspace reading styles.
+import {
+  act,
+  Children,
+  type ComponentProps,
+  isValidElement,
+  type ReactNode,
+} from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -14,6 +22,12 @@ import {
   latencyOf,
   latencySample,
 } from "../../web/src/client/latency";
+import {
+  LOGIN_RETURN_AT,
+  LOGIN_RETURN_FRESH_MS,
+  loginReturnFresh,
+  restoreLoginReturn,
+} from "../../web/src/client/project-route";
 import { observedReplyClock } from "../../web/src/components/workspace/ChatWorkspace";
 import { WorkingFolderButton } from "../../web/src/components/workspace/WorkingFolderButton";
 import { WorkspaceConnection } from "../../web/src/components/workspace/WorkspaceNotice";
@@ -35,7 +49,10 @@ import {
   TOKENS,
 } from "./workspace-style-checks";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 const ORIGIN = "https://cadence.example";
 const PROJECT = "a".repeat(64);
 const timing = (
@@ -486,3 +503,246 @@ it("the footer times an observed reply, not the transcript retained after a fail
     reader.close();
   }
 });
+
+/** The footer's button, wherever the connection item keeps it. */
+function findButton(node: ReactNode): (() => void) | undefined {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<{ children?: ReactNode; onClick(): void }>(child))
+      continue;
+    if (child.type === "button") return child.props.onClick;
+    const inner = findButton(child.props.children);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+type ConnectionProps = ComponentProps<typeof WorkspaceConnection>;
+/** The connection item under a real root, so its one effect commits, rendered
+ * in a page language. `frames` re-renders the same item. */
+async function commitConnection(
+  props: ConnectionProps,
+  locale: "en" | "zh",
+  frames = 1,
+) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // react-dom reads `window` while committing and unmounting a root, and the
+  // locale provider writes the page language to `document`; a refused
+  // sign-in reloads this page.
+  const reload = vi.fn();
+  vi.stubGlobal("window", {
+    location: { reload },
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", { documentElement: {}, title: "" });
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  let tree!: ReactNode;
+  const Probe = () => {
+    tree = WorkspaceConnection(props);
+    return null;
+  };
+  try {
+    for (let i = 0; i < frames; i++)
+      await act(async () =>
+        root.render(
+          <LocaleProvider initial={locale}>
+            <Probe />
+          </LocaleProvider>,
+        ),
+      );
+  } finally {
+    await act(async () => root.unmount());
+  }
+  return {
+    html: renderToStaticMarkup(
+      <LocaleProvider initial={locale}>{tree}</LocaleProvider>,
+    ),
+    button: findButton(tree),
+    reload,
+  };
+}
+
+it.each(["en", "zh"] as const)(
+  "%s: the connection item is a dot and its latency when ready, a bare statement in between, a disclosure for a diagnosed problem, and a return to sign-in when refused",
+  async (locale) => {
+    const zh = locale === "zh";
+    const t = (en: string, cn: string) => (zh ? cn : en);
+    const placeholder = translate(locale, "Measuring latency");
+    const statement = (value: string) =>
+      `<span class="bar-item-text" role="status">${value}</span>`;
+    const dot = (state: string) =>
+      `<span class="status-dot ${state}" aria-hidden="true"></span>`;
+    const refresh = vi.fn();
+    const base: Pick<
+      ConnectionProps,
+      "retained" | "latency" | "latencyPlaceholder" | "onRefresh"
+    > = {
+      retained: true,
+      latency: null,
+      latencyPlaceholder: placeholder,
+      onRefresh: refresh,
+    };
+    const item = (
+      props: Partial<Omit<ConnectionProps, "phase">> &
+        Pick<ConnectionProps, "phase">,
+      frames?: number,
+    ) => commitConnection({ ...base, ...props }, locale, frames);
+
+    // Ready (a chat or a task): the dot and the figure, or its measuring
+    // label. Nothing stated, nothing to open; a name keeps it findable.
+    for (const phase of ["chat", "task"] as const) {
+      const ready = (await item({ phase })).html;
+      expect(ready).toContain(
+        `<div class="workspace-connection" role="group" aria-label="${t("Connection status: Connected", "连接状态：已连接")}"><span class="status-item status-conn" title="`,
+      );
+      expect(ready).toContain(
+        `${dot("ok")}${statement("")}<span class="status-latency">${placeholder}</span></span></div>`,
+      );
+      const sampled = (await item({ phase, latency: 23 })).html;
+      expect(sampled).toContain('<span class="status-latency ok">23ms</span>');
+      expect(sampled).not.toContain(placeholder);
+      expect(sampled).not.toMatch(/<details|<summary|<svg|<button/);
+    }
+    // Connecting, updating, stopped, not started, browse-only and folder
+    // selection: the statement alone, with no disclosure to open.
+    for (const [phase, label] of [
+      ["connecting", t("Connection", "连接")],
+      ["updating", t("Connection", "连接")],
+      ["stopped", t("Execution stopped", "执行服务已停止")],
+      ["not-started", t("Execution not started", "执行服务尚未启动")],
+      ["independent", t("Browsing only", "仅浏览")],
+      ["folder", t("Choose a working folder", "选择工作文件夹")],
+    ] as const) {
+      const html = (await item({ phase })).html;
+      expect(html).toMatch(
+        /^<div class="workspace-connection"><span class="status-item status-conn"/,
+      );
+      expect(html).toContain(`${dot("")}${statement(label)}`);
+      expect(html).not.toMatch(
+        /<details|<summary|<svg|<button|aria-label|status-dot ok/,
+      );
+      if (phase === "connecting" || phase === "updating")
+        expect(html).not.toContain("status-latency");
+      else
+        expect(html).toContain(
+          `<span class="status-latency">${placeholder}</span>`,
+        );
+    }
+    // A read error or a stale observation: the same statement, opening the
+    // diagnostic disclosure whose one action reads the current state again.
+    for (const problem of [
+      { entryError: "socket-closed" },
+      { viewerError: "stale" },
+    ]) {
+      const open = await item({ phase: "chat", ...problem });
+      expect(open.html).toMatch(
+        /^<details class="workspace-connection"><summary aria-label="[^"]*">/,
+      );
+      expect(open.html).toContain(statement(t("Connection", "连接")));
+      expect(open.html).toContain('class="connection-details"');
+      expect(open.html).not.toContain("status-latency");
+      expect(open.html.match(/<button/g)).toHaveLength(1);
+      expect(open.html).toContain(
+        `>${t("Observe current state", "重新观察当前状态")}</button>`,
+      );
+      expect(refresh).not.toHaveBeenCalled();
+      open.button?.();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      refresh.mockClear();
+    }
+
+    // Refused: no disclosure and no latency, whichever way back.
+    const storage = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    });
+    vi.stubGlobal(
+      "location",
+      new URL(`http://127.0.0.1:43210/app?project=${PROJECT}#chat=session-A`),
+    );
+    const refused = `${dot("error")}${statement(t("Sign-in required", "需要重新登录"))}`;
+    // Forbidden: a new key cannot repair it, so the way back is the button.
+    const forbidden = await item({
+      phase: "chat",
+      viewerError: "forbidden",
+    });
+    expect(forbidden.html).toMatch(
+      /^<div class="workspace-connection"><span class="status-item status-conn"/,
+    );
+    expect(forbidden.html).toContain(`${refused}</span>`);
+    expect(forbidden.html).not.toMatch(/status-latency|<details|<svg/);
+    expect(forbidden.html.match(/<button/g)).toHaveLength(1);
+    expect(forbidden.html).toContain(
+      `>${t("Sign in again", "重新登录")}</button>`,
+    );
+    expect(forbidden.reload).not.toHaveBeenCalled();
+    forbidden.button?.();
+    expect(forbidden.reload).toHaveBeenCalledTimes(1);
+    // Unauthenticated: the page returns by itself, once per refusal, keeping
+    // this conversation for the way back. There is nothing to click.
+    const denied = await item(
+      { phase: "chat", viewerError: "unauthenticated" },
+      2,
+    );
+    expect(denied.html).toContain(`${refused}</span></div>`);
+    expect(denied.html).not.toMatch(/status-latency|<details|<svg|<button/);
+    expect(denied.button).toBeUndefined();
+    expect(denied.reload).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(storage.get("cadence:login-return") ?? "null")).toEqual([
+      `?project=${PROJECT}`,
+      "#chat=session-A",
+    ]);
+    // Right after a sign-in returned here, the button returns instead.
+    storage.set(LOGIN_RETURN_AT, String(Date.now() - 1000));
+    const guarded = await item({
+      phase: "chat",
+      viewerError: "unauthenticated",
+    });
+    expect(guarded.reload).not.toHaveBeenCalled();
+    expect(guarded.html).toContain(
+      `>${t("Sign in again", "重新登录")}</button>`,
+    );
+    guarded.button?.();
+    expect(guarded.reload).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+    // A stale marker no longer guards.
+    storage.set(LOGIN_RETURN_AT, String(Date.now() - LOGIN_RETURN_FRESH_MS));
+    const unguarded = await item({
+      phase: "chat",
+      viewerError: "unauthenticated",
+    });
+    expect(unguarded.reload).toHaveBeenCalledTimes(1);
+    // With no conversation selected the entry alone is kept, and the entry's
+    // restore marks the return just the same: the button stays then.
+    vi.stubGlobal(
+      "location",
+      new URL(`http://127.0.0.1:43210/app?project=${PROJECT}`),
+    );
+    storage.delete("cadence:login-return");
+    const entry = await item({
+      phase: "chat",
+      viewerError: "unauthenticated",
+    });
+    expect(entry.reload).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(storage.get("cadence:login-return") ?? "null")).toEqual([
+      `?project=${PROJECT}`,
+      null,
+    ]);
+    restoreLoginReturn();
+    expect(loginReturnFresh()).toBe(true);
+    const marked = await item({
+      phase: "chat",
+      viewerError: "unauthenticated",
+    });
+    expect(marked.reload).not.toHaveBeenCalled();
+    expect(marked.html).toContain(
+      `>${t("Sign in again", "重新登录")}</button>`,
+    );
+  },
+);
