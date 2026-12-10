@@ -189,6 +189,27 @@ export class WorkflowVerifier {
     this.store.keep(this.store.path(live.run.id, "evidence.json"), snapshot);
   }
 
+  /** Both review slots contribute evidence pointers only after their readonly
+   * candidate fence. Recording a claim neither closes a case nor grants acceptance. */
+  private recordReviewEvidence(
+    live: Live,
+    cwd: string,
+    candidate: string,
+    reviewed: Reviewed,
+  ): void {
+    if (!reviewed.evidence?.length) return;
+    this.evidenceLedger(live).recordClaims({
+      cwd,
+      sourceStep: reviewed.step.id,
+      sourceRole: "review",
+      candidate,
+      targetBase: live.delivery?.candidateBase() ?? null,
+      claims: reviewed.evidence,
+      secrets: this.store.secrets(),
+    });
+    this.saveEvidenceLedger(live);
+  }
+
   /** Deterministically evaluate the run's structured evidence handoff ledger
    * against the current checkout/candidate and render a compact bounded brief. */
   async evidenceBrief(
@@ -1645,13 +1666,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       reusedC0: !!reuse,
       candidate: head ?? checkedSource,
     });
-    const {
-      verdict,
-      step: review,
-      closedFamilies,
-      pendingBrowser,
-      evidence: reviewEvidence,
-    } = reviewed;
+    const { verdict, step: review, closedFamilies, pendingBrowser } = reviewed;
     if (head) {
       await this.runner.unchangedHead(cwd, head);
       await assertWorkflowScope(cwd, scope, links);
@@ -1678,18 +1693,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           "Candidate or obligations changed during verification.",
         );
     }
-    if (reviewEvidence?.length) {
-      this.evidenceLedger(live).recordClaims({
-        cwd,
-        sourceStep: review.id,
-        sourceRole: "review",
-        candidate: head ?? checkedSource,
-        targetBase: delivery?.candidateBase() ?? null,
-        claims: reviewEvidence,
-        secrets: this.store.secrets(),
-      });
-      this.saveEvidenceLedger(live);
-    }
+    this.recordReviewEvidence(live, cwd, head ?? checkedSource, reviewed);
     const ledger = this.reviewLedger(live);
     if (verdict === "approved") {
       if (!options.preReview) {
@@ -1986,6 +1990,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
               },
             );
             await assertSealed();
+            this.recordReviewEvidence(live, cwd, head, reviewed);
             if (reviewed.verdict !== "approved")
               this.rejectReview(
                 live,

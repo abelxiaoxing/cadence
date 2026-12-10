@@ -3024,6 +3024,7 @@ async function renderDelivery(
   const findings: string[] = [];
   const audits: string[] = [];
   const reviewPrompts = new Map<string, string>();
+  const repairsAfter = new Map<string, string>();
   type Roles = {
     defaultRole: string;
     overrides: Record<string, string>;
@@ -3060,6 +3061,7 @@ async function renderDelivery(
           expect(prompt).toContain("invalid configuration");
           delete config.invalid;
         } else {
+          repairsAfter.set(last, prompt);
           expect(prompt).toContain("Source AC-1");
           expect(prompt).toContain(`F01/${last} [this review;`);
           expect(prompt).toContain("adjacent or reverse input");
@@ -3173,6 +3175,21 @@ async function renderDelivery(
             : []),
         ],
         ...(scheduling.mixedSources &&
+          feedback &&
+          id === "clipped-message" && {
+            evidence: [
+              {
+                acceptance: "AC-1",
+                kind: "fact",
+                scope: "locator",
+                summary: "Clipped renderer entry point",
+                refs: [
+                  { path: "test/clipped-renderer.ts", symbol: "drawClipped" },
+                ],
+              },
+            ],
+          }),
+        ...(scheduling.mixedSources &&
           !prev && {
             evidence: ["AC-1", "AC-3"].map((acceptance) => ({
               acceptance,
@@ -3221,7 +3238,7 @@ async function renderDelivery(
   } else await f.execute();
   expect(f.d.acceptance?.candidate).toBe(f.run.mergedCommit);
   expect(f.events).toContain("land:ff");
-  return { ...f, findings, audits, trace, reviewPrompts };
+  return { ...f, findings, audits, trace, reviewPrompts, repairsAfter };
 }
 
 it("verified prior cases and new surfaces in one family stay blocked until the final exact candidate passes", async () => {
@@ -3345,6 +3362,19 @@ it("a recurrence-only worker gets just the recurring source; the combined and fi
         /AC-2|AC-3|Missing required caption|F02\/caption/u,
       );
     }
+    // This pointer first appears in the feedback worker output, not the
+    // blocker, its closing condition, the fast check or an earlier review.
+    const ref = "test/clipped-renderer.ts#drawClipped";
+    expect(prompt).not.toContain(ref);
+    expect(f.repairsAfter.get("clipped-message")).toContain(ref);
+    expect(f.run.steps.find((s) => s.id === feedback.step)?.status).toBe(
+      "rejected",
+    );
+    expect(
+      f.run.steps[f.run.steps.findIndex((s) => s.id === feedback.step) + 1],
+    ).toMatchObject({ status: "not-run", exitCode: null });
+    expect(f.d.acceptance!.candidate).not.toBe(feedback.candidate);
+    expect(f.d.acceptance!.review).not.toBe(feedback.step);
     const final = f.reviewPrompts.get(f.d.acceptance!.review)!;
     expect(final).toContain("Verify EVERY requirement");
     expect(final).toContain("AC-3 historical behavior");

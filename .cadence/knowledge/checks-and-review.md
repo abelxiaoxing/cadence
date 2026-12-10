@@ -11,6 +11,7 @@ After check-only repair, seal and run fast again on the new candidate.
 With applicable non-waived fast and heavy checks and ≥180 s observed heavy time, recheck independently between fast and heavy on the same seal.
 Include sibling checks, guard the source digest and fold any owed C0 pre-review into this slot without repeating fast.
 A blocker leaves heavy not-run; a clear recheck neither closes families nor replaces final review.
+After the candidate fence, both slots retain source-matched pointers for repair, not closure credit.
 
 Anchors: `src/service/workflow-triage.ts#shouldRunStage4PreReview`, `src/service/workflows/verifier.ts#recurrenceRepair`, `src/service/workflows/verifier.ts#candidateChecks`
 
