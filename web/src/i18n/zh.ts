@@ -218,11 +218,7 @@ export const zh = {
   "Context {used} / {window} · {percent}%":
     "上下文 {used} / {window} · {percent}%",
   "Context {used} tokens": "上下文 {used} tokens",
-  "Context unknown after compaction": "压缩后上下文大小未知",
   "Context window in use": "上下文窗口占用",
-  "Context size not read yet": "尚未读取到上下文大小",
-  "No completed model response yet, so no context size is shown.":
-    "还没有完成的模型回复，暂不显示上下文大小。",
   "Measuring latency": "正在测量延迟",
   "Network latency: {ms}ms (fastest request of the last minute, from send to the first reply byte).":
     "网络延迟：{ms}ms（最近一分钟内最快的请求，从发出到收到回复首字节）。",
@@ -231,12 +227,8 @@ export const zh = {
     "缓存命中：{rate} · 缓存读取 {read} · 缓存写入 {write} · 未命中 {miss}（共 {input} 输入 token）",
   "Summed over every usage record of this session, across every path.":
     "按本会话全部用量记录累计，包含所有对话路线。",
-  "Cache hit: this session's usage records state no input tokens yet.":
-    "缓存命中：本会话的用量记录里还没有输入 token。",
   "Context size as of the last completed model response ({model}). Messages after that response are not counted.":
     "上下文大小以最近一次完成的模型回复（{model}）为准，不包含那次回复之后的消息。",
-  "A compaction followed that response, so the size is unknown until the next one.":
-    "那次回复之后做过压缩，下一次模型回复完成前无法得知大小。",
   "The model list states no context window for this model, so no percentage is shown.":
     "模型列表没有给出这个模型的上下文窗口，因此不显示占比。",
   Working: "工作中",

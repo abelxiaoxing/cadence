@@ -588,8 +588,8 @@ vi.mock(
         const connection = retain(footerCells, () =>
           real.WorkspaceConnection(props),
         );
-        // A ready, pending or automatically returning connection is a
-        // statement without a control; its caller's read retry still exists.
+        // A quiet (ready, stopped), pending or automatically returning
+        // connection has no control; its caller's read retry still exists.
         connectionAction =
           connectionButton(connection.props.children)?.onClick ??
           props.onRefresh;
@@ -675,8 +675,9 @@ function connectionMarkup(html: string) {
     expect(transcript.split("</header>")[1]).toMatch(
       /^<div class="chat-messages-wrap">/,
     );
-  // Exactly one form: the diagnostic disclosure (a diagnosed problem), or the
-  // same slot as a plain statement (ready, pending, stopped, browse-only,
+  // Exactly one form: the diagnostic disclosure (a diagnosed problem), the
+  // named group of a quiet connection (ready, or the service stopped or not
+  // started), or the same slot as a plain statement (pending, browse-only,
   // folder, or a refused sign-in with its inline way back).
   const disclosure = footer.match(
     /<details class="workspace-connection">(.*?)<\/details>/s,
@@ -699,17 +700,26 @@ function connectionMarkup(html: string) {
   expect(html).not.toContain('class="banner-notice recovery-notice"');
   return { html, top, footer, details, summary, tag };
 }
-/** A ready connection: its dot and the latency figure or its measuring label,
- * nothing stated, nothing to open, nothing to click. */
+/** A quiet connection: ready, or a service stopped or not started. Its dot
+ * and the latency figure or its measuring label, nothing stated, nothing to
+ * open, nothing to click. `dot` is the ready item's `ok`, or empty for a
+ * positive stop, which never claims ok or error. */
 function expectReady(
   view: ReturnType<typeof connectionMarkup>,
   placeholder: string,
   ariaLabel: string,
+  dot = "ok",
 ) {
   expect(view.details).toBeUndefined();
-  expect(view.tag).toContain(`aria-label="${ariaLabel}"`);
+  expect(view.tag).toMatch(
+    new RegExp(
+      `^<div class="workspace-connection" role="group" aria-label="${ariaLabel}">$`,
+    ),
+  );
   expect(view.summary).toMatch(
-    /^<span class="status-item status-conn" title="[^"]*"><span class="status-dot ok" aria-hidden="true"><\/span><span class="bar-item-text" role="status"><\/span>/,
+    new RegExp(
+      `^<span class="status-item status-conn" title="[^"]*"><span class="status-dot ${dot}" aria-hidden="true"></span><span class="bar-item-text" role="status"></span>`,
+    ),
   );
   expect(view.summary).toContain(
     `<span class="status-latency">${placeholder}</span>`,
@@ -782,27 +792,45 @@ for (const locale of ["en", "zh"] as const) {
   const zh = locale === "zh";
   const readyView = (view: ReturnType<typeof connectionMarkup>) =>
     readyItem(locale, view);
-  it.each(["stopped", "not-started"] as const)(
-    `${locale}: positive %s in the footer, folder and model picker remain usable`,
-    (status) => {
+  it.each([
+    ["stopped", "Execution stopped", "执行服务已停止"],
+    ["not-started", "Execution not started", "执行服务尚未启动"],
+  ] as const)(
+    `${locale}: positive %s in the footer is as quiet as ready; folder and model picker remain usable`,
+    (status, en, cn) => {
       observed(status);
       const view = render(locale, { project: true });
       const { html, footer, summary } = view;
-      expectStatement(
+      // A positive stop is not a problem to open or act on: like a ready
+      // connection, the item is its plain dot and the measuring label, named
+      // for assistive technology alone (never the ok or error dot).
+      expectReady(
         view,
-        status === "stopped"
-          ? zh
-            ? "执行服务已停止"
-            : "Execution stopped"
-          : zh
-            ? "执行服务尚未启动"
-            : "Execution not started",
-      );
-      // A positive stop is a statement, not a problem to open or act on.
-      expect(footer).not.toContain(
-        zh ? "可按需准备执行服务" : "Ready to prepare execution",
+        zh ? "正在测量延迟" : "Measuring latency",
+        zh ? `连接状态：${cn}` : `Connection status: ${en}`,
+        "",
       );
       expect(summary).not.toMatch(/status-dot (ok|error)/);
+      // The footer of a new conversation on this project states no service
+      // phase, no reply clock it cannot read, and no context or cache item
+      // without a value: no dash stands in for one.
+      const bar = footer.slice(0, footer.indexOf("</footer>"));
+      // Visible text only: the accessible name is the one place that states
+      // the stop.
+      const visible = bar.replaceAll(/ aria-label="[^"]*"/g, "");
+      for (const text of [
+        en,
+        cn,
+        zh
+          ? "当前无法读取会话运行状态。"
+          : "Conversation activity unavailable.",
+        "—",
+      ])
+        expect(visible, text).not.toContain(text);
+      expect(bar).not.toMatch(/status-ctx|status-cache/);
+      expect(bar).not.toContain(
+        zh ? "可按需准备执行服务" : "Ready to prepare execution",
+      );
       expect(html.match(/class="status-cwd"/g)).toHaveLength(1);
       expect(footer).toMatch(
         /class="statusbar-right".*class="status-cwd" title="\/fixture"/,

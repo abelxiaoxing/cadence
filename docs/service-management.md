@@ -119,7 +119,8 @@ Use the WebUI or a terminal outside the service instead.
 An associated owner that is not running (or whose directory is gone) has nothing to stop; one whose Stop is unconfirmed keeps its own state, and the workbench still stops.
 Project-specific `stop --workspace <path>` remains scoped to that owner.
 While the unified entry is running, a stopped associated project's ordinary/Cadence conversation history and mode remain readable; this does not start the project, restore approval or resume interrupted work.
-Its page explains that Send prepares execution and retains drafts.
+Its page stays quiet about the stopped or not-yet-started service: the status bar shows only the connection dot and latency figure, as when the project is ready, with no stopped statement on screen; the item's name for screen readers still says the service is stopped or not started.
+The explanation stays at the action points: the disabled **Rename** and **Archive** actions' tooltip reads "Rename and archive need the execution service; it starts with your next Send.", and a Send that prepares execution announces "Preparing execution for this Send…" (see [Conversation mode](conversation-mode.md)).
 Send the next message directly; a new owner connection does not clear the conversation or approve a saved plan.
 Selecting or browsing an independent running owner does not make whole-workbench Stop manage it; explicit Send preparation does.
 Direct project links, legacy task details and workflow details still require their project owner.

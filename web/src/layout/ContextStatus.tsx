@@ -15,44 +15,35 @@ const RING = 31.42;
 
 /** The open conversation's context size: tokens used, and the window and a
  * ring filled to the share in use when the model's catalog entry states a
- * window. A dash while the head read states no size or a compaction left it
- * unknown. */
+ * window. Until the head read states a size (before the first completed model
+ * response, or after a compaction left it unknown) there is no item at all. */
 export function ContextStatus({ usage }: { usage?: ContextUsage }) {
   const { t } = useT();
-  const tokens = usage?.tokens ?? null,
-    window = usage?.window ?? null;
-  const percent =
-    tokens !== null && window ? contextPercent(tokens, window) : null;
-  const text = !usage
-    ? t("Context size not read yet")
-    : tokens === null
-      ? t("Context unknown after compaction")
-      : window && percent !== null
-        ? t("Context {used} / {window} · {percent}%", {
-            used: formatTokens(tokens),
-            window: formatTokens(window),
-            percent,
-          })
-        : t("Context {used} tokens", { used: formatTokens(tokens) });
-  const tip = !usage
-    ? t("No completed model response yet, so no context size is shown.")
-    : [
-        t(
-          "Context size as of the last completed model response ({model}). Messages after that response are not counted.",
-          { model: `${usage.provider}/${usage.model}` },
+  if (!usage || usage.tokens === null) return null;
+  const tokens = usage.tokens,
+    window = usage.window;
+  const percent = window ? contextPercent(tokens, window) : null;
+  const text =
+    window && percent !== null
+      ? t("Context {used} / {window} · {percent}%", {
+          used: formatTokens(tokens),
+          window: formatTokens(window),
+          percent,
+        })
+      : t("Context {used} tokens", { used: formatTokens(tokens) });
+  const tip = [
+    t(
+      "Context size as of the last completed model response ({model}). Messages after that response are not counted.",
+      { model: `${usage.provider}/${usage.model}` },
+    ),
+    window
+      ? ""
+      : t(
+          "The model list states no context window for this model, so no percentage is shown.",
         ),
-        tokens === null
-          ? t(
-              "A compaction followed that response, so the size is unknown until the next one.",
-            )
-          : !window
-            ? t(
-                "The model list states no context window for this model, so no percentage is shown.",
-              )
-            : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
   const tone =
     percent === null
       ? ""
@@ -85,11 +76,8 @@ export function ContextStatus({ usage }: { usage?: ContextUsage }) {
     </svg>
   );
   return (
-    <span
-      className={`status-item status-ctx${tokens === null ? " is-zero" : ""}`}
-      title={`${text}. ${tip}`}
-    >
-      {tokens !== null && window ? (
+    <span className="status-item status-ctx" title={`${text}. ${tip}`}>
+      {window ? (
         // biome-ignore lint/a11y/useSemanticElements: a native <meter> cannot be drawn as the theme's ring
         <span
           className="ctx-meter"
@@ -106,20 +94,11 @@ export function ContextStatus({ usage }: { usage?: ContextUsage }) {
         ring
       )}
       <span className="bar-item-text">
-        {tokens === null ? (
+        <span className="ctx-val">{formatTokens(tokens)}</span>
+        {window && (
           <>
-            <span className="visually-hidden">{text} </span>
-            <span aria-hidden="true">—</span>
-          </>
-        ) : (
-          <>
-            <span className="ctx-val">{formatTokens(tokens)}</span>
-            {window && (
-              <>
-                <span className="status-sep">/</span>
-                <span className="ctx-max">{formatTokens(window)}</span>
-              </>
-            )}
+            <span className="status-sep">/</span>
+            <span className="ctx-max">{formatTokens(window)}</span>
           </>
         )}
       </span>

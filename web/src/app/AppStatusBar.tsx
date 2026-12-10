@@ -130,7 +130,10 @@ export function AppStatusBar({
           {activity.turns}
         </StatusItem>
       )}
+      {/* A stopped or not-started service observes no execution: its footer
+          states no reply it cannot read. */}
       {chatId &&
+        !executionStopped &&
         !(
           conversationAvailable &&
           (!activity

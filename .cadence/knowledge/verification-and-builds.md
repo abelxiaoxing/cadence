@@ -38,6 +38,7 @@ Anchors: `scripts/build-web.mjs`, `package.json`
 Kind: pitfall
 
 Why: `biome check .` (the gate's `lint` step) reports some two dozen pre-existing `noDescendingSpecificity` warnings from the stylesheets and then truncates its list ("Diagnostics not shown"), so a failing excerpt can omit the error that matters; rerun with `--max-diagnostics`, and read one file's remaining formatter diff with the dry `node_modules/.bin/biome format <file>` rather than `check --write`.
+Biome skips Markdown, so a docs-only edit is linted by `lint`'s other half: `node_modules/.bin/rumdl check <file>`.
 
 Anchors: `scripts/verify.mjs#lint`, `package.json#lint`
 

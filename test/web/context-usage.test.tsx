@@ -105,7 +105,6 @@ it("the statusbar item states tokens, the window and percentage when known, and 
   expect(known).toContain(
     'title="Context 12.3K / 200K · 6%. Context size as of the last completed model response (local/qwen). Messages after that response are not counted."',
   );
-  expect(known).not.toContain("is-zero");
   // The ring's tone follows the share in use: half, then four fifths.
   const share = (tokens: number) =>
     status({ tokens, window: 200_000, provider: "local", model: "qwen" });
@@ -134,37 +133,24 @@ it("the statusbar item states tokens, the window and percentage when known, and 
   expect(bare).not.toContain("meter");
   expect(bare).not.toContain("ctx-ring-fill");
   expect(bare).toContain("states no context window for this model");
-  // After a compaction the size is unknown: never zero, never the old figure.
-  const compacted = status({
-    tokens: null,
-    window: 200_000,
-    provider: "local",
-    model: "qwen",
-  });
-  expect(compacted).toContain("Context unknown after compaction");
-  expect(compacted).toContain('<span aria-hidden="true">—</span>');
-  expect(compacted).toContain("status-ctx is-zero");
-  expect(compacted).not.toContain("meter");
-  expect(compacted).not.toMatch(/\d+K/);
-  expect(compacted).toContain("A compaction followed that response");
-  // No observation at all is a dash that says so, not a figure.
-  const absent = status(undefined);
-  expect(absent).toContain("Context size not read yet");
-  expect(absent).toContain("status-ctx is-zero");
-  expect(absent).not.toMatch(/ctx-val|ctx-ring-fill|meter|%/);
+  // After a compaction the size is unknown: no item at all, never zero and
+  // never the old figure, until the next completed response states a size.
+  expect(
+    status({ tokens: null, window: 200_000, provider: "local", model: "qwen" }),
+  ).toBe("");
+  // No observation at all: no item either, never a dash standing in.
+  expect(status(undefined)).toBe("");
   const zh = status(
     { tokens: 12_345, window: 200_000, provider: "local", model: "qwen" },
     "zh",
   );
   expect(zh).toContain("上下文 12.3K / 200K · 6%");
   expect(zh).toContain("不包含那次回复之后的消息");
-  expect(
-    status(
-      { tokens: null, window: null, provider: "local", model: "qwen" },
-      "zh",
-    ),
-  ).toContain("压缩后上下文大小未知");
-  expect(status(undefined, "zh")).toContain("尚未读取到上下文大小");
+  for (const unknown of [
+    { tokens: null, window: null, provider: "local", model: "qwen" },
+    undefined,
+  ])
+    expect(status(unknown, "zh")).toBe("");
 });
 it("the reader carries the head read's context and drops it when the head states none", async () => {
   vi.useFakeTimers();

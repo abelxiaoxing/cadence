@@ -9,36 +9,28 @@ import { formatTokens } from "../client/context-usage";
 import { useT } from "../i18n/locale";
 
 /** The share of the open session's input tokens read from the provider's
- * prompt cache; a dash while its usage records state none. */
+ * prompt cache. Until its usage records state input tokens there is no item. */
 export function CacheStatus({ cache }: { cache?: ChatCache }) {
   const { t } = useT();
   const metrics = cache ? cacheMetrics(cache) : undefined;
   const known = metrics && metrics.totalInput > 0 ? metrics : undefined;
-  const rate = known ? `${(known.hitRate * 100).toFixed(1)}%` : "—";
-  const tone = !known
-    ? ""
-    : known.hitRate >= 0.7
-      ? " ok"
-      : known.hitRate >= 0.4
-        ? " mid"
-        : " warn";
-  const tip = known
-    ? `${t(
-        "Cache hit: {rate} · read {read} · write {write} · miss {miss} (of {input} input tokens)",
-        {
-          rate,
-          read: formatTokens(known.read),
-          write: formatTokens(known.write),
-          miss: formatTokens(known.miss),
-          input: formatTokens(known.totalInput),
-        },
-      )} ${t("Summed over every usage record of this session, across every path.")}`
-    : t("Cache hit: this session's usage records state no input tokens yet.");
+  // No records, or totals of nothing: no item, never 0% or a dash.
+  if (!known) return null;
+  const rate = `${(known.hitRate * 100).toFixed(1)}%`;
+  const tone =
+    known.hitRate >= 0.7 ? " ok" : known.hitRate >= 0.4 ? " mid" : " warn";
+  const tip = `${t(
+    "Cache hit: {rate} · read {read} · write {write} · miss {miss} (of {input} input tokens)",
+    {
+      rate,
+      read: formatTokens(known.read),
+      write: formatTokens(known.write),
+      miss: formatTokens(known.miss),
+      input: formatTokens(known.totalInput),
+    },
+  )} ${t("Summed over every usage record of this session, across every path.")}`;
   return (
-    <span
-      className={`status-item status-cache${known ? "" : " is-zero"}`}
-      title={tip}
-    >
+    <span className="status-item status-cache" title={tip}>
       <span className="bar-item-icon" aria-hidden="true">
         <FiDatabase />
       </span>

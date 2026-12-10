@@ -554,8 +554,7 @@
   background: var(--glow-05);
   color: var(--text);
 }
-.status-item.faint,
-.status-item.is-zero {
+.status-item.faint {
   color: var(--text-faint);
 }
 .status-item.warn {
@@ -1328,9 +1327,9 @@ button.status-cwd:disabled {
 .workspace-connection > summary > svg {
   flex: none;
 }
-/* The same slot without a disclosure: a ready connection is its dot and
- * latency alone; a pending, stopped, browse-only or folder phase is its one
- * statement; a refused sign-in keeps its way back inline. */
+/* The same slot without a disclosure: a ready, stopped or not-started
+ * connection is its dot and latency alone; a pending, browse-only or folder
+ * phase is its one statement; a refused sign-in keeps its way back inline. */
 .workspace-connection:not(details) {
   display: flex;
   align-items: center;

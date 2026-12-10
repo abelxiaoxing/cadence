@@ -133,7 +133,6 @@ it.each(["dark", "light"] as const)(
           ".status-item",
           hover,
           ".status-item.faint",
-          ".status-item.is-zero",
           ".status-item.working",
           ".status-item.warn",
           ".status-ctx .ctx-val",
@@ -155,7 +154,6 @@ it.each(["dark", "light"] as const)(
     }
     for (const item of [
       ".status-item",
-      ".status-item.is-zero",
       ".status-sep",
       "button.status-cwd:disabled",
     ]) {
@@ -344,6 +342,64 @@ it.each(["en", "zh"] as const)(
   },
 );
 
+it.each(["en", "zh"] as const)(
+  "%s: a new conversation on a stopped project has a quiet footer; a running one still states what it cannot read",
+  (locale) => {
+    const zh = locale === "zh";
+    const render = (executionStopped: boolean) =>
+      renderToStaticMarkup(
+        <LocaleProvider initial={locale}>
+          <AppStatusBar
+            chatKey="k"
+            taskId={null}
+            chatId="chat"
+            projectReadiness="stopped"
+            projectObserved
+            executionStopped={executionStopped}
+            independent={false}
+            observationFresh={false}
+            connecting={false}
+            conversationAvailable
+            historyActionsUnavailable=""
+            retained
+            latency={null}
+            onRefresh={() => {}}
+            activity={{
+              id: "chat",
+              turns: 0,
+              replyClock: "unavailable",
+              context: undefined,
+              cache: undefined,
+            }}
+            draftNamespace={null}
+            activeRuns={[]}
+          />
+        </LocaleProvider>,
+      );
+    const stopped = render(true);
+    // Nothing about the stopped service, no reply clock it cannot read, and
+    // no context or cache item without a value: no dash stands in for one.
+    // Only the accessible name states the stop; no visible text does.
+    const visible = stopped.replaceAll(/ aria-label="[^"]*"/g, "");
+    expect(visible).not.toMatch(
+      /Execution stopped|Execution not started|Conversation activity unavailable\.|执行服务已停止|执行服务尚未启动|当前无法读取会话运行状态|status-ctx|status-cache|—/,
+    );
+    // The connection item keeps its dot and measuring label; its accessible
+    // name alone states the stop.
+    expect(stopped).toMatch(
+      new RegExp(
+        `^<div class="workspace-connection" role="group" aria-label="${zh ? "连接状态：执行服务已停止" : "Connection status: Execution stopped"}"><span class="status-item status-conn" title="[^"]*"><span class="status-dot " aria-hidden="true"></span><span class="bar-item-text" role="status"></span><span class="status-latency">${zh ? "正在测量延迟" : "Measuring latency"}</span></span></div>`,
+      ),
+    );
+    // A running service that observes no reply states that problem.
+    const running = render(false);
+    expect(running).toContain(
+      zh ? "当前无法读取会话运行状态。" : "Conversation activity unavailable.",
+    );
+    expect(running).not.toMatch(/status-ctx|status-cache|—/);
+  },
+);
+
 it("cache metrics are shares of every input token the session's usage states", () => {
   expect(cacheMetrics({ input: 300, read: 10_000, write: 1200 })).toEqual({
     totalInput: 11_500,
@@ -356,7 +412,7 @@ it("cache metrics are shares of every input token the session's usage states", (
 });
 
 it.each(["en", "zh"] as const)(
-  "%s: the cache item states the hit share with pi's tones, and a dash without input tokens",
+  "%s: the cache item states the hit share with pi's tones, and is nothing without input tokens",
   (locale) => {
     const render = (cache?: ChatCache) =>
       renderToStaticMarkup(
@@ -371,7 +427,6 @@ it.each(["en", "zh"] as const)(
         ? "缓存命中：87.0% · 缓存读取 10K · 缓存写入 1.2K · 未命中 300（共 11.5K 输入 token） 按本会话全部用量记录累计，包含所有对话路线。"
         : "Cache hit: 87.0% · read 10K · write 1.2K · miss 300 (of 11.5K input tokens) Summed over every usage record of this session, across every path.",
     );
-    expect(hit).not.toContain("is-zero");
     expect(render({ input: 30, read: 70, write: 0 })).toContain("cache-pct ok");
     expect(render({ input: 31, read: 69, write: 0 })).toContain(
       "cache-pct mid",
@@ -382,15 +437,9 @@ it.each(["en", "zh"] as const)(
     expect(render({ input: 61, read: 39, write: 0 })).toContain(
       "cache-pct warn",
     );
-    // No totals, or totals of nothing: a dash, never 0%.
-    for (const empty of [render(), render({ input: 0, read: 0, write: 0 })]) {
-      expect(empty).toContain('<b class="cache-pct">—</b>');
-      expect(empty).toContain("status-cache is-zero");
-      expect(empty).not.toContain("%");
-      expect(empty).toContain(
-        locale === "zh" ? "还没有输入 token" : "state no input tokens yet",
-      );
-    }
+    // No records, or totals of nothing: no item at all, never 0% or a dash.
+    for (const empty of [render(), render({ input: 0, read: 0, write: 0 })])
+      expect(empty).toBe("");
   },
 );
 
@@ -592,28 +641,34 @@ it.each(["en", "zh"] as const)(
       frames?: number,
     ) => commitConnection({ ...base, ...props }, locale, frames);
 
-    // Ready (a chat or a task): the dot and the figure, or its measuring
-    // label. Nothing stated, nothing to open; a name keeps it findable.
-    for (const phase of ["chat", "task"] as const) {
-      const ready = (await item({ phase })).html;
-      expect(ready).toContain(
-        `<div class="workspace-connection" role="group" aria-label="${t("Connection status: Connected", "连接状态：已连接")}"><span class="status-item status-conn" title="`,
+    // Quiet: ready (a chat or a task), or a positive stop (the service
+    // stopped or not started). The dot and the figure, or its measuring label.
+    // Nothing stated, nothing to open; the name keeps it findable, and for a
+    // stopped service the name alone says so (never a visible statement, and
+    // never the ok or error dot).
+    for (const [phase, name, dotState] of [
+      ["chat", t("Connected", "已连接"), "ok"],
+      ["task", t("Connected", "已连接"), "ok"],
+      ["stopped", t("Execution stopped", "执行服务已停止"), ""],
+      ["not-started", t("Execution not started", "执行服务尚未启动"), ""],
+    ] as const) {
+      const quiet = (await item({ phase })).html;
+      expect(quiet).toContain(
+        `<div class="workspace-connection" role="group" aria-label="${t("Connection status: ", "连接状态：")}${name}"><span class="status-item status-conn" title="`,
       );
-      expect(ready).toContain(
-        `${dot("ok")}${statement("")}<span class="status-latency">${placeholder}</span></span></div>`,
+      expect(quiet).toContain(
+        `${dot(dotState)}${statement("")}<span class="status-latency">${placeholder}</span></span></div>`,
       );
       const sampled = (await item({ phase, latency: 23 })).html;
       expect(sampled).toContain('<span class="status-latency ok">23ms</span>');
       expect(sampled).not.toContain(placeholder);
       expect(sampled).not.toMatch(/<details|<summary|<svg|<button/);
     }
-    // Connecting, updating, stopped, not started, browse-only and folder
-    // selection: the statement alone, with no disclosure to open.
+    // Connecting, updating, browse-only and folder selection: the statement
+    // alone, with no disclosure to open.
     for (const [phase, label] of [
       ["connecting", t("Connection", "连接")],
       ["updating", t("Connection", "连接")],
-      ["stopped", t("Execution stopped", "执行服务已停止")],
-      ["not-started", t("Execution not started", "执行服务尚未启动")],
       ["independent", t("Browsing only", "仅浏览")],
       ["folder", t("Choose a working folder", "选择工作目录")],
     ] as const) {
@@ -652,6 +707,29 @@ it.each(["en", "zh"] as const)(
       expect(refresh).toHaveBeenCalledTimes(1);
       refresh.mockClear();
     }
+    // A stopped service whose project read failed is a diagnosed problem, not
+    // a quiet stop: the disclosure states the cause, says Send can prepare the
+    // service, and offers the one read retry.
+    const failedStop = await item({
+      phase: "stopped",
+      projectError: "timeout",
+    });
+    expect(failedStop.html).toMatch(
+      /^<details class="workspace-connection"><summary aria-label="[^"]*">/,
+    );
+    expect(failedStop.html).toContain(statement(t("Connection", "连接")));
+    expect(failedStop.html).toContain(
+      `<p>${t("Ready to prepare execution", "可按需准备执行服务")}</p>`,
+    );
+    expect(failedStop.html).toContain(t("Project observation: ", "项目观察："));
+    expect(failedStop.html).toContain("timeout");
+    expect(failedStop.html).not.toMatch(/status-latency|status-dot ok/);
+    expect(failedStop.html.match(/<button/g)).toHaveLength(1);
+    expect(failedStop.html).toContain(`>${t("Refresh", "刷新")}</button>`);
+    expect(refresh).not.toHaveBeenCalled();
+    failedStop.button?.();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    refresh.mockClear();
 
     // Refused: no disclosure and no latency, whichever way back.
     const storage = new Map<string, string>();

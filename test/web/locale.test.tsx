@@ -215,3 +215,26 @@ it("pre-dispatch, unknown preparation, confirmed preparation and unknown Send ha
     ),
   ).toContain("不表示工作已停止");
 });
+it("the connection item names a stopped or not-started service truthfully in both languages", () => {
+  // The quiet stopped item composes its accessible name from these keys; no
+  // visible text states the phase any more.
+  for (const [state, en, cn] of [
+    [
+      "Execution stopped",
+      "Connection status: Execution stopped",
+      "连接状态：执行服务已停止",
+    ],
+    [
+      "Execution not started",
+      "Connection status: Execution not started",
+      "连接状态：执行服务尚未启动",
+    ],
+  ] as const) {
+    expect(translate("en", "Connection status: {state}", { state })).toBe(en);
+    expect(
+      translate("zh", "Connection status: {state}", {
+        state: translate("zh", state),
+      }),
+    ).toBe(cn);
+  }
+});

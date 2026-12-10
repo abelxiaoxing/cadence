@@ -14,8 +14,10 @@ type Phase =
   | "stopped"
   | "not-started"
   | "independent";
-/** What a phase states while it is neither ready nor a diagnosed problem. The
- * ready phases (chat, task) show their dot and latency alone. */
+/** What a phase states while it is neither quiet nor a diagnosed problem. The
+ * quiet phases (chat, task, stopped, not-started) show their dot and latency
+ * alone; a stopped or not-started service keeps its statement only as the
+ * item's accessible name. */
 const statements = {
   folder: "Choose a working folder",
   connecting: "Connection",
@@ -24,6 +26,8 @@ const statements = {
   "not-started": "Execution not started",
   independent: "Browsing only",
 } as const satisfies Partial<Record<Phase, MessageKey>>;
+const isStopped = (phase: Phase): phase is "stopped" | "not-started" =>
+  phase === "stopped" || phase === "not-started";
 
 export function accessRevoked(error?: string) {
   return refusedAccess(error);
@@ -31,7 +35,10 @@ export function accessRevoked(error?: string) {
 
 /** This item occupies the same footer slot throughout a handoff. It observes
  * no service and supplies no authority to callers. Only a diagnosed problem
- * opens a disclosure; a ready, pending or refused connection is a statement. */
+ * opens a disclosure. A ready connection and a positive stop (the service
+ * stopped or not started) are equally quiet: a dot and its latency, named
+ * for assistive technology alone; a pending or refused connection is a
+ * statement. */
 export function WorkspaceConnection({
   phase,
   entryError,
@@ -98,16 +105,20 @@ export function WorkspaceConnection({
   // Read retries are silent. Only show diagnostics when deliberately opened;
   // never announce a transient failure or imply the old view is current.
   const unavailable = !!cause || readErrors.some(([, code]) => code);
-  const ready =
-    !revoked && !unavailable && (phase === "chat" || phase === "task");
+  const quiet =
+    !revoked &&
+    !unavailable &&
+    (phase === "chat" || phase === "task" || isStopped(phase));
   const label = t(
     revoked
       ? "Sign-in required"
       : unavailable
         ? "Connection"
-        : ready
-          ? "Connected"
-          : statements[phase as keyof typeof statements],
+        : isStopped(phase)
+          ? statements[phase]
+          : phase === "chat" || phase === "task"
+            ? "Connected"
+            : statements[phase],
   );
   const dot = revoked
     ? "error"
@@ -133,7 +144,7 @@ export function WorkspaceConnection({
         pending || unavailable || revoked ? undefined : latencyPlaceholder
       }
     >
-      {ready ? undefined : label}
+      {quiet ? undefined : label}
     </ConnectionStatus>
   );
   // A refusal is never a disclosure: it states itself, and either returns
@@ -144,8 +155,8 @@ export function WorkspaceConnection({
         {t("Sign in again")}
       </button>
     );
-    return ready ? (
-      // biome-ignore lint/a11y/useSemanticElements: the ready connection item, a dot and its latency, not a form fieldset
+    return quiet ? (
+      // biome-ignore lint/a11y/useSemanticElements: the quiet connection item, a dot and its latency, not a form fieldset
       <div
         className="workspace-connection"
         role="group"
