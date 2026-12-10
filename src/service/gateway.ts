@@ -110,6 +110,7 @@ import { ModelPreviewProcesses } from "./model-preview-process.ts";
 import { encoded, hash, json } from "./private-files.ts";
 import { type LiveLedger, ProcessLedger } from "./process-ledger.ts";
 import { RecoveryLog } from "./recovery-log.ts";
+import { readHostConfig, workflowConfigPath } from "./runtime.ts";
 import { healWorkbench, RegistryHealer } from "./self-heal.ts";
 import { readServerConfig } from "./server-config.ts";
 import {
@@ -759,6 +760,7 @@ export async function createGateway(
           input.stateHome,
           input.agentDir,
           hostUrl,
+          input.serverConfig,
         );
         const c = new ServiceCoordination(opened.path, input.stateHome),
           access = await waitForRegistry(c, () => c.localAccess());
@@ -802,6 +804,15 @@ export async function createGateway(
     } finally {
       if (ownsSlot) releaseProjectSlot(selected.path);
     }
+  }
+  function assertRoleSource(id: string) {
+    const project = store.projects().find((p) => p.id === id);
+    if (!project) throw new ContractError("stale");
+    const config = readHostConfig(
+      new ServiceCoordination(project.path, input.stateHome),
+    );
+    if (!config || workflowConfigPath(config) !== input.serverConfig)
+      throw new ContractError("conflict");
   }
   function isAssociated(id: string): boolean {
     return store.associatedProjects().some((project) => project.id === id);
@@ -1276,10 +1287,12 @@ export async function createGateway(
         if (route.operation === "workbenchRead" && req.method === "GET") {
           const selected = store.projects().find((p) => p.id === project.id);
           if (!selected) throw new ContractError("unavailable");
-          const retained = conversations.read(
-            selected,
-            decodeWorkbenchRead(parseWireJson(route.input ?? "null")),
+          const read = decodeWorkbenchRead(
+            parseWireJson(route.input ?? "null"),
           );
+          if (read.kind === "workflow-role-settings")
+            assertRoleSource(project.id);
+          const retained = conversations.read(selected, read);
           if (retained) {
             auth.current(caller);
             assert();
@@ -1353,6 +1366,19 @@ export async function createGateway(
           // owner preparation must use the workbench's explicit Send boundary.
           if (command.kind === "open-project")
             throw new ContractError("forbidden");
+          // A previously associated or independently restarted project may
+          // belong to a different named service. Keep history readable without
+          // using or editing the wrong .env on a new workflow.
+          if (
+            [
+              "cadence-send",
+              "cadence-approve",
+              "cadence-prepare",
+              "cadence-revalidate",
+              "workflow-role-save",
+            ].includes(command.kind)
+          )
+            assertRoleSource(project.id);
           commandBody = canonicalJson(command, LIMITS.controlBytes);
         }
         // Reading a command body can suspend across either credential's revocation.

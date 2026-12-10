@@ -49,11 +49,13 @@ import {
   decodeHostInput,
   type HostInput,
   hostEnvironment,
+  onlyRoleConfigChanged,
   preflightPi,
   readHostConfig,
   reselectable,
   StartupRefusal,
   type StartupStage,
+  workflowConfigPath,
 } from "./runtime.ts";
 import { healProject, RegistryHealer } from "./self-heal.ts";
 import { readServerConfig } from "./server-config.ts";
@@ -279,8 +281,10 @@ export async function createServiceHost(
           ? { tokenFile: input.config.tokenFile }
           : {};
   AccessMaterial.validateSource(source);
+  const reselectAccess =
+    old && reselect && !onlyRoleConfigChanged(old, input.config);
   if (old) {
-    if (reselect)
+    if (reselectAccess)
       AccessMaterial.validateReselection(c.files, c.directory, source);
     else new AccessMaterial(c.files, c.directory, source);
     // History damage is healed after the lease below, never refused here.
@@ -317,7 +321,8 @@ export async function createServiceHost(
           ? (previous) => {
               if (previous.identity !== hash(encoded(old)))
                 throw new ContractError("conflict");
-              AccessMaterial.reselect(c.files, c.directory, source);
+              if (reselectAccess)
+                AccessMaterial.reselect(c.files, c.directory, source);
               c.files.replace(
                 c.path("host-config.json"),
                 previous,
@@ -465,6 +470,7 @@ export async function createServiceHost(
           cwd: input.config.cwd,
           agentDir: input.config.agentDir,
           projectsEnabled: !input.config.http.proxy,
+          roleConfig: workflowConfigPath(input.config),
           checkEnvironment,
           hostUrl: new URL(
             sourceBuild ? "../service-host.mjs" : "./service-host.mjs",
@@ -541,6 +547,7 @@ export async function createServiceHost(
         stateHome: c.stateHome,
         agentDir: input.config.agentDir,
         tokenFile: input.config.tokenFile ?? undefined,
+        serverConfig: workflowConfigPath(input.config),
       }),
       adapters: {
         workbench: workbench ?? undefined,

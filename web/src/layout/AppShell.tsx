@@ -63,6 +63,7 @@ export function AppShell({
   onRefresh,
   onDisconnect,
   onOpenService,
+  roleSettings,
   content,
   overlay,
 }: {
@@ -84,6 +85,7 @@ export function AppShell({
   onRefresh(): void;
   onDisconnect?(): void;
   onOpenService?(): void;
+  roleSettings?: ReactNode;
   content: ReactNode;
   /** A layer covering the whole centre column. The content under it stays
    * mounted, but is inert and hidden from assistive technology until the
@@ -253,6 +255,7 @@ export function AppShell({
                   <FiMoreHorizontal aria-hidden="true" />
                 </summary>
                 <div className="more-menu-items">
+                  {roleSettings}
                   <button
                     type="button"
                     aria-label={t("Refresh status")}
@@ -453,6 +456,7 @@ export function AppShell({
               </div>
               <div className="mobile-details-section">
                 <h3>{t("Preferences")}</h3>
+                {roleSettings}
                 <div className="mobile-details-actions">
                   <button
                     type="button"

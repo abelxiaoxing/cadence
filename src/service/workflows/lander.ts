@@ -277,7 +277,11 @@ export class WorkflowLander {
     // run's locked model and runtime. A follower locked onto another would
     // be checked and judged as something it is not.
     const identity = (offerLive: Live) =>
-      canonicalJson([offerLive.execution.model, offerLive.runtime ?? null]);
+      canonicalJson([
+        offerLive.execution.model,
+        offerLive.run.roleModels ?? {},
+        offerLive.runtime ?? null,
+      ]);
     const waives = (run: WorkflowRun) =>
       (run.deviations ?? []).some((d) => d.waives.length);
     if (!live.landing.turn || waives(live.run)) return [];
@@ -321,6 +325,22 @@ export class WorkflowLander {
     if (!delivery) throw new ContractError("stale");
     const offers = this.followers(live, p);
     if (!offers.length) return;
+    const participants = [live, ...offers.map((o) => o.live)];
+    for (const member of participants) member.landing.modelLocked = true;
+    try {
+      return await this.tryJointLanding(live, cwd, p, offers, delivery);
+    } finally {
+      for (const member of participants) delete member.landing.modelLocked;
+    }
+  }
+
+  private async tryJointLanding(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    offers: Offer[],
+    delivery: NonNullable<Live["delivery"]>,
+  ): Promise<LandingOutcome | undefined> {
     const scope = this.store.scope(live, p);
     // This run's own commit on the branch's head: verified alone already
     // when the branch has not moved since.

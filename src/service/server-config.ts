@@ -23,11 +23,17 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseEnvFile } from "../../skills/_shared/load-config.mjs";
 import { ensureUserConfig } from "../install-config.ts";
 import { ContractError } from "../service-contract.ts";
-import { text } from "./contracts/core.ts";
+import { canonicalJson, text } from "./contracts/core.ts";
+import { decodeModelSelector, type ModelSelector } from "./contracts/domain.ts";
+import {
+  type RoleMap,
+  type WorkflowRole,
+  workflowRoles,
+} from "./contracts/models.ts";
 import { type FileSnapshot, PrivateFiles } from "./private-files.ts";
 
 export const DEFAULT_PORT = 17423;
@@ -93,25 +99,32 @@ function syntax(error: unknown): string {
 }
 /** The whole file in the research loader's syntax, with each Cadence key at
  * most once so that one exact line can be rewritten. */
-function settings(source: string): {
-  parts: string[];
-  port?: Setting;
-  token?: Setting;
-} {
+function settings(
+  source: string,
+  roles = false,
+): { parts: string[] } & Partial<
+  Record<"port" | "token" | WorkflowRole, Setting>
+> {
   try {
     parseEnvFile(source);
   } catch (error) {
     unusable(`${syntax(error)}, which the research skills refuse too`);
   }
   const parts = source.split(/(\r\n|\r|\n)/);
-  const found: { port?: Setting; token?: Setting } = {};
+  const found: Partial<Record<"port" | "token" | WorkflowRole, Setting>> = {};
   for (let at = 0; at < parts.length; at += 2) {
     const line = parts[at].trim();
     if (!line || line.startsWith("#")) continue;
     const separator = line.indexOf("=");
     const key = line.slice(0, separator).trim();
     const name =
-      key === PORT_KEY ? "port" : key === TOKEN_KEY ? "token" : undefined;
+      key === PORT_KEY
+        ? "port"
+        : key === TOKEN_KEY
+          ? "token"
+          : roles
+            ? workflowRoles.find((role) => key === roleKey(role))
+            : undefined;
     if (!name) continue;
     const previous = found[name];
     if (previous)
@@ -230,6 +243,86 @@ export function readServerConfig(
     const file = load(path);
     return { ...file, config: decode(file.source) };
   });
+}
+const roleKey = (role: WorkflowRole) => `CADENCE_MODEL_${role.toUpperCase()}`;
+function protectConfigToken(
+  selector: ModelSelector,
+  token: Setting | undefined,
+) {
+  if (
+    token?.value &&
+    [selector.provider, selector.model].some((id) => id.includes(token.value))
+  )
+    throw new ContractError("forbidden");
+}
+function roleFile(path: string) {
+  // A native project needn't have installed a server. An absent file means
+  // inheritance; a dangling link or an unreadable file does not.
+  if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
+  const file = load(path);
+  const lines = settings(file.source, true);
+  const values: RoleMap<ModelSelector> = {};
+  for (const role of workflowRoles) {
+    const line = lines[role];
+    if (!line) continue;
+    try {
+      const selector = decodeModelSelector(JSON.parse(line.value));
+      // A workbench-created owner has a different access token. Even there,
+      // never disclose this file's token through a hand-edited model name.
+      protectConfigToken(selector, lines.token);
+      values[role] = selector;
+    } catch {
+      unusable(`has an invalid ${roleKey(role)} selector on line ${line.line}`);
+    }
+  }
+  return { file, lines, values };
+}
+export function readRoleSettings(path: string): RoleMap<ModelSelector> {
+  return refusing(path, () => roleFile(path)?.values ?? {});
+}
+/** Compare the observed role (not a public digest of the secret-bearing file),
+ * then replace against the exact private snapshot. Never serialize other keys. */
+export function writeRoleSetting(
+  path: string,
+  role: WorkflowRole,
+  expected: ModelSelector | null,
+  choice: ModelSelector | null,
+): void {
+  const current = refusing(path, () => roleFile(path));
+  if (canonicalJson(current?.values[role] ?? null) !== canonicalJson(expected))
+    throw new ContractError("stale");
+  if (choice) protectConfigToken(choice, current?.lines.token);
+  const line = choice
+    ? `${roleKey(role)}=${canonicalJson(decodeModelSelector(choice))}`
+    : null;
+  if (!current) {
+    if (!line) return;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const dir = realpathSync(dirname(path));
+    new PrivateFiles(dir, false).create(
+      join(dir, basename(path)),
+      `${line}\n`,
+      CONFIG_BYTES,
+    );
+    return;
+  }
+  const { file, lines } = current;
+  const entry = lines[role];
+  let source: string;
+  if (entry) {
+    if (line) lines.parts[entry.at] = line;
+    else lines.parts.splice(entry.at, 2);
+    source = lines.parts.join("");
+  } else {
+    if (!line) return;
+    const eol = file.source.match(/\r\n|\r|\n/u)?.[0] ?? "\n";
+    source =
+      file.source +
+      (file.source && !/[\r\n]$/u.test(file.source) ? eol : "") +
+      line +
+      eol;
+  }
+  file.files.replace(file.real, file.snapshot, source, CONFIG_BYTES);
 }
 /** The same file with only the token line's value replaced; every other byte,
  * line ending and the port (perhaps edited for the next start) stay. */

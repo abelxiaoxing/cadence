@@ -529,6 +529,21 @@ const snapshot = (root: string) =>
       readFileSync(join(e.parentPath, e.name), "utf8"),
     ]);
 
+it("a coordinator cannot change a run model or save workflow defaults through its worker tool bridge", async () => {
+  const f = fixture();
+  const turn = f.send(randomUUID(), "enter", "/cadence");
+  for (const name of ["workflow-role-change", "workflow-role-save"])
+    await expect(
+      f.tool(turn, name, {
+        role: "review",
+        runId: randomUUID(),
+        confirmed: true,
+        choice: null,
+      }),
+    ).rejects.toThrow("invalid");
+  expect(f.runs.size).toBe(0);
+});
+
 it("one unusable control record degrades only its conversation and is never repaired", async () => {
   const f = fixture();
   const good = randomUUID();

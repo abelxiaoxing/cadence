@@ -35,10 +35,14 @@ import {
   decodeExecutionContext,
   decodeModelCatalog,
   decodeModelChoiceState,
+  decodeRoleMap,
   decodeSessionId,
   type ExecutionContext,
   type ModelCatalog,
   type ModelChoiceState,
+  type RoleMap,
+  type WorkflowRole,
+  workflowRoles,
 } from "./models.ts";
 import {
   decodeWorkflowProposal,
@@ -287,6 +291,7 @@ export type WorkbenchRead =
     }
   | { kind: "cadence-conversation"; id: string }
   | { kind: "workflow-active" }
+  | { kind: "workflow-role-settings" }
   | { kind: "workflow-history"; after: string | null; scan?: string }
   | { kind: "workflow-detail"; id: string; stepId: string }
   | { kind: "workflow-transcript"; id: string; stepId: string }
@@ -440,6 +445,24 @@ export type WorkbenchCommand =
       proposalId: string;
       digest: string;
       grant: string;
+    }
+  | {
+      kind: "workflow-role-save";
+      commandId: string;
+      epoch: string;
+      role: WorkflowRole;
+      expected: ModelSelector | null;
+      choice: ModelSelector | null;
+    }
+  | {
+      kind: "workflow-role-change";
+      commandId: string;
+      epoch: string;
+      role: WorkflowRole;
+      runId: string;
+      revision: number;
+      confirmed: true;
+      choice: ModelSelector | null;
     }
   | { kind: "workflow-cancel"; commandId: string; epoch: string; runId: string }
   | {
@@ -890,6 +913,11 @@ export type WorkbenchResult =
       /** Where the next part starts; null after the last one. */
       next: number | null;
     }
+  | {
+      kind: "workflow-role-settings";
+      epoch: string;
+      roles: RoleMap<ModelSelector>;
+    }
   | { kind: "projects"; entries: { path: string; current: boolean }[] }
   | { kind: "accepted"; commandId: string }
   | { kind: "project"; commandId: string; path: string; link: string };
@@ -986,6 +1014,7 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
         ...(continued ? { scan: decodeId(o.scan) } : {}),
       };
     }
+    case "workflow-role-settings":
     case "workflow-active":
       closed(v, ["kind"]);
       return { kind };
@@ -1091,6 +1120,38 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       location: decodeConversationLocation(o.location),
       expected: decodeChoiceVersion(o.expected),
       choice: decodeModelSelector(o.choice),
+    };
+  }
+  if (kind === "workflow-role-save" || kind === "workflow-role-change") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "epoch",
+      "role",
+      "choice",
+      ...(kind === "workflow-role-save"
+        ? ["expected"]
+        : ["runId", "revision", "confirmed"]),
+    ]);
+    const common = {
+      commandId: decodeId(o.commandId),
+      epoch: decodeId(o.epoch),
+      role: oneOf(o.role, workflowRoles),
+      choice: nullable(o.choice, decodeModelSelector),
+    };
+    if (kind === "workflow-role-save")
+      return {
+        ...common,
+        kind,
+        expected: nullable(o.expected, decodeModelSelector),
+      };
+    if (o.confirmed !== true) throw new ContractError("forbidden");
+    return {
+      ...common,
+      kind,
+      runId: decodeId(o.runId),
+      revision: integer(o.revision, 0),
+      confirmed: true,
     };
   }
   if (kind === "restore-model" || kind === "workflow-cancel") {
@@ -1712,6 +1773,14 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
       mimeType: oneOf(o.mimeType, IMAGE_TYPES),
       data: text(o.data, IMAGE_LIMITS.chunkChars, true),
       next: nullable(o.next, (n) => integer(n, 0)),
+    };
+  }
+  if (k === "workflow-role-settings") {
+    const o = closed(v, ["kind", "epoch", "roles"]);
+    return {
+      kind: k,
+      epoch: decodeId(o.epoch),
+      roles: decodeRoleMap(o.roles, decodeModelSelector),
     };
   }
   if (k === "conversation-context") {

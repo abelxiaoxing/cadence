@@ -30,6 +30,7 @@ import {
   text,
 } from "../contracts/core.ts";
 import type { ChoiceVersion } from "../contracts/models.ts";
+import { modelLabel } from "../contracts/models.ts";
 import type { ChatTurn } from "../contracts/workbench.ts";
 import {
   clipUnits,
@@ -85,6 +86,7 @@ import {
 } from "../workflow-result.ts";
 import { checkTimingKey } from "../workflow-triage.ts";
 import type { WorkflowResearch } from "./research.ts";
+import { selector, workerModel } from "./role-models.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   describeError,
@@ -139,6 +141,7 @@ export class WorkflowRunner {
     kind: WorkflowStep["kind"],
     childRunId?: string,
     timed = false,
+    model?: WorkflowStep["model"],
   ): WorkflowStep {
     // Leave space for the new worker's timing, runtime and final preview before
     // its next save. Both count and encoded bytes are view bounds, not quotas.
@@ -173,6 +176,7 @@ export class WorkflowRunner {
     const s: WorkflowStep = {
       id: `${clipUnits(id, STEP_UNITS)}-${randomUUID()}`,
       ...(childRunId ? { childRunId } : {}),
+      ...(model ? { model } : {}),
       kind,
       ...(childRunId || timed
         ? {
@@ -265,6 +269,7 @@ export class WorkflowRunner {
       this.store.path(live.run.id, `results/${hash(s.id)}.json`),
       {
         stepId: s.id,
+        ...(s.model ? { model: s.model } : {}),
         result,
         ...(operation
           ? {
@@ -364,13 +369,12 @@ export class WorkflowRunner {
     review?: ReviewVerdict | null;
   }> {
     this.store.assertRunning(live);
-    const model = live.execution.model;
     if (
-      !model ||
+      kind === "check" ||
+      kind === "git" ||
       canonicalJson(version) !== canonicalJson(live.execution.version)
     )
       throw new ContractError("stale");
-    this.store.o.models.assertCurrent(model);
     if (cwd !== this.store.cwd) await live.delivery?.assertTip(cwd);
     const runCwd = this.store.executionCwd(live, cwd);
     const temporary = live.environment?.forWorkspace(cwd);
@@ -428,6 +432,12 @@ export class WorkflowRunner {
       live.routing.routed ??= new Set();
       for (const label of knowledge.routed) live.routing.routed.add(label);
     }
+    // The worker starts preparing here. No await separates model capture, its
+    // step identity and auth preparation; an in-flight worker never changes.
+    this.store.assertRunning(live);
+    const model = workerModel(this.store, live, kind);
+    const explicitlyBound = !!live.run.roleModels?.[kind];
+    const attribution = `${kind}: ${modelLabel(model)}`;
     const request = decodeWorkerPublicRequest({
       protocol: 2,
       taskId: live.run.id,
@@ -471,7 +481,14 @@ export class WorkflowRunner {
       prompt: text(prompt, 32768, true),
       handoff: { graphRevision: 1, inputs: [] },
     });
-    const step = this.step(live, stepLabel ?? id, kind, childRunId);
+    const step = this.step(
+      live,
+      stepLabel ?? id,
+      kind,
+      childRunId,
+      false,
+      selector(model),
+    );
     onStep?.(step);
     const current = () => {
       try {
@@ -524,8 +541,11 @@ export class WorkflowRunner {
     });
     try {
       const prepared = await auth.result;
-      if (prepared.status !== "prepared" || !current())
-        throw new ContractError("auth-unavailable");
+      if (!current()) throw new ContractError("stale");
+      if (prepared.status !== "prepared")
+        throw new Error(
+          `${attribution}: ${prepared.error?.code ?? "auth-unavailable"}`,
+        );
       if (step.timing) {
         step.timing.preparedAt = Date.now();
         this.store.save(live);
@@ -793,13 +813,15 @@ export class WorkflowRunner {
         undefined,
         kind === "review" ? review : undefined,
       );
+      if (refused && explicitlyBound)
+        throw new Error(`${attribution}: ${refused}`);
       if (planningFailure)
         throw new WorkflowFailure("failed", planningFailure, step.id);
       if (refused)
         throw new ModelRequestFailure(
           completed,
           step,
-          `${refused}\nPartial work is preserved.`,
+          `${attribution}: ${refused}\nPartial work is preserved.`,
         );
       return {
         result: completed,
@@ -1607,6 +1629,7 @@ export class WorkflowRunner {
         "stepId",
         "result",
         ...(Object.hasOwn(raw ?? {}, "operation") ? ["operation"] : []),
+        ...(Object.hasOwn(raw ?? {}, "model") ? ["model"] : []),
       ]);
       if (record.stepId !== step.id)
         throw new ContractError("corrupt-selected");

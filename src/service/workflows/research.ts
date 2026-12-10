@@ -9,6 +9,10 @@ import {
   parseWireJson,
   text,
 } from "../contracts/core.ts";
+import {
+  decodeModelSelector,
+  type ModelSelector,
+} from "../contracts/domain.ts";
 import type { ChoiceVersion } from "../contracts/models.ts";
 import {
   investigationId,
@@ -61,6 +65,7 @@ interface ResearchRunnerPort {
 export const MAX_PARALLEL_RESEARCH = 4;
 
 interface Observation {
+  model?: ModelSelector;
   run: string;
   step: string;
   commit: string | null;
@@ -233,7 +238,7 @@ export class WorkflowResearch {
       const stored = parseWireJson(
         result.bytes.toString("utf8"),
         RECORD_BYTES,
-      ) as { result?: { text?: unknown } };
+      ) as { model?: unknown; result?: { text?: unknown } };
       const answer = diagnosticText(
         typeof stored.result?.text === "string"
           ? stored.result.text.trim()
@@ -243,6 +248,9 @@ export class WorkflowResearch {
       );
       if (!answer.trim()) return null;
       return {
+        ...(stored.model === undefined
+          ? {}
+          : { model: decodeModelSelector(stored.model) }),
         run: decodeId(record.run),
         step: text(record.step, 160, true),
         question: diagnosticText(
@@ -402,6 +410,7 @@ export class WorkflowResearch {
           output: "",
           text: `Reused recorded investigation ${known.id} of ${new Date(known.record.at).toISOString().slice(0, 10)}: the question is the same and the files it cites have not changed.\n${known.record.answer}`,
         };
+        if (known.record.model) step.model = known.record.model;
         runner.finishStep(live, step, result);
         answer = { result, step };
       } else

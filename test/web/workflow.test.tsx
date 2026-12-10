@@ -123,6 +123,47 @@ function client(
   });
   return { api, commands };
 }
+it("the agreement shows every purpose independently, including inherited and adjusted thinking levels", () => {
+  const proposal = state().proposal!;
+  proposal.display = {
+    model: "pi/chat · openai-responses · low",
+    branch: "main",
+    baseCommit: "",
+  };
+  const requested = {
+    provider: "pi",
+    model: "critic",
+    api: "openai-responses",
+    thinking: "max",
+  } as const;
+  proposal.roleModels = {
+    review: {
+      requested,
+      selected: {
+        ...requested,
+        thinking: "high",
+        sourceSelectionId: randomUUID(),
+      },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <PlanCard proposal={proposal} canApprove onApprove={() => {}} />,
+  );
+  expect(html).toContain(
+    "pi/critic · openai-responses · high (Requested thinking: max)",
+  );
+  for (const role of [
+    "research",
+    "planning",
+    "implementation",
+    "knowledge",
+    "diagnosis",
+  ])
+    expect(html).toContain(
+      `<dt>${role}</dt><dd>Conversation model: pi/chat · openai-responses · low</dd>`,
+    );
+});
+
 it("one explicit approval prepares and submits the exact displayed revision, persisting identity before submission", async () => {
   const s = state();
   let attempted = "";

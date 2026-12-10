@@ -13,11 +13,18 @@ import {
   text,
   utf8Bytes,
 } from "./core.ts";
+import { decodeModelSelector, type ModelSelector } from "./domain.ts";
 import {
   type ChoiceVersion,
   decodeChoiceVersion,
   decodeExecutionContext,
+  decodeRoleBinding,
+  decodeRoleMap,
   type ExecutionContext,
+  type RoleBinding,
+  type RoleMap,
+  type WorkflowRole,
+  workflowRoles,
 } from "./models.ts";
 
 export const CURRENT_WORKFLOW_PLAN_VERSION = 5 as const;
@@ -266,6 +273,7 @@ export interface DeliveryObservation {
   cleanup: { status: "pending" | "removed" | "retained"; reason: string };
 }
 export interface WorkflowProposal {
+  roleModels?: RoleMap<RoleBinding>;
   /** Immutable prior binding of the same plan; never inherited execution consent. */
   revalidatedFrom?: string;
   delivery?: DeliveryPlacement;
@@ -311,6 +319,7 @@ export interface WorkflowDiagnostics {
   };
 }
 export interface WorkflowStep {
+  model?: ModelSelector;
   timing?: WorkflowTiming;
   runtime?: { sdkVersion: string; workerHash: string };
   id: string;
@@ -372,7 +381,42 @@ export interface WorkflowTaskState {
    * superseded it); absent for one that stands as the agreement wrote it. */
   revision?: number;
 }
+export const MAX_ROLE_CHANGES = 48;
+export interface RoleChange {
+  commandId: string;
+  at: number;
+  attachmentId: string;
+  accessGeneration: number;
+  role: WorkflowRole;
+  from: ModelSelector;
+  to: ModelSelector;
+  inherited: boolean;
+}
+function decodeRoleChange(v: unknown): RoleChange {
+  const o = closed(v, [
+    "at",
+    "attachmentId",
+    "accessGeneration",
+    "commandId",
+    "role",
+    "from",
+    "to",
+    "inherited",
+  ]);
+  return {
+    at: integer(o.at, 0),
+    attachmentId: decodeId(o.attachmentId),
+    commandId: decodeId(o.commandId),
+    accessGeneration: integer(o.accessGeneration, 1),
+    role: oneOf(o.role, workflowRoles),
+    from: decodeModelSelector(o.from),
+    to: decodeModelSelector(o.to),
+    inherited: bool(o.inherited),
+  };
+}
 export interface WorkflowRun {
+  roleModels?: RoleMap<RoleBinding>;
+  modelChanges?: RoleChange[];
   /** New runs retain older step pages separately; this is a view offset, not eviction. */
   stepsBefore?: number;
   revision?: number;
@@ -1873,9 +1917,13 @@ export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
     ...(Object.hasOwn(v ?? {}, "checkoutRoot") ? ["checkoutRoot"] : []),
     ...(Object.hasOwn(v ?? {}, "delivery") ? ["delivery"] : []),
     ...(Object.hasOwn(v ?? {}, "revalidatedFrom") ? ["revalidatedFrom"] : []),
+    ...(Object.hasOwn(v ?? {}, "roleModels") ? ["roleModels"] : []),
     ...(modern ? ["display"] : []),
   ]);
   return {
+    ...(o.roleModels === undefined
+      ? {}
+      : { roleModels: decodeRoleMap(o.roleModels, decodeRoleBinding) }),
     ...(o.revalidatedFrom === undefined
       ? {}
       : { revalidatedFrom: decodeId(o.revalidatedFrom) }),
@@ -1980,6 +2028,8 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     "mergedCommit",
     "humanReviewed",
     ...(Object.hasOwn(v ?? {}, "stepsBefore") ? ["stepsBefore"] : []),
+    ...(Object.hasOwn(v ?? {}, "roleModels") ? ["roleModels"] : []),
+    ...(Object.hasOwn(v ?? {}, "modelChanges") ? ["modelChanges"] : []),
     ...(Object.hasOwn(v ?? {}, "revision") ? ["revision"] : []),
     ...(Object.hasOwn(v ?? {}, "scope") ? ["scope"] : []),
     ...(Object.hasOwn(v ?? {}, "deviations") ? ["deviations"] : []),
@@ -2014,6 +2064,18 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
               ),
             };
           })(),
+        }),
+    ...(o.roleModels === undefined
+      ? {}
+      : { roleModels: decodeRoleMap(o.roleModels, decodeRoleBinding) }),
+    ...(o.modelChanges === undefined
+      ? {}
+      : {
+          modelChanges: list(
+            o.modelChanges,
+            MAX_ROLE_CHANGES,
+            decodeRoleChange,
+          ),
         }),
     ...(o.stepsBefore === undefined
       ? {}
@@ -2111,6 +2173,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         ...(Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []),
         ...(linked ? ["childRunId"] : []),
         ...(Object.hasOwn(v ?? {}, "investigation") ? ["investigation"] : []),
+        ...(Object.hasOwn(v ?? {}, "model") ? ["model"] : []),
       ]);
       if (
         s.investigation !== undefined &&
@@ -2118,6 +2181,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
       )
         throw new ContractError("invalid");
       return {
+        ...(s.model === undefined
+          ? {}
+          : { model: decodeModelSelector(s.model) }),
         ...(s.timing === undefined
           ? {}
           : { timing: decodeWorkflowTiming(s.timing) }),

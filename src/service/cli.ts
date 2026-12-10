@@ -1127,6 +1127,7 @@ export async function openProjectDirectory(
   stateHome: string,
   agentDir: string,
   hostUrl: URL,
+  roleConfig?: string,
 ): Promise<{ path: string; link: string }> {
   if (privateWorkspace(workspace, stateHome))
     throw new ContractError("forbidden");
@@ -1153,6 +1154,7 @@ export async function openProjectDirectory(
     workspace,
     stateHome,
     ...(!kept ? { port: 0, agentDir } : {}),
+    roleConfig,
   };
   const result = await startService(options, false, hostUrl);
   if (

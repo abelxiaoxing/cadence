@@ -20,6 +20,62 @@ import {
   thinkingLevels,
 } from "./domain.ts";
 
+export const workflowRoles = [
+  "research",
+  "planning",
+  "implementation",
+  "knowledge",
+  "diagnosis",
+  "review",
+] as const;
+export type WorkflowRole = (typeof workflowRoles)[number];
+export type RoleMap<T> = Partial<Record<WorkflowRole, T>>;
+export function decodeRoleMap<T>(
+  value: unknown,
+  decode: (v: unknown) => T,
+): RoleMap<T> {
+  const keys = workflowRoles.filter((role) => Object.hasOwn(value ?? {}, role));
+  const o = closed(value, keys);
+  return Object.fromEntries(keys.map((role) => [role, decode(o[role])]));
+}
+/** An explicitly configured selector and the exact Pi source approved for it.
+ * Null means unavailable, not inheritance. Only an absent role inherits. */
+export interface RoleBinding {
+  requested: ModelSelector;
+  selected: ModelSelection | null;
+}
+export function decodeRoleBinding(v: unknown): RoleBinding {
+  const o = closed(v, ["requested", "selected"]);
+  return {
+    requested: decodeModelSelector(o.requested),
+    selected: nullable(o.selected, decodeModelSelection),
+  };
+}
+export function modelLabel(m: ModelSelector): string {
+  return `${m.provider}/${m.model} · ${m.api} · ${m.thinking}`;
+}
+export function readableRoleModels(
+  roles: RoleMap<RoleBinding> | undefined,
+  inherited: string,
+): string {
+  return workflowRoles
+    .map((role) => `${role}: ${roleLabel(roles?.[role], inherited)}`)
+    .join("\n");
+}
+export function roleLabel(
+  binding: RoleBinding | undefined,
+  inherited: string,
+): string {
+  if (!binding) return `Conversation model: ${inherited}`;
+  if (!binding.selected) return `Unavailable: ${modelLabel(binding.requested)}`;
+  return (
+    modelLabel(binding.selected) +
+    (binding.selected.thinking !== binding.requested.thinking
+      ? ` (requested ${binding.requested.thinking})`
+      : "")
+  );
+}
+
 /** A conversation's identity: the Pi session id shared with the terminal. */
 export function decodeSessionId(v: unknown): string {
   const s = text(v, 128, true);
@@ -193,7 +249,7 @@ export function nearestSelectableThinkingLevel(
     selectable: boolean;
   }[],
   wanted: string,
-): string | null {
+): ModelSelector["thinking"] | null {
   const at = (level: ModelSelection["thinking"]) =>
     thinkingLevels.indexOf(level);
   const wantedAt = at(wanted as ModelSelection["thinking"]);

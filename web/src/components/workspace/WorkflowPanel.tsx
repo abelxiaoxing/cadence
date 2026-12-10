@@ -10,6 +10,7 @@ import {
   FiX,
   FiXCircle,
 } from "react-icons/fi";
+import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import {
   CURRENT_WORKFLOW_PLAN_VERSION,
   type DeliveryArtifact,
@@ -42,6 +43,7 @@ import { Markdown } from "../rich/Markdown";
 import type { WorkflowAgent } from "./AgentDock";
 import { HalfRingSpinner } from "./ChatSteps";
 import { RetainedStepResult } from "./RetainedStepResult";
+import { RoleEditor, RoleSummary } from "./WorkflowRoleModels";
 import "./plan-proposal.css";
 
 export type CanCancelWorkflow = (run: WorkflowRun) => boolean;
@@ -714,6 +716,7 @@ function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
       {display && (
         <>
           <p>{t("Model: {model}", { model: display.model })}</p>
+          <RoleSummary roles={proposal.roleModels} inherited={display.model} />
           {(display.branch || display.baseCommit) && (
             <p>
               <code>
@@ -950,11 +953,13 @@ export function PlanCard({
           <h4>{t("Selected results and conditions")}</h4>
           <ul className="plan-outcomes">
             {plan.outcomes.map(({ result, conditions, choices }, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: ordered rows of one immutable agreement; text may repeat
               <li key={i}>
                 {result}
                 {choices?.length ? (
                   <ul>
                     {choices.map((choice, j) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: immutable ordered choices may repeat
                       <li key={j}>{choice}</li>
                     ))}
                   </ul>
@@ -962,6 +967,7 @@ export function PlanCard({
                 {conditions.length > 0 && (
                   <ul>
                     {conditions.map((line, j) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: immutable ordered conditions may repeat
                       <li key={j}>{line}</li>
                     ))}
                   </ul>
@@ -1190,6 +1196,26 @@ function WorkflowCardView({
             : t("No model")}
         </p>
       )}
+      {run?.execution?.model && (
+        <details>
+          <summary>{t("Workflow role models")}</summary>
+          <RoleSummary
+            roles={run.roleModels}
+            inherited={modelLabel(run.execution.model)}
+          />
+        </details>
+      )}
+      {run?.modelChanges?.map((c) => (
+        <p key={c.commandId}>
+          {new Date(c.at).toLocaleString()} · {c.attachmentId} ·{" "}
+          {t("Workflow role")}: {c.role} · {modelLabel(c.from)} →{" "}
+          {modelLabel(c.to)}
+          {c.inherited ? ` (${t("Use the conversation model")})` : ""}
+        </p>
+      ))}
+      {active && canCancelWorkflow?.(run) && (
+        <RoleEditor client={client} run={run} refresh={page.refresh} />
+      )}
       {run?.notice && <p>{run.notice}</p>}
       {run && shown && (
         <AssignmentBoard
@@ -1400,7 +1426,7 @@ export function WorkflowStepSummary({
   const { t, tx } = useT();
   return (
     <>
-      {`${tx(step.kind)} · ${workflowAgentLabel(step.id)} · `}
+      {`${tx(step.kind)} · ${workflowAgentLabel(step.id)} · ${step.model ? `${modelLabel(step.model)} · ` : ""}`}
       <span className={`workflow-status ${step.status}`}>
         {tx(step.status)}
       </span>

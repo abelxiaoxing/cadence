@@ -37,6 +37,15 @@ export interface HostConfig {
   /** `config`: CADENCE_TOKEN of the `.env` at `tokenFile`. */
   tokenSource: "generated" | "environment" | "file" | "config";
   tokenFile: string | null;
+  /** Workbench-created project owners share this .env, not its endpoint or token. */
+  roleConfig?: string;
+}
+export function workflowConfigPath(config: HostConfig): string {
+  return (
+    (config.tokenSource === "config" ? config.tokenFile : null) ??
+    config.roleConfig ??
+    join(config.agentDir, "cadence", ".env")
+  );
 }
 export interface StartOptions {
   workspace: string;
@@ -48,6 +57,7 @@ export interface StartOptions {
   tokenFile?: string;
   /** The `.env` whose CADENCE_PORT and CADENCE_TOKEN select the endpoint and token. */
   serverConfig?: string;
+  roleConfig?: string;
 }
 export interface HostInput {
   workspace: string;
@@ -68,6 +78,7 @@ export function decodeHostConfig(value: unknown): HostConfig {
     "agentDir",
     "tokenSource",
     "tokenFile",
+    ...(Object.hasOwn(value ?? {}, "roleConfig") ? ["roleConfig"] : []),
   ]);
   const tokenSource = oneOf(o.tokenSource, [
     "generated",
@@ -85,7 +96,24 @@ export function decodeHostConfig(value: unknown): HostConfig {
     agentDir: absolute(o.agentDir),
     tokenSource,
     tokenFile,
+    ...(o.roleConfig === undefined
+      ? {}
+      : { roleConfig: absolute(o.roleConfig) }),
   };
+}
+/** A workbench may select its shared role file on opening a stopped project,
+ * without changing any existing endpoint, access source or Pi settings. */
+export function onlyRoleConfigChanged(
+  old: HostConfig,
+  next: HostConfig,
+): boolean {
+  const { roleConfig: _old, ...before } = old,
+    { roleConfig, ...after } = next;
+  return (
+    !!roleConfig &&
+    next.tokenSource !== "config" &&
+    encoded(before) === encoded(after)
+  );
 }
 /** A stopped workspace may switch only its port and token source, and only to
  * the server configuration; any other selected difference stays a conflict. */
@@ -97,7 +125,10 @@ export function reselectable(old: HostConfig, next: HostConfig): boolean {
       tokenSource: null,
       tokenFile: null,
     });
-  return next.tokenSource === "config" && kept(old) === kept(next);
+  return (
+    onlyRoleConfigChanged(old, next) ||
+    (next.tokenSource === "config" && kept(old) === kept(next))
+  );
 }
 export function readHostConfig(c: ServiceCoordination): HostConfig | undefined {
   const owner = c.configuration();
@@ -186,6 +217,9 @@ export function selectStart(
         proxy: null,
       },
       agentDir: resolve(options.agentDir ?? defaultAgentDir(ambient)),
+      ...(options.roleConfig
+        ? { roleConfig: resolve(options.roleConfig) }
+        : {}),
       tokenSource: options.tokenFile
         ? "file"
         : env
@@ -202,7 +236,12 @@ export function selectStart(
       : old?.tokenSource === "config"
         ? old.tokenFile
         : null;
-  let selected = base;
+  let selected =
+    options.roleConfig &&
+    !server &&
+    resolve(options.roleConfig) !== workflowConfigPath(base)
+      ? decodeHostConfig({ ...base, roleConfig: resolve(options.roleConfig) })
+      : base;
   if (server) {
     if (options.tokenFile !== undefined) throw new ContractError("conflict");
     const { port } = readServerConfig(server).config;
@@ -215,6 +254,8 @@ export function selectStart(
   }
   if (
     (fromFile && encoded(fromFile) !== encoded(selected)) ||
+    (options.roleConfig !== undefined &&
+      resolve(options.roleConfig) !== workflowConfigPath(selected)) ||
     (options.port !== undefined && options.port !== selected.http.port) ||
     (options.host !== undefined && options.host !== selected.http.host) ||
     (options.agentDir !== undefined &&

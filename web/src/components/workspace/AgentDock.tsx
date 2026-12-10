@@ -2,6 +2,8 @@
  * MIT (c) 2026 xing-shuyin. This observer never launches or cancels an agent. */
 import { useState } from "react";
 import { FiChevronDown, FiCpu } from "react-icons/fi";
+/** One workflow subagent (a step with a child run) opened in the main area. */
+import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import type {
   WorkflowRun,
   WorkflowStep,
@@ -14,8 +16,6 @@ import {
   workflowAgentLabel,
 } from "../../navigation/workflow-assignments";
 import type { RunProjection } from "../../types";
-
-/** One workflow subagent (a step with a child run) opened in the main area. */
 export interface WorkflowAgent {
   runId: string;
   stepId: string | null;
@@ -77,7 +77,7 @@ export function WorkflowAgentGroup({
           >
             <span className={`agent-dot ${step.status}`} />
             <span className="agent-dock-label">
-              <strong>{`${tx(step.kind)} · ${label}`}</strong>
+              <strong>{`${tx(step.kind)} · ${label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`}</strong>
               {task && (
                 <small>
                   {t("Assignment: {state}", { state: tx(task.state) })}

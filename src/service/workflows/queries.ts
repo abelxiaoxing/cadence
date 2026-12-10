@@ -16,7 +16,7 @@ import {
   decodeId,
   parseWireJson,
 } from "../contracts/core.ts";
-import type { ChoiceVersion } from "../contracts/models.ts";
+import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
 import {
   decodeChatTurn,
   type WorkbenchResult,
@@ -56,6 +56,7 @@ import {
 import { workflowResultDetail } from "../workflow-result.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowResearch } from "./research.ts";
+import { bindRoles, roleSettings } from "./role-models.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   clipBytes,
@@ -67,6 +68,16 @@ import {
   UnacceptedWorkflowCommand,
 } from "./types.ts";
 
+function proposalDigest(
+  plan: WorkflowPlan,
+  delivery: WorkflowProposal["delivery"],
+  roles: WorkflowProposal["roleModels"],
+) {
+  const agreement = delivery ? { plan, delivery } : plan;
+  return hash(
+    canonicalJson(roles ? { agreement, roleModels: roles } : agreement),
+  );
+}
 export interface WorkflowCommandOptions {
   definite?: boolean;
   /** Owner-only: a design's first prepare has no deadline yet (null).
@@ -82,6 +93,7 @@ interface Grant {
   digest: string;
   expiresAt: number;
   design: boolean;
+  binding: string;
 }
 function expired(grant: Grant, now: number): boolean {
   return grant.design ? now >= grant.expiresAt : now > grant.expiresAt;
@@ -155,13 +167,7 @@ export class WorkflowQueries {
       throw new ContractError("stale");
     if (
       previous.digest !==
-        hash(
-          canonicalJson(
-            previous.delivery
-              ? { plan: previous.plan, delivery: previous.delivery }
-              : previous.plan,
-          ),
-        ) ||
+        proposalDigest(previous.plan, previous.delivery, previous.roleModels) ||
       previous.cwd !== this.store.contexts.capture(model).cwd ||
       (previous.checkoutRoot !== undefined &&
         previous.checkoutRoot !== this.store.cwd)
@@ -247,7 +253,9 @@ export class WorkflowQueries {
       this.store.o.models.workerSettings(cwd, selected),
     );
     const { source, digest, delivery } = this.observation(plan, runtime);
+    const roleModels = bindRoles(this.store);
     const p: WorkflowProposal = {
+      ...(roleModels ? { roleModels } : {}),
       ...(revalidatedFrom ? { revalidatedFrom } : {}),
       ...(delivery ? { delivery } : {}),
       id: commandId,
@@ -259,15 +267,12 @@ export class WorkflowQueries {
       observation: digest,
       display: {
         runtime: sanitizeText(runtimeSummary(runtime), secrets),
-        model: sanitizeText(
-          `${selected.provider}/${selected.model} · ${selected.thinking}`,
-          secrets,
-        ),
+        model: sanitizeText(modelLabel(selected), secrets),
         branch: sanitizeText(source.branch, secrets),
         // An agreement binds its branch, not a commit of it.
         baseCommit: "",
       },
-      digest: hash(canonicalJson(delivery ? { plan, delivery } : plan)),
+      digest: proposalDigest(plan, delivery, roleModels),
     };
     if (sanitizeData(p, secrets) !== canonicalJson(p))
       throw new ContractError("forbidden");
@@ -359,6 +364,17 @@ export class WorkflowQueries {
       ),
     );
     const observed = this.observation(p.plan, runtime);
+    const requested = Object.fromEntries(
+      Object.entries(p.roleModels ?? {}).map(([role, binding]) => [
+        role,
+        binding.requested,
+      ]),
+    );
+    if (canonicalJson(requested) !== canonicalJson(roleSettings(this.store)))
+      throw new WorkflowRefusal(
+        "stale",
+        "Workflow role settings changed. Revalidate the plan before approval.",
+      );
     if (p.plan.delivery === "local-merge" && !p.delivery)
       throw new WorkflowRefusal(
         "invalid",
@@ -371,14 +387,10 @@ export class WorkflowQueries {
       (p.checkoutRoot !== undefined && p.checkoutRoot !== this.store.cwd) ||
       observed.digest !== p.observation ||
       p.display?.runtime !== runtimeSummary(runtime) ||
+      p.display.model !== modelLabel(selected) ||
       canonicalJson(observed.delivery ?? null) !==
         canonicalJson(p.delivery ?? null) ||
-      p.digest !==
-        hash(
-          canonicalJson(
-            p.delivery ? { plan: p.plan, delivery: p.delivery } : p.plan,
-          ),
-        )
+      p.digest !== proposalDigest(p.plan, p.delivery, p.roleModels)
     )
       throw new ContractError("stale");
     return { source: observed.source, runtime };
@@ -457,7 +469,12 @@ export class WorkflowQueries {
           const view = this.view(id);
           if (view.kind !== "workflow" || view.response.type !== "run")
             throw new ContractError("invalid");
-          const run = view.response.run;
+          // The exact run view (not the twenty-entry index) owns the audit trail.
+          const {
+            modelChanges: _changes,
+            roleModels: _roles,
+            ...run
+          } = view.response.run;
           return {
             id,
             run: {
@@ -520,9 +537,27 @@ export class WorkflowQueries {
     // Like detail/transcript reads, previews must use today's known secrets,
     // including archived pages written before a literal became sensitive.
     const secrets = this.store.secrets();
+    const redactModel = (
+      m: { provider: string; model: string } | null | undefined,
+    ) => {
+      if (m) {
+        m.provider = diagnosticText(m.provider, 128, secrets);
+        m.model = diagnosticText(m.model, 256, secrets);
+      }
+    };
+    redactModel(run.execution?.model);
+    for (const binding of Object.values(run.roleModels ?? {})) {
+      redactModel(binding.requested);
+      redactModel(binding.selected);
+    }
+    for (const change of run.modelChanges ?? []) {
+      redactModel(change.from);
+      redactModel(change.to);
+    }
     run.goal = diagnosticText(run.goal, 8192, secrets);
     run.notice = this.store.notice(run.notice);
     for (const step of run.steps) {
+      redactModel(step.model);
       const clean = sanitizeText(step.text, secrets);
       step.text = diagnosticText(clean, 65536);
       step.truncated ||= Buffer.byteLength(clean) > 65536;
@@ -734,6 +769,7 @@ export class WorkflowQueries {
         digest: p.digest,
         expiresAt,
         design: designGrantDeadline !== undefined,
+        binding: hash(canonicalJson(p)),
       });
       return {
         kind: "workflow",
@@ -796,6 +832,11 @@ export class WorkflowQueries {
         !this.hasGrant(request.grant, proposal.id, proposal.digest, Date.now())
       )
         throw new ContractError("expired-grant");
+      if (
+        this.grants.get(request.grant)?.binding !==
+        hash(canonicalJson(proposal))
+      )
+        throw new ContractError("stale");
       const writes = workflowWrites(proposal.plan);
       if (proposal.delivery) {
         delivery = deliveryObservation(
@@ -831,7 +872,18 @@ export class WorkflowQueries {
               throw new ContractError("invalid");
             })()),
     );
+    const roleModels = proposal ? proposal.roleModels : bindRoles(this.store);
+    const adjustments = Object.entries(roleModels ?? {}).flatMap(([role, b]) =>
+      b.selected &&
+      b.selected.thinking !== b.requested.thinking &&
+      (request.action !== "research" || role === "research")
+        ? [
+            `${role}: ${b.selected.provider}/${b.selected.model} · requested thinking ${b.requested.thinking}, using ${b.selected.thinking}.`,
+          ]
+        : [],
+    );
     const run: WorkflowRun = {
+      ...(roleModels ? { roleModels: structuredClone(roleModels) } : {}),
       ...(delivery ? { delivery } : {}),
       execution,
       id: commandId,
@@ -858,7 +910,7 @@ export class WorkflowQueries {
       steps: [],
       stepsBefore: 0,
       revision: 0,
-      notice: "",
+      notice: adjustments.length ? this.store.notice(...adjustments) : "",
       mergedCommit: null,
       humanReviewed: false,
     };
@@ -878,7 +930,7 @@ export class WorkflowQueries {
       proposal,
       declared,
       delivered: new Set(),
-      notes: [],
+      notes: adjustments,
       routing: {},
       verification: {},
       knowledge: {},
@@ -936,6 +988,7 @@ export class WorkflowQueries {
       this.store.write(acceptedPath, { epoch, request });
       this.store.write(this.store.path(commandId, "runtime.json"), {
         identity: hash(canonicalJson(runtime)),
+        ...(roleModels ? { roleModels } : {}),
         summary: describeWorkerRuntime(runtime),
       });
       live.file = this.store.write(

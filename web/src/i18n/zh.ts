@@ -2,6 +2,18 @@
  * stays the default and the fallback; `{name}` marks an interpolated value.
  * Error codes, identifiers, commands and recorded content are never translated. */
 export const zh = {
+  "Workflow role defaults": "工作流角色默认模型",
+  "Workflow role models": "工作流角色模型",
+  "Requested thinking: {level}": "配置的思考级别：{level}",
+  "Unavailable: {model}": "不可用：{model}",
+  "Conversation model: {model}": "沿用对话模型：{model}",
+  "Change a role model for this run": "仅为本次运行更换角色模型",
+  "Use the conversation model": "沿用对话模型",
+  "Change {role} in run {id} from {previous} to {model}? Workers already preparing or running keep their model.":
+    "将运行 {id} 的{role}模型从 {previous} 更换为 {model}？已在准备或运行的子代理保留原模型。",
+  "Workflow role": "工作流角色",
+  "Confirm change": "确认更换",
+  "Save workflow default": "保存角色默认值",
   "Message received": "消息已接收",
   "Show the latest path before acting on the current plan.":
     "请先回到最新路线，再验证或批准当前计划。",

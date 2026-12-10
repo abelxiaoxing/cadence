@@ -25,6 +25,17 @@ Anchors: `src/service/workflow-links.ts#discoverManagedLinks`, `src/service/work
 
 Source: internalized from engineering/worktree-delivery.md, 2026-11-22
 
+### Worker models are pinned by purpose, not by profile
+
+`workflows/role-models.ts` resolves the service file’s six optional Pi selectors for the proposal digest (or at research admission).
+An absent binding inherits; an unavailable binding does not.
+The worker request and step snapshot take the same model before auth preparation.
+A browser-only `workflow-role-change` compares the run epoch and audit revision, then records the binding and change together before another worker can start.
+It never calls the scheduler or changes the approval, delivery, review ledger or runtime tools.
+Joint landings require matching model bindings and exclude changes until the shared attempt settles.
+
+Anchors: `src/service/server-config.ts#writeRoleSetting`, `src/service/workflows/queries.ts#proposalDigest`, `src/service/workflows/runner.ts#worker`, `test/workflow-role-models.test.ts`.
+
 ## Stage 2 route planning and parallel worktrees
 
 ### Readonly route-planner splits approved agreements behind deterministic owner gates

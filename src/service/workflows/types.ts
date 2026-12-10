@@ -218,6 +218,7 @@ export function describeError(error: unknown): string {
 }
 
 export interface WorkflowOptions {
+  roleConfig?: string;
   contexts?: ConversationContexts;
   coordination: ServiceCoordination;
   owner: ServiceOwner;
@@ -380,6 +381,7 @@ interface MergeState {
 
 /** Stage 7 branch replay, merge queue, conflict reconciliation, and group landing state. */
 export interface LandingState {
+  modelLocked?: boolean;
   /** How many deliveries had landed on this run's target branch when it took
    * its baseline. */
   landed?: number;
@@ -402,6 +404,7 @@ export interface LandingState {
 
 /** In-memory live run state partitioned by lifecycle stage. */
 export interface Live {
+  finishing?: boolean;
   readonly runtime: WorkerRuntime;
   readonly execution: ExecutionContext;
   readonly run: WorkflowRun;

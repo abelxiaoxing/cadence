@@ -1261,6 +1261,23 @@ button.status-cwd:disabled {
   padding: 5px;
   border-radius: 14px;
 }
+.workflow-role-editor {
+  padding: 6px 10px;
+  max-height: 60dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.workflow-role-editor summary {
+  cursor: pointer;
+}
+.workflow-role-editor label,
+.workflow-role-editor select {
+  display: block;
+  width: 100%;
+}
+.workflow-role-editor dd {
+  margin: 0 0 6px;
+}
 .more-menu-items button {
   display: flex;
   width: 100%;

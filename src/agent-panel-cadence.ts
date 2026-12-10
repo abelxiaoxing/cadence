@@ -45,6 +45,9 @@ const TEXT_CAP = 64 * 1024;
 const DRAIN_LOOKS = 5;
 /** Unviewed running children refresh their activity at most this often. */
 const WORKFLOW_ACTIVITY_MS = 10_000;
+
+import { modelLabel } from "./service/contracts/models.ts";
+
 const WORKFLOW_KINDS: Partial<Record<WorkflowStep["kind"], string>> = {
   research: "Research",
   planning: "Planning",
@@ -348,6 +351,9 @@ class Feed {
     open: boolean,
     ends: object[],
   ): void {
+    const label = step.model
+      ? `${step.id} · ${modelLabel(step.model)}`
+      : step.id;
     const kind = WORKFLOW_KINDS[step.kind];
     if (!step.childRunId || !kind) return;
     const id = step.childRunId;
@@ -359,7 +365,7 @@ class Feed {
       if (outcome) return;
       child = {
         id,
-        label: step.id,
+        label,
         runId: run.id,
         stepId: step.id,
         ended: false,
@@ -367,7 +373,7 @@ class Feed {
         sent: 0,
       };
       this.children.set(id, child);
-      this.emit("start", { id, label: step.id, kind, startedAt: this.now() });
+      this.emit("start", { id, label, kind, startedAt: this.now() });
     }
     if (child.ended) return;
     if (!outcome) {

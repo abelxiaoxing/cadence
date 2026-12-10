@@ -180,13 +180,41 @@ With no choice and no saved preference, Send opens the model list and continues 
 Closing the picker or stopping/replacing that service ends the unsent continuation; your draft stays, and choosing a model never restarts a stopped service.
 Exiting Cadence changes mode, not your pending model choice.
 If no usable preference exists, choose once; an unreadable preference file falls back to the current Pi model, and choosing a model rewrites it.
-An accepted message or workflow keeps its original directory and exact model.
+An accepted message keeps its original directory and exact model.
+A workflow keeps its directory, runtime settings and approved role choices unless you explicitly change a role for that run.
 Conversations in different subdirectories of one checkout share the same owner, not one working directory.
 Tools and check commands use the conversation directory; a plan's declared write paths stay relative to the displayed checkout root, including in isolated Git worktrees.
 Changing the current conversation's model makes its older unaccepted plan require fresh validation and approval in the browser, not another chat message; changing another conversation's model does not.
 An unavailable remembered model is not silently substituted.
 When the same remembered model remains available but its configured `thinkingLevelMap` narrows, Cadence aligns the thinking level to the nearest selectable level and notifies you; if the model itself is no longer available, Cadence falls back cleanly to the current Pi model (native) or opens the model picker with a readable notice (WebUI).
 Pi's original model and authentication sources remain authoritative; Cadence does not copy credentials.
+
+### Workflow role models
+
+In an attached WebUI, open **More → Workflow role defaults** (mobile: **Preferences**).
+Choose a purpose and an exact Pi catalog entry, then save.
+The editor reads and updates the service’s `.env` directly, including for named services.
+Hand edits use the same six keys shown in `config/.env.example`; each value is a one-line JSON object with `provider`, `model`, `api` and `thinking`.
+Remove a key to inherit the conversation model.
+There are no new credential or endpoint settings.
+Services started without `--server-config` normally use `<agent-dir>/cadence/.env`; workbench-created project owners share the workbench’s file without sharing its port or token.
+If a live owner belongs to a different service file, new Cadence work is refused rather than using that file; history is still readable.
+
+No restart is needed for role edits.
+Check each purpose under the plan’s technical details before approval.
+Changing a role default invalidates a pending plan’s binding; revalidate it.
+A narrower thinking range shows both the requested and effective levels.
+An unavailable configured model stops work; it is never replaced by the conversation model.
+
+In an active workflow’s progress card, **Change a role model for this run** lets you select the next reviewer (or any of the other five roles).
+Confirm the role, model and run ID.
+**Use the conversation model** restores the admitted conversation model, not today’s `.env`.
+Workers already preparing or running finish normally, with the usual Stop semantics.
+Subsequent workers of that role use the new model, on the same candidate with the same ledger and evidence.
+A joint landing refuses changes while its participants share a verification.
+The change history and each worker’s model are available in the workflow details and `/cadence-history`.
+Changes are browser-only; neither chat text nor a coordinator tool authorizes one.
+A service running older code cannot gain this action without an upgrade; restarting it does not resume its old runs.
 
 Repository investigation and discussion do not edit business code.
 Approved work maintains the relevant existing project documents named in the agreement; its process reports, step results and review ledger stay in private service storage, outside the checkout.

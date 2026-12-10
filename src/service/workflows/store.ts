@@ -23,7 +23,7 @@ import {
   decodeId,
   parseWireJson,
 } from "../contracts/core.ts";
-import type { ChoiceVersion } from "../contracts/models.ts";
+import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
 import {
   decodeWorkflowProposal,
   decodeWorkflowRequest,
@@ -73,6 +73,7 @@ export function reportStep(step: WorkflowStep) {
   return {
     id: step.id,
     kind: step.kind,
+    ...(step.model ? { model: step.model } : {}),
     status: step.status,
     exitCode: step.exitCode ?? null,
     started:
@@ -597,8 +598,8 @@ export class WorkflowStore {
       throw new ContractError("capacity");
   }
 
-  /** Fresh conversation choice is checked only at admission. Accepted work uses
-   * its own snapshot through implementation, review, repairs and publication. */
+  /** Freeze the conversation model inherited by roles without an explicit binding.
+   * Neither a new preference nor an .env edit changes an admitted run. */
   model(version: ChoiceVersion) {
     const execution = this.contexts.capture(version);
     if (!execution.model) throw new ContractError("stale");
@@ -832,7 +833,7 @@ export class WorkflowStore {
    * (`workflows-v1/runs/<id>/report.{json,md}`), never polluting the user repository. */
   writePrivateReport(
     live: Live,
-    plan: WorkflowPlan,
+    plan: WorkflowPlan | undefined,
     changed: string[],
     merged = false,
   ): void {
@@ -840,7 +841,10 @@ export class WorkflowStore {
     const reportData = {
       version: 5,
       runId: live.run.id,
-      goal: plan.goal,
+      goal: plan?.goal ?? live.run.goal,
+      conversationModel: live.run.execution?.model ?? null,
+      roleModels: live.run.roleModels ?? {},
+      modelChanges: live.run.modelChanges ?? [],
       status: live.run.status ?? "running",
       phase: live.run.phase ?? "finished",
       merged,
@@ -885,7 +889,9 @@ export class WorkflowStore {
     this.keep(this.path(live.run.id, "report.json"), reportData);
     try {
       const mdPath = this.path(live.run.id, "report.md");
-      const mdBody = this.privateReportMarkdown(live, plan, changed, merged);
+      const mdBody = plan
+        ? this.privateReportMarkdown(live, plan, changed, merged)
+        : `# Workflow research report\n\n${markdownLiteral(live.run.goal)}\n## Role model changes\n\n${markdownLiteral(JSON.stringify(reportData.modelChanges, null, 2))}`;
       const existing = this.files.read(mdPath, RECORD_BYTES);
       if (existing) this.files.replace(mdPath, existing, mdBody, RECORD_BYTES);
       else this.files.create(mdPath, mdBody, RECORD_BYTES);
@@ -906,7 +912,7 @@ export class WorkflowStore {
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes, review ledger and any merge commit.\n\nAutomatic Agent review, not human review.\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nA review's findings identify the explicit source and cycle.\nIts evidence lists checks on that candidate, even when the source was not known at launch.\nRecovery triggerSteps refer back to the rejection; failureEvidence may also include passing checks.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes, review ledger and any merge commit.\n\nAutomatic Agent review, not human review.\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nA review's findings identify the explicit source and cycle.\nIts evidence lists checks on that candidate, even when the source was not known at launch.\nRecovery triggerSteps refer back to the rejection; failureEvidence may also include passing checks.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

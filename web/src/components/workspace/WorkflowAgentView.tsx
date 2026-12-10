@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FiArrowDown, FiCpu } from "react-icons/fi";
+import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import { useWorkbench } from "../../client/use-workbench";
 import { useT } from "../../i18n/locale";
@@ -114,7 +115,9 @@ function AgentView({
           </button>
           <FiCpu aria-hidden="true" />
           <h2 title={agent.stepId ?? agent.runId}>
-            {step ? `${tx(step.kind)} · ${agent.label}` : agent.label}
+            {step
+              ? `${tx(step.kind)} · ${agent.label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`
+              : agent.label}
           </h2>
           <span className="conversation-badge">
             {agent.stepId ? t("Subagent") : t("Workflow")}

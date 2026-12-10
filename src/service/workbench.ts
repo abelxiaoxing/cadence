@@ -33,6 +33,7 @@ import type { Caller } from "./ports.ts";
 import { hash } from "./private-files.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
+import { changeRole, roleSettings } from "./workflows/role-models.ts";
 import { Workflows } from "./workflows.ts";
 
 export class Workbench implements WorkbenchPort {
@@ -56,6 +57,7 @@ export class Workbench implements WorkbenchPort {
       gate: CheckoutGate;
       cwd: string;
       agentDir: string;
+      roleConfig?: string;
       projectsEnabled: boolean;
       hostUrl: URL;
       secrets(): readonly string[];
@@ -148,6 +150,12 @@ export class Workbench implements WorkbenchPort {
         return {
           kind: request.kind,
           state: this.cadence.records.state(request.id),
+        };
+      case "workflow-role-settings":
+        return {
+          kind: request.kind,
+          epoch: this.o.owner.lease.registration.epoch,
+          roles: roleSettings(this.workflows.store),
         };
       case "workflow-active": {
         const active = this.workflows.activeRuns();
@@ -436,6 +444,13 @@ export class Workbench implements WorkbenchPort {
       request.kind === "cadence-approve"
     )
       return this.cadence.approval(request, caller);
+    if (
+      request.kind === "workflow-role-change" ||
+      request.kind === "workflow-role-save"
+    ) {
+      changeRole(this.workflows.store, request, caller);
+      return { kind: "accepted", commandId: request.commandId };
+    }
     if (request.kind === "workflow-cancel") {
       if (!caller) throw new ContractError("forbidden");
       return this.workflows.command(request.commandId, request.epoch, {
@@ -509,6 +524,7 @@ export class Workbench implements WorkbenchPort {
           this.o.coordination.stateHome,
           this.o.agentDir,
           this.o.hostUrl,
+          this.o.roleConfig,
         );
         for (const root of [this.o.cwd, opened.path]) {
           const entry = join(this.projectRoot, `${hash(root)}.json`);

@@ -1,6 +1,7 @@
 /** Persistent conversation workflow coordinator. Clients never own execution. */
 import { ContractError } from "./contracts/core.ts";
 import type { ChoiceVersion } from "./contracts/models.ts";
+import { workflowRoles } from "./contracts/models.ts";
 import type { WorkbenchResult } from "./contracts/workbench.ts";
 import {
   type WorkflowProposal,
@@ -34,6 +35,7 @@ import {
   WorkflowQueries,
 } from "./workflows/queries.ts";
 import { WorkflowResearch } from "./workflows/research.ts";
+import { workerModel } from "./workflows/role-models.ts";
 import { WorkflowRunner } from "./workflows/runner.ts";
 import { WorkflowStore } from "./workflows/store.ts";
 import {
@@ -428,6 +430,12 @@ export class Workflows {
     let outcome: WorkflowRun["status"] = "unknown";
     try {
       this.store.assertRunning(live);
+      for (const role of workflowRoles)
+        if (
+          live.run.roleModels?.[role] &&
+          (request.action !== "research" || role === "research")
+        )
+          workerModel(this.store, live, role);
       // Research is readonly and an isolated delivery works beside the
       // checkout: neither holds it. A working-copy delivery edits it in place
       // and holds it for its whole run.
@@ -490,6 +498,7 @@ export class Workflows {
         integration.reason = this.store.notice(failure);
       }
     } finally {
+      live.finishing = true;
       if (
         live.delivery &&
         live.environment &&
@@ -574,10 +583,10 @@ export class Workflows {
       );
       try {
         this.store.saveSettlement(live);
-        if (live.proposal)
+        if (live.proposal || live.run.modelChanges?.length)
           this.store.writePrivateReport(
             live,
-            live.proposal.plan,
+            live.proposal?.plan,
             delivered,
             !!live.run.mergedCommit,
           );

@@ -7,7 +7,10 @@ import {
   available,
   type DesignDraft,
 } from "./service/contracts/design.ts";
-import type { ExecutionContext } from "./service/contracts/models.ts";
+import {
+  type ExecutionContext,
+  readableRoleModels,
+} from "./service/contracts/models.ts";
 import {
   readableDelivery,
   readableWorkflowPlan,
@@ -36,7 +39,7 @@ export function conversationContextLine(
 }
 
 export function readableProposal(proposal: WorkflowProposal): string {
-  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery)}\n\n${readableWorkflowPlan(proposal.plan)}`;
+  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded")}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery)}\n\n${readableWorkflowPlan(proposal.plan)}`;
 }
 
 function fitWithNotice(text: string, budget: number, notice: string): string {

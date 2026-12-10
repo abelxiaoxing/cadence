@@ -30,6 +30,7 @@ import { ChatWorkspace } from "./components/workspace/ChatWorkspace";
 import { FilePreviewLayer } from "./components/workspace/files/FilePreviewLayer";
 import { ProjectPicker } from "./components/workspace/ProjectPicker";
 import { WorkflowAgentView } from "./components/workspace/WorkflowAgentView";
+import { RoleEditor } from "./components/workspace/WorkflowRoleModels";
 import { WorkingFolderButton } from "./components/workspace/WorkingFolderButton";
 import { historyUrl } from "./history/history-url";
 import { useT } from "./i18n/locale";
@@ -136,6 +137,9 @@ export function App({
     <>
       <AppShell
         panels={nav.panels}
+        roleSettings={
+          conn.actionsReady && <RoleEditor client={conn.api.client} />
+        }
         mobileTitle={rosters.mobileTitle}
         mobileStatusDot={rosters.mobileStatusDot}
         onOpenService={onOpenService}
