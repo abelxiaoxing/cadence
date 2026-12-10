@@ -67,12 +67,29 @@ import {
   UnacceptedWorkflowCommand,
 } from "./types.ts";
 
+export interface WorkflowCommandOptions {
+  definite?: boolean;
+  /** Owner-only: a design's first prepare has no deadline yet (null).
+   * Ordinary grants omit this option and retain their inclusive lifetime. */
+  designGrantDeadline?: number | null;
+  /** After every admission check, before grant consumption or registering work.
+   * Never called on receipt lookup. */
+  beforeAdmission?(): void;
+}
+interface Grant {
+  commandId: string;
+  proposalId: string;
+  digest: string;
+  expiresAt: number;
+  design: boolean;
+}
+function expired(grant: Grant, now: number): boolean {
+  return grant.design ? now >= grant.expiresAt : now > grant.expiresAt;
+}
+
 export class WorkflowQueries {
   private readonly historyScanner: WorkflowHistoryScanner;
-  private readonly grants = new Map<
-    string,
-    { commandId: string; proposalId: string; digest: string; expiresAt: number }
-  >();
+  private readonly grants = new Map<string, Grant>();
 
   constructor(
     private readonly store: WorkflowStore,
@@ -174,12 +191,12 @@ export class WorkflowQueries {
   ): WorkflowProposal {
     this.store.floor();
     const secrets = this.store.secrets();
-    const sanitized = decodeWorkflowPlan(
-      JSON.parse(sanitizeData(input, secrets)),
-      {
-        strict: true,
-      },
-    );
+    const safe = sanitizeData(input, secrets);
+    // Never replace a selected answer, limit or other term of a structured
+    // agreement with a redaction marker and then certify those changed bytes.
+    if (input.outcomes && safe !== canonicalJson(input))
+      throw new ContractError("forbidden");
+    const sanitized = decodeWorkflowPlan(JSON.parse(safe), { strict: true });
     if (!revalidatedFrom) {
       for (const [i, id] of (sanitized.investigations ?? []).entries()) {
         if (!this.research.investigated(id))
@@ -296,6 +313,30 @@ export class WorkflowQueries {
   discardGrant(grant: string): void {
     this.store.o.owner.lease.assert();
     this.grants.delete(grant);
+  }
+
+  private expireGrants(now: number, designProposal?: string): void {
+    for (const [token, grant] of this.grants)
+      if (
+        (designProposal === undefined ||
+          (grant.design && grant.proposalId === designProposal)) &&
+        expired(grant, now)
+      )
+        this.grants.delete(token);
+  }
+
+  /** Owner-only lookup of the exact paired grant, never a replacement grant. */
+  hasGrant(token: string, proposalId: string, digest: string, now: number) {
+    this.store.o.owner.lease.assert();
+    const grant = this.grants.get(token);
+    if (grant && expired(grant, now)) {
+      // Retire siblings with the same design deadline at this observation,
+      // rather than sampling the clock again for each token.
+      if (grant.design) this.expireGrants(now, grant.proposalId);
+      else this.grants.delete(token);
+      return false;
+    }
+    return grant?.proposalId === proposalId && grant.digest === digest;
   }
 
   /** Full consent observation at prepare/execute admission. */
@@ -590,12 +631,7 @@ export class WorkflowQueries {
     commandId: string,
     epoch: string,
     r: WorkflowRequest,
-    options: {
-      definite?: boolean;
-      /** Owner-only consent recording, after every admission check and before
-       * grant consumption or registering work. Never called on receipt lookup. */
-      beforeAdmission?(): void;
-    } = {},
+    options: WorkflowCommandOptions = {},
   ): WorkbenchResult {
     if (r.action === "cancel") return this.cancel(commandId, epoch, r.runId);
     if (!options.definite)
@@ -604,16 +640,23 @@ export class WorkflowQueries {
         epoch,
         r,
         options.beforeAdmission ?? (() => {}),
+        options.designGrantDeadline,
       );
     let effects = true;
     try {
       effects =
         this.store.o.owner.state !== "idle" ||
         this.attempted(commandId, r.action);
-      return this.admit(commandId, epoch, r, () => {
-        effects = true;
-        options.beforeAdmission?.();
-      });
+      return this.admit(
+        commandId,
+        epoch,
+        r,
+        () => {
+          effects = true;
+          options.beforeAdmission?.();
+        },
+        options.designGrantDeadline,
+      );
     } catch (error) {
       if (
         !effects &&
@@ -637,11 +680,17 @@ export class WorkflowQueries {
   private attempted(commandId: string, action: WorkflowRequest["action"]) {
     const id = decodeId(commandId);
     if (this.store.active.has(id)) return true;
-    if (action === "prepare")
+    if (action === "prepare") {
       // A prepare leaves only an in-memory grant; an unexpired one is its record.
-      return [...this.grants.values()].some(
-        (g) => g.commandId === id && g.expiresAt >= Date.now(),
-      );
+      const now = Date.now();
+      for (const [token, grant] of this.grants)
+        if (
+          grant.commandId === id &&
+          this.hasGrant(token, grant.proposalId, grant.digest, now)
+        )
+          return true;
+      return false;
+    }
     if (action === "propose")
       return !!this.store.files.read(
         join(this.store.root, "proposals", `${id}.json`),
@@ -655,6 +704,7 @@ export class WorkflowQueries {
     epoch: string,
     r: Exclude<WorkflowRequest, { action: "cancel" }>,
     effect: () => void,
+    designGrantDeadline?: number | null,
   ): WorkbenchResult {
     this.store.current();
     if (epoch !== this.store.o.owner.lease.registration.epoch)
@@ -671,16 +721,19 @@ export class WorkflowQueries {
     if (r.action === "prepare") {
       const p = this.proposal(r.proposalId);
       this.assertProposal(p, r.digest);
-      for (const [key, v] of this.grants)
-        if (v.expiresAt < Date.now()) this.grants.delete(key);
+      const now = Date.now();
+      this.expireGrants(now);
+      if (designGrantDeadline != null && now >= designGrantDeadline)
+        throw new ContractError("expired-grant");
       const grant = randomUUID(),
-        expiresAt = Date.now() + 120000;
+        expiresAt = Math.min(now + 120000, designGrantDeadline ?? Infinity);
       effect();
       this.grants.set(grant, {
         commandId,
         proposalId: p.id,
         digest: p.digest,
         expiresAt,
+        design: designGrantDeadline !== undefined,
       });
       return {
         kind: "workflow",
@@ -739,14 +792,8 @@ export class WorkflowQueries {
       this.store.floor();
       // Validated before use: a refusal leaves the grant (or another
       // proposal's grant) exactly as it was. Only use consumes it.
-      const grant = this.grants.get(request.grant);
-      if (grant && grant.expiresAt < Date.now())
-        this.grants.delete(request.grant);
       if (
-        !grant ||
-        grant.expiresAt < Date.now() ||
-        grant.proposalId !== proposal.id ||
-        grant.digest !== proposal.digest
+        !this.hasGrant(request.grant, proposal.id, proposal.digest, Date.now())
       )
         throw new ContractError("expired-grant");
       const writes = workflowWrites(proposal.plan);

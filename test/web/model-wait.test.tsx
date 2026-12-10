@@ -14,6 +14,7 @@ import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace"
 import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
 import { ChatHeader } from "../../web/src/components/workspace/chat/ChatHeader";
 import { ChatTranscript } from "../../web/src/components/workspace/chat/ChatTranscript";
+import { useTimelineStore } from "./timeline-store-fixture";
 
 const hooks = vi.hoisted(() => ({
   cursor: 0,
@@ -31,6 +32,18 @@ vi.mock("react", async (original) => {
     !next ||
     old.length !== next.length ||
     next.some((v, i) => !Object.is(v, old[i]));
+  const effect = (callback: EffectCallback, deps?: readonly unknown[]) => {
+    const index = hooks.cursor++;
+    const previous = hooks.cells[index];
+    if (!previous || changed(previous.deps, deps)) {
+      hooks.cells[index] = {
+        value: undefined,
+        deps,
+        cleanup: previous?.cleanup,
+      };
+      hooks.effects.set(index, callback);
+    }
+  };
   const memo = (factory: () => unknown, deps?: readonly unknown[]) => {
     const index = hooks.cursor++;
     const previous = hooks.cells[index];
@@ -77,21 +90,10 @@ vi.mock("react", async (original) => {
     useMemo: memo,
     useCallback: (fn: unknown, deps: readonly unknown[]) =>
       memo(() => fn, deps),
-    useLayoutEffect: () => {
-      hooks.cursor++;
-    },
-    useEffect: (effect: EffectCallback, deps?: readonly unknown[]) => {
-      const index = hooks.cursor++;
-      const previous = hooks.cells[index];
-      if (!previous || changed(previous.deps, deps)) {
-        hooks.cells[index] = {
-          value: undefined,
-          deps,
-          cleanup: previous?.cleanup,
-        };
-        hooks.effects.set(index, effect);
-      }
-    },
+    useEffect: effect,
+    useLayoutEffect: effect,
+    useSyncExternalStore: ((...args) =>
+      useTimelineStore(...args)) satisfies typeof actual.useSyncExternalStore,
   };
 });
 const facts = vi.hoisted(() => ({

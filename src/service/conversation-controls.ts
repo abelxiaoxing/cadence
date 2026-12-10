@@ -10,6 +10,7 @@ import {
 import {
   type ConversationRecords,
   observedFile,
+  type PublicationPin,
 } from "./conversation-records.ts";
 import type { FileSnapshot, PrivateFiles } from "./private-files.ts";
 export const CONTROL_BYTES = 384 * 1024;
@@ -74,6 +75,15 @@ export class ConversationControls {
       directory: string;
       files: Pick<PrivateFiles, "read" | "directory">;
       conversations: ConversationRecords;
+      designPin?(id: string): PublicationPin | undefined;
+      revokeDesignGrants?(id: string): void;
+      /** Only the live owner holds grants; a stopped owner's records hold none. */
+      hasDesignGrant?(
+        id: string,
+        revision: number,
+        proposalId: string,
+        deadline: number,
+      ): boolean;
       assertCurrent(): void;
     },
   ) {
@@ -85,6 +95,22 @@ export class ConversationControls {
   }
   /** Never throws for one record's problems: those degrade only that conversation. */
   read(id: string): Loaded {
+    let loaded: Loaded | undefined;
+    try {
+      loaded = this.load(id);
+      return loaded;
+    } finally {
+      // An unprovable binding (including a thrown stale/failed identity read)
+      // cannot preserve a live grant for reuse if the original later returns.
+      if (
+        loaded?.state.designSubmission?.status !== "ready" ||
+        !loaded.state.proposal ||
+        loaded.problem
+      )
+        this.o.revokeDesignGrants?.(id);
+    }
+  }
+  private load(id: string): Loaded {
     this.o.assertCurrent();
     const path = this.path(id);
     try {
@@ -106,11 +132,60 @@ export class ConversationControls {
         state.notice !== undefined
       )
         return unusable(id);
-      if (state.head && !this.o.conversations.hasCommand(id, state.head))
+      if (state.head && !this.o.conversations.hasCommand(id, state.head)) {
+        const { designSubmission: _unrecorded, ...retained } = state;
         return {
-          state: { ...state, proposal: null, notice: UNRECORDED },
+          state: { ...retained, proposal: null, notice: UNRECORDED },
           problem: true,
         };
+      }
+      const s = state.designSubmission;
+      if (
+        s?.status === "ready" &&
+        state.proposal &&
+        (!s.source ||
+          !s.fileSeal ||
+          s.fileSeal !==
+            this.o.conversations.designLeafSeal(
+              id,
+              s.commandId,
+              s.leaf,
+              s.source,
+              this.o.designPin?.(id),
+            ))
+      ) {
+        // Retire the binding, not the readable agreement. Never pass these
+        // bytes as a pending proposal to publication or approval callers.
+        state.retiredProposal = state.proposal;
+        state.proposal = null;
+        delete state.designSubmission;
+      } else if (
+        s?.status === "ready" &&
+        s.grantExpiresAt !== undefined &&
+        !this.o.hasDesignGrant?.(
+          id,
+          state.revision,
+          s.proposalId,
+          s.grantExpiresAt,
+        )
+      ) {
+        // The persisted deadline caps grants; it isn't proof one still exists.
+        s.grantExpiresAt = 0;
+      } else if (
+        s?.status === "waiting" &&
+        this.o.conversations.liveFor(id)?.commandId !== s.commandId
+      ) {
+        // A dead owner never resumes a pending submission.
+        const { conversationId, designId, designRevision, commandId } = s;
+        state.designSubmission = {
+          conversationId,
+          designId,
+          designRevision,
+          commandId,
+          status: "unknown",
+        };
+        state.proposal = null;
+      }
       return { state, file };
     } catch (error) {
       this.o.assertCurrent();
@@ -152,7 +227,12 @@ export class ConversationControls {
     if (hit?.key === key) return hit.state;
     const loaded = this.read(id);
     // A failed read is never remembered: the next observation reads again.
-    if (loaded.transient) {
+    if (
+      loaded.transient ||
+      loaded.state.designSubmission ||
+      loaded.state.retiredProposal
+    ) {
+      // A submission also depends on live turn and Pi branch evidence.
       this.cache.delete(id);
       return loaded.state;
     }

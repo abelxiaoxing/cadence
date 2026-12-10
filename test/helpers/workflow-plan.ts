@@ -50,6 +50,19 @@ export const plan = (): WorkflowPlan => ({
   delivery: "local-merge",
 });
 
+export const designPlan = () => ({
+  ...plan(),
+  goal: "Apply the selected surface and motion",
+  design: "Update the workspace theme.",
+  outcomes: [
+    {
+      result: "Apply the selected glass treatment",
+      conditions: ["Local checkout only"],
+      forQuestions: ["surface", "motion"],
+    },
+  ],
+});
+
 /** Retained V4 agreement (readonly readable, includes tasks and reviewReads). */
 export const v4Plan = (): WorkflowPlan => ({
   goal: "Two independent outputs",

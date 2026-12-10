@@ -2,30 +2,30 @@ import { randomUUID } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
-import { DesignDialog } from "../../web/src/components/workspace/DesignCard";
+import { DesignCard } from "../../web/src/components/workspace/DesignCard";
 import { designQuestionsFixture } from "../helpers/design-questions.ts";
 
-it("projects the selected lens from the actual answer, including custom answers", () => {
-  const base = newDesign(randomUUID(), { questions: designQuestionsFixture });
+it("marks only a saved option as chosen, and displays a custom answer without clipping it", () => {
+  const base = newDesign(randomUUID(), {
+    questions: [designQuestionsFixture[0]],
+  });
   const render = (answers: typeof base.answers) =>
     renderToStaticMarkup(
-      <DesignDialog
+      <DesignCard
         draft={reviseDesign(base, answers, false)}
-        open
         disabled={false}
-        onClose={() => {}}
-        onEdit={() => {}}
-        onSubmit={() => {}}
+        onReview={() => {}}
+        onEdit={async () => ({ kind: "saved", draft: base })}
       />,
     );
-  expect(render([])).toContain('data-selected="false"');
+  expect(render([])).not.toContain('aria-pressed="true"');
+  expect(render([])).toContain("Recommended");
   const selected = render([{ question: "surface", option: "everywhere" }]);
-  expect(selected).toContain('data-selected="true"');
-  expect(selected).toMatch(/checked=""[^>]*\/><span>Everywhere/);
-  expect(selected).toContain("How much blur?");
-  const custom = render([{ question: "surface", other: "Still surfaces" }]);
-  expect(custom).toContain('data-selected="false"');
-  expect(custom).toContain("design-custom chosen");
-  expect(custom).not.toContain("How much blur?");
+  expect(selected).toContain('aria-pressed="true">Everywhere');
+  const idea = "Still surfaces ".repeat(40).trim();
+  const custom = render([{ question: "surface", other: idea }]);
+  expect(custom).toContain('aria-pressed="true">Other idea');
+  expect(custom).not.toContain('aria-pressed="true">Everywhere');
+  expect(custom).toContain(idea);
   expect(custom).not.toContain("Implement this plan");
 });

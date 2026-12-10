@@ -29,7 +29,10 @@ import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
 import { WorkflowMerge } from "./workflows/merge.ts";
 import { WorkflowPlanner } from "./workflows/planner.ts";
-import { WorkflowQueries } from "./workflows/queries.ts";
+import {
+  type WorkflowCommandOptions,
+  WorkflowQueries,
+} from "./workflows/queries.ts";
 import { WorkflowResearch } from "./workflows/research.ts";
 import { WorkflowRunner } from "./workflows/runner.ts";
 import { WorkflowStore } from "./workflows/store.ts";
@@ -143,6 +146,15 @@ export class Workflows {
     return this.queries.revalidate(commandId, previous, model);
   }
 
+  hasGrant(
+    token: string,
+    proposalId: string,
+    digest: string,
+    now: number,
+  ): boolean {
+    return this.queries.hasGrant(token, proposalId, digest, now);
+  }
+
   discardGrant(grant: string): void {
     this.queries.discardGrant(grant);
   }
@@ -189,10 +201,7 @@ export class Workflows {
     commandId: string,
     epoch: string,
     r: WorkflowRequest,
-    options: {
-      definite?: boolean;
-      beforeAdmission?(): void;
-    } = {},
+    options: WorkflowCommandOptions = {},
   ): WorkbenchResult {
     return this.queries.command(commandId, epoch, r, options);
   }

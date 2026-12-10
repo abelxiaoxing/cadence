@@ -13,6 +13,7 @@ import {
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
 import type { ChoiceVersion } from "../../src/service/contracts/models.ts";
 import type {
   CadenceConversation,
@@ -47,6 +48,7 @@ import { ChatTranscript } from "../../web/src/components/workspace/chat/ChatTran
 import { MessageAction } from "../../web/src/components/workspace/MessageActions";
 import { WaitingMessages } from "../../web/src/components/workspace/WaitingMessages";
 import { currentToasts } from "../../web/src/layout/toasts";
+import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import { plan, v4Plan } from "../helpers/workflow-plan";
 import { transport } from "./fixtures";
 
@@ -1319,8 +1321,10 @@ class HostNode extends EventTarget {
   }
 }
 
-function recoveryRoot(container = new HostDocument().createElement("div")) {
-  const storage = new Map<string, string>();
+function recoveryRoot(
+  container = new HostDocument().createElement("div"),
+  storage = new Map<string, string>(),
+) {
   vi.stubGlobal("sessionStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
@@ -1391,10 +1395,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function mountedWorkspace(epoch?: string) {
+function mountedWorkspace(
+  epoch?: string,
+  storage?: Map<string, string>,
+  Workspace = ChatWorkspace,
+) {
   const fixture = discussionFixture(proposal("").model, epoch);
   const container = new HostDocument().createElement("div");
-  const root = recoveryRoot(container);
+  const root = recoveryRoot(container, storage);
   // Like useWorkbench, refresh retains the displayed value. Tests deliver the
   // new pass explicitly, independently of the chat head and command receipt.
   const pass = {
@@ -1424,7 +1432,7 @@ function mountedWorkspace(epoch?: string) {
   > = {};
   const render = (id = "chat", hidden = false) =>
     root.render(
-      <ChatWorkspace
+      <Workspace
         key={id}
         id={id}
         client={fixture.client}
@@ -1456,6 +1464,10 @@ function mountedWorkspace(epoch?: string) {
       f.state = state;
       pass.settled = pass.requested;
       await draw(state.id);
+    },
+    async remount() {
+      await act(async () => root.render(null));
+      await draw();
     },
     toggle: () => container.fire("click", ".current-plan-trigger"),
     disclosure(plan: Proposal | null, open: boolean, prior?: Proposal) {
@@ -2088,11 +2100,30 @@ function validationReply(
       async (cmd): ReturnType<ServiceClient["workbenchCommand"]> => {
         if (cmd.kind !== "cadence-revalidate" || !base.proposal)
           throw Error("unexpected command");
+        const rebound = base.proposal.delivery && {
+          ...base.proposal.delivery,
+          target: {
+            ...base.proposal.delivery.target,
+            branch: "refs/heads/new-target",
+          },
+        };
+        const digest = rebound ? "d".repeat(64) : base.proposal.digest;
         next = {
           ...base,
           revision: base.revision + 1,
+          ...(base.designSubmission?.status === "ready"
+            ? {
+                designSubmission: {
+                  ...base.designSubmission,
+                  proposalId: cmd.commandId,
+                  digest,
+                },
+              }
+            : {}),
           proposal: {
             ...base.proposal,
+            ...(rebound ? { delivery: rebound } : {}),
+            digest,
             id: cmd.commandId,
             epoch: cmd.expected.epoch,
             model: cmd.expected,
@@ -2100,12 +2131,14 @@ function validationReply(
             observation: "c".repeat(64),
             display: {
               model: "fixture/fixture",
-              branch: "main",
+              branch: rebound?.target.branch ?? "main",
               baseCommit: "",
               runtime: "Revalidated runtime",
             },
           },
         };
+        if (next.designSubmission?.status === "ready")
+          delete next.designSubmission.grantExpiresAt;
         await reply.promise;
         return {
           kind: "ok",
@@ -2127,6 +2160,567 @@ function validationReply(
     },
   };
 }
+
+it("a refreshed legacy design agreement stays readable only from the title before and after further discussion", async () => {
+  const p = proposal("Uncertified export agreement");
+  const design = reviseDesign(
+    newDesign(crypto.randomUUID(), { questions: designQuestionsFixture }),
+    [],
+    true,
+  );
+  for (const state of [
+    { ...planSnapshot(crypto.randomUUID(), p, 2), design },
+    {
+      ...planSnapshot(crypto.randomUUID(), null, 3),
+      design,
+      retiredProposal: p,
+    },
+  ]) {
+    const ui = mountedWorkspace(p.epoch);
+    try {
+      await ui.read(state);
+      ui.disclosure(p, false);
+      await ui.toggle();
+      ui.disclosure(p, true);
+      expect(
+        ui.container.one(".current-plan-panel").querySelectorAll("button"),
+      ).toHaveLength(0);
+      ui.passive();
+    } finally {
+      await ui.close();
+    }
+  }
+});
+
+function certifiedDesignPlan(epoch: string = crypto.randomUUID()) {
+  const p: Proposal = {
+    ...proposal("Plan produced for this batch", epoch),
+    delivery: {
+      policy: "task-branch-v3",
+      target: {
+        repository: "/git/common",
+        repositoryIdentity: "e".repeat(64),
+        checkoutRoot: "/fixture",
+        branch: "refs/heads/main",
+      },
+    },
+  };
+  p.plan.outcomes = [{ result: "Deliver the selected export", conditions: [] }];
+  const head = crypto.randomUUID();
+  const design = reviseDesign(
+    newDesign(crypto.randomUUID(), { questions: designQuestionsFixture }),
+    [],
+    true,
+  );
+  const submission = {
+    conversationId: "chat",
+    commandId: head,
+    designRevision: design.revision,
+    designId: design.id,
+    status: "ready" as const,
+    leaf: "leaf",
+    source: crypto.randomUUID(),
+    sourceProposalId: p.id,
+    fileSeal: "c".repeat(64),
+    proposalId: p.id,
+    digest: p.digest,
+  };
+  const ready = {
+    ...planSnapshot(head, p, 4),
+    design,
+    designSubmission: submission,
+  };
+  return { p, head, design, submission, ready };
+}
+
+function planDecision(
+  ui: ReturnType<typeof mountedWorkspace>,
+  state: CadenceConversation,
+  refused?: Promise<void>,
+  code: "expired-grant" | "stale" = "expired-grant",
+  prepareReply?: Promise<void>,
+) {
+  return vi
+    .spyOn(ui.client, "workbenchCommand")
+    .mockImplementation(async (cmd) => {
+      if (cmd.kind === "cadence-prepare" && state.proposal) {
+        await prepareReply;
+        return {
+          kind: "ok",
+          value: {
+            kind: "cadence-grant",
+            commandId: cmd.commandId,
+            grant: crypto.randomUUID(),
+            proposal: state.proposal,
+            revision: state.revision,
+            expiresAt: Date.now() + 60_000,
+          },
+        };
+      }
+      if (cmd.kind === "cadence-approve") {
+        if (refused) {
+          await refused;
+          return { kind: "error", error: publicError(code, "none") };
+        }
+        return {
+          kind: "ok",
+          value: { kind: "accepted", commandId: cmd.commandId },
+        };
+      }
+      throw Error("unexpected command");
+    });
+}
+
+it("presents only the submitted turn's certified result inline; mismatched reads, navigation and recovery never dispatch", async () => {
+  const { p, head, design, submission, ready } = certifiedDesignPlan();
+  const ui = mountedWorkspace(p.epoch);
+  const card = () => ui.container.one(".design-card");
+  const inline = (expected: boolean) => {
+    expect(card().querySelectorAll(".workflow-plan")).toHaveLength(
+      expected ? 1 : 0,
+    );
+    expect(ui.container.querySelectorAll(".current-plan-panel")).toHaveLength(
+      0,
+    );
+    expect(ui.container.one(".chat-messages").getAttribute("inert")).toBeNull();
+  };
+  try {
+    f.live = { epoch: p.epoch, commandId: head };
+    await ui.read({ ...planSnapshot(head, null, 3), design });
+    await ui.read(ready); // Plan GET leads the completed chat read: do not open the drawer.
+    inline(false);
+    f.live = undefined;
+    await ui.draw();
+    inline(true);
+    await ui.read(structuredClone(ready));
+    inline(true);
+    for (const delta of [
+      { designSubmission: undefined }, // legacy/inherited plan beside submitted choices
+      { designSubmission: { ...submission, source: undefined } }, // a leaf alone is not a file binding
+      { design: { ...design, revision: design.revision + 1 } },
+      { head: crypto.randomUUID() },
+      { proposal: { ...p, id: crypto.randomUUID() } },
+      { proposal: { ...p, digest: "f".repeat(64) } },
+      { designSubmission: { ...submission, leaf: "other-leaf" } },
+    ]) {
+      await ui.read({ ...ready, ...delta });
+      inline(false);
+    }
+    for (const [status, message] of [
+      ["unknown", "outcome is unknown"],
+      ["failed", "request failed"],
+      ["canceled", "request was stopped"],
+      ["no-plan", "did not produce a plan"],
+    ] as const) {
+      await ui.read({
+        ...ready,
+        proposal: null,
+        designSubmission: { ...submission, status },
+      });
+      inline(false);
+      expect(card().textContent).toContain(message);
+    }
+    for (const retiredHead of [head, crypto.randomUUID()]) {
+      // Owner projection after a terminal append, then after a discussion
+      // that did not publish a replacement: no active proposal in either.
+      await ui.read({
+        ...planSnapshot(retiredHead, null, 5),
+        design,
+        retiredProposal: p,
+      });
+      inline(false);
+      await ui.toggle();
+      ui.disclosure(p, true);
+      const panel = ui.container.one(".current-plan-panel");
+      expect(panel.textContent).toContain(
+        "Previous design agreement. Read-only in this context.",
+      );
+      expect(panel.querySelectorAll("button")).toHaveLength(0);
+      await ui.toggle();
+      ui.passive();
+    }
+    f.pinned = true;
+    await ui.read(ready);
+    inline(false);
+    await ui.toggle(); // historical read is still available, without a decision
+    expect(ui.container.one(".current-plan-panel").textContent).toContain(
+      readableWorkflowPlan(p.plan),
+    );
+    expect(
+      ui.container.one(".current-plan-panel").querySelectorAll(".primary"),
+    ).toHaveLength(0);
+    f.pinned = false;
+    await ui.draw("another");
+    expect(ui.container.querySelectorAll(".workflow-plan")).toHaveLength(0);
+    await ui.draw(); // cold read of an exact result is presentation only
+    inline(true);
+    ui.passive();
+    // A grant may expire after a valid prepare. The refused click is not a
+    // license to retry; the next action on the same card is validation only.
+    f.catalog = p.model;
+    await ui.draw();
+    expect(card().one(".primary").textContent).toBe("Start with these choices");
+    const expired = planDecision(ui, ready, Promise.resolve());
+    await ui.container.fire("click", card().one(".primary"));
+    expect(card().one(".primary").textContent).toBe("Validate plan again");
+    expect(expired.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+      "cadence-prepare",
+      "cadence-approve",
+    ]);
+    expired.mockRestore();
+    const validation = validationReply(ui, ready);
+    await ui.container.fire("click", card().one(".primary"));
+    const next = validation.result();
+    f.catalog = next.proposal.model;
+    await act(async () => validation.reply.resolve());
+    await ui.read(next);
+    inline(true);
+    expect(card().one(".primary").textContent).toBe("Confirm implementation");
+    expect(card().textContent).toContain("Revalidated runtime");
+    expect(card().one(".plan-scope").textContent).toContain("new-target");
+    expect(next.proposal.digest).not.toBe(p.digest);
+    expect(validation.command.mock.calls.map(([c]) => c.kind)).toEqual([
+      "cadence-revalidate",
+    ]);
+    ui.passive();
+  } finally {
+    f.catalog = undefined;
+    await ui.close();
+  }
+});
+
+it.each([
+  "remount",
+  "switch and return",
+  "refusal after return",
+  "new proposal",
+])(
+  "a refused design grant requires validation of that proposal only: %s",
+  async (path) => {
+    const { p, ready } = certifiedDesignPlan();
+    const ui = mountedWorkspace(p.epoch);
+    const settle = deferred<void>();
+    const refusal = planDecision(ui, ready, settle.promise);
+    const action = () => ui.container.one(".design-card").one(".primary");
+    const click = () => ui.container.fire("click", action());
+    f.catalog = p.model;
+    try {
+      await ui.read(ready);
+      expect(action().textContent).toBe("Start with these choices");
+      await click();
+      if (path === "refusal after return") {
+        // The new reader can observe that the attempted run is absent before
+        // the old workspace receives the definite reason for refusal.
+        vi.spyOn(ui.client, "workbenchRead").mockImplementation(async (req) =>
+          req.kind === "cadence-conversation"
+            ? {
+                kind: "ok",
+                value: { kind: "cadence-conversation", state: ready },
+              }
+            : { kind: "error", error: publicError("unavailable", "none") },
+        );
+        await ui.draw("other");
+        await ui.read(ready);
+      }
+      await act(async () => settle.resolve());
+      expect(action().textContent).toBe("Validate plan again");
+      if (path === "remount") await ui.remount();
+      if (path === "switch and return") {
+        await ui.draw("other");
+        await ui.read(structuredClone(ready));
+      }
+      expect(refusal.mock.calls.map(([c]) => c.kind)).toEqual([
+        "cadence-prepare",
+        "cadence-approve",
+      ]);
+      refusal.mockRestore();
+      let target: CadenceConversation;
+      if (path === "new proposal") {
+        target = certifiedDesignPlan(p.epoch).ready;
+        await ui.read(target);
+        expect(action().textContent).toBe("Start with these choices");
+      } else {
+        expect(action().textContent).toBe("Validate plan again");
+        expect(action().getAttribute("disabled")).toBeNull();
+        const validation = validationReply(ui, ready);
+        await click();
+        const rebound = validation.result();
+        f.catalog = rebound.proposal.model;
+        await act(async () => validation.reply.resolve());
+        await ui.read(rebound);
+        expect(ui.container.one(".plan-scope").textContent).toContain(
+          "new-target",
+        );
+        expect(action().textContent).toBe("Confirm implementation");
+        expect(validation.command.mock.calls.map(([c]) => c.kind)).toEqual([
+          "cadence-revalidate",
+        ]);
+        validation.command.mockRestore();
+        target = rebound;
+      }
+      ui.passive();
+      const approval = planDecision(ui, target);
+      await click();
+      expect(approval.mock.calls.map(([c]) => c)).toEqual(
+        ["cadence-prepare", "cadence-approve"].map((kind) =>
+          expect.objectContaining({
+            kind,
+            conversationId: target.id,
+            revision: target.revision,
+            proposalId: target.proposal?.id,
+            digest: target.proposal?.digest,
+          }),
+        ),
+      );
+    } finally {
+      settle.resolve();
+      f.catalog = undefined;
+      await ui.close();
+    }
+  },
+);
+
+it("a cold page with a full session store must revalidate a refused design before a new confirmation", async () => {
+  const { p, ready } = certifiedDesignPlan();
+  const storage = new Map<string, string>();
+  vi.spyOn(storage, "set").mockImplementation(() => {
+    throw new DOMException("Session storage is full", "QuotaExceededError");
+  });
+  const expired = {
+    ...ready,
+    designSubmission: { ...ready.designSubmission, grantExpiresAt: 0 },
+  };
+  const ui = mountedWorkspace(p.epoch, storage);
+  const settle = deferred<void>();
+  f.catalog = p.model;
+  try {
+    await ui.read(ready);
+    const refusal = planDecision(ui, ready, settle.promise);
+    const start = ui.container.one(".design-card").one(".primary");
+    expect(start.textContent).toBe("Start with these choices");
+    await ui.container.fire("click", start);
+    expect(refusal.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+      "cadence-prepare",
+      "cadence-approve",
+    ]);
+    expect(storage.size).toBe(0);
+    await ui.draw("other");
+    // This new reader observes the invalid binding before the old click
+    // receives its refusal. Neither event dispatches another command.
+    await ui.read(expired);
+    expect(ui.container.one(".design-card").one(".primary").textContent).toBe(
+      "Validate plan again",
+    );
+    await act(async () => settle.resolve());
+    expect(refusal).toHaveBeenCalledTimes(2);
+    expect(ui.container.one(".design-card").one(".primary").textContent).toBe(
+      "Validate plan again",
+    );
+  } finally {
+    settle.resolve();
+    await ui.close();
+  }
+
+  // New module instance, document, window, React root and hook state. Only
+  // owner state and the tab's successfully stored bytes cross the reload.
+  vi.resetModules();
+  const coldModule = await import(
+    "../../web/src/components/workspace/ChatWorkspace"
+  );
+  const cold = mountedWorkspace(p.epoch, storage, coldModule.ChatWorkspace);
+  const action = () => cold.container.one(".design-card").one(".primary");
+  try {
+    await cold.read(structuredClone(expired));
+    expect(action().textContent).toBe("Validate plan again");
+    cold.passive();
+    const validation = validationReply(cold, expired);
+    await cold.container.fire("click", action());
+    const next = validation.result();
+    f.catalog = next.proposal.model;
+    await act(async () => validation.reply.resolve());
+    await cold.read(next);
+    expect(validation.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+      "cadence-revalidate",
+    ]);
+    validation.command.mockRestore();
+    expect(cold.container.one(".plan-scope").textContent).toContain(
+      "new-target",
+    );
+    expect(action().textContent).toBe("Confirm implementation");
+    const approval = planDecision(cold, next);
+    await cold.container.fire("click", action());
+    expect(approval.mock.calls.map(([cmd]) => cmd)).toEqual(
+      ["cadence-prepare", "cadence-approve"].map((kind) =>
+        expect.objectContaining({
+          kind,
+          proposalId: next.proposal.id,
+          digest: next.proposal.digest,
+          revision: next.revision,
+        }),
+      ),
+    );
+  } finally {
+    f.catalog = undefined;
+    await cold.close();
+  }
+});
+
+it("starts the displayed design once when storage is full before the first click", async () => {
+  const { p, ready } = certifiedDesignPlan();
+  const ui = mountedWorkspace(p.epoch);
+  f.catalog = p.model;
+  try {
+    await ui.read(ready);
+    vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const card = ui.container.one(".design-card");
+    expect(card.textContent).toContain(readableWorkflowPlan(p.plan));
+    expect(card.one(".primary").textContent).toBe("Start with these choices");
+    ui.passive();
+    const grant = deferred<void>();
+    const approval = planDecision(
+      ui,
+      ready,
+      undefined,
+      undefined,
+      grant.promise,
+    );
+    await ui.container.fire("click", card.one(".primary"));
+    expect(approval.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+      "cadence-prepare",
+    ]);
+    // The owner can publish this prepare's deadline before the grant reply.
+    await ui.read({
+      ...ready,
+      designSubmission: {
+        ...ready.designSubmission,
+        grantExpiresAt: Date.now() + 60_000,
+      },
+    });
+    await act(async () => grant.resolve());
+    expect(approval.mock.calls.map(([cmd]) => cmd)).toEqual(
+      ["cadence-prepare", "cadence-approve"].map((kind) =>
+        expect.objectContaining({
+          kind,
+          conversationId: ready.id,
+          proposalId: p.id,
+          digest: p.digest,
+          revision: ready.revision,
+        }),
+      ),
+    );
+    const result = await approval.mock.results[0].value;
+    if (result.kind !== "ok" || result.value.kind !== "cadence-grant")
+      throw Error("fixture grant");
+    expect(approval.mock.calls[1][0]).toMatchObject({
+      grant: result.value.grant,
+    });
+  } finally {
+    f.catalog = undefined;
+    await ui.close();
+  }
+});
+
+it("a new ordinary agreement beside retained research starts only from its own panel", async () => {
+  const p = proposal("An unrelated goal");
+  const retainedDesign = reviseDesign(
+    newDesign(
+      crypto.randomUUID(),
+      { questions: designQuestionsFixture },
+      undefined,
+      Date.now(),
+      [crypto.randomUUID()],
+    ),
+    [],
+    true,
+  );
+  const current = {
+    ...planSnapshot(crypto.randomUUID(), p, 4),
+    retainedDesign,
+  };
+  const ui = mountedWorkspace(p.epoch);
+  f.catalog = p.model;
+  try {
+    await ui.read(current);
+    await ui.toggle();
+    ui.disclosure(p, true);
+    const button = ui.container.one(".current-plan-panel").one(".primary");
+    expect(button.textContent).toBe("Implement this plan");
+    ui.passive();
+    const issued = planDecision(ui, current);
+    await ui.container.fire("click", button);
+    expect(issued.mock.calls.map(([cmd]) => cmd)).toEqual(
+      ["cadence-prepare", "cadence-approve"].map((kind) =>
+        expect.objectContaining({
+          kind,
+          proposalId: p.id,
+          revision: current.revision,
+          digest: p.digest,
+        }),
+      ),
+    );
+  } finally {
+    f.catalog = undefined;
+    await ui.close();
+  }
+});
+
+it("reopening an ordinary plan after stale approval uses fresh consent on the new discussion revision", async () => {
+  const p = proposal("Ordinary plan");
+  const old = planSnapshot(crypto.randomUUID(), p, 2);
+  const current = planSnapshot(crypto.randomUUID(), p, 3);
+  const ui = mountedWorkspace(p.epoch);
+  const settle = deferred<void>();
+  const action = () => ui.container.one(".current-plan-panel").one(".primary");
+  f.catalog = p.model;
+  try {
+    await ui.read(old);
+    await ui.toggle();
+    const refusal = planDecision(ui, old, settle.promise, "stale");
+    await ui.container.fire("click", action());
+    const rejected = refusal.mock.calls.map(([cmd]) => cmd);
+    expect(rejected).toEqual(
+      ["cadence-prepare", "cadence-approve"].map((kind) =>
+        expect.objectContaining({ kind, revision: old.revision }),
+      ),
+    );
+    await act(async () => settle.resolve());
+    expect(action().textContent).toBe("Validate plan again");
+    refusal.mockRestore();
+    f.leaf = "newer-discussion";
+    await ui.read(current);
+    await ui.remount();
+    ui.disclosure(p, false);
+    await ui.toggle();
+    expect(action().textContent).toBe("Implement this plan");
+    ui.passive();
+    const fresh = planDecision(ui, current);
+    await ui.container.fire("click", action());
+    const issued = fresh.mock.calls.map(([cmd]) => cmd);
+    expect(issued).toEqual(
+      ["cadence-prepare", "cadence-approve"].map((kind) =>
+        expect.objectContaining({
+          kind,
+          revision: current.revision,
+          proposalId: p.id,
+          digest: p.digest,
+        }),
+      ),
+    );
+    if (
+      rejected[1].kind !== "cadence-approve" ||
+      issued[1].kind !== "cadence-approve"
+    )
+      throw Error("missing approval");
+    expect(issued[1].grant).not.toBe(rejected[1].grant);
+    expect(issued[1].commandId).not.toBe(rejected[1].commandId);
+  } finally {
+    settle.resolve();
+    f.catalog = undefined;
+    await ui.close();
+  }
+});
 
 it.each([false, true])(
   "explicit restore replaces the owner and reader; user closed A during prepare: %s",

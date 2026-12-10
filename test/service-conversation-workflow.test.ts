@@ -113,7 +113,7 @@ async function sdkWriter(birthtime: boolean, existing = false) {
     if (original)
       writeFileSync(
         original,
-        [
+        `${[
           {
             type: "session",
             version: 3,
@@ -134,7 +134,7 @@ async function sdkWriter(birthtime: boolean, existing = false) {
           },
         ]
           .map((entry) => JSON.stringify(entry))
-          .join("\n") + "\n",
+          .join("\n")}\n`,
       );
     const calls: unknown[] = [];
     const noBirthtime = `import fs from 'node:fs';const stat=fs.fstatSync;fs.fstatSync=(...args)=>{const s=stat(...args);if(typeof s.birthtimeNs==='bigint')s.birthtimeNs=0n;return s}`;

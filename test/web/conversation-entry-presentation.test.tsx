@@ -36,7 +36,8 @@ const f = vi.hoisted(() => ({
   edit: undefined as (() => void) | undefined,
   showLatest: undefined as (() => void) | undefined,
   putBack: undefined as (() => void) | undefined,
-  designSubmit: undefined as (() => void) | undefined,
+  useRecommendations: undefined as (() => void) | undefined,
+  lightBlur: undefined as (() => void) | undefined,
   design: undefined as DesignDraft | undefined,
   submit: undefined as ((event: unknown) => void) | undefined,
   commands: [] as string[],
@@ -128,13 +129,15 @@ vi.mock("react/jsx-dev-runtime", async (load) => {
         )
       )
         f.putBack = element.props.onClick;
-      // The design card's submit button, as the user clicks it.
+      // The explicit remaining-recommendations choice goes through owner save.
       if (
         React.Children.toArray(element.props.children).includes(
-          "Submit design and use recommendations for unanswered questions",
+          "Use remaining recommendations",
         )
       )
-        f.designSubmit = element.props.onClick;
+        f.useRecommendations = element.props.onClick;
+      if (React.Children.toArray(element.props.children).includes("Light"))
+        f.lightBlur = element.props.onClick;
     }
     if (!f.track || type !== OrdinarySendFeedback) return element;
     return real.jsxDEV(
@@ -205,6 +208,22 @@ vi.mock("react", async (load) => {
           c.value = typeof next === "function" ? next(c.value) : next;
         },
       ];
+    },
+    useMemo<T>(factory: () => T, deps: readonly unknown[]) {
+      const memo = actual.useMemo(factory, deps);
+      if (f.cursor < 0) return memo;
+      const c = cell(() => undefined);
+      const prior = c.value as
+        | { deps: readonly unknown[]; memo: T }
+        | undefined;
+      if (
+        prior &&
+        deps.length === prior.deps.length &&
+        deps.every((d, i) => Object.is(d, prior.deps[i]))
+      )
+        return prior.memo;
+      c.value = { deps, memo };
+      return memo;
     },
     useRef(initial: unknown) {
       const ref = actual.useRef(initial);
@@ -303,7 +322,12 @@ afterEach(() => {
   f.leaf = f.head = null;
   f.revision = 0;
   f.commands = [];
-  f.edit = f.showLatest = f.putBack = f.designSubmit = undefined;
+  f.edit =
+    f.showLatest =
+    f.putBack =
+    f.useRecommendations =
+    f.lightBlur =
+      undefined;
   f.design = undefined;
   f.submit = undefined;
   f.pinned = f.hidden = false;
@@ -339,10 +363,19 @@ const preview = {
   withheld: 0,
 };
 
-function workspace(wire = transport()) {
+function workspace(wire = transport(), prepareHandoff = false) {
   const client = new ServiceClient(wire);
   const command = vi.spyOn(client, "workbenchCommand");
   const epoch = crypto.randomUUID();
+  let generation = 0;
+  const ticket = () => {
+    const captured = generation;
+    return {
+      epoch,
+      attached: (value: string) => epoch === value,
+      current: () => generation === captured,
+    };
+  };
   vi.spyOn(client, "models").mockResolvedValue({
     kind: "ok",
     value: {
@@ -380,11 +413,13 @@ function workspace(wire = transport()) {
         onOpenFolder: f.no,
         enabled: true,
         actionsReady,
-        viewer: {
-          epoch,
-          attached: (value) => epoch === value,
-          current: () => true,
-        },
+        viewer: ticket(),
+        prepareForSend: prepareHandoff
+          ? async () => {
+              ++generation;
+              return ticket();
+            }
+          : undefined,
         modelAvailability: { status: "ready", epoch, attachmentVersion: 1 },
         previewModels: async () => preview,
         onModelChanged: f.no,
@@ -992,9 +1027,16 @@ it("a Cadence Send is as quiet as an ordinary one: the message stands at once an
   expectRegion(read.html, "Message received");
 });
 
-it.each(["accepted", "refused"] as const)(
-  "a design-card Send (%s) never hides the composer's own draft: it stays, with its images, untouched",
-  async (outcome) => {
+it.each([
+  ["accepted", "different"],
+  ["accepted", "identical"],
+  ["observed", "identical"],
+  ["uncertain", "identical"],
+  ["refused", "different"],
+  ["refused", "identical"],
+] as const)(
+  "a design-card Send (%s, %s draft) leaves the composer's own text and images untouched",
+  async (outcome, wording) => {
     let sends = 0;
     let settle!: () => void;
     const accepted = (commandId: string) => ({
@@ -1004,30 +1046,53 @@ it.each(["accepted", "refused"] as const)(
     const w = workspace(
       transport({
         workbenchCommand: (cmd) =>
-          cmd.kind === "image-upload"
+          cmd.kind === "cadence-design-edit" && f.design
             ? Promise.resolve({
                 kind: "ok",
                 value: {
-                  kind: cmd.kind,
+                  kind: "cadence-design-edited",
                   commandId: cmd.commandId,
-                  imageId: cmd.imageId,
-                  offset: cmd.data.length,
+                  state: {
+                    id: cmd.conversationId,
+                    enabled: true,
+                    revision: cmd.revision + 1,
+                    head: null,
+                    runs: [],
+                    proposal: null,
+                    design: reviseDesign(f.design, cmd.answers, false),
+                  },
                 },
               })
-            : ++sends > 1
-              ? Promise.resolve(accepted(cmd.commandId))
-              : new Promise((resolve) => {
-                  settle = () =>
-                    resolve(
-                      outcome === "accepted"
-                        ? accepted(cmd.commandId)
-                        : {
-                            kind: "error",
-                            error: publicError("stale", "none"),
-                          },
-                    );
-                }),
+            : cmd.kind === "image-upload"
+              ? Promise.resolve({
+                  kind: "ok",
+                  value: {
+                    kind: cmd.kind,
+                    commandId: cmd.commandId,
+                    imageId: cmd.imageId,
+                    offset: cmd.data.length,
+                  },
+                })
+              : ++sends > 1
+                ? Promise.resolve(accepted(cmd.commandId))
+                : new Promise((resolve) => {
+                    settle = () =>
+                      resolve(
+                        outcome === "uncertain"
+                          ? {
+                              kind: "error",
+                              error: publicError("unavailable", "uncertain"),
+                            }
+                          : outcome !== "refused"
+                            ? accepted(cmd.commandId)
+                            : {
+                                kind: "error",
+                                error: publicError("stale", "none"),
+                              },
+                      );
+                  }),
       }),
+      true, // Real preparation retires the viewer on which the final answer was saved.
     );
     f.cadence = true;
     f.summary = {
@@ -1038,31 +1103,56 @@ it.each(["accepted", "refused"] as const)(
       updatedAt: 1,
       status: "completed",
     };
-    const design = newDesign(
+    const original = newDesign(
       crypto.randomUUID(),
-      { questions: designQuestionsFixture },
+      {
+        questions: designQuestionsFixture.map((q) =>
+          q.id === "surface" ? { ...q, recommended: "everywhere" } : q,
+        ),
+      },
       undefined,
       1_500,
     );
+    const design =
+      wording === "different"
+        ? reviseDesign(
+            original,
+            [
+              { question: "surface", option: "everywhere" },
+              { question: "motion", option: "strong" },
+            ],
+            false,
+          )
+        : original;
     f.design = design;
     const image = new File([pngBytes()], "draft.png", { type: "image/png" });
-    // An unsent draft, with an image, sits in the composer when the design
-    // card is submitted: its message is not that draft.
-    const initial = w.draw().input;
-    initial.onDraft("unsent draft");
-    initial.onAddImages([image]);
-    expect(w.draw().html).toContain("<dialog");
-    if (!f.designSubmit) throw Error("missing design submit");
-    f.designSubmit();
     const message = designMessage(
       reviseDesign(design, design.answers, true),
       CONVERSATION_SEND_BYTES,
     );
+    const text = wording === "identical" ? message : "unsent draft";
+    const initial = w.draw().input;
+    initial.onDraft(text);
+    initial.onAddImages([image]);
+    expect(w.draw().html).not.toContain("<dialog");
+    const finish = wording === "different" ? f.lightBlur : f.useRecommendations;
+    if (!finish) throw Error("missing design choice");
+    finish();
+    expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+      "cadence-design-edit",
+    ]);
+    await vi.waitFor(() => {
+      w.draw();
+      expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+        "cadence-design-edit",
+        "cadence-send",
+      ]);
+    });
     /** The composer, for the whole Send: the same draft and the same images,
      * shown; only the Send's own lock comes and goes. */
     const kept = (input: ChatComposerProps, locked: boolean) => {
       expect(input).toMatchObject({
-        draft: "unsent draft",
+        draft: text,
         images: [image],
         locked,
       });
@@ -1075,25 +1165,37 @@ it.each(["accepted", "refused"] as const)(
     expect(sending.html).toContain(echoRows(message));
     expect(sending.html).not.toContain("chat-undelivered");
     kept(sending.input, true);
-    await vi.waitFor(() =>
-      expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
-        "cadence-send",
-      ]),
-    );
-    expect(w.command.mock.calls[0][0]).toMatchObject({
+    const designSend = w.command.mock.calls[1][0];
+    expect(designSend).toMatchObject({
       kind: "cadence-send",
+      revision: f.revision + 1,
       intent: "design",
       text: message,
     });
+    expect(sending.html).toContain("Requesting your plan…");
     kept(w.draw().input, true); // dispatched, before the reply
+    if (outcome === "observed") {
+      // The reader can confirm the original command before HTTP returns.
+      f.commands = [designSend.commandId];
+      w.draw();
+      kept(w.draw().input, false);
+    }
     settle();
+    if (outcome === "uncertain") {
+      await vi.waitFor(() =>
+        expect(w.draw().html).toContain(undeliveredRow(message, "unknown")),
+      );
+      expect(w.draw().html).not.toContain("Plan request not sent.");
+      expect(w.command).toHaveBeenCalledTimes(2);
+      f.commands = [designSend.commandId]; // observe, never replay
+    }
     await vi.waitFor(() => expect(w.draw().input.locked).toBe(false));
     const settled = w.draw();
     kept(settled.input, false);
     expect(settled.input.canSend).toBe(true);
-    expect(w.command).toHaveBeenCalledOnce();
-    const text = "unsent draft";
+    expect(w.command).toHaveBeenCalledTimes(2);
     if (outcome === "refused") {
+      expect(settled.html).toContain("Plan request not sent.");
       // Nothing was delivered: the design message waits as its own row, and
       // its way back appends only that text to the draft still in the box.
       expect(settled.html).toContain(undeliveredRow(message, "failed"));
@@ -1107,13 +1209,12 @@ it.each(["accepted", "refused"] as const)(
         locked: false,
       });
       expect(back.html).not.toContain("chat-undelivered");
-      expect(w.command).toHaveBeenCalledOnce(); // nothing is sent again
+      expect(w.command).toHaveBeenCalledTimes(2); // no replay or approval
     } else {
       // Accepted: the receipt consumes neither the draft nor its images; the
       // service's own row then takes over from the echo.
       expect(settled.html).toContain(echoRows(message));
-      const [{ commandId }] = w.command.mock.calls[0];
-      f.turns = [userTurn(commandId, message)];
+      f.turns = [userTurn(designSend.commandId, message)];
       expect(w.draw().html).not.toContain("chat-attempt");
       kept(w.draw().input, false);
     }
@@ -1127,13 +1228,47 @@ it.each(["accepted", "refused"] as const)(
           .filter((cmd) => cmd.kind === "cadence-send"),
       ).toHaveLength(2),
     );
-    expect(
-      w.command.mock.calls
-        .map(([cmd]) => cmd)
-        .filter((cmd) => cmd.kind === "cadence-send")[1],
-    ).toMatchObject({ intent: "message", text: expected });
+    const ordinary = w.command.mock.calls[3][0];
+    expect(w.command.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
+      "cadence-design-edit",
+      "cadence-send",
+      "image-upload",
+      "cadence-send",
+    ]);
+    expect(ordinary).toMatchObject({ intent: "message", text: expected });
+    f.turns = [userTurn(ordinary.commandId, expected)];
+    expect(w.draw().input).toMatchObject({
+      draft: "",
+      images: [],
+      locked: false,
+    });
   },
 );
+
+it("a recovered Cadence receipt has no captured composer entry to consume", () => {
+  const w = workspace();
+  const key = "cadence:draft:workspace:chat";
+  const id = crypto.randomUUID();
+  const text = "Draft kept through refresh";
+  sessionStorage.setItem(key, text);
+  sessionStorage.setItem(`${key}:pending`, id);
+  sessionStorage.setItem(`${key}:model-command`, id);
+  sessionStorage.setItem(
+    `${key}:send-presentation`,
+    JSON.stringify({
+      commandId: id,
+      source: "cadence-send",
+      view: null,
+      follow: true,
+    }),
+  );
+  f.cadence = true;
+  expect(w.draw().input).toMatchObject({ draft: text, locked: true });
+  f.commands = [id];
+  w.draw();
+  expect(w.draw().input).toMatchObject({ draft: text, locked: false });
+  expect(w.command).not.toHaveBeenCalled();
+});
 
 it("freshNew opens directly in the centered new-conversation layout without flashing reading notices, while keeping Send strictly gated and failing honestly on error", () => {
   const w = workspace();

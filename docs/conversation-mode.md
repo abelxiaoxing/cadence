@@ -11,9 +11,18 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
 
 1. Cadence delegates focused readonly repository investigations, reuses existing project documentation, and consolidates questions in the main conversation.
 2. Discuss requirements and decisions until nothing that changes the result is left open.
+   In the browser, design questions appear one at a time above the message box.
+   Choose an option, or type your own and select **Use this answer**.
+   Each saved answer advances the card.
+   Open **View trade-offs** for reasons, costs and acceptance.
+   Go back to change an answer, pause, or explicitly use the remaining recommendations; changing a choice can remove questions that no longer apply.
+   Saving the last answer requests a plan once.
+   It does not send your chat draft or attachments, and it does not start implementation.
    This is the last time you are asked: what Cadence decides on your behalf is listed in the agreement as its assumptions.
 3. Cadence presents one readable delivery agreement: expected result, high-level technical design, acceptance, decisions, assumptions, setup/check commands, managed dependency links, documents to update and delivery policy.
-   In the browser, when the turn you are watching publishes a new plan on the latest branch, the plan opens beside the conversation title and stays open as the reply finishes.
+   For a submitted batch, the same card shows the result, key decisions, assumptions and approval scope **from the actual plan** once the owner confirms which plan the completed reply produced.
+   A failed, stopped or unconfirmed reply does not substitute an older plan; review your choices or continue the discussion.
+   Without design questions, when the turn you are watching publishes a new plan on the latest branch, the plan opens beside the conversation title and stays open as the reply finishes.
    Close it to keep discussing the proposal, or reopen it with **View current plan**.
    Open **Technical details** for paths, commands, managed links, the exact binding and agreement.
    Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
@@ -22,13 +31,20 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    A version-5 agreement can instead require **strict acceptance** (`policy.strictAcceptance: true`): repair and replanning remain authorized, but no deviation or check waiver is allowed, and an exhausted run cannot accept a lesser candidate.
    Without that restriction, if an acceptance item proves impossible it delivers the closest achievable result and records the deviation: what could not be met, why, what was delivered instead and any declared check set aside because of it.
    The automatic review must confirm each deviation, and a run that deviated says so first when it completes; the task branch is kept, so the merge can be undone.
-4. Type `按计划实施` after the plan to authorize those exact bytes.
-   In the browser, review the proposal from the conversation title, then click **Implement this plan** or enter and send the exact approval phrase.
-   The phrase belongs to the proposal and context you reviewed.
+4. For a verified design result, click **Start with these choices** on that card to authorize the displayed agreement once.
+   **Selected results and conditions** lists each agreed deliverable with its own limits, such as which logs may be deleted, when, and with whose approval.
+   Each result names the questions it implements; Cadence inserts the actual saved choices, including custom answers, beside it.
+   These entries are part of the agreement given to the workers, not a browser interpretation of tables or prose in the technical details.
+   A design submission missing these entries cannot publish a startable result.
+   For a local branch delivery, the card identifies any setup that runs in your original checkout, only in the isolated candidate, or in the candidate and each child worktree.
+   Opening the full agreement to inspect the checks and implementation details is optional.
+   There is no second confirmation page; progress, Stop and the eventual result appear in the conversation.
+   For an ordinary browser plan, review the proposal from the conversation title, then click **Implement this plan** or enter and send `按计划实施`.
+   The browser phrase belongs to the proposal and context you reviewed.
    If either changes, or a reload restores only the text, the old phrase stays in the editor: it neither approves nor sends a message.
    Opening the new proposal does not transfer that approval; use its button or enter the phrase anew.
    If execution is stopped or its plan binding is outdated, this first restores and validates the plan instead; review the updated context and choose **Confirm implementation** afterward (see below).
-   In Pi, the Start tool can alternatively present one native confirmation of the complete plan.
+   In Pi, type `按计划实施` after the plan to authorize those exact bytes, or use the Start tool's native confirmation of the complete plan.
    Native confirmation retains its raw-terminal guard.
    Quoted/generated text, an old session entry and vague agreement are not approval; browser authentication alone is not consent.
 5. The persistent owner implements, reviews, verifies and delivers.
@@ -56,16 +72,27 @@ When an observation reply is lost, ask for status; do not infer that the action 
 
 A stopped or restarted execution service does not require another discussion or a model-generated replacement plan.
 Refreshing, reconnecting or returning to the conversation does not automatically open a saved proposal.
-Use **View current plan** beside the conversation title to read it.
+On the latest path in the original session file, a plan that still matches its submitted choices is readable in the design card.
+A copy of that file can show the same history, but it cannot start or validate the original design agreement.
+If further discussion or a terminal message changes the conversation, the design agreement is no longer available to start.
+Until replaced, you can still read it with **View current plan** beside the conversation title.
+Older design agreements with no record tying them to the submitted answers stay read-only there, even after further discussion or changes to the answers; validation cannot turn one into a verified design result.
+Use that control for ordinary plans too.
 You can also view the current proposal from an older branch; return to the latest branch to validate or approve it.
 Use **Restore execution and validate plan** on the plan card; if the service is already running, **Validate plan again** refreshes its execution context.
-The exact `按计划实施` input follows the same validation path when the service or model binding is not current.
+A full browser session store does not prevent you from starting a current design plan.
+The execution service records the first grant’s expiry for that binding.
+Reloading the page, switching conversations or requesting another grant cannot extend it.
+Once the service observes expiry, moving its clock back does not restore the grant.
+Choose **Validate plan again**, review the new binding and confirm it on the card.
+For an ordinary browser plan, the exact `按计划实施` input follows the same validation path when the service or model binding is not current.
 
 Validation may start or reuse the selected project's owner and applies the model shown in the composer, without substituting another model or changing the account's default.
 It keeps the plan content, records a fresh execution binding and leaves the original snapshot intact.
 It sends no chat message, calls no model, creates no task branch/worktree and approves no implementation.
 Review the displayed model, runtime and target branch; changed environment evidence is labelled, and this tab also shows the previous context for comparison.
-Then click **Confirm implementation** or enter a fresh approval phrase for the revalidated proposal.
+Then click **Confirm implementation** on the same card.
+For an ordinary plan, you can also enter a fresh approval phrase for the revalidated proposal.
 A current plan remains directly approvable; validation is not an extra step for every ordinary approval.
 
 An unknown turn outcome, unreadable plan, changed conversation or unavailable selected model still blocks safely.
@@ -360,6 +387,8 @@ If Cadence asks you to choose a design first, the design keeps the answers avail
 Submit that design as usual: the first plan published in response includes those answers and any newly recorded ones.
 A refused publication does not use up the design's answers.
 In the browser, you can return to the branch containing the published design in its original session file and submit it even after an intervening discussion, provided the card has not been replaced.
+If another branch has its own plan, replying “use your recommendations” there discusses that plan; it does not bring back the other branch’s questions.
+Even when no research was needed, a plan cannot become the design card’s result unless Cadence can verify where those questions were published.
 If the filesystem does not provide a file creation time, the browser owner keeps the original file open for that design.
 Submit it before the owner restarts.
 In Pi, you can return to the original design reply in `/tree` after discussing it, or reopen the original session file where you left it, and submit the saved design.
@@ -370,6 +399,8 @@ If the browser continued on another branch, reopening follows that branch.
 On either surface, an imported or replacement file can show the same choices, but submitting them there neither inherits nor uses up the original file's answers.
 You still submit the design yourself; restoring it neither sends a message nor approves a plan.
 An ordinary follow-up, a different branch or a replacement design does not inherit evidence just because an older card or investigation is visible.
+If an unrelated goal produces its own plan, use **Implement this plan** on the ordinary plan panel.
+Starting it does not consume the earlier design’s unused research.
 Cadence does not search old chats for similar goals.
 Publishing a plan is not approval; later validation keeps the plan's recorded references.
 

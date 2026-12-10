@@ -9,7 +9,7 @@
 - `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` - prepare, gate, queue, load
 - `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/research-tools.ts`, `src/change-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` - tools, settings, cancel
 - `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts` -> `.cadence/knowledge/history-and-redaction.md` - Pi sessions
-- `src/coordinator-context.ts`, `src/cadence-mode.ts`, `src/native-command-input.ts`, `src/service/conversation-workflow.ts` -> `.cadence/knowledge/coordinator-and-clients.md` - Send, memory, consent, panel
+- `src/coordinator-context.ts`, `src/cadence-mode.ts`, `src/native-command-input.ts`, `src/service/conversation-workflow.ts`, `web/src/components/workspace/chat/plan-disclosure.ts` -> `.cadence/knowledge/coordinator-and-clients.md` - Send, memory, consent, panel
 - `web/src/components/workspace`, `web/src/client/`, `web/src/rich/stream-markdown.ts`, `web/src/i18n/zh.ts` -> `.cadence/knowledge/browser-shell.md` - Send lifetimes, copy
 - `web/src/components/workspace/WorkspaceNotice.tsx`, `web/src/app/AppStatusBar.tsx`, `web/src/client/project-route.ts`, `web/src/client/use-conversation-history.ts` -> `.cadence/knowledge/browser-status-and-history.md` - status, sign-in, paging
 - `src/service/knowledge-store.ts`, `src/service/project-knowledge.ts`, `src/service/investigations.ts` -> `.cadence/knowledge/project-knowledge-store.md` - limits, investigations, Stage 6

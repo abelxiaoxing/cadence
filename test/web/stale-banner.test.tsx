@@ -3559,9 +3559,13 @@ it.each([
       if (order !== "no model marker")
         expect(html).not.toContain("Conversation updated");
     }
-    expect(frames[2].match(/<textarea\b[^>]*><\/textarea>/)?.[0]).not.toMatch(
-      /disabled|readOnly/i,
-    );
+    const composer = frames[2].match(
+      /<form class="chat-composer"[^>]*>.*?<\/form>/s,
+    )?.[0];
+    const textarea = composer?.match(/(<textarea\b[^>]*>)([^<]*)<\/textarea>/);
+    expect(textarea).toBeTruthy();
+    expect(textarea?.[2]).toBe("my draft");
+    expect(textarea?.[1]).not.toMatch(/\s(?:disabled|readonly)\b/i);
     expect(frames[2]).not.toContain(`<code>${commandId}</code>`);
     expect(command).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();

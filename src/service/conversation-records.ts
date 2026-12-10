@@ -78,6 +78,15 @@ export const UNOBSERVED =
 /** A message its sender withdrew before Pi was given it; it is not reported
  * as undelivered. */
 export const WITHDRAWN = "Withdrawn before it was delivered.";
+/** Only these settlements establish that the input did not reach Pi. An
+ * unobserved or interrupted input may also have no recorded user entry. */
+export function inputNotDelivered(state: CommandState): boolean {
+  return (
+    state.status === "canceled" &&
+    state.user === null &&
+    (state.notice === WITHDRAWN || state.notice === NOT_DELIVERED)
+  );
+}
 /** Missing tool results never turn into success merely because the reply ended. */
 function settledSteps<T extends BuiltTurn>(turn: T): T {
   if (
@@ -205,6 +214,24 @@ export type DesignBinding = Pick<
   DesignDraft,
   "publication" | "pendingPublication"
 > & { pin?: PublicationPin };
+
+// The random token represents an open descriptor, never a reusable inode.
+export function designFileBinding(live: LiveTurn) {
+  const fileKey = live.source;
+  if (!fileKey) return;
+  const pin = live.releaseFile && {
+    source: randomUUID(),
+    fileKey,
+    release: live.releaseFile,
+  };
+  const takePin =
+    pin &&
+    (() => {
+      live.releaseFile = undefined;
+      return pin;
+    });
+  return { source: pin?.source ?? fileKey, pin, takePin };
+}
 
 function publicationSource(session?: ParsedSession, pin?: PublicationPin) {
   const read = session?.read;
@@ -480,12 +507,18 @@ export class ConversationRecords {
   /** A grant binds the current Pi branch, including external terminal appends:
    * it must end in the turn of the newest message Pi was given in the run. A
    * run that wrote no user entry still binds the exact entry it was sent from. */
-  approvalHead(id: string, commandId: string): string | null {
+  approvalHead(
+    id: string,
+    commandId: string,
+    file?: { source: string; pin?: PublicationPin },
+  ): string | null {
     this.o.assertCurrent();
     const run = this.recordedRun(id);
     if (!run || run.commandId !== commandId || run.accepted.session !== id)
       throw new ContractError("stale");
     const session = this.sessions.session(id);
+    if (file && publicationSource(session, file.pin) !== file.source)
+      throw new ContractError("stale");
     const head = session?.current() ?? null;
     // Each user entry was recorded at settlement; Pi wrote the newest last.
     let newest: SessionEntry | undefined;
@@ -503,6 +536,36 @@ export class ConversationRecords {
     )
       throw new ContractError("stale");
     return head;
+  }
+  /** A design result belongs to one completed message, not to a whole run
+   * that subsequently took more input. External Pi appends retire its leaf. */
+  designLeafSeal(
+    id: string,
+    commandId: string,
+    leaf: string,
+    source: string,
+    pin?: PublicationPin,
+    freshness: "cached" | "fresh" = "cached",
+  ): string | undefined {
+    const session = this.sessions.session(id, undefined, freshness);
+    if (publicationSource(session, pin) !== source) return;
+    const commands = this.index(id).commands;
+    const at = commands.lastIndexOf(commandId);
+    return at >= 0 &&
+      commands.slice(at + 1).every((idAfter) => {
+        const accepted = this.accepted(idAfter);
+        const input = this.state(idAfter);
+        return (
+          accepted?.session === id &&
+          accepted.command.kind === "conversation-input" &&
+          accepted.command.turnId === commandId &&
+          inputNotDelivered(input)
+        );
+      }) &&
+      this.state(commandId).status === "completed" &&
+      session?.current() === leaf
+      ? session.read?.seal
+      : undefined;
   }
   /** The newest run a conversation records. It is settled once its own
    * message and every message sent into it has ended with a known closure. */
@@ -893,15 +956,11 @@ export class ConversationRecords {
     }
     // Transfer the Send's descriptor to this card only. Its random token is
     // useless after release or owner restart; never persist a bare inode.
-    const pin = live.releaseFile && {
-      source: randomUUID(),
-      fileKey: live.source,
-      release: live.releaseFile,
-    };
-    live.releaseFile = undefined;
-    const source = pin?.source ?? origin.source;
+    const binding = designFileBinding(live);
+    if (!binding) return;
+    const { source } = binding;
     return {
-      pin,
+      pin: binding.takePin?.(),
       ...(entry
         ? { publication: { session: live.accepted.session, entry, source } }
         : {

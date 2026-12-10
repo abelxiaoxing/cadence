@@ -73,6 +73,36 @@ export function sameInterval(a: View | undefined, b: View) {
 function watching(view: View) {
   return view.location.latest && !view.retired && !view.unreadable;
 }
+/** Only the owner's final turn record ties choices to a proposal. In particular,
+ * an existing proposal beside a submitted batch is not that batch's result. */
+export function submissionFor(state?: CadenceConversation) {
+  const s = state?.designSubmission;
+  return s &&
+    state?.enabled &&
+    !state.notice &&
+    state.design?.submitted &&
+    s.conversationId === state.id &&
+    s.designId === state.design.id &&
+    s.designRevision === state.design.revision &&
+    s.commandId === state.head
+    ? s
+    : undefined;
+}
+export function designProposal(state?: CadenceConversation) {
+  const s = submissionFor(state);
+  const p = state?.proposal;
+  return s?.status === "ready" &&
+    s.source &&
+    s.fileSeal &&
+    p?.plan.outcomes?.length &&
+    p.id === s.proposalId &&
+    p.digest === s.digest &&
+    (p.revalidatedFrom
+      ? s.sourceProposalId !== p.id
+      : s.sourceProposalId === p.id)
+    ? p
+    : undefined;
+}
 function newPlan(read: CadenceConversation, prior: CadenceConversation) {
   const p = read.proposal;
   return (
@@ -399,6 +429,18 @@ export function planDisplay(previous: Display, event: Event): Display {
     (next.choice.key !== key || (live && live !== last?.head))
   )
     next.choice = undefined;
+  // The certificate may reach a retained presentation after other evidence.
+  // Consume that publication too; a later read gap must not reopen the drawer.
+  if (read && planKey(read) === key && designProposal(read)) {
+    if (next.choice?.published && next.choice.key === key)
+      next.choice = undefined;
+    if (watch.publication === key)
+      next.watch = { ...watch, publication: undefined };
+    if (next.send?.turn === read.head) next.send = undefined;
+    if (next.validation && planKey(next.validation.result) === key)
+      next.validation = undefined;
+    return next;
+  }
   let published =
     !!key && watch.publication === key && watch.live === last?.head;
   const send = next.send;

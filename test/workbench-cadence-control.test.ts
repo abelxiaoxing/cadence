@@ -29,7 +29,6 @@ import {
 } from "../src/service/contracts/workbench.ts";
 import type {
   WorkflowProposal,
-  WorkflowRequest,
   WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import {
@@ -41,6 +40,7 @@ import {
 import {
   type ConversationControl,
   Conversations,
+  type DesignTurnOutcome,
 } from "../src/service/conversations.ts";
 import type { ServiceCoordination } from "../src/service/coordination.ts";
 import { OwnerModelChoice } from "../src/service/model-choice.ts";
@@ -49,6 +49,7 @@ import { Workbench } from "../src/service/workbench.ts";
 import { WorkbenchFiles } from "../src/service/workbench-files.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
 import { workflowResultDetail } from "../src/service/workflow-result.ts";
+import type { Workflows } from "../src/service/workflows.ts";
 import { ServiceClient } from "../src/service-client.ts";
 import {
   canonicalJson,
@@ -57,7 +58,7 @@ import {
 } from "../src/worker-public.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
-import { plan } from "./helpers/workflow-plan.ts";
+import { designPlan, plan } from "./helpers/workflow-plan.ts";
 
 // Unit seam for control-record ordering/projection only. Real SDK turns,
 // workflow execution and HTTP effect reporting are covered by generated-owner tests.
@@ -91,7 +92,7 @@ function fixture(
   const links = new Set<string>();
   const turns = new Map<string, string[]>();
   // The Pi leaf is an entry ID, not a Cadence send command ID.
-  const heads = new Map<string, string>();
+  const leaves = new Map<string, string>();
   const parents = new Map<string, string | null>();
   const sources = new Map<string, string>();
   const deliveries = new Map<
@@ -105,9 +106,11 @@ function fixture(
     }
   >();
   const published = new Map<string, string>();
-  const leaf = (id: string) => heads.get(turns.get(id)?.at(-1) ?? "") ?? null;
+  const leaf = (id: string) => leaves.get(id) ?? null;
   const receipts = new Set<string>();
   const controls = new Map<string, ConversationControl>();
+  const live = new Set<string>();
+  const proposals = new Map<string, WorkflowProposal>();
   let hasTurnCalls = 0;
   let ioFault: string | undefined;
   const conversations = {
@@ -144,7 +147,7 @@ function fixture(
       ]);
       const user = input.commandId.slice(0, 8);
       parents.set(user, input.head);
-      heads.set(input.commandId, user);
+      leaves.set(input.conversationId, user);
       receipts.add(input.commandId);
       const source = sources.get(input.conversationId) ?? randomUUID();
       sources.set(input.conversationId, source);
@@ -163,14 +166,19 @@ function fixture(
         source,
         fromPublication,
       });
+      if (!fromPublication && control?.offPublicationBranch)
+        control = control.offPublicationBranch();
       control?.accept(fromPublication);
       afterAccept?.();
-      if (control) controls.set(input.commandId, control);
+      if (control) {
+        controls.set(input.commandId, control);
+        live.add(input.commandId);
+      }
       return { kind: "accepted", commandId: input.commandId };
     },
     latestRun: (id: string) => {
       const commandId = turns.get(id)?.at(-1);
-      return commandId ? { commandId, settled: true } : null;
+      return commandId ? { commandId, settled: !live.has(commandId) } : null;
     },
   };
   const runs = new Map<string, WorkflowRun>();
@@ -183,6 +191,7 @@ function fixture(
   /** Investigation identities the owner holds an answer under. */
   const recorded = new Set<string>();
   let refuseExecute: ErrorCode | undefined;
+  let refuseProposal: ErrorCode | undefined;
   const run = (id: string, phase: WorkflowRun["phase"]): WorkflowRun => ({
     id,
     epoch,
@@ -194,7 +203,26 @@ function fixture(
     mergedCommit: null,
     humanReviewed: false,
   });
+  type Grant = {
+    proposalId: string;
+    digest: string;
+    expiresAt: number;
+    design: boolean;
+  };
+  const grants = new Map<string, Grant>();
+  const expired = (grant: Grant, now: number) =>
+    grant.design ? now >= grant.expiresAt : now > grant.expiresAt;
+  const expireGrants = (now: number, designProposal?: string) => {
+    for (const [token, grant] of grants)
+      if (
+        (designProposal === undefined ||
+          (grant.design && grant.proposalId === designProposal)) &&
+        expired(grant, now)
+      )
+        grants.delete(token);
+  };
   const workflows = {
+    proposal: (id: string) => proposals.get(id),
     detail(runId: string, stepId: string): WorkbenchResult {
       detailReads.push(runId);
       const result = results.get(stepId);
@@ -227,13 +255,22 @@ function fixture(
       for (const step of run.steps)
         if (step.investigation) recorded.add(step.investigation);
     },
-    command(
-      commandId: string,
-      _epoch: string,
-      r: WorkflowRequest,
-      options?: { beforeAdmission?(): void },
-    ) {
+    hasGrant(token, proposalId, digest, now) {
+      const grant = grants.get(token);
+      if (!grant) return false;
+      if (expired(grant, now)) {
+        if (grant.design) expireGrants(now, grant.proposalId);
+        else grants.delete(token);
+        return false;
+      }
+      return grant.proposalId === proposalId && grant.digest === digest;
+    },
+    discardGrant(token) {
+      grants.delete(token);
+    },
+    command(commandId, _epoch, r, options = {}): WorkbenchResult {
       if (r.action === "propose") {
+        if (refuseProposal) throw new ContractError(refuseProposal);
         const proposal: WorkflowProposal = {
           id: commandId,
           epoch,
@@ -243,27 +280,45 @@ function fixture(
           plan: r.plan,
           cwd: "/project",
         };
+        proposals.set(commandId, proposal);
         return {
           kind: "workflow",
           commandId,
           response: { type: "proposal", proposal },
         };
       }
-      if (r.action === "prepare")
+      if (r.action === "prepare") {
+        const proposal = proposals.get(r.proposalId);
+        if (!proposal || proposal.digest !== r.digest)
+          throw new ContractError("stale");
+        const now = Date.now();
+        expireGrants(now);
+        const deadline = options.designGrantDeadline;
+        if (deadline != null && now >= deadline)
+          throw new ContractError("expired-grant");
+        const grant = randomUUID();
+        const expiresAt = Math.min(now + 120000, deadline ?? Infinity);
+        options.beforeAdmission?.();
+        grants.set(grant, {
+          proposalId: proposal.id,
+          digest: proposal.digest,
+          expiresAt,
+          design: deadline !== undefined,
+        });
         return {
           kind: "workflow",
           commandId,
-          response: {
-            type: "grant",
-            proposal: {} as WorkflowProposal,
-            grant: randomUUID(),
-            expiresAt: Date.now() + 120000,
-          },
+          response: { type: "grant", proposal, grant, expiresAt },
         };
-      if (r.action === "execute" && refuseExecute)
-        throw new ContractError(refuseExecute);
+      }
       if (r.action === "cancel") return workflows.view(r.runId);
-      if (r.action === "execute") options?.beforeAdmission?.();
+      if (r.action === "execute") {
+        if (refuseExecute) throw new ContractError(refuseExecute);
+        if (!workflows.hasGrant(r.grant, r.proposalId, r.digest, Date.now()))
+          throw new ContractError("expired-grant");
+        options.beforeAdmission?.();
+        workflows.discardGrant(r.grant);
+      }
       const created = run(
         commandId,
         r.action === "research" ? "research" : "implementing",
@@ -275,7 +330,8 @@ function fixture(
         response: { type: "run", run: created },
       };
     },
-  };
+  } satisfies Pick<Workflows, "hasGrant" | "discardGrant" | "command"> &
+    Record<string, unknown>;
   const cw = new ConversationWorkflow({
     coordination: { directory, files },
     owner,
@@ -293,6 +349,14 @@ function fixture(
             throw new ContractError("stale");
           return leaf(id);
         },
+        liveFor: (id: string) => {
+          const commandId = turns.get(id)?.at(-1);
+          return commandId && live.has(commandId) ? { commandId } : undefined;
+        },
+        designLeafSeal: (id: string, turn: string, leaf: string) =>
+          turns.get(id)?.at(-1) === turn && leaves.get(id) === leaf
+            ? "c".repeat(64)
+            : undefined,
       },
     },
     workflows,
@@ -328,6 +392,7 @@ function fixture(
     });
     return commandId;
   };
+  const received = new Map<string, { proposalId: string; digest: string }>();
   const tool = async (
     turn: string,
     name: string,
@@ -342,14 +407,35 @@ function fixture(
     >;
     if (name === "cadence_design" && typeof value.designId === "string") {
       const entry = randomUUID().slice(0, 8);
-      parents.set(entry, heads.get(turn)!);
-      heads.set(turn, entry);
+      const session = deliveries.get(turn)!.session;
+      parents.set(entry, leaf(session));
+      leaves.set(session, entry);
       published.set(value.designId, entry);
+    }
+    if (name === "cadence_plan" || name === "cadence_design") {
+      if (
+        typeof value.proposalId === "string" &&
+        typeof value.digest === "string"
+      )
+        received.set(turn, {
+          proposalId: value.proposalId,
+          digest: value.digest,
+        });
+      else received.delete(turn);
     }
     return value;
   };
-  const settle = (turn: string) =>
-    controls.get(turn)?.settle((origin, id) => {
+  const settle = async (
+    turn: string,
+    outcome: DesignTurnOutcome = {
+      status: "completed",
+      source: deliveries.get(turn)!.source,
+      fileSeal: "c".repeat(64),
+      leaf: leaves.get(deliveries.get(turn)!.session)!,
+      planReceipt: received.get(turn),
+    },
+  ) => {
+    await controls.get(turn)?.settle((origin, id) => {
       const entry = published.get(id);
       return entry
         ? {
@@ -361,14 +447,20 @@ function fixture(
           }
         : undefined;
     });
+    controls.get(turn)?.finishDesign?.(outcome);
+    live.delete(turn);
+  };
   return {
     cw,
+    proposals,
     model,
     root,
     files,
     owner,
     links,
     turns,
+    leaves,
+    live,
     runs,
     results,
     detailReads,
@@ -392,13 +484,16 @@ function fixture(
     ioFault(code?: string) {
       ioFault = code;
     },
+    refuseProposal(code?: ErrorCode) {
+      refuseProposal = code;
+    },
     refuseExecute(code?: ErrorCode) {
       refuseExecute = code;
     },
   };
 }
-function planWithoutIds() {
-  const { investigations: _omitted, ...args } = plan();
+function planWithoutIds(agreement = plan()) {
+  const { investigations: _omitted, ...args } = agreement;
   return args;
 }
 const question = { goal: "g", questions: ["q"] };
@@ -1464,6 +1559,10 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
       },
       caller,
     );
+  expect(() =>
+    edit(first, [{ question: "motion", other: "Flag bearer\tbadge" }]),
+  ).toThrow("forbidden");
+  expect(read()).toEqual(first);
   const firstEditId = randomUUID();
   const firstEdited = edit(
     first,
@@ -1534,6 +1633,11 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     publication: visiblePublication,
   });
   expect(f.instructions(submitted)).not.toContain("Keep keyboard focus still");
+  expect(f.instructions(submitted)).toContain("按这些选择开始");
+  expect(f.instructions(submitted)).not.toMatch(
+    /按计划实施|exact approval phrase|Implement button/u,
+  );
+  expect(f.instructions(start)).toContain("exact approval phrase 按计划实施");
   // Submitted design choices are projected directly into working memory so the
   // coordinator does not need an extra cadence_status round-trip.
   expect(f.context(submitted)).toContain(
@@ -1553,18 +1657,86 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
   ).toMatchObject({ refused: "invalid-plan" });
   expect(read().proposal).toBeNull();
   expect(read().design?.investigations).toEqual([prior]);
-  const published = await f.tool(submitted, "cadence_plan", planWithoutIds());
+  expect(
+    await f.tool(submitted, "cadence_plan", planWithoutIds()),
+  ).toMatchObject({
+    refused: "invalid-plan",
+    notice: expect.stringContaining("outcomes:"),
+  });
+  expect(read().design?.investigations).toEqual([prior]);
+  for (const ids of [["surface"], ["surface", "blur"], []]) {
+    const attempt = designPlan();
+    attempt.outcomes[0].forQuestions = ids;
+    expect(await f.tool(submitted, "cadence_plan", attempt)).toMatchObject({
+      refused: "invalid-plan",
+      notice: expect.stringContaining("outcomes"),
+    });
+    expect(read().proposal).toBeNull();
+  }
+  const published = await f.tool(
+    submitted,
+    "cadence_plan",
+    planWithoutIds(designPlan()),
+  );
+  const pending = read();
+  expect(pending).toMatchObject({
+    proposal: null,
+    designSubmission: {
+      status: "waiting",
+      conversationId: id,
+      commandId: submitted,
+      designId: changed.id,
+      designRevision: changed.revision + 1,
+    },
+  });
+  expect(() =>
+    f.cw.approval(
+      {
+        kind: "cadence-prepare",
+        conversationId: id,
+        commandId: randomUUID(),
+        revision: pending.revision,
+        proposalId: String(published.proposalId),
+        digest: String(published.digest),
+      },
+      caller,
+    ),
+  ).toThrow("stale");
   await f.settle(submitted);
   const shown = read();
-  expect(shown.proposal?.id).toBe(published.proposalId);
   expect(shown.proposal?.plan).toEqual({
-    ...plan(),
+    ...designPlan(),
+    outcomes: [
+      {
+        result: "Apply the selected glass treatment",
+        conditions: ["Local checkout only"],
+        choices: [
+          "Where should glass appear? — Frames",
+          "Which motion? — Keep keyboard focus still",
+        ],
+      },
+    ],
     investigations: [prior, additional],
   });
   expect(shown.design?.investigations).toBeUndefined();
   expect([...f.runs.values()].every((run) => run.phase === "research")).toBe(
     true,
   );
+  expect(shown.proposal).toMatchObject({
+    id: published.proposalId,
+    digest: published.digest,
+  });
+  expect(shown.designSubmission).toEqual({
+    ...pending.designSubmission,
+    status: "ready",
+    fileSeal: "c".repeat(64),
+    leaf: f.leaves.get(id),
+    source: expect.any(String),
+    sourceProposalId: published.proposalId,
+    proposalId: published.proposalId,
+    digest: published.digest,
+  });
+  expect(f.runs.size).toBe(3);
   const binding = {
     conversationId: id,
     revision: shown.revision,
@@ -1577,6 +1749,15 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
   );
   if (grant.kind !== "cadence-grant") throw Error("grant");
   edit(shown, [{ question: "surface", other: "Opaque" }]);
+  expect(read().proposal).toBeNull();
+  expect(read().designSubmission).toBeUndefined();
+  // A duplicate completion for the retired batch cannot republish anything.
+  f.controls.get(submitted)?.finishDesign?.({
+    status: "completed",
+    fileSeal: "c".repeat(64),
+    leaf: submitted,
+    source: randomUUID(),
+  });
   expect(read().proposal).toBeNull();
   expect(() =>
     f.cw.approval(
@@ -1595,7 +1776,7 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     question: "motion",
     option: "quiet",
   });
-  await f.tool(recommended, "cadence_plan", planWithoutIds());
+  await f.tool(recommended, "cadence_plan", planWithoutIds(designPlan()));
   await f.settle(recommended);
   expect(f.runs.size).toBe(3);
   expect(read().proposal?.plan.investigations).toEqual([]);
@@ -1611,18 +1792,290 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     caller,
   );
   if (nextGrant.kind !== "cadence-grant") throw Error("grant");
-  f.cw.approval(
-    {
-      kind: "cadence-approve",
-      commandId: randomUUID(),
-      ...readyBinding,
-      grant: nextGrant.grant,
-    },
-    caller,
-  );
+  const approval = {
+    kind: "cadence-approve" as const,
+    commandId: randomUUID(),
+    ...readyBinding,
+    grant: nextGrant.grant,
+  };
+  const admitted = f.cw.approval(approval, caller);
+  expect(f.cw.approval(approval, caller)).toEqual(admitted);
+  expect(f.runs.size).toBe(4);
+  expect(read().designSubmission).toBeUndefined();
   expect(read().proposal).toBeNull();
   expect(read().design).toBeUndefined();
   expect(() => edit(ready, [])).toThrow("stale");
+});
+
+it.each(["failed", "canceled", "unknown", "interrupted", "no-plan"] as const)(
+  "a submitted design cannot expose or grant a candidate after %s",
+  async (end) => {
+    const f = fixture(),
+      id = randomUUID(),
+      start = f.send(id, "enter");
+    await f.tool(start, "cadence_design", {
+      questions: designQuestionsFixture,
+    });
+    await f.settle(start);
+    const turn = f.send(id, "message", "use your recommendations");
+    const candidate =
+      end === "no-plan"
+        ? null
+        : await f.tool(turn, "cadence_plan", designPlan());
+    if (end === "interrupted")
+      f.live.delete(turn); // a new reader has no live original
+    else
+      await f.settle(
+        turn,
+        end === "no-plan"
+          ? {
+              status: "completed",
+              leaf: turn,
+              source: randomUUID(),
+              fileSeal: "c".repeat(64),
+            }
+          : { status: end },
+      );
+    const state = f.cw.records.state(id);
+    expect(state).toMatchObject({
+      proposal: null,
+      designSubmission: {
+        status: end === "interrupted" ? "unknown" : end,
+        commandId: turn,
+      },
+    });
+    expect(f.cw.records.observe(id)).toEqual(state);
+    expect(() =>
+      f.cw.approval(
+        {
+          kind: "cadence-prepare",
+          commandId: randomUUID(),
+          conversationId: id,
+          revision: state.revision,
+          proposalId: String(candidate?.proposalId ?? randomUUID()),
+          digest: String(candidate?.digest ?? hash("absent")),
+        },
+        caller,
+      ),
+    ).toThrow("stale");
+    expect(f.runs.size).toBe(0);
+    expect(f.turns.get(id)).toEqual([start, turn]);
+  },
+);
+
+it("does not certify a staged proposal when Pi did not receive it as its final plan result", async () => {
+  const f = fixture(),
+    id = randomUUID(),
+    start = f.send(id, "enter");
+  await f.tool(start, "cadence_design", { questions: designQuestionsFixture });
+  await f.settle(start);
+  const turn = f.send(id, "message", "use your recommendations");
+  expect(await f.tool(turn, "cadence_plan", designPlan())).toHaveProperty(
+    "proposalId",
+  );
+  await f.settle(turn, {
+    status: "completed",
+    fileSeal: "c".repeat(64),
+    leaf: turn,
+    source: randomUUID(),
+  });
+  expect(f.cw.records.state(id)).toMatchObject({
+    proposal: null,
+    designSubmission: { status: "no-plan" },
+  });
+});
+
+it.each([false, true])(
+  "only the final successful publication can certify a design after a refused replacement (corrected: %s)",
+  async (corrected) => {
+    const f = fixture(),
+      id = randomUUID(),
+      start = f.send(id, "enter");
+    await f.tool(start, "cadence_design", {
+      questions: designQuestionsFixture,
+    });
+    await f.settle(start);
+    const turn = f.send(id, "message", "use your recommendations");
+    expect(f.instructions(turn)).toContain("按这些选择开始");
+    const first = await f.tool(turn, "cadence_plan", designPlan());
+    f.refuseProposal("forbidden");
+    expect(
+      await f.tool(turn, "cadence_plan", {
+        ...designPlan(),
+        goal: "Replacement B",
+      }),
+    ).toMatchObject({ refused: "forbidden" });
+    expect(
+      await f.tool(turn, "cadence_status", { proposal: true }),
+    ).toMatchObject({ proposal: null });
+    f.refuseProposal();
+    const last =
+      corrected &&
+      (await f.tool(turn, "cadence_plan", {
+        ...designPlan(),
+        goal: "Corrected C",
+      }));
+    await f.settle(turn);
+    const state = f.cw.records.state(id);
+    expect(state.designSubmission?.status).toBe(
+      corrected ? "ready" : "no-plan",
+    );
+    const prepare = {
+      kind: "cadence-prepare" as const,
+      commandId: randomUUID(),
+      conversationId: id,
+      revision: state.revision,
+    };
+    expect(() =>
+      f.cw.approval(
+        {
+          ...prepare,
+          proposalId: String(first.proposalId),
+          digest: String(first.digest),
+        },
+        caller,
+      ),
+    ).toThrow("stale");
+    if (last) {
+      expect(state.proposal?.id).toBe(last.proposalId);
+      expect(
+        f.cw.approval(
+          {
+            ...prepare,
+            proposalId: String(last.proposalId),
+            digest: String(last.digest),
+          },
+          caller,
+        ),
+      ).toMatchObject({ kind: "cadence-grant", proposal: state.proposal });
+    } else expect(state.proposal).toBeNull();
+    expect(f.runs.size).toBe(0);
+  },
+);
+
+it("a design result binds its exact leaf and cannot become a subsequent discussion's result", async () => {
+  const f = fixture(),
+    id = randomUUID(),
+    start = f.send(id, "enter");
+  await f.tool(start, "cadence_design", { questions: designQuestionsFixture });
+  await f.settle(start);
+  const turn = f.send(id, "message", "use your recommendations");
+  const first = await f.tool(turn, "cadence_plan", designPlan());
+  const last = await f.tool(turn, "cadence_plan", {
+    ...designPlan(),
+    goal: "Changed result",
+  });
+  await f.settle(turn);
+  const ready = f.cw.records.observe(id);
+  expect(ready.proposal?.id).toBe(last.proposalId);
+  expect(ready.proposal?.id).not.toBe(first.proposalId);
+  const originalLeaf = f.leaves.get(id)!;
+  f.leaves.set(id, "new-leaf");
+  const retired = f.cw.records.observe(id);
+  expect(retired.proposal).toBeNull();
+  expect(retired.retiredProposal).toEqual(ready.proposal);
+  expect(retired.designSubmission).toBeUndefined();
+  expect(
+    decodeWorkbenchResult({ kind: "cadence-conversation", state: retired }),
+  ).toMatchObject({ state: retired });
+  expect(() =>
+    f.cw.approval(
+      {
+        kind: "cadence-prepare",
+        conversationId: id,
+        commandId: randomUUID(),
+        revision: ready.revision,
+        proposalId: String(last.proposalId),
+        digest: String(last.digest),
+      },
+      caller,
+    ),
+  ).toThrow("stale");
+  // Discussion alone also retires an otherwise exact ready result.
+  f.leaves.set(id, originalLeaf);
+  const discussion = f.send(id, "message", "Discuss the previous plan");
+  await f.settle(discussion);
+  const discussed = f.cw.records.state(id);
+  expect(discussed.retiredProposal).toEqual(ready.proposal);
+  expect(discussed.proposal).toBeNull();
+  expect(discussed.designSubmission).toBeUndefined();
+  expect(() =>
+    f.cw.approval(
+      {
+        kind: "cadence-prepare",
+        conversationId: id,
+        commandId: randomUUID(),
+        revision: discussed.revision,
+        proposalId: String(last.proposalId),
+        digest: String(last.digest),
+      },
+      caller,
+    ),
+  ).toThrow("stale");
+  const newer = f.send(id, "message", "Discuss a replacement");
+  f.controls.get(turn)?.finishDesign?.({
+    status: "completed",
+    leaf: turn,
+    source: randomUUID(),
+    fileSeal: "c".repeat(64),
+  });
+  expect(f.cw.records.state(id).proposal).toBeNull();
+  const replacement = await f.tool(newer, "cadence_plan", plan());
+  await f.settle(newer);
+  expect(f.cw.records.state(id).proposal?.id).toBe(replacement.proposalId);
+  expect(f.cw.records.state(id).retiredProposal).toBeUndefined();
+  expect(f.cw.records.state(id).designSubmission).toBeUndefined();
+  expect(f.runs.size).toBe(0);
+});
+
+it("retains an uncertified legacy agreement through discussion and new questions until a replacement plan is published", async () => {
+  const f = fixture(),
+    id = randomUUID(),
+    start = f.send(id, "enter");
+  await f.tool(start, "cadence_plan", plan());
+  await f.settle(start);
+  const saved = f.cw.records.state(id);
+  const previous = saved.proposal!;
+  const design = reviseDesign(
+    newDesign(randomUUID(), { questions: designQuestionsFixture }),
+    [],
+    true,
+  );
+  plant(f.root, id, { ...saved, design }); // A submitted design record predating certificates.
+  const discussion = f.send(id, "message", "Discuss these choices");
+  await f.settle(discussion);
+  const discussed = f.cw.records.observe(id);
+  expect(discussed.proposal).toBeNull();
+  expect(discussed.retiredProposal).toEqual(previous);
+  expect(discussed.designSubmission).toBeUndefined();
+  expect(() =>
+    f.cw.approval(
+      {
+        kind: "cadence-prepare",
+        commandId: randomUUID(),
+        conversationId: id,
+        revision: discussed.revision,
+        proposalId: previous.id,
+        digest: previous.digest,
+      },
+      caller,
+    ),
+  ).toThrow("stale");
+
+  const more = f.send(id, "message", "Change the design");
+  await f.tool(more, "cadence_design", { questions: designQuestionsFixture });
+  await f.settle(more);
+  expect(f.cw.records.state(id).retiredProposal).toEqual(previous);
+  const submit = f.send(id, "message", "use your recommendations");
+  const replacement = await f.tool(submit, "cadence_plan", {
+    ...designPlan(),
+    goal: "New agreement",
+  });
+  expect(f.cw.records.state(id).retiredProposal).toEqual(previous);
+  await f.settle(submit);
+  expect(f.cw.records.state(id).proposal?.id).toBe(replacement.proposalId);
+  expect(f.cw.records.state(id).retiredProposal).toBeUndefined();
+  expect(f.runs.size).toBe(0);
 });
 
 it("design decoding stays backward compatible with undated records and active execution blocks submitted design edits", async () => {
@@ -1892,7 +2345,11 @@ it("an oversized visible design stays complete and readable after a bounded subm
   expect(Buffer.byteLength(f.context(sent))).toBeLessThanOrEqual(
     COORDINATOR_CONTEXT_BYTES,
   );
-  expect((await f.tool(sent, "cadence_status", {})).design).toEqual(complete);
+  const publication = complete.publication!;
+  expect((await f.tool(sent, "cadence_status", {})).design).toEqual({
+    ...complete,
+    publication: { session: publication.session, entry: publication.entry },
+  });
   await f.settle(sent);
 });
 
@@ -2111,16 +2568,15 @@ it("an ordinary send with exitRevision atomically exits Cadence, retires plan/de
   });
   await f.settle(enterTurn);
   const draftDesign = f.cw.records.state(id).design!;
-  const planTurn = f.send(
-    id,
-    "design",
-    designSummary(reviseDesign(draftDesign, draftDesign.answers, true)),
-  );
-  await f.tool(planTurn, "cadence_plan", plan());
-  const before = f.cw.records.state(id);
+  expect(() =>
+    f.send(id, "design", designSummary(reviseDesign(draftDesign, [], true))),
+  ).toThrow("stale");
+  const planTurn = f.send(id, "message", "use all recommendations");
+  await f.tool(planTurn, "cadence_plan", designPlan());
+  let before = f.cw.records.state(id);
   expect(before.enabled).toBe(true);
   expect(before.design?.submitted).toBe(true);
-  expect(before.proposal).not.toBeNull();
+  expect(before.proposal).toBeNull();
   expect(before.runs).toHaveLength(1);
 
   const ordinary = (
@@ -2141,6 +2597,8 @@ it("an ordinary send with exitRevision atomically exits Cadence, retires plan/de
   expect(f.cw.records.state(id)).toEqual(before);
 
   await f.settle(planTurn);
+  before = f.cw.records.state(id);
+  expect(before.proposal).not.toBeNull();
 
   // Stale exitRevision refuses without changing state.
   expect(() =>
@@ -2375,7 +2833,12 @@ it.each(["recommend", "new goal", "replacement", "other branch"])(
     );
     if (scenario === "new goal") {
       await f.settle(turn); // Confirmed the card but published nothing in response.
-      turn = f.send(id, "message", "Plan an unrelated change instead");
+      turn = f.send(
+        id,
+        "message",
+        "Plan an unrelated change instead",
+        root.slice(0, 8),
+      );
       expect(f.cw.records.state(id).design).toMatchObject({
         id: designId,
         submitted: true,
@@ -2388,16 +2851,62 @@ it.each(["recommend", "new goal", "replacement", "other branch"])(
       await f.settle(turn);
       turn = f.send(id, "message", "按你推荐的来");
     }
-    await f.tool(turn, "cadence_plan", planWithoutIds());
-    expect(f.cw.records.state(id).proposal?.plan.investigations).toEqual(
+    const publish = async () => {
+      const result = await f.tool(
+        turn,
+        "cadence_plan",
+        planWithoutIds(scenario === "new goal" ? plan() : designPlan()),
+      );
+      return f.proposals.get(String(result.proposalId));
+    };
+    let last = await publish();
+    expect(last?.plan.investigations).toEqual(
       scenario === "recommend" ? [prior] : [],
     );
     if (scenario === "recommend") {
-      await f.tool(turn, "cadence_plan", planWithoutIds());
-      expect(f.cw.records.state(id).proposal?.plan.investigations).toEqual([]);
+      expect(f.cw.records.state(id).proposal).toBeNull();
+      last = await publish();
+      expect(last?.plan.investigations).toEqual([]);
     }
     expect(f.runs.size).toBe(1);
     await f.settle(turn);
+    const settled = f.cw.records.state(id);
+    if (scenario === "other branch") {
+      expect(settled.proposal).toBeNull();
+      expect(settled.designSubmission?.status).toBe("no-plan");
+      expect(settled.design?.investigations).toEqual([prior]);
+    } else expect(settled.proposal).toEqual(last);
+    if (scenario === "new goal") {
+      expect(settled.design).toBeUndefined();
+      expect(settled.designSubmission).toBeUndefined();
+      expect(settled.retainedDesign?.investigations).toEqual([prior]);
+      const reply = f.send(id, "message", "按你推荐的来");
+      await f.settle(reply);
+      const discussed = f.cw.records.state(id);
+      expect(discussed.proposal).toEqual(last);
+      expect(discussed.designSubmission).toBeUndefined();
+      expect(f.runs.size).toBe(1); // Only the original research, not an implementation.
+      const binding = {
+        conversationId: id,
+        revision: discussed.revision,
+        proposalId: last!.id,
+        digest: last!.digest,
+      };
+      const grant = f.cw.approval(
+        { ...binding, kind: "cadence-prepare", commandId: randomUUID() },
+        caller,
+      );
+      if (grant.kind !== "cadence-grant") throw Error("missing grant");
+      const commandId = randomUUID();
+      f.cw.approval(
+        { ...binding, kind: "cadence-approve", commandId, grant: grant.grant },
+        caller,
+      );
+      expect(f.runs.get(commandId)?.phase).toBe("implementing");
+      expect(f.cw.records.state(id).retainedDesign?.investigations).toEqual([
+        prior,
+      ]);
+    }
   },
 );
 

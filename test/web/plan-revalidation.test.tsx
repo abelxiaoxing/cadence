@@ -241,6 +241,49 @@ it("preparation cannot rebase the captured plan, context, model or head", async 
   });
 });
 
+it.each(["expired", "lost receipt"])(
+  "a design card's %s never obtains another grant or retries approval",
+  async (outcome) => {
+    const f = fixture();
+    const grant = randomUUID();
+    const command = vi
+      .spyOn(f.client, "workbenchCommand")
+      .mockImplementation(async (c) => {
+        if (c.kind === "cadence-prepare")
+          return {
+            kind: "ok",
+            value: {
+              kind: "cadence-grant",
+              commandId: c.commandId,
+              grant,
+              revision: f.state.revision,
+              proposal: f.state.proposal,
+              expiresAt: Date.now() + (outcome === "expired" ? -1 : 60_000),
+            },
+          };
+        if (c.kind === "cadence-approve") throw Error("lost receipt");
+        throw Error("unexpected command");
+      });
+    const submitting = vi.fn();
+    await expect(
+      approveWorkflow({
+        client: f.client,
+        state: f.state,
+        current: () => true,
+        submitting,
+      }),
+    ).rejects.toThrow(outcome === "expired" ? "stale" : "lost receipt");
+    const issued = command.mock.calls.map(([c]) => c);
+    expect(issued.map((c) => c.kind)).toEqual(
+      outcome === "expired"
+        ? ["cadence-prepare"]
+        : ["cadence-prepare", "cadence-approve"],
+    );
+    if (outcome === "expired") expect(submitting).not.toHaveBeenCalled();
+    else expect(submitting).toHaveBeenCalledWith(issued[1].commandId);
+  },
+);
+
 it("a lost validation response is not retried or converted into approval", async () => {
   const f = fixture();
   f.lose();

@@ -8,10 +8,7 @@ import type {
   ChatSummary,
   ChatTreeNode,
 } from "../../../../../src/service/contracts/workbench.ts";
-import type {
-  WorkflowProposal,
-  WorkflowRun,
-} from "../../../../../src/service/contracts/workflow.ts";
+import type { WorkflowRun } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import {
   editHead,
@@ -31,7 +28,6 @@ import { QuestionRail } from "../QuestionRail";
 import { undeliveredRow, WaitingMessages } from "../WaitingMessages";
 import {
   type CanCancelWorkflow,
-  PlanCard,
   type placeWorkflows,
   WorkflowLine,
 } from "../WorkflowPanel";
@@ -72,16 +68,7 @@ export interface ChatTranscriptProps {
   onPutBack(commandId: string): void;
   planOpen: boolean;
   planPanelId: string;
-  binding: string;
-  proposal: WorkflowProposal | null | undefined;
-  canApprove: boolean;
-  approvalAction: "approve" | "validate" | "restore" | "readonly";
-  canValidatePlan: boolean;
-  revalidating: boolean;
-  previousProposal?: WorkflowProposal;
-  approvalHint?: string;
-  onValidatePlan(): void;
-  onApprovePlan(): void;
+  planCard: ReactNode;
   placed: ReturnType<typeof placeWorkflows>;
   canCancelWorkflow?: CanCancelWorkflow;
   onOpenAgent?(agent: WorkflowAgent): void;
@@ -159,16 +146,7 @@ export function ChatTranscript({
   onPutBack,
   planOpen,
   planPanelId,
-  binding,
-  proposal,
-  canApprove,
-  approvalAction,
-  canValidatePlan,
-  revalidating,
-  previousProposal,
-  approvalHint,
-  onValidatePlan,
-  onApprovePlan,
+  planCard,
   placed,
   canCancelWorkflow,
   onOpenAgent,
@@ -233,20 +211,9 @@ export function ChatTranscript({
       data-reading={slowReading ? "" : undefined}
       data-reviewing={planOpen || undefined}
     >
-      {planOpen && proposal && (
+      {planOpen && planCard && (
         <div className="current-plan-panel" id={planPanelId}>
-          <PlanCard
-            key={binding}
-            proposal={proposal}
-            canApprove={canApprove}
-            action={approvalAction}
-            canValidate={canValidatePlan}
-            validating={revalidating}
-            previous={previousProposal}
-            approvalHint={approvalHint}
-            onValidate={onValidatePlan}
-            onApprove={onApprovePlan}
-          />
+          {planCard}
           {error && (
             <p role="alert" className="banner-notice">
               {describeError(t, error)}

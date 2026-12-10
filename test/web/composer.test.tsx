@@ -2,9 +2,10 @@
 // line, the `@` path token and the remembered height. No DOM, layout or owner.
 // Adapted from pi-web-ui tests/unit/{prompt-history,caret-visual-line,
 // at-mention}.test.ts @ b627452c; MIT (c) 2026 xing-shuyin.
-import { createRef } from "react";
+import { createRef, type KeyboardEvent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { newDesign } from "../../src/service/contracts/design.ts";
 import type { FileEntry } from "../../src/service/contracts/workbench.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import {
@@ -19,6 +20,11 @@ import {
   composerMobileHeightCap,
   readComposerHeight,
 } from "../../web/src/components/workspace/ChatComposer";
+import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
+import {
+  DesignCard,
+  designKeys,
+} from "../../web/src/components/workspace/DesignCard";
 import {
   applyMention,
   matchAtToken,
@@ -41,6 +47,7 @@ import {
   stepHistory,
 } from "../../web/src/composer/prompt-history";
 import { LocaleProvider } from "../../web/src/i18n/locale";
+import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import { transport } from "./fixtures";
 import {
   AA,
@@ -453,6 +460,67 @@ const props = (fields: Partial<ChatComposerProps> = {}): ChatComposerProps => ({
   files: { client: new ServiceClient(transport()) },
   ...fields,
 });
+it.each([true, false])(
+  "keeps design choices outside the chat form (mobile=%s)",
+  (mobile) => {
+    const draft = newDesign(crypto.randomUUID(), {
+      questions: designQuestionsFixture,
+    });
+    const html = renderToStaticMarkup(
+      <ChatComposerDock
+        t={(k) => k}
+        centerEntry={false}
+        mobile={mobile}
+        hidden={false}
+        nextCadence
+        dockRef={createRef()}
+        anchor={null}
+        pinned={false}
+        running={false}
+        attaching={false}
+        busy={false}
+        pending=""
+        onReleaseAnchor={() => {}}
+        designCard={
+          <DesignCard
+            draft={draft}
+            disabled={false}
+            onReview={() => {}}
+            onEdit={async () => ({ kind: "saved", draft })}
+          />
+        }
+        composerProps={props()}
+      />,
+    );
+    const card = html.indexOf('<section class="design-card"');
+    expect(card).toBeGreaterThan(html.indexOf('class="composer-dock"'));
+    const end = html.indexOf("</section>", card);
+    expect(html.indexOf("<form")).toBeGreaterThan(end);
+    for (const button of html.slice(card, end).matchAll(/<button\b[^>]*>/gu))
+      expect(button[0]).toContain('type="button"');
+  },
+);
+
+it("blocks held Enter on choices but leaves IME composition in the custom field to the browser", () => {
+  class Button {}
+  vi.stubGlobal("HTMLButtonElement", Button);
+  const key = (isComposing: boolean, target: object) => {
+    const e = {
+      key: "Enter",
+      repeat: true,
+      target,
+      nativeEvent: { isComposing },
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    designKeys(e as unknown as KeyboardEvent<HTMLElement>);
+    expect(e.stopPropagation).toHaveBeenCalledOnce();
+    return e.preventDefault;
+  };
+  expect(key(false, new Button())).toHaveBeenCalledOnce();
+  expect(key(true, {})).not.toHaveBeenCalled();
+});
+
 const composer = (fields?: Partial<ChatComposerProps>) =>
   renderToStaticMarkup(
     <LocaleProvider initial="en">

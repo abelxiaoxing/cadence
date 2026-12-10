@@ -750,7 +750,13 @@ function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
 
 /** A summary of this agreement's effects, not the permissions of the plan
  * that happened to introduce the card. Retained plans have no v3 policy. */
-function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
+function ApprovalScope({
+  proposal,
+  compact,
+}: {
+  proposal: WorkflowProposal;
+  compact: boolean;
+}) {
   const { t } = useT();
   const { plan } = proposal;
   const local = plan.delivery === "local-merge";
@@ -784,16 +790,23 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             !local
               ? "Edit the working copy directly; keep edits on failure. No commit or merge."
               : target
-                ? "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review."
+                ? compact
+                  ? "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch."
+                  : "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review."
                 : "This plan requests local branch delivery but has no bound target.",
           )}
         </li>
         <li>
+          {compact &&
+            plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
+            `${t("The service may revise the route and repository write scope and update project knowledge.")} `}
           {t(
             plan.version === CURRENT_WORKFLOW_PLAN_VERSION
               ? plan.policy?.strictAcceptance
                 ? "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check."
-                : "Approval confirms the goal, decisions, acceptance and assumptions; the service then plans parallel tasks, may adjust the route and repository write scope, records deviations and updates project knowledge to finish on its own."
+                : compact
+                  ? "Deviations from the agreement require review and are recorded."
+                  : "Approval confirms the goal, decisions, acceptance and assumptions; the service then plans parallel tasks, may adjust the route and repository write scope, records deviations and updates project knowledge to finish on its own."
               : "This saved agreement is read-only; its declared paths and commands are fixed.",
           )}
         </li>
@@ -813,13 +826,45 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
                   "Managed dependency links ({count}): {paths}; created by the service and unlinked only after identity verification.",
                   {
                     count: plan.links.length,
-                    paths: plan.links.map((l) => l.path).join(", "),
+                    paths: plan.links
+                      .map((link) => {
+                        if (!compact || !local) return link.path;
+                        return t(
+                          link.placement === "candidate"
+                            ? "{path} (candidate only, from {source} in your checkout)"
+                            : "{path} (candidate and child worktrees, from {source} in your checkout)",
+                          { path: link.path, source: link.source ?? link.path },
+                        );
+                      })
+                      .join(", "),
                   },
                 )}{" "}
               </>
             )}
           {t("No push, publication or deployment.")}
         </li>
+        {compact &&
+          (local ? (
+            (["target", "candidate", "worktree"] as const).map((place) => {
+              const commands = plan.setup.filter(
+                (command) => (command.placement ?? "worktree") === place,
+              );
+              return commands.length ? (
+                <li key={place}>
+                  {t(
+                    place === "target"
+                      ? "Setup in your original checkout before worktree creation: {names}."
+                      : place === "candidate"
+                        ? "Setup once in the isolated candidate: {names}."
+                        : "Setup in the isolated candidate and each child worktree: {names}.",
+                    { names: commands.map((c) => c.name).join(", ") },
+                  )}
+                </li>
+              ) : null;
+            })
+          ) : plan.setup.length ? (
+            <li>{t("The listed setup runs in your working copy.")}</li>
+          ) : null)}
       </ul>
     </section>
   );
@@ -828,6 +873,7 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
 /** The plan awaiting approval: the conversation's one pending decision. */
 export function PlanCard({
   proposal,
+  designResult = false,
   canApprove,
   approvalHint,
   onApprove,
@@ -840,6 +886,7 @@ export function PlanCard({
   onValidate,
 }: {
   proposal: WorkflowProposal;
+  designResult?: boolean;
   canApprove: boolean;
   action?: "restore" | "validate" | "approve" | "readonly";
   canValidate?: boolean;
@@ -853,13 +900,17 @@ export function PlanCard({
   const { t } = useT();
   const { plan } = proposal;
   const statusId = useId();
+  if (designResult && !plan.outcomes?.length) action = "readonly";
   const disabled =
     validating || (action === "approve" ? !canApprove : !canValidate);
   const prior =
     previous?.id === proposal.revalidatedFrom ? previous : undefined;
   const status =
     action === "readonly"
-      ? t("This plan is read-only; implementation needs a new proposal.")
+      ? ((plan.version === CURRENT_WORKFLOW_PLAN_VERSION
+          ? approvalHint
+          : undefined) ??
+        t("This plan is read-only; implementation needs a new proposal."))
       : validating
         ? t("Validating plan…")
         : disabled
@@ -882,6 +933,7 @@ export function PlanCard({
     <section
       className="workflow-plan"
       data-plan-proposal=""
+      data-design-result={designResult || undefined}
       aria-label={t("Current implementation plan")}
     >
       <header>
@@ -893,17 +945,59 @@ export function PlanCard({
           {plan.goal}
         </h3>
       </header>
-      <section>
-        <h4>{t("Proposed changes")}</h4>
-        <Markdown text={plan.design} />
-      </section>
+      {plan.outcomes && (
+        <section>
+          <h4>{t("Selected results and conditions")}</h4>
+          <ul className="plan-outcomes">
+            {plan.outcomes.map(({ result, conditions, choices }, i) => (
+              <li key={i}>
+                {result}
+                {choices?.length ? (
+                  <ul>
+                    {choices.map((choice, j) => (
+                      <li key={j}>{choice}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                {conditions.length > 0 && (
+                  <ul>
+                    {conditions.map((line, j) => (
+                      <li key={j}>{line}</li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {!designResult && (
+        <section>
+          <h4>{t("Proposed changes")}</h4>
+          <Markdown text={plan.design} />
+        </section>
+      )}
       {plan.decisions.trim() && (
         <section>
           <h4>{t("Decisions and non-goals")}</h4>
           <Markdown text={plan.decisions} />
         </section>
       )}
-      <ApprovalScope proposal={proposal} />
+      {designResult && plan.assumptions?.trim() && (
+        <section>
+          <h4>{t("Assumptions confirmed by approval")}</h4>
+          <Markdown text={plan.assumptions} />
+        </section>
+      )}
+      {designResult && proposal.display && (
+        <p>
+          {t("Model: {model}", { model: proposal.display.model })}
+          {proposal.revalidatedFrom &&
+            proposal.display.runtime &&
+            ` · ${proposal.display.runtime}`}
+        </p>
+      )}
+      <ApprovalScope proposal={proposal} compact={designResult} />
       {prior && prior.observation !== proposal.observation && (
         <p role="status">
           {t(
@@ -944,10 +1038,12 @@ export function PlanCard({
                     ? "Validate plan again"
                     : proposal.revalidatedFrom
                       ? "Confirm implementation"
-                      : "Implement this plan",
+                      : designResult
+                        ? "Start with these choices"
+                        : "Implement this plan",
             )}
           </button>
-          {action === "approve" && onValidate && (
+          {action === "approve" && onValidate && !designResult && (
             <>
               {" "}
               <button

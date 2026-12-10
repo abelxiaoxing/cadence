@@ -6,15 +6,11 @@
  * question only reads; an anchor only changes what the next Send names. */
 
 import { useEffect, useRef, useState } from "react";
-import { designMessage } from "../../../../src/service/contracts/design.ts";
-import {
-  type ChatSummary,
-  CONVERSATION_SEND_BYTES,
-} from "../../../../src/service/contracts/workbench.ts";
+import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts";
 import { draftKey as selectDraftKey } from "../../client/conversation-send";
 import { cadenceInput } from "../../client/use-workbench";
 import { cadenceExit } from "../../client/workflow-entry";
-import { describeError, useT } from "../../i18n/locale";
+import { useT } from "../../i18n/locale";
 import { composerMode, modeHints } from "./CadenceModeButton";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
@@ -47,7 +43,8 @@ import {
   useChatSendState,
 } from "./chat/use-chat-send";
 import { useChatWorkflow } from "./chat/use-chat-workflow";
-import { DesignBar, DesignDialog, DesignLine } from "./DesignCard";
+import { DesignCard, DesignLine } from "./DesignCard";
+import { PlanCard } from "./WorkflowPanel";
 
 export type { ChatSummary };
 export {
@@ -500,6 +497,7 @@ export function ChatWorkspace({
     alive,
     acts,
     sendState,
+    designRequest: wf.designRequest,
     draft: shownDraft,
     draftEntry: draftState.entry,
     setDraft: draftState.setDraft,
@@ -515,7 +513,15 @@ export function ChatWorkspace({
     effectivePendingMode,
     setPendingMode: draftState.setPendingMode,
     phraseCurrent: editing.phraseCurrent,
-    refusePhrase: editing.refusePhrase,
+    refusePhrase:
+      wf.inlineProposal && nextCadence
+        ? () =>
+            sendState.refuse(
+              t(
+                "Use the design card to start this plan. Your draft was not sent.",
+              ),
+            )
+        : editing.refusePhrase,
     discussionSource: editing.discussionSource,
     appendDiscussion: editing.appendDiscussion,
     textarea: scrollState.textarea,
@@ -630,20 +636,72 @@ export function ChatWorkspace({
     onModelChanged();
   };
 
-  const designBar =
-    wf.activeDesign && !wf.activeDesign.submitted ? (
-      <DesignBar
-        draft={wf.activeDesign}
-        active={!hidden}
-        onOpen={wf.designModal.open}
-      />
-    ) : undefined;
-  const designLine = wf.activeDesign?.submitted ? (
-    <DesignLine
-      draft={wf.activeDesign}
-      active={!hidden}
-      onOpen={wf.designModal.open}
+  const previousProposal =
+    wf.proposal && wf.validation?.after.proposal?.id === wf.proposal.id
+      ? wf.validation.before
+      : undefined;
+  const readOnlyDesign = !!wf.activeDesign && !wf.inlineProposal;
+  const planCard = wf.readableProposal && (
+    <PlanCard
+      key={wf.binding}
+      proposal={wf.readableProposal}
+      designResult={!!wf.inlineProposal}
+      canApprove={wf.canApproveNow}
+      action={readOnlyDesign ? "readonly" : wf.approvalAction}
+      canValidate={wf.canValidatePlan}
+      validating={wf.revalidating}
+      previous={previousProposal}
+      approvalHint={
+        !wf.proposal
+          ? t("Previous design agreement. Read-only in this context.")
+          : readOnlyDesign
+            ? t("No verified plan for these choices on this path.")
+            : wf.approvalHint
+      }
+      onValidate={() => void wf.validatePlan()}
+      onApprove={
+        wf.inlineProposal
+          ? wf.approveDesign
+          : () => void wf.approve(editing.phraseSource, editing.latestSource)
+      }
     />
+  );
+  const [reviewDesign, setReviewDesign] = useState("");
+  const designVersion = `${wf.activeDesign?.id}:${wf.activeDesign?.revision}`;
+  const openDesign = () => setReviewDesign(designVersion);
+  const designCard = wf.activeDesign && (
+    <DesignCard
+      key={wf.activeDesign.id}
+      draft={wf.activeDesign}
+      reviewing={reviewDesign === designVersion}
+      onReview={openDesign}
+      onCloseReview={() => setReviewDesign("")}
+      disabled={wf.designDisabled || hidden}
+      onEdit={wf.editDesign}
+      requestStatus={
+        wf.activeDesign.submitted
+          ? t(
+              wf.submission?.status === "waiting"
+                ? "Waiting for your plan…"
+                : wf.submission?.status === "failed"
+                  ? "The plan request failed."
+                  : wf.submission?.status === "canceled"
+                    ? "The plan request was stopped."
+                    : wf.submission?.status === "no-plan"
+                      ? "This reply did not produce a plan."
+                      : wf.submission?.status === "unknown"
+                        ? "The plan request outcome is unknown. Nothing is being retried."
+                        : "No verified plan for these choices on this path.",
+            )
+          : sendCtrl.designStatus
+      }
+      requestFailed={sendCtrl.designFailed}
+    >
+      {wf.inlineProposal ? planCard : undefined}
+    </DesignCard>
+  );
+  const designLine = wf.activeDesign?.submitted ? (
+    <DesignLine draft={wf.activeDesign} active={!hidden} onOpen={openDesign} />
   ) : undefined;
 
   const quietInitialRead =
@@ -789,10 +847,6 @@ export function ChatWorkspace({
   };
 
   const showHeader = !presence.centerEntry;
-  const previousProposal =
-    wf.proposal && wf.validation?.after.proposal?.id === wf.proposal.id
-      ? wf.validation.before
-      : undefined;
 
   // An undelivered text goes back into the message box; nothing is sent. The
   // hidden draft is still that text unless another was written since.
@@ -801,7 +855,7 @@ export function ChatWorkspace({
       (echo) => echo.commandId === commandId,
     );
     if (!waiting) return;
-    const kept = draftState.draft === waiting.text;
+    const kept = draftState.entry === waiting.entry;
     sendState.apply({ type: "echo-retired", id: commandId });
     if (!kept && waiting.text !== "") editing.appendDiscussion(waiting.text);
     scrollState.textarea.current?.focus();
@@ -836,7 +890,7 @@ export function ChatWorkspace({
           title={summary?.title}
           activitySelected={activitySelected}
           headStale={!!presence.headError && observed}
-          proposal={wf.proposal}
+          proposal={wf.inlineProposal ? null : wf.readableProposal}
           planOpen={wf.planOpen}
           planPanelId={wf.planPanelId}
           onTogglePlan={wf.togglePlan}
@@ -873,18 +927,7 @@ export function ChatWorkspace({
         onPutBack={putBack}
         planOpen={wf.planOpen}
         planPanelId={wf.planPanelId}
-        binding={wf.binding}
-        proposal={wf.proposal}
-        canApprove={wf.canApproveNow}
-        approvalAction={wf.approvalAction}
-        canValidatePlan={wf.canValidatePlan}
-        revalidating={wf.revalidating}
-        previousProposal={previousProposal}
-        approvalHint={wf.approvalHint}
-        onValidatePlan={() => void wf.validatePlan()}
-        onApprovePlan={() =>
-          void wf.approve(editing.phraseSource, editing.latestSource)
-        }
+        planCard={planCard}
         placed={wf.placed}
         canCancelWorkflow={canCancelWorkflow}
         onOpenAgent={onOpenAgent}
@@ -950,29 +993,9 @@ export function ChatWorkspace({
           draftState.sendAnchor.release();
           scrollState.textarea.current?.focus();
         }}
-        designBar={designBar}
+        designCard={designCard}
         composerProps={composerProps}
       />
-      {wf.activeDesign && (
-        <DesignDialog
-          key={wf.activeDesign.id}
-          draft={wf.activeDesign}
-          open={wf.designModal.visible}
-          disabled={wf.designDisabled}
-          error={
-            sendState.error ? describeError(t, sendState.error) : undefined
-          }
-          onClose={wf.designModal.close}
-          onEdit={wf.editDesign}
-          onSubmit={(d) =>
-            void sendCtrl.send(
-              designMessage(d, CONVERSATION_SEND_BYTES),
-              undefined,
-              true,
-            )
-          }
-        />
-      )}
     </section>
   );
 }

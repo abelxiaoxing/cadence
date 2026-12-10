@@ -10,8 +10,14 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import type { DesignAnswer } from "../../../../../src/service/contracts/design.ts";
+import {
+  type DesignAnswer,
+  type DesignDraft,
+  available as questionAvailable,
+  reviseDesign,
+} from "../../../../../src/service/contracts/design.ts";
 import type { ConversationContext } from "../../../../../src/service/contracts/models.ts";
 import type {
   CadenceConversation,
@@ -39,10 +45,10 @@ import {
   planAction,
   revalidateWorkflow,
 } from "../../../client/workflow-entry";
-import { useT } from "../../../i18n/locale";
+import { describeError, useT } from "../../../i18n/locale";
 import { dockGroups } from "../../../navigation/workflow-assignments";
 import type { ConversationAgents } from "../AgentDock";
-import { placeDesign, useDesignModal } from "../DesignCard";
+import { type DesignSave, placeDesign } from "../DesignCard";
 import {
   nextRunWindow,
   placeWorkflows,
@@ -51,6 +57,7 @@ import {
 } from "../WorkflowPanel";
 import {
   type CadenceSend,
+  designProposal,
   initialDisplay,
   planDestination,
   planDisplay,
@@ -58,9 +65,29 @@ import {
   planOrigin,
   type SendPresentation,
   sameInterval,
+  submissionFor,
 } from "./plan-disclosure";
 import { type PrepareChat, stored, type ViewerTicket } from "./types";
 import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
+
+/** Notify a replacement workspace in this tab. The event carries no state:
+ * the design attempt is recorded before prepare, not when its reply arrives. */
+const designAttemptChanged = "cadence-design-attempt";
+// Covers late replies on this page when session storage is unavailable. A
+// cold reader gets the binding's actual grant validity from the owner.
+const localDesignMarks = new Map<string, string>();
+function observeInvalidations(changed: () => void) {
+  globalThis.window?.addEventListener?.(designAttemptChanged, changed);
+  return () =>
+    globalThis.window?.removeEventListener?.(designAttemptChanged, changed);
+}
+
+/** A one-shot continuation created only by the local final answer's receipt. */
+export interface DesignRequest {
+  draft: DesignDraft;
+  revision: number;
+  current(): boolean;
+}
 
 export function useChatWorkflow({
   client,
@@ -173,7 +200,6 @@ export function useChatWorkflow({
   const decisionBusy = useRef(false);
   const [approvalInFlight, setApprovalInFlight] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
-  const [invalidatedPlan, setInvalidatedPlan] = useState("");
   const [validation, setValidation] = useState<{
     before: WorkflowProposal;
     after: CadenceConversation;
@@ -221,14 +247,18 @@ export function useChatWorkflow({
     !running &&
     summary.status !== "unknown";
   const proposal = state?.id === id && state.enabled ? state.proposal : null;
+  const readableProposal =
+    state?.id === id && state.enabled
+      ? (proposal ?? state.retiredProposal)
+      : undefined;
 
   // A disclosure is local to this exact proposal and discussion. No version
   // list, history scan, or approval grant is created by opening the panel.
-  const binding = proposal
+  const binding = readableProposal
     ? JSON.stringify([
         id,
-        proposal.id,
-        proposal.digest,
+        readableProposal.id,
+        readableProposal.digest,
         state?.head,
         state?.revision,
         conversation.leaf,
@@ -373,7 +403,31 @@ export function useChatWorkflow({
     !!binding &&
     choice?.binding === binding &&
     (!choice.published || published);
-  const planOpen = !!choice?.open && (choice.published ? published : reviewed);
+  const submission = submissionFor(state);
+  const bound = designProposal(state);
+  const inlineProposal =
+    bound &&
+    submission?.status === "ready" &&
+    state === polled &&
+    latest &&
+    !retired &&
+    !unreadable &&
+    cadenceKnown &&
+    !pinned &&
+    !anchor &&
+    !attaching &&
+    state?.id === id &&
+    summary?.id === id &&
+    summary.status === "completed" &&
+    submission.leaf === leaf &&
+    leaf === summary.leaf &&
+    (!actionsReady || currentChat)
+      ? bound
+      : undefined;
+  const planOpen =
+    !inlineProposal &&
+    !!choice?.open &&
+    (choice.published ? published && !bound : reviewed);
   const togglePlan = () =>
     present({
       type: "toggle",
@@ -408,13 +462,47 @@ export function useChatWorkflow({
     };
   };
   const planPanelId = `current-plan-${id}`;
+  // An ordinary plan is reviewed anew on remount. Only a certified design
+  // needs a tab-wide fence: even an interrupted click must not silently mint
+  // another grant. A rebind can replace this fixed-size slot at full quota.
+  const [ordinaryInvalid, setOrdinaryInvalid] = useState("");
+  const attemptKey =
+    bound && submission
+      ? `cadence:design-attempt:${id}:${submission.designId}`
+      : "";
+  const stamp =
+    proposal && state
+      ? `${String(state.revision).padStart(16, "0")}:${proposal.id}`
+      : "";
+  const dispatching = useRef("");
+  const invalidated = () => {
+    if (!attemptKey) return !!proposal && ordinaryInvalid === proposal.id;
+    if (submission?.status === "ready" && submission.grantExpiresAt === 0)
+      return true;
+    const mark = localDesignMarks.get(attemptKey) ?? stored(attemptKey);
+    if (!mark || (decisionBusy.current && dispatching.current === mark))
+      return false;
+    const [revision, proposalId] = mark.split(":");
+    return (
+      proposalId === proposal?.id || Number(revision) > (state?.revision ?? -1)
+    );
+  };
+  const invalidatedPlan = useSyncExternalStore(
+    observeInvalidations,
+    invalidated,
+    invalidated,
+  );
   const approvalAction: "approve" | "validate" | "restore" | "readonly" =
     state?.proposal?.plan.version === CURRENT_WORKFLOW_PLAN_VERSION
       ? planAction(
           state.proposal,
           actionsReady,
           modelRead.catalog?.version,
-          modelPending || invalidatedPlan === state.proposal.id,
+          modelPending ||
+            invalidatedPlan ||
+            (!!inlineProposal &&
+              (inlineProposal.epoch !== epoch ||
+                inlineProposal.cwd !== context?.cwd)),
         )
       : "readonly";
 
@@ -422,6 +510,7 @@ export function useChatWorkflow({
     !!validation && !!state && state.revision < validation.after.revision;
   const canValidatePlan =
     !!state?.proposal &&
+    (!state.design || !!inlineProposal) &&
     canSend &&
     !contextLoading &&
     cadenceKnown &&
@@ -613,6 +702,32 @@ export function useChatWorkflow({
     [flows.runs],
   );
 
+  // A card click carries the displayed binding, not the origin of any text
+  // in the editor. Keep its identity across the prepare/grant await, but not
+  // across changes to the view, model, context, agreement or live work.
+  const designBinding =
+    inlineProposal && !activeImplementation
+      ? canonicalJson([
+          binding,
+          // The first prepare can be polled before its grant reply. Its
+          // deadline is not a change of agreement; expiry changes the action.
+          { ...submission, grantExpiresAt: null },
+          context ?? null,
+          draftModel,
+          modelRead.catalog?.version ?? null,
+          approvalAction,
+          page,
+          version ?? null,
+          epoch ?? null,
+        ])
+      : undefined;
+  const designSource = useMemo(
+    () => (designBinding ? Symbol("design plan") : undefined),
+    [designBinding],
+  );
+  const latestDesignSource = useRef(designSource);
+  latestDesignSource.current = designSource;
+
   const firstAt = turns.find((turn) => turn.header.at > 0)?.header.at;
   const allTurns = !earlier && turns.length > 0;
   useEffect(() => {
@@ -641,6 +756,8 @@ export function useChatWorkflow({
   const validatePlan = async () => {
     if (
       !canValidatePlan ||
+      (state?.design &&
+        (!designSource || latestDesignSource.current !== designSource)) ||
       !state?.proposal ||
       !context ||
       latestState.current?.revision !== state.revision ||
@@ -708,7 +825,6 @@ export function useChatWorkflow({
           validation: { ...selection, destination, result: next },
         });
       setValidation({ before: targetProposal, after: next });
-      setInvalidatedPlan("");
       setPendingMode((currentMode) =>
         currentMode === "exit" ? null : currentMode,
       );
@@ -751,13 +867,21 @@ export function useChatWorkflow({
       refuse(t("No plan is awaiting approval."));
       return;
     }
-    if (approvalAction === "readonly") return;
+    if (
+      approvalAction === "readonly" ||
+      (state.design &&
+        (!designSource ||
+          phraseSource !== designSource ||
+          latestSource.current !== designSource))
+    )
+      return;
     if (approvalAction !== "approve") {
       await validatePlan();
       return;
     }
     if (
       decisionBusy.current ||
+      attempted.current ||
       validationPending ||
       modelPending ||
       !actionsReady ||
@@ -768,10 +892,26 @@ export function useChatWorkflow({
       !planApprovable
     )
       return;
-    const targetProposal = state.proposal;
     const observedState = state;
     const generation = sendGeneration.current;
+    let priorMark: string | null = null;
+    if (attemptKey) {
+      if (invalidated()) return;
+      priorMark =
+        localDesignMarks.get(attemptKey) ?? (stored(attemptKey) || null);
+      try {
+        sessionStorage.setItem(attemptKey, stamp);
+        localDesignMarks.delete(attemptKey);
+      } catch {
+        localDesignMarks.set(attemptKey, stamp);
+      }
+      dispatching.current = stamp;
+    }
+    let releaseMark = false;
+    let submitted = false;
     decisionBusy.current = true;
+    if (attemptKey)
+      globalThis.window?.dispatchEvent?.(new Event(designAttemptChanged));
     setApprovalInFlight(true);
     setBusy(true);
     clearError();
@@ -785,18 +925,27 @@ export function useChatWorkflow({
           !renderedBranch.aborted &&
           (!viewer || viewer.current()) &&
           latestSource.current === phraseSource &&
+          !invalidated() &&
           latestState.current?.revision === observedState.revision &&
           latestState.current?.enabled === true,
-        submitting: rememberApproval,
+        submitting(commandId) {
+          submitted = true;
+          rememberApproval(commandId);
+        },
       });
+      releaseMark =
+        reply.kind === "error" &&
+        reply.error.effect === "none" &&
+        reply.error.code !== "stale" &&
+        reply.error.code !== "expired-grant";
       if (!alive.current || sendGeneration.current !== generation) return;
       if (reply.kind === "error") {
         // A lost reply may still have started the run; the observation shows it.
         setError(reply.error.code);
         if (reply.error.effect === "none") {
+          if (!attemptKey && reply.error.code === "stale")
+            setOrdinaryInvalid(state.proposal.id);
           rememberApproval("");
-          if (reply.error.code === "stale")
-            setInvalidatedPlan(targetProposal.id);
         }
       } else {
         setPendingMode(null);
@@ -809,12 +958,34 @@ export function useChatWorkflow({
         );
       }
     } catch (e) {
+      const code = e instanceof Error ? e.message : "unavailable";
+      releaseMark = !submitted && code !== "stale" && code !== "expired-grant";
       if (alive.current && sendGeneration.current === generation) {
-        setError(e instanceof Error ? e.message : "unavailable");
-        if (!attempted.current && e instanceof Error && e.message === "stale")
-          setInvalidatedPlan(targetProposal.id);
+        setError(code);
+        if (!attemptKey && !submitted && code === "stale")
+          setOrdinaryInvalid(state.proposal.id);
       }
     } finally {
+      if (attemptKey) {
+        // Never clear another click's fence. Failure to restore the prior
+        // state leaves validation required; the attempted run is not replayed.
+        try {
+          if (releaseMark && localDesignMarks.get(attemptKey) === stamp) {
+            if (priorMark) localDesignMarks.set(attemptKey, priorMark);
+            else localDesignMarks.delete(attemptKey);
+          } else if (
+            releaseMark &&
+            sessionStorage.getItem(attemptKey) === stamp
+          ) {
+            if (priorMark) sessionStorage.setItem(attemptKey, priorMark);
+            else sessionStorage.removeItem(attemptKey);
+          }
+        } catch {
+          /* keep the durable fence */
+        }
+        if (dispatching.current === stamp) dispatching.current = "";
+        globalThis.window?.dispatchEvent?.(new Event(designAttemptChanged));
+      }
       // Reset this decision's locks only when the branch it started on is
       // still current, so a newer branch/conversation's locks survive.
       if (alive.current && sendGeneration.current === generation) {
@@ -828,61 +999,9 @@ export function useChatWorkflow({
     }
   };
 
-  const editDesign = async (answers: DesignAnswer[]) => {
-    if (!state?.design || decisionBusy.current || renderedBranch.aborted)
-      return;
-    if (
-      !actionsReady ||
-      (viewer && !viewer.current()) ||
-      latestState.current?.revision !== state.revision
-    ) {
-      workflowRefresh();
-      return;
-    }
-    clearError();
-    const generation = sendGeneration.current;
-    decisionBusy.current = true;
-    setBusy(true);
-    try {
-      const response = await client.workbenchCommand({
-        kind: "cadence-design-edit",
-        commandId: crypto.randomUUID(),
-        conversationId: id,
-        revision: state.revision,
-        designId: state.design.id,
-        answers,
-      });
-      if (!alive.current || generation !== sendGeneration.current) return;
-      if (response.kind !== "ok") {
-        if (
-          response.error.code === "stale" &&
-          response.error.effect === "none"
-        ) {
-          setEditedState(undefined);
-          refuse(t("The choices changed before this answer was saved."));
-          return;
-        }
-        throw new Error(response.error.code);
-      }
-      if (
-        response.value.kind !== "cadence-design-edited" ||
-        response.value.state.id !== id
-      )
-        throw new Error("stale");
-      setEditedState(response.value.state);
-    } catch (e) {
-      if (alive.current && generation === sendGeneration.current)
-        setError(e instanceof Error ? e.message : "unavailable");
-    } finally {
-      if (alive.current && generation === sendGeneration.current) {
-        decisionBusy.current = false;
-        setBusy(false);
-        workflowRefresh();
-      }
-    }
-  };
-
-  const activeDesign = state?.enabled ? state.design : undefined;
+  const [designRequest, setDesignRequest] = useState<DesignRequest>();
+  const activeDesign =
+    state?.enabled && state.id === id ? state.design : undefined;
   const designDisabled =
     !!pinned ||
     !!anchor ||
@@ -894,13 +1013,155 @@ export function useChatWorkflow({
     !cadenceKnown ||
     !!approving ||
     (activeImplementation && !!activeDesign?.submitted);
-  const designModal = useDesignModal(activeDesign, !hidden, designDisabled);
+  // A late receipt cannot follow the reader to another branch, attachment,
+  // or even back from a visibility gap. Busy includes this save itself, so
+  // it gates entry, not the lifetime of the receipt.
+  const capturedView = useMemo(
+    () => ({
+      view,
+      leaf,
+      pinned,
+      anchor,
+      attaching,
+      cwd: context?.cwd,
+      revision: context?.revision,
+      actionsReady,
+      cadenceKnown,
+      running,
+    }),
+    [
+      view,
+      leaf,
+      pinned,
+      anchor,
+      attaching,
+      context?.cwd,
+      context?.revision,
+      actionsReady,
+      cadenceKnown,
+      running,
+    ],
+  );
+  const designView = useRef(capturedView);
+  designView.current = capturedView;
+  const generation = sendGeneration.current;
+  const currentView = () =>
+    alive.current &&
+    generation === sendGeneration.current &&
+    !renderedBranch.aborted &&
+    !allocation?.aborted &&
+    latest &&
+    !pageHidden() &&
+    !unreadable &&
+    (!viewer || viewer.current()) &&
+    capturedView === designView.current;
+  const editDesign = async (answers: DesignAnswer[]): Promise<DesignSave> => {
+    const stale = {
+      kind: "failed",
+      error: t("The choices changed before this answer was saved."),
+    } as const;
+    if (
+      !state ||
+      !activeDesign ||
+      decisionBusy.current ||
+      designDisabled ||
+      !currentView() ||
+      latestState.current?.id !== id ||
+      latestState.current.revision !== state.revision ||
+      latestState.current.design?.id !== activeDesign.id ||
+      latestState.current.design.revision !== activeDesign.revision
+    )
+      return stale;
+    clearError();
+    setDesignRequest(undefined);
+    decisionBusy.current = true;
+    setBusy(true);
+    try {
+      const commandId = crypto.randomUUID();
+      const expected = reviseDesign(activeDesign, answers, false);
+      const response = await client.workbenchCommand({
+        kind: "cadence-design-edit",
+        commandId,
+        conversationId: id,
+        revision: state.revision,
+        designId: activeDesign.id,
+        answers: expected.answers,
+      });
+      if (!currentView()) return stale;
+      if (response.kind !== "ok") {
+        if (response.error.code === "stale") return stale;
+        return { kind: "failed", error: describeError(t, response.error.code) };
+      }
+      if (
+        response.value.kind !== "cadence-design-edited" ||
+        response.value.commandId !== commandId
+      )
+        return stale;
+      const next = response.value.state;
+      const draft = next.design;
+      const last = latestState.current;
+      if (
+        !last?.enabled ||
+        last.id !== id ||
+        last.head !== state.head ||
+        last.notice ||
+        next.id !== id ||
+        !next.enabled ||
+        next.notice ||
+        next.head !== state.head ||
+        next.revision !== state.revision + 1 ||
+        !draft ||
+        canonicalJson(draft) !== canonicalJson(expected) ||
+        !(
+          (last.revision === state.revision &&
+            last.design?.id === activeDesign.id &&
+            last.design.revision === activeDesign.revision) ||
+          (last.revision === next.revision &&
+            last.design &&
+            canonicalJson(last.design) === canonicalJson(draft))
+        )
+      )
+        return stale;
+      latestState.current = next;
+      setEditedState(next);
+      if (
+        draft.questions.filter((q) => questionAvailable(q, draft.answers))
+          .length === draft.answers.length
+      ) {
+        setDesignRequest({
+          draft,
+          revision: next.revision,
+          current: () =>
+            currentView() &&
+            latestState.current?.revision === next.revision &&
+            latestState.current.design?.id === draft.id &&
+            latestState.current.design.revision === draft.revision,
+        });
+      }
+      return { kind: "saved", draft };
+    } catch (err) {
+      return {
+        kind: "failed",
+        error: describeError(
+          t,
+          err instanceof Error ? err.message : "unavailable",
+        ),
+      };
+    } finally {
+      if (alive.current && generation === sendGeneration.current) {
+        decisionBusy.current = false;
+        setBusy(false);
+        workflowRefresh();
+      }
+    }
+  };
   const designSlot = useMemo(
     () => placeDesign(turns, activeDesign, earlier),
     [turns, activeDesign, earlier],
   );
 
   const canApproveNow =
+    (!state?.design || !!designSource) &&
     !modelPending &&
     actionsReady &&
     canSend &&
@@ -928,14 +1189,18 @@ export function useChatWorkflow({
     validation,
     setValidation,
     proposal,
+    readableProposal,
     planApprovable,
     binding,
-    reviewed,
+    reviewed: reviewed && !state?.design,
+    inlineProposal,
+    submission,
+    approveDesign: () => approve(designSource, latestDesignSource),
     planOpen,
     planPanelId,
     approvalAction,
     canApproveNow,
-    canValidatePlan,
+    canValidatePlan: canValidatePlan && (!state?.design || !!designSource),
     approvalHint,
     runs,
     flows,
@@ -946,7 +1211,7 @@ export function useChatWorkflow({
     editDesign,
     activeDesign,
     designDisabled,
-    designModal,
+    designRequest,
     designSlot,
     modeUnavailable,
   };

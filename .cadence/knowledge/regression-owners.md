@@ -26,9 +26,14 @@ Anchors: `test/gateway-prepare.test.ts`, `test/gateway-send.test.ts`, `test/gate
 
 ### Coordinator, workers, capture and history
 
-Dual-surface coordinator tools, native raw-terminal `/cadence` mode, browser plan revalidation, worker toolkit capabilities, live capture-to-Pi handoff, shared Pi session reading and workflow history projections are owned by the coordinator, worker and history suites.
+Kind: practice
 
-Anchors: `test/workbench-cadence-control.test.ts`, `test/cadence-mode.test.ts`, `test/plan-revalidation.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
+Why: Pair the owner test for a design submission's completed command and current leaf with the Web test for inline disclosure, grant expiry and revalidation.
+A component fixture can supply a matching proposal but cannot prove the owner would certify it.
+
+Anchors: `test/workbench-cadence-control.test.ts#a design result binds its exact leaf`, `test/web/current-plan-entry.test.tsx#presents only the submitted turn's certified result inline`, `test/cadence-mode.test.ts`, `test/plan-revalidation.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
+
+Source: this delivery, owner and Web regression fixtures.
 
 ### WebUI rendering, streaming and theme suites
 

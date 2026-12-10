@@ -7,10 +7,13 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  useSyncExternalStore,
 } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
+import type { ChoiceVersion } from "../../src/service/contracts/models.ts";
 import {
+  type CadenceConversation,
   type ChatStep,
   type ChatTreeNode,
   type ChatTurn,
@@ -29,7 +32,6 @@ import {
 } from "../../web/src/client/conversation-reader";
 import { useConversation } from "../../web/src/client/use-conversation";
 import { useWorkbench } from "../../web/src/client/use-workbench";
-import { ActionDialog } from "../../web/src/components/actions/ActionDialog";
 import { CopyButton } from "../../web/src/components/rich/CopyButton";
 import { Markdown, MarkdownBody } from "../../web/src/components/rich/Markdown";
 import { StreamMarkdown } from "../../web/src/components/StreamMarkdown";
@@ -50,10 +52,8 @@ import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatCo
 import { ChatHeader } from "../../web/src/components/workspace/chat/ChatHeader";
 import { ChatTranscript } from "../../web/src/components/workspace/chat/ChatTranscript";
 import {
-  DesignBar,
-  DesignDialog,
+  DesignCard,
   DesignLine,
-  useDesignModal,
 } from "../../web/src/components/workspace/DesignCard";
 import { FileChangeCard } from "../../web/src/components/workspace/FileChangeCard";
 import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
@@ -63,6 +63,7 @@ import { useStepDetail } from "../../web/src/components/workspace/turn-source";
 import { WaitingMessages } from "../../web/src/components/workspace/WaitingMessages";
 import { WorkflowAgentView } from "../../web/src/components/workspace/WorkflowAgentView";
 import {
+  PlanCard,
   WorkflowCard,
   WorkflowLine,
 } from "../../web/src/components/workspace/WorkflowPanel";
@@ -78,7 +79,9 @@ import {
   independentTimeline,
   type TimelineOrder,
 } from "../helpers/runtime-timeline.ts";
+import { plan } from "../helpers/workflow-plan.ts";
 import { transport } from "./fixtures";
+import { useTimelineStore } from "./timeline-store-fixture";
 
 const hooks = vi.hoisted(() => ({
   cursor: 0,
@@ -152,6 +155,8 @@ vi.mock("react", async (original) => {
       memo(() => fn, deps),
     useEffect: effect,
     useLayoutEffect: effect,
+    useSyncExternalStore: ((...args) =>
+      useTimelineStore(...args)) satisfies typeof actual.useSyncExternalStore,
   };
 });
 // Only the workspace cases supply observations; the hook lifecycle cases below
@@ -164,6 +169,8 @@ const workspace = vi.hoisted(() => ({
   mockWorkbench: false,
   modeActive: false,
   design: undefined as ReturnType<typeof newDesign> | undefined,
+  state: undefined as CadenceConversation | undefined,
+  version: undefined as ChoiceVersion | undefined,
   refreshMode: vi.fn(),
   modeError: "",
   modelCatalog: vi.fn(),
@@ -208,7 +215,7 @@ vi.mock("../../web/src/client/use-workbench", async (original) => {
                   }
                 : {
                     kind: "cadence-conversation",
-                    state: {
+                    state: workspace.state ?? {
                       id: "chat",
                       enabled: workspace.modeActive,
                       design: workspace.design,
@@ -236,7 +243,12 @@ vi.mock("../../web/src/client/conversation-tree", async (original) => ({
 vi.mock("../../web/src/client/use-model-catalog", () => ({
   useModelCatalog: (...args: unknown[]) => {
     workspace.modelCatalog(...args);
-    return { loading: false, reread: workspace.no, isCurrent: () => true };
+    return {
+      loading: false,
+      catalog: workspace.version && { version: workspace.version, entries: [] },
+      reread: workspace.no,
+      isCurrent: () => true,
+    };
   },
 }));
 vi.mock("../../web/src/client/use-workflow-runs", () => ({
@@ -301,7 +313,7 @@ afterEach(() => {
   workspace.conversation = undefined;
   workspace.mockWorkbench = false;
   workspace.modeActive = false;
-  workspace.design = undefined;
+  workspace.design = workspace.state = workspace.version = undefined;
   workspace.refreshMode.mockReset();
   workspace.modeError = "";
   workspace.t = (key: string) => key;
@@ -310,6 +322,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+it("observes a mutable external store across draw, commit and subscription cleanup", () => {
+  const store = (initial: number) => {
+    let value = initial;
+    const listeners = new Set<() => void>();
+    return {
+      listeners,
+      getSnapshot: vi.fn(() => value),
+      subscribe(notify: () => void) {
+        listeners.add(notify);
+        return () => listeners.delete(notify);
+      },
+      write(next: number) {
+        value = next;
+        for (const notify of listeners) notify();
+      },
+    };
+  };
+  const first = store(1);
+  const second = store(4);
+  const draw = (source: typeof first) =>
+    render(() =>
+      useSyncExternalStore(source.subscribe, source.getSnapshot, () => -1),
+    );
+  expect(draw(first)).toBe(1);
+  expect(first.listeners.size).toBe(0);
+  first.write(2);
+  commit();
+  expect(first.getSnapshot).toHaveLastReturnedWith(2);
+  expect(first.listeners.size).toBe(1);
+  first.write(3);
+  expect(first.getSnapshot).toHaveLastReturnedWith(3);
+  expect(draw(first)).toBe(3);
+  expect(draw(second)).toBe(4);
+  expect(first.listeners.size).toBe(1);
+  expect(second.listeners.size).toBe(0);
+  commit();
+  expect(first.listeners.size).toBe(0);
+  expect(second.listeners.size).toBe(1);
+  for (const cell of hooks.cells) {
+    cell.cleanup?.();
+    cell.cleanup = undefined;
+  }
+  expect(second.listeners.size).toBe(0);
+});
+
 function fixture() {
   const requests: {
     signal: AbortSignal;
@@ -598,89 +655,79 @@ function words(
       (node.props.className ?? "").split(/\s+/).includes("visually-hidden"),
   );
 }
-it("presents one batch after settlement, preserves dismissal across edits, only submits on click and keeps the modal open while revising submitted choices", () => {
-  let draft = newDesign(
-    crypto.randomUUID(),
-    { questions: designQuestionsFixture },
-    undefined,
-    1_500,
-  );
-  const onSubmit = vi.fn();
-  const draw = (disabled = false) =>
-    render(() => {
-      const modal = useDesignModal(draft, true, disabled);
-      const trigger = draft.submitted
-        ? DesignLine({ draft, active: true, onOpen: modal.open })
-        : DesignBar({ draft, active: true, onOpen: modal.open });
-      const dialogNode = DesignDialog({
-        draft,
-        open: modal.visible,
-        disabled,
-        onClose: modal.close,
-        onSubmit: (submitted) => {
-          draft = submitted;
-          onSubmit(submitted);
-        },
-        onEdit: (answers) => {
-          draft = reviseDesign(draft, answers, false);
-        },
+it("advances only on the save receipt, pauses without filling, and recomputes dependent answers on backtracking", async () => {
+  let draft = newDesign(crypto.randomUUID(), {
+    questions: designQuestionsFixture,
+  });
+  let finish!: () => void;
+  let refuse = false;
+  const edit = vi.fn<ComponentProps<typeof DesignCard>["onEdit"]>(
+    async (answers) => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
       });
-      return (
-        <>
-          {trigger}
-          {dialogNode}
-        </>
-      );
-    });
-  const dialog = (node: ReactNode) =>
-    elements<ComponentProps<typeof ActionDialog>>(node, ActionDialog)[0];
-  const button = (node: ReactNode, label: string) =>
+      if (refuse) return { kind: "failed", error: "Save refused" };
+      draft = reviseDesign(draft, answers, false);
+      return { kind: "saved", draft };
+    },
+  );
+  const draw = () =>
+    render(() =>
+      DesignCard({ draft, disabled: false, onReview: () => {}, onEdit: edit }),
+    );
+  const click = (label: string) =>
     required(
-      elements<{ children: ReactNode; onClick(): void }>(node, "button").find(
-        (e) => e.props.children === label,
+      elements<{ children: ReactNode; onClick(): void }>(draw(), "button").find(
+        (el) => words(el.props.children).seen.includes(label),
       ),
-    ).props;
-  expect(dialog(draw(true))).toBeUndefined();
-  commit();
-  draw();
-  commit();
-  dialog(draw()).props.onClose?.();
-  draft = { ...draft, revision: draft.revision + 1 };
-  expect(dialog(draw())).toBeUndefined();
-  button(draw(), "Choose answers").onClick();
-  elements<{ type: string; onChange(): void }>(draw(), "input")
-    .filter((e) => e.props.type === "radio")[1]
-    .props.onChange();
+    ).props.onClick();
+  const question = () => elements(draw(), "legend")[0]?.props.children;
+  click("Continue later");
+  expect(question()).toBeUndefined();
+  click("Resume choices");
+  expect(edit).not.toHaveBeenCalled();
+  click("Everywhere");
+  click("Everywhere");
+  expect(edit).toHaveBeenCalledOnce();
+  expect(question()).toBe("Where should glass appear?");
+  finish();
+  await settle();
+  expect(question()).toBe("How much blur?");
+  click("Other idea");
+  const input = () =>
+    elements<{
+      value: string;
+      onChange(e: { target: { value: string } }): void;
+    }>(draw(), "input")[0].props;
+  input().onChange({ target: { value: "Custom blur" } });
+  refuse = true;
+  click("Use this answer");
+  finish();
+  await settle();
+  expect(input().value).toBe("Custom blur");
+  expect(words(draw()).seen).toContain("Save refused");
+  refuse = false;
+  click("Use this answer");
+  finish();
+  await settle();
+  expect(question()).toBe("Which motion?");
+  click("Use remaining recommendations");
+  finish();
+  await settle();
   expect(draft.answers).toEqual([
     { question: "surface", option: "everywhere" },
+    { question: "blur", other: "Custom blur" },
+    { question: "motion", option: "quiet" },
   ]);
-  button(draw(), "Fill unanswered with recommendations").onClick();
-  expect(draft.answers).toHaveLength(3); // preserves the explicit answer and unlocks its dependent question
-  expect(onSubmit).not.toHaveBeenCalled();
-  const expected = {
-    ...draft,
-    submitted: true,
-    revision: draft.revision + 1,
-  };
-  button(
-    draw(),
-    "Submit design and use recommendations for unanswered questions",
-  ).onClick();
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expected);
-  expect(dialog(draw())).toBeUndefined();
-  // Reopening from the submitted line and revising keeps the dialog mounted and open.
-  const reviewButton = required(
-    elements<{ className?: string; onClick(): void }>(draw(), "button").find(
-      (e) => e.props.className === "workflow-line-open",
-    ),
-  ).props;
-  reviewButton.onClick();
-  expect(dialog(draw())).toBeDefined();
-  elements<{ type: string; onChange(): void }>(draw(), "input")
-    .filter((e) => e.props.type === "radio")[0]
-    .props.onChange();
-  expect(draft.submitted).toBe(false);
-  expect(dialog(draw())).toBeDefined();
+  click("Previous question");
+  click("Previous question");
+  click("Frames");
+  finish();
+  await settle();
+  expect(draft.answers).toEqual([
+    { question: "surface", option: "frames" },
+    { question: "motion", option: "quiet" },
+  ]);
 });
 
 it.each([
@@ -1666,10 +1713,8 @@ it("a stale choice refreshes the open design without resubmitting or requiring a
     false,
   );
   const dialog = () =>
-    elements<ComponentProps<typeof DesignDialog>>(
-      f.draw().tree,
-      DesignDialog,
-    )[0].props;
+    elements<ComponentProps<typeof DesignCard>>(f.draw().tree, DesignCard)[0]
+      .props;
   const displayed = dialog();
   f.client.workbenchCommand.mockResolvedValueOnce({
     kind: "error",
@@ -1678,7 +1723,7 @@ it("a stale choice refreshes the open design without resubmitting or requiring a
   workspace.refreshMode.mockImplementationOnce(() => {
     workspace.design = updated;
   });
-  await displayed.onEdit([]);
+  expect(await displayed.onEdit([])).toMatchObject({ kind: "failed" });
   expect(workspace.refreshMode).toHaveBeenCalledOnce();
   expect(dialog()).toMatchObject({ draft: updated, disabled: false });
   await displayed.onEdit([]); // an event retained from the previous render
@@ -1713,6 +1758,241 @@ it("a stale choice refreshes the open design without resubmitting or requiring a
   expect(dialog()).toMatchObject({ draft: nextDraft, disabled: false });
 });
 
+it.each([
+  "command",
+  "revision",
+  "design",
+  "session",
+  "branch",
+  "hidden",
+  "answers",
+] as const)(
+  "a late or mismatched final answer receipt (%s) cannot send a plan request",
+  async (mismatch) => {
+    const f = workspaceFixture([]);
+    workspace.modeActive = true;
+    const draft = newDesign(crypto.randomUUID(), {
+      questions: [designQuestionsFixture[0]],
+    });
+    workspace.design = draft;
+    const final = reviseDesign(
+      draft,
+      [{ question: "surface", option: "frames" }],
+      false,
+    );
+    const card = elements<ComponentProps<typeof DesignCard>>(
+      f.draw().tree,
+      DesignCard,
+    )[0].props;
+    let release!: () => void;
+    f.client.workbenchCommand.mockImplementationOnce(async (cmd) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return {
+        kind: "ok",
+        value: {
+          kind: "cadence-design-edited",
+          commandId:
+            mismatch === "command" ? crypto.randomUUID() : cmd.commandId,
+          state: {
+            id: mismatch === "session" ? "elsewhere" : "chat",
+            enabled: true,
+            revision: final.revision + Number(mismatch === "revision"),
+            head: null,
+            runs: [],
+            proposal: null,
+            design: {
+              ...final,
+              id: mismatch === "design" ? crypto.randomUUID() : final.id,
+              answers: mismatch === "answers" ? [] : final.answers,
+            },
+          },
+        },
+      };
+    });
+    const saved = card.onEdit(final.answers);
+    if (mismatch === "branch") {
+      f.conversation.pinned = true;
+      f.draw();
+    }
+    if (mismatch === "hidden") {
+      f.draw(true);
+      f.draw(false);
+    }
+    release();
+    expect((await saved).kind).toBe("failed");
+    workspace.design = final; // Even polling an all-answered draft cannot submit it.
+    f.draw();
+    f.draw();
+    expect(
+      f.client.workbenchCommand.mock.calls.map(([cmd]) => cmd.kind),
+    ).toEqual(["cadence-design-edit"]);
+  },
+);
+
+it("requests a plan on the final receipt and starts only the certified result on one explicit card click", async () => {
+  const f = workspaceFixture([loaded("first", undefined, 0)]);
+  const draft = newDesign(crypto.randomUUID(), {
+    questions: [designQuestionsFixture[0]],
+  });
+  const base: CadenceConversation = {
+    id: "chat",
+    enabled: true,
+    head: null,
+    proposal: null,
+    design: draft,
+    revision: 1,
+    runs: [],
+  };
+  workspace.state = base;
+  const { version } = (await f.client.models()).value;
+  workspace.version = version;
+  const attachment = { epoch: version.epoch, attachmentVersion: 1 };
+  f.conversation.observation = attachment;
+  const draw = () =>
+    f.draw(false, { modelAvailability: { status: "ready", ...attachment } });
+  const card = () =>
+    elements<ComponentProps<typeof DesignCard>>(draw().tree, DesignCard)[0]
+      .props;
+  const kinds = () => f.client.workbenchCommand.mock.calls.map(([c]) => c.kind);
+  f.storage.set("cadence:draft:workspace:chat", "按计划实施");
+  const final = reviseDesign(
+    draft,
+    [{ question: "surface", option: "frames" }],
+    false,
+  );
+  f.client.workbenchCommand.mockImplementationOnce(async ({ commandId }) => ({
+    kind: "ok",
+    value: {
+      kind: "cadence-design-edited",
+      commandId,
+      state: { ...base, revision: 2, design: final },
+    },
+  }));
+  expect((await card().onEdit(final.answers)).kind).toBe("saved");
+  draw();
+  await vi.waitFor(() =>
+    expect(kinds()).toEqual(["cadence-design-edit", "cadence-send"]),
+  );
+  const request = f.client.workbenchCommand.mock.calls[1][0];
+  expect(request).toMatchObject({
+    kind: "cadence-send",
+    intent: "design",
+    revision: 2,
+  });
+  const submitted = reviseDesign(final, final.answers, true);
+  const identity = {
+    conversationId: base.id,
+    designId: draft.id,
+    designRevision: submitted.revision,
+    commandId: request.commandId,
+  };
+  workspace.state = {
+    ...base,
+    revision: 3,
+    head: request.commandId,
+    design: submitted,
+    designSubmission: { ...identity, status: "waiting" },
+  };
+  expect(card().requestStatus).toBe("Waiting for your plan…");
+  const p = {
+    id: crypto.randomUUID(),
+    digest: "a".repeat(64),
+    epoch: version.epoch,
+    cwd: "/project",
+    model: version,
+    observation: "b".repeat(64),
+    plan: {
+      ...plan(),
+      outcomes: [{ result: "Deliver both outputs", conditions: [] }],
+    },
+  };
+  workspace.state = {
+    ...workspace.state,
+    revision: 4,
+    proposal: p,
+    designSubmission: {
+      ...identity,
+      status: "ready",
+      leaf: "leaf",
+      proposalId: p.id,
+      source: crypto.randomUUID(),
+      sourceProposalId: p.id,
+      fileSeal: "c".repeat(64),
+      digest: p.digest,
+    },
+  };
+  const result = elements<ComponentProps<typeof PlanCard>>(
+    card().children,
+    PlanCard,
+  )[0].props;
+  expect(result).toMatchObject({
+    canApprove: true,
+    proposal: p,
+    action: "approve",
+    designResult: true,
+  });
+  const start = required(
+    elements<{ children: ReactNode; onClick(): void }>(
+      child("plan", () => PlanCard(result)),
+      "button",
+    ).find((el) => el.props.children === "Start with these choices"),
+  );
+  const draftBeforeStart = draw().composer;
+  expect(draftBeforeStart.draft).toBe("按计划实施");
+  await draftBeforeStart.onSend(); // showing the design did not re-author this draft
+  expect(kinds()).toEqual(["cadence-design-edit", "cadence-send"]);
+  const grant = crypto.randomUUID();
+  f.client.workbenchCommand.mockImplementationOnce(async ({ commandId }) => ({
+    kind: "ok",
+    value: {
+      kind: "cadence-grant",
+      commandId,
+      revision: 4,
+      proposal: p,
+      expiresAt: Date.now() + 10000,
+      grant,
+    },
+  }));
+  await start.props.onClick();
+  await start.props.onClick(); // even a repeat before the next render is not another admission
+  expect(kinds()).toEqual([
+    "cadence-design-edit",
+    "cadence-send",
+    "cadence-prepare",
+    "cadence-approve",
+  ]);
+  const approval = f.client.workbenchCommand.mock.calls[3][0];
+  expect(approval).toMatchObject({
+    proposalId: p.id,
+    digest: p.digest,
+    revision: 4,
+    conversationId: "chat",
+    grant,
+  });
+  const run: WorkflowRun = {
+    id: approval.commandId,
+    epoch: p.epoch,
+    goal: p.plan.goal,
+    status: "running",
+    phase: "implementing",
+    steps: [],
+    mergedCommit: null,
+    humanReviewed: false,
+    notice: "",
+  };
+  workspace.state = { ...base, design: undefined, revision: 5, runs: [run.id] };
+  workspace.runs = new Map([[run.id, run]]);
+  const view = draw();
+  expect(view.composer.draft).toBe("按计划实施");
+  expect(elements(view.tree, DesignCard)).toHaveLength(0);
+  expect(
+    elements<ComponentProps<typeof WorkflowLine>>(view.tree, WorkflowLine)[0]
+      .props.run,
+  ).toBe(run);
+});
+
 it("places pending design above the composer, anchors submitted design in history and clears it after retirement", () => {
   const turn1 = loaded("turn-1", undefined, 0);
   turn1.header.at = 1_000;
@@ -1730,13 +2010,13 @@ it("places pending design above the composer, anchors submitted design in histor
   );
   workspace.design = pending;
   const first = f.draw();
-  expect(elements(first.composer.anchor, DesignBar)).toHaveLength(1);
+  expect(elements(first.composer.anchor, DesignCard)).toHaveLength(0);
   expect(elements(first.tree, DesignLine)).toHaveLength(0);
-  expect(elements(first.tree, DesignDialog)).toHaveLength(1);
+  expect(elements(first.tree, DesignCard)).toHaveLength(1);
 
   workspace.design = reviseDesign(pending, pending.answers, true);
   const second = f.draw();
-  expect(elements(second.composer.anchor, DesignBar)).toHaveLength(0);
+  expect(elements(second.tree, DesignCard)).toHaveLength(1);
   expect(elements(second.tree, DesignLine)).toHaveLength(1);
   const messages = required(
     elements<{ className?: string; children?: ReactNode }>(
@@ -1760,9 +2040,9 @@ it("places pending design above the composer, anchors submitted design in histor
 
   workspace.design = undefined;
   const retired = f.draw();
-  expect(elements(retired.composer.anchor, DesignBar)).toHaveLength(0);
+  expect(f.client.workbenchCommand).not.toHaveBeenCalled();
   expect(elements(retired.tree, DesignLine)).toHaveLength(0);
-  expect(elements(retired.tree, DesignDialog)).toHaveLength(0);
+  expect(elements(retired.tree, DesignCard)).toHaveLength(0);
 });
 
 it("observing initial, advancing live and settled chat heads never requests an owner refresh", () => {

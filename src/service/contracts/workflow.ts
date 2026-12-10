@@ -33,7 +33,7 @@ export const WORKFLOW_LIMITS = {
   builds: 8,
   links: 8,
   bytes: 256 * 1024,
-  /** Goal, route, decisions, assumptions and acceptance together: every
+  /** All agreement terms, including outcome-specific limits: every
    * worker of the delivery is given them, inside its 32KiB context. */
   context: 32768,
   /** Why a worker should read something first. */
@@ -149,6 +149,9 @@ export interface WorkflowPlan {
    * ignored `node_modules` links; explicit `[]` disables automatic links. */
   links?: WorkflowSetupLink[];
   goal: string;
+  /** Agreed results, each with its own execution limits. Not a second plan or
+   * an excerpt inferred from design/acceptance prose. Required on design Send. */
+  outcomes?: { result: string; conditions: string[]; choices?: string[] }[];
   design: string;
   decisions: string;
   acceptance: string;
@@ -838,7 +841,7 @@ export function decodeWorkflowPlan(
       "baselineChecks",
       "delivery",
     ],
-    v5 ? ["build", "links", "tasks"] : [],
+    v5 ? ["build", "links", "tasks", "outcomes"] : [],
   );
   const documentation = (value: unknown, name: string) =>
     entries(name, value, 16, (entry, path) =>
@@ -1037,7 +1040,41 @@ export function decodeWorkflowPlan(
     : undefined;
   if (areas && new Set(areas).size !== areas.length)
     issue("areas", "lists an area twice");
+  const outcomeLine = (path: string, value: unknown) => {
+    const line = words(path, value, 2048, true);
+    if (/[\r\n\t\u2028\u2029]/u.test(line))
+      issue(path, "must be a single line of plain text");
+    return line;
+  };
+  const outcomes =
+    o.outcomes === undefined
+      ? undefined
+      : entries("outcomes", o.outcomes, 32, (item, path) => {
+          const row = fields(path, item, ["result", "conditions"], ["choices"]);
+          return {
+            ...(row.choices === undefined
+              ? {}
+              : {
+                  choices: entries(
+                    `${path}.choices`,
+                    row.choices,
+                    12,
+                    (line, field) => words(field, line, 4096, true),
+                  ),
+                }),
+            result: outcomeLine(`${path}.result`, row.result),
+            conditions: entries(
+              `${path}.conditions`,
+              row.conditions,
+              32,
+              (line, field) => outcomeLine(field, line),
+            ),
+          };
+        });
+  if (outcomes && !outcomes.length)
+    issue("outcomes", "needs at least one selected result");
   const result: WorkflowPlan = {
+    ...(outcomes ? { outcomes } : {}),
     goal: words("goal", o.goal, 8192, true),
     design: words("design", o.design, 32768, true),
     decisions: words("decisions", o.decisions, 16384),
@@ -1141,12 +1178,12 @@ export function decodeWorkflowPlan(
       }
     }),
   };
-  // Every worker of the delivery is given these five together.
+  // Every worker receives all the agreed text, including per-result limits.
   const agreement = utf8Bytes(agreementText(result));
   if (agreement > WORKFLOW_LIMITS.context)
     issue(
       "plan",
-      `goal, design, decisions, assumptions and acceptance are ${agreement} bytes together (${(
+      `goal, design, decisions, assumptions and acceptance${outcomes ? ", including selected outcomes," : ""} are ${agreement} bytes together (${(
         ["goal", "design", "decisions", "assumptions", "acceptance"] as const
       )
         .map((name) => `${name} ${utf8Bytes(result[name] ?? "")}`)
@@ -1170,6 +1207,17 @@ export function decodeWorkflowPlan(
     ["acceptance", result.acceptance],
     ["assumptions", result.assumptions ?? ""],
     ["projectContext", result.projectContext ?? ""],
+    ...(outcomes ?? []).flatMap((row, i): [string, string][] => [
+      [`outcomes[${i}].result`, row.result],
+      ...(row.choices ?? []).map((line, j): [string, string] => [
+        `outcomes[${i}].choices[${j}]`,
+        line,
+      ]),
+      ...row.conditions.map((line, j): [string, string] => [
+        `outcomes[${i}].conditions[${j}]`,
+        line,
+      ]),
+    ]),
     ...readings(result.reviewReads, "reviewReads"),
     ...result.tasks.flatMap((t, i): [string, string][] => [
       [`tasks[${i}].title`, t.title],
@@ -1207,7 +1255,11 @@ export function decodeWorkflowPlan(
  * be accepted, an unknown field included, is refused by name. */
 export function workflowPlanInput(
   v: unknown,
-  handoff: { design?: readonly string[]; current?: readonly string[] } = {},
+  handoff: {
+    design?: readonly string[];
+    current?: readonly string[];
+    answers?: ReadonlyMap<string, string>;
+  } = {},
 ): WorkflowPlan {
   if (v === null || typeof v !== "object" || Array.isArray(v))
     return issue("plan", "must be an object");
@@ -1232,6 +1284,55 @@ export function workflowPlanInput(
     setup: [],
     baselineChecks: [],
   });
+  // Resolve tool references only at publication. Stored plan rows carry the
+  // actual choices beside their result; revalidation never looks them up anew.
+  if (Array.isArray(plan.outcomes)) {
+    const covered = new Set<string>();
+    const answers = handoff.answers;
+    plan.outcomes = plan.outcomes.map((row, i) => {
+      const path = `outcomes[${i}]`;
+      const input = fields(
+        path,
+        row,
+        ["result", "conditions"],
+        answers ? ["forQuestions"] : [],
+      );
+      if (!answers) return input;
+      const choices = entries(
+        `${path}.forQuestions`,
+        input.forQuestions,
+        12,
+        (id, field) => {
+          const key = words(field, id, 48, true);
+          const answer = answers.get(key);
+          if (answer === undefined)
+            return issue(
+              field,
+              "must name a question answered in this submission",
+            );
+          covered.add(key);
+          return answer;
+        },
+      );
+      if (
+        !choices.length ||
+        new Set(input.forQuestions as string[]).size !== choices.length
+      )
+        issue(
+          `${path}.forQuestions`,
+          "name distinct submitted questions for this result",
+        );
+      return { result: input.result, conditions: input.conditions, choices };
+    });
+    const missing = [...(answers?.keys() ?? [])].filter(
+      (id) => !covered.has(id),
+    );
+    if (missing.length)
+      issue(
+        "outcomes",
+        `associate each submitted answer with its result; missing: ${missing.join(", ")}`,
+      );
+  }
   // Omitted `links` and `build` stay undefined so publishProposal can bind
   // what the repository itself declares; an explicit `[]` declares none.
   if (Object.hasOwn(v, "tasks")) {
@@ -1422,8 +1523,19 @@ export function decodeWorkflowReadings(
     };
   });
 }
+export function readableOutcomes(p: WorkflowPlan): string {
+  if (!p.outcomes) return "";
+  const rows = p.outcomes.map(({ result, conditions, choices }) =>
+    [
+      result,
+      ...(choices ?? []).map((line) => `  Selected: ${line}`),
+      ...conditions.map((line) => `  - ${line}`),
+    ].join("\n"),
+  );
+  return `\n\n## Selected results and their binding execution limits\n${rows.join("\n\n")}`;
+}
 const agreementText = (p: WorkflowPlan) =>
-  `# ${p.goal}\n\nInitial route (${p.version === 3 || p.version === 4 || p.version === 5 ? "the owner may revise it" : "adapt within the approved boundary"}): ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
+  `# ${p.goal}${readableOutcomes(p)}\n\nInitial route (${p.version === 3 || p.version === 4 || p.version === 5 ? "the owner may revise it" : "adapt within the approved boundary"}): ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
 export function workflowContext(p: WorkflowPlan): string {
   return text(agreementText(p), WORKFLOW_LIMITS.context, true);
 }
@@ -2109,7 +2221,7 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
               `### ${t.id}: ${t.title}\nDepends on: ${t.after.join(", ") || "none"}\nWrites: ${t.writes.join(", ")}${t.reads?.length ? `\nReads first: ${t.reads.map(readableReading).join("; ")}` : ""}\n${t.instructions}`,
           )
           .join("\n\n")}`;
-  return `# ${p.goal}\n\n## Initial route (the service may revise it)\n${p.design}\n\n## Decisions\n${p.decisions}\n\n## Acceptance\n${p.acceptance}${
+  return `# ${p.goal}${readableOutcomes(p)}\n\n## Initial route (the service may revise it)\n${p.design}\n\n## Decisions\n${p.decisions}\n\n## Acceptance\n${p.acceptance}${
     p.version === 3 || v4OrNewer
       ? `\n\n## Assumptions (confirmed by approval)\n${p.assumptions || "None beyond the decisions above."}`
       : ""

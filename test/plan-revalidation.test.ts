@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { ContractError, canonicalJson } from "../src/service/contracts/core.ts";
+import { newDesign, reviseDesign } from "../src/service/contracts/design.ts";
 import type { ModelSelector } from "../src/service/contracts/domain.ts";
 import {
   type CadenceConversation,
@@ -24,15 +25,25 @@ import { hash } from "../src/service/private-files.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
+import { deliveryFixture } from "./helpers/delivery-fixture.ts";
+import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 
 // Real proposal/control/context persistence and admission checks. Stand-in model
 // sources and settled-turn facts; no owner process, model request or worker.
-function fixture(withResearch = false) {
-  const dir = mkdtempSync(join(tmpdir(), "plan-revalidation-"));
-  const cwd = join(dir, "project");
-  mkdirSync(cwd, { mode: 0o700 });
+function fixture({
+  withDesign = false,
+  withResearch = false,
+  repo,
+}: {
+  withDesign?: boolean;
+  withResearch?: boolean;
+  repo?: ReturnType<typeof deliveryFixture>;
+} = {}) {
+  const dir = repo?.home ?? mkdtempSync(join(tmpdir(), "plan-revalidation-"));
+  const cwd = repo?.root ?? join(dir, "project");
+  if (!repo) mkdirSync(cwd, { mode: 0o700 });
   const coordination = new ServiceCoordination(cwd, join(dir, "state"));
   coordination.files.directory(coordination.directory, true);
   const location = { id: randomUUID(), cwd };
@@ -64,6 +75,10 @@ function fixture(withResearch = false) {
       hasCommand: (_id: string, id: string) => id === turn,
       latestRun: () => ({ commandId: turn, settled }),
       approvalHead: () => leaf,
+      designLeafSeal: (_id: string, commandId: string, expected: string) =>
+        settled && commandId === turn && leaf === expected
+          ? "c".repeat(64)
+          : undefined,
     },
     send: vi.fn(() => {
       throw Error("must not send");
@@ -74,6 +89,7 @@ function fixture(withResearch = false) {
     let selected: (ModelSelector & { sourceSelectionId: string }) | null = null;
     const owner = {
       state: "idle",
+      trackConversation: vi.fn(),
       lease: { assert() {}, registration: { epoch } },
       quarantine() {
         owner.state = "quarantined";
@@ -170,7 +186,21 @@ function fixture(withResearch = false) {
     model: choice.version,
     plan: {
       ...plan(),
-      delivery: "working-copy",
+      ...(withDesign
+        ? {
+            outcomes: [
+              {
+                result: "Update glass and motion",
+                conditions: [],
+                choices: [
+                  "Where should glass appear? — Frames",
+                  "Which motion? — Quiet",
+                ],
+              },
+            ],
+          }
+        : {}),
+      delivery: repo ? "local-merge" : "working-copy",
       investigations: linked ? [linked.id] : [],
     },
   });
@@ -186,6 +216,27 @@ function fixture(withResearch = false) {
     proposal: original,
     runs: linked && later ? [linked.run, later.run] : [],
   };
+  if (withDesign) {
+    const design = reviseDesign(
+      newDesign(randomUUID(), { questions: designQuestionsFixture }),
+      [],
+      true,
+    );
+    state.design = design;
+    state.designSubmission = {
+      status: "ready",
+      conversationId: state.id,
+      commandId: turn,
+      designId: design.id,
+      designRevision: design.revision,
+      leaf,
+      source: randomUUID(),
+      fileSeal: "c".repeat(64),
+      sourceProposalId: original.id,
+      proposalId: original.id,
+      digest: original.digest,
+    };
+  }
   coordination.files.create(
     first.control.records.path(location.id),
     canonicalJson({ schema: CONTROL_SCHEMA, state }),
@@ -238,6 +289,551 @@ function fixture(withResearch = false) {
     },
   };
 }
+
+it("never publishes a silently redacted selected result or confirmed custom answer", () => {
+  const f = fixture({ withDesign: true });
+  const cmd = randomUUID();
+  expect(() =>
+    f.workflows.command(cmd, f.epoch, {
+      action: "propose",
+      model: f.original.model,
+      plan: {
+        ...f.original.plan,
+        outcomes: [
+          {
+            result: "Keep badge",
+            conditions: [],
+            choices: ["Label — Flag bearer\tbadge"],
+          },
+        ],
+      },
+    }),
+  ).toThrow("forbidden");
+  expect(() => f.workflows.proposal(cmd)).toThrow();
+  expect(f.control.records.state(f.location.id).proposal).toEqual(f.original);
+});
+
+it("revalidating a certified design changes only its execution binding and does not transfer approval", () => {
+  const f = fixture({ withDesign: true }),
+    restarted = f.boot();
+  const confirmed = restarted.control.revalidate(
+    f.request(restarted),
+    f.caller,
+  );
+  if (confirmed.kind !== "cadence-revalidated" || !confirmed.state.proposal)
+    throw Error("reply");
+  const next = confirmed.state.proposal;
+  expect(next.id).not.toBe(f.original.id);
+  expect(confirmed.state.designSubmission).toEqual({
+    ...f.state.designSubmission,
+    proposalId: next.id,
+  });
+  expect(next.plan).toEqual(f.original.plan);
+  expect(restarted.control.records.state(f.state.id)).toEqual(confirmed.state);
+  const prepare = {
+    kind: "cadence-prepare" as const,
+    commandId: randomUUID(),
+    conversationId: f.state.id,
+    revision: confirmed.state.revision,
+    proposalId: next.id,
+    digest: next.digest,
+  };
+  expect(() =>
+    restarted.control.approval(
+      { ...prepare, kind: "cadence-approve", grant: randomUUID() },
+      f.caller,
+    ),
+  ).toThrow("expired-grant");
+  expect(restarted.control.approval(prepare, f.caller)).toMatchObject({
+    kind: "cadence-grant",
+    proposal: next,
+  });
+  f.moveLeaf();
+  const changed = {
+    ...f.request(restarted),
+    revision: prepare.revision,
+    proposalId: next.id,
+  };
+  expect(() => restarted.control.revalidate(changed, f.caller)).toThrow(
+    "stale",
+  );
+  expect(f.gate.acquire).not.toHaveBeenCalled();
+  expect(f.conversations.send).not.toHaveBeenCalled();
+});
+
+it("revalidates the same design on a new local target and admits only a fresh confirmation for that placement", async () => {
+  const repo = deliveryFixture();
+  repo.git("config", "user.name", "Design fixture");
+  repo.git("config", "user.email", "fixture@example.invalid");
+  const f = fixture({ withDesign: true, repo });
+  const execute = vi
+    .spyOn(f.workflows, "execute")
+    .mockResolvedValue({ status: "settled" });
+  const prepare = {
+    kind: "cadence-prepare" as const,
+    commandId: randomUUID(),
+    conversationId: f.state.id,
+    revision: f.state.revision,
+    proposalId: f.original.id,
+    digest: f.original.digest,
+  };
+  const grantA = f.control.approval(prepare, f.caller);
+  if (grantA.kind !== "cadence-grant") throw Error("grant");
+  const old = {
+    ...prepare,
+    kind: "cadence-approve" as const,
+    commandId: randomUUID(),
+    grant: grantA.grant,
+  };
+  expect(f.original.delivery?.target.branch).toBe("refs/heads/main");
+  repo.git("switch", "-c", "new-target");
+  expect(() => f.control.approval(old, f.caller)).toThrow("stale");
+  const refused = f.control.records.state(f.state.id);
+  expect(refused.designSubmission).toMatchObject({ grantExpiresAt: 0 });
+  const revalidated = f.control.revalidate(
+    { ...f.request(f.first), revision: refused.revision },
+    f.caller,
+  );
+  if (revalidated.kind !== "cadence-revalidated" || !revalidated.state.proposal)
+    throw Error("reply");
+  const { proposal, revision, designSubmission } = revalidated.state;
+  expect(proposal.id).not.toBe(f.original.id);
+  expect(proposal.digest).not.toBe(f.original.digest);
+  expect(proposal.plan).toEqual(f.original.plan);
+  expect(proposal.delivery?.target.branch).toBe("refs/heads/new-target");
+  expect(designSubmission).toEqual({
+    ...f.state.designSubmission,
+    proposalId: proposal.id,
+    digest: proposal.digest,
+  });
+  const current = {
+    ...prepare,
+    revision,
+    proposalId: proposal.id,
+    digest: proposal.digest,
+  };
+  expect(() => f.control.approval(old, f.caller)).toThrow("stale");
+  expect(() =>
+    f.control.approval(
+      { ...old, ...current, kind: "cadence-approve" },
+      f.caller,
+    ),
+  ).toThrow("expired-grant");
+  const grantB = f.control.approval(
+    { ...current, commandId: randomUUID() },
+    f.caller,
+  );
+  if (grantB.kind !== "cadence-grant") throw Error("grant");
+  expect(grantB.proposal).toEqual(proposal);
+  expect(f.workflows.activeRuns().runs).toEqual([]);
+  expect(f.owner.trackConversation).not.toHaveBeenCalled();
+  const confirm = {
+    ...current,
+    kind: "cadence-approve" as const,
+    commandId: randomUUID(),
+    grant: grantB.grant,
+  };
+  const result = f.control.approval(confirm, f.caller);
+  expect(result).toMatchObject({
+    kind: "workflow",
+    response: { type: "run", run: { id: confirm.commandId } },
+  });
+  expect(f.control.approval(confirm, f.caller)).toEqual(result);
+  await f.workflows.join(confirm.commandId);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(f.gate.acquire).not.toHaveBeenCalled();
+});
+
+function prepareOtherWorkflow(f: ReturnType<typeof fixture>) {
+  const location = { ...f.location, id: randomUUID() };
+  const choice = f.contexts.choose(
+    location,
+    f.contexts.snapshot(location).version,
+    f.model,
+    false,
+  );
+  const proposed = f.workflows.command(
+    randomUUID(),
+    f.epoch,
+    {
+      action: "propose",
+      model: choice.version,
+      plan: f.original.plan,
+    },
+    { definite: true },
+  );
+  if (proposed.kind !== "workflow" || proposed.response.type !== "proposal")
+    throw Error("proposal");
+  const { id: proposalId, digest } = proposed.response.proposal;
+  const prepared = f.workflows.command(
+    randomUUID(),
+    f.epoch,
+    {
+      action: "prepare",
+      proposalId,
+      digest,
+    },
+    { definite: true },
+  );
+  if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
+    throw Error("grant");
+  return {
+    proposalId,
+    digest,
+    grant: prepared.response.grant,
+    expiresAt: prepared.response.expiresAt,
+  };
+}
+
+async function checkDesignExpiry(
+  firstObservation: "approve" | "read" | "executor" | "executor-at-deadline",
+) {
+  const f = fixture({ withDesign: true });
+  const execute = vi
+    .spyOn(f.workflows, "execute")
+    .mockResolvedValue({ status: "settled" });
+  const prepare = {
+    kind: "cadence-prepare" as const,
+    commandId: randomUUID(),
+    conversationId: f.state.id,
+    revision: f.state.revision,
+    proposalId: f.original.id,
+    digest: f.original.digest,
+  };
+  const first = f.control.approval(prepare, f.caller);
+  if (first.kind !== "cadence-grant") throw Error("grant");
+  expect(f.control.records.state(f.state.id).designSubmission).toEqual({
+    ...f.state.designSubmission,
+    grantExpiresAt: first.expiresAt,
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(first.expiresAt - 1);
+  try {
+    const second = f.control.approval(
+      { ...prepare, commandId: randomUUID() },
+      f.caller,
+    );
+    expect(second).toMatchObject({
+      kind: "cadence-grant",
+      expiresAt: first.expiresAt,
+    });
+    if (second.kind !== "cadence-grant") throw Error("grant");
+    clock.mockReturnValue(
+      first.expiresAt + Number(firstObservation === "executor"),
+    );
+    let other: ReturnType<typeof prepareOtherWorkflow> | undefined;
+    if (
+      firstObservation === "executor" ||
+      firstObservation === "executor-at-deadline"
+    ) {
+      // Only B's native prepare sees expiry. Keep both A wrappers attached
+      // and roll back before reading A or trying either confirmation.
+      other = prepareOtherWorkflow(f);
+      expect(other.expiresAt).toBe(Date.now() + 120000);
+      clock.mockReturnValue(first.expiresAt - 1);
+    }
+    const approve = {
+      ...prepare,
+      kind: "cadence-approve" as const,
+      commandId: randomUUID(),
+      grant: first.grant,
+    };
+    if (firstObservation === "approve")
+      expect(() => f.control.approval(approve, f.caller)).toThrow(
+        "expired-grant",
+      );
+    expect(f.control.records.state(f.state.id).designSubmission).toMatchObject({
+      proposalId: f.original.id,
+      grantExpiresAt: 0,
+    });
+    clock.mockReturnValue(first.expiresAt - 1);
+    // In the read-first case neither attachment nor any command has revoked
+    // this grant. Another read and the delayed click see the same expiry.
+    expect(f.control.records.state(f.state.id).designSubmission).toMatchObject({
+      grantExpiresAt: 0,
+    });
+    expect(() => f.control.approval(approve, f.caller)).toThrow(
+      "expired-grant",
+    );
+    expect(() =>
+      f.control.approval({ ...prepare, commandId: randomUUID() }, f.caller),
+    ).toThrow("expired-grant");
+    const delayed = {
+      ...approve,
+      commandId: randomUUID(),
+      grant: second.grant,
+    };
+    expect(() => f.control.approval(delayed, f.caller)).toThrow(
+      UnacceptedConversationCommand,
+    );
+    for (const { commandId } of [approve, delayed]) {
+      expect(
+        existsSync(
+          join(
+            f.control.records.root,
+            f.state.id,
+            "approvals",
+            `${commandId}.json`,
+          ),
+        ),
+      ).toBe(false);
+      expect(
+        existsSync(f.workflows.store.path(commandId, "accepted.json")),
+      ).toBe(false);
+    }
+    expect(f.owner.trackConversation).not.toHaveBeenCalled();
+    const refused = f.control.records.state(f.state.id);
+    expect(refused.designSubmission).toMatchObject({ grantExpiresAt: 0 });
+    const rebound = f.control.revalidate(
+      { ...f.request(f.first), revision: refused.revision },
+      f.caller,
+    );
+    if (rebound.kind !== "cadence-revalidated" || !rebound.state.proposal)
+      throw Error("fixture");
+    expect(rebound.state.designSubmission).not.toHaveProperty("grantExpiresAt");
+    expect(f.owner.trackConversation).not.toHaveBeenCalled();
+    const next = {
+      ...prepare,
+      commandId: randomUUID(),
+      revision: rebound.state.revision,
+      proposalId: rebound.state.proposal.id,
+      digest: rebound.state.proposal.digest,
+    };
+    expect(() => f.control.approval(approve, f.caller)).toThrow("stale");
+    const fresh = f.control.approval(next, f.caller);
+    if (fresh.kind !== "cadence-grant") throw Error("grant");
+    expect(fresh.expiresAt).toBeGreaterThan(first.expiresAt);
+    expect(execute).not.toHaveBeenCalled();
+    const confirm = {
+      ...next,
+      commandId: randomUUID(),
+      kind: "cadence-approve" as const,
+      grant: fresh.grant,
+    };
+    const admitted = f.control.approval(confirm, f.caller);
+    expect(f.control.approval(confirm, f.caller)).toEqual(admitted);
+    await f.workflows.join(confirm.commandId);
+    expect(execute).toHaveBeenCalledTimes(1);
+    if (other) {
+      // Independent native consent remains valid even at its inclusive limit.
+      clock.mockReturnValue(other.expiresAt);
+      const id = randomUUID();
+      f.workflows.command(
+        id,
+        f.epoch,
+        {
+          action: "execute",
+          proposalId: other.proposalId,
+          digest: other.digest,
+          grant: other.grant,
+        },
+        { definite: true },
+      );
+      await f.workflows.join(id);
+      expect(execute).toHaveBeenCalledTimes(2);
+    }
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+it("the owner bounds fresh design grants by the first grant's expiry until explicit revalidation", () =>
+  checkDesignExpiry("approve"));
+
+it("observing an expired design grant prevents its revival after a clock rollback without any intervening command", () =>
+  checkDesignExpiry("read"));
+
+it.each(["executor", "executor-at-deadline"] as const)(
+  "an independent native prepare permanently expires both paired design grants (%s)",
+  checkDesignExpiry,
+);
+
+it("a repeat prepare cannot use its newly issued token as proof of a still-live binding", () => {
+  const f = fixture({ withDesign: true });
+  const prepare = {
+    kind: "cadence-prepare" as const,
+    conversationId: f.state.id,
+    revision: f.state.revision,
+    proposalId: f.original.id,
+    digest: f.original.digest,
+  };
+  f.control.approval({ ...prepare, commandId: randomUUID() }, f.caller);
+  const command = f.workflows.command.bind(f.workflows);
+  const issued = vi
+    .spyOn(f.workflows, "command")
+    .mockImplementationOnce((...args) => {
+      const result = command(...args);
+      f.control.detach(f.caller.attachmentId);
+      return result;
+    });
+  expect(() =>
+    f.control.approval(
+      { ...prepare, commandId: randomUUID() },
+      { ...f.caller, attachmentId: randomUUID() },
+    ),
+  ).toThrow("expired-grant");
+  const discarded = issued.mock.results[0].value;
+  if (discarded.kind !== "workflow" || discarded.response.type !== "grant")
+    throw Error("grant");
+  const { grant } = discarded.response;
+  expect(() =>
+    command(randomUUID(), f.epoch, {
+      action: "execute",
+      proposalId: prepare.proposalId,
+      digest: prepare.digest,
+      grant,
+    }),
+  ).toThrow("expired-grant");
+  expect(f.control.records.state(f.state.id).designSubmission).toMatchObject({
+    grantExpiresAt: 0,
+  });
+  expect(f.owner.trackConversation).not.toHaveBeenCalled();
+});
+
+it("does not admit a design when the first deadline is reached during executor checks", () => {
+  const f = fixture({ withDesign: true });
+  const execute = vi
+    .spyOn(f.workflows, "execute")
+    .mockResolvedValue({ status: "settled" });
+  const prepare = {
+    kind: "cadence-prepare" as const,
+    commandId: randomUUID(),
+    conversationId: f.state.id,
+    revision: f.state.revision,
+    proposalId: f.original.id,
+    digest: f.original.digest,
+  };
+  const first = f.control.approval(prepare, f.caller);
+  if (first.kind !== "cadence-grant") throw Error("grant");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(first.expiresAt - 1);
+  try {
+    // The second token and its wrapper share the first deadline.
+    const second = f.control.approval(
+      { ...prepare, commandId: randomUUID() },
+      f.caller,
+    );
+    if (second.kind !== "cadence-grant") throw Error("grant");
+    const command = f.workflows.command.bind(f.workflows);
+    vi.spyOn(f.workflows, "command").mockImplementation(
+      (id, epoch, request, options) =>
+        command(id, epoch, request, {
+          ...options,
+          beforeAdmission: () => {
+            clock.mockReturnValue(first.expiresAt);
+            options?.beforeAdmission?.();
+          },
+        }),
+    );
+    expect(() =>
+      f.control.approval(
+        {
+          ...prepare,
+          commandId: randomUUID(),
+          kind: "cadence-approve",
+          grant: second.grant,
+        },
+        f.caller,
+      ),
+    ).toThrow("expired-grant");
+    clock.mockReturnValue(first.expiresAt - 1);
+    expect(f.control.records.state(f.state.id).designSubmission).toMatchObject({
+      grantExpiresAt: 0,
+    });
+    expect(f.workflows.activeRuns().runs).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(f.gate.acquire).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("does not bind a revalidation chain to a different design publication with identical bytes", () => {
+  const f = fixture({ withDesign: true });
+  const unrelated = f.workflows.command(randomUUID(), f.epoch, {
+    action: "propose",
+    model: f.original.model,
+    plan: f.original.plan,
+  });
+  if (unrelated.kind !== "workflow" || unrelated.response.type !== "proposal")
+    throw Error("fixture");
+  expect(unrelated.response.proposal.digest).toBe(f.original.digest);
+  const reply = f.control.revalidate(f.request(f.first), f.caller);
+  if (
+    reply.kind !== "cadence-revalidated" ||
+    reply.state.designSubmission?.status !== "ready" ||
+    !reply.state.proposal
+  )
+    throw Error("fixture");
+  reply.state.designSubmission.sourceProposalId =
+    unrelated.response.proposal.id;
+  writeFileSync(
+    f.control.records.path(f.state.id),
+    canonicalJson({ schema: CONTROL_SCHEMA, state: reply.state }),
+  );
+  expect(() =>
+    f.control.approval(
+      {
+        kind: "cadence-prepare",
+        commandId: randomUUID(),
+        conversationId: f.state.id,
+        revision: reply.state.revision,
+        proposalId: reply.state.proposal!.id,
+        digest: reply.state.proposal!.digest,
+      },
+      f.caller,
+    ),
+  ).toThrow("stale");
+});
+
+it("a retained design with no evidence is readable but revalidation cannot certify it", () => {
+  const f = fixture({ withDesign: true });
+  const { designSubmission: old, ...state } = f.state;
+  if (old?.status !== "ready") throw Error("fixture");
+  const { source: _missingFile, ...leafOnly } = old;
+  writeFileSync(
+    f.control.records.path(state.id),
+    canonicalJson({
+      schema: CONTROL_SCHEMA,
+      state: { ...state, designSubmission: leafOnly },
+    }),
+  );
+  expect(f.control.records.state(state.id)).toMatchObject({
+    proposal: null,
+    retiredProposal: f.original,
+  });
+  expect(() => f.control.revalidate(f.request(f.first), f.caller)).toThrow(
+    "stale",
+  );
+  writeFileSync(
+    f.control.records.path(f.state.id),
+    canonicalJson({ schema: CONTROL_SCHEMA, state }),
+  );
+  expect(f.control.records.state(f.state.id)).toEqual(state);
+  expect(() => f.control.revalidate(f.request(f.first), f.caller)).toThrow(
+    "stale",
+  );
+  f.control.editDesign(
+    {
+      kind: "cadence-design-edit",
+      commandId: randomUUID(),
+      conversationId: state.id,
+      revision: state.revision,
+      designId: state.design!.id,
+      answers: [],
+    },
+    f.caller,
+  );
+  const restarted = f.boot();
+  const edited = restarted.control.records.state(state.id);
+  expect(edited.proposal).toBeNull();
+  expect(edited.retiredProposal).toEqual(f.original);
+  expect(() =>
+    restarted.control.revalidate(
+      { ...f.request(restarted), revision: edited.revision },
+      f.caller,
+    ),
+  ).toThrow("stale");
+  expect(f.gate.acquire).not.toHaveBeenCalled();
+});
 
 it("a restarted owner revalidates immutable plan content without Send, a grant or execution; only fresh confirmation prepares a grant", () => {
   const f = fixture();
@@ -389,7 +985,7 @@ it.each([
 );
 
 it("re-observes settings and working-copy evidence but keeps the same investigations and plan digest", async () => {
-  const f = fixture(true);
+  const f = fixture({ withResearch: true });
   f.runtime();
   writeFileSync(join(f.location.cwd, "changed.txt"), "outside change");
   const live = f.boot();

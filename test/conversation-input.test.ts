@@ -3,7 +3,7 @@
 // a stand-in that takes the owner's messages and writes the session as Pi and
 // the worker's boundaries would. The real worker and owner are
 // `worker-inputs` and `service-conversation-inputs`.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -27,6 +27,7 @@ import { ContractError } from "../src/service/contracts/core.ts";
 import {
   designSummary,
   reviseDesign,
+  submittedChoices,
 } from "../src/service/contracts/design.ts";
 import {
   decodeWorkbenchResult,
@@ -59,7 +60,7 @@ import {
 } from "../src/worker-public.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { coverage, deferred } from "./helpers/service-http-fixture.ts";
-import { plan } from "./helpers/workflow-plan.ts";
+import { designPlan, plan } from "./helpers/workflow-plan.ts";
 
 type Launch = typeof launchConversation;
 const child = vi.hoisted(() => ({ launch: vi.fn() }));
@@ -248,6 +249,23 @@ class Standin {
     )
       this.designResult(reply);
     return reply;
+  }
+  planResult(text: string, isError = false) {
+    this.append({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "cadence_plan",
+        toolCallId: randomUUID(),
+        isError,
+        content: [{ type: "text", text }],
+      },
+    });
+    this.append({
+      type: "custom",
+      customType: BROWSER_COMMAND_ENTRY,
+      data: this.delivery,
+    });
   }
   designResult(reply: Record<string, unknown>, isError = false) {
     this.append({
@@ -1051,13 +1069,24 @@ it("a read naming where the live run was sent from follows the run to its newest
   expect(f.head(id)).toMatchObject({ turns: 3 });
 });
 
+function designControl() {
+  return {
+    instructions: "Coordinate.",
+    accept() {},
+    onTool: async () => ({}),
+    settle: async () => {},
+    finishDesign: vi.fn<NonNullable<ConversationControl["finishDesign"]>>(),
+  } satisfies ConversationControl;
+}
+
 it("a reply that fails or is stopped delivers nothing further, and says so for each waiting message", async () => {
   const f = fixture();
-  const failed = await f.start();
+  const control = designControl();
+  const failed = await f.start(randomUUID(), "Start", null, control);
   failed.worker.ready();
   const waiting = [
-    f.input(failed, "steer", "Steer"),
-    f.input(failed, "queue", "Queued"),
+    f.input(failed, "steer", "Steer", { coordinator: true }),
+    f.input(failed, "queue", "Queued", { coordinator: true }),
   ];
   const user = failed.worker.turn(
     failed.commandId,
@@ -1079,8 +1108,10 @@ it("a reply that fails or is stopped delivers nothing further, and says so for e
   });
   // Stop before the worker wrote anything: the run's own message is the
   // attempt, and the one sent into it is reported beside it.
-  const stopped = await f.start();
-  const buffered = f.input(stopped, "queue", "Never handed over");
+  const stopped = await f.start(randomUUID(), "Start", null, control);
+  const buffered = f.input(stopped, "queue", "Never handed over", {
+    coordinator: true,
+  });
   f.conversations.interrupt(stopped.conversationId, stopped.commandId, f.epoch);
   await f.settled[1];
   expect(stopped.worker.received).toEqual([]);
@@ -1089,7 +1120,29 @@ it("a reply that fails or is stopped delivers nothing further, and says so for e
     attempt: { commandId: stopped.commandId, status: "canceled" },
     undelivered: [{ commandId: buffered, notice: NOT_DELIVERED }],
   });
+  expect(control.finishDesign.mock.calls).toEqual([
+    [{ status: "failed" }],
+    [{ status: "canceled" }],
+  ]);
+  expect(f.settled).toHaveLength(2);
   expect(f.owner.state).toBe("idle");
+});
+
+it("an unobserved input is not proof of non-delivery for design settlement", async () => {
+  const f = fixture(),
+    control = designControl();
+  const run = await f.start(randomUUID(), "Start", null, control);
+  run.worker.ready();
+  const input = f.input(run, "steer", "Change the result", {
+    coordinator: true,
+  });
+  run.worker.turn(run.commandId, "Start", undefined, "toolUse");
+  // A mismatched Pi boundary makes this run unreadable at settlement.
+  run.worker.turn(input, "Change the result", randomUUID(), "error");
+  run.worker.end("failed");
+  await f.settled[0];
+  expect(f.state(input)).toMatchObject({ user: null, notice: UNOBSERVED });
+  expect(control.finishDesign.mock.calls).toEqual([[{ status: "unknown" }]]);
 });
 
 it("only a waiting message is withdrawn: at once while the owner alone holds it, else when the worker confirms it", async () => {
@@ -1300,14 +1353,41 @@ function coordinatorFixture() {
     });
   const state = () => cadence.records.state(id);
   const publish = async (worker: Standin, expected: string[]) => {
-    const { investigations: _omit, ...agreement } = plan();
-    expect(await worker.tool("cadence_plan", agreement)).toMatchObject({
-      proposalId: expect.any(String),
-    });
-    expect(state().proposal?.plan).toEqual({
-      ...agreement,
-      investigations: expected,
-    });
+    const initial = state();
+    const draft =
+      initial.designSubmission?.status === "waiting"
+        ? initial.design
+        : undefined;
+    const input = designPlan();
+    if (draft)
+      input.outcomes[0].forQuestions = draft.answers.map((a) => a.question);
+    const { investigations: _omit, ...agreement } = draft ? input : plan();
+    const receipt = await worker.tool("cadence_plan", agreement);
+    expect(receipt).toMatchObject({ proposalId: expect.any(String) });
+    const current = state();
+    const wanted = { ...agreement, investigations: expected };
+    if (current.designSubmission?.status === "waiting") {
+      // The owner has published the bytes, but has not certified the turn.
+      expect(current.proposal).toBeNull();
+      expect(command.mock.lastCall).toMatchObject([
+        receipt.proposalId,
+        f.epoch,
+        {
+          action: "propose",
+          plan: {
+            ...wanted,
+            outcomes: [
+              {
+                result: input.outcomes[0].result,
+                conditions: input.outcomes[0].conditions,
+                choices: [...submittedChoices(draft!).values()],
+              },
+            ],
+          },
+        },
+      ]);
+    } else expect(current.proposal?.plan).toEqual(wanted);
+    return receipt;
   };
   return {
     ...f,
@@ -1705,6 +1785,221 @@ it("a live coordinator Send can bind its readable session without a file birth t
   }
 });
 
+it.each([false, true])(
+  "a design plan inherits the confirmed research once and settles only on its writer's session (replaced: %s)",
+  async (replaced) => {
+    const f = coordinatorFixture();
+    const first = await f.startAt(null);
+    await f.ask(first.worker, "original");
+    await f.design(first.worker);
+    await f.finish(first.worker);
+    const send = await f.startAt(f.head(f.id).leaf, "use your recommendations");
+    const receipt = await f.publish(send.worker, [f.answers.get("original")!]);
+    expect(f.state().design?.investigations).toBeUndefined();
+    send.worker.planResult(JSON.stringify(receipt));
+    if (replaced) {
+      const file = f.records.sessions.find(f.id)!.path;
+      const original = join(f.root, "original");
+      renameSync(file, original);
+      copyFileSync(original, file);
+    }
+    await f.finish(send.worker);
+    if (replaced) {
+      expect(f.state().proposal).toBeNull();
+      expect(f.state().designSubmission?.status).toBe("unknown");
+    } else {
+      expect(f.state().proposal?.id).toBe(receipt.proposalId);
+      expect(f.state().designSubmission).toMatchObject({
+        status: "ready",
+        commandId: send.commandId,
+        leaf: f.head(f.id).leaf,
+        proposalId: receipt.proposalId,
+        digest: receipt.digest,
+      });
+    }
+  },
+);
+
+it.each([
+  "original",
+  "copy before prepare",
+  "copy after prepare",
+  "copy during prepare",
+  "copy during execute",
+  "pinned copy after prepare",
+  "different session then original",
+  "same-size in-place change",
+  "unreadable during executor preflight",
+])(
+  "a ready design and its grant require the same settled file: %s",
+  async (scenario) => {
+    const identify = identity.sessionFileSource;
+    const stat = scenario.startsWith("pinned")
+      ? vi
+          .spyOn(identity, "sessionFileSource")
+          .mockImplementation((path, st) =>
+            identify(path, { ...st, birthtimeNs: 0n }),
+          )
+      : undefined;
+    try {
+      const f = coordinatorFixture();
+      const first = await f.startAt(null);
+      await f.design(first.worker);
+      await f.finish(first.worker);
+      const send = await f.startAt(f.head(f.id).leaf, "按你推荐的来");
+      const receipt = await f.publish(send.worker, []);
+      send.worker.planResult(JSON.stringify(receipt));
+      await f.finish(send.worker);
+      const ready = f.state();
+      const proposal = ready.proposal!;
+      const leaf = f.head(f.id).leaf;
+      expect(ready.designSubmission).toMatchObject({
+        status: "ready",
+        leaf,
+        proposalId: receipt.proposalId,
+      });
+      const file = f.records.sessions.find(f.id)!.path;
+      const original = join(f.root, "original");
+      const replace = () => {
+        renameSync(file, original);
+        copyFileSync(original, file);
+        expect(f.head(f.id).leaf).toBe(leaf);
+        const state = f.workbench.cadence.records.observe(f.id);
+        expect(state.designSubmission).toBeUndefined();
+        expect(state.proposal).toBeNull();
+        expect(state.retiredProposal).toEqual(proposal);
+      };
+      const caller = {
+        attachmentId: randomUUID(),
+        accessGeneration: 1,
+        authority: "browser" as const,
+      };
+      const binding = {
+        conversationId: f.id,
+        revision: ready.revision,
+        proposalId: proposal.id,
+        digest: proposal.digest,
+      };
+      const prepare = () =>
+        f.workbench.cadence.approval(
+          { ...binding, kind: "cadence-prepare", commandId: randomUUID() },
+          caller,
+        );
+      const workflows = f.workbench.workflows;
+      vi.spyOn(workflows, "proposal").mockReturnValue(proposal);
+      vi.spyOn(workflows, "view").mockImplementation(() => {
+        throw new ContractError("unavailable");
+      });
+      const token = randomUUID();
+      vi.spyOn(workflows, "hasGrant").mockImplementation(
+        (grant) => grant === token,
+      );
+      let executions = 0;
+      f.command.mockImplementation((commandId, epoch, request, options) => {
+        if (request.action === "prepare") {
+          if (scenario === "copy during prepare") replace();
+          options?.beforeAdmission?.();
+          return {
+            kind: "workflow",
+            commandId,
+            response: {
+              type: "grant",
+              proposal,
+              grant: token,
+              expiresAt: Date.now() + 120000,
+            },
+          };
+        }
+        if (request.action !== "execute" || request.grant !== token)
+          throw Error("unexpected admission");
+        if (scenario === "unreadable during executor preflight")
+          throw new ContractError("corrupt-selected");
+        if (scenario === "copy during execute") replace();
+        options?.beforeAdmission?.();
+        executions++;
+        return {
+          kind: "workflow",
+          commandId,
+          response: {
+            type: "run",
+            run: {
+              id: commandId,
+              epoch,
+              phase: "implementing",
+              status: "running",
+              goal: proposal.plan.goal,
+              steps: [],
+              notice: "",
+              mergedCommit: null,
+              humanReviewed: false,
+            },
+          },
+        };
+      });
+      if (
+        scenario === "copy before prepare" ||
+        scenario === "copy during prepare"
+      ) {
+        if (scenario === "copy before prepare") replace();
+        expect(prepare).toThrow("stale");
+      } else {
+        const grant = prepare();
+        if (grant.kind !== "cadence-grant") throw Error("missing grant");
+        const approve = () =>
+          f.workbench.cadence.approval(
+            {
+              ...binding,
+              kind: "cadence-approve",
+              commandId: randomUUID(),
+              grant: grant.grant,
+            },
+            caller,
+          );
+        if (scenario === "original") expect(approve().kind).toBe("workflow");
+        else if (scenario === "unreadable during executor preflight") {
+          expect(approve).toThrow("corrupt-selected");
+          expect(approve).toThrow("expired-grant");
+          expect(prepare).toThrow("expired-grant");
+        } else if (scenario === "same-size in-place change") {
+          const originalBytes = readFileSync(file, "utf8");
+          const changed = originalBytes.replace("按你推荐的来", "采用全部推荐");
+          expect(changed).not.toBe(originalBytes);
+          expect(Buffer.byteLength(changed)).toBe(
+            Buffer.byteLength(originalBytes),
+          );
+          writeFileSync(file, changed);
+          expect(approve).toThrow("stale");
+          writeFileSync(file, originalBytes);
+          expect(approve).toThrow("expired-grant");
+          expect(prepare).toThrow("expired-grant");
+        } else if (scenario === "different session then original") {
+          renameSync(file, original);
+          writeFileSync(
+            file,
+            readFileSync(original, "utf8").replace(f.id, randomUUID()),
+          );
+          expect(f.workbench.cadence.records.observe(f.id).proposal).toBeNull();
+          renameSync(original, file);
+          expect(approve).toThrow("expired-grant");
+          expect(prepare).toThrow("expired-grant");
+        } else if (scenario === "copy during execute")
+          expect(approve).toThrow("stale");
+        else {
+          replace();
+          expect(prepare).toThrow("stale");
+          expect(approve).toThrow("stale");
+          renameSync(original, file);
+          expect(approve).toThrow("expired-grant");
+          expect(prepare).toThrow("expired-grant");
+        }
+      }
+      expect(executions).toBe(Number(scenario === "original"));
+    } finally {
+      stat?.mockRestore();
+    }
+  },
+);
+
 it("a confirmed design belongs to the delivered submission, not a steer in that run", async () => {
   const f = coordinatorFixture();
   const design = await f.startAt(null);
@@ -1757,6 +2052,94 @@ it.each(["original part", "later part", "duplicate", "error"])(
   },
 );
 
+it.each(["missing receipt", "duplicate receipt", "consumed research"])(
+  "a plan on a sibling cannot certify a design with %s",
+  async (scenario) => {
+    const f = coordinatorFixture();
+    const a = await f.startAt(null);
+    if (scenario === "consumed research") await f.ask(a.worker, "R");
+    const before = f.records.sessions.session(f.id)!.current()!;
+    const card = await a.worker.tool(
+      "cadence_design",
+      { questions: designQuestionsFixture },
+      false,
+    );
+    if (scenario !== "missing receipt") a.worker.designResult(card);
+    if (scenario === "duplicate receipt") a.worker.designResult(card);
+    await f.finish(a.worker);
+    const original = f.head(f.id).leaf;
+    if (scenario === "consumed research") {
+      const send = await f.startAt(original, "use your recommendations");
+      const receipt = await f.publish(send.worker, [f.answers.get("R")!]);
+      send.worker.planResult(JSON.stringify(receipt));
+      await f.finish(send.worker);
+      expect(f.state().designSubmission?.status).toBe("ready");
+      expect(f.state().design?.investigations).toBeUndefined();
+    } else {
+      expect(f.state().design?.publication).toBeUndefined();
+      expect(f.state().design?.pendingPublication).toBeUndefined();
+    }
+    const sibling = a.worker.branchFrom(before);
+    const caller = {
+      attachmentId: randomUUID(),
+      accessGeneration: 1,
+      authority: "browser" as const,
+    };
+    const state = f.state();
+    const draft = state.design!;
+    const edit = f.workbench.cadence.editDesign(
+      {
+        kind: "cadence-design-edit",
+        commandId: randomUUID(),
+        conversationId: f.id,
+        revision: state.revision,
+        designId: draft.id,
+        answers: reviseDesign(draft, [], true).answers,
+      },
+      caller,
+    );
+    if (edit.kind !== "cadence-design-edited") throw Error("edit");
+    const b = await f.coordinator(
+      f.id,
+      sibling,
+      designSummary(edit.state.design!),
+      "design",
+    );
+    const receipt = await f.publish(b.worker, []);
+    b.worker.planResult(JSON.stringify(receipt));
+    await f.finish(b.worker);
+    const result = f.state();
+    expect(result.designSubmission?.status).toBe("no-plan");
+    expect(result.proposal).toBeNull();
+    expect(() =>
+      f.workbench.cadence.approval(
+        {
+          kind: "cadence-prepare",
+          commandId: randomUUID(),
+          conversationId: f.id,
+          revision: result.revision,
+          proposalId: String(receipt.proposalId),
+          digest: String(receipt.digest),
+        },
+        caller,
+      ),
+    ).toThrow("stale");
+    if (scenario === "consumed research") {
+      const back = await f.startAt(original, "use your recommendations");
+      const corrected = await f.publish(back.worker, []);
+      back.worker.planResult(JSON.stringify(corrected));
+      await f.finish(back.worker);
+      expect(f.state().designSubmission).toMatchObject({
+        status: "ready",
+        proposalId: corrected.proposalId,
+      });
+    }
+    expect(f.command.mock.calls.some(([, , r]) => r.action === "execute")).toBe(
+      false,
+    );
+  },
+);
+
 it("a design handoff follows its publication entry, not a shared user, latest turn or approval head", async () => {
   const f = coordinatorFixture();
   const a = await f.startAt(null);
@@ -1774,20 +2157,73 @@ it("a design handoff follows its publication entry, not a shared user, latest tu
   expect(() => f.records.approvalHead(f.id, a.commandId)).toThrow("stale");
   const sibling = a.worker.branchFrom(beforeDesign);
   const submit = "use your recommendations";
+  const card = f.state().design!;
+  const caller = {
+    attachmentId: randomUUID(),
+    authority: "browser" as const,
+    accessGeneration: 1,
+  };
+  const edit = f.workbench.cadence.editDesign(
+    {
+      kind: "cadence-design-edit",
+      commandId: randomUUID(),
+      conversationId: f.id,
+      revision: f.state().revision,
+      designId: card.id,
+      answers: reviseDesign(card, [], true).answers,
+    },
+    caller,
+  );
+  if (edit.kind !== "cadence-design-edited") throw Error("edit");
+  // A late automatic final-answer receipt cannot make the same branch hop.
+  await expect(
+    f.coordinator(
+      f.id,
+      descendant,
+      designSummary(edit.state.design!),
+      "design",
+    ),
+  ).rejects.toThrow("stale");
+  await expect(f.startAt(beforeDesign, submit)).rejects.toThrow("stale");
   const b = await f.startAt(sibling, submit);
   await f.publish(b.worker, []);
   await f.finish(b.worker);
-  const ordinary = await f.startAt(descendant, "another topic");
+  const ordinary = await f.startAt(f.head(f.id).leaf, "another topic");
   await f.publish(ordinary.worker, []);
   await f.finish(ordinary.worker);
-  expect(f.state().design?.publication).toEqual(source);
-  const confirmed = await f.startAt(f.head(f.id).leaf, submit);
+  const parked = f.state();
+  expect(parked.retainedDesign?.publication).toEqual(source);
+  const reply = await f.startAt(f.head(f.id).leaf, "按你推荐的来");
+  expect(f.preparedRequests.at(-1)?.context).toContain(parked.proposal!.id);
+  expect(f.preparedRequests.at(-1)?.context).not.toContain(card.id);
+  expect(f.preparedRequests.at(-1)?.instructions).not.toContain(
+    "按这些选择开始",
+  );
+  expect(await reply.worker.tool("cadence_status", {})).not.toHaveProperty(
+    "design",
+  );
+  await f.finish(reply.worker);
+  expect(f.state().proposal).toEqual(parked.proposal);
+  expect(f.state().retainedDesign).toEqual(parked.retainedDesign);
+  expect(f.state().designSubmission).toBeUndefined();
+  // Directly continue A, without appending a placeholder message there.
+  expect(f.head(f.id).leaf).not.toBe(descendant);
+  const confirmed = await f.startAt(descendant, submit);
+  expect(f.preparedRequests.at(-1)?.context).toContain(card.id);
   expect(
     await confirmed.worker.tool("cadence_plan", { ...plan(), checks: [] }),
   ).toMatchObject({ refused: "invalid-plan" });
   await f.publish(confirmed.worker, [f.answers.get("R")!]);
-  await f.publish(confirmed.worker, []);
+  const final = await f.publish(confirmed.worker, []);
+  confirmed.worker.planResult(JSON.stringify(final));
   await f.finish(confirmed.worker);
+  expect(f.state().designSubmission).toMatchObject({
+    status: "ready",
+    proposalId: final.proposalId,
+  });
+  expect(f.command.mock.calls.some(([, , r]) => r.action === "execute")).toBe(
+    false,
+  );
   expect(
     f.command.mock.calls.filter(([, , r]) => r.action === "research"),
   ).toHaveLength(1);
@@ -1808,11 +2244,28 @@ it.each(["new path", "reused path"])(
       where === "new path" ? join(dirname(original), "import.jsonl") : original;
     const head = f.head(f.id).leaf;
     const submit = () => {
-      const d = f.state().design!;
+      const state = f.state();
+      const d = state.design!;
+      const edited = f.workbench.cadence.editDesign(
+        {
+          kind: "cadence-design-edit",
+          commandId: randomUUID(),
+          conversationId: f.id,
+          revision: state.revision,
+          designId: d.id,
+          answers: reviseDesign(d, d.answers, true).answers,
+        },
+        {
+          attachmentId: randomUUID(),
+          authority: "browser",
+          accessGeneration: 1,
+        },
+      );
+      if (edited.kind !== "cadence-design-edited") throw Error("edit");
       return f.coordinator(
         f.id,
         head,
-        designSummary(reviseDesign(d, d.answers, true)),
+        designSummary(edited.state.design!),
         "design",
       );
     };
@@ -1991,13 +2444,146 @@ it("does not attest a copied tool result when the file changes before settlement
   await f.finish(confirm.worker);
 });
 
+it.each([
+  "completed",
+  "failed",
+  "canceled",
+  "unknown",
+  "moved",
+  "quarantined",
+] as const)(
+  "a design completion waits for durable single-message settlement (%s)",
+  async (end) => {
+    const f = fixture(),
+      auth = deferred(),
+      drained = deferred();
+    f.holdSettlement(auth.promise);
+    const finishDesign =
+      vi.fn<NonNullable<ConversationControl["finishDesign"]>>();
+    const run = await f.start(randomUUID(), "Plan these choices", null, {
+      instructions: "Coordinate.",
+      accept() {},
+      onTool: async (_name, _args, _signal, delivered) => ({
+        source: delivered()?.source,
+      }),
+      settle: async () => drained.resolve(),
+      finishDesign,
+    });
+    run.worker.ready();
+    const waiting = f.input(run, "queue", "Never mixed into this plan", {
+      coordinator: true,
+    });
+    const withdrawal = f.withdraw(run, waiting);
+    run.worker.withdrawn(true);
+    expect(await withdrawal).toMatchObject({ kind: "accepted" });
+    expect(f.state(waiting)).toMatchObject({
+      user: null,
+      status: "canceled",
+      notice: WITHDRAWN,
+    });
+    const late = f.input(run, "queue", "Still queued at closure", {
+      coordinator: true,
+    });
+    const planReceipt = { proposalId: randomUUID(), digest: "a".repeat(64) };
+    run.worker.turn(run.commandId, "Plan these choices");
+    expect(await run.worker.tool("cadence_plan", {})).toMatchObject({
+      source: expect.any(String),
+    });
+    run.worker.planResult(JSON.stringify(planReceipt));
+    run.worker.end(
+      end === "moved" || end === "quarantined" ? "completed" : end,
+    );
+    await drained.promise;
+    expect(finishDesign).not.toHaveBeenCalled();
+    if (end === "moved") run.worker.terminal("After the proposal");
+    if (end === "quarantined") f.owner.quarantine();
+    auth.resolve();
+    await f.settled[0];
+    if (end === "completed")
+      expect(f.state(late)).toMatchObject({
+        status: "canceled",
+        user: null,
+        notice: NOT_DELIVERED,
+      });
+    const status = end === "moved" || end === "quarantined" ? "unknown" : end;
+    expect(finishDesign.mock.calls).toEqual([
+      [
+        status === "completed"
+          ? {
+              status,
+              leaf: f.head(run.conversationId).leaf,
+              source: expect.any(String),
+              fileSeal: createHash("sha256")
+                .update(
+                  readFileSync(
+                    f.records.sessions.find(run.conversationId)!.path,
+                  ),
+                )
+                .digest("hex"),
+              planReceipt,
+            }
+          : { status },
+      ],
+    ]);
+    expect(f.records.latestRun(run.conversationId)?.settled).toBe(
+      end !== "unknown" && end !== "quarantined",
+    );
+  },
+);
+
+it("a replacement rejected before the plan bridge leaves no final publication receipt", async () => {
+  const f = fixture();
+  const finishDesign =
+    vi.fn<NonNullable<ConversationControl["finishDesign"]>>();
+  const run = await f.start(randomUUID(), "Plan", null, {
+    instructions: "Coordinate.",
+    accept() {},
+    onTool: async (_name, _args, _signal, delivered) => ({
+      source: delivered()?.source,
+    }),
+    settle: async () => {},
+    finishDesign,
+  });
+  run.worker.turn(run.commandId, "Plan");
+  expect(await run.worker.tool("cadence_plan", {})).toMatchObject({
+    source: expect.any(String),
+  });
+  run.worker.planResult(
+    JSON.stringify({ proposalId: randomUUID(), digest: "b".repeat(64) }),
+  );
+  run.worker.planResult(
+    "This call is larger than the limit and was not sent",
+    true,
+  );
+  run.worker.end();
+  await f.settled[0];
+  expect(finishDesign.mock.calls).toEqual([
+    [
+      {
+        status: "completed",
+        leaf: f.head(run.conversationId).leaf,
+        source: expect.any(String),
+        fileSeal: createHash("sha256")
+          .update(
+            readFileSync(f.records.sessions.find(run.conversationId)!.path),
+          )
+          .digest("hex"),
+        planReceipt: undefined,
+      },
+    ],
+  ]);
+});
+
 it("plan approval binds the run of the newest message: a coordinator turn takes messages and stays the approvable head once all of it settled", async () => {
   const f = fixture();
+  const finishDesign =
+    vi.fn<NonNullable<ConversationControl["finishDesign"]>>();
   const control: ConversationControl = {
     instructions: "Coordinate.",
     accept() {},
     onTool: async () => ({}),
     settle: async () => {},
+    finishDesign,
   };
   const id = randomUUID();
   const launch = f.start(id, "Plan it", null, control);
@@ -2020,6 +2606,9 @@ it("plan approval binds the run of the newest message: a coordinator turn takes 
   const steered = run.worker.turn(steer, "Also consider X", run.commandId);
   run.worker.end();
   await f.settled[0];
+  // An ordinary grant can bind the entire settled run. A design certificate
+  // cannot attribute the steered reply to the originally submitted answers.
+  expect(finishDesign.mock.calls).toEqual([[{ status: "unknown" }]]);
   // The index ends with messages sent into the run; the run is still the one
   // approval binds, settled only because every one of them is.
   expect(f.records.index(id).commands).toEqual([run.commandId, steer, queued]);

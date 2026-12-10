@@ -199,16 +199,26 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
   questions: Type.Array(
     Type.Object({
       id: Type.String(),
-      question: Type.String(),
+      question: Type.String({
+        description:
+          "One short question about one decision, in the user's language.",
+      }),
       options: Type.Array(
         Type.Object({
           id: Type.String(),
-          label: Type.String(),
-          cost: Type.String(),
+          label: Type.String({
+            description:
+              "Short label naming the distinct outcome or permission, not implementation steps.",
+          }),
+          cost: Type.String({
+            description: "What the user gives up by choosing this option.",
+          }),
         }),
       ),
       recommended: Type.String({ description: "Recommended option ID" }),
-      reason: Type.String(),
+      reason: Type.String({
+        description: "Why the recommended option fits the user's goal.",
+      }),
       acceptance: Type.String({
         description: "Acceptance item this decision affects",
       }),
@@ -229,9 +239,27 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
 });
 export const PLAN_PARAMETERS: TSchema = Type.Object({
   goal: Type.String(),
+  outcomes: Type.Optional(
+    Type.Array(
+      Type.Object({
+        result: Type.String(),
+        conditions: Type.Array(Type.String()),
+        forQuestions: Type.Optional(
+          Type.Array(Type.String(), {
+            description:
+              "On a submitted browser design, name the answered question IDs this result implements. Cover every answer; the owner inserts its exact selected or custom text. Omit otherwise.",
+          }),
+        ),
+      }),
+      {
+        description:
+          "Required for a submitted browser design: the actual selected deliverables, each with all and only its applicable permissions, schedule, scope and limits as single lines of plain text in the user's language. Use [] for a result without conditions. These terms bind implementation; do not put alternatives or internal steps here.",
+      },
+    ),
+  ),
   design: Type.String({
     description:
-      "High-level technical approach, architectural boundaries and key mechanisms (the owner plans file-level tasks automatically after approval).",
+      "High-level technical approach, architectural boundaries and key mechanisms. For a submitted browser design the selected results and their execution conditions belong in outcomes, not solely in this route.",
   }),
   decisions: Type.Optional(
     Type.String({ description: "Explicit decisions and non-goals." }),
@@ -468,7 +496,7 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     {
       name: "cadence_design",
       description:
-        "Show all material product choices, recommendations, tradeoffs and affected acceptance together. End this turn after publication. Only the user submits design choices.",
+        "Publish one batch of unresolved choices that change the outcome or scope of approval. Skip this tool if there are none. End this turn after publication. Only the user submits answers; they request a plan, never authorize execution.",
       parameters: DESIGN_PARAMETERS,
     },
     {

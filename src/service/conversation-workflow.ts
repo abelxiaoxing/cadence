@@ -1,7 +1,7 @@
 /** Browser conversation control. A model can investigate/propose, never approve itself. */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { CADENCE_INSTRUCTIONS } from "../cadence-instructions.ts";
+import { SHARED_CADENCE_INSTRUCTIONS } from "../cadence-instructions.ts";
 import {
   buildCoordinatorContext,
   COORDINATOR_CONTEXT_BYTES,
@@ -10,7 +10,7 @@ import {
 import { knowledgeToolInput } from "../coordinator-tools.ts";
 import type { InputImage } from "../image-content.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
-import { sanitizeText } from "../worker-redaction.ts";
+import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
   canonicalJson,
@@ -19,17 +19,18 @@ import {
   parseWireJson,
 } from "./contracts/core.ts";
 import {
-  clearDesignInvestigations,
   type DesignDraft,
   designMessage,
   newDesign,
   recommendsDesign,
   reviseDesign,
+  submittedChoices,
 } from "./contracts/design.ts";
 import type { ChoiceVersion } from "./contracts/models.ts";
 import {
   type CadenceConversation,
   CONVERSATION_SEND_BYTES,
+  type DesignSubmission,
   decodeCadenceConversation,
   decodeSessionId,
   type KnowledgeLookup,
@@ -40,6 +41,7 @@ import {
   recordedInvestigations,
   researchInput,
   type WorkflowPlan,
+  type WorkflowProposal,
   type WorkflowRun,
   workflowPlanInput,
 } from "./contracts/workflow.ts";
@@ -54,7 +56,11 @@ import type {
   DeliveredMessage,
   PublicationPin,
 } from "./conversation-records.ts";
-import type { ConversationControl, Conversations } from "./conversations.ts";
+import type {
+  ConversationControl,
+  Conversations,
+  DesignTurnOutcome,
+} from "./conversations.ts";
 import type { ServiceCoordination } from "./coordination.ts";
 import type { OwnerModelChoice } from "./model-choice.ts";
 import type { ServiceOwner } from "./owner.ts";
@@ -101,10 +107,13 @@ const RESEARCH_REFUSALS: Partial<Record<string, string>> = {
 };
 
 export { buildCoordinatorContext, COORDINATOR_CONTEXT_BYTES };
+
 /** Pure static browser-coordinator policy; stays compact well under
  * LIMITS.instructionsBytes while per-turn working memory and the project
  * route table live in request.context via coordinator-context.ts. */
-export const BROWSER_COORDINATOR_INSTRUCTIONS = `${CADENCE_INSTRUCTIONS}\nBROWSER: Use cadence_knowledge, cadence_research, cadence_design, cadence_plan and cadence_status (no cadence_start or cadence_cancel). Approval is the plan card's Implement button (or exact approval phrase); cancellation is the workflow card's Cancel button. A prefix-only activation asks for the goal. A tool result with "refused" did nothing: retry "invalid" / "invalid-plan" in the same turn by fixing the named field; never retry other refusals (stale, conflict, checkout-busy, capacity, forbidden, unavailable) — explain their notice to the user. Check cadence_status before describing delivery results.`;
+const BROWSER_POLICY = `${SHARED_CADENCE_INSTRUCTIONS}\nBROWSER: Use cadence_knowledge, cadence_research, cadence_design, cadence_plan and cadence_status (no cadence_start or cadence_cancel). Cancellation is the workflow card's Cancel button. A prefix-only activation asks for the goal. A tool result with "refused" did nothing: retry "invalid" / "invalid-plan" in the same turn by fixing the named field; never retry other refusals (stale, conflict, checkout-busy, capacity, forbidden, unavailable) — explain their notice to the user. Check cadence_status before describing delivery results.`;
+export const BROWSER_COORDINATOR_INSTRUCTIONS = `${BROWSER_POLICY}\nFor a published plan invite approval using the plan card’s Implement button or the exact approval phrase 按计划实施.`;
+const DESIGN_COORDINATOR_INSTRUCTIONS = `${BROWSER_POLICY}\nIn cadence_plan.outcomes associate each result with its answered question IDs in forQuestions and list its applicable execution conditions. The owner inserts the actual submitted choices, including custom answers, in those rows. These are binding agreement terms, not a preview: no material limit may be left only in design or acceptance. Keep implementation steps and unselected alternatives out of outcomes, decisions and assumptions. After publishing the plan for these choices, finish the turn. When ready, the same design card shows the agreement: only its “Start with these choices” (按这些选择开始) button authorizes it. Do not direct the user to type approval or open another panel.`;
 
 /** File-instance proofs and deferred owner reads are not coordinator fields. */
 function visibleDesign({
@@ -133,13 +142,21 @@ type Approval = Extract<
 type Revalidation = Extract<WorkbenchCommand, { kind: "cadence-revalidate" }>;
 /** Explained, effect-free tool refusal the coordinator can relay. */
 const refusal = (refused: string, notice: string) => ({ refused, notice });
+/** Changing choices or continuing discussion retires the agreement even if
+ * it predates design certificates. Keeping its bytes grants no authority. */
+function retireDesignAgreement(state: CadenceConversation) {
+  const previous =
+    state.retiredProposal ?? (state.design?.submitted && state.proposal);
+  return previous ? { retiredProposal: previous } : {};
+}
 export class ConversationWorkflow {
   readonly records: ConversationControls;
   /** conversationId -> active coordinator turn. */
   private readonly active = new Map<string, string>();
   /** Only for files without a durable generation. The card, not this pin,
-   * owns the evidence; replacing or consuming it releases the descriptor. */
+   * owns the evidence; replacing the card releases the descriptor. */
   private readonly designPins = new Map<string, PublicationPin>();
+  private readonly resultPins = new Map<string, PublicationPin>();
   private readonly grants = new Map<
     string,
     {
@@ -150,6 +167,7 @@ export class ConversationWorkflow {
       digest: string;
       expiresAt: number;
       nativeGrant: string;
+      design: boolean;
       head: string | null;
     }
   >();
@@ -171,8 +189,40 @@ export class ConversationWorkflow {
       directory: o.coordination.directory,
       files: o.coordination.files,
       conversations: o.conversations.records,
+      designPin: (id) => this.resultPins.get(id),
+      revokeDesignGrants: (id) => this.revokeGrants(id, true),
+      hasDesignGrant: this.hasDesignGrant.bind(this),
       assertCurrent: () => o.owner.lease.assert(),
     });
+  }
+  private hasDesignGrant(
+    id: string,
+    revision: number,
+    proposalId: string,
+    deadline: number,
+  ): boolean {
+    const now = Date.now();
+    let live = false;
+    for (const [key, g] of this.grants) {
+      if (
+        g.conversationId !== id ||
+        g.revision !== revision ||
+        g.proposalId !== proposalId
+      )
+        continue;
+      if (
+        now < deadline &&
+        this.o.workflows.hasGrant(g.nativeGrant, proposalId, g.digest, now)
+      )
+        live = true;
+      else {
+        // A wrapper isn't evidence if a separate executor prepare has
+        // already retired its token, even if the clock has moved back.
+        this.grants.delete(key);
+        this.o.workflows.discardGrant(g.nativeGrant);
+      }
+    }
+    return live;
   }
   /** Revoke every pending browser approval grant bound to `attachmentId`,
    * releasing its paired owner-side workflow grant without affecting running work. */
@@ -190,9 +240,15 @@ export class ConversationWorkflow {
       }
     }
   }
-  /** Revoke all pending browser approval grants (e.g. on quiesce or token rotation). */
-  revokeGrants(): void {
-    for (const [key, entry] of [...this.grants.entries()]) {
+  /** Without a conversation, revoke all browser grants (quiesce/token rotation). */
+  revokeGrants(conversationId?: string, designOnly = false): void {
+    for (const [key, entry] of this.grants) {
+      if (
+        (designOnly && !entry.design) ||
+        (conversationId !== undefined &&
+          entry.conversationId !== conversationId)
+      )
+        continue;
       this.grants.delete(key);
       this.o.workflows.discardGrant(entry.nativeGrant);
     }
@@ -224,14 +280,24 @@ export class ConversationWorkflow {
           BYTES,
         );
       const pin = this.designPins.get(state.id);
+      const draft = state.design ?? state.retainedDesign;
       if (
         pin &&
-        pin.source !==
-          (state.design?.publication ?? state.design?.pendingPublication)
-            ?.source
+        pin.source !== (draft?.publication ?? draft?.pendingPublication)?.source
       ) {
         this.designPins.delete(state.id);
         pin.release();
+      }
+      const resultPin = this.resultPins.get(state.id);
+      if (
+        resultPin &&
+        !(
+          state.designSubmission?.status === "ready" &&
+          resultPin.source === state.designSubmission.source
+        )
+      ) {
+        this.resultPins.delete(state.id);
+        resultPin.release();
       }
     } catch (e) {
       this.o.owner.quarantine();
@@ -294,7 +360,11 @@ export class ConversationWorkflow {
     try {
       const current = this.records.usable(conversationId);
       if (current.state.runs.includes(runId)) return;
-      const { design: _retired, ...withoutDesign } = current.state;
+      const {
+        design: _retired,
+        designSubmission: _consumed,
+        ...withoutDesign
+      } = current.state;
       this.save(
         {
           ...(consume ? withoutDesign : current.state),
@@ -470,7 +540,7 @@ export class ConversationWorkflow {
   }
   /** Paginated read of the current pending proposal in full, freshly redacted
    * and digest-bound so multi-page reads never splice across revisions. */
-  private proposalPage(current: Usable, args: unknown) {
+  private proposalPage(proposal: WorkflowProposal | null, args: unknown) {
     let offset: number, digest: unknown;
     try {
       const input = closed(args, [
@@ -502,7 +572,6 @@ export class ConversationWorkflow {
         `${error instanceof Error && !(error instanceof ContractError) ? error.message : "proposal: pass { proposal: true }, with only offset and digest for continuation"}. No work started.`,
       );
     }
-    const proposal = current.state.proposal;
     if (!proposal)
       return {
         proposal: null,
@@ -611,10 +680,25 @@ export class ConversationWorkflow {
       throw new ContractError("stale");
     if (enabled && this.active.has(c.conversationId))
       throw new ContractError("conflict");
-    let design = enabled ? state.design : undefined;
-    const submitting =
-      c.intent === "design" ||
-      (design && c.intent === "message" && recommendsDesign(c.text));
+    const recommendation = c.intent === "message" && recommendsDesign(c.text);
+    const turn = (design?: DesignDraft) =>
+      this.turnControl(c, { state, file }, secrets, recommendation, design);
+    const retained = recommendation ? state.retainedDesign : undefined;
+    const control = turn(enabled ? (state.design ?? retained) : undefined);
+    // A hidden card is not the subject of a recommendation on another branch.
+    // Choose the ordinary discussion there, against the actual admitted file.
+    if (retained) control.offPublicationBranch = () => turn();
+    return this.o.conversations.send(input, control, beforeAccept, claimImages);
+  }
+  private turnControl(
+    c: Send,
+    { state, file }: Usable,
+    secrets: readonly string[],
+    recommendation: boolean,
+    design?: DesignDraft,
+  ): ConversationControl {
+    const enabled = c.intent !== "exit";
+    const submitting = c.intent === "design" || (design && recommendation);
     if (submitting) {
       if (!design || !state.enabled) throw new ContractError("stale");
       if (design.pendingPublication) {
@@ -628,24 +712,45 @@ export class ConversationWorkflow {
           design = { ...card, publication };
         }
       }
-      design = reviseDesign(design, design.answers, true);
+      const submitted = reviseDesign(design, design.answers, true);
       if (
         c.intent === "design" &&
-        c.text !== designMessage(design, CONVERSATION_SEND_BYTES)
+        (design.submitted ||
+          submitted.answers.length !== design.answers.length ||
+          c.text !== designMessage(submitted, CONVERSATION_SEND_BYTES))
       )
         throw new ContractError("stale");
+      design = submitted;
     }
+    const submission =
+      submitting && design
+        ? {
+            conversationId: c.conversationId,
+            commandId: c.commandId,
+            designId: design.id,
+            designRevision: design.revision,
+            status: "waiting" as const,
+          }
+        : undefined;
+    let candidate: WorkflowProposal | null = null;
     const next: CadenceConversation = {
       id: state.id,
       revision: state.revision + 1,
       enabled,
       head: c.commandId,
-      // A displayed plan survives discussion; only a replacement or exit retires it.
-      ...(design ? { design } : {}),
-      proposal: enabled && !submitting ? state.proposal : null,
+      // Ordinary plans survive discussion. A design result never inherits a
+      // later head: that message can discuss it or propose a different plan.
+      ...(design
+        ? { design, ...retireDesignAgreement(state) }
+        : enabled && state.retainedDesign
+          ? { retainedDesign: state.retainedDesign }
+          : {}),
+      ...(submission ? { designSubmission: submission } : {}),
+      proposal:
+        enabled && !submitting && !design?.submitted ? state.proposal : null,
       runs: state.runs,
     };
-    let submission: DesignDraft | undefined;
+    let confirmedPublication: DesignDraft | undefined;
     let message:
       | (DeliveredMessage & { batches: Map<string, string[]> })
       | undefined;
@@ -663,12 +768,13 @@ export class ConversationWorkflow {
     };
     let publishedCard: { origin: DeliveredMessage; id: string } | undefined;
     const originals = new Set<Promise<unknown>>();
-    const shownProposal =
-      next.proposal && state.proposal ? state.proposal : null;
+    const shownProposal = next.proposal;
     const projectRoot = this.o.cwd;
     let invalidCursor: string | undefined;
-    const control: ConversationControl = {
-      instructions: BROWSER_COORDINATOR_INSTRUCTIONS,
+    return {
+      instructions: submission
+        ? DESIGN_COORDINATOR_INSTRUCTIONS
+        : BROWSER_COORDINATOR_INSTRUCTIONS,
       ...(enabled
         ? {
             context: (execution) =>
@@ -685,16 +791,24 @@ export class ConversationWorkflow {
             reply:
               "Cadence is off. Accepted work continues; exit does not cancel it.",
           }),
+      explicitRecommendation: recommendation,
       publication: submitting ? design?.publication : undefined,
       pin: submitting ? this.designPins.get(c.conversationId) : undefined,
       accept: (fromPublication) => {
-        if (fromPublication) submission = design;
+        if (fromPublication) confirmedPublication = design;
         this.o.conversations.bindControl(c.conversationId);
         this.save(next, file);
         if (enabled) this.active.set(c.conversationId, c.commandId);
       },
       onTool: (name, args, signal, delivered) => {
         const original = (async () => {
+          // A replacement attempt supersedes the staged result even if its
+          // validation, model check or publication refuses before staging it.
+          if (
+            submission &&
+            (name === "cadence_plan" || name === "cadence_design")
+          )
+            candidate = null;
           if (
             signal.aborted ||
             this.active.get(c.conversationId) !== c.commandId
@@ -729,8 +843,9 @@ export class ConversationWorkflow {
               !Array.isArray(effectiveArgs) &&
               Object.keys(effectiveArgs).length > 0;
             if (readingProposal || hasEffectiveArgs) {
+              const proposal = candidate ?? current.state.proposal;
               const page = readingProposal
-                ? this.proposalPage(current, effectiveArgs)
+                ? this.proposalPage(proposal, effectiveArgs)
                 : this.result(current, effectiveArgs);
               const bad =
                 "refused" in page &&
@@ -739,7 +854,7 @@ export class ConversationWorkflow {
               const key = bad ? canonicalJson(effectiveArgs) : undefined;
               if (key && key === invalidCursor) {
                 const first = readingProposal
-                  ? this.proposalPage(current, { proposal: true })
+                  ? this.proposalPage(proposal, { proposal: true })
                   : this.result(current, {
                       runId: (effectiveArgs as { runId: unknown }).runId,
                       stepId: (effectiveArgs as { stepId: unknown }).stepId,
@@ -839,21 +954,23 @@ export class ConversationWorkflow {
               );
             }
             const encoded = canonicalJson(design);
-            if (sanitizeText(encoded, this.o.secrets()) !== encoded)
+            if (sanitizeData(design, this.o.secrets()) !== encoded)
               return refusal("forbidden", "Design contains protected text.");
+            const {
+              designSubmission: _replaced,
+              retainedDesign: _retired,
+              ...kept
+            } = current.state;
             this.save(
               {
-                ...current.state,
+                ...kept,
                 design,
                 proposal: null,
                 revision: current.state.revision + 1,
               },
               current.file,
             );
-            publishedCard =
-              origin && design.investigations
-                ? { origin, id: design.id }
-                : undefined;
+            publishedCard = origin ? { origin, id: design.id } : undefined;
             return {
               designId: design.id,
               notice:
@@ -874,17 +991,28 @@ export class ConversationWorkflow {
               "stale",
               "The model selection changed after this message was sent. Nothing was started; ask the user to send again.",
             );
-          if (name === "cadence_plan")
+          if (name === "cadence_plan") {
+            const bound =
+              delivery?.commandId === c.commandId && delivery.fromPublication
+                ? confirmedPublication
+                : undefined;
             return this.plan(
               current,
               args,
               epoch,
               model,
               investigations,
-              delivery?.fromPublication && delivery.commandId === c.commandId
-                ? submission
+              bound,
+              submission && design
+                ? {
+                    answers: submittedChoices(design),
+                    record: (proposal) => {
+                      if (bound) candidate = proposal;
+                    },
+                  }
                 : undefined,
             );
+          }
           if (name !== "cadence_research") throw new ContractError("invalid");
           return this.research(
             current,
@@ -905,6 +1033,65 @@ export class ConversationWorkflow {
         originals.add(tracked);
         return tracked;
       },
+      ...(submission
+        ? {
+            finishDesign: (outcome: DesignTurnOutcome) => {
+              const { state, file } = this.records.usable(c.conversationId);
+              const pending = state.designSubmission;
+              if (
+                pending?.status !== "waiting" ||
+                pending.commandId !== submission.commandId ||
+                pending.designId !== submission.designId ||
+                pending.designRevision !== submission.designRevision
+              )
+                return;
+              const proposal =
+                outcome.status === "completed" &&
+                candidate &&
+                outcome.planReceipt?.proposalId === candidate.id &&
+                outcome.planReceipt.digest === candidate.digest
+                  ? candidate
+                  : null;
+              const designSubmission: DesignSubmission =
+                outcome.status === "completed" && proposal
+                  ? {
+                      ...submission,
+                      status: "ready",
+                      leaf: outcome.leaf,
+                      source: outcome.source,
+                      fileSeal: outcome.fileSeal,
+                      sourceProposalId: proposal.id,
+                      proposalId: proposal.id,
+                      digest: proposal.digest,
+                    }
+                  : {
+                      ...submission,
+                      status:
+                        outcome.status === "completed"
+                          ? "no-plan"
+                          : outcome.status,
+                    };
+              const { retiredProposal, ...kept } = state;
+              this.save(
+                {
+                  ...kept,
+                  ...(!proposal && retiredProposal ? { retiredProposal } : {}),
+                  revision: state.revision + 1,
+                  designSubmission,
+                  proposal,
+                },
+                file,
+              );
+              if (
+                designSubmission.status === "ready" &&
+                outcome.status === "completed" &&
+                outcome.takePin
+              ) {
+                this.resultPins.set(state.id, outcome.takePin());
+              }
+            },
+          }
+        : {}),
       settle: async (publication) => {
         try {
           await Promise.allSettled(originals);
@@ -947,7 +1134,6 @@ export class ConversationWorkflow {
         }
       },
     };
-    return this.o.conversations.send(input, control, beforeAccept, claimImages);
   }
   private plan(
     current: Usable,
@@ -956,6 +1142,10 @@ export class ConversationWorkflow {
     model: ChoiceVersion,
     investigations: string[],
     submission?: DesignDraft,
+    stage?: {
+      answers: ReadonlyMap<string, string>;
+      record(proposal: WorkflowProposal): void;
+    },
   ) {
     const draft = current.state.design;
     if (draft && !draft.submitted)
@@ -974,6 +1164,7 @@ export class ConversationWorkflow {
       plan = workflowPlanInput(args, {
         current: investigations,
         design: inherited,
+        answers: stage?.answers,
       });
     } catch (error) {
       return refusal(
@@ -981,6 +1172,11 @@ export class ConversationWorkflow {
         `${diagnosticText(error instanceof Error && !(error instanceof ContractError) ? error.message : "plan: is not valid", 512, this.o.secrets())}. ${CORRECT_PLAN}`,
       );
     }
+    if (stage && !plan.outcomes)
+      return refusal(
+        "invalid-plan",
+        `outcomes: provide the selected results and their conditions for this design submission. ${CORRECT_PLAN}`,
+      );
     // An investigation reference that names no recorded answer gives Stage 2 nothing.
     for (const [i, id] of (plan.investigations ?? []).entries())
       if (!this.o.workflows.investigated(id))
@@ -1019,17 +1215,42 @@ export class ConversationWorkflow {
     if (published.kind !== "workflow" || published.response.type !== "proposal")
       throw new ContractError("unavailable");
     const proposal = published.response.proposal;
-    this.save(
-      {
-        ...current.state,
-        revision: current.state.revision + 1,
-        proposal,
-        ...(inherited && draft
-          ? { design: clearDesignInvestigations(draft) }
-          : {}),
-      },
-      current.file,
-    );
+    if (stage) {
+      // Publishing consumes bound research once, even while the proposal
+      // itself is still awaiting the final tool receipt and turn settlement.
+      if (inherited && draft) {
+        // The research is spent. The card's publication still identifies the
+        // branch for a corrected plan, edited answers or an explicit return.
+        const { investigations: _consumed, ...card } = draft;
+        this.save(
+          {
+            ...current.state,
+            revision: current.state.revision + 1,
+            design: card,
+          },
+          current.file,
+        );
+      }
+      stage.record(proposal);
+    } else {
+      // A subsequent discussion can publish an ordinary replacement; it
+      // cannot certify that proposal as the previous submitted choices.
+      const {
+        design: _superseded,
+        retiredProposal: _previous,
+        ...state
+      } = current.state;
+      this.save(
+        {
+          ...state,
+          // An unrelated Send cannot consume the original design's research.
+          ...(draft?.investigations ? { retainedDesign: draft } : {}),
+          revision: state.revision + 1,
+          proposal,
+        },
+        current.file,
+      );
+    }
     const baseline = {
       ...plan,
       ...(plan.links === undefined && proposal.plan.links !== undefined
@@ -1050,7 +1271,9 @@ export class ConversationWorkflow {
       redacted,
       ...(proposal.plan.links?.length ? { links: proposal.plan.links } : {}),
       notice: [
-        "Complete plan displayed for human approval. No execution has been authorized.",
+        stage
+          ? "Candidate plan recorded. Finish this turn normally to display it for human approval. No execution has been authorized."
+          : "Complete plan displayed for human approval. No execution has been authorized.",
         ...(redacted
           ? [
               "The owner redacted credential-like text; inspect cadence_status({ proposal: true }) for exact displayed bytes.",
@@ -1176,13 +1399,12 @@ export class ConversationWorkflow {
         throw new ContractError("conflict");
       const design = reviseDesign(state.design, c.answers, false);
       const answers = design.answers;
-      if (
-        sanitizeText(canonicalJson(answers), this.o.secrets()) !==
-        canonicalJson(answers)
-      )
+      if (sanitizeData(answers, this.o.secrets()) !== canonicalJson(answers))
         throw new ContractError("forbidden");
+      const { designSubmission: _obsolete, ...retained } = state;
       const next = {
-        ...state,
+        ...retained,
+        ...retireDesignAgreement(state),
         revision: state.revision + 1,
         proposal: null,
         design,
@@ -1233,18 +1455,29 @@ export class ConversationWorkflow {
         proposal,
         choice.version,
       );
+      const submission = state.designSubmission;
+      if (
+        submission?.status === "ready" &&
+        (refreshed.revalidatedFrom !== proposal.id ||
+          canonicalJson(refreshed.plan) !== canonicalJson(proposal.plan))
+      )
+        throw new ContractError("stale");
       const next: CadenceConversation = {
         ...state,
         revision: state.revision + 1,
         proposal: refreshed,
       };
+      if (submission?.status === "ready") {
+        const { grantExpiresAt: _oldBinding, ...source } = submission;
+        next.designSubmission = {
+          ...source,
+          proposalId: refreshed.id,
+          digest: refreshed.digest,
+        };
+      }
       this.save(next, file);
       // Retire obsolete grants without transferring them to the new binding.
-      for (const [id, grant] of this.grants)
-        if (grant.conversationId === state.id) {
-          this.o.workflows.discardGrant(grant.nativeGrant);
-          this.grants.delete(id);
-        }
+      this.revokeGrants(state.id);
       return {
         kind: "cadence-revalidated",
         commandId: c.commandId,
@@ -1334,11 +1567,46 @@ export class ConversationWorkflow {
       this.active.has(c.conversationId)
     )
       throw new ContractError("stale");
-    const head = this.o.conversations.records.approvalHead(
-      c.conversationId,
-      latest.commandId,
-    );
-    return { state, file, head };
+    const s = state.designSubmission;
+    let head: string | null;
+    try {
+      head = this.o.conversations.records.approvalHead(
+        c.conversationId,
+        latest.commandId,
+        s?.status === "ready" && s.source
+          ? { source: s.source, pin: this.resultPins.get(state.id) }
+          : undefined,
+      );
+      if (state.design) {
+        if (
+          !state.proposal.plan.outcomes?.length ||
+          s?.status !== "ready" ||
+          s.leaf !== head
+        )
+          throw new ContractError("stale");
+        const bound = this.o.workflows.proposal(s.proposalId);
+        if (canonicalJson(bound) !== canonicalJson(state.proposal))
+          throw new ContractError("stale");
+        // A delivery target may change the digest, but equal plan bytes alone
+        // would also match an unrelated proposal. Follow the immutable owner
+        // bindings back to the proposal this submission actually published.
+        const seen = new Set<string>();
+        let ancestor = bound;
+        while (ancestor.revalidatedFrom) {
+          if (seen.has(ancestor.id)) throw new ContractError("stale");
+          seen.add(ancestor.id);
+          ancestor = this.o.workflows.proposal(ancestor.revalidatedFrom);
+          if (canonicalJson(ancestor.plan) !== canonicalJson(bound.plan))
+            throw new ContractError("stale");
+        }
+        if (ancestor.id !== s.sourceProposalId)
+          throw new ContractError("stale");
+      }
+      return { state, file, head };
+    } catch (error) {
+      if (s?.status === "ready") this.revokeGrants(state.id, true);
+      throw error;
+    }
   }
   private decide(
     c: Approval,
@@ -1356,45 +1624,137 @@ export class ConversationWorkflow {
     )
       throw new ContractError("conflict");
     const epoch = this.o.owner.lease.registration.epoch;
+    const design =
+      state.designSubmission?.status === "ready"
+        ? state.designSubmission
+        : undefined;
+    // A terminal can change the file while the executor performs its own
+    // preflight. Check the same certificate at the grant/consent write, too.
+    const assertDesignContext = () => {
+      if (!design) return;
+      try {
+        if (
+          !design.source ||
+          !design.fileSeal ||
+          design.fileSeal !==
+            this.o.conversations.records.designLeafSeal(
+              state.id,
+              design.commandId,
+              design.leaf,
+              design.source,
+              this.resultPins.get(state.id),
+              "fresh",
+            )
+        )
+          throw new ContractError("stale");
+      } catch (error) {
+        this.revokeGrants(state.id, true);
+        throw error;
+      }
+    };
+    const deadline = design?.grantExpiresAt;
+    if (deadline !== undefined && deadline <= Date.now()) {
+      // A later backward clock adjustment cannot revive a refused grant.
+      this.revokeGrants(state.id);
+      throw new ContractError("expired-grant");
+    }
+    // If the executor rejects this exact binding, a fresh prepare cannot
+    // make it current again, even in another tab with no local history.
+    const invalidate = () => {
+      if (!design) return;
+      recording();
+      this.save(
+        {
+          ...state,
+          revision: state.revision + 1,
+          designSubmission: { ...design, grantExpiresAt: 0 },
+        },
+        file,
+      );
+      this.revokeGrants(state.id);
+    };
     if (c.kind === "cadence-prepare") {
+      const now = Date.now();
       for (const [id, g] of this.grants)
-        if (g.expiresAt < Date.now()) this.grants.delete(id);
-      const prepared = this.o.workflows.command(c.commandId, epoch, {
-        action: "prepare",
-        proposalId: c.proposalId,
-        digest: c.digest,
-      });
+        if (
+          g.expiresAt <= now &&
+          !this.o.workflows.hasGrant(g.nativeGrant, g.proposalId, g.digest, now)
+        )
+          this.grants.delete(id);
+      let prepared: WorkbenchResult;
+      try {
+        prepared = this.o.workflows.command(
+          c.commandId,
+          epoch,
+          {
+            action: "prepare",
+            proposalId: c.proposalId,
+            digest: c.digest,
+          },
+          design
+            ? {
+                designGrantDeadline: deadline ?? null,
+                beforeAdmission: assertDesignContext,
+              }
+            : undefined,
+        );
+      } catch (error) {
+        if (design) this.revokeGrants(state.id, true);
+        if (error instanceof ContractError && error.code === "stale")
+          invalidate();
+        throw error;
+      }
       if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
         throw new ContractError("unavailable");
       const g = prepared.response,
         grant = randomUUID();
+      if (
+        deadline !== undefined &&
+        !this.hasDesignGrant(state.id, c.revision, c.proposalId, deadline)
+      ) {
+        // The previous grants must still be current after prepare's checks.
+        this.o.workflows.discardGrant(g.grant);
+        throw new ContractError("expired-grant");
+      }
+      const expiresAt = g.expiresAt;
+      if (design && deadline === undefined) {
+        // The click still approves its displayed revision. Record only the
+        // validity ceiling before returning the grant, never its token.
+        recording();
+        this.save(
+          {
+            ...state,
+            designSubmission: { ...design, grantExpiresAt: expiresAt },
+          },
+          file,
+        );
+      }
       this.grants.set(grant, {
         caller: canonicalJson(caller),
         revision: c.revision,
         conversationId: c.conversationId,
         proposalId: c.proposalId,
         digest: c.digest,
-        expiresAt: g.expiresAt,
+        expiresAt,
         nativeGrant: g.grant,
+        design: !!design,
         head,
       });
       return {
         kind: "cadence-grant",
         commandId: c.commandId,
         grant,
-        expiresAt: g.expiresAt,
+        expiresAt,
         revision: c.revision,
         proposal: g.proposal,
       };
     }
-    // Every refusal before consumption leaves a live grant usable, so it is a
-    // definite no-effect refusal. A grant is consumed only on admission below.
+    // An unrelated token or caller is never evidence against a valid grant.
+    // Consent is consumed only on admission below.
     const grant = this.grants.get(c.grant);
-    if (grant && grant.expiresAt < Date.now()) this.grants.delete(c.grant);
     if (
       !grant ||
       grant.caller !== canonicalJson(caller) ||
-      grant.expiresAt < Date.now() ||
       grant.revision !== c.revision ||
       grant.conversationId !== c.conversationId ||
       grant.proposalId !== c.proposalId ||
@@ -1402,10 +1762,27 @@ export class ConversationWorkflow {
       grant.head !== head
     )
       throw new ContractError("expired-grant");
+    if (!design && grant.expiresAt < Date.now()) {
+      this.grants.delete(c.grant);
+      this.o.workflows.discardGrant(grant.nativeGrant);
+      throw new ContractError("expired-grant");
+    }
     // Record consent only after the executor finishes its readonly admission
     // checks. A refused attempt must not consume grants or leave evidence that
     // would turn a known refusal into a permanently uncertain browser attempt.
     const beforeAdmission = () => {
+      assertDesignContext();
+      // Readonly executor checks can outlast the design deadline.
+      if (
+        design &&
+        !this.o.workflows.hasGrant(
+          grant.nativeGrant,
+          c.proposalId,
+          c.digest,
+          Date.now(),
+        )
+      )
+        throw new ContractError("expired-grant");
       recording();
       this.grants.delete(c.grant);
       try {
@@ -1447,12 +1824,24 @@ export class ConversationWorkflow {
         { beforeAdmission },
       );
     } catch (error) {
+      // A failed executor preflight cannot vouch for continued session or
+      // model identity. Drop live design grants even for an I/O refusal.
+      if (design) this.revokeGrants(state.id, true);
       // A definite refusal keeps the displayed proposal and links no run.
       if (this.o.owner.state !== "idle" || this.exists(c.commandId))
         this.attach(state.id, c.commandId, true);
+      else if (
+        error instanceof ContractError &&
+        (error.code === "stale" || error.code === "expired-grant")
+      )
+        invalidate();
       throw error;
     }
-    const { design: _retired, ...withoutDesign } = state;
+    const {
+      design: _retired,
+      designSubmission: _consumed,
+      ...withoutDesign
+    } = state;
     this.save(
       {
         ...withoutDesign,

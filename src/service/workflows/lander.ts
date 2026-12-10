@@ -291,6 +291,9 @@ export class WorkflowLander {
         view.acceptance.candidate !== view.candidate ||
         offer.live.landing.merging ||
         offer.live.abort.signal.aborted ||
+        // A follower gets only a clipped group brief. Its exact selected
+        // terms must reach the reviewer in full via its own plan context.
+        offer.proposal.plan.outcomes?.length ||
         waives(offer.live.run) ||
         environment(offer.live, offer.proposal.plan) !== mine ||
         identity(offer.live) !== myIdentity

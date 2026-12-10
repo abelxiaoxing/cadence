@@ -1,15 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { FiSliders } from "react-icons/fi";
 import {
   answerText,
   available,
   type DesignAnswer,
   type DesignDraft,
-  reviseDesign,
   selectDesign,
 } from "../../../../src/service/contracts/design.ts";
 import { useT } from "../../i18n/locale";
-import { ActionDialog } from "../actions/ActionDialog";
 
 export type DesignPlacement =
   | { kind: "none" }
@@ -17,10 +15,7 @@ export type DesignPlacement =
   | { kind: "after"; turnId: string }
   | { kind: "end" };
 
-/** Where a submitted design batch sits in the transcript: right after the
- * newest loaded turn that began before it was published, matching
- * `placeWorkflows`. Unsubmitted drafts belong above the composer, not in the
- * transcript; undated records stay at the end so legacy sessions stay visible. */
+/** Submitted batches stay readable where they were published. */
 export function placeDesign(
   turns: readonly { header: { id: string; at: number } }[],
   design: Pick<DesignDraft, "at" | "submitted"> | undefined,
@@ -36,84 +31,6 @@ export function placeDesign(
   return earlier ? { kind: "none" } : { kind: "start" };
 }
 
-/** Opens a pending design batch once answering is available, keeps a dismissed
- * modal closed across polling and edits of the same draft, and keeps the modal
- * open when revising a submitted choice flips `submitted` back to false. */
-export function useDesignModal(
-  draft: DesignDraft | undefined,
-  active: boolean,
-  disabled: boolean,
-) {
-  const ready = !!draft && active && !disabled && !draft.submitted;
-  const id = draft?.id ?? "";
-  const [state, setState] = useState<{
-    id: string;
-    view: "waiting" | "open" | "closed";
-  }>(() => ({ id, view: ready ? "open" : "waiting" }));
-  const view = state.id === id ? state.view : ready ? "open" : "waiting";
-  useEffect(() => {
-    if (state.id !== id) {
-      setState({ id, view: ready ? "open" : "waiting" });
-      return;
-    }
-    if (state.view === "waiting" && ready) {
-      setState({ id, view: "open" });
-    }
-  }, [id, ready, state.id, state.view]);
-  return {
-    visible: !!draft && active && view === "open",
-    open: () => {
-      if (id) setState({ id, view: "open" });
-    },
-    close: () => {
-      if (id) setState({ id, view: "closed" });
-    },
-  };
-}
-
-/** Single-line pending design reminder above the composer when the modal is
- * dismissed or waiting. Never occupies the transcript. */
-export function DesignBar({
-  draft,
-  active,
-  onOpen,
-}: {
-  draft: DesignDraft;
-  active: boolean;
-  onOpen(): void;
-}) {
-  const { t } = useT();
-  const questions = draft.questions.filter((q) => available(q, draft.answers));
-  return (
-    <section
-      className="composer-anchor design-bar"
-      aria-label={t("Design choices")}
-    >
-      <FiSliders aria-hidden="true" />
-      <div className="composer-anchor-text design-bar-text">
-        <strong>{t("Design choices")}</strong>
-        <span>
-          {t("{answered} of {total} questions answered", {
-            answered: draft.answers.length,
-            total: questions.length,
-          })}
-        </span>
-      </div>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        disabled={!active}
-        onClick={onOpen}
-      >
-        {t("Choose answers")}
-      </button>
-    </section>
-  );
-}
-
-/** Compact single-line summary anchored in the scrolling transcript where the
- * design was published. Reopens the dialog to review or revise choices until
- * plan approval retires the batch. */
 export function DesignLine({
   draft,
   active,
@@ -125,26 +42,13 @@ export function DesignLine({
 }) {
   const { t } = useT();
   const questions = draft.questions.filter((q) => available(q, draft.answers));
-  const summary = questions
-    .map((row) =>
-      answerText(
-        row,
-        draft.answers.find((a) => a.question === row.id),
-      ),
-    )
-    .filter(Boolean)
-    .join(" · ");
-  const details = questions
-    .map(
-      (row) =>
-        `${row.question}: ${
-          answerText(
-            row,
-            draft.answers.find((a) => a.question === row.id),
-          ) ?? "…"
-        }`,
-    )
-    .join("\n");
+  const summary = questions.map((row) => ({
+    question: row.question,
+    answer: answerText(
+      row,
+      draft.answers.find((a) => a.question === row.id),
+    ),
+  }));
   return (
     <article
       className="workflow-line design-line"
@@ -153,15 +57,19 @@ export function DesignLine({
       <button
         type="button"
         className="workflow-line-open"
-        aria-haspopup="dialog"
         disabled={!active}
-        title={details || t("Design choices")}
+        title={summary
+          .map((row) => `${row.question}: ${row.answer ?? "…"}`)
+          .join("\n")}
         onClick={onOpen}
       >
         <FiSliders className="design-line-icon" aria-hidden="true" />
         <span className="workflow-line-goal">
           {t("Design choices")}
-          {summary && <span className="design-line-summary"> · {summary}</span>}
+          <span className="design-line-summary">
+            {" "}
+            · {summary.map((row) => row.answer).join(" · ")}
+          </span>
         </span>
         <span className="workflow-line-meta ep-state completed" role="status">
           {t("Design submitted")}
@@ -172,166 +80,273 @@ export function DesignLine({
   );
 }
 
-/** Keyed by the owner's design ID, not its revision: saving a choice must
- * neither dismiss the dialog nor reset the active question when editing a
- * submitted batch flips `submitted` back to false. */
-export function DesignDialog({
+export type DesignSave =
+  | { kind: "saved"; draft: DesignDraft }
+  | { kind: "failed"; error: string };
+
+/** Buttons use their native keyboard activation. A held key is not another
+ * choice, and Enter in the free-text field is not its completion action. */
+export function designKeys(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.stopPropagation();
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+    return;
+  if (event.repeat && event.target instanceof HTMLButtonElement)
+    event.preventDefault();
+}
+
+const visible = (draft: DesignDraft) =>
+  draft.questions.filter((q) => available(q, draft.answers));
+const unanswered = (draft: DesignDraft) =>
+  visible(draft).find((q) => !draft.answers.some((a) => a.question === q.id));
+
+/** Keyed by design, not revision: a rejected save keeps its editor and text.
+ * Only a user's answer calls onEdit; reading a complete batch does nothing. */
+export function DesignCard({
   draft,
-  open,
   disabled,
-  error,
-  onClose,
+  reviewing = false,
+  onReview,
+  onCloseReview,
+  children,
+  requestStatus,
+  requestFailed,
   onEdit,
-  onSubmit,
 }: {
   draft: DesignDraft;
-  open: boolean;
   disabled: boolean;
-  error?: string;
-  onClose(): void;
-  onEdit(answers: DesignAnswer[]): void | Promise<void>;
-  onSubmit(draft: DesignDraft): void;
+  reviewing?: boolean;
+  onReview(): void;
+  onCloseReview?(): void;
+  children?: ReactNode;
+  requestStatus?: string;
+  requestFailed?: boolean;
+  onEdit(answers: DesignAnswer[]): Promise<DesignSave>;
 }) {
   const { t } = useT();
-  const [selected, focus] = useState("");
-  const [custom, setCustom] = useState<{ question: string; value: string }>();
-  const questions = draft.questions.filter((q) => available(q, draft.answers));
-  const q = questions.find((row) => row.id === selected) ?? questions[0];
+  const questions = visible(draft);
+  const [selected, select] = useState(
+    () => unanswered(draft)?.id ?? questions[0].id,
+  );
+  const q =
+    questions.find((row) => row.id === selected) ??
+    unanswered(draft) ??
+    questions[0];
+  const index = questions.indexOf(q);
+  const [paused, pause] = useState(false);
+  const [custom, setCustom] = useState<{ id: string; value: string }>();
+  const [error, setError] = useState("");
+  const progress = useRef<HTMLElement>(null);
+  const saving = useRef(false);
+  const [savingAnswer, setSavingAnswer] = useState(false);
   const answer = draft.answers.find((a) => a.question === q.id);
-  const savedOther = answer && "other" in answer ? answer.other : "";
-  const otherValue = custom?.question === q.id ? custom.value : savedOther;
-  const unsaved = !!otherValue.trim() && otherValue.trim() !== savedOther;
-  const track = useRef<HTMLDivElement>(null);
-  const picked = answer && "option" in answer ? answer.option : null;
-  useLayoutEffect(() => {
-    void q.id; // Different questions may use the same option IDs.
-    const node = track.current;
-    if (!open || !node || !picked) return;
-    const chosen = node
-      .querySelector<HTMLInputElement>("input:checked")
-      ?.closest("label");
-    if (!chosen) return;
-    const place = () => {
-      node.style.setProperty("--pill-y", `${chosen.offsetTop}px`);
-      node.style.setProperty("--pill-h", `${chosen.offsetHeight}px`);
-    };
-    place();
-    const observer = new ResizeObserver(place);
-    for (const label of node.querySelectorAll("label")) observer.observe(label);
-    return () => observer.disconnect();
-  }, [open, picked, q.id]);
-  if (!open) return null;
-  const choose = (a: DesignAnswer) =>
-    onEdit([...draft.answers.filter((old) => old.question !== q.id), a]);
+  const typed = custom?.id === q.id ? custom.value : undefined;
+  const save = async (choices: DesignAnswer[], fill = false) => {
+    if (saving.current || disabled) return;
+    saving.current = true;
+    // Leave focus on a stable, non-actionable part of the card. Neither the
+    // next answer nor a future Start control inherits the activation key.
+    progress.current?.focus({ preventScroll: true });
+    setSavingAnswer(true);
+    setError("");
+    select(q.id);
+    try {
+      const result = await onEdit(selectDesign(draft.questions, choices, fill));
+      if (result.kind === "failed") {
+        setError(result.error);
+        return;
+      }
+      setCustom(undefined);
+      const next = unanswered(result.draft);
+      if (next) select(next.id);
+    } finally {
+      saving.current = false;
+      setSavingAnswer(false);
+    }
+  };
+  const choose = (choice: DesignAnswer) =>
+    save([...draft.answers.filter((old) => old.question !== q.id), choice]);
+  const statusOnly = draft.submitted
+    ? !reviewing
+    : !requestFailed && requestStatus;
   return (
-    <ActionDialog title={t("Design choices")} onClose={onClose}>
-      <section className="design-card">
-        <nav aria-label={t("Questions")}>
-          {questions.map((row, i) => (
-            <button
-              type="button"
-              key={row.id}
-              disabled={unsaved && row.id !== q.id}
-              aria-current={row.id === q.id ? "step" : undefined}
-              onClick={() => focus(row.id)}
-            >
-              {i + 1}. {row.question} ·{" "}
-              {answerText(
-                row,
-                draft.answers.find((a) => a.question === row.id),
-              ) ?? "…"}
-            </button>
-          ))}
-        </nav>
-        <fieldset disabled={disabled}>
-          <legend>{q.question}</legend>
-          <div className="design-track" ref={track} data-selected={!!picked}>
-            {q.options.map((o) => (
-              <label className="design-option" key={o.id}>
-                <input
-                  type="radio"
-                  name={draft.id + q.id}
-                  checked={
-                    !!answer && "option" in answer && answer.option === o.id
-                  }
-                  onChange={() => {
-                    setCustom(undefined);
-                    void choose({ question: q.id, option: o.id });
-                  }}
-                />
-                <span>
-                  {o.label}
-                  {o.id === q.recommended ? ` · ${t("Recommended")}` : ""}
-                  <small>{o.cost}</small>
-                </span>
-              </label>
-            ))}
-          </div>
-          <p>{q.reason}</p>
-          <p>
-            {t("Acceptance")} · {q.acceptance}
-          </p>
-          <label
-            className={
-              answer && "other" in answer
-                ? "design-custom chosen"
-                : "design-custom"
-            }
-          >
-            {t("Other idea")}{" "}
-            <input
-              value={otherValue}
-              onChange={(e) =>
-                setCustom({ question: q.id, value: e.target.value })
-              }
-            />
-          </label>
-          <button
-            type="button"
-            disabled={!unsaved}
-            onClick={() =>
-              void choose({ question: q.id, other: otherValue.trim() })
-            }
-          >
-            {t("Use this answer")}
-          </button>
-          {unsaved && (
-            <button type="button" onClick={() => setCustom(undefined)}>
-              {t("Discard typed answer")}
+    <section
+      className="design-card"
+      aria-label={t("Design choices")}
+      onKeyDown={designKeys}
+    >
+      {statusOnly ? (
+        <>
+          {children ?? (
+            <strong role="status">
+              {requestStatus ?? t("Design submitted")}
+            </strong>
+          )}
+          {draft.submitted && (
+            <button type="button" onClick={onReview}>
+              {t("Review choices")}
             </button>
           )}
-        </fieldset>
-        {error && <p role="alert">{error}</p>}
-        <p>{t("Submitting answers requests a plan, not implementation.")}</p>
-      </section>
-      {!draft.submitted && (
-        <footer>
-          <button
-            type="button"
-            disabled={
-              disabled || unsaved || draft.answers.length === questions.length
-            }
-            onClick={() =>
-              void onEdit(selectDesign(draft.questions, draft.answers, true))
-            }
-          >
-            {t("Fill unanswered with recommendations")}
+        </>
+      ) : paused ? (
+        <>
+          <strong>{t("Design choices")}</strong>
+          <span>
+            {t("{answered} of {total} questions answered", {
+              answered: draft.answers.length,
+              total: questions.length,
+            })}
+          </span>
+          <button type="button" onClick={() => pause(false)}>
+            {t("Resume choices")}
           </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={disabled || unsaved}
-            onClick={() => {
-              onClose();
-              onSubmit(reviseDesign(draft, draft.answers, true));
-            }}
-          >
-            {t(
-              "Submit design and use recommendations for unanswered questions",
+        </>
+      ) : (
+        <>
+          <header>
+            <strong role="status" tabIndex={-1} ref={progress}>
+              {t("Question {current} of {total}", {
+                current: index + 1,
+                total: questions.length,
+              })}
+            </strong>
+            {draft.submitted && onCloseReview && (
+              <button type="button" onClick={onCloseReview}>
+                {t("Back to plan status")}
+              </button>
             )}
-          </button>
-        </footer>
+            <button
+              type="button"
+              disabled={savingAnswer}
+              onClick={() => pause(true)}
+            >
+              {t("Continue later")}
+            </button>
+          </header>
+          <fieldset disabled={disabled || savingAnswer} key={q.id}>
+            <legend>{q.question}</legend>
+            <div className="design-options">
+              {q.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={
+                    !!answer &&
+                    "option" in answer &&
+                    answer.option === option.id
+                  }
+                  disabled={typed !== undefined}
+                  onClick={() =>
+                    void choose({ question: q.id, option: option.id })
+                  }
+                >
+                  {option.label}
+                  {option.id === q.recommended && (
+                    <small>{t("Recommended")}</small>
+                  )}
+                </button>
+              ))}
+            </div>
+            <details>
+              <summary>{t("View trade-offs")}</summary>
+              <p>{q.reason}</p>
+              <ul>
+                {q.options.map((option) => (
+                  <li key={option.id}>
+                    {option.label}: {option.cost}
+                  </li>
+                ))}
+              </ul>
+              <p>
+                {t("Acceptance")} · {q.acceptance}
+              </p>
+            </details>
+            {typed === undefined ? (
+              <button
+                type="button"
+                aria-expanded={false}
+                aria-pressed={!!answer && "other" in answer}
+                onClick={() =>
+                  setCustom({
+                    id: q.id,
+                    value: answer && "other" in answer ? answer.other : "",
+                  })
+                }
+              >
+                {t("Other idea")}
+                {answer && "other" in answer && ` · ${answer.other}`}
+              </button>
+            ) : (
+              <div className="design-custom">
+                <label>
+                  {t("Other idea")}
+                  <input
+                    value={typed}
+                    onChange={(event) =>
+                      setCustom({ id: q.id, value: event.target.value })
+                    }
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={!typed.trim()}
+                  onClick={() =>
+                    void choose({ question: q.id, other: typed.trim() })
+                  }
+                >
+                  {t("Use this answer")}
+                </button>
+                <button type="button" onClick={() => setCustom(undefined)}>
+                  {t("Discard typed answer")}
+                </button>
+              </div>
+            )}
+          </fieldset>
+          <footer>
+            {index > 0 && (
+              <button
+                type="button"
+                disabled={savingAnswer || typed !== undefined}
+                onClick={() => {
+                  select(questions[index - 1].id);
+                  setError("");
+                }}
+              >
+                {t("Previous question")}
+              </button>
+            )}
+            {answer && index + 1 < questions.length && (
+              <button
+                type="button"
+                disabled={savingAnswer || typed !== undefined}
+                onClick={() => {
+                  select(questions[index + 1].id);
+                  setError("");
+                }}
+              >
+                {t("Next question")}
+              </button>
+            )}
+            {unanswered(draft) && (
+              <button
+                type="button"
+                disabled={disabled || savingAnswer || typed !== undefined}
+                onClick={() => void save(draft.answers, true)}
+              >
+                {t("Use remaining recommendations")}
+              </button>
+            )}
+            <span>
+              {savingAnswer
+                ? t("Saving answer…")
+                : t("The last answer requests a plan, not implementation.")}
+            </span>
+          </footer>
+          {(error || requestFailed) && (
+            <p role="alert">{error || requestStatus}</p>
+          )}
+        </>
       )}
-    </ActionDialog>
+    </section>
   );
 }

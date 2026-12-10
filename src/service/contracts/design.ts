@@ -302,6 +302,14 @@ export function answerText(q: DesignQuestion, a?: DesignAnswer) {
     ("other" in a ? a.other : q.options.find((o) => o.id === a.option)?.label)
   );
 }
+export function submittedChoices(d: DesignDraft): Map<string, string> {
+  return new Map(
+    d.answers.map((a) => {
+      const q = d.questions.find((q) => q.id === a.question)!;
+      return [q.id, `${q.question} — ${answerText(q, a)}`];
+    }),
+  );
+}
 export function designSummary(d: DesignDraft) {
   return d.questions
     .filter((q) => available(q, d.answers))

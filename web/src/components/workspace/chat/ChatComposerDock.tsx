@@ -28,7 +28,7 @@ export interface ChatComposerDockProps {
   busy: boolean;
   pending: string;
   onReleaseAnchor(): void;
-  designBar?: ReactNode;
+  designCard?: ReactNode;
   composerProps: Omit<ChatComposerProps, "anchor">;
 }
 
@@ -48,7 +48,7 @@ export function ChatComposerDock({
   busy,
   pending,
   onReleaseAnchor,
-  designBar,
+  designCard,
   composerProps,
 }: ChatComposerDockProps) {
   const strip = anchor ? (
@@ -109,16 +109,6 @@ export function ChatComposerDock({
     </div>
   ) : undefined;
 
-  const composerAnchor =
-    designBar && strip ? (
-      <>
-        {designBar}
-        {strip}
-      </>
-    ) : (
-      (designBar ?? strip)
-    );
-
   return (
     <>
       {centerEntry && (
@@ -153,7 +143,8 @@ export function ChatComposerDock({
         </ChatWelcome>
       )}
       <div className="composer-dock" ref={dockRef}>
-        <ChatComposer {...composerProps} anchor={composerAnchor} />
+        {designCard}
+        <ChatComposer {...composerProps} anchor={strip} />
       </div>
     </>
   );

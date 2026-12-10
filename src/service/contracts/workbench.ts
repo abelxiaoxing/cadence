@@ -64,8 +64,86 @@ export function decodeProjectAssociation(value: unknown) {
     : oneOf(value, ["associated", "unassociated"]);
 }
 
+/** Owner evidence, not authority. A revalidation replaces proposalId, never
+ * the source proposal or the submitted choices which produced it. */
+export type DesignSubmission = {
+  conversationId: string;
+  designId: string;
+  designRevision: number;
+  commandId: string;
+} & (
+  | { status: "waiting" | "no-plan" | "failed" | "canceled" | "unknown" }
+  | {
+      status: "ready";
+      leaf: string;
+      /** Absent on older certificates, which remain readable only. */
+      source?: string;
+      /** Hash of the exact Pi file at successful settlement. */
+      fileSeal?: string;
+      sourceProposalId: string;
+      proposalId: string;
+      digest: string;
+      /** Once prepared, this binding cannot outlive its first grant. The
+       * owner projects zero when validation is required; never a grant. */
+      grantExpiresAt?: number;
+    }
+);
+function decodeDesignSubmission(v: unknown): DesignSubmission {
+  const ready = Object.hasOwn(v ?? {}, "sourceProposalId");
+  const o = closed(v, [
+    "conversationId",
+    "designId",
+    "designRevision",
+    "commandId",
+    "status",
+    ...(ready ? ["leaf", "sourceProposalId", "proposalId", "digest"] : []),
+    ...(ready && Object.hasOwn(v ?? {}, "source") ? ["source"] : []),
+    ...(ready && Object.hasOwn(v ?? {}, "fileSeal") ? ["fileSeal"] : []),
+    ...(ready && Object.hasOwn(v ?? {}, "grantExpiresAt")
+      ? ["grantExpiresAt"]
+      : []),
+  ]);
+  const identity = {
+    conversationId: decodeSessionId(o.conversationId),
+    designId: decodeId(o.designId),
+    designRevision: integer(o.designRevision, 1),
+    commandId: decodeId(o.commandId),
+  };
+  return ready
+    ? {
+        ...identity,
+        status: oneOf(o.status, ["ready"]),
+        leaf: decodeEntryId(o.leaf),
+        ...(o.source === undefined ? {} : { source: decodeId(o.source) }),
+        ...(o.fileSeal === undefined
+          ? {}
+          : { fileSeal: decodeHash(o.fileSeal) }),
+        sourceProposalId: decodeId(o.sourceProposalId),
+        proposalId: decodeId(o.proposalId),
+        digest: decodeHash(o.digest),
+        ...(o.grantExpiresAt === undefined
+          ? {}
+          : { grantExpiresAt: integer(o.grantExpiresAt, 0) }),
+      }
+    : {
+        ...identity,
+        status: oneOf(o.status, [
+          "waiting",
+          "no-plan",
+          "failed",
+          "canceled",
+          "unknown",
+        ]),
+      };
+}
 export interface CadenceConversation {
   design?: DesignDraft;
+  /** An unrelated plan replaced the card, but cannot consume its research.
+   * Only an explicit submission can bring this draft back into the turn. */
+  retainedDesign?: DesignDraft;
+  designSubmission?: DesignSubmission;
+  /** Last design agreement retained for reading, never a pending proposal. */
+  retiredProposal?: WorkflowProposal;
   id: string;
   revision: number;
   enabled: boolean;
@@ -89,8 +167,19 @@ export function decodeCadenceConversation(v: unknown): CadenceConversation {
     "runs",
     ...(degraded ? ["notice"] : []),
     ...(Object.hasOwn(v ?? {}, "design") ? ["design"] : []),
+    ...(Object.hasOwn(v ?? {}, "retainedDesign") ? ["retainedDesign"] : []),
+    ...(Object.hasOwn(v ?? {}, "designSubmission") ? ["designSubmission"] : []),
+    ...(Object.hasOwn(v ?? {}, "retiredProposal") ? ["retiredProposal"] : []),
   ]);
-  return {
+  const submission =
+    o.designSubmission === undefined
+      ? undefined
+      : decodeDesignSubmission(o.designSubmission);
+  const state: CadenceConversation = {
+    ...(submission ? { designSubmission: submission } : {}),
+    ...(o.retiredProposal === undefined
+      ? {}
+      : { retiredProposal: decodeWorkflowProposal(o.retiredProposal) }),
     id: decodeSessionId(o.id),
     revision: integer(o.revision, 0),
     enabled: bool(o.enabled),
@@ -98,8 +187,39 @@ export function decodeCadenceConversation(v: unknown): CadenceConversation {
     proposal: nullable(o.proposal, decodeWorkflowProposal),
     runs: list(o.runs, 200, decodeId),
     ...(o.design === undefined ? {} : { design: decodeDesign(o.design) }),
+    ...(o.retainedDesign === undefined
+      ? {}
+      : { retainedDesign: decodeDesign(o.retainedDesign) }),
     ...(degraded ? { notice: text(o.notice, 1024, true) } : {}),
   };
+  if (
+    state.retainedDesign &&
+    (!state.enabled ||
+      state.design ||
+      !state.retainedDesign.submitted ||
+      !state.retainedDesign.investigations)
+  )
+    throw new ContractError("invalid");
+  if (
+    state.retiredProposal &&
+    (!state.enabled || !state.design || state.proposal)
+  )
+    throw new ContractError("invalid");
+  if (
+    submission &&
+    (!state.enabled ||
+      !state.design?.submitted ||
+      state.design.id !== submission.designId ||
+      state.design.revision !== submission.designRevision ||
+      state.id !== submission.conversationId ||
+      state.head !== submission.commandId ||
+      (submission.status === "ready"
+        ? state.proposal?.id !== submission.proposalId ||
+          state.proposal.digest !== submission.digest
+        : state.proposal !== null))
+  )
+    throw new ContractError("invalid");
+  return state;
 }
 export { decodeSessionId } from "./models.ts";
 /** One entry of a Pi session (eight hex characters when Pi writes it). */

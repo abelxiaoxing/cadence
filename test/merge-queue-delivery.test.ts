@@ -991,6 +991,18 @@ it("deliveries that are ready at the same time land together: each its own commi
   expect(r.queue.busy).toBe(false);
 }, 20_000);
 
+it("a follower with binding outcomes waits to be reviewed with its full agreement", async () => {
+  const { x, y, z } = await three();
+  y.proposal.plan.outcomes = [
+    { result: "Change five", conditions: ["Keep line two"] },
+  ];
+  await Promise.all([x.accept(), y.accept(), z.accept()]);
+  await Promise.all([x.land(), y.land(), z.land()]);
+  expect(x.view.acceptance?.group).toBeUndefined();
+  expect(y.view.acceptance?.group?.run).toBe(y.id);
+  expect(z.view.acceptance?.group?.run).toBe(y.id);
+}, 20_000);
+
 it("when the last commit of a group does not pass, half of it is tried; whoever stays behind lands by itself, repaired", async () => {
   const { r, build, scope, commit } = derived();
   // A file long enough for three changes that do not touch one another.

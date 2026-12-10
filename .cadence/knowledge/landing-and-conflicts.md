@@ -31,9 +31,10 @@ Source: this delivery, 2026-11-24
 
 Kind: contract
 
-Why: A waiter offers itself with `MergeQueue.join`; the holder's `landTogether` takes the unbroken run of offers that are accepted and built and set up like it, and `takeAlong` replays each one's twin onto the commit before it, rebuilds and commits it under its own goal (recomputed values are no obstacle; any other clash ends the chain there).
+Why: `landTogether` takes consecutive compatible `MergeQueue.join` offers; `takeAlong` replays, rebuilds and commits each twin on its predecessor under its own goal, stopping at non-derived conflicts.
 `landGroup` runs the members' checks once and one review at the last commit, halving on failure; `move` holds the followers against cancellation, writes each record, and ends their wait with their own commit.
 Every member keeps its own commit, task branch and `acceptance.group`.
+A proposal with bound outcome rows may lead but never follow: the group reviewer only receives the leader's full agreement.
 
 Anchors: `src/service/workflows/lander.ts#landTogether`, `src/service/workflows/lander.ts#takeAlong`, `src/service/workflows/lander.ts#landGroup`, `src/service/merge-queue.ts#MergeQueue`, `test/merge-queue-delivery.test.ts`
 

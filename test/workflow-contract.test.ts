@@ -31,6 +31,7 @@ import {
   type WorkflowPlan,
   workflowAncestors,
   workflowBuildPaths,
+  workflowContext,
   workflowCovers,
   workflowOrder,
   workflowPlanInput,
@@ -45,6 +46,45 @@ import { plan, v4Plan } from "./helpers/workflow-plan.ts";
 
 /** A plan as a model may send it: any field present, absent or of any type. */
 type Draft = Record<string, unknown>;
+
+it("keeps selected results with their own conditions in worker context and the complete agreement", () => {
+  const outcomes = [
+    {
+      result: "Delete from archive.db at noon Europe/Paris",
+      conditions: ["DBA sign-off"],
+    },
+    { result: "Notify staff", conditions: [] },
+  ];
+  const p = workflowPlanInput({ ...plan(), outcomes });
+  expect(decodeWorkflowPlan(JSON.parse(JSON.stringify(p))).outcomes).toEqual(
+    outcomes,
+  );
+  for (const view of [workflowContext(p), readableWorkflowPlan(p)])
+    expect(view).toContain(
+      "Delete from archive.db at noon Europe/Paris\n  - DBA sign-off\n\nNotify staff",
+    );
+  expect(workflowPlanInput(plan())).not.toHaveProperty("outcomes");
+  for (const [bad, field] of [
+    [[], "outcomes"],
+    [[{ result: "A\n  - B", conditions: [] }], "outcomes[0].result"],
+    [[{ result: " ", conditions: [] }], "outcomes[0].result"],
+    [[{ result: "Export" }], "conditions"],
+    [
+      [{ result: "Export", conditions: ["\u202eDBA"] }],
+      "outcomes[0].conditions[0]",
+    ],
+  ] as const)
+    expect(() => workflowPlanInput({ ...p, outcomes: bad })).toThrow(field);
+  expect(() =>
+    workflowPlanInput({
+      ...p,
+      outcomes: Array.from({ length: 32 }, () => ({
+        result: "x".repeat(1100),
+        conditions: [],
+      })),
+    }),
+  ).toThrow("32768");
+});
 
 it("retained task plans remain finite DAGs and checks are mandatory; route revisions belong to the owner", () => {
   expect(

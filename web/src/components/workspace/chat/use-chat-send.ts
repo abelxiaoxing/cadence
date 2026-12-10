@@ -9,6 +9,10 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  designMessage,
+  reviseDesign,
+} from "../../../../../src/service/contracts/design.ts";
 import type {
   ConversationContext,
   ConversationLocation,
@@ -76,6 +80,7 @@ import {
 } from "./send-lifecycle";
 import type { ChatActsRef, PrepareChat, ViewerTicket } from "./types";
 import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
+import type { DesignRequest } from "./use-chat-workflow";
 
 function liveInputOutcome(
   reply: Awaited<ReturnType<ServiceClient["workbenchCommand"]>>,
@@ -206,6 +211,7 @@ export function useChatSend({
   alive,
   acts,
   sendState,
+  designRequest,
   draft,
   draftEntry,
   setDraft,
@@ -266,6 +272,7 @@ export function useChatSend({
   alive: RefObject<boolean>;
   acts: ChatActsRef;
   sendState: ReturnType<typeof useChatSendState>;
+  designRequest?: DesignRequest;
   /** What the composer shows. A draft hidden behind its own echo or
    * undelivered row is never what a Send, a steer or a queue dispatches. */
   draft: string;
@@ -436,14 +443,16 @@ export function useChatSend({
       if (op.consumesModel) {
         resetReview();
         setDraftModel(null);
-        if (op.rememberPrompt && (!op.anchorTurn || op.follow))
+        if (op.entry && op.rememberPrompt && (!op.anchorTurn || op.follow))
           pushPromptHistory(workspaceId, text);
       }
       // An anchor owns a parked draft; releasing it is the only writer of that
       // draft. Navigation may have released it already, even before a reload.
-      if (!op.anchorTurn || op.source === "cadence-exit") {
-        removeImages(sentImages.current);
-        setDraft((value) => (value === text ? "" : value));
+      // A design override never captured the composer. Neither can a
+      // recovered operation prove which draft entry belonged to its Send.
+      if (op.entry && (!op.anchorTurn || op.source === "cadence-exit")) {
+        if (op.source !== "cadence-exit") removeImages(sentImages.current);
+        setEntry((entry) => (entry === op.entry ? { text: "" } : entry));
       }
       if (op.source !== "cadence-exit") acts.current.followSend(op);
       return true;
@@ -460,7 +469,7 @@ export function useChatSend({
       sentDraft,
       sentImages,
       removeImages,
-      setDraft,
+      setEntry,
       acts,
     ],
   );
@@ -515,8 +524,9 @@ export function useChatSend({
         now.current.active.commandId !== retained?.command.commandId)
     )
       return;
-    const message = retained?.text ?? override ?? draft;
-    const images = retained?.images ?? (override ? [] : imageFiles);
+    const fromComposer = !retained && !submitDesign && override === undefined;
+    const message = retained?.text ?? override ?? (fromComposer ? draft : "");
+    const images = retained?.images ?? (fromComposer ? imageFiles : []);
     const slash =
       !submitDesign && cadenceInput(message, "chat").mode === "cadence";
     const exiting = retained
@@ -536,8 +546,7 @@ export function useChatSend({
       : !submitDesign &&
         !cadence &&
         (slash || effectivePendingMode === "enter");
-    const phrase =
-      !images.length && !retained && !override && cadenceApproval(message);
+    const phrase = fromComposer && !images.length && cadenceApproval(message);
     if (phrase && !phraseCurrent()) {
       refusePhrase(exitingOrdinary);
       return;
@@ -583,6 +592,9 @@ export function useChatSend({
       sendGeneration.current === generation &&
       (!commandId || now.current.active?.commandId === commandId);
     let authority = viewer;
+    // Preparation deliberately retires the click's allocation. Once the
+    // exact design revision is captured, use Send's returned authority just
+    // like any other Send; never borrow an unrelated render's viewer.
     const admissible = () => current() && (!authority || authority.current());
     const check = (epoch?: string) => {
       if (!admissible() || (epoch && authority && authority.epoch !== epoch))
@@ -715,7 +727,7 @@ export function useChatSend({
         // Only the composer's own draft hides behind its message. An override
         // (the design card's message) was never that draft: whatever is written
         // in the composer stays there, untouched, for the whole Send.
-        ...(text === undefined || override ? {} : { entry: draftEntry }),
+        ...(fromComposer ? { entry: draftEntry } : {}),
         source:
           intent.command.kind === "send" && anchor?.kind === "edit"
             ? "edit"
@@ -728,7 +740,7 @@ export function useChatSend({
           intent.command.kind === "send"
             ? intent.command.exitRevision
             : undefined,
-        rememberPrompt: !override,
+        rememberPrompt: fromComposer,
         consumesModel: !exiting,
         resolving: false,
       };
@@ -930,6 +942,69 @@ export function useChatSend({
   };
   const sendLatest = useRef(send);
   sendLatest.current = send;
+
+  // Consume only the local completion receipt, in the render that can bind
+  // Send to its new conversation revision. Never queue it for a later view.
+  const consumed = useRef<DesignRequest>(undefined);
+  const [designAttempt, setDesignAttempt] = useState<{
+    request: DesignRequest;
+    command: string;
+    failed: boolean;
+  }>();
+  useEffect(() => {
+    if (!designRequest || consumed.current === designRequest) return;
+    consumed.current = designRequest;
+    let command = "";
+    const operation = () => now.current.active;
+    if (
+      designRequest.current() &&
+      designRequest.revision === state?.revision &&
+      canSend &&
+      !operation()
+    ) {
+      const { draft } = designRequest;
+      void sendLatest.current(
+        designMessage(
+          reviseDesign(draft, draft.answers, true),
+          CONVERSATION_SEND_BYTES,
+        ),
+        undefined,
+        true,
+      );
+      command = operation()?.commandId ?? "";
+    }
+    setDesignAttempt({ request: designRequest, command, failed: !command });
+  }, [designRequest, state?.revision, canSend, now]);
+  const requestHere =
+    !!designRequest &&
+    state?.design?.id === designRequest.draft.id &&
+    state.design.revision === designRequest.draft.revision &&
+    !state.design.submitted;
+  const designCommand = designAttempt?.command;
+  const refusedDesign = lifecycle.undelivered.some(
+    (row) => row.commandId === designCommand && row.undelivered === "failed",
+  );
+  // Put back may retire the refusal row, but a later unrelated receipt is
+  // never evidence that this request failed. Remember only positive evidence.
+  useEffect(() => {
+    if (refusedDesign && designAttempt && !designAttempt.failed)
+      setDesignAttempt({ ...designAttempt, failed: true });
+  }, [refusedDesign, designAttempt]);
+  const designFailed =
+    requestHere &&
+    !!designAttempt &&
+    designAttempt.request === designRequest &&
+    (designAttempt.failed || refusedDesign);
+  const designStatus = !requestHere
+    ? undefined
+    : designFailed
+      ? t("Plan request not sent. Choose an answer to try again.")
+      : lifecycle.active?.phase === "unknown" &&
+          lifecycle.active.commandId === designCommand
+        ? lifecycle.active.error
+        : awaitingModel && lifecycle.active?.commandId === designCommand
+          ? t("Choose a model; your message is sent right after.")
+          : t("Requesting your plan…");
 
   // Preview and installed choices share the same original continuation. Stop
   // or an epoch change retires it; a model click never starts another owner.
@@ -1199,6 +1274,8 @@ export function useChatSend({
 
   return {
     send,
+    designFailed,
+    designStatus,
     sendInput,
     withdrawInput,
     restoreUndelivered,

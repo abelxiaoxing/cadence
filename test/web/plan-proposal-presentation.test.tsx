@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
@@ -119,6 +120,174 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
   }
   expect(actions).not.toContain("Keep the task branch");
   expect(actions).toContain("Implement this plan");
+});
+
+it.each([
+  ["删除审计日志，每天两次", "运维主管", "删除审计日志，每月一次", "审计主管"],
+  [
+    "Delete weekly on Monday",
+    "Monday operator",
+    "Delete weekly on Friday",
+    "Friday operator",
+  ],
+  [
+    "Daily at noon Europe/Paris",
+    "Paris operator",
+    "Daily at noon Europe/London",
+    "London operator",
+  ],
+  ["Daily at noon UTC", "Operator", "Monthly at midnight UTC", "Supervisor"],
+  [
+    "Delete audit logs from archive.db",
+    "DBA",
+    "Delete audit logs from live.db",
+    "Operator",
+  ],
+  ["Delete Notes from Paris.md", "Editor", "Delete Notes", "DirectoryOwner"],
+])(
+  "shows only the binding outcome and conditions, independent of agreement layout: %s",
+  (a, aLimit, b, bLimit) => {
+    const p = fixture();
+    for (const [result, limit, other] of [
+      [a, aLimit, bLimit],
+      [b, bLimit, aLimit],
+    ]) {
+      p.plan.outcomes = [{ result, conditions: [limit] }];
+      for (const prose of [
+        `| Operation | Approver |\n|---|---|\n| ${a} | ${aLimit} |\n| ${b} | ${bLimit} |`,
+        `1. ${b}: ${bLimit}\n2. ${a}: ${aLimit}`,
+      ]) {
+        p.plan.design = `Implementation notes:\n${prose}`;
+        p.plan.acceptance = `Internal verification:\n${prose}`;
+        const { summary, details, actions } = card(
+          p,
+          { designResult: true, onValidate: unexpected },
+          "zh",
+        );
+        for (const term of [
+          result,
+          limit,
+          p.plan.decisions,
+          p.plan.assumptions!,
+          "fixture/model · high",
+          "release/reader",
+        ])
+          expect(summary).toContain(term);
+        for (const term of [
+          other,
+          "Implementation notes:",
+          "Internal verification:",
+          p.plan.checks[0].command,
+        ])
+          expect(summary).not.toContain(term);
+        expect(details).toContain(
+          renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
+        );
+        expect(actions.match(/<button/g)).toHaveLength(1);
+        expect(actions).toContain("按这些选择开始");
+      }
+    }
+  },
+);
+
+it("keeps each limit with its own selected result and never enables a missing result", () => {
+  const p = fixture();
+  const render = () => card(p, { designResult: true });
+  expect(render().actions).not.toContain("<button");
+  p.plan.outcomes = [
+    { result: "Write <HTML>", conditions: ["Staff only"] },
+    { result: "Send a copy", conditions: ["Audit team only"] },
+  ];
+  const { summary } = render();
+  expect(summary).toMatch(
+    /Write &lt;HTML&gt;<ul><li>Staff only<\/li><\/ul><\/li><li>Send a copy<ul><li>Audit team only/,
+  );
+  expect(render().actions).toContain("Start with these choices");
+  p.plan.outcomes = [
+    {
+      result: "Delete Notes  from Paris.md",
+      choices: ["File — Notes  from Paris.md"],
+      conditions: ["DBA  North"],
+    },
+  ];
+  const spaced = render().summary;
+  expect(spaced).toContain('class="plan-outcomes"');
+  expect(spaced).toContain("File — Notes  from Paris.md");
+  expect(spaced).toContain("DBA  North");
+  const style = (path: string) =>
+    readFileSync(new URL(path, import.meta.url), "utf8");
+  expect(style("../../web/src/styles/workflow.css")).toMatch(
+    /\.plan-outcomes\s*\{[^}]*white-space: pre-wrap/,
+  );
+  expect(style("../../web/src/components/workspace/design.css")).toMatch(
+    /\.design-card button\s*\{[^}]*white-space: pre-wrap/,
+  );
+});
+
+it("shows repository write scope independently of strict acceptance on the design card", () => {
+  const p = fixture();
+  p.plan.outcomes = [{ result: "Add plain-text export", conditions: [] }];
+  p.plan.areas = ["exporter.ts"];
+  for (const strictAcceptance of [false, true]) {
+    p.plan.policy = { installs: false, strictAcceptance };
+    const { summary, details, actions } = card(p, { designResult: true }, "zh");
+    expect(summary).toContain("调整路线和仓库写入范围");
+    expect(summary.includes("不能放宽验收条件或豁免任何已声明的检查")).toBe(
+      strictAcceptance,
+    );
+    expect(summary.includes("协议偏差须经审阅并记录")).toBe(!strictAcceptance);
+    expect(details).toContain(
+      renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
+    );
+    expect(actions.match(/<button/g)).toHaveLength(1);
+    expect(actions).toContain("按这些选择开始");
+  }
+});
+
+it("names where each setup runs on the closed design card, not on ordinary plan summaries", () => {
+  const p = fixture();
+  p.plan.outcomes = [{ result: "Prepare export", conditions: [] }];
+  const summary = () => card(p, { designResult: true }, "zh").summary;
+  const command = {
+    name: "Prepare fixture",
+    command: "install-approved-fixture",
+  };
+  const locations = {
+    target: "在你的原检出中运行准备命令",
+    candidate: "仅在隔离的候选工作树中运行一次准备命令",
+    worktree: "在隔离的候选工作树和每个子工作树中运行准备命令",
+  };
+  for (const placement of ["candidate", "target", "worktree"] as const) {
+    p.plan.setup = [{ ...command, placement }];
+    expect(summary()).toContain(`${locations[placement]}：Prepare fixture`);
+    for (const [key, value] of Object.entries(locations))
+      if (key !== placement) expect(summary()).not.toContain(value);
+    expect(summary()).not.toContain(command.command);
+    expect(card(p, {}, "zh").summary).not.toContain(command.name);
+  }
+  for (const placement of ["candidate", "worktree"] as const) {
+    p.plan.links = [
+      { path: "node_modules", source: "web/node_modules", placement },
+    ];
+    expect(summary()).toContain(
+      placement === "candidate"
+        ? "node_modules（仅候选工作树，链接到原检出的 web/node_modules）"
+        : "node_modules（候选工作树和子工作树，链接到原检出的 web/node_modules）",
+    );
+  }
+  p.plan.links = [];
+  p.plan.setup.push({
+    ...command,
+    name: "Prepare original",
+    placement: "target",
+  });
+  expect(summary()).toMatch(
+    /原检出中运行准备命令：Prepare original.*每个子工作树中运行准备命令：Prepare fixture/s,
+  );
+  p.plan.delivery = "working-copy";
+  delete p.delivery;
+  expect(summary()).toContain("列出的准备命令在你的工作副本中运行。");
+  expect(summary()).not.toContain("隔离的候选工作树");
 });
 
 it("takes delivery and installation rights from this plan, including exact setup-only installs", () => {

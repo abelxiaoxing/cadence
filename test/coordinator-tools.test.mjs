@@ -183,6 +183,46 @@ it("private auth replies can never satisfy or leak into a coordinator tool with 
   await f.close();
 });
 
+it("advertises a design batch only for material decisions and separates card labels from their details", async () => {
+  const f = fixture();
+  try {
+    const design = f.tools.find((tool) => tool.name === "cadence_design");
+    expect(design.description).toMatch(
+      /one batch.*outcome or scope of approval/i,
+    );
+    expect(design.description).toMatch(/skip this tool if there are none/i);
+    expect(design.description).toMatch(
+      /request a plan, never authorize execution/i,
+    );
+    const plan = f.tools.find((tool) => tool.name === "cadence_plan");
+    expect(plan.parameters.properties.design.description).toMatch(
+      /conditions belong in outcomes/i,
+    );
+    const outcomes = plan.parameters.properties.outcomes;
+    expect(outcomes.description).toMatch(/binding|bind implementation/i);
+    expect(outcomes.items.properties.forQuestions.description).toMatch(
+      /every answer.*exact selected or custom text/i,
+    );
+    const question = design.parameters.properties.questions.items.properties;
+    expect(question.question.description).toMatch(
+      /short question.*one decision.*user's language/i,
+    );
+    const option = question.options.items.properties;
+    expect(option.label.description).toMatch(
+      /short label.*outcome.*not implementation steps/i,
+    );
+    expect(option.cost.description).toMatch(/gives up/i);
+    expect(question.recommended.description).toMatch(/option ID/i);
+    expect(question.reason.description).toMatch(/why the recommended option/i);
+    expect(question.acceptance.description).toMatch(/acceptance item/i);
+    expect(question.when.description).toMatch(
+      /earlier question ID.*option IDs/i,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 it("an identical rejected design, including a queued call, is not sent twice; corrected input is sent", async () => {
   const f = fixture();
   const design = f.tools.find((t) => t.name === "cadence_design");

@@ -39,8 +39,7 @@ import {
 } from "../../web/src/components/workspace/AgentDock";
 import { useChatWorkflow } from "../../web/src/components/workspace/chat/use-chat-workflow";
 import {
-  DesignBar,
-  DesignDialog,
+  DesignCard,
   DesignLine,
   placeDesign,
 } from "../../web/src/components/workspace/DesignCard.tsx";
@@ -1726,37 +1725,32 @@ it.each(["en", "zh"] as const)(
   },
 );
 
-it("the Web design controls split pending composer strip, scrolling submitted summary and modal", () => {
+it("shows one inline question with optional trade-offs and anchors submitted choices in history", () => {
   const d = newDesign(
     randomUUID(),
     { questions: designQuestionsFixture },
     undefined,
     1_500,
   );
-  const dialogHtml = (draft: typeof d, open = true, disabled = false) =>
+  const card = (draft: typeof d) =>
     renderToStaticMarkup(
-      <DesignDialog
+      <DesignCard
         draft={draft}
-        open={open}
-        disabled={disabled}
-        onClose={() => {}}
-        onEdit={() => {}}
-        onSubmit={() => {}}
+        disabled={false}
+        onReview={() => {}}
+        onEdit={async () => ({ kind: "saved", draft })}
       />,
     );
-  const open = dialogHtml(d);
-  expect(open).toContain("<dialog");
-  expect(dialogHtml(d, false)).not.toContain("<dialog");
-  expect(open).toContain("Quieter surfaces");
-  expect(open).toContain("Which motion?");
-  expect(open).toContain("Other idea");
-  expect(open).not.toContain("How much blur?");
-  const bar = renderToStaticMarkup(
-    <DesignBar draft={d} active onOpen={() => {}} />,
+  const open = card(d);
+  expect(open).not.toContain("<dialog");
+  expect(open).toContain("Question 1 of 2");
+  expect(open).toMatch(
+    /<details><summary>View trade-offs<\/summary>.*Quieter surfaces.*Code contrast.*<\/details>/,
   );
-  expect(bar).toContain("composer-anchor design-bar");
-  expect(bar).toContain("0 of 2 questions answered");
-  expect(bar).toContain("Choose answers");
+  expect(open).toContain("Other idea");
+  expect(open).not.toContain("Which motion?");
+  expect(open).not.toContain("How much blur?");
+  expect(open).not.toContain("<input");
   const selected = reviseDesign(
     d,
     [{ question: "surface", option: "everywhere" }],
@@ -1771,9 +1765,8 @@ it("the Web design controls split pending composer strip, scrolling submitted su
   expect(line).toContain("Everywhere");
   expect(line).not.toContain("<dialog");
   expect(line).not.toContain("Confirm implementation");
-  const submittedDialog = dialogHtml(selected);
-  expect(submittedDialog).toContain("How much blur?");
-  expect(submittedDialog).not.toContain("Submit design");
+  expect(card(selected)).toContain("Review choices");
+  expect(card(selected)).not.toContain("<fieldset");
   const zhLine = renderToStaticMarkup(
     <LocaleProvider initial="zh">
       <DesignLine draft={selected} active onOpen={() => {}} />

@@ -530,11 +530,7 @@
   .chat-composer > .composer-resize {
     display: none;
   }
-  .chat-composer > .design-bar {
-    grid-column: 1 / -1;
-    grid-row: 1;
-  }
-  .chat-composer > .composer-anchor:not(.design-bar) {
+  .chat-composer > .composer-anchor {
     grid-column: 1 / -1;
     grid-row: 2;
   }

@@ -30,6 +30,18 @@ export const zh = {
     "修订时可用项目的包管理器安装依赖。",
   "Dependency installs are limited to the listed setup commands.":
     "仅限通过列出的准备命令安装依赖。",
+  "{path} (candidate only, from {source} in your checkout)":
+    "{path}（仅候选工作树，链接到原检出的 {source}）",
+  "{path} (candidate and child worktrees, from {source} in your checkout)":
+    "{path}（候选工作树和子工作树，链接到原检出的 {source}）",
+  "Setup in your original checkout before worktree creation: {names}.":
+    "创建工作树前，在你的原检出中运行准备命令：{names}。",
+  "Setup once in the isolated candidate: {names}.":
+    "仅在隔离的候选工作树中运行一次准备命令：{names}。",
+  "Setup in the isolated candidate and each child worktree: {names}.":
+    "在隔离的候选工作树和每个子工作树中运行准备命令：{names}。",
+  "The listed setup runs in your working copy.":
+    "列出的准备命令在你的工作副本中运行。",
   "No dependency installation.": "不安装依赖。",
   "No push, publication or deployment.": "不推送、发布或部署。",
   "Plan validation is currently unavailable.": "当前无法验证计划。",
@@ -37,25 +49,53 @@ export const zh = {
   "Validation required before approval.": "批准前需先验证计划。",
   "Proposed changes": "此次变化",
   "Decisions and non-goals": "已确认决定与保留项",
+  "Assumptions confirmed by approval": "批准即确认的假设",
+  "Selected results and conditions": "所选结果与执行条件",
   "Technical details": "技术详情",
   "Design choices": "设计选项",
-  "Fill unanswered with recommendations": "为未回答的问题填入推荐项",
+  "Use remaining recommendations": "其余采用推荐项",
+  "Question {current} of {total}": "第 {current} / {total} 题",
+  "View trade-offs": "查看取舍",
+  "Previous question": "上一题",
+  "Next question": "下一题",
+  "Continue later": "稍后继续",
+  "Resume choices": "继续作答",
+  "Saving answer…": "正在保存回答…",
+  "Requesting your plan…": "正在请求方案…",
+  "Waiting for your plan…": "正在等待方案…",
+  "The plan request failed.": "方案请求失败。",
+  "The plan request was stopped.": "方案请求已停止。",
+  "This reply did not produce a plan.": "本轮回复没有生成方案。",
+  "The plan request outcome is unknown. Nothing is being retried.":
+    "无法确认方案请求的结果，不会自动重试。",
+  "Previous design agreement. Read-only in this context.":
+    "之前的设计协议，在当前上下文中仅供查阅。",
+  "No verified plan for these choices on this path.":
+    "当前路线没有可核实为本批选择结果的方案。",
+  "Start with these choices": "按这些选择开始",
+  "Use the design card to start this plan. Your draft was not sent.":
+    "请在设计卡上确认并开始此方案。草稿未发送。",
+  "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch.":
+    "在隔离工作树中提交，通过检查与审阅后合入本地目标分支。",
+  "The service may revise the route and repository write scope and update project knowledge.":
+    "服务可调整路线和仓库写入范围，并更新项目知识。",
+  "Deviations from the agreement require review and are recorded.":
+    "协议偏差须经审阅并记录。",
+  "Back to plan status": "返回方案",
+  "Plan request not sent. Choose an answer to try again.":
+    "方案请求未发送。请重新选择答案以重试。",
   "Discard typed answer": "放弃未采用的回答",
-  "Choose answers": "选择答案",
   "Review choices": "查看或修改选择",
   "{answered} of {total} questions answered":
     "已回答 {answered} / {total} 个问题",
-  "Submitting answers requests a plan, not implementation.":
-    "提交后将根据你的选择生成实施计划，不会开始实施。",
+  "The last answer requests a plan, not implementation.":
+    "答完后将根据你的选择获取方案，不会开始实施。",
   "Plan identity": "计划标识",
-  Questions: "问题",
   Recommended: "推荐",
   Acceptance: "验收",
   "Other idea": "其他想法",
   "Use this answer": "采用这项回答",
   "Design submitted": "设计已提交",
-  "Submit design and use recommendations for unanswered questions":
-    "整批提交，未回答的问题采用推荐项",
   "Thinking in progress": "思考进行中",
   "Thinking activity ended": "思考活动已结束",
   "Thinking content unavailable": "思考内容不可用",

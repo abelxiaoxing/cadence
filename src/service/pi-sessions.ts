@@ -232,7 +232,12 @@ function readIdentity(path: string, st: BigIntStats) {
   // A filesystem without generation evidence still supports ordinary reads.
   return { fileSource, source: fileSource ?? liveFileKey(path, st) };
 }
+const modification = (st: BigIntStats) =>
+  `${st.mtimeNs}:${st.ctimeNs}:${st.size}`;
 interface Read {
+  /** Cache key only. Authorization binds the hash, not this stat observation. */
+  modification: string;
+  seal?: string;
   fileSource?: string;
   source: string;
   size: number;
@@ -254,9 +259,10 @@ function assertSessionFile(st: BigIntStats): void {
  * or shortened. A final line without its newline is left for the next read. */
 function readLines(
   path: string,
-  from: Pick<Read, "source" | "end"> | undefined,
+  from: Read | undefined,
   onLine: (text: string, pos: number, source: string) => void,
   restart?: () => void,
+  sealed = false,
 ): Read & { restarted: boolean } {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -264,7 +270,14 @@ function readLines(
     assertSessionFile(st);
     const { source, fileSource } = readIdentity(path, st);
     const size = Number(st.size);
-    const restarted = !from || from.source !== source || size < from.end;
+    const stamp = modification(st);
+    const unchanged = from?.source === source && from.modification === stamp;
+    const restarted =
+      !from ||
+      from.source !== source ||
+      (!unchanged && size <= from.size) ||
+      (sealed && !(unchanged && from.seal));
+    const hash = sealed && restarted ? createHash("sha256") : undefined;
     const start = restarted ? 0 : from.end;
     if (restarted) restart?.();
     let end = start;
@@ -274,6 +287,7 @@ function readLines(
     while (at < size) {
       const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - at), at);
       if (!n) break;
+      hash?.update(buffer.subarray(0, n));
       let begin = 0;
       for (
         let i = buffer.indexOf(10);
@@ -292,9 +306,23 @@ function readLines(
       if (begin < n) parts.push(Buffer.from(buffer.subarray(begin, n)));
       at += n;
     }
+    if (sealed) {
+      const after = lstatSync(path, { bigint: true });
+      assertSessionFile(after);
+      if (
+        at !== size ||
+        end !== size ||
+        readIdentity(path, after).source !== source ||
+        modification(after) !== stamp ||
+        modification(fstatSync(fd, { bigint: true })) !== stamp
+      )
+        throw new ContractError("stale");
+    }
     return {
       source,
       fileSource,
+      modification: stamp,
+      seal: hash?.digest("hex") ?? (unchanged ? from?.seal : undefined),
       size,
       mtimeMs: Number(st.mtimeNs) / 1e6,
       end,
@@ -770,7 +798,7 @@ export class ParsedSession {
       throw error;
     }
   }
-  refresh(reindex = false): this {
+  refresh(reindex = false, sealed = false): this {
     const next = readLines(
       this.path,
       reindex ? undefined : this.read,
@@ -778,6 +806,8 @@ export class ParsedSession {
         const line = parseLine(text, pos);
         if (!line) return;
         if (line.kind === "header") {
+          if (sealed && this.header)
+            throw new ContractError("corrupt-selected");
           this.header ??= line.header;
           return;
         }
@@ -840,6 +870,7 @@ export class ParsedSession {
         this.captureOccurrences.clear();
         this.header = null;
       },
+      sealed,
     );
     this.read = next;
     return this;
@@ -1603,10 +1634,12 @@ export class PiSessions {
     assertSessionFile(st);
     const { source } = readIdentity(path, st);
     const cached = this.listed.get(path);
-    if (cached && cached.source === source && cached.size === Number(st.size)) {
-      cached.mtimeMs = Number(st.mtimeNs) / 1e6;
+    if (
+      cached &&
+      cached.source === source &&
+      cached.modification === modification(st)
+    )
       return cached;
-    }
     let summary = cached
       ? { ...cached.summary, runs: [...cached.summary.runs] }
       : emptySummary();
@@ -1661,13 +1694,17 @@ export class PiSessions {
   }
 
   /** The parsed session, brought up to date with what Pi has appended. */
-  session(id: string, listed?: Listed | null): ParsedSession | undefined {
+  session(
+    id: string,
+    listed?: Listed | null,
+    seal?: "cached" | "fresh",
+  ): ParsedSession | undefined {
     const found = listed === undefined ? this.find(id) : listed;
     if (!found) return undefined;
     let parsed = this.open.get(found.path);
     this.open.delete(found.path);
     parsed ??= new ParsedSession(found.path);
-    parsed.refresh();
+    parsed.refresh(seal === "fresh", !!seal);
     if (parsed.read?.source !== found.source) throw new ContractError("stale");
     if (parsed.header?.id !== id) throw new ContractError("corrupt-selected");
     this.open.set(found.path, parsed);
