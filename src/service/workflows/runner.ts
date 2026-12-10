@@ -704,19 +704,22 @@ export class WorkflowRunner {
         const selected = recorder.selected(selectedMessageId);
         if (selected === undefined && recorder.complete)
           throw new ContractError("corrupt-selected");
-        const reviewReply =
-          kind === "review"
-            ? (recorder.submission("cadence_review") ?? selected)
-            : undefined;
+        const reviewSubmission =
+          kind === "review" ? recorder.submission("cadence_review") : undefined;
+        const reviewReply = kind === "review" ? selected : undefined;
         if (structured !== undefined) {
           // Structured roles never fall back to final prose (or FINAL_UNAVAILABLE):
           // an empty string triggers the caller's missing-submission objection.
           completed.text = structured;
-        } else if (reviewReply !== undefined) {
-          const parsed = reviewReport(reviewReply, [
-            ...this.store.secrets(),
-            ...credentials,
-          ]);
+        } else if (
+          reviewReply !== undefined ||
+          reviewSubmission !== undefined
+        ) {
+          const parsed = reviewReport(
+            reviewReply ?? "",
+            [...this.store.secrets(), ...credentials],
+            reviewSubmission,
+          );
           review = parsed.verdict;
           completed.text = parsed.text;
           completed.truncated ||= parsed.truncated;

@@ -186,6 +186,10 @@ A gating fast failure or a concrete blocking counterexample stops that candidate
 Otherwise all required checks and the independent final review still gate landing.
 A clean first pass gains no recurrence step.
 
+Reviewers submit decisions with `cadence_review`; the wording of the final chat message then has no effect on the verdict.
+Without a tool result, return the decision JSON as the whole message, optionally in a JSON fence or after `Final verdict:`.
+The owner does not extract approvals or case receipts from explanations, quotes or code samples. Put explanations in the decision’s `summary` or evidence fields.
+
 Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
 No knowledge-maintenance or finish command is required.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.

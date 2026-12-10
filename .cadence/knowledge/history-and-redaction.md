@@ -53,13 +53,13 @@ Source: internalized from engineering/history.md, 2026-11-22
 
 Kind: pitfall
 
-Why: Prefer the retained `cadence_review`.
-Otherwise decode agreeing outer decisions independently from the complete selected message or legacy reply.
-A reporting clause can point to a frame or introduce it after a colon.
-Bind the subject, direct by-agent or submission owner, never a purpose participant.
-Third-party and historical decisions are exhibits; unclear authorship or assertion is not unsigned consent.
+Why: A retained `cadence_review` is a single JSON object, never interpreted as prose.
+Only without one, decode the entire selected message as a record, optionally fenced or explicitly labelled.
+A labelled draft must agree with a separate final decision; an example cannot submit by itself.
+Do not infer who issued a verdict by parsing arbitrary Markdown, quotations or natural-language clauses.
+Unrecognized, mixed and incomplete envelopes do not authorize landing; a retained malformed tool result cannot fall back to prose.
 
-Anchors: `src/service/workflows/runner.ts#reviewReply`, `src/service/workflow-report.ts#captionReading`, `test/workflow-runtime.test.ts#binds a reporting clause to its frame independently of the decision it contains`
+Anchors: `src/service/workflows/runner.ts#reviewReply`, `src/service/workflow-report.ts#reviewVerdict`, `test/workflow-runtime.test.ts#only the complete decision envelope or retained tool result can submit a review`
 
 Source: this delivery
 
