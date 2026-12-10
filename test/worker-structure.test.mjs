@@ -513,6 +513,44 @@ it("cadence_review carries independent case closure evidence through the owner p
     blockingIssues: [{ id: "replacement" }],
   });
   expect(report.text).not.toContain("private");
+  expect(report.truncated).toBe(false);
+  expect(reviewVerdict(report.text).verifiedCases[0].evidence).toBe(
+    prior.evidence.replace("private", "[redacted]"),
+  );
+  expect(report.verdict).toMatchObject({
+    approved: false,
+    blockingIssues: [{ id: "replacement" }],
+  });
+  expect(report.verdict.verifiedCases ?? []).toEqual([]);
+
+  const intact = { ...prior, evidence: "chat.ts:42 preserves the receipt" };
+  const captured = {
+    ref: "F03/poll",
+    evidence: "chat.ts:58 restores [redacted] after refresh",
+  };
+  const mixed = {
+    ...args,
+    verifiedCases: [
+      intact,
+      captured,
+      { ref: "F03/hidden", evidence: "[redacted]" },
+      { ref: "F03/private", evidence: intact.evidence },
+      // Redaction expands the evidence beyond its field budget, clipping the marker.
+      { ref: "F03/long", evidence: `${"a".repeat(1023)}!` },
+    ],
+  };
+  const submitted = await review.execute("mixed", call(review, mixed));
+  const safe = reviewReport(JSON.stringify(submitted.details), [
+    "private",
+    "!",
+  ]);
+  expect(safe.verdict.verifiedCases).toEqual([intact]);
+  const visible = reviewVerdict(safe.text).verifiedCases;
+  expect(visible).toEqual(expect.arrayContaining([intact, captured]));
+  expect(visible.find((item) => item.ref === "F03/long").evidence).toMatch(
+    /\[truncated\]$/,
+  );
+  expect(safe.text).not.toContain("private");
   for (const cases of [
     [{ ...prior, ref: "F03/replacement" }],
     [prior, prior],
@@ -528,6 +566,49 @@ it("cadence_review carries independent case closure evidence through the owner p
       JSON.stringify({ ...args, verifiedCases: [{ ...prior, evidence: 42 }] }),
     ),
   ).toBeNull();
+});
+
+it("budgets the displayed review cases even when none is a closure receipt", async () => {
+  const verifiedCases = Array.from({ length: 16 }, (_, i) => ({
+    ref: `F03/surface-${i}`,
+    evidence: `chat.ts:${i + 1} ${"界".repeat(300)} [redacted]`,
+  }));
+  const reviewBody = {
+    approved: false,
+    summary: "",
+    blockingIssues: [
+      {
+        id: "replacement",
+        evidence: "receipt lost",
+        verify: "poll",
+        writes: [],
+      },
+    ],
+    verifiedCases,
+  };
+  const room = 16384 - Buffer.byteLength(JSON.stringify(reviewBody));
+  for (const extra of [0, 1]) {
+    const args = { ...reviewBody, summary: "s".repeat(room + extra) };
+    const result = await review.execute("budget", call(review, args));
+    const report = reviewReport(JSON.stringify(result.details), []);
+    expect(report.truncated).toBe(extra === 1);
+    expect(Buffer.byteLength(report.text)).toBeLessThanOrEqual(16384);
+    const display = reviewVerdict(report.text);
+    expect(display).toMatchObject({
+      approved: false,
+      blockingIssues: [{ id: "replacement" }],
+    });
+    expect(display.verifiedCases.map((item) => item.ref)).toEqual(
+      verifiedCases.map((item) => item.ref),
+    );
+    if (!extra) expect(display.verifiedCases).toEqual(verifiedCases);
+    else
+      expect(display.verifiedCases[0].evidence).toMatch(
+        /^chat\.ts:1 .*\n\[truncated\]$/u,
+      );
+    expect(report.verdict.verifiedCases ?? []).toEqual([]);
+    expect(report.verdict.blockingIssues).toEqual(reviewBody.blockingIssues);
+  }
 });
 
 it("cadence_review validates bounds, strips optional nulls/blanks, rejects contradictory approval, and survives capture sanitization", async () => {

@@ -4,11 +4,26 @@
 
 ### Sole verification gate and private disk TMPDIR
 
-`bun run verify` is the sole integration and release gate; it builds the gitignored derived outputs (`src/operator-cli.mjs`, `src/native-build.ts`, `src/service-cli.mjs`, `src/service-host.mjs`, `src/model-preview.mjs`, `web/dist/`) and runs typechecks, syntax checks, Biome/rumdl lint, Agent provenance pins, fast root and Web tests, and real npm-pack auditing concurrently (`Promise.all`).
-Point `TMPDIR`, `TEMP` and `TMP` at one `0700` session directory under `${XDG_CACHE_HOME:-$HOME/.cache}/cadence/tmp/` on the checkout's disk filesystem — outside every Git working copy and never a small tmpfs `/tmp` (`assertVerificationTemp`).
+`bun run verify` is the sole integration and release gate.
+It builds the gitignored runtime and Web outputs and runs typechecks, syntax checks, Biome/rumdl lint, Agent provenance pins, fast root and Web tests, and real npm-pack auditing concurrently (`Promise.all`).
+For manual runs, point `TMPDIR`, `TEMP` and `TMP` at one `0700` session directory under `${XDG_CACHE_HOME:-$HOME/.cache}/cadence/tmp/` on the checkout's disk filesystem — outside every Git working copy and never a small tmpfs `/tmp` (`assertVerificationTemp`).
 In bash, assign `TMPDIR` on one line before `export TMPDIR TEMP="$TMPDIR" TMP="$TMPDIR"` so `$TMPDIR` expands after assignment.
 
 Anchors: `scripts/verify.mjs#Promise.all`, `scripts/verification-temp.mjs#assertVerificationTemp`, `scripts/build-web.mjs#explicit-private-disk-temp-required`
+
+### RunEnvironment owns scratch for admitted deliveries
+
+Kind: contract
+
+Why: `RunEnvironment` lazily creates one random `0700` directory per workspace under `<stateHome>/cadence-tmp-v1/`, outside Git on the workspace's disk.
+It sets `TMPDIR`, `TEMP` and `TMP` to that directory for workers, checks and Git commands.
+After successful work and confirmed settlement it removes only its own identity-checked roots.
+Failure, cancellation or uncertain closure retains them.
+An unsuitable state home fails without fallback to `/tmp` or `$HOME`.
+
+Anchors: `src/service/run-environment.ts#RUN_TEMP_DIRECTORY`, `test/run-environment.test.ts`, `test/workflow-lifecycle.test.ts`
+
+Source: internalized from engineering/checks-review.md, 2026-11-22
 
 ### Node-only web builds vs Bun preload drift
 

@@ -9,6 +9,7 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { LIMITS } from "../../worker-public.ts";
+import { sanitizeData } from "../../worker-redaction.ts";
 import { executionDirectory } from "../../worker-workspace.ts";
 import {
   resolveWorkspace,
@@ -57,13 +58,33 @@ import {
 import {
   clipBytes,
   type Live,
+  MAX_STEPS,
   markdownLiteral,
   OBJECT,
   RECORD_BYTES,
   RESTARTED,
+  type StepProcess,
   WIP_BACKUP_MS,
   type WorkflowOptions,
 } from "./types.ts";
+
+/** Same projection for a retained step page and for the current report tail. */
+export function reportStep(step: WorkflowStep) {
+  return {
+    id: step.id,
+    kind: step.kind,
+    status: step.status,
+    exitCode: step.exitCode ?? null,
+    started:
+      step.status === "not-run"
+        ? false
+        : step.timing?.startedAt != null
+          ? true
+          : step.timing && step.status !== "unknown"
+            ? false
+            : null,
+  };
+}
 
 export class WorkflowStore {
   readonly root: string;
@@ -790,7 +811,24 @@ export class WorkflowStore {
     return `${this.notesBody(live, plan, changed, merged)}\n## Plan\n\n${markdownLiteral(readableWorkflowPlan(plan))}`;
   }
 
-  /** Write V4 process & delivery reports strictly inside private run storage
+  /** Separate compact result metadata: the dispatch can precede a native result,
+   * and only a later independent verdict can attach findings to its evidence. */
+  recordProcess(live: Live, step: WorkflowStep, process: StepProcess): void {
+    live.verification.stepProcess ??= new WeakMap();
+    live.verification.stepProcess.set(step, process);
+    try {
+      this.keep(
+        this.path(live.run.id, `results/${hash(step.id)}.process.json`),
+        JSON.parse(
+          sanitizeData({ stepId: step.id, ...process }, this.secrets()),
+        ),
+      );
+    } catch {
+      // Advisory metadata is unknown if storage or safe projection failed.
+    }
+  }
+
+  /** Write process & delivery reports strictly inside private run storage
    * (`workflows-v1/runs/<id>/report.{json,md}`), never polluting the user repository. */
   writePrivateReport(
     live: Live,
@@ -798,24 +836,50 @@ export class WorkflowStore {
     changed: string[],
     merged = false,
   ): void {
+    const timing = live.run.diagnostics;
     const reportData = {
-      version: 4,
+      version: 5,
       runId: live.run.id,
       goal: plan.goal,
       status: live.run.status ?? "running",
       phase: live.run.phase ?? "finished",
       merged,
       mergedCommit: live.run.mergedCommit ?? null,
-      delivery: live.run.delivery ?? null,
+      delivery: live.run.delivery
+        ? {
+            candidate: live.run.delivery.candidate,
+            acceptance: live.run.delivery.acceptance,
+            integration: live.run.delivery.integration.status,
+            cleanup: live.run.delivery.cleanup.status,
+          }
+        : null,
       deviations: live.run.deviations ?? [],
       changed,
-      reviewLedger: live.verification.reviewLedger?.snapshot() ?? null,
-      steps: live.run.steps.map((s) => ({
-        id: s.id,
-        kind: s.kind,
-        status: s.status,
-        exitCode: s.exitCode ?? null,
-      })),
+      reviewLedgerFile: live.verification.reviewLedger
+        ? "review-ledger.json"
+        : null,
+      timing: {
+        acceptedAt: timing?.acceptedAt ?? null,
+        acquiredAt: timing?.acquiredAt ?? null,
+        settledAt: timing?.settledAt ?? null,
+        elapsedMs:
+          timing?.settledAt != null
+            ? timing.settledAt - timing.acceptedAt
+            : null,
+      },
+      // Enumerate archived pages and this tail once, by step id. A review's
+      // evidence points to existing steps, including reused C0; never count a
+      // second launch. Missing process/native fields on old records are unknown.
+      stepIndex: {
+        total: (live.run.stepsBefore ?? 0) + live.run.steps.length,
+        archived: live.run.stepsBefore ?? 0,
+        pageSize: MAX_STEPS / 2,
+        pages: "pages/<offset>.json",
+        current: "state.json",
+        process: "results/<sha256(stepId)>.process.json",
+        nativeResult: "results/<sha256(stepId)>.json",
+      },
+      steps: live.run.steps.map(reportStep),
       at: Date.now(),
     };
     this.keep(this.path(live.run.id, "report.json"), reportData);
@@ -842,7 +906,7 @@ export class WorkflowStore {
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes, review ledger and any merge commit.\n\nAutomatic Agent review, not human review.\n\n## Steps recorded\n\n${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes, review ledger and any merge commit.\n\nAutomatic Agent review, not human review.\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nA review's findings identify the explicit source and cycle.\nIts evidence lists checks on that candidate, even when the source was not known at launch.\nRecovery triggerSteps refer back to the rejection; failureEvidence may also include passing checks.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

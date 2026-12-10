@@ -2,13 +2,18 @@
 
 ## Shell, Send and Streaming
 
-### Folder-first directory switching and pinned Send
+### Directory selection, owner preparation and Send are separate operations
 
-The browser presents one folder-first conversation shell with lower-right directory switching and inline first-use setup, not a separate workbench home.
-Switching directories never sends a draft or alters admitted work; ordinary Send or explicit plan revalidation prepares and associates independent project owners behind one authenticated origin within `SEND_PREPARATION_MS`.
-Each admitted run pins its conversation `cwd`, model preferences and `CURRENT_WORKFLOW_PLAN_VERSION` so later navigation detaches without cancelling active work.
+Kind: contract
 
-Anchors: `web/src/components/workspace/chat/use-chat-workflow.ts#CURRENT_WORKFLOW_PLAN_VERSION`, `web/src/client/conversation-send.ts#SEND_PREPARATION_MS`
+Why: Switching directories does not send the draft.
+`captureSend` freezes the command ID, conversation head and message before startup or model selection; continuing after a model choice must not capture them again.
+`SEND_PREPARATION_MS` bounds waiting for the owner, not its lifetime: a lost preparation reply can leave startup unknown while the message is definitely unsent.
+The plan version gates approval, not ordinary Send.
+
+Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conversation-send.ts#waitForPreparation`, `web/src/components/workspace/chat/use-chat-workflow.ts#planApprovable`, `test/web/project-entry.test.tsx#a handed-off POST without a matching confirmation`
+
+Source: browser preparation contract and project-entry regressions
 
 ### Streaming renderId vs readId and semantic Markdown
 

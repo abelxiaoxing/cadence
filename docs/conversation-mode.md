@@ -162,15 +162,30 @@ When the same remembered model remains available but its configured `thinkingLev
 Pi's original model and authentication sources remain authoritative; Cadence does not copy credentials.
 
 Repository investigation and discussion do not edit business code.
-Approved work maintains the relevant existing project documents named in the agreement and publishes readable workflow notes under `.cadence/assistant/workflows/<run-id>/`.
+Approved work maintains the relevant existing project documents named in the agreement; its process reports, step results and review ledger stay in private service storage, outside the checkout.
 `.cadence/project.md` is a compact knowledge index; optional `.cadence/knowledge/` topics fill gaps, not duplicate existing `engineering/`, `docs/` or `.trellis/spec/`.
 Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
-After implementation, when both `fast` and `heavy` checks are declared, Cadence converges fast checks and automatic pre-review before sealing the delivery commit (`C0`) and running full checks.
-A review can confirm that the previous counterexamples are fixed and still reject a different case under the same requirement.
-Cadence continues with the new case rather than treating that progress as a failed redesign.
-An unresolved blocker still prevents landing, even if the fast checks passed.
+
+After implementation in an isolated delivery, Cadence normally seals the delivery commit (`C0`) and runs the approved checks, fast first.
+Upfront pre-review requires both fast and heavy checks and observed heavy runtimes totalling at least 180 seconds; declaring two tiers alone does not add a review.
+
+When independent review rejects a candidate, the first repair receives the open cases under each explicitly identified requirement, their evidence and closing conditions.
+The implementer must identify the shared rule and an adjacent or reverse case that distinguishes fixing the rule from patching the example.
+Untested cases remain unverified; closing conditions do not authorize extra commands.
+After targeted repair, a different candidate can pass every previously open case and still fail on a genuinely new case of the same rule.
+Only independent review can establish that replacement.
+The next repair then audits the whole rule rather than adding a diagnosis just for that replacement; an existing multi-family audit serves the same purpose.
+The audit is handed off once until all cases under that requirement close.
+A renamed or omitted case is not progress, and stalled or reopened families can still require diagnosis or replanning.
+
+After a repair of such a recurring requirement in an isolated delivery, if approved fast and heavy checks apply and the observed heavy tier meets the same 180-second threshold, passing fast checks lead to an independent recheck on the sealed candidate before heavy checks start.
+An applicable pre-review and recheck are combined.
+A gating fast failure or a concrete blocking counterexample stops that candidate: skipped checks are **not run**, not passed.
+Otherwise all required checks and the independent final review still gate landing.
+A clean first pass gains no recurrence step.
+
 Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
 No knowledge-maintenance or finish command is required.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.
@@ -214,7 +229,6 @@ The merged commit is then checked with this agreement's checks and with the chec
 `AGENTS.md` files changed on the branch in the meantime are put before that review, which judges the candidate against their current text.
 Verified work is never thrown away: when nothing can be put on the branch (it was deleted, no merge with what it gained passes verification, or your checkout has an uncommitted submodule pointer or a file where the delivery has a directory of the same name), the last commit that passed checks and review is delivered on the task branch, the run completes, and its result says first that it was not merged, why, and the `git merge` command that takes it in.
 Cadence never force-pushes, never uses your stash list and never silently cleans an uncertain worktree; the only files of yours it rewrites are the ones a landing changes that you had uncommitted changes to, and only after saving them under the private reference above.
-Ignored generated Markdown remains ignored and is published without forcing it into Git.
 The named task branch is kept.
 Only owned worktrees at the delivered commit, after it landed and without any residue, are removed with plain `git worktree remove`.
 Ignored setup/build output such as `node_modules` also retains the worktree; failures, cancellation and unknown outcomes never trigger cleanup.

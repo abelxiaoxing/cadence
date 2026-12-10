@@ -49,6 +49,48 @@ Anchors: `src/worker-redaction.ts`, `src/service/conversation-records.ts#readSec
 
 Source: internalized from engineering/history.md, 2026-11-22
 
+### Identify who submitted the review decision
+
+Kind: pitfall
+
+Why: Prefer the retained `cadence_review`.
+Otherwise decode agreeing outer decisions independently from the complete selected message or legacy reply.
+A reporting clause can point to a frame or introduce it after a colon.
+Bind the subject, direct by-agent or submission owner, never a purpose participant.
+Third-party and historical decisions are exhibits; unclear authorship or assertion is not unsigned consent.
+
+Anchors: `src/service/workflows/runner.ts#reviewReply`, `src/service/workflow-report.ts#captionReading`, `test/workflow-runtime.test.ts#binds a reporting clause to its frame independently of the decision it contains`
+
+Source: this delivery
+
+### The private review can show a case observation the ledger cannot use
+
+Kind: pitfall
+
+Why: `reviewReport` may display a safe location from clipped or redacted `verifiedCases` evidence.
+Only its structured verdict carries receipts: the ref and evidence must survive sanitization unchanged, without clipping or projection markers.
+Never use display JSON to close a case.
+
+Anchors: `src/service/workflow-report.ts#reviewReport`, `src/service/workflows/runner.ts#parsed.verdict`, `test/worker-structure.test.mjs#cadence_review carries independent case closure evidence`
+
+Source: this delivery
+
+### Count launches by step ID, including checks that predate the first finding
+
+Kind: practice
+
+Why: Follow `report.json`'s `stepIndex` through archived pages and the tail.
+`findingSources` lists sources cited by the full sanitized verdict; `sources` and `triggerSteps` explain dispatch.
+A combined tip can have findings without a single-delivery cycle or repair.
+Link even the first heavy check by review evidence ID; link repairs by triggering review.
+Count distinct started step IDs, not C0 reuse.
+Not-run is not passed; missing history is unknown.
+Measure elapsed time from admission to settlement.
+
+Anchors: `src/service/workflows/verifier.ts#review`, `src/service/workflows/store.ts#writePrivateReport`, `src/service/workflows/store.ts#reportStep`, `test/workflow-delivery-runtime.test.ts#reconciles the settled private report`
+
+Source: this delivery
+
 ## Retained history readers and format-3 proofs
 
 ### Cooperative read quantums apply only to client reads, never owner authority decisions

@@ -764,7 +764,7 @@
     "web/src/client/observation-read.ts": "dd058a3ff9b098d38cba4f646c3286cfa2f12fb5310a7c7100ca7b3fd9c19c8d",
     "web/src/client/use-retained-task-workspace.ts": "a95b396407fdc9c29faf8acb49d30305d459e6a73510de18a42ac08c995b1cf7",
     "src/coordinator-context.ts": "90c956c7588e8f120b13ceb810d8fbe87712852850e12013403e38d289c7b32e",
-    "test/gateway-prepare.test.ts": "86a0e2758dff8ed15bc7cee018e7c4064cdf4f23657e4d40c24c160a5c6d8f8e",
+    "test/gateway-prepare.test.ts": "22dba1bc5f1d99137b8f49b35792f37c16da412f689c44bb436fd72e267409ea",
     "web/src/app/AppHistoryContent.tsx": "3a91394a8c481e0c8b9b33ed8fc36840d5b5149a765e42701041d5e15864d974",
     "web/src/app/AppInspector.tsx": "07459596f68c06b51ec867bdd87e27c483d56c0a4a6e2b9f7c37acf0d9b31dee",
     "web/src/app/AppSidebar.tsx": "1ac94aa879f4816cc82b9ac7195a4d06d5378ca45f0b1bd05129bda50a0fb099",

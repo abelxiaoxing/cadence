@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
+import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
@@ -117,6 +118,80 @@ it.each([
     }
   },
 );
+
+it("working-copy verification refuses an approval on a restored failing source digest after a real receipt elsewhere", async () => {
+  const ledger = new ReviewLedger();
+  const live = {
+    ...livePhases({ verification: { reviewLedger: ledger } }),
+    abort: new AbortController(),
+    run: { id: randomUUID(), epoch: randomUUID(), steps: [] },
+  } as unknown as Live;
+  const proposal = { digest: "b".repeat(64), plan: plan() } as WorkflowProposal;
+  const { store, runner, verifier } = createWorkflowStack({
+    cwd: "/fixture",
+    root: "/fixture",
+    o: { secrets: () => [] },
+  });
+  store.save = () => {};
+  store.keep = () => true;
+  const records: unknown[] = [];
+  store.write = (_path, value) => {
+    records.push(value);
+    return {} as never;
+  };
+  runner.checks = async () => "passed";
+  const failed = "a".repeat(64);
+  for (const [id, candidate] of [
+    ["a", failed],
+    ["b", "b".repeat(64)],
+  ]) {
+    ledger.recordReview({
+      candidate,
+      approved: false,
+      reviewStep: `r-${id}`,
+      blockers: [
+        {
+          id,
+          source: "AC-1",
+          family: id === "a" ? "new" : "F01",
+          evidence: `${id} fails`,
+          verify: `inspect ${id}`,
+          writes: [],
+        },
+      ],
+      verifiedCases:
+        id === "b" ? [{ ref: "F01/a", evidence: "a is fixed on b" }] : [],
+    });
+    ledger.markRepaired(["F01"]);
+  }
+  verifier.review = async () => ({
+    verdict: "approved",
+    step: { id: "review" } as never,
+    verifiedCases: [
+      {
+        ref: observation.value === failed ? "F01/b" : "F01/a",
+        evidence: "traced current behavior",
+      },
+    ],
+  });
+  const verify = () =>
+    verifier.verificationRound(
+      live,
+      "/fixture",
+      proposal,
+      false,
+      [],
+      {},
+      { previous: "" },
+    );
+  observation.value = failed;
+  await expect(verify()).rejects.toMatchObject({ escalateTo: "replan" });
+  expect(live.run.verification).toBeUndefined();
+  expect(records).toEqual([]);
+  observation.value = "c".repeat(64);
+  await verify();
+  expect(live.run.verification?.source).toBe(observation.value);
+});
 
 it("fail-fast runs fast checks before heavy checks, marks unstarted trailing checks not-run, and still runs waived checks", async () => {
   const ran: string[] = [];

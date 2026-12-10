@@ -13,7 +13,7 @@ import {
 import { createServer, type Server } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { HistoryFiles } from "../src/history/files.ts";
 import { decodeProjectEntry } from "../src/service/contracts/gateway.ts";
 import {
@@ -36,6 +36,7 @@ type OpenProjectHandler = (
 
 const openProjectMock = vi.hoisted(() => ({
   fn: undefined as OpenProjectHandler | undefined,
+  observeStatus: undefined as ((result: Promise<unknown>) => void) | undefined,
 }));
 
 vi.mock("../src/service/maintenance.ts", async (original) => ({
@@ -47,6 +48,11 @@ vi.mock("../src/service/cli.ts", async (original) => {
   const actual = await original<typeof import("../src/service/cli.ts")>();
   return {
     ...actual,
+    serviceStatus: (...args: Parameters<typeof actual.serviceStatus>) => {
+      const result = actual.serviceStatus(...args);
+      openProjectMock.observeStatus?.(result);
+      return result;
+    },
     openProjectDirectory: (
       workspace: string,
       stateHome: string,
@@ -67,6 +73,7 @@ vi.mock("../src/service/cli.ts", async (original) => {
 
 afterEach(() => {
   openProjectMock.fn = undefined;
+  openProjectMock.observeStatus = undefined;
 });
 
 /** The package's fixed public closure plus exactly 20 KaTeX faces. The
@@ -615,8 +622,8 @@ it("4B: prepares distinct projects concurrently up to 4 without cross-project bl
   }
 });
 
-it("4B: gateway stop rejects queued same-project waiters pre-admission with effect: none while settling in-flight work", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gateway-stop-queue-"));
+async function heldPreparation(prefix: string, ownerWhileHeld = false) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
   const stateHome = join(dir, "state"),
     agentDir = join(dir, "agent"),
     projectDir = join(dir, "project");
@@ -624,12 +631,13 @@ it("4B: gateway stop rejects queued same-project waiters pre-admission with effe
     mkdirSync(p, { mode: 0o700 });
   const owners: FakeOwner[] = [];
   const gate = deferred();
-  const started = deferred();
+  let calls = 0;
   openProjectMock.fn = async (workspace, sh) => {
-    started.resolve();
-    await gate.promise;
+    calls++;
+    if (!ownerWhileHeld) await gate.promise;
     const owner = await startFakeOwner(workspace, sh);
     owners.push(owner);
+    if (ownerWhileHeld) await gate.promise;
     return { path: owner.c.store.root, link: `${owner.endpoint}/?token=ok` };
   };
   const { gateway, post, select } = await startGateway(
@@ -637,45 +645,91 @@ it("4B: gateway stop rejects queued same-project waiters pre-admission with effe
     stateHome,
     agentDir,
   );
-  try {
-    const project = await select(projectDir);
-    const first = post("prepare-send", {
-      projectId: project.id,
-      commandId: randomUUID(),
-    });
-    await started.promise;
-
-    const queuedId = randomUUID();
-    const queued = post("prepare-send", {
-      projectId: project.id,
-      commandId: queuedId,
-    });
-    // Give the queued request a tick to enter the per-project queue.
-    await new Promise((r) => setTimeout(r, 30));
-
-    // Stop gateway while first is in-flight and queued is waiting.
+  const requests: ReturnType<typeof post>[] = [];
+  onTestFinished(async () => {
+    gate.resolve();
     gateway.stop();
-    const queuedRes = await queued;
-    expect(queuedRes.status).toBe(400);
-    expect(JSON.parse(queuedRes.text)).toMatchObject({
-      kind: "error",
-      error: { code: "quarantine", effect: "none" },
-    });
-    expect(existsSync(gateway.store.path(`commands/${queuedId}.json`))).toBe(
-      false,
+    try {
+      await Promise.allSettled(requests);
+      await vi.waitFor(() =>
+        expect(gateway.store.inspect().status).toBe("stopped"),
+      );
+    } finally {
+      for (const o of owners) await o.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  const project = await select(projectDir);
+  const prepare = (commandId: string) => {
+    const result = post("prepare-send", { projectId: project.id, commandId });
+    requests.push(result);
+    return result;
+  };
+  const premature = (reply: Awaited<ReturnType<typeof post>>): never => {
+    throw new Error(
+      `prepare settled before the slot barrier: ${reply.status} ${reply.text}`,
     );
+  };
+  const first = prepare(randomUUID());
+  await Promise.race([
+    vi.waitFor(() => {
+      expect(calls).toBe(1);
+      if (ownerWhileHeld) expect(owners).toHaveLength(1);
+    }),
+    first.then(premature),
+  ]);
+  const queueSecond = async () => {
+    const observed = deferred<unknown>();
+    let samples = 0;
+    openProjectMock.observeStatus = (result) => {
+      samples++;
+      observed.resolve(result);
+    };
+    const id = randomUUID();
+    const intent = gateway.store.path(`commands/${id}.json`);
+    const reply = prepare(id);
+    try {
+      await Promise.race([
+        observed.promise.then(async (status) => {
+          expect(status).toMatchObject({
+            status: ownerWhileHeld ? "alive" : "absent",
+          });
+          // After the real status returns, pre-slot checks only read uncontended
+          // local files. Let their continuations reach acquireProjectSlot.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }),
+        reply.then(premature),
+      ]);
+      expect(samples).toBe(1); // No in-slot status read while the first holds it.
+      expect(calls).toBe(1);
+      expect(existsSync(intent)).toBe(false);
+      return { reply, intent };
+    } finally {
+      openProjectMock.observeStatus = undefined;
+    }
+  };
+  return { gateway, owners, first, queueSecond, gate, calls: () => calls };
+}
 
-    // In-flight preparation still settles cleanly before stop finishes.
-    gate.resolve();
-    await first;
-    await vi.waitFor(() =>
-      expect(gateway.store.inspect().status).toBe("stopped"),
-    );
-  } finally {
-    gate.resolve();
-    for (const o of owners) await o.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
+it("4B: gateway stop rejects queued same-project waiters pre-admission with effect: none while settling in-flight work", async () => {
+  const { gateway, first, queueSecond, gate } = await heldPreparation(
+    "gateway-stop-queue-",
+  );
+  const queued = await queueSecond();
+  gateway.stop();
+  const queuedRes = await queued.reply;
+  expect(queuedRes.status).toBe(400);
+  expect(JSON.parse(queuedRes.text)).toMatchObject({
+    kind: "error",
+    error: { code: "quarantine", effect: "none" },
+  });
+  expect(existsSync(queued.intent)).toBe(false);
+
+  gate.resolve();
+  await first;
+  await vi.waitFor(() =>
+    expect(gateway.store.inspect().status).toBe("stopped"),
+  );
 });
 
 it("Stop joins a stopping owner to its confirmed stop without re-issuing Stop", async () => {
@@ -762,119 +816,37 @@ it("Stop tolerates a transient live registry.lock while joining an alive owner",
 });
 
 it("prepare re-observes the slot and reuses a warm owner launched while queued", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gateway-prep-warm-"));
-  const stateHome = join(dir, "state"),
-    agentDir = join(dir, "agent"),
-    projectDir = join(dir, "project");
-  for (const p of [stateHome, agentDir, projectDir])
-    mkdirSync(p, { mode: 0o700 });
-  const owners: FakeOwner[] = [];
-  let calls = 0;
-  const gate = deferred();
-  openProjectMock.fn = async (workspace, sh) => {
-    calls++;
-    await gate.promise;
-    const owner = await startFakeOwner(workspace, sh);
-    owners.push(owner);
-    return { path: owner.c.store.root, link: `${owner.endpoint}/?token=ok` };
-  };
-  const { gateway, post, select } = await startGateway(
-    dir,
-    stateHome,
-    agentDir,
-  );
-  try {
-    const project = await select(projectDir);
-    // First request holds the slot (openProjectMock.fn is gated).
-    const first = post("prepare-send", {
-      projectId: project.id,
-      commandId: randomUUID(),
-    });
-    await vi.waitFor(() => expect(calls).toBe(1));
-    // Second request on the same project is queued pre-admission.
-    const second = post("prepare-send", {
-      projectId: project.id,
-      commandId: randomUUID(),
-    });
-    await new Promise((r) => setTimeout(r, 30));
-    // Release the gate; the first request completes (warm owner alive + associated).
-    gate.resolve();
-    const [res1, res2] = await Promise.all([first, second]);
-    expect(res1.status, res1.text).toBe(200);
-    expect(res2.status, res2.text).toBe(200);
-    // The second request reused the warm owner (no second openProjectDirectory).
-    expect(calls).toBe(1);
-    expect(JSON.parse(res2.text)).toEqual(JSON.parse(res1.text));
-  } finally {
-    gate.resolve();
-    for (const o of owners) await o.close();
-    gateway.stop();
-    await vi.waitFor(() =>
-      expect(gateway.store.inspect().status).toBe("stopped"),
-    );
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const { first, queueSecond, gate, calls } =
+    await heldPreparation("gateway-prep-warm-");
+  const second = await queueSecond();
+  gate.resolve();
+  const [res1, res2] = await Promise.all([first, second.reply]);
+  expect(res1.status, res1.text).toBe(200);
+  expect(res2.status, res2.text).toBe(200);
+  expect(calls()).toBe(1);
+  expect(JSON.parse(res2.text)).toEqual(JSON.parse(res1.text));
+  expect(existsSync(second.intent)).toBe(false);
 });
 
 it("prepare re-observes the slot and honours CADENCE_AUTOSTART=0 when the owner stops while queued", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gateway-prep-autostart-"));
-  const stateHome = join(dir, "state"),
-    agentDir = join(dir, "agent"),
-    projectDir = join(dir, "project");
-  for (const p of [stateHome, agentDir, projectDir])
-    mkdirSync(p, { mode: 0o700 });
-  const owners: FakeOwner[] = [];
-  let calls = 0;
-  const gate = deferred();
-  openProjectMock.fn = async (workspace, sh) => {
-    calls++;
-    const owner = await startFakeOwner(workspace, sh);
-    owners.push(owner);
-    await gate.promise; // Hold after launching the owner.
-    return { path: owner.c.store.root, link: `${owner.endpoint}/?token=ok` };
-  };
-  const { gateway, post, select } = await startGateway(
-    dir,
-    stateHome,
-    agentDir,
+  const { first, queueSecond, owners, gate, calls } = await heldPreparation(
+    "gateway-prep-autostart-",
+    true,
   );
-  try {
-    const project = await select(projectDir);
-    // Holding request launches the owner and holds the slot (no autostart gate yet).
-    const first = post("prepare-send", {
-      projectId: project.id,
-      commandId: randomUUID(),
-    });
-    await vi.waitFor(() => expect(owners.length).toBe(1));
-    // Now enable the autostart gate (the owner is already alive).
-    process.env.CADENCE_AUTOSTART = "0";
-    // Second request: pre-slot sees the owner alive (allowed), queued.
-    const second = post("prepare-send", {
-      projectId: project.id,
-      commandId: randomUUID(),
-    });
-    await new Promise((r) => setTimeout(r, 30));
-    // Stop the owner while the second request is waiting.
-    for (const o of owners) await o.close();
-    // Release the gate; the first request completes (releasing the slot).
-    gate.resolve();
-    await first;
-    const res2 = await second;
-    expect(res2.status).toBe(400);
-    expect(JSON.parse(res2.text)).toMatchObject({
-      kind: "error",
-      error: { code: "unsupported-context", effect: "none" },
-    });
-    // No second launch.
-    expect(calls).toBe(1);
-  } finally {
-    gate.resolve();
-    for (const o of owners) await o.close();
-    delete process.env.CADENCE_AUTOSTART;
-    gateway.stop();
-    await vi.waitFor(() =>
-      expect(gateway.store.inspect().status).toBe("stopped"),
-    );
-    rmSync(dir, { recursive: true, force: true });
-  }
+  vi.stubEnv("CADENCE_AUTOSTART", "0");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const second = await queueSecond();
+  await owners[0].close();
+  gate.resolve();
+  await first;
+  const res2 = await second.reply;
+  expect(res2.status).toBe(400);
+  expect(JSON.parse(res2.text)).toMatchObject({
+    kind: "error",
+    error: { code: "unsupported-context", effect: "none" },
+  });
+  expect(calls()).toBe(1);
+  expect(existsSync(second.intent)).toBe(false);
 });

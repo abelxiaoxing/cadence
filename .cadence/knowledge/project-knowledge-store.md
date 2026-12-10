@@ -47,11 +47,14 @@ Source: this delivery, workflow research and contract tests.
 
 Kind: contract
 
-Why: After Stage 5 review, a new store, changed anchors, lint findings, named documents, lessons, revisions, deviations, idle routes or periodic rotation can trigger shell-free curation in the stable worktree.
-With a clean existing store and no signal, `learn` skips the worker.
-Only a confirmed not-ignored result admits managed edits for local delivery; edits must leave no blocking lint findings.
-Zero edits reuse exact `C0` check evidence.
+Why: Isolated V5 delivery checks C0 before `learn`; independent final review follows it.
+A new store, affected anchors, lint findings, named documents, lessons, revisions, deviations, idle routes or due rotation can trigger shell-free curation in the stable worktree.
+With no signal, `learn` skips the worker.
+Local delivery admits managed edits only if Git confirms the store is not ignored; edits must leave no blocking lint findings.
+Zero edits allow reuse of checks, not approval, for the same base, candidate, clean tree, revision, scope and checked source digest.
+Only untouched managed knowledge paths may join the scope.
+Knowledge edits or replay require fresh checks.
 
-Anchors: `src/service/workflows/knowledge.ts#learn`, `src/service/workflows/knowledge.ts#storeDeliverable`
+Anchors: `src/service/workflows/knowledge.ts#storeDeliverable`, `src/service/workflows/verifier.ts#verificationRound`, `test/workflow-delivery-runtime.test.ts#zero-edit shell-free learn()`
 
 Source: `test/workflow-knowledge.test.ts`, `test/workflow-evidence-handoff.test.ts`.

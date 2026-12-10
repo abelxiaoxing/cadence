@@ -107,7 +107,19 @@ it("only the first clear in-scope review goes straight to repair (using full can
   });
   expect(f.ports.execute).toHaveBeenCalledTimes(1);
   expect(f.records.map((r) => r.decision.level)).toEqual(["repair", "replan"]);
-  expect(f.records[0].decision.work[0].instructions).toContain(issue.verify);
+  // Dynamic cases are attached at dispatch, not squeezed into the bounded decision.
+  expect(f.records[0].decision.work[0].instructions).not.toContain(
+    issue.verify,
+  );
+  expect(f.records[0].decision.work[0].instructions).toContain(
+    "state the shared rule",
+  );
+  expect(f.records[0].decision.work[0].instructions).toContain(
+    "adjacent or reverse input",
+  );
+  expect(f.records[0].decision.work[0].instructions).toContain(
+    "mark it unverified",
+  );
   expect(f.records[0].decision.work[0].instructions).toContain("src/view.ts");
   // issue.writes is a location hint, not a write ceiling: repair gets full candidate scope.
   expect(f.records[0].decision.work[0].writes).toEqual(candidateScope);
@@ -1140,16 +1152,21 @@ it("an explicit replan to widen scope is not an architectural attempt unless the
       onRepairBatchComplete: batch,
     });
     let runs = 0;
+    const failure = new AttemptFailure(
+      "Review rejected",
+      ["review-1"],
+      "review:F01",
+      floor,
+    );
     await f.controller.verify("verification", async () => {
-      if (++runs === 1)
-        throw new AttemptFailure(
-          "Review rejected",
-          ["review-1"],
-          "review:F01",
-          floor,
-        );
+      if (++runs === 1) throw failure;
     });
-    expect(batch).toHaveBeenCalledExactlyOnceWith("replan", floor === "replan");
+    expect(batch).toHaveBeenCalledExactlyOnceWith(
+      "replan",
+      floor === "replan",
+      failure,
+      1,
+    );
   }
 });
 

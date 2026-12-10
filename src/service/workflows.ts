@@ -270,7 +270,9 @@ export class Workflows {
       this.store.readCheckTimings(),
       live.verification.checkDurations,
     );
-    if (preReviewDecision.run) {
+    // The isolated delivery coordinates its checkpoint pre-review with C0 so
+    // a pending source recheck and an owed pre-review can share one dispatch.
+    if (!git && preReviewDecision.run) {
       await this.verifier.verifyAndRepair(live, integration, p, git, [], {
         tiers: ["fast"],
         preReview: true,
@@ -291,7 +293,12 @@ export class Workflows {
     // Stage 5 (optimistic): seal single-parent C0 on the target branch's
     // current head and run all declared checks (including heavy) before
     // learn() and before this run takes its turn to land.
-    await this.verifier.sealAndCheckC0(live, integration, p);
+    await this.verifier.sealAndCheckC0(
+      live,
+      integration,
+      p,
+      preReviewDecision.run,
+    );
     // Stage 6: shell-free knowledge curation after behavior stabilizes.
     // Zero-edit learn() reuses exact C0 heavy evidence; edits seal C1 and re-verify.
     await this.knowledge.learn(live, integration, p, this.verifier);

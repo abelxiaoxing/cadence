@@ -996,6 +996,12 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
                   "Value is now 2 and unchanged.ts blob stayed identical",
                 blockingIssues: [],
                 closedFamilies: ["F01"],
+                verifiedCases: [
+                  {
+                    ref: "F01/wrong-value",
+                    evidence: "src/a.ts now exports the number 2",
+                  },
+                ],
               });
       } else {
         throw new Error(`Unexpected worker kind: ${k}`);
@@ -1057,6 +1063,15 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
     );
     expect(repairPrompts[1].prompt).toContain(
       "src/a.ts exports 1 instead of 2",
+    );
+
+    expect(repairPrompts[1].prompt).toContain(
+      "Source AC-1\n- F01/wrong-value [this review; first ",
+    );
+    expect(repairPrompts[1].prompt).toContain("Close: src/a.ts must export 2");
+    expect(repairPrompts[1].prompt).toContain("do not authorize commands");
+    expect(repairPrompts[0].prompt).not.toContain(
+      "Open review cases by acceptance source",
     );
 
     // Review R2 still sees VALID LOCATOR for unchanged.ts while changed a.ts is flagged RECHECK REQUIRED!

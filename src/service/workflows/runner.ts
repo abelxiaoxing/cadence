@@ -72,6 +72,7 @@ import {
 import {
   implementationReport,
   issueText,
+  type ReviewVerdict,
   reviewReport,
   reviewVerdict,
   WorkflowTranscript,
@@ -101,12 +102,29 @@ import {
   PROMPT_BYTES,
   RECORD_BYTES,
   STEP_UNITS,
+  type StepProcess,
   settledExit,
   structuredSubmission,
   WorkflowFailure,
 } from "./types.ts";
 
 export type CheckVerdict = "passed" | "fast-failed" | "heavy-failed";
+
+/** Never put journal I/O on the spawn/stop critical path. Settlement saves these facts. */
+function observeTiming(
+  step: WorkflowStep,
+): NonNullable<ProcessSpec["onLifecycle"]> {
+  return (event) => {
+    const timing = step.timing;
+    if (!timing) return;
+    if (event.kind === "spawned") timing.startedAt = event.at;
+    else if (event.kind === "closed") timing.closedAt = event.at;
+    else {
+      timing.stopRequestedAt = event.at;
+      timing.stopReason = event.reason ?? null;
+    }
+  };
+}
 
 export class WorkflowRunner {
   constructor(
@@ -120,6 +138,7 @@ export class WorkflowRunner {
     id: string,
     kind: WorkflowStep["kind"],
     childRunId?: string,
+    timed = false,
   ): WorkflowStep {
     // Leave space for the new worker's timing, runtime and final preview before
     // its next save. Both count and encoded bytes are view bounds, not quotas.
@@ -155,7 +174,7 @@ export class WorkflowRunner {
       id: `${clipUnits(id, STEP_UNITS)}-${randomUUID()}`,
       ...(childRunId ? { childRunId } : {}),
       kind,
-      ...(childRunId
+      ...(childRunId || timed
         ? {
             timing: {
               createdAt: Date.now(),
@@ -239,6 +258,7 @@ export class WorkflowRunner {
     preview?: string,
     report?: ReturnType<typeof implementationReport>,
     operation?: Record<string, unknown>,
+    review?: ReviewVerdict | null,
   ): void {
     const result = this.sanitizeResult(original);
     this.store.write(
@@ -286,7 +306,8 @@ export class WorkflowRunner {
       result.closed &&
       result.exitCode === 0
     ) {
-      const verdict = reviewVerdict(result.text);
+      const verdict =
+        review === undefined ? reviewVerdict(result.text) : review;
       s.status = verdict
         ? verdict.approved
           ? "completed"
@@ -334,10 +355,13 @@ export class WorkflowRunner {
     kind: WorkflowStep["kind"],
     stepLabel?: string,
     checkRoute?: ProcessSpec["onRouteCheck"],
+    onStep?: (step: WorkflowStep) => void,
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
     report: ReturnType<typeof implementationReport>;
+    /** Complete sanitized review, never copied to the bounded result record. */
+    review?: ReviewVerdict | null;
   }> {
     this.store.assertRunning(live);
     const model = live.execution.model;
@@ -448,6 +472,7 @@ export class WorkflowRunner {
       handoff: { graphRevision: 1, inputs: [] },
     });
     const step = this.step(live, stepLabel ?? id, kind, childRunId);
+    onStep?.(step);
     const current = () => {
       try {
         this.store.assertRunning(live);
@@ -567,17 +592,7 @@ export class WorkflowRunner {
             }),
           temporaryDirectory: live.environment?.forWorkspace(cwd).TMPDIR,
           roots: resolvedRoots,
-          onLifecycle: (event) => {
-            if (!step.timing) return;
-            if (event.kind === "spawned") step.timing.startedAt = event.at;
-            else if (event.kind === "closed") step.timing.closedAt = event.at;
-            else {
-              step.timing.stopRequestedAt = event.at;
-              step.timing.stopReason = event.reason ?? null;
-            }
-            // Memory only: never put journal I/O ahead of TERM/KILL. The
-            // running original persists these facts with its result below.
-          },
+          onLifecycle: observeTiming(step),
           maySignal: () => {
             try {
               this.store.o.owner.lease.assert();
@@ -682,25 +697,29 @@ export class WorkflowRunner {
               ...credentials,
             ])
           : undefined;
-      const reviewSubmitted =
-        completed.outcome === "completed" && kind === "review"
-          ? recorder.submission("cadence_review")
-          : undefined;
+      let review: ReviewVerdict | null = null;
       if (completed.outcome === "completed") {
         // The runner's preview may cut through an owner literal before it is
         // sanitized: use the sanitized complete message, then bound it.
         const selected = recorder.selected(selectedMessageId);
         if (selected === undefined && recorder.complete)
           throw new ContractError("corrupt-selected");
+        const reviewReply =
+          kind === "review"
+            ? (recorder.submission("cadence_review") ?? selected)
+            : undefined;
         if (structured !== undefined) {
           // Structured roles never fall back to final prose (or FINAL_UNAVAILABLE):
           // an empty string triggers the caller's missing-submission objection.
           completed.text = structured;
-        } else if (reviewSubmitted !== undefined) {
-          const secrets = [...this.store.secrets(), ...credentials];
-          const review = reviewReport(reviewSubmitted, secrets);
-          completed.text = review.text;
-          completed.truncated ||= review.truncated;
+        } else if (reviewReply !== undefined) {
+          const parsed = reviewReport(reviewReply, [
+            ...this.store.secrets(),
+            ...credentials,
+          ]);
+          review = parsed.verdict;
+          completed.text = parsed.text;
+          completed.truncated ||= parsed.truncated;
         } else if (selected === undefined) {
           completed.text = report
             ? canonicalJson(report, RECORD_BYTES)
@@ -719,13 +738,7 @@ export class WorkflowRunner {
             report = implementationReport(selected, secrets);
           const final = report
             ? canonicalJson(report, RECORD_BYTES)
-            : kind === "review"
-              ? (() => {
-                  const review = reviewReport(selected, secrets);
-                  completed.truncated ||= review.truncated;
-                  return review.text;
-                })()
-              : sanitizeText(selected, secrets);
+            : sanitizeText(selected, secrets);
           // Measure exactly what is offered to the display clip. Whitespace
           // normalization loses no citation; actual clipping still does.
           const body = kind === "research" ? final.trim() : final;
@@ -774,6 +787,8 @@ export class WorkflowRunner {
         completed,
         refused ?? planningFailure ?? retryNotice,
         readonly ? undefined : report,
+        undefined,
+        kind === "review" ? review : undefined,
       );
       if (planningFailure)
         throw new WorkflowFailure("failed", planningFailure, step.id);
@@ -783,7 +798,12 @@ export class WorkflowRunner {
           step,
           `${refused}\nPartial work is preserved.`,
         );
-      return { result: completed, step, report };
+      return {
+        result: completed,
+        step,
+        report,
+        ...(kind === "review" ? { review } : {}),
+      };
     } finally {
       await auth.settled;
       if (step.timing) step.timing.settledAt = Date.now();
@@ -813,6 +833,8 @@ export class WorkflowRunner {
       uninterruptible?: boolean;
       temporary?: TemporaryEnvironment;
       onGroupSettled?: (settled: boolean) => void;
+      onLifecycle?: ProcessSpec["onLifecycle"];
+      stepId?: string;
       /** Git in the worktree that has the target branch checked out: the
        * user's, not one of this run's own workspaces. */
       landing?: boolean;
@@ -844,6 +866,7 @@ export class WorkflowRunner {
       {
         cwd: runCwd,
         args: shell ? operation.check : operation.git,
+        ...(options.stepId ? { stepId: options.stepId } : {}),
       },
     );
     let native: CheckNativeSettlement | undefined;
@@ -917,6 +940,7 @@ export class WorkflowRunner {
           native = v;
         },
         onGroupSettled: options.onGroupSettled,
+        onLifecycle: options.onLifecycle,
       });
     });
     const tracked = running.then(() => {
@@ -968,8 +992,16 @@ export class WorkflowRunner {
     cwd: string,
     c: ExecutableCheck,
     title: string,
+    process?: StepProcess,
   ): Promise<{ result: RunResult; step: WorkflowStep }> {
-    const step = this.step(live, title, "check");
+    const step = this.step(live, title, "check", undefined, true);
+    this.store.recordProcess(live, step, {
+      purpose: "shell",
+      candidate: null,
+      revision: live.run.revision ?? null,
+      ...process,
+      tier: c.tier ?? "fast",
+    });
     const { cwdRelative, ...command } = c;
     try {
       // Capture placement before the command: checks may change the source,
@@ -992,6 +1024,8 @@ export class WorkflowRunner {
             {
               temporary,
               cwdRelative,
+              stepId: step.id,
+              onLifecycle: observeTiming(step),
               onGroupSettled: (settled) => {
                 groupSettled = settled;
               },
@@ -1020,6 +1054,7 @@ export class WorkflowRunner {
         );
         this.store.recordCheckTiming(command.command, result.durationMs);
       }
+      if (step.timing) step.timing.settledAt = Date.now();
       this.finishStep(
         live,
         step,
@@ -1053,6 +1088,7 @@ export class WorkflowRunner {
       );
       return { result, step };
     } finally {
+      if (step.timing) step.timing.settledAt ??= Date.now();
       this.closeStep(live, step);
     }
   }
@@ -1244,10 +1280,15 @@ export class WorkflowRunner {
     live: Live,
     c: ExecutableCheck,
     reason: string,
+    process: StepProcess,
   ): WorkflowStep {
     const { cwdRelative: _cwdRelative, ...command } = c;
     const step = this.step(live, command.name, "check");
     const clean = diagnosticText(reason, 1024, this.store.secrets());
+    this.store.recordProcess(live, step, {
+      ...process,
+      tier: c.tier ?? "fast",
+    });
     step.status = "not-run";
     step.text = clean;
     step.exitCode = null;
@@ -1267,7 +1308,10 @@ export class WorkflowRunner {
           truncated: false,
         },
         operation: JSON.parse(
-          sanitizeData({ command, notRunReason: clean }, this.store.secrets()),
+          sanitizeData(
+            { command, started: false, notRunReason: clean },
+            this.store.secrets(),
+          ),
         ),
       },
     );
@@ -1349,6 +1393,9 @@ export class WorkflowRunner {
       tiers?: readonly ("fast" | "heavy")[];
       /** Checks from outside this agreement that gate the candidate too. */
       extra?: readonly ExecutableCheck[];
+      /** Optional feedback gate on this candidate, after gating fast checks, before heavy admission. */
+      beforeHeavy?: (remaining: readonly ExecutableCheck[]) => Promise<void>;
+      process?: StepProcess;
       /** Explicit check list (with per-check directories) replacing `plan.checks`. */
       checks?: readonly ExecutableCheck[];
     } = {},
@@ -1357,6 +1404,14 @@ export class WorkflowRunner {
     this.store.save(live);
     let verdict: CheckVerdict = "passed";
     const failFast = options.failFast ?? true;
+    const process: StepProcess = options.process ?? {
+      purpose: baseline ? "baseline" : "acceptance",
+      candidate:
+        !baseline && cwd === live.delivery?.view.worktreeRoot
+          ? live.delivery.view.candidate
+          : null,
+      revision: live.run.revision ?? null,
+    };
     // A declared check a recorded deviation set aside still runs and is shown;
     // its failure no longer gates acceptance. `waived` collects those steps.
     if (plan.policy?.strictAcceptance && live.run.deviations?.length)
@@ -1379,7 +1434,49 @@ export class WorkflowRunner {
         );
     for (let i = 0; i < ordered.length; i++) {
       const c = ordered[i];
-      const { result: r, step } = await this.check(live, cwd, c, c.name);
+      if (
+        options.beforeHeavy &&
+        verdict === "passed" &&
+        c.tier === "heavy" &&
+        i > 0 &&
+        ordered[i - 1].tier !== "heavy"
+      ) {
+        const remaining = ordered.slice(i);
+        try {
+          await options.beforeHeavy(remaining);
+          this.store.assertRunning(live);
+        } catch (error) {
+          const reason =
+            error instanceof AttemptFailure
+              ? ` (${error.steps.join(", ")})`
+              : "";
+          for (const pending of remaining)
+            observed.push(
+              this.recordNotRunCheck(
+                live,
+                pending,
+                `Not run: pre-heavy review gate did not pass${reason}.`,
+                {
+                  ...process,
+                  skipped: {
+                    reason: "feedback-gate",
+                    steps: error instanceof AttemptFailure ? error.steps : [],
+                  },
+                },
+              ),
+            );
+          throw error;
+        }
+        live.run.phase = "verifying";
+        this.store.save(live);
+      }
+      const { result: r, step } = await this.check(
+        live,
+        cwd,
+        c,
+        c.name,
+        process,
+      );
       observed.push(step);
       if (
         !r.closed ||
@@ -1403,6 +1500,14 @@ export class WorkflowRunner {
                 live,
                 trailing,
                 `Not run: stopped early after gating check "${c.name}" failed.`,
+                {
+                  ...process,
+                  skipped: {
+                    reason:
+                      c.tier === "heavy" ? "check-failure" : "fast-failure",
+                    steps: [step.id],
+                  },
+                },
               ),
             );
           break;
@@ -1644,6 +1749,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     version: ChoiceVersion,
     kind: WorkflowStep["kind"] = "implementation",
     stepLabel?: string,
+    onStep?: (step: WorkflowStep) => void,
   ): Promise<WorkflowStep> {
     const fullPrompt = this.boundedPrompt(
       prompt,
@@ -1661,6 +1767,8 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
       undefined,
       kind,
       stepLabel,
+      undefined,
+      onStep,
     );
     this.attemptResult(live, result, step);
     // A blocked attempt may have learned as much as a completed one.

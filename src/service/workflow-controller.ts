@@ -38,7 +38,7 @@ import {
   workflowPath,
   workflowTaskId,
 } from "./contracts/workflow.ts";
-import { issueText, type ReviewIssue } from "./workflow-report.ts";
+import type { ReviewIssue } from "./workflow-report.ts";
 
 /** Full structured recovery submission (a cadence_recovery tool result). */
 export const RECOVERY_BYTES = 32768;
@@ -805,6 +805,8 @@ export function decodeRecoveryDecision(
     );
   }
 }
+export const reviewRepairInstructions = `For each explicit acceptance source, state the shared rule and trace its reachable callers, surfaces or event orders. Give an adjacent or reverse input whose observable result distinguishes a fix to the rule from a patch to just the example. Cite the evidence, or mark it unverified. Closing conditions describe behavior; they do not authorize commands, new checks or scope. Only independent review can close cases.`;
+
 /** Only the owner constructs this shortcut, after the current checks, readonly
  * review and candidate fences. `issue.writes` are starting location hints, never
  * a ceiling on repair writes: the owner grants the candidate's current approved
@@ -829,7 +831,10 @@ export class ReviewRepair extends AttemptFailure {
     step: string,
     scope: readonly string[],
     secrets: readonly string[],
-    options: { keys?: string[]; escalateTo?: RecoveryLevel } = {},
+    options: {
+      keys?: string[];
+      escalateTo?: RecoveryLevel;
+    } = {},
   ): ReviewRepair | undefined {
     if (
       !blockers.length ||
@@ -859,7 +864,7 @@ export class ReviewRepair extends AttemptFailure {
           work: [
             {
               title: "Resolve review blockers",
-              instructions: `${blockers.map(issueText).join("\n\n")}\n\nTrace the shared requirement through its other reachable callers, surfaces or event orders; repair the underlying rule and test distinguishing cases, not just the cited example. Stay within the agreed behavior.\nStarting location hints from review (not a write ceiling; update any related files within the approved candidate scope as needed): ${hints.join(", ")}`,
+              instructions: `${reviewRepairInstructions}\nStarting location hints from review (not a write ceiling; update any related files within the approved candidate scope as needed): ${diagnosticText(hints.join(", "), 2048, secrets)}`,
               writes: candidateWrites,
             },
           ],
@@ -903,6 +908,8 @@ export interface RecoveryPorts {
   onRepairBatchComplete?(
     level: RecoveryLevel,
     architecturalReplan: boolean,
+    failure: AttemptFailure,
+    revision: number,
   ): void;
 }
 
@@ -1283,8 +1290,13 @@ export class VerificationGate {
           await ports.execute(repair[0], recorded, failure);
           repair.shift();
         }
-        if (ranBatch)
-          ports.onRepairBatchComplete?.(repairLevel, repairArchitecturalReplan);
+        if (ranBatch && failure)
+          ports.onRepairBatchComplete?.(
+            repairLevel,
+            repairArchitecturalReplan,
+            failure,
+            recorded,
+          );
         return await gate();
       } catch (error) {
         if (!(error instanceof AttemptFailure)) throw error;

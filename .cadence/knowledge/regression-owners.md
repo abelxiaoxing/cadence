@@ -4,10 +4,17 @@
 
 ### Workflow V5 planning, links, delivery and review
 
-V5 two-stage planning, auto-discovered `node_modules` links, worktree isolation, parallel execution, evidence-led recovery, acceptance deviations and Stage 5 Agent review ledgers are owned by the workflow test suites.
-Run directly affected files while iterating before `bun run verify`.
+Kind: practice
 
-Anchors: `test/workflow-v5-planning.test.ts`, `test/workflow-links.test.ts`, `test/workflow-delivery-runtime.test.ts`, `test/workflow-review-ledger.test.ts`, `test/workflow-recovery-regressions.test.ts`, `test/task-worktree.test.ts`, `test/workflow-landing.test.ts`, `test/workflow-derived.test.ts`, `test/merge-queue.test.ts`, `test/merge-queue-delivery.test.ts`, `test/workflow-backup-expiry.test.ts`, `test/workflow-contract.test.ts`, `test/workflow-controller.test.ts`
+Why: `renderDelivery` reviews the sealed candidate's default and per-surface overrides.
+Compare heavy launches on identical bad bytes with and without slow-gate history.
+After fast fails, trace the recheck through check-only repair to the candidate that passes fast.
+The 32-source fixture checks the repair prompt and combined-tip receipt, not the preview.
+Use ledger for omitted or reopened cases, worker-structure for display versus trusted receipts, and delivery-runtime for C0 reuse through landing.
+
+Anchors: `test/workflow-delivery-runtime.test.ts#renderDelivery`, `test/workflow-review-ledger.test.ts#all prior cases need independent closure`, `test/worker-structure.test.mjs#cadence_review carries independent case closure evidence`, `test/workflow-v5-planning.test.ts`, `test/workflow-links.test.ts`, `test/merge-queue-delivery.test.ts`
+
+Source: this delivery
 
 ### Gateway, owner lifetimes, self-heal and maintenance
 

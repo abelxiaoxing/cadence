@@ -37,7 +37,7 @@ const settled = {
   truncated: false,
   signal: null,
 };
-function fixture() {
+function fixture(reviewReply?: () => object) {
   const cwd = mkdtempSync(join(tmpdir(), "workflow-revision-"));
   const definition = plan();
   definition.checks = [
@@ -97,7 +97,8 @@ function fixture() {
   ) => {
     prompts.push(prompt);
     const step = runner.step(live, name, kind);
-    const reply = replies.shift();
+    const reply =
+      kind === "review" && reviewReply ? reviewReply() : replies.shift();
     const result = {
       ...settled,
       outcome: "completed" as const,
@@ -372,30 +373,42 @@ it("a deviation is recorded on the run, shown to later workers and the review, a
 });
 
 it("hands complete review conditions directly to a focused repair and accepts only the next full round", async () => {
-  const { runner, verifier, live, proposal, replies, prompts, cwd } = fixture();
-  runner.check = async (_l, _cwd, c) => {
-    const step = runner.step(live, c.name, "check");
-    const ok = { ...settled, outcome: "completed" as const };
-    runner.finishStep(live, step, ok);
-    return { step, result: ok };
-  };
   const issue = {
     id: "reading-position",
     evidence: "已核对候选。".repeat(50),
     verify: "two polls preserve scroll offset",
     writes: ["a.txt"],
   };
-  replies.push(
-    { approved: false, summary: "one gap", blockingIssues: [issue] },
-    { approved: true, summary: "fixed", blockingIssues: [] },
-  );
+  tree.files.set("a.txt", "48 -> 48 -> 0");
+  const { runner, verifier, live, proposal, prompts, cwd } = fixture(() => {
+    const offsets = tree.files.get("a.txt");
+    if (offsets !== "48 -> 48 -> 48")
+      return { approved: false, summary: "one gap", blockingIssues: [issue] };
+    return {
+      approved: true,
+      summary: "fixed",
+      blockingIssues: [],
+      verifiedCases: [
+        {
+          ref: "F01/reading-position",
+          evidence: `a.txt scroll offset (initial -> poll 1 -> poll 2): ${offsets}`,
+        },
+      ],
+    };
+  });
+  runner.check = async (_l, _cwd, c) => {
+    const step = runner.step(live, c.name, "check");
+    const ok = { ...settled, outcome: "completed" as const };
+    runner.finishStep(live, step, ok);
+    return { step, result: ok };
+  };
   const editSpy = vi.fn(async (_l, _c, _p, _id, prompt, writes) => {
     expect(prompt).toContain(issue.evidence);
     expect(prompt).toContain(issue.verify);
     expect(prompt).toContain("a.txt");
     // V4 ReviewRepair grants full candidate write scope (issue.writes are location hints).
     expect(writes).toEqual(["a.txt", "b.txt"]);
-    tree.files.set("a.txt", "changed");
+    tree.files.set("a.txt", "48 -> 48 -> 48");
     return { id: "repair" } as never;
   });
   verifier.editAttempt = editSpy;

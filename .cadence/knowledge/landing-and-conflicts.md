@@ -58,9 +58,10 @@ Source: this delivery, 2026-11-24
 Kind: contract
 
 Why: `settleMerge` hands marked text files to a worker through `ConflictRepair`, whose first answer needs no diagnosis, and paths no marker settles (deleted on one side, links, submodules) to a decision; a file is staged only when every labelled line Git wrote is gone.
-The failure text tells whoever decides that `repair` reconciles in place while `replan` or `deviate` gives the merge up: `discardMerge` puts the worktree back on the branch's head before that work starts.
+Repair, scope-only promotion and workless retry keep the merge.
+New work at an unpromoted `replan` or `deviate` discards it before that work starts, returning to the replay frontier.
 
-Anchors: `src/service/workflows/merge.ts#settleMerge`, `src/service/workflow-controller.ts#ConflictRepair`, `src/service/workflows/merge.ts#discardMerge`, `src/service/workflow-derived.ts#conflictMarkers`
+Anchors: `src/service/workflows/merge.ts#settleMerge`, `src/service/workflows/verifier.ts#merging.discard`, `src/service/workflows/merge.ts#discardMerge`, `src/service/workflow-derived.ts#conflictMarkers`
 
 Source: this delivery, 2026-11-24
 

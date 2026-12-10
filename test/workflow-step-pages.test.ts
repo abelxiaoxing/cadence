@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import type { WorkflowRun } from "../src/service/contracts/workflow.ts";
 import { hash } from "../src/service/private-files.ts";
 import type { Live } from "../src/service/workflows/types.ts";
+import { stagedPlan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 it("step bounds are readonly page bounds, not a lifetime execution quota; archived membership remains inspectable", () => {
@@ -71,6 +72,25 @@ it("step bounds are readonly page bounds, not a lifetime execution quota; archiv
   expect(
     records.has(`/fixture/runs/${run.id}/members/${hash(first)}.json`),
   ).toBe(true);
+  // Old steps have no timing or source receipts. The report indexes them
+  // without reconstructing a launch from the status, title or current page.
+  store.keep = (path, value) => {
+    records.set(path, value);
+    return true;
+  };
+  store.writePrivateReport(live, stagedPlan(), []);
+  const report = records.get(`/fixture/runs/${run.id}/report.json`);
+  expect(report).toMatchObject({
+    stepIndex: { total: 600, archived: 384 },
+    timing: { acceptedAt: null, acquiredAt: null, settledAt: null },
+    steps: expect.arrayContaining([
+      expect.objectContaining({ status: "completed", started: null }),
+    ]),
+  });
+  expect(initial.steps[0].timing).toBeUndefined();
+  expect(
+    records.has(`/fixture/runs/${run.id}/results/${hash(first)}.process.json`),
+  ).toBe(false);
   expect(run.stepsBefore).toBe(384); // reads never rebase the running state
   const retained = JSON.stringify([...records]);
   o.secrets = () => ["fixture-private-literal"];
