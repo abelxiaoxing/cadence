@@ -1,4 +1,5 @@
 /** Conversation workflow DTOs. Plans are data; only fresh user confirmation admits execution. */
+import { PLAN_OUTCOME_INPUT } from "../../worker-public.ts";
 import {
   bool,
   ContractError,
@@ -1333,40 +1334,52 @@ export function workflowPlanInput(
   if (Array.isArray(plan.outcomes)) {
     const covered = new Set<string>();
     const answers = handoff.answers;
+    const { required, properties } = PLAN_OUTCOME_INPUT;
+    const optional = Object.keys(properties).filter(
+      (k) => !required.includes(k),
+    );
     plan.outcomes = plan.outcomes.map((row, i) => {
       const path = `outcomes[${i}]`;
-      const input = fields(
-        path,
-        row,
-        ["result", "conditions"],
-        answers ? ["forQuestions"] : [],
-      );
-      if (!answers) return input;
+      const {
+        result,
+        conditions,
+        forQuestions = [],
+      } = fields(path, row, required, optional);
+      const referenced = new Set<string>();
       const choices = entries(
         `${path}.forQuestions`,
-        input.forQuestions,
+        forQuestions,
         12,
         (id, field) => {
           const key = words(field, id, 48, true);
+          if (!answers)
+            return issue(
+              field,
+              `${quoted(key)}: no submitted questions; omit the reference or use an empty list`,
+            );
           const answer = answers.get(key);
           if (answer === undefined)
             return issue(
               field,
-              "must name a question answered in this submission",
+              `${quoted(key)} is not a question answered in this submission`,
             );
+          if (referenced.has(key))
+            return issue(
+              field,
+              `${quoted(key)} is already associated with this result`,
+            );
+          referenced.add(key);
           covered.add(key);
           return answer;
         },
       );
-      if (
-        !choices.length ||
-        new Set(input.forQuestions as string[]).size !== choices.length
-      )
+      if (!answers) return { result, conditions };
+      if (!choices.length)
         issue(
           `${path}.forQuestions`,
-          "name distinct submitted questions for this result",
+          "name the submitted questions for this result",
         );
-      return { result: input.result, conditions: input.conditions, choices };
+      return { result, conditions, choices };
     });
     const missing = [...(answers?.keys() ?? [])].filter(
       (id) => !covered.has(id),

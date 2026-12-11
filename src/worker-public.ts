@@ -276,6 +276,23 @@ export function decodeId(v: unknown): string {
   return s;
 }
 
+/** One tool-input shape on both surfaces. Question references are resolved by
+ * the owner; the agreement stores the actual choices, never these references. */
+export const PLAN_OUTCOME_INPUT = {
+  type: "object",
+  required: ["result", "conditions"],
+  properties: {
+    result: { type: "string" },
+    conditions: { type: "array", items: { type: "string" } },
+    forQuestions: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Submitted question IDs for this result. Without a submission, omit or use []. With a submission, cover every answer; the owner inserts its exact selected or custom text.",
+    },
+  },
+};
+
 /** Scalar bounds shared by model input and the (independently closed) owner read. */
 export const knowledgeFields = Object.freeze({
   checkout: (v: unknown): string[] =>

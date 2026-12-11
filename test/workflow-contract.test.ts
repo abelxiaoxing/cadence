@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
 import { CadencePreferences } from "../src/cadence-preferences.ts";
 import {
@@ -84,6 +85,65 @@ it("keeps selected results with their own conditions in worker context and the c
       })),
     }),
   ).toThrow("32768");
+});
+
+it("binds Pi plan outcome references without making ordinary plans omit an empty list", () => {
+  const tool = {
+    name: "cadence_plan",
+    description: "",
+    parameters: PLAN_PARAMETERS,
+  };
+  const row = { result: "选择面板不再遮挡聊天", conditions: ["保留键盘焦点"] };
+  const draft = {
+    goal: "Improve the choice panel",
+    design: "Keep it inline.",
+    acceptance: "Chat stays readable.",
+    checks: [{ name: "check", command: "bun run check" }],
+    delivery: "local-merge",
+  };
+  const parse = (forQuestions?: string[]) =>
+    validateToolArguments(tool, {
+      type: "toolCall",
+      id: "plan",
+      name: tool.name,
+      arguments: {
+        ...draft,
+        outcomes: [{ ...row, ...(forQuestions && { forQuestions }) }],
+      },
+    });
+  const ordinary = workflowPlanInput(parse());
+  expect(ordinary.outcomes).toEqual([row]);
+  expect(workflowPlanInput(parse([]))).toStrictEqual(ordinary);
+  expect(() => workflowPlanInput(parse(["surface"]))).toThrow(
+    /outcomes\[0\]\.forQuestions\[0\].*surface.*no submitted questions/u,
+  );
+
+  const answers = new Map([["surface", "Custom: inline only"]]);
+  expect(workflowPlanInput(parse(["surface"]), { answers }).outcomes).toEqual([
+    { ...row, choices: ["Custom: inline only"] },
+  ]);
+  for (const bad of [undefined, []])
+    expect(() => workflowPlanInput(parse(bad), { answers })).toThrow(
+      "outcomes[0].forQuestions:",
+    );
+  expect(() =>
+    workflowPlanInput(parse(["surface", "surface"]), { answers }),
+  ).toThrow(/forQuestions\[1\].*surface/u);
+  expect(() => workflowPlanInput(parse(["other"]), { answers })).toThrow(
+    /forQuestions\[0\].*other/u,
+  );
+
+  // A tool cannot supply stored choices, and the stored agreement cannot carry tool references.
+  for (const extra of [{ choices: ["forged"] }, { other: true }])
+    expect(() =>
+      workflowPlanInput({ ...draft, outcomes: [{ ...row, ...extra }] }),
+    ).toThrow("has no field");
+  expect(() =>
+    decodeWorkflowPlan({
+      ...ordinary,
+      outcomes: [{ ...row, forQuestions: [] }],
+    }),
+  ).toThrow('has no field "forQuestions"');
 });
 
 it("retained task plans remain finite DAGs and checks are mandatory; route revisions belong to the owner", () => {

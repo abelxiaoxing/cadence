@@ -84,7 +84,7 @@ const RESULT_UNITS = 8192;
 /** What the coordinator did wrong is named by the service; the rest is for it
  * to keep. One plan, corrected, never a reduced variant of it. */
 const CORRECT_PLAN =
-  "Nothing was published. Correct that exact field and publish the same plan again in this turn; if a field exceeded a byte limit, trim redundant wording without dropping user requirements, splitting or reducing the plan.";
+  "Nothing was published. Correct that exact field and publish the same plan again in this turn without dropping user requirements, splitting or reducing the plan.";
 const PLAN_REFUSALS: Partial<Record<string, string>> = {
   stale:
     "The project, model selection or owner changed while publishing. No plan card was published; ask the user before trying again.",

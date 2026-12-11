@@ -8,6 +8,7 @@ import {
   decodeId,
   knowledgeFields,
   LIMITS,
+  PLAN_OUTCOME_INPUT,
 } from "./worker-public.ts";
 
 /** The parameters of the two tools a coordinator calls, declared once for the
@@ -240,22 +241,10 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
 export const PLAN_PARAMETERS: TSchema = Type.Object({
   goal: Type.String(),
   outcomes: Type.Optional(
-    Type.Array(
-      Type.Object({
-        result: Type.String(),
-        conditions: Type.Array(Type.String()),
-        forQuestions: Type.Optional(
-          Type.Array(Type.String(), {
-            description:
-              "On a submitted browser design, name the answered question IDs this result implements. Cover every answer; the owner inserts its exact selected or custom text. Omit otherwise.",
-          }),
-        ),
-      }),
-      {
-        description:
-          "Required for a submitted browser design: the actual selected deliverables, each with all and only its applicable permissions, schedule, scope and limits as single lines of plain text in the user's language. Use [] for a result without conditions. These terms bind implementation; do not put alternatives or internal steps here.",
-      },
-    ),
+    Type.Array(PLAN_OUTCOME_INPUT, {
+      description:
+        "Required for a submitted browser design: the actual selected deliverables, each with all and only its applicable permissions, schedule, scope and limits as single lines of plain text in the user's language. Use [] for a result without conditions. These terms bind implementation; do not put alternatives or internal steps here.",
+    }),
   ),
   design: Type.String({
     description:

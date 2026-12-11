@@ -89,7 +89,7 @@ At successful, unmixed settlement the owner matches the answer revision, command
 A withdrawn or confirmed not-delivered input adds no Pi turn; a null user entry alone does not prove non-delivery.
 The final plan-tool receipt must match the staged proposal ID and digest.
 A failed replacement cannot fall back to an earlier plan.
-Before hashing the plan the owner binds each outcome to its saved answers.
+Before hashing, the owner binds each outcome to its saved answers; ordinary rows omit `forQuestions` or pass `[]`, never IDs.
 
 Anchors: `src/service/conversations.ts#finishDesign`, `src/service/conversation-workflow.ts#outcome.planReceipt`
 

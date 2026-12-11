@@ -638,6 +638,7 @@ it("a displayed plan survives discussion and another conversation's implementati
   // The refusal names the field and asks for the same plan again, corrected.
   expect(invalid.notice).toMatch(/^checks: needs at least one/u);
   expect(invalid.notice).toContain("publish the same plan again in this turn");
+  expect(invalid.notice).not.toMatch(/byte limit|trim redundant wording/u);
   await f.settle(turn);
   const proposal = f.cw.records.state(id).proposal;
   expect(proposal?.id).toBe(published.proposalId);
@@ -718,6 +719,13 @@ it("a refused plan names the field at fault and is never steered into a smaller 
       /^investigations\[0\]: no answer is recorded under/u,
     ],
     [{ ...plan(), goal: "" }, /^goal: must not be empty/u],
+    [
+      {
+        ...plan(),
+        outcomes: [{ result: "R", conditions: [], forQuestions: ["surface"] }],
+      },
+      /^outcomes\[0\]\.forQuestions\[0\]: .*surface.*no submitted questions/u,
+    ],
     [
       {
         ...plan(),
