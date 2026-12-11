@@ -106,7 +106,7 @@ export function acceptanceRecord(
   digest: string,
   execution: ExecutionContext,
   checks: WorkflowStep[],
-  review: WorkflowStep,
+  review: WorkflowStep | { baseline: string; caseCount: number },
   expectedChecks: number,
   /** Check steps a recorded deviation set aside: they ran and settled as failed. */
   waived: ReadonlySet<string> = new Set(),
@@ -124,9 +124,15 @@ export function acceptanceRecord(
     ) ||
     // Never a delivery whose every check was set aside.
     checks.every((s) => waived.has(s.id)) ||
-    review.kind !== "review" ||
-    review.status !== "completed" ||
-    review.exitCode !== 0
+    ("baseline" in review
+      ? waived.size > 0 ||
+        !Number.isInteger(review.caseCount) ||
+        review.caseCount < 0 ||
+        review.caseCount > checks.length ||
+        !/^[a-f0-9]{64}$/u.test(review.baseline)
+      : review.kind !== "review" ||
+        review.status !== "completed" ||
+        review.exitCode !== 0)
   )
     throw new ContractError("stale");
   return {
@@ -135,7 +141,9 @@ export function acceptanceRecord(
     planDigest: digest,
     contextDigest: hash(canonicalJson(execution)),
     checks: checks.map((s) => s.id),
-    review: review.id,
+    ...("baseline" in review
+      ? { version: 6 as const, ...review }
+      : { review: review.id }),
     ...(waived.size
       ? { waived: checks.filter((s) => waived.has(s.id)).map((s) => s.id) }
       : {}),

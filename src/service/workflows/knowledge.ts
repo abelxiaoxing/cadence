@@ -228,7 +228,10 @@ export class WorkflowKnowledge {
       ]),
     ];
     const managed =
-      (p.plan.version === 3 || p.plan.version === 4 || p.plan.version === 5) &&
+      (p.plan.version === 3 ||
+        p.plan.version === 4 ||
+        p.plan.version === 5 ||
+        p.plan.version === 6) &&
       (await this.storeDeliverable(live, cwd));
     if (!documents.length && !managed) return;
     live.knowledge.managed = managed;
@@ -301,7 +304,7 @@ export class WorkflowKnowledge {
         return this.runner.boundedPrompt(
           lead,
           "",
-          `\nFinal candidate checks and independent review are pending. Base knowledge on the implemented files and their sources.${continuationSuffix}`,
+          `\nFinal candidate checks${p.plan.version === 6 ? "" : " and independent review"} are pending. Base knowledge on the implemented files and their sources.${continuationSuffix}`,
           PROMPT_BYTES - reserve,
         );
       const heading = `\n${live.verification.c0Checks?.steps.length ? (continuation ? "Stage 5 behavior check evidence on exact C0:" : "Stage 5 behavior check evidence on exact C0 (make zero edits if nothing worth curating was learned):") : "Prior verification evidence (historical):"}\n`;

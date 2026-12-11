@@ -27,9 +27,15 @@ Design the task DAG (`tasks[]`) around independently verifiable user outcomes, N
 - Start with shared contracts, schemas or thin entry seams only when multiple genuinely independent downstream outcomes depend on them.
 - Keep assignments concrete, bounded and complete: every file that must be created or edited (source, tests, fixtures, configs) must belong to a task's `writes`.
 - Never include `.git`, `.env`, credentials, keys, Git-ignored files or declared managed `links` paths in `writes`.
-- Populate each task's `reads` and the delivery's `reviewReads` with the recorded investigation UUIDs and relevant `.cadence/knowledge/` or `docs/` cards that save implementation and review workers from redundant rediscovery; avoid packing large source or test files into `task.reads` when they are already named in `writes` or `instructions` (workers read those directly).
-- Populate `evidence` in `cadence_route` with concise, source-backed handoff facts (at most 16): `scope: "locator"` entries for unchanged/unrelated files you confirmed do not participate (so implementation and review workers never re-read unchanged blobs), plus `scope: "behavior"` baseline facts or counterexamples citing exact `refs` and `dependsOn`.
+- Populate each task's `reads` with the recorded investigation UUIDs and relevant `.cadence/knowledge/` or `docs/` cards that save implementation workers from redundant rediscovery; avoid packing large source or test files into `task.reads` when they are already named in `writes` or `instructions` (workers read those directly).
+- Populate `evidence` in `cadence_route` with concise, source-backed handoff facts (at most 16): `scope: "locator"` entries for unchanged/unrelated files you confirmed do not participate (so implementation workers never re-read unchanged blobs), plus `scope: "behavior"` baseline facts or counterexamples citing exact `refs` and `dependsOn`.
 - Only list existing `.md` files in `documents` when the agreement requires updating them; never list `.cadence/` (the service maintains `.cadence/` automatically).
+
+Identify the overall behavior at its real integration boundary and each task’s acceptance in `required`.
+Reuse the repository runner and existing cases when suitable.
+Give the owner the runner configuration, critical fixture paths, full registered case names and expected assertion evidence.
+A separate writable assignment prepares missing cases before any implementation work.
+Development tests can be added alongside the fixed cases.
 
 There is no total runtime deadline.
 Your output is a route plan, not permission to edit.

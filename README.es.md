@@ -11,21 +11,14 @@ Desde el terminal o la WebUI opcional.
 flowchart TD
     A["/cadence objetivo"] --> B["Investigar solo lectura"]
     B --> C["Alinear y aprobar una vez"]
-    C --> D["Planificar ruta y ejecutar en worktrees paralelos"]
-    D --> E["Comprobaciones rápidas + revisión automática de Agent"]
-    E -->|"pasa"| F["Sellar commit + comprobaciones completas"]
-    E -->|"falla"| G["Autocorrección"]
-    F -->|"falla"| G
-    G --> D
-    F -->|"pasa"| H["Cuidar el conocimiento (presupuesto fijo)"]
-    H -->|"falla"| G
-    H -->|"pasa"| I["Fusión local + traslado seguro de WIP"]
-    I -.-> B
-```
-
-```mermaid
-flowchart LR
-    A["Falla una comprobación"] --> B["Reparar"] --> C["Replanificar la ruta"] --> D["Desviación registrada"] --> E["Parar solo por condiciones externas"]
+    C --> D["Planificar y fijar las pruebas de aceptación"]
+    D --> E["Implementar en paralelo y probar cada tarea"]
+    E --> F["Verificar el comportamiento integrado"]
+    F --> H["Una pasada de limpieza y actualización del conocimiento"]
+    H --> J["Verificar el commit final"]
+    J --> I["Fusión local + traslado seguro de WIP"]
+    F -->|"falla"| G["Autocorrección"]
+    G --> F
 ```
 
 ```mermaid
@@ -38,17 +31,17 @@ flowchart LR
 
 ## Por qué Cadence
 
-|                                       |                                                                                                                                                                   |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **El trabajo sobrevive a la ventana** | Los clientes solo se conectan y desconectan; el owner sigue.                                                                                                      |
-| **Nada cambia antes de aprobar**      | Investigación de solo lectura y un acuerdo legible que confirmas.                                                                                                 |
-| **Resultados fiables**                | Comprobaciones reales y revisión independiente; el texto del modelo nunca cuenta como aprobado.                                                                   |
-| **Termina solo**                      | Tras aprobar, repara, replanifica o registra una desviación, y solo para por condiciones fuera del repositorio.                                                   |
-| **Más rápido por diseño**             | Las tareas independientes corren en paralelo en sus propios worktrees.                                                                                            |
-| **Muchas tareas, una carpeta**        | Inicia tantas tareas como quieras en el mismo checkout; cada una llega a su rama de origen respaldando y trasladando de forma segura tus cambios sin confirmar.   |
-| **El conocimiento se acumula**        | Tabla de rutas y presupuesto fijo: los workers leen el contexto pertinente y las actualizaciones de conocimiento pasan comprobaciones y revisión antes del merge. |
-| **WebUI que muestra y dirige**        | Tablero de tareas, revisiones, desviaciones, ramas, razonamiento; intervenir o encolar un mensaje en plena respuesta.                                             |
-| **Un solo historial**                 | Las conversaciones del navegador son las sesiones de Pi del proyecto; continúa en cualquiera.                                                                     |
+|                                       |                                                                                                                                                                 |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **El trabajo sobrevive a la ventana** | Los clientes solo se conectan y desconectan; el owner sigue.                                                                                                    |
+| **Nada cambia antes de aprobar**      | Investigación de solo lectura y un acuerdo legible que confirmas.                                                                                               |
+| **Resultados fiables**                | Las pruebas fijadas y los controles del repositorio se ejecutan sobre el candidato.                                                                             |
+| **Termina solo**                      | El servicio corrige los fallos observados y conserva el trabajo si no puede terminar la verificación.                                                           |
+| **Más rápido por diseño**             | Las tareas independientes corren en paralelo en sus propios worktrees.                                                                                          |
+| **Muchas tareas, una carpeta**        | Inicia tantas tareas como quieras en el mismo checkout; cada una llega a su rama de origen respaldando y trasladando de forma segura tus cambios sin confirmar. |
+| **El conocimiento se acumula**        | La tabla de rutas guía la consulta y los cambios de documentación se verifican en el candidato final.                                                           |
+| **WebUI que muestra y dirige**        | Tablero de tareas, revisiones, ramas, razonamiento; intervenir o encolar un mensaje en plena respuesta.                                                         |
+| **Un solo historial**                 | Las conversaciones del navegador son las sesiones de Pi del proyecto; continúa en cualquiera.                                                                   |
 
 > Cadence es un asistente de confianza, **no un sandbox**: sus agentes usan herramientas del host en el checkout o worktree aprobado.
 > Úsalo con código que puedas revisar y recuperar.

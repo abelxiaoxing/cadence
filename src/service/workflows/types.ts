@@ -34,6 +34,7 @@ import {
   type RunEnvironment,
 } from "../run-environment.ts";
 import { UnacceptedWorkflowCommand } from "../workbench-send-refusal.ts";
+import type { RequiredProbe, runnerInputs } from "../workflow-acceptance.ts";
 import {
   RECOVERY_BYTES,
   type RecoveryRoute,
@@ -90,7 +91,7 @@ export const WIP_BACKUP_MS = 30 * 24 * 60 * 60 * 1000;
 export const CONFLICT_BYTES = 8 * 1024 * 1024;
 /** Proposed lessons one delivery keeps for its curator. */
 export const LESSONS = 32;
-export const IMPLEMENTATION_REPORT = `After the assigned work, call cadence_report with status completed, partial (useful outputs with remaining work), or blocked (a concrete unmet prerequisite) and a concrete summary of actual work and remaining gaps. Optionally include observations (factual pointers mapping each acceptance item to exact code/test refs and callers/inputs that would invalidate them; never approval conclusions). Its optional lessons are for what this work taught that the code does not show and a later worker here would have to rediscover; usually there is none. Then give a short final answer. The report is not passing check evidence; the owner verifies and reviews independently. Never claim completion just because a tool exited zero.`;
+export const IMPLEMENTATION_REPORT = `After the assigned work, call cadence_report with status completed, partial (useful outputs with remaining work), or blocked (a concrete unmet prerequisite) and a concrete summary of actual work and remaining gaps. Optionally include observations (factual pointers mapping each acceptance item to exact code/test refs and callers/inputs that would invalidate them; never approval conclusions). Its optional lessons are for what this work taught that the code does not show and a later worker here would have to rediscover; usually there is none. Then give a short final answer. The report is not passing check evidence; the owner verifies the candidate with real checks. Never claim completion just because a tool exited zero.`;
 
 export const RESTARTED =
   "Interrupted: Cadence stopped before this run finished (machine restart, crash or automatic recovery). Nothing was replayed; its worktrees and any partial edits are kept for inspection. Start it again to continue.";
@@ -244,11 +245,19 @@ export interface OwnerWorkEntry {
 }
 
 /** Stage 2-3 route planning and parallel assignment ownership state. */
+
 export interface RoutingState {
+  acceptance?: {
+    probes: RequiredProbe[];
+    runner: ReturnType<typeof runnerInputs>;
+    inputs: Record<string, string>;
+    digest: string;
+  };
   /** Stage 2 planned route for V5 agreements (persisted to route.json). */
   planned?: {
     tasks: WorkflowTask[];
-    reviewReads: WorkflowReading[];
+    required?: RequiredProbe[];
+    supportingReads: WorkflowReading[];
     documents: string[];
   };
   /** The current route while assignments are scheduled: the agreement's, as
@@ -284,6 +293,8 @@ export interface C0CheckEvidence {
 
 /** Private step joins. Check evidence and later findings are not launch reasons. */
 export interface StepProcess {
+  /** Identifies the original member and exact frozen obligation, including on a group tip. */
+  required?: string;
   purpose:
     | "shell"
     | "baseline"

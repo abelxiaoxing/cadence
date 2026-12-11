@@ -7,6 +7,7 @@ import type {
   WorkflowProposal,
   WorkflowTask,
 } from "../src/service/contracts/workflow.ts";
+import { runnerInputs } from "../src/service/workflow-acceptance.ts";
 import { InvalidDecision } from "../src/service/workflow-controller.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
@@ -53,7 +54,27 @@ function fixture(
     proposal,
     abort: new AbortController(),
     delivered: new Set<string>(),
-    ...livePhases(),
+    execution: { cwd: "/controlled/checkout" },
+    ...livePhases({
+      routing: {
+        acceptance: {
+          probes: [null, ...tasks.map((t) => t.id)].map((task) => ({
+            task,
+            expectation: "output",
+            inputs: [],
+            check: "outputs",
+          })),
+          digest: "e".repeat(64),
+          inputs: {},
+          runner: runnerInputs(
+            CANDIDATE,
+            "",
+            definition.checks.map((c) => c.command),
+            [],
+          ),
+        },
+      },
+    }),
     delivery:
       options.delivery === false
         ? undefined
@@ -98,6 +119,13 @@ function fixture(
   store.save = () => {};
   store.assertRunning = () => {
     if (live.abort.signal.aborted) throw new Error("canceled");
+  };
+  verifier.checkAssignment = async (_live, cwd, _p, task) => {
+    events.push("verified " + task + " " + cwd);
+    const { sourceIdentityAsync } = await import(
+      "../src/service/workflow-git.ts"
+    );
+    return { scope: [], source: await sourceIdentityAsync(cwd, []) };
   };
   verifier.runAssignment = async (_live, _cwd, _p, _stage, lifecycle) => {
     await lifecycle.initial();
@@ -159,6 +187,7 @@ function fixture(
     Object.fromEntries((live.run.tasks ?? []).map((t) => [t.id, t.state]));
   return {
     planner,
+    verifier,
     live,
     events,
     gates,
@@ -450,6 +479,7 @@ it("48-char task continuations keep canonical assignmentId and task.reads, and z
   stack.store.assertRunning = () => {};
   const captured: { id: string; stepLabel?: string; reads: unknown[] }[] = [];
   f.live.proposal.plan.tasks = [t, sibling];
+  stack.verifier.checkAssignment = f.verifier.checkAssignment;
   stack.verifier.runAssignment = async (_l, cwd, _p, _s, lifecycle) => {
     await lifecycle.continueWork({
       revision: 1,
@@ -457,6 +487,7 @@ it("48-char task continuations keep canonical assignmentId and task.reads, and z
       priorSteps: [],
       summary: "half done",
     });
+    await lifecycle.postCheck?.();
     expect(cwd).toBeTruthy();
   };
   stack.verifier.editAttempt = async (

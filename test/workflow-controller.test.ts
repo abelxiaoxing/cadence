@@ -331,7 +331,7 @@ it("recovery distinguishes a check-only assignment from out-of-scope writes", ()
   };
   const value = { ...decision(), work: [edit, check] };
   expect(() => decodeRecoveryDecision(JSON.stringify(value), bounds())).toThrow(
-    "work[1].writes must name at least one editing path; omit check-only work items because the owner reruns the declared checks and review",
+    "work[1].writes must name at least one editing path; omit check-only work items because the owner reruns the declared checks",
   );
   expect(() =>
     decodeRecoveryDecision(

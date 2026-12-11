@@ -24,8 +24,10 @@ import {
   assertWorkflowScope,
   gitHead,
   gitRun,
+  sourceIdentityAsync,
   WorkflowRefusal,
 } from "../workflow-git.ts";
+import { assertBaseline } from "./acceptance.ts";
 import type { WorkflowResearch } from "./research.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -82,9 +84,12 @@ export class WorkflowPlanner {
         ? `Owner-managed dependency links (MUST NOT appear in task writes): ${linkPaths.join(", ")}`
         : "",
       plan.investigations?.length
-        ? `Recorded investigations already injected into context (you may cite their UUIDs in reads/reviewReads): ${plan.investigations.join(", ")}`
+        ? `Recorded investigations already injected into context (you may cite their UUIDs in assignment reads and supportingReads): ${plan.investigations.join(", ")}`
         : "",
-      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Trust paths, line ranges and symbols already confirmed in the injected recorded investigations — only run 1–2 batched parallel grep/read turns for genuinely unconfirmed boundaries or shared-type callers/deep-equality assertions, and converge within roughly 6–12 batched turns instead of re-auditing every target file (Stage 3 implementation workers perform deep line-level reads deeply). If acceptance distinguishes inputs that become identical after a lossy projection, trace the producer before setting write scope. Put the decision where the distinguishing information still exists and test both inputs through that producer; a consumer cannot reconstruct them from a preview. Decompose assignments by independently verifiable user outcome, NOT by repository directory or architectural layer: a single user-visible behavior spanning data sampling, state/wiring, UI rendering, localization and its regression tests defaults to ONE cohesive implementation assignment (even across 4–8 files in multiple subdirectories) so one implementation owner owns that behavior end-to-end. Split into parallel write assignments ONLY when multiple distinct user outcomes or independent defects can be verified separately, their write paths are strictly disjoint, and merging them does not require re-deciding the same behavior across module boundaries. When multiple distinct defects touch the same file, split each defect into its own focused assignment and chain only tasks sharing that file via after while keeping disjoint defects parallel (after: []). Keep each source change and its directly coupled fast unit/regression test files in the SAME assignment (never split into a serial src -> test chain; omit @module-tag slow test files unless explicitly targeted). Whenever an assignment changes a shared type, interface, state shape or method signature, include every directly affected caller and fast test file in writes so workers never hit out-of-scope test failures. Include concise structured evidence entries in cadence_route.evidence (locator facts for unchanged/out-of-scope files you confirmed irrelevant so later workers and reviewers never re-read those blobs, plus baseline behavior facts or counterexamples with exact refs and dependsOn). Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 review reads, 16 documents and 16 evidence entries; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on the specific recorded investigation UUID(s) and relevant .cadence/knowledge/ or docs/ card(s) needed by THAT assignment (do not attach unrelated investigations or pack large source/test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
+      plan.version === 6
+        ? "Include required acceptance for the integrated user behavior (task:null) through its real entry point and each independently testable task (task:id). Name Vitest or node:test files and full cases, user-visible expectations, critical fixtures, setup helpers, runner configuration and the scripts behind indirect repository gates in inputs, plus the expected red assertion text. Behavior-preserving cases start green. Reuse existing cases, or specify cases the test author must add before implementation. For a documented command-only concern, reference an approved fast check. Heavy repository gates remain separate."
+        : "",
+      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Trust paths, line ranges and symbols already confirmed in the injected recorded investigations — only run 1–2 batched parallel grep/read turns for genuinely unconfirmed boundaries or shared-type callers/deep-equality assertions, and converge within roughly 6–12 batched turns instead of re-auditing every target file (Stage 3 implementation workers perform deep line-level reads deeply). If acceptance distinguishes inputs that become identical after a lossy projection, trace the producer before setting write scope. Put the decision where the distinguishing information still exists and test both inputs through that producer; a consumer cannot reconstruct them from a preview. Decompose assignments by independently verifiable user outcome, NOT by repository directory or architectural layer: a single user-visible behavior spanning data sampling, state/wiring, UI rendering, localization and its regression tests defaults to ONE cohesive implementation assignment (even across 4–8 files in multiple subdirectories) so one implementation owner owns that behavior end-to-end. Split into parallel write assignments ONLY when multiple distinct user outcomes or independent defects can be verified separately, their write paths are strictly disjoint, and merging them does not require re-deciding the same behavior across module boundaries. When multiple distinct defects touch the same file, split each defect into its own focused assignment and chain only tasks sharing that file via after while keeping disjoint defects parallel (after: []). Keep each source change and its directly coupled fast unit/regression test files in the SAME assignment (never split into a serial src -> test chain; omit @module-tag slow test files unless explicitly targeted). Whenever an assignment changes a shared type, interface, state shape or method signature, include every directly affected caller and fast test file in writes so workers never hit out-of-scope test failures. Include concise structured evidence entries in cadence_route.evidence (locator facts for unchanged/out-of-scope files you confirmed irrelevant so later workers can reuse those facts, plus baseline behavior facts or counterexamples with exact refs and dependsOn). Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 supporting reads, 16 documents and 16 evidence entries; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on the specific recorded investigation UUID(s) and relevant .cadence/knowledge/ or docs/ card(s) needed by THAT assignment (do not attach unrelated investigations or pack large source/test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -104,9 +109,54 @@ export class WorkflowPlanner {
       const route = decodeRoutePlan(reply, {
         secrets,
         agreementDocuments: agreementDocs,
+        requireAcceptance: plan.version === 6,
         buildOutputs,
       });
       if (route.action === "blocked") return { route, scope: [] };
+      if (plan.version === 6 && plan.acceptanceKind !== "command") {
+        const integrated = route.required!.filter(
+          (probe) => probe.task === null,
+        );
+        if (
+          !integrated.some(
+            (probe) =>
+              probe.file && (plan.acceptanceKind === "preserve" || probe.red),
+          )
+        )
+          throw new InvalidRoute(
+            "required: the overall case must exercise the integrated behavior" +
+              (plan.acceptanceKind === "preserve"
+                ? ""
+                : " and identify its expected assertion failure"),
+          );
+        if (
+          route.tasks.length > 1 &&
+          integrated.some(
+            (probe) =>
+              probe.file &&
+              route.required!.some(
+                (other) =>
+                  other.task !== null &&
+                  other.file === probe.file &&
+                  other.name === probe.name,
+              ),
+          )
+        )
+          throw new InvalidRoute(
+            "required: use an independent integrated case for the combined delivery",
+          );
+      }
+      for (const probe of route.required ?? []) {
+        if (
+          probe.check &&
+          !plan.checks.some(
+            (check) => check.name === probe.check && check.tier !== "heavy",
+          )
+        )
+          throw new InvalidRoute(
+            "required.check must name an approved fast check",
+          );
+      }
       const allReadings = [
         ...route.tasks.flatMap((t) =>
           (t.reads ?? []).map((r, i) => ({
@@ -114,8 +164,8 @@ export class WorkflowPlanner {
             reading: r,
           })),
         ),
-        ...route.reviewReads.map((r, i) => ({
-          label: `reviewReads[${i}]`,
+        ...route.supportingReads.map((r, i) => ({
+          label: `supportingReads[${i}]`,
           reading: r,
         })),
       ];
@@ -131,6 +181,14 @@ export class WorkflowPlanner {
       const plannedWrites = [
         ...new Set([
           ...route.tasks.flatMap((t) => t.writes),
+          ...(route.required ?? []).flatMap((r) => [
+            ...(r.file ? [r.file] : []),
+            ...r.inputs.filter(
+              (path) =>
+                !path.startsWith(".cadence/") &&
+                /(?:^|\/)(?:fixtures|__fixtures__)\//u.test(path),
+            ),
+          ]),
           ...route.documents,
           ...workflowWrites(plan),
         ]),
@@ -213,9 +271,13 @@ export class WorkflowPlanner {
           step.id,
         );
       }
+      const { supportingReads, ...data } = route;
       this.store.write(this.store.path(live.run.id, "route.json"), {
-        version: 1,
-        ...route,
+        version: plan.version === 6 ? 2 : 1,
+        ...data,
+        ...(plan.version === 6
+          ? { supportingReads }
+          : { reviewReads: supportingReads }),
       });
       if (route.evidence?.length) {
         let head: string | null = null;
@@ -240,8 +302,9 @@ export class WorkflowPlanner {
         );
       }
       live.routing.planned = {
+        required: route.required,
         tasks: route.tasks,
-        reviewReads: route.reviewReads,
+        supportingReads: route.supportingReads,
         documents: route.documents,
       };
       live.run.scope = scope;
@@ -276,6 +339,7 @@ export class WorkflowPlanner {
     p: WorkflowProposal,
   ): Promise<void> {
     const tasks = workflowOrder(live.routing.planned?.tasks ?? p.plan.tasks);
+    const acceptanceTasks = new Map(tasks.map((task) => [task.id, task.id]));
     const delivery = live.delivery;
     const states = new Map<string, WorkflowTaskState>(
       tasks.map((t) => [
@@ -294,6 +358,8 @@ export class WorkflowPlanner {
       tasks,
       revise: (route, revision) => {
         const change = revisedRoute([...states.values()], route);
+        for (const task of route.add)
+          acceptanceTasks.set(task.id, task.accepts ?? task.id);
         for (const id of change.superseded) {
           Object.assign(states.get(id) as WorkflowTaskState, {
             state: "superseded",
@@ -361,9 +427,17 @@ export class WorkflowPlanner {
           t.after.every((id) => done.includes(id)) &&
           !contended(t),
       );
-    const attempt = (cwd: string, task: WorkflowTask, before: string[]) =>
-      this.verifier.runAssignment(live, cwd, p, `assignment ${task.id}`, {
+    const attempt = async (
+      cwd: string,
+      task: WorkflowTask,
+      before: string[],
+    ) => {
+      let receipt:
+        | Awaited<ReturnType<WorkflowVerifier["checkAssignment"]>>
+        | undefined;
+      await this.verifier.runAssignment(live, cwd, p, `assignment ${task.id}`, {
         initial: async () => {
+          if (p.plan.version === 6) assertBaseline(this.store, live, cwd, p);
           live.run.phase = "implementing";
           this.store.save(live);
           const handoffEvidence = await this.verifier.evidenceBrief(
@@ -416,8 +490,24 @@ export class WorkflowPlanner {
             `continue-${task.id}-${handoff.revision}`,
           );
         },
+        ...(p.plan.version === 6
+          ? {
+              checkIncomplete: true,
+              postCheck: async () => {
+                receipt = await this.verifier.checkAssignment(
+                  live,
+                  cwd,
+                  p,
+                  acceptanceTasks.get(task.id) ?? task.id,
+                );
+              },
+            }
+          : {}),
         scope: () => owned.get(cwd) ?? task.writes,
       });
+      if (p.plan.version === 6 && !receipt) throw new ContractError("stale");
+      return receipt;
+    };
     this.store.save(live);
     for (;;) {
       const next = failure ? [] : ready();
@@ -469,14 +559,14 @@ export class WorkflowPlanner {
                   `worktree-${task.id}`,
                   (git) => delivery.createChild(task.id, git),
                 );
-                this.store.provisionLinks(live, child, p, "worktree");
+                await this.store.provisionLinks(live, child, p, "worktree");
                 await this.runner.setup(
                   live,
                   child,
                   p,
                   this.verifier.runGate.bind(this.verifier),
                 );
-                await attempt(child, task, before);
+                const receipt = await attempt(child, task, before);
                 // After a sibling's failure nothing more is integrated; this
                 // assignment's work stays in its retained worktree, not in
                 // the candidate.
@@ -484,7 +574,13 @@ export class WorkflowPlanner {
                   mark(task.id, "queued");
                   return;
                 }
-                await this.integrateChild(live, integration, child, task);
+                await this.integrateChild(
+                  live,
+                  integration,
+                  child,
+                  task,
+                  receipt,
+                );
                 done.push(task.id);
                 mark(task.id, "completed");
               } catch (error) {
@@ -521,6 +617,7 @@ export class WorkflowPlanner {
     integration: string,
     child: string,
     task: WorkflowTask,
+    receipt?: { source: string; scope: string[] },
   ): Promise<void> {
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("stale");
@@ -533,6 +630,12 @@ export class WorkflowPlanner {
       await delivery.assertTip(child),
       `commit-${task.id}`,
     );
+    if (
+      receipt &&
+      receipt.source !==
+        (await sourceIdentityAsync(child, receipt.scope, live.abort.signal))
+    )
+      throw new ContractError("stale");
     if (commit)
       await this.runner.gitStep(
         live,

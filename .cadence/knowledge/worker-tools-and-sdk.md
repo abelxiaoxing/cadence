@@ -6,7 +6,7 @@
 
 Kind: contract
 
-Why: `createWorkerToolkit` composes Pi's editing or readonly tools directly without a second schema or batch/cursor engine, adding `cadence_report` only for nonconversation editing, `changes` only for fixed-candidate review, and the private owner bridge only for coordinators. `sdk-worker-entry.ts` (bundled into `src/sdk-worker.mjs`) passes explicit allowlists (omitting them enables SDK defaults) and verifies active tool names match exactly before capture ingress.
+Why: `createWorkerToolkit` composes Pi's editing or readonly tools directly without a second schema or batch/cursor engine, adding `cadence_report` only for nonconversation editing, `changes` for fixed-candidate quality cleanup and historical review, and the private owner bridge only for coordinators. `sdk-worker-entry.ts` (bundled into `src/sdk-worker.mjs`) passes explicit allowlists (omitting them enables SDK defaults) and verifies active tool names match exactly before capture ingress.
 
 Anchors: `src/worker-toolkit.ts#createWorkerToolkit`, `src/sdk-worker-entry.ts`, `test/worker-toolkit.test.mjs`
 

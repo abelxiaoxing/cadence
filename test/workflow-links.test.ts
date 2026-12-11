@@ -21,6 +21,7 @@ import {
   type ManagedLinkJournal,
   type ManagedLinkRecord,
   provisionManagedLinks,
+  provisionPrivateLinks,
   sameLinkTarget,
   unlinkManagedLinks,
   validateManagedLinks,
@@ -398,4 +399,34 @@ it("discoverManagedLinks and validateManagedLinks treat bracket paths literally"
     validateManagedLinks(f.root, [{ path: "apps/[new]/node_modules" }], []),
   ).not.toThrow();
   f.delivery.finish();
+});
+
+it("gives worktrees private dependency bytes and refuses external links inside packages", async () => {
+  const f = deliveryFixture();
+  const cwd = await f.create(),
+    checkout = f.root,
+    deps = join(checkout, "ignored");
+  mkdirSync(deps);
+  writeFileSync(join(deps, "package.js"), "original");
+  const scratch = join(f.home, "scratch");
+  mkdirSync(scratch, { mode: 0o700 });
+  const journal = memoryJournal().journal;
+  const links = [{ path: "node_modules", source: "ignored" }];
+  await provisionPrivateLinks(
+    checkout,
+    cwd,
+    links,
+    "worktree",
+    journal,
+    scratch,
+  );
+  writeFileSync(join(cwd, "node_modules", "package.js"), "runner cache");
+  expect(readFileSync(join(deps, "package.js"), "utf8")).toBe("original");
+  expect(confirmedManagedLinkPaths(cwd, journal)).toEqual(["node_modules"]);
+  unlinkManagedLinks(cwd, journal);
+  symlinkSync(join(checkout, "a.txt"), join(deps, "external"));
+  await expect(
+    provisionPrivateLinks(checkout, cwd, links, "worktree", journal, scratch),
+  ).rejects.toThrow("forbidden");
+  expect(existsSync(join(cwd, "node_modules"))).toBe(false);
 });

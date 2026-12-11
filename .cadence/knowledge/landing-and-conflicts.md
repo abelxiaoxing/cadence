@@ -32,9 +32,9 @@ Source: this delivery, 2026-11-24
 Kind: contract
 
 Why: `landTogether` takes consecutive compatible `MergeQueue.join` offers; `takeAlong` replays, rebuilds and commits each twin on its predecessor under its own goal, stopping at non-derived conflicts.
-`landGroup` runs the members' checks once and one review at the last commit, halving on failure; `move` holds the followers against cancellation, writes each record, and ends their wait with their own commit.
+`landGroup` runs the members’ required cases with their own baselines and the combined repository gates at the last commit, halving on failure; `move` holds the followers against cancellation, writes each record, and ends their wait with their own commit.
 Every member keeps its own commit, task branch and `acceptance.group`.
-A proposal with bound outcome rows may lead but never follow: the group reviewer only receives the leader's full agreement.
+Incompatible environments or acceptance inputs fall back to individual turns.
 
 Anchors: `src/service/workflows/lander.ts#landTogether`, `src/service/workflows/lander.ts#takeAlong`, `src/service/workflows/lander.ts#landGroup`, `src/service/merge-queue.ts#MergeQueue`, `test/merge-queue-delivery.test.ts`
 

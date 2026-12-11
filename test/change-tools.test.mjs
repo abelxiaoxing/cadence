@@ -128,7 +128,7 @@ it("missing and binary objects refuse complete coverage; explicit close joins ac
   await running;
   await expect(f.call({ mode: "paths" })).rejects.toThrow("closed");
 });
-it("the registry grants changes only to a review bound to its admitted investigation root", async () => {
+it("the registry grants fixed changes only to quality cleanup or review on the admitted root", async () => {
   const f = fixture(),
     workspace = bindWorkerWorkspace(f.root);
   const kit = createWorkerToolkit({
@@ -139,6 +139,15 @@ it("the registry grants changes only to a review bound to its admitted investiga
   });
   owned.push(kit);
   expect(kit.sessionOptions.tools).toContain("changes");
+  const quality = createWorkerToolkit({
+    workspace,
+    purpose: "edit",
+    assignmentId: "quality-cleanup",
+    runtime: fixtureRuntime(),
+    changes: f.binding,
+  });
+  owned.push(quality);
+  expect(quality.sessionOptions.tools).toContain("changes");
   for (const purpose of ["edit", "research", "diagnosis"])
     expect(() =>
       createWorkerToolkit({ workspace, purpose, changes: f.binding }),

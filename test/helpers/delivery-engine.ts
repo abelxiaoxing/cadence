@@ -44,7 +44,7 @@ const IDENTITY = [
   "-c",
   "merge.conflictStyle=zdiff3",
 ];
-const BRANCH = "refs/heads/main";
+
 const OK = {
   outcome: "completed" as const,
   closed: true,
@@ -63,7 +63,8 @@ export interface DeliveryOptions {
   executionSubdir?: string;
 }
 
-export function repository() {
+export function repository(branchName = "main") {
+  const BRANCH = "refs/heads/" + branchName;
   const home = mkdtempSync(join(tmpdir(), "delivery-engine-"));
   const root = join(home, "repo"),
     state = join(home, "state");
@@ -77,7 +78,7 @@ export function repository() {
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   const git = (...args: string[]) => gitAt(root, ...args);
-  git("init", "-q", "-b", "main");
+  git("init", "-q", "-b", branchName);
   writeFileSync(join(root, "a.txt"), "one\ntwo\nthree\nfour\nfive\n");
   writeFileSync(join(root, "b.txt"), "b\n");
   writeFileSync(join(root, ".gitignore"), "ignored/\n");
@@ -256,10 +257,14 @@ export function repository() {
         commands.push({ cwd: runCwd, command: operation.check.command });
       const done =
         "check" in operation
-          ? spawnSync("/bin/sh", ["-c", operation.check.command], {
-              cwd: runCwd,
-              encoding: "utf8",
-            })
+          ? spawnSync(
+              operation.nodeArgs ? process.execPath : "/bin/sh",
+              operation.nodeArgs ?? ["-c", operation.check.command],
+              {
+                cwd: runCwd,
+                encoding: "utf8",
+              },
+            )
           : spawnSync("git", [...IDENTITY, ...operation.git], {
               cwd,
               encoding: "utf8",

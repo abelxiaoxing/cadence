@@ -15,33 +15,37 @@ import { describeError, useT } from "../../i18n/locale";
 export function RoleSummary({
   roles,
   inherited,
+  version,
 }: {
+  version?: number;
   roles?: RoleMap<RoleBinding>;
   inherited: string;
 }) {
   const { t, tx } = useT();
   return (
     <dl>
-      {workflowRoles.map((role) => {
-        const binding = roles?.[role];
-        return (
-          <div key={role}>
-            <dt>{tx(role)}</dt>
-            <dd>
-              {binding
-                ? binding.selected
-                  ? modelLabel(binding.selected) +
-                    (binding.requested.thinking !== binding.selected.thinking
-                      ? ` (${t("Requested thinking: {level}", { level: binding.requested.thinking })})`
-                      : "")
-                  : t("Unavailable: {model}", {
-                      model: modelLabel(binding.requested),
-                    })
-                : t("Conversation model: {model}", { model: inherited })}
-            </dd>
-          </div>
-        );
-      })}
+      {workflowRoles
+        .filter((role) => role !== "review" || version !== 6)
+        .map((role) => {
+          const binding = roles?.[role];
+          return (
+            <div key={role}>
+              <dt>{tx(role)}</dt>
+              <dd>
+                {binding
+                  ? binding.selected
+                    ? modelLabel(binding.selected) +
+                      (binding.requested.thinking !== binding.selected.thinking
+                        ? ` (${t("Requested thinking: {level}", { level: binding.requested.thinking })})`
+                        : "")
+                    : t("Unavailable: {model}", {
+                        model: modelLabel(binding.requested),
+                      })
+                  : t("Conversation model: {model}", { model: inherited })}
+              </dd>
+            </div>
+          );
+        })}
     </dl>
   );
 }
@@ -82,7 +86,7 @@ function EditorForm({
   refresh?(): void;
 }) {
   const { t, tx } = useT();
-  const [role, setRole] = useState<WorkflowRole>("review");
+  const [role, setRole] = useState<WorkflowRole>("implementation");
   const settings = useWorkbench(
     client,
     run ? null : { kind: "workflow-role-settings" },
@@ -194,16 +198,20 @@ function EditorForm({
     <section>
       {values && (
         <dl>
-          {workflowRoles.map((r) => (
-            <div key={r}>
-              <dt>{tx(r)}</dt>
-              <dd>
-                {values.roles[r]
-                  ? modelLabel(values.roles[r])
-                  : t("Use the conversation model")}
-              </dd>
-            </div>
-          ))}
+          {workflowRoles
+            .filter(
+              (r) => r !== "review" || (!!run && run.agreementVersion !== 6),
+            )
+            .map((r) => (
+              <div key={r}>
+                <dt>{tx(r)}</dt>
+                <dd>
+                  {values.roles[r]
+                    ? modelLabel(values.roles[r])
+                    : t("Use the conversation model")}
+                </dd>
+              </div>
+            ))}
         </dl>
       )}
       <label>
@@ -215,11 +223,15 @@ function EditorForm({
             setSelected("");
           }}
         >
-          {workflowRoles.map((r) => (
-            <option key={r} value={r}>
-              {tx(r)}
-            </option>
-          ))}
+          {workflowRoles
+            .filter(
+              (r) => r !== "review" || (!!run && run.agreementVersion !== 6),
+            )
+            .map((r) => (
+              <option key={r} value={r}>
+                {tx(r)}
+              </option>
+            ))}
         </select>
       </label>
       <label>

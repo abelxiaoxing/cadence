@@ -112,15 +112,15 @@ export class WorkflowResearch {
     const groupMembers =
       kind === "review" ? live.landing.together?.members : undefined;
     const reads: WorkflowReading[] =
-      kind === "review"
+      kind === "review" || kind === "quality"
         ? groupMembers
           ? groupMembers.flatMap((member) => [
               ...(member.proposal.plan.reviewReads ?? []),
-              ...(member.live.routing.planned?.reviewReads ?? []),
+              ...(member.live.routing.planned?.supportingReads ?? []),
             ])
           : [
               ...(p.plan.reviewReads ?? []),
-              ...(live.routing.planned?.reviewReads ?? []),
+              ...(live.routing.planned?.supportingReads ?? []),
             ]
         : kind === "planning"
           ? (p.plan.investigations ?? []).map((research) => ({
@@ -147,7 +147,9 @@ export class WorkflowResearch {
     // inherit freshness-checked V5 agreement investigations so they never re-audit
     // already-investigated modules from scratch.
     if (
-      (kind === "diagnosis" || (kind === "implementation" && !task)) &&
+      (kind === "diagnosis" ||
+        kind === "quality" ||
+        (kind === "implementation" && !task)) &&
       p.plan.investigations?.length
     ) {
       for (const research of p.plan.investigations) {

@@ -130,6 +130,14 @@ it("3D publishProposal auto-discovers ignored node_modules when links is omitted
     };
 
     // Omitted links + local-merge + !installs -> auto-discovers both node_modules.
+    expect(() =>
+      propose({
+        ...plan(),
+        checks: [
+          { name: "escaped", command: "cd '" + f.root + "' && touch escaped" },
+        ],
+      }),
+    ).toThrow();
     const auto = propose(omitLinks());
     expect(auto.plan.links).toEqual([
       { path: "node_modules", placement: "worktree" },
@@ -279,6 +287,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
   });
   try {
     const p = plan();
+    p.acceptanceKind = "command";
     delete p.links;
     p.areas = ["src/core"];
     const proposed = f.workflows.command(randomUUID(), f.epoch, {
@@ -339,6 +348,12 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     const live1 = makeLive();
     const replies = [
       JSON.stringify({
+        required: [null, "bad-link"].map((task) => ({
+          task,
+          expectation: "Expected output",
+          inputs: ["package.json"],
+          check: "outputs",
+        })),
         tasks: [
           {
             id: "bad-link",
@@ -350,6 +365,12 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         ],
       }),
       JSON.stringify({
+        required: [null, "bad-ignore"].map((task) => ({
+          task,
+          expectation: "Expected output",
+          inputs: ["package.json"],
+          check: "outputs",
+        })),
         tasks: [
           {
             id: "bad-ignore",
@@ -361,6 +382,12 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         ],
       }),
       JSON.stringify({
+        required: [null, "core", "follow"].map((task) => ({
+          task,
+          expectation: "Expected output",
+          inputs: ["package.json"],
+          check: "outputs",
+        })),
         tasks: [
           {
             id: "core",
@@ -379,7 +406,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
             reads: [],
           },
         ],
-        reviewReads: [{ path: "AGENTS.md", reason: "Check house rules" }],
+        supportingReads: [{ path: "AGENTS.md", reason: "Check house rules" }],
         documents: ["README.md"],
       }),
     ];
@@ -454,7 +481,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     expect(workerSpy).toHaveBeenCalledTimes(1);
     expect(live1.routing.planned).toMatchObject({
       documents: ["README.md"],
-      reviewReads: [{ path: "AGENTS.md", reason: "Check house rules" }],
+      supportingReads: [{ path: "AGENTS.md", reason: "Check house rules" }],
     });
     expect(live1.run.scope).toEqual(
       expect.arrayContaining(["a.txt", "b.txt", "README.md"]),
@@ -509,6 +536,12 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         closed: true,
         exitCode: 0,
         text: JSON.stringify({
+          required: [null, "touch-dirty"].map((task) => ({
+            task,
+            expectation: "Expected output",
+            inputs: ["package.json"],
+            check: "outputs",
+          })),
           tasks: [
             {
               id: "touch-dirty",
@@ -552,6 +585,12 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         closed: true,
         exitCode: 0,
         text: JSON.stringify({
+          required: [null, "ok"].map((task) => ({
+            task,
+            expectation: "Expected output",
+            inputs: ["package.json"],
+            check: "outputs",
+          })),
           tasks: [
             {
               id: "ok",
@@ -676,7 +715,7 @@ it("security hardening: auto-discovered links filter secret-bearing paths and de
     });
     const decoded = decodeRoutePlan(submitted, { secrets: [secret] });
     expect(JSON.stringify(decoded)).not.toContain(secret);
-    expect(decoded.reviewReads[0].reason).toContain("[redacted]");
+    expect(decoded.supportingReads[0].reason).toContain("[redacted]");
 
     // decodeRoutePlan refuses more than WORKFLOW_LIMITS.scope (1024) unique write paths.
     const manyTasks = Array.from({ length: 16 }, (_, t) => ({

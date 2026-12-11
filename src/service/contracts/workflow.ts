@@ -28,7 +28,7 @@ import {
   workflowRoles,
 } from "./models.ts";
 
-export const CURRENT_WORKFLOW_PLAN_VERSION = 5 as const;
+export const CURRENT_WORKFLOW_PLAN_VERSION = 6 as const;
 export const WORKFLOW_LIMITS = {
   tasks: 16,
   /** Assignments one run may list in all, counting those its revisions added
@@ -130,7 +130,8 @@ export interface WorkflowPlan {
    * service-owned Stage 2 route planning (`route-planner` in the isolated worktree)
    * and owner proposal-time discovery of managed `node_modules` links. Versions 4,
    * 3, 2 and unversioned plans remain readable and readonly. */
-  version?: 2 | 3 | 4 | 5;
+  version?: 2 | 3 | 4 | 5 | 6;
+  acceptanceKind?: "behavior" | "preserve" | "command";
   /** Version 2 only: approved documentation write paths. */
   knowledge?: string[];
   /** Version 3+: what the coordinator decided on the user's behalf; approval
@@ -203,7 +204,10 @@ export interface AcceptanceRecord {
   planDigest: string;
   contextDigest: string;
   checks: string[];
-  review: string;
+  review?: string;
+  version?: 6;
+  baseline?: string;
+  caseCount?: number;
   /** Among `checks`, those a recorded deviation set aside; they failed. */
   waived?: string[];
   /** This candidate was accepted as one of several deliveries landed
@@ -331,6 +335,7 @@ export interface WorkflowStep {
     | "research"
     | "planning"
     | "implementation"
+    | "quality"
     | "diagnosis"
     | "knowledge"
     | "review"
@@ -416,6 +421,8 @@ function decodeRoleChange(v: unknown): RoleChange {
   };
 }
 export interface WorkflowRun {
+  agreementVersion?: 6;
+  quality?: { changed: number; reverted: boolean };
   roleModels?: RoleMap<RoleBinding>;
   modelChanges?: RoleChange[];
   /** New runs retain older step pages separately; this is a view offset, not eviction. */
@@ -428,7 +435,12 @@ export interface WorkflowRun {
   /** The current route: the agreement's assignments as revisions left them,
    * and where each stands. */
   tasks?: WorkflowTaskState[];
-  verification?: { id: string; source: string; steps: string[] };
+  verification?: {
+    id: string;
+    source: string;
+    steps: string[];
+    caseCount?: number;
+  };
   delivery?: DeliveryObservation;
   execution?: ExecutionContext;
   diagnostics?: WorkflowDiagnostics;
@@ -841,13 +853,14 @@ export function decodeWorkflowPlan(
     version !== 2 &&
     version !== 3 &&
     version !== 4 &&
-    version !== 5
+    version !== 5 &&
+    version !== 6
   )
     throw new Error("Unsupported delivery agreement version");
-  const v3OrNewer = version === 3 || version === 4 || version === 5;
-  const v4OrNewer = version === 4 || version === 5;
-  const v5 = version === 5;
-  if (strict && !v5)
+  const v5 = version === 5 || version === 6;
+  const v4OrNewer = version === 4 || v5;
+  const v3OrNewer = version === 3 || v4OrNewer;
+  if (strict && version !== CURRENT_WORKFLOW_PLAN_VERSION)
     throw new Error(
       "Publish a new delivery agreement; earlier agreements are readonly",
     );
@@ -886,7 +899,15 @@ export function decodeWorkflowPlan(
       "baselineChecks",
       "delivery",
     ],
-    v5 ? ["build", "links", "tasks", "outcomes"] : [],
+    v5
+      ? [
+          "build",
+          "links",
+          "tasks",
+          "outcomes",
+          ...(version === 6 ? ["acceptanceKind"] : []),
+        ]
+      : [],
   );
   const documentation = (value: unknown, name: string) =>
     entries(name, value, 16, (entry, path) =>
@@ -1119,6 +1140,17 @@ export function decodeWorkflowPlan(
   if (outcomes && !outcomes.length)
     issue("outcomes", "needs at least one selected result");
   const result: WorkflowPlan = {
+    ...(o.acceptanceKind === undefined
+      ? {}
+      : {
+          acceptanceKind: at("acceptanceKind", () =>
+            oneOf(o.acceptanceKind, [
+              "behavior",
+              "preserve",
+              "command",
+            ] as const),
+          ),
+        }),
     ...(outcomes ? { outcomes } : {}),
     goal: words("goal", o.goal, 8192, true),
     design: words("design", o.design, 32768, true),
@@ -1126,7 +1158,7 @@ export function decodeWorkflowPlan(
     acceptance: words("acceptance", o.acceptance, 16384, true),
     ...(v5
       ? {
-          version: 5 as const,
+          version: version as 5 | 6,
           assumptions: words("assumptions", o.assumptions, 16384),
           investigations: investigations ?? [],
           areas: areas ?? [],
@@ -1136,7 +1168,7 @@ export function decodeWorkflowPlan(
               "policy",
               o.policy,
               ["installs"],
-              ["strictAcceptance"],
+              version === 6 ? [] : ["strictAcceptance"],
             );
             const flag = (key: string) =>
               at(`policy.${key}`, () => {
@@ -1199,6 +1231,15 @@ export function decodeWorkflowPlan(
         ["timeoutMs", ...(!strict ? ["placement"] : [])],
       );
       const { placement, ...check } = entry;
+      if (
+        version === 6 &&
+        o.delivery === "local-merge" &&
+        placement === "target"
+      )
+        issue(
+          `${path}.placement`,
+          "target setup cannot run in an isolated delivery",
+        );
       return {
         ...decodeWorkflowCheck(check, path),
         ...(placement === undefined
@@ -1401,7 +1442,7 @@ export function workflowPlanInput(
     )
       issue(
         "tasks",
-        "v5 delivery agreements do not declare tasks; the service plans the execution route automatically after approval",
+        "Current delivery agreements do not declare tasks; the service plans the execution route automatically after approval",
       );
     delete plan.tasks;
   }
@@ -1592,7 +1633,7 @@ export function readableOutcomes(p: WorkflowPlan): string {
   return `\n\n## Selected results and their binding execution limits\n${rows.join("\n\n")}`;
 }
 const agreementText = (p: WorkflowPlan) =>
-  `# ${p.goal}${readableOutcomes(p)}\n\nInitial route (${p.version === 3 || p.version === 4 || p.version === 5 ? "the owner may revise it" : "adapt within the approved boundary"}): ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
+  `# ${p.goal}${readableOutcomes(p)}\n\nInitial route (${p.version !== undefined && p.version >= 3 ? "the owner may revise it" : "adapt within the approved boundary"}): ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
 export function workflowContext(p: WorkflowPlan): string {
   return text(agreementText(p), WORKFLOW_LIMITS.context, true);
 }
@@ -1698,7 +1739,9 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
       "planDigest",
       "contextDigest",
       "checks",
-      "review",
+      ...(Object.hasOwn(v ?? {}, "version")
+        ? ["version", "baseline", "caseCount"]
+        : ["review"]),
       ...(Object.hasOwn((v ?? {}) as object, "waived") ? ["waived"] : []),
       ...(Object.hasOwn((v ?? {}) as object, "group") ? ["group"] : []),
     ]);
@@ -1707,13 +1750,21 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
     const checks = list(a.checks, ACCEPTANCE_CHECKS, step);
     if (!checks.length || new Set(checks).size !== checks.length)
       throw new Error("Invalid acceptance checks");
+    if (a.version !== undefined && (a.version !== 6 || a.waived !== undefined))
+      throw new Error("Invalid test acceptance");
     return {
       candidate: gitOid(a.candidate),
       tree: gitOid(a.tree),
       planDigest: decodeHash(a.planDigest),
       contextDigest: decodeHash(a.contextDigest),
       checks,
-      review: step(a.review),
+      ...(a.version === 6
+        ? {
+            version: 6 as const,
+            baseline: decodeHash(a.baseline),
+            caseCount: integer(a.caseCount, 0, checks.length),
+          }
+        : { review: step(a.review) }),
       ...(a.waived === undefined
         ? {}
         : {
@@ -1866,9 +1917,12 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
 /** Shared native/browser copy: placement is part of the visible approval. */
 export function readableDelivery(
   binding?: DeliveryPlacement | DeliveryBinding,
+  version?: WorkflowPlan["version"],
 ): string {
   if (!binding) return "";
   const t = binding.target;
+  if (version === 6)
+    return `Target: ${t.branch}${t.head ? " @ " + t.head : " (its head when the run is admitted is the baseline)"} in ${t.checkoutRoot}. When the branch advances, the delivery is replayed onto its current head. Keep the task branch. The owner prepares isolated worktrees after approval, fixes the acceptance baseline, verifies the actual commit and advances the target in queue order. Each grouped member must pass its own checks at the group tip. Overlapping uncommitted edits are backed up and carried forward. If a verified delivery cannot safely land, the named task branch retains it.`;
   if (binding.policy === "task-branch-v3")
     return `Target: ${t.branch}${t.head ? ` @ ${t.head}` : " (its head when the run is admitted is the baseline)"}\nTarget checkout: ${t.checkoutRoot}\nExecution: reserve cadence/<goal>-<run-id> and create one stable detached worktree after approval, pinning intermediate development checkpoints under private run refs. Assignments that can run side by side each work in a temporary worktree of their own beside it; the service commits that work and picks it onto the candidate. Any number of conversations may deliver at once, each in its own candidate; nothing they do waits on your checkout.\nAcceptance: seal a single-parent delivery commit, run declared checks and independent Agent review on that exact OID, in the worktree only. When the target branch has moved, through another delivery or your own commits, the sealed commit is replayed onto its current head: declared build outputs are rebuilt, never merged; lines Git cannot merge are resolved by a worker that has to keep what both sides do; and the result is checked and reviewed again, together with the checks of deliveries that changed the same files in the meantime. That review also covers changed AGENTS.md rules and whether the branch's own changes to those files survive.\nDelivery: deliveries to one branch land in the order they became ready. Those that are ready at the same time may land together: each stays one commit of its own, rebuilt on the one before it, and the last of them is checked (every member's checks) and reviewed once for all; if that fails, fewer are tried, down to this delivery alone. The branch is moved to the exact verified OID: by reference alone when no worktree has it checked out, otherwise by fast-forward in that worktree, which keeps your uncommitted changes to other files. Uncommitted changes to the same files are first saved under a private reference (refs/cadence/wip-backup/<run-id>, restorable with git stash apply), then carried over onto the new commit: merged where Git can, reconciled by a worker in an isolated copy where it cannot, and replaced where a build derives the file. A branch that is being rebased, or files that are being edited at that moment, are waited for. When no verified commit can be put on the branch (it was deleted, or nothing that merges with what it gained passes verification), the last verified commit is delivered on the task branch instead and the result says first that it was not merged. Keep the task branch; unlink only owner-created managed dependency links after identity verification, remove owned worktrees only when completely free of any remaining residue (including ignored files), then remove private checkpoint refs. No source/profile/dependency copying, push or deployment.`;
   if (binding.policy === "task-branch-v2")
@@ -1904,9 +1958,17 @@ export function deliveryLabels(
     cleanup: pending(d.cleanup.status),
   } as const;
 }
+export function readableCheckAcceptance(caseCount: number) {
+  return caseCount > 0
+    ? caseCount + " named case(s) and repository checks passed"
+    : "Required commands and repository checks passed";
+}
 export function readableDeliveryRun(run: WorkflowRun): string {
   const d = run.delivery;
-  if (!d) return "";
+  if (!d)
+    return run.verification?.caseCount !== undefined
+      ? readableCheckAcceptance(run.verification.caseCount)
+      : "";
   const labels = deliveryLabels(d, run.status);
   const checkpointLine =
     d.binding.policy !== "task-branch-v1" ||
@@ -1914,7 +1976,7 @@ export function readableDeliveryRun(run: WorkflowRun): string {
     d.checkpointCount !== undefined
       ? `\nLast confirmed checkpoint: ${d.lastCheckpoint ?? labels.missingCandidate}${d.checkpointCount ? ` (${d.checkpointCount} total)` : ""}`
       : "";
-  return `Task branch: ${d.taskBranch}\nWorktree: ${d.worktreeRoot}\nTarget: ${d.binding.target.branch} @ ${d.binding.target.head}\nPreparation: ${labels.preparation}${checkpointLine}\nCandidate: ${d.candidate ?? labels.missingCandidate}\nAcceptance: ${d.acceptance ? `checks + automatic Agent review of ${d.acceptance.candidate}${d.acceptance.group ? ` (verified once, together with other deliveries, as ${d.acceptance.group.tip} in run ${d.acceptance.group.run})` : ""}` : labels.missingCandidate}\nIntegration: ${labels.integration}${d.integration.after ? ` @ ${d.integration.after}` : ""}${d.integration.sync ? ` (${d.integration.sync.worktree ? `fast-forward in ${d.integration.sync.worktree}${d.integration.sync.backup ? `, carrying over uncommitted changes to ${d.integration.sync.fused?.length ?? 0} file(s); as they were: ${d.integration.sync.backup.ref}` : ""}` : "branch reference only; no worktree had it checked out"})` : ""}${d.integration.reason ? ` — ${d.integration.reason}` : ""}${d.postChecks === undefined ? "" : `\nPost-merge checks: ${d.postChecks}`}\nWorktree cleanup: ${labels.cleanup}${d.cleanup.reason ? ` — ${d.cleanup.reason}` : ""}\nPolicy: keep the task branch; no push or deployment.`;
+  return `Task branch: ${d.taskBranch}\nWorktree: ${d.worktreeRoot}\nTarget: ${d.binding.target.branch} @ ${d.binding.target.head}\nPreparation: ${labels.preparation}${checkpointLine}\nCandidate: ${d.candidate ?? labels.missingCandidate}\nAcceptance: ${d.acceptance ? `${d.acceptance.version === 6 ? readableCheckAcceptance(d.acceptance.caseCount ?? 0) + " on" : "checks + automatic Agent review of"} ${d.acceptance.candidate}${d.acceptance.group ? ` (verified once, together with other deliveries, as ${d.acceptance.group.tip} in run ${d.acceptance.group.run})` : ""}` : labels.missingCandidate}\nIntegration: ${labels.integration}${d.integration.after ? ` @ ${d.integration.after}` : ""}${d.integration.sync ? ` (${d.integration.sync.worktree ? `fast-forward in ${d.integration.sync.worktree}${d.integration.sync.backup ? `, carrying over uncommitted changes to ${d.integration.sync.fused?.length ?? 0} file(s); as they were: ${d.integration.sync.backup.ref}` : ""}` : "branch reference only; no worktree had it checked out"})` : ""}${d.integration.reason ? ` — ${d.integration.reason}` : ""}${d.postChecks === undefined ? "" : `\nPost-merge checks: ${d.postChecks}`}\nWorktree cleanup: ${labels.cleanup}${d.cleanup.reason ? ` — ${d.cleanup.reason}` : ""}\nPolicy: keep the task branch; no push or deployment.`;
 }
 export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
   const modern =
@@ -2040,6 +2102,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     "notice",
     "mergedCommit",
     "humanReviewed",
+    ...["agreementVersion", "quality"].filter((k) => Object.hasOwn(v ?? {}, k)),
     ...(Object.hasOwn(v ?? {}, "stepsBefore") ? ["stepsBefore"] : []),
     ...(Object.hasOwn(v ?? {}, "roleModels") ? ["roleModels"] : []),
     ...(Object.hasOwn(v ?? {}, "modelChanges") ? ["modelChanges"] : []),
@@ -2064,13 +2127,41 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
   if (o.humanReviewed !== false)
     throw new Error("Automatic execution is not human review");
   return {
+    ...(o.agreementVersion === undefined
+      ? {}
+      : { agreementVersion: integer(o.agreementVersion, 6, 6) as 6 }),
+    ...(o.quality === undefined
+      ? {}
+      : {
+          quality: (() => {
+            const q = closed(o.quality, ["changed", "reverted"]);
+            return {
+              changed: integer(q.changed, 0),
+              reverted: bool(q.reverted),
+            };
+          })(),
+        }),
     ...(o.verification === undefined
       ? {}
       : {
           verification: (() => {
-            const evidence = closed(o.verification, ["id", "source", "steps"]);
+            const evidence = closed(o.verification, [
+              "id",
+              "source",
+              "steps",
+              ...(o.agreementVersion === 6 ? ["caseCount"] : []),
+            ]);
             return {
               id: decodeId(evidence.id),
+              ...(o.agreementVersion === 6
+                ? {
+                    caseCount: integer(
+                      evidence.caseCount,
+                      0,
+                      ACCEPTANCE_CHECKS,
+                    ),
+                  }
+                : {}),
               source: decodeHash(evidence.source),
               steps: list(evidence.steps, ACCEPTANCE_CHECKS + 1, (v) =>
                 text(v, 160, true),
@@ -2220,6 +2311,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
           "research",
           "planning",
           "implementation",
+          "quality",
           "diagnosis",
           "knowledge",
           "review",
@@ -2233,8 +2325,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
               ? "not-run"
               : s.kind === "planning" && s.status === "blocked"
                 ? "blocked"
-                : ["implementation", "knowledge"].includes(s.kind as string) &&
-                    ["partial", "blocked"].includes(s.status as string)
+                : ["implementation", "quality", "knowledge"].includes(
+                      s.kind as string,
+                    ) && ["partial", "blocked"].includes(s.status as string)
                   ? oneOf(s.status, ["partial", "blocked"])
                   : status(s.status),
         text: text(s.text, 65536),
@@ -2266,7 +2359,7 @@ export function decodeWorkflowResponse(v: unknown): WorkflowResponse {
 }
 /** Version 4 agreements are shown as they were approved, target choice included. */
 const readableCheck = (c: WorkflowCheck, version?: 4 | 5) =>
-  `${c.name}${version === 4 ? ` [${c.tier ?? "fast"}, target:${c.target ?? "run"}]` : version === 5 ? ` [${c.tier ?? "fast"}]` : ""}: ${c.command} (${c.timeoutMs === undefined ? "no timeout" : `${c.timeoutMs}ms`})`;
+  `${c.name}${version === 4 ? ` [${c.tier ?? "fast"}, target:${c.target ?? "run"}]` : (version === 5 || version === 6) ? ` [${c.tier ?? "fast"}]` : ""}: ${c.command} (${c.timeoutMs === undefined ? "no timeout" : `${c.timeoutMs}ms`})`;
 const readableBuild = (b: WorkflowBuild) =>
   `${b.name}: ${b.command} (${b.timeoutMs === undefined ? "no timeout" : `${b.timeoutMs}ms`})${b.outputs.length ? ` -> outputs: ${b.outputs.join(", ")}` : ""}${b.refreshes?.length ? ` -> refreshes: ${b.refreshes.join(", ")}` : ""}`;
 const readableLink = (l: WorkflowSetupLink) =>
@@ -2277,6 +2370,8 @@ const readableReading = (r: WorkflowReading) =>
     : `${r.path}${r.section ? ` § ${r.section}` : ""} — ${r.reason}`;
 /** What approval of each agreement version lets the owner do on its own. */
 function readableAutomation(p: WorkflowPlan): string {
+  if (p.version === 6)
+    return `After approval the service works to completion without further confirmation. First, a readonly route planner inspects the repository. The owner fixes overall and assignment acceptance before implementation. After the combined tests pass, one quality pass and project knowledge maintenance precede final verification. Required cases and repository checks must pass on the candidate that lands. No acceptance item can be relaxed and no declared check may be waived. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project’s own package manager." : "No additional installation."}`;
   if (p.version === 5)
     return `After approval the service works to completion without further confirmation. First, a readonly route planner inspects the isolated candidate and splits this agreement into parallelizable assignments, write scopes and review reads (validated against repository boundaries, Git-ignore rules and managed links before any edit). It then advances by remaining obligations, syncs declared builds after edits, runs fast checks fail-fast before heavy checks, and converges review by behavior family (escalating repeated counterexamples to architectural replan). It may on its own: continue or repair an incomplete assignment; revise the route, the assignments and their order; and bring further repository files into the write scope (never credentials, keys, .env, .git or files outside the repository). ${p.policy?.strictAcceptance ? "Strict acceptance: no acceptance item may be relaxed and no declared check may be waived. Repair and replan are allowed; if they cannot satisfy the agreement, the run stops without accepting a lesser candidate." : "When an acceptance item or decision proves impossible it delivers the closest achievable result as a recorded deviation, which names the item, the evidence and what was delivered instead, must be confirmed necessary and minimal by the independent Agent review, and leads the final report; otherwise, if no safe route succeeds, the work stays where it is: a result that was already checked and reviewed is delivered on the named task branch, and its report says first that it was not merged. Declared checks always run on the exact final candidate; a check is set aside only through such a deviation, never silently."} After behavior stabilizes it maintains the project's knowledge store under .cadence/ within its fixed budget (using no shell tools), reusing exact-OID evidence only when zero edits occur and re-verifying a new final commit when knowledge changes. Process logs, review ledgers and final workflow reports stay in private service records rather than repository commits. A target branch that moves while it works is followed, not a reason to stop. It stops for cancellation, uncertain settlement, or a condition outside the repository: an unavailable model, failed authentication, storage or permission limits, or a required installation this agreement does not allow. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project's own package manager." : "No dependency installation beyond the setup commands listed here."}`;
   if (p.version === 4)
@@ -2289,24 +2384,24 @@ function readableAutomation(p: WorkflowPlan): string {
 }
 export function readableWorkflowPlan(p: WorkflowPlan): string {
   const documents = workflowDocuments(p);
-  const v5 = p.version === 5;
+  const v5 = p.version === 5 || p.version === 6;
   const v4OrNewer = p.version === 4 || v5;
   const routeSection =
     v5 && !p.tasks.length
-      ? `${p.areas?.length ? `\n\n## Focus areas (advisory for route planning)\n${p.areas.join("\n")}` : ""}${p.investigations?.length ? `\n\n## Investigations passed to route planning\n${p.investigations.join("\n")}` : ""}\n\n## Execution route\nPlanned automatically inside the isolated candidate after approval (readonly route-planner), validated against write boundaries, Git-ignore rules and managed links before editing.`
+      ? `${p.areas?.length ? `\n\n## Focus areas (advisory for route planning)\n${p.areas.join("\n")}` : ""}${p.investigations?.length ? `\n\n## Investigations passed to route planning\n${p.investigations.join("\n")}` : ""}\n\n## Execution route\nPlanned automatically in the ${p.delivery === "local-merge" ? "isolated candidate" : "authorized working copy"} after approval (readonly route-planner), validated against write boundaries, Git-ignore rules and managed links before editing.`
       : `\n\n## Tasks\n${workflowOrder(p.tasks)
           .map(
             (t) =>
               `### ${t.id}: ${t.title}\nDepends on: ${t.after.join(", ") || "none"}\nWrites: ${t.writes.join(", ")}${t.reads?.length ? `\nReads first: ${t.reads.map(readableReading).join("; ")}` : ""}\n${t.instructions}`,
           )
           .join("\n\n")}`;
-  return `# ${p.goal}${readableOutcomes(p)}\n\n## Initial route (the service may revise it)\n${p.design}\n\n## Decisions\n${p.decisions}\n\n## Acceptance\n${p.acceptance}${
+  return `# ${p.goal}${readableOutcomes(p)}\n\n## Initial route (the service may revise it)\n${p.design}\n\n## Decisions\n${p.decisions}\n\n## Acceptance\n${p.acceptance}${p.version === 6 ? "\n\nAcceptance baseline: " + (p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, green baseline permitted" : "new or corrected behavior, expected assertion failure before implementation") : ""}${
     p.version === 3 || v4OrNewer
       ? `\n\n## Assumptions (confirmed by approval)\n${p.assumptions || "None beyond the decisions above."}`
       : ""
-  }${routeSection}\n\n## Setup (explicitly authorized commands)\nExecution order: target once before worktree creation, candidate once, then worktree in the candidate and every detached child; listed order within each stage. Each command is a separate process; exports do not persist.\n${p.setup.map((c) => `[${c.placement ?? "worktree"}] ${readableCheck(c)}`).join("\n") || "None; no dependency installation or copying."}${
+  }${routeSection}\n\n## Setup (explicitly authorized commands)\n${p.version === 6 && p.delivery === "local-merge" ? "Execution order: candidate once, then worktree in the candidate and every detached child" : "Execution order: target once before worktree creation, candidate once, then worktree in the candidate and every detached child"}; listed order within each stage. Each command is a separate process; exports do not persist.\n${p.setup.map((c) => `[${c.placement ?? "worktree"}] ${readableCheck(c)}`).join("\n") || (p.version === 6 ? "No setup commands." : "None; no dependency installation or copying.")}${
     v4OrNewer && p.links?.length
-      ? `\n\n## Managed dependency links (owner-created, identity-verified unlink on cleanup)\n${p.links.map(readableLink).join("\n")}`
+      ? `\n\n## Managed dependency links (${p.version === 6 ? "private dependency copies in each selected worktree, " : ""}owner-created, identity-verified unlink on cleanup)\n${p.links.map(readableLink).join("\n")}`
       : ""
   }${
     v4OrNewer && p.build?.length
@@ -2316,7 +2411,7 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
     p.reviewReads?.length
       ? `\n\n## Review reads first\n${p.reviewReads.map(readableReading).join("\n")}`
       : ""
-  }\n\n## Automation boundary\n${readableAutomation(p)} Only actual verification and independent Agent review permit delivery. ${p.delivery === "local-merge" ? (v5 ? "Authorize one named task branch and detached development checkpoints in a stable isolated worktree after approval, temporary worktrees beside it for assignments that run side by side, a single clean final delivery commit, and moving the displayed target branch to that exact checked and Agent-reviewed OID as the delivery placement describes. Keep the task branch; unlink only owner-created managed dependency links after identity verification, then remove owned worktrees only when completely free of any remaining residue, including ignored files." : v4OrNewer ? "Authorize one named task branch and detached development checkpoints in a stable isolated worktree after approval, temporary worktrees beside it for assignments that run side by side, a single clean final delivery commit sealed onto the verified target frontier, and serialized fast-forward delivery of that exact checked and Agent-reviewed OID into the displayed target. Independent conversations may implement in separate candidates; a verified non-overlapping sibling delivery may be incorporated before sealing the final candidate. Conflicts, changed instructions, overlapping inputs or external target drift retain the candidate for a fresh plan. Keep the task branch; unlink only owner-created managed dependency links after identity verification, then remove owned worktrees only when completely free of any remaining residue, including ignored files." : "Authorize one new named task branch and stable isolated worktree after approval, temporary worktrees beside it for assignments that run side by side, local commits and serialized fast-forward delivery of the exact checked and Agent-reviewed candidate into the displayed target. Independent conversations may implement in separate candidates; a verified non-overlapping sibling delivery may be merged into this candidate and checked/reviewed again. Conflicts, changed instructions, overlapping inputs or external target drift retain the candidate for a fresh plan. Keep the task branch; retain any worktree with uncommitted, untracked or ignored residue.") : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. ${v4OrNewer ? "Related project knowledge is included; workflow process reports stay in private service records." : "Related project knowledge and workflow Markdown are included."} Worktrees/tools are not a sandbox.\n\n## Project documents\n${
+  }\n\n## Automation boundary\n${readableAutomation(p)} ${p.version === 6 ? "Acceptance is based on the fixed tests and executed repository gates." : "Only actual verification and independent Agent review permit delivery."} ${p.delivery === "local-merge" ? (p.version === 6 ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : v5 ? "Authorize one named task branch and detached development checkpoints in a stable isolated worktree after approval, temporary worktrees beside it for assignments that run side by side, a single clean final delivery commit, and moving the displayed target branch to that exact checked and Agent-reviewed OID as the delivery placement describes. Keep the task branch; unlink only owner-created managed dependency links after identity verification, then remove owned worktrees only when completely free of any remaining residue, including ignored files." : v4OrNewer ? "Authorize one named task branch and detached development checkpoints in a stable isolated worktree after approval, temporary worktrees beside it for assignments that run side by side, a single clean final delivery commit sealed onto the verified target frontier, and serialized fast-forward delivery of that exact checked and Agent-reviewed OID into the displayed target. Independent conversations may implement in separate candidates; a verified non-overlapping sibling delivery may be incorporated before sealing the final candidate. Conflicts, changed instructions, overlapping inputs or external target drift retain the candidate for a fresh plan. Keep the task branch; unlink only owner-created managed dependency links after identity verification, then remove owned worktrees only when completely free of any remaining residue, including ignored files." : "Authorize one new named task branch and stable isolated worktree after approval, temporary worktrees beside it for assignments that run side by side, local commits and serialized fast-forward delivery of the exact checked and Agent-reviewed candidate into the displayed target. Independent conversations may implement in separate candidates; a verified non-overlapping sibling delivery may be merged into this candidate and checked/reviewed again. Conflicts, changed instructions, overlapping inputs or external target drift retain the candidate for a fresh plan. Keep the task branch; retain any worktree with uncommitted, untracked or ignored residue.") : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. ${v4OrNewer ? "Related project knowledge is included; workflow process reports stay in private service records." : "Related project knowledge and workflow Markdown are included."} Worktrees/tools are not a sandbox.\n\n## Project documents\n${
     p.version === undefined
       ? p.projectContext
       : documents.join("\n") ||

@@ -3,7 +3,7 @@
 ## Routes
 
 - `src/index.ts`, `src/service/`, `package.json`, `agents/` -> `.cadence/knowledge/architecture-packaging.md` - SDK isolation, release, pins
-- `src/service/workflows.ts`, `src/service/workflows/`, `src/service/workflow-git.ts`, `src/service/workflow-links.ts` -> `.cadence/knowledge/workflow-v5-delivery.md` - planning, links
+- `src/service/workflows.ts`, `src/service/workflows/`, `src/service/workflow-git.ts`, `src/service/workflow-links.ts`, `src/service/workflow-acceptance.ts` -> `.cadence/knowledge/workflow-v6-delivery.md` - tests, planning, links
 - `src/service/workflow-landing.ts`, `src/service/workflow-derived.ts`, `src/service/workflows/lander.ts`, `src/service/workflows/carryover.ts` -> `.cadence/knowledge/landing-and-conflicts.md` - WIP carryover
 - `src/service/workflows/verifier.ts`, `src/evidence-handoff.ts`, `src/service/workflow-delivery.ts`, `src/service/workflow-controller.ts`, `src/service/workflow-evidence.ts`, `src/service/workflow-triage.ts`, `src/service/workflow-review-ledger.ts`, `src/service/workflow-review-reconciliation.ts` -> `.cadence/knowledge/checks-and-review.md` - triage, evidence, case receipts
 - `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` - prepare, gate, queue, load

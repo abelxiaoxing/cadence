@@ -57,8 +57,10 @@ export function modelLabel(m: ModelSelector): string {
 export function readableRoleModels(
   roles: RoleMap<RoleBinding> | undefined,
   inherited: string,
+  version?: number,
 ): string {
   return workflowRoles
+    .filter((role) => role !== "review" || version !== 6)
     .map((role) => `${role}: ${roleLabel(roles?.[role], inherited)}`)
     .join("\n");
 }

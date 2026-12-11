@@ -11,21 +11,14 @@ Im Terminal oder in der optionalen WebUI.
 flowchart TD
     A["/cadence Ziel"] --> B["Nur lesend untersuchen"]
     B --> C["Abstimmen, einmal freigeben"]
-    C --> D["Route planen, parallel in Worktrees ausführen"]
-    D --> E["Schnelle Prüfungen + automatisches Agent-Review"]
-    E -->|"bestanden"| F["Commit versiegeln + volle Prüfungen"]
-    E -->|"fehlgeschlagen"| G["Selbst korrigieren"]
-    F -->|"fehlgeschlagen"| G
-    G --> D
-    F -->|"bestanden"| H["Wissen pflegen (festes Budget)"]
-    H -->|"fehlgeschlagen"| G
-    H -->|"bestanden"| I["Lokaler Merge + WIP-Übernahme"]
-    I -.-> B
-```
-
-```mermaid
-flowchart LR
-    A["Prüfung schlägt fehl"] --> B["Reparieren"] --> C["Route neu planen"] --> D["Abweichung erfassen"] --> E["Stopp nur bei äußeren Bedingungen"]
+    C --> D["Route planen und Abnahmetests festlegen"]
+    D --> E["Parallel implementieren und Teilaufgaben prüfen"]
+    E --> F["Zusammenspiel prüfen"]
+    F --> H["Code einmal aufräumen und Wissen pflegen"]
+    H --> J["Finalen Commit prüfen"]
+    J --> I["Lokaler Merge + WIP-Übernahme"]
+    F -->|"fehlgeschlagen"| G["Selbst korrigieren"]
+    G --> F
 ```
 
 ```mermaid
@@ -42,12 +35,12 @@ flowchart LR
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Arbeit überlebt das Fenster**         | Clients verbinden und trennen sich nur; der Owner läuft weiter.                                                                                            |
 | **Vor der Freigabe ändert sich nichts** | Erst lesende Untersuchung, dann eine lesbare Vereinbarung, die du bestätigst.                                                                              |
-| **Verlässliche Ergebnisse**             | Echte Prüfungen und unabhängiges Review; Modelltext zählt nie als bestanden.                                                                               |
-| **Schließt selbst ab**                  | Nach der Freigabe repariert, plant neu oder erfasst Abweichungen; Stopp nur bei Bedingungen außerhalb des Repositorys.                                     |
+| **Verlässliche Ergebnisse**             | Festgelegte Tests und Repository-Prüfungen laufen auf dem Kandidaten.                                                                                      |
+| **Schließt selbst ab**                  | Der Owner behebt nachgewiesene Fehler und erhält den Stand bei fehlender Verifikation.                                                                     |
 | **Schneller durch Aufbau**              | Unabhängige Aufgaben laufen nebeneinander in eigenen Worktrees.                                                                                            |
 | **Viele Aufgaben, ein Ordner**          | Starte beliebig viele Aufgaben im selben Checkout; jede landet auf ihrem Ausgangsbranch und sichert sowie übernimmt deine uncommitteten Änderungen sicher. |
-| **Wissen wächst mit**                   | Routentabelle und festes Budget: Worker lesen passenden Kontext, und gepflegtes Wissen durchläuft vor dem Merge dieselben Prüfungen und Reviews.           |
-| **WebUI zum Sehen und Steuern**         | Aufgaben-Board, Revisionen, Abweichungen, Branches, Denken; mitten in der Antwort eingreifen oder einreihen.                                               |
+| **Wissen wächst mit**                   | Die Routentabelle führt zum Projektwissen. Dokumentationsänderungen werden am finalen Kandidaten geprüft.                                                  |
+| **WebUI zum Sehen und Steuern**         | Aufgaben-Board, Revisionen, Branches, Denken; mitten in der Antwort eingreifen oder einreihen.                                                             |
 | **Ein Verlauf**                         | Browser-Gespräche sind die Pi-Sitzungen des Projekts; an beiden Orten fortsetzbar.                                                                         |
 
 > Cadence ist ein vertrauenswürdiger Assistent, **keine Sandbox**: Die Agenten nutzen Host-Werkzeuge im freigegebenen Checkout oder Worktree.

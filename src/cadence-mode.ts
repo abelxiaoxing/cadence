@@ -64,6 +64,7 @@ import {
   recommendsDesign,
   reviseDesign,
   selectDesign,
+  submittedChoices,
 } from "./service/contracts/design.ts";
 import {
   catalogOffers,
@@ -630,7 +631,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     context = ctx;
   };
   const summarize = (run: WorkflowRun) =>
-    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\nAutomatic review is not human review. Cadence mode remains enabled.`;
+    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${run.agreementVersion === 6 ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
   const agentDir = () => getAgentDir();
   /** The project's route table for this turn's system prompt. A turn never
    * fails because the table, or the workspace it is in, cannot be read. */
@@ -1448,7 +1449,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           }`,
       );
       const submit =
-        "Submit design (use recommendations for unanswered questions)";
+        "Prepare result and execution scope (use recommendations for unanswered questions)";
       const selected = await ctx.ui.select("Design choices", [
         ...labels,
         submit,
@@ -1742,14 +1743,21 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       const origin = boundSend(ctx);
       const confirmed =
         origin?.confirmed === state.design ? origin?.confirmed : undefined;
+      const design = state.design;
       const plan = workflowPlanInput(input, {
+        answers: design?.submitted ? submittedChoices(design) : undefined,
         design: confirmed?.investigations,
         current: [...(origin?.investigations ?? [])],
       });
+      if (design?.submitted && !plan.outcomes?.length)
+        throw new Error(
+          "outcomes: provide the results and conditions for the current choices",
+        );
       return changingSend(ctx, async (claim) => {
         const check = () => {
           claim.assertCurrent();
-          if (signal?.aborted) throw new ContractError("stale");
+          if (signal?.aborted || state.design !== design)
+            throw new ContractError("stale");
         };
         await connect(ctx);
         check();
@@ -1811,7 +1819,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ],
           details: {
             plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
+            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded", response.proposal.plan.version)}\n${readableDelivery(response.proposal.delivery, response.proposal.plan.version)}\n${linksLine}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
             digest: response.proposal.digest,
             redacted,
           },
@@ -1847,7 +1855,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     name: "cadence_start",
     label: "Deliver approved goal",
     description:
-      "Start the current exact plan after fresh user approval. The service automatically implements, reviews, verifies, recovers settled failures, adapts implementation, maintains project knowledge and delivers; client departure only detaches.",
+      "Start the current exact plan after fresh user approval. The service automatically implements, verifies fixed tests, recovers settled failures, adapts implementation, maintains project knowledge and delivers; client departure only detaches.",
     parameters: Type.Object({}),
     async execute(_id, _input, signal, _update, ctx) {
       return changing(ctx, async (claim) => {

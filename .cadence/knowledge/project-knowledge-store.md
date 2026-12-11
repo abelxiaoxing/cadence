@@ -47,7 +47,7 @@ Source: this delivery, workflow research and contract tests.
 
 Kind: contract
 
-Why: Isolated V5 delivery checks C0 before `learn`; independent final review follows it.
+Why: Isolated delivery checks C0 before cleanup and curation.
 A new store, affected anchors, lint findings, named documents, lessons, revisions, deviations, idle routes or due rotation can trigger shell-free curation in the stable worktree.
 With no signal, `learn` skips the worker.
 Local delivery admits managed edits only if Git confirms the store is not ignored; edits must leave no blocking lint findings.

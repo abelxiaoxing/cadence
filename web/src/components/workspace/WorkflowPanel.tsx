@@ -673,7 +673,13 @@ function WorkflowOutcome({ run }: { run: WorkflowRun }) {
                     total: d.acceptance.checks.length,
                   },
                 )
-              : t("Checks and automatic Agent review passed")}
+              : d.acceptance.version === 6
+                ? d.acceptance.caseCount
+                  ? t("{count} named case(s) and repository checks passed", {
+                      count: d.acceptance.caseCount,
+                    })
+                  : t("Required commands and repository checks passed")
+                : t("Checks and automatic Agent review passed")}
           </dd>
         </>
       )}
@@ -716,7 +722,11 @@ function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
       {display && (
         <>
           <p>{t("Model: {model}", { model: display.model })}</p>
-          <RoleSummary roles={proposal.roleModels} inherited={display.model} />
+          <RoleSummary
+            version={proposal.plan.version}
+            roles={proposal.roleModels}
+            inherited={display.model}
+          />
           {(display.branch || display.baseCommit) && (
             <p>
               <code>
@@ -793,23 +803,20 @@ function ApprovalScope({
             !local
               ? "Edit the working copy directly; keep edits on failure. No commit or merge."
               : target
-                ? compact
-                  ? "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch."
-                  : "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review."
+                ? plan.version === 6
+                  ? "Verify and land the candidate on the local target branch."
+                  : compact
+                    ? "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch."
+                    : "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review."
                 : "This plan requests local branch delivery but has no bound target.",
           )}
         </li>
         <li>
-          {compact &&
-            plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
+          {plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
             `${t("The service may revise the route and repository write scope and update project knowledge.")} `}
           {t(
             plan.version === CURRENT_WORKFLOW_PLAN_VERSION
-              ? plan.policy?.strictAcceptance
-                ? "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check."
-                : compact
-                  ? "Deviations from the agreement require review and are recorded."
-                  : "Approval confirms the goal, decisions, acceptance and assumptions; the service then plans parallel tasks, may adjust the route and repository write scope, records deviations and updates project knowledge to finish on its own."
+              ? "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check."
               : "This saved agreement is read-only; its declared paths and commands are fixed.",
           )}
         </li>
@@ -826,7 +833,7 @@ function ApprovalScope({
             !!plan.links?.length && (
               <>
                 {t(
-                  "Managed dependency links ({count}): {paths}; created by the service and unlinked only after identity verification.",
+                  "Managed dependency links ({count}): {paths}; each selected worktree gets a private dependency copy, unlinked after identity verification.",
                   {
                     count: plan.links.length,
                     paths: plan.links
@@ -1023,7 +1030,11 @@ export function PlanCard({
           </details>
         )}
         <pre>{readableWorkflowPlan(plan)}</pre>
-        {proposal.delivery && <pre>{readableDelivery(proposal.delivery)}</pre>}
+        {proposal.delivery && (
+          <pre>
+            {readableDelivery(proposal.delivery, proposal.plan.version)}
+          </pre>
+        )}
       </details>
       {action !== "readonly" && (
         <>
@@ -1200,6 +1211,7 @@ function WorkflowCardView({
         <details>
           <summary>{t("Workflow role models")}</summary>
           <RoleSummary
+            version={run.agreementVersion}
             roles={run.roleModels}
             inherited={modelLabel(run.execution.model)}
           />
@@ -1268,7 +1280,22 @@ function WorkflowCardView({
           {t("Actual local merge commit:")} <code>{run.mergedCommit}</code>
         </p>
       )}
-      {run && (
+      {run && !run.delivery && run.verification?.caseCount !== undefined && (
+        <p>
+          {run.verification.caseCount
+            ? t("{count} named case(s) and repository checks passed", {
+                count: run.verification.caseCount,
+              })
+            : t("Required commands and repository checks passed")}
+        </p>
+      )}
+      {run?.quality && (
+        <p>
+          {t("Quality cleanup")} · {run.quality.changed} {t("changed files")}
+          {run.quality.reverted ? " · " + t("Reverted") : ""}
+        </p>
+      )}
+      {run && run.agreementVersion !== 6 && (
         <p className="inspector-note">
           {t(
             "Agent review is not human review; isolated checkouts and their results are kept.",
@@ -1662,7 +1689,13 @@ export function DeliveryDetails({
                     total: d.acceptance.checks.length,
                   },
                 )
-              : t("Checks and automatic Agent review passed")
+              : d.acceptance.version === 6
+                ? d.acceptance.caseCount
+                  ? t("{count} named case(s) and repository checks passed", {
+                      count: d.acceptance.caseCount,
+                    })
+                  : t("Required commands and repository checks passed")
+                : t("Checks and automatic Agent review passed")
           } · ${d.acceptance.candidate}${
             // Verified once, as part of several deliveries landed together.
             d.acceptance.group

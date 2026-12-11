@@ -3375,7 +3375,7 @@ it("a recurrence-only worker gets just the recurring source; the combined and fi
     ).toMatchObject({ status: "not-run", exitCode: null });
     expect(f.d.acceptance!.candidate).not.toBe(feedback.candidate);
     expect(f.d.acceptance!.review).not.toBe(feedback.step);
-    const final = f.reviewPrompts.get(f.d.acceptance!.review)!;
+    const final = f.reviewPrompts.get(f.d.acceptance!.review!)!;
     expect(final).toContain("Verify EVERY requirement");
     expect(final).toContain("AC-3 historical behavior");
     if (!preReview) expect(final).toContain("F02/caption");

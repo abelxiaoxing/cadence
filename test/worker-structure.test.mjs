@@ -48,16 +48,16 @@ const submitRoute = async (args) =>
   route.execute("c", call(route, route.prepareArguments(args)));
 
 it("the three shapes that ended a real delivery are refused in-session with the field at fault", () => {
-  // reviewReads: has 20 entries; at most 16 — a cold re-ask before, one turn now.
+  // supportingReads: has 20 entries; at most 16 — a cold re-ask before, one turn now.
   expect(() =>
     call(route, {
       tasks: [task("a")],
-      reviewReads: Array.from({ length: 20 }, (_, i) => ({
+      supportingReads: Array.from({ length: 20 }, (_, i) => ({
         path: `src/f${i}.ts`,
         reason: "Why",
       })),
     }),
-  ).toThrow(/reviewReads.*at most 16/);
+  ).toThrow(/supportingReads.*at most 16/);
   // A task ID with uppercase letters, used as a worktree name.
   expect(() =>
     call(route, { tasks: [task("command-port-commandId-type")] }),
@@ -76,7 +76,7 @@ it("the three shapes that ended a real delivery are refused in-session with the 
         reads: [{ research: randomUUID(), reason: "Prior" }],
       }),
     ],
-    reviewReads: [
+    supportingReads: [
       { path: "AGENTS.md", section: "Development", reason: "Rules" },
     ],
     documents: ["docs/guide.md"],
@@ -94,7 +94,7 @@ it("what the tool accepts, the owner decodes: the tool's structured details are 
       }),
       task("tests", { after: ["core"] }),
     ],
-    reviewReads: [{ path: "AGENTS.md", reason: "House rules" }],
+    supportingReads: [{ path: "AGENTS.md", reason: "House rules" }],
     documents: ["docs/guide.md"],
   };
   const accepted = call(route, plan);
@@ -128,7 +128,7 @@ it("what the tool accepts, the owner decodes: the tool's structured details are 
 it("a planning explanation never changes the submitted route or its reading reasons", async () => {
   const body = {
     tasks: [task("core", { reads: [{ path: "a.md", reason: "Task rules" }] })],
-    reviewReads: [{ research: randomUUID(), reason: "Review evidence" }],
+    supportingReads: [{ research: randomUUID(), reason: "Review evidence" }],
     documents: [],
   };
   for (const plan of [body, { ...body, action: "plan" }]) {
@@ -158,7 +158,7 @@ it("ignores only bounded plan commentary, never a conflicting action or invalid 
     [{ ...plan, reasonTypo: "note" }, "reasonTypo"],
     [{ ...plan, tasks: [task("a", { after: ["a"] })] }, "cycle"],
     [{ ...plan, tasks: [task("a", { writes: ["../outside"] })] }, "writes"],
-    [{ ...plan, reviewReads: [{ path: "a.md" }] }, "reason"],
+    [{ ...plan, supportingReads: [{ path: "a.md" }] }, "reason"],
   ])
     await expect(submitRoute(input)).rejects.toThrow(field);
 
@@ -177,7 +177,7 @@ it("ignores only bounded plan commentary, never a conflicting action or invalid 
 it("the route schema states the bounds the owner contract enforces", () => {
   const props = ROUTE_PLAN_PARAMETERS.properties;
   expect(props.tasks.maxItems).toBe(WORKFLOW_LIMITS.tasks);
-  expect(props.reviewReads.maxItems).toBe(SUBMISSION_LIMITS.readings);
+  expect(props.supportingReads.maxItems).toBe(SUBMISSION_LIMITS.readings);
   expect(props.documents.maxItems).toBe(SUBMISSION_LIMITS.documents);
   const taskProps = props.tasks.items.properties;
   expect(taskProps.writes.maxItems).toBe(SUBMISSION_LIMITS.writes);
@@ -196,7 +196,7 @@ it("the route schema states the bounds the owner contract enforces", () => {
     decodeRoutePlan(
       JSON.stringify({
         tasks: [task("a")],
-        reviewReads: Array.from({ length: 17 }, () => ({
+        supportingReads: Array.from({ length: 17 }, () => ({
           path: "src/a.ts",
           reason: "Why",
         })),
@@ -386,7 +386,7 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
         ],
       },
     ],
-    reviewReads: [{ path: "src/a.ts", section: null, reason: "Target" }],
+    supportingReads: [{ path: "src/a.ts", section: null, reason: "Target" }],
     documents: null,
   };
   const preparedRoute = route.prepareArguments(rawRoute);
@@ -399,7 +399,7 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
     research: investigation,
     reason: "Prior research",
   });
-  expect(validatedRoute.reviewReads[0]).toEqual({
+  expect(validatedRoute.supportingReads[0]).toEqual({
     path: "src/a.ts",
     reason: "Target",
   });

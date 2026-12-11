@@ -11,21 +11,14 @@ Dans le terminal ou via la WebUI optionnelle.
 flowchart TD
     A["/cadence objectif"] --> B["Enquête en lecture seule"]
     B --> C["Aligner, puis approuver une fois"]
-    C --> D["Planifier la route, exécuter en worktrees parallèles"]
-    D --> E["Vérifications rapides + revue Agent automatique"]
-    E -->|"réussi"| F["Sceller le commit + vérifications complètes"]
-    E -->|"échec"| G["Auto-correction"]
-    F -->|"échec"| G
-    G --> D
-    F -->|"réussi"| H["Entretenir les connaissances (budget fixe)"]
-    H -->|"échec"| G
-    H -->|"réussi"| I["Fusion locale + report sécurisé du WIP"]
-    I -.-> B
-```
-
-```mermaid
-flowchart LR
-    A["Échec d'une vérification"] --> B["Réparer"] --> C["Replanifier la route"] --> D["Écart enregistré"] --> E["Arrêt seulement pour des conditions externes"]
+    C --> D["Planifier et fixer les tests de réception"]
+    D --> E["Implémenter en parallèle et tester chaque tâche"]
+    E --> F["Tester le comportement intégré"]
+    F --> H["Nettoyer le code une fois et actualiser les connaissances"]
+    H --> J["Vérifier le commit final"]
+    J --> I["Fusion locale + report sécurisé du WIP"]
+    F -->|"échec"| G["Auto-correction"]
+    G --> F
 ```
 
 ```mermaid
@@ -42,12 +35,12 @@ flowchart LR
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Le travail survit à la fenêtre**     | Les clients se connectent et se déconnectent seulement ; l'owner continue.                                                                                                    |
 | **Rien ne change avant l'approbation** | Enquête en lecture seule, puis un accord lisible que vous confirmez.                                                                                                          |
-| **Résultats fiables**                  | Vérifications réelles et revue indépendante ; un texte du modèle ne vaut jamais réussite.                                                                                     |
-| **Termine seul**                       | Après approbation, il répare, replanifie ou enregistre un écart, et ne s'arrête que pour des conditions hors dépôt.                                                           |
+| **Résultats fiables**                  | Les tests fixés et les contrôles du dépôt portent sur le candidat.                                                                                                            |
+| **Termine seul**                       | Le service corrige les échecs constatés et conserve le travail si la vérification reste impossible.                                                                           |
 | **Plus rapide par conception**         | Les tâches indépendantes s'exécutent côte à côte dans leurs worktrees.                                                                                                        |
 | **Plusieurs tâches, un seul dossier**  | Lancez autant de tâches que vous voulez dans le même checkout ; chacune rejoint sa branche d'origine en sauvegardant puis reportant sûrement vos modifications non commitées. |
-| **Les connaissances s'accumulent**     | Table de routes et budget fixe : les workers lisent le contexte pertinent, et les mises à jour de connaissances passent les mêmes vérifications et revues avant fusion.       |
-| **Une WebUI qui montre et pilote**     | Tableau des tâches, révisions, écarts, branches, réflexion ; intervenir ou mettre en file en pleine réponse.                                                                  |
+| **Les connaissances s'accumulent**     | Les agents suivent la table de routage et vérifient les modifications documentaires sur le candidat final.                                                                    |
+| **Une WebUI qui montre et pilote**     | Tableau des tâches, révisions, branches, réflexion ; intervenir ou mettre en file en pleine réponse.                                                                          |
 | **Un seul historique**                 | Les conversations du navigateur sont les sessions Pi du projet ; reprise des deux côtés.                                                                                      |
 
 > Cadence est un assistant de confiance, **pas un bac à sable** : ses agents utilisent les outils de l'hôte dans le checkout ou worktree approuvé.

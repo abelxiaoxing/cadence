@@ -149,7 +149,15 @@ it("the agreement shows every purpose independently, including inherited and adj
   const html = renderToStaticMarkup(
     <PlanCard proposal={proposal} canApprove onApprove={() => {}} />,
   );
-  expect(html).toContain(
+  expect(html).not.toContain("<dt>review</dt>");
+  const historical = renderToStaticMarkup(
+    <PlanCard
+      proposal={{ ...proposal, plan: { ...proposal.plan, version: 5 } }}
+      canApprove={false}
+      onApprove={() => {}}
+    />,
+  );
+  expect(historical).toContain(
     "pi/critic · openai-responses · high (Requested thinking: max)",
   );
   for (const role of [
@@ -1433,7 +1441,7 @@ it("automatic recovery and knowledge progress remain live and do not request ano
   expect(html).toContain("Complete delivery agreement");
   expect(html).toContain("<details>");
   // The statement of what one approval covers stands beside the plan.
-  expect(html).toContain("the service then plans parallel tasks");
+  expect(html).toContain("fixed tests and executed repository gates");
   expect(html).toContain("Assumptions (confirmed by approval)");
   expect(html).not.toContain("At most 2 repair rounds");
   const strict = renderToStaticMarkup(
@@ -1801,7 +1809,7 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
     <DesignLine draft={selected} active onOpen={() => {}} />,
   );
   expect(line).toContain("workflow-line design-line");
-  expect(line).toContain("Design submitted");
+  expect(line).toContain("Choices saved");
   expect(line).toContain("Review choices");
   expect(line).toContain("Everywhere");
   expect(line).not.toContain("<dialog");
@@ -1814,7 +1822,7 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
     </LocaleProvider>,
   );
   expect(zhLine).toContain("设计选项");
-  expect(zhLine).toContain("设计已提交");
+  expect(zhLine).toContain("选择已保存");
   expect(zhLine).toContain("查看或修改选择");
   const turns = [
     { header: { id: "t1", at: 1_000 } },

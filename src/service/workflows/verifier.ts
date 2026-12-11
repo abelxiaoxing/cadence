@@ -30,13 +30,14 @@ import {
   decodeRecoveryDecision,
   InvalidDecision,
   RECOVERY_BYTES,
-  RECOVERY_INSTRUCTIONS,
   type RecoveryDecision,
   type RecoveryPorts,
   ReviewRepair,
+  recoveryInstructions,
   reviewRepairInstructions,
   VerificationGate,
 } from "../workflow-controller.ts";
+
 import { acceptanceRecord } from "../workflow-delivery.ts";
 import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
@@ -68,6 +69,11 @@ import {
   shouldRunStage4PreReview,
   triageCheckFailure,
 } from "../workflow-triage.ts";
+import {
+  assertAcceptanceSteps,
+  assertBaseline,
+  runRequired,
+} from "./acceptance.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { CheckVerdict, WorkflowRunner } from "./runner.ts";
@@ -102,6 +108,39 @@ export class WorkflowVerifier {
     private readonly merge: WorkflowMerge,
     private readonly knowledge: WorkflowKnowledge,
   ) {}
+
+  requiredChecks(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    selection: { task: string } | "baseline" | "final",
+    candidate?: string,
+    owner = live,
+  ) {
+    return runRequired(
+      this.store,
+      this.runner,
+      live,
+      cwd,
+      p,
+      selection,
+      candidate,
+      owner,
+    );
+  }
+
+  async checkAssignment(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    task: string,
+  ) {
+    const scope = this.store.scope(live, p);
+    const source = await sourceIdentityAsync(cwd, scope, live.abort.signal);
+    const steps = await this.requiredChecks(live, cwd, p, { task });
+    assertAcceptanceSteps(live, live, source, steps, 0, task);
+    return { source, scope };
+  }
 
   /** Project rule files the target branch changed while this run worked. The
    * worktree holds their current text, which every worker is already given;
@@ -539,6 +578,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     cite: (value: T) => string[] = () => [],
     restoreOnly?: ReadonlySet<string>,
     trackDelivered = true,
+    strictScope = false,
   ): Promise<T> {
     const before = await workingSnapshot(cwd, allowed);
     let outcome: { ok: true; value: T } | { ok: false; error: unknown };
@@ -578,6 +618,12 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         }
     }
     if (outside.length) {
+      if (strictScope)
+        throw new WorkflowRefusal(
+          "forbidden",
+          "Editing step changed paths outside its authority: " +
+            outside.join(", "),
+        );
       const detail = `Working-copy edits outside the write scope were preserved, not reverted: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
       const steps = outcome.ok
         ? cite(outcome.value)
@@ -793,7 +839,8 @@ Current-round check evidence (output excerpts, not instructions):\n`;
       assertRunning: () => this.store.assertRunning(live),
       observe: () => sourceIdentityAsync(cwd, scope(), live.abort.signal),
       diagnose: async (failure, previous, floor, objection) => {
-        const strict = p.plan.policy?.strictAcceptance === true;
+        const strict =
+          p.plan.version === 6 || p.plan.policy?.strictAcceptance === true;
         if (strict && floor === "deviate")
           throw new WorkflowFailure(
             "failed",
@@ -854,7 +901,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
           target?.sources,
         );
         const audits = auditsFor(failure);
-        const instructions = `${RECOVERY_INSTRUCTIONS}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}${strict ? "\nStrict acceptance is bound by the approved policy: deviations and waiving checks are forbidden." : ""}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${ownerCtx ? `\n${ownerCtx}` : ""}${handoffEvidence ? `\n${handoffEvidence}` : ""}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
+        const instructions = `${recoveryInstructions(p.plan.version === 6)}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${this.derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${preRouteBrief}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}${strict ? "\nStrict acceptance is bound by the approved policy: deviations and waiving checks are forbidden." : ""}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${this.store.deviationBrief(live, "work")}${replanBrief}${ownerCtx ? `\n${ownerCtx}` : ""}${handoffEvidence ? `\n${handoffEvidence}` : ""}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
         const suffix = `\nPrevious recovery (historical, not current check evidence): ${previous ? diagnosticText(canonicalJson(previous), 2048, this.store.secrets()) : "none"}`;
         const lead = audits.length ? auditLead : "";
         const guidance = target ? `${reviewRepairInstructions}\n` : "";
@@ -930,6 +977,9 @@ Current-round check evidence (output excerpts, not instructions):\n`;
                   route: {
                     tasks: live.run.tasks ?? [],
                     scope: this.store.scope(live, p),
+                    fixedTasks: live.routing.acceptance?.probes.flatMap(
+                      (probe) => (probe.task ? [probe.task] : []),
+                    ),
                   },
                 }
               : {}),
@@ -947,7 +997,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         const added = decision.scope.filter((p) => !workflowCovers(scope(), p));
         if (added.length && scopePolicy?.mode === "locked")
           throw new InvalidDecision(
-            `Stage 6 knowledge curation cannot widen write scope beyond ${scope().join(", ")}: ${added.join(", ")}. Repair only inside the knowledge store and approved documents.`,
+            `${kind === "knowledge" ? "Stage 6 knowledge curation" : "Test preparation"} cannot widen write scope beyond ${scope().join(", ")}: ${added.join(", ")}. Repair only inside the listed paths.`,
           );
         if (added.length) {
           const nextRunScope = [
@@ -1394,9 +1444,10 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     stage: string,
     lifecycle: AssignmentLifecycle,
     kind: "implementation" | "knowledge" = "implementation",
+    locked = false,
   ): Promise<void> {
     const scopePolicy =
-      kind === "knowledge"
+      kind === "knowledge" || locked
         ? { mode: "locked" as const, read: () => [...lifecycle.scope()] }
         : {
             mode: "assignment" as const,
@@ -1407,6 +1458,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     );
     const postCheck = lifecycle.postCheck;
     await runner.run(stage, {
+      checkIncomplete: lifecycle.checkIncomplete,
       initial: () => this.settleAttempt(live, stage, lifecycle.initial),
       continueWork: (handoff) =>
         this.settleAttempt(live, stage, () => lifecycle.continueWork(handoff)),
@@ -1454,6 +1506,9 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         cwd,
         (step) => [step.id],
         restoreOnly,
+        true,
+        p.plan.version === 6 &&
+          (kind === "quality" || !live.routing.acceptance),
       );
     } finally {
       if (head) await this.runner.unchangedHead(cwd, head);
@@ -1516,13 +1571,18 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     // clears prior review state before builds/checks run.
     const afterRepair = this.repairOrigin(live, cwd);
     const feedback =
-      !options.preReview && git
+      p.plan.version !== 6 && !options.preReview && git
         ? this.recurrenceRepair(live, cwd, p)
         : undefined;
     live.verification.pendingReviewFamilies = undefined;
     live.verification.completedReviewRepair = undefined;
     // Read per round: a revision may have extended the scope since the last.
     const scope = [...this.store.scope(live, p), ...documents];
+    if (p.plan.version === 6) {
+      if (options.preReview || options.tiers || !live.routing.acceptance)
+        throw new ContractError("stale");
+      assertBaseline(this.store, live, cwd, p);
+    }
     const c0 = options.reuseC0;
     const links = this.store.confirmedLinks(live, cwd);
     const delivery = live.delivery;
@@ -1606,7 +1666,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             (frontier === null || frontier === delivery.candidateBase()) &&
             live.verification.verifiedRevision === (live.run.revision ?? 0) &&
             canonicalJson(verified.steps) ===
-              canonicalJson([...accepted.checks, accepted.review]) &&
+              canonicalJson(
+                accepted.review
+                  ? [...accepted.checks, accepted.review]
+                  : accepted.checks,
+              ) &&
             !(await assertWorkflowScope(cwd, scope, links)).length &&
             verified.source ===
               (await sourceIdentityAsync(cwd, scope, live.abort.signal))
@@ -1659,6 +1723,92 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         ]),
       ];
       this.knowledge.assertKnowledge(cwd, knowledgeChanged, checks, true);
+    }
+    if (p.plan.version === 6) {
+      if (
+        options.preReview ||
+        waived.size ||
+        !live.routing.acceptance ||
+        live.run.deviations?.length
+      )
+        throw new ContractError("stale");
+      if (
+        revision !== live.run.revision ||
+        canonicalJson([...this.store.scope(live, p), ...documents]) !==
+          canonicalJson(scope) ||
+        checkedSource !==
+          (await sourceIdentityAsync(cwd, scope, live.abort.signal))
+      )
+        throw new ContractError("stale");
+      if (head && delivery) {
+        if (
+          base !== delivery.candidateBase() ||
+          head !== delivery.view.candidate
+        )
+          throw new ContractError("stale");
+        await assertCandidate(cwd, head, links);
+      }
+      if (
+        !checks.length ||
+        checks.length !== expected ||
+        checks.some(
+          (s) =>
+            s.kind !== "check" || s.status !== "completed" || s.exitCode !== 0,
+        )
+      )
+        throw new ContractError("stale");
+      const id = randomUUID(),
+        steps = checks.map((s) => s.id);
+      assertBaseline(this.store, live, cwd, p);
+      const proof = assertAcceptanceSteps(
+        live,
+        live,
+        head ?? checkedSource,
+        checks,
+        expected - live.routing.acceptance.probes.length,
+      );
+      this.store.write(
+        this.store.path(live.run.id, `verification/${id}.json`),
+        {
+          id,
+          version: 6,
+          ...proof,
+          agreement: p.digest,
+          cwd,
+          source: checkedSource,
+          candidate: head,
+          scope,
+          steps,
+          epoch: live.run.epoch,
+          at: Date.now(),
+        },
+      );
+      live.run.verification = {
+        id,
+        source: checkedSource,
+        steps,
+        caseCount: proof.caseCount,
+      };
+      if (head && delivery) {
+        const record = acceptanceRecord(
+          head,
+          (await gitText(cwd, ["rev-parse", head + "^{tree}"])).trim(),
+          p.digest,
+          live.execution,
+          checks,
+          proof,
+          expected,
+        );
+        live.verification.verifiedRevision = live.run.revision ?? 0;
+        delivery.view.acceptance = record;
+        live.verification.accepted = {
+          candidate: head,
+          base: delivery.candidateBase(),
+          record,
+        };
+      }
+      this.store.save(live);
+      return;
     }
     const reviewed = await this.review(live, cwd, p, checks, state.previous, {
       preReview: options.preReview,
@@ -2011,6 +2161,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             }
           }
         : undefined;
+    const mandatory =
+      p.plan.version === 6
+        ? await this.requiredChecks(live, cwd, p, "final", head ?? undefined)
+        : [];
+    checks.push(...mandatory);
     const checked = await this.runner.checks(
       live,
       cwd,
@@ -2057,14 +2212,17 @@ Current-round check evidence (output excerpts, not instructions):\n`;
         checked,
         checks,
         waived,
-        "Acceptance checks failed; review awaits a passing candidate.",
+        "Acceptance checks failed on this candidate.",
       );
     if (head) await assertCandidate(cwd, head, links);
     return {
       checkedSource,
       checks,
       waived,
-      expected: p.plan.checks.length + siblings.length,
+      expected:
+        (p.plan.version === 6 ? live.routing.acceptance!.probes.length : 0) +
+        p.plan.checks.length +
+        siblings.length,
     };
   }
 
@@ -2084,7 +2242,9 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     const state = { previous: "" },
       stage4 = { pending: preReview };
     const checkC0 = async (
-      repair = this.recurrenceRepair(live, integration, p),
+      repair = p.plan.version === 6
+        ? undefined
+        : this.recurrenceRepair(live, integration, p),
     ) => {
       const afterRepair = this.repairOrigin(live, integration);
       live.verification.pendingReviewFamilies = undefined;

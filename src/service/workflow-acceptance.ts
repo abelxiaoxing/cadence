@@ -1,0 +1,318 @@
+/** Owner-held acceptance inputs. A command receipt never attests a named test. */
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import {
+  entries,
+  fields,
+  issue,
+  words,
+  workflowBoundary,
+  workflowPath,
+} from "./contracts/workflow.ts";
+
+export interface RequiredProbe {
+  /** Null identifies an integrated behavior. */
+  task: string | null;
+  expectation: string;
+  /** Exact runner configuration, scripts and fixtures the probe depends on. */
+  inputs: string[];
+  /** An approved fast command, or a named suite/case run by the installed Vitest. */
+  check?: string;
+  runner?: "node" | "vitest";
+  file?: string;
+  name?: string;
+  config?: string;
+  /** Expected assertion diagnostic for a new behavior. Omit for a green baseline. */
+  red?: string;
+}
+
+function requiredPath(value: unknown, path: string) {
+  const name = workflowPath(value, true);
+  if (
+    !workflowBoundary(name) ||
+    !/^[\w./@ +\-[\]]+$/u.test(name) ||
+    name.startsWith("-")
+  )
+    return issue(path, "use a literal repository-relative test input path");
+  return name;
+}
+
+export function decodeRequired(
+  value: unknown,
+  tasks: readonly string[],
+): RequiredProbe[] {
+  const probes = entries("required", value, 32, (raw, path) => {
+    const command = Object.hasOwn(raw ?? {}, "check");
+    const row = fields(
+      path,
+      raw,
+      [
+        "task",
+        "expectation",
+        "inputs",
+        ...(command ? ["check"] : ["file", "name"]),
+      ],
+      command ? [] : ["config", "red", "runner"],
+    );
+    const task =
+      row.task === null ? null : words(path + ".task", row.task, 48, true);
+    if (task !== null && !tasks.includes(task))
+      issue(
+        path + ".task",
+        "name a planned assignment or use null for overall acceptance",
+      );
+    if (
+      row.runner !== undefined &&
+      row.runner !== "node" &&
+      row.runner !== "vitest"
+    )
+      issue(
+        path + ".runner",
+        "choose the installed Vitest or node:test runner",
+      );
+    if (row.runner === "node" && row.config !== undefined)
+      issue(path + ".config", "applies only to Vitest");
+    const inputs = entries(path + ".inputs", row.inputs, 32, requiredPath);
+    if (
+      !command &&
+      !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(
+        requiredPath(row.file, path + ".file"),
+      )
+    )
+      issue(path + ".file", "name a Vitest test or spec file");
+    if (
+      !command &&
+      requiredPath(row.file, path + ".file").startsWith(".cadence/")
+    )
+      issue(path + ".file", "the knowledge store is managed independently");
+    return {
+      task,
+      expectation: words(path + ".expectation", row.expectation, 1024, true),
+      inputs,
+      ...(command
+        ? { check: words(path + ".check", row.check, 128, true) }
+        : {
+            ...(row.runner === undefined
+              ? {}
+              : { runner: row.runner as "node" | "vitest" }),
+            file: requiredPath(row.file, path + ".file"),
+            name: words(path + ".name", row.name, 512, true),
+            ...(row.config === undefined
+              ? {}
+              : { config: requiredPath(row.config, path + ".config") }),
+            ...(row.red === undefined
+              ? {}
+              : { red: words(path + ".red", row.red, 512, true) }),
+          }),
+    };
+  });
+  for (const task of [null, ...tasks])
+    if (!probes.some((p) => p.task === task))
+      issue(
+        "required",
+        task === null
+          ? "identify the combined behavior through its real entry point"
+          : "missing acceptance for " + task,
+      );
+  return probes;
+}
+
+export function freezeInputs(
+  cwd: string,
+  paths: readonly string[],
+): Record<string, string> {
+  return Object.fromEntries(
+    [...new Set(paths)].sort().map((path) => {
+      requiredPath(path, "required.inputs");
+      const file = resolve(cwd, path);
+      if (realpathSync(file) !== file || !lstatSync(file).isFile())
+        throw new Error("Required input is not a plain file: " + path);
+      return [
+        path,
+        createHash("sha256").update(readFileSync(file)).digest("hex"),
+      ];
+    }),
+  );
+}
+
+/** Discover conventional runner configuration and literal local command entry
+ * points. Indirect helpers and fixtures are named by the route in inputs. */
+export function runnerInputs(
+  cwd: string,
+  project: string,
+  commands: readonly string[],
+  probes: readonly RequiredProbe[],
+) {
+  const paths = new Set<string>(),
+    scripts: Record<string, string> = {},
+    wiring: Record<string, string> = {};
+  const enqueue = (file: string) => {
+    if (!workflowBoundary(file)) return;
+    const stat = lstatSync(join(cwd, file), { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isFile())
+      throw new AcceptanceInputError(
+        "Required runner entry is not a plain file: " + file,
+      );
+    paths.add(file);
+  };
+  const queue = [...commands],
+    seen = new Set<string>();
+  const manifest = posix.join(project, "package.json");
+  while (queue.length) {
+    const command = queue.pop()!;
+    if (seen.has(command)) continue;
+    seen.add(command);
+    for (const part of command.split(/&&|\|\||[;\n]/u)) {
+      const invocation = part
+        .trim()
+        .match(
+          /^(?:(?:node|sh|bash|bun|python3?)\s+)?((?:\.\/)?[\w./-]+\.(?:[cm]?[jt]s|sh|py))(?:\s|$)/u,
+        );
+      if (invocation) enqueue(posix.join(project, invocation[1]));
+      const run = part
+        .trim()
+        .match(/^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?([\w:.@-]+)(?:\s|$)/u);
+      if (!run || !existsSync(join(cwd, manifest))) continue;
+      const path = join(cwd, manifest);
+      if (realpathSync(path) !== path)
+        throw new AcceptanceInputError(
+          "Manifest is not a plain checkout file: " + manifest,
+        );
+      const pkg = JSON.parse(readFileSync(path, "utf8"));
+      for (const key of [run[1], "pre" + run[1], "post" + run[1]]) {
+        const script = pkg.scripts?.[key];
+        if (typeof script === "string") {
+          // For a simple Node entry, insignificant spacing and an explicit
+          // ./ still execute the same file with exactly the same arguments.
+          // Everything else, including flags and shell operators, stays exact.
+          const direct =
+            /^[ \t]*node[ \t]+(?:\.\/)?([\w-][\w./-]*\.[cm]?js)[ \t]*$/u.exec(
+              script,
+            );
+          const equivalent =
+            direct &&
+            workflowBoundary(direct[1]) &&
+            lstatSync(join(cwd, project, direct[1]), {
+              throwIfNoEntry: false,
+            })?.isFile();
+          scripts[key] = createHash("sha256")
+            .update(equivalent ? "node " + direct[1] : script)
+            .digest("hex");
+          wiring[key] = createHash("sha256").update(script).digest("hex");
+          queue.push(script);
+        }
+      }
+    }
+  }
+  const nativeEntries: Record<string, string> = {};
+  if (probes.some((p) => p.file && p.runner !== "node")) {
+    const deps = realpathSync(join(cwd, "node_modules"));
+    for (const name of [
+      "vitest/vitest.mjs",
+      "vitest/dist/cli.js",
+      "vitest/package.json",
+    ]) {
+      const resolved = realpathSync(join(deps, name)),
+        inside = relative(deps, resolved);
+      if (
+        !inside ||
+        inside.startsWith("..") ||
+        isAbsolute(inside) ||
+        !lstatSync(resolved).isFile()
+      )
+        throw new AcceptanceInputError(
+          "Invalid installed Vitest entry: " + name,
+        );
+      nativeEntries[name] = createHash("sha256")
+        .update(readFileSync(resolved))
+        .digest("hex");
+    }
+  }
+  for (const probe of probes) {
+    if (!probe.file || probe.runner === "node") continue;
+    if (!probe.config)
+      for (const base of ["vite", "vitest"])
+        for (const ext of ["ts", "mts", "cts", "mjs", "js", "cjs"])
+          enqueue(base + ".config." + ext);
+  }
+  return {
+    node: process.version,
+    nativeEntries,
+    scripts,
+    wiring,
+    files: freezeInputs(cwd, [...paths]),
+  };
+}
+
+export class AcceptanceInputError extends Error {}
+
+export function assertInputs(cwd: string, pinned: Record<string, string>) {
+  let current: Record<string, string>;
+  try {
+    current = freezeInputs(cwd, Object.keys(pinned));
+  } catch (error) {
+    throw new AcceptanceInputError(
+      "Required input unavailable: " + String(error),
+    );
+  }
+  for (const [path, digest] of Object.entries(pinned))
+    if (current[path] !== digest)
+      throw new AcceptanceInputError(
+        "Required acceptance input changed: " + path,
+      );
+}
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Exact suite and full case name in the real runner's report. */
+export function caseOutcome(
+  report: unknown,
+  cwd: string,
+  item: { file: string; name: string; red?: string },
+): "red" | "passed" {
+  const suites =
+    record(report) && Array.isArray(report.testResults)
+      ? report.testResults
+      : [];
+  const matches = suites
+    .filter((s) => record(s) && s.name === resolve(cwd, item.file))
+    .flatMap((s) =>
+      Array.isArray(s.assertionResults) ? s.assertionResults : [],
+    )
+    .filter((a) => record(a) && a.fullName === item.name);
+  const otherFailure = suites.some(
+    (s) =>
+      !record(s) ||
+      !!s.message ||
+      !Array.isArray(s.assertionResults) ||
+      s.assertionResults.some(
+        (other) => other !== matches[0] && other?.status === "failed",
+      ),
+  );
+  if (matches.length === 1 && !otherFailure) {
+    const a = matches[0];
+    if (a.status === "passed") return "passed";
+    if (
+      a.status === "failed" &&
+      item.red &&
+      Array.isArray(a.failureMessages) &&
+      a.failureMessages.length > 0 &&
+      a.failureMessages.every(
+        (m: unknown) =>
+          typeof m === "string" &&
+          /^AssertionError(?:\s*\[ERR_ASSERTION\])?:/u.test(m) &&
+          m.split(/\n\s+at\s/u, 1)[0].includes(item.red!),
+      )
+    )
+      return "red";
+  }
+  throw new Error(
+    "Required case missing, skipped or lacking the expected assertion evidence: " +
+      item.file +
+      " / " +
+      item.name,
+  );
+}

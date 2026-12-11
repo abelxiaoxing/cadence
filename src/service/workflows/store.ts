@@ -28,6 +28,7 @@ import {
   decodeWorkflowProposal,
   decodeWorkflowRequest,
   decodeWorkflowRun,
+  readableCheckAcceptance,
   readableWorkflowPlan,
   type WorkflowPlan,
   type WorkflowProposal,
@@ -48,6 +49,7 @@ import {
   type ManagedLinkJournal,
   type ManagedLinkRecord,
   provisionManagedLinks,
+  provisionPrivateLinks,
   unlinkManagedLinks,
 } from "../workflow-links.ts";
 import {
@@ -776,13 +778,25 @@ export class WorkflowStore {
     };
   }
 
-  provisionLinks(
+  async provisionLinks(
     live: Live,
     cwd: string,
     p: WorkflowProposal,
     placement: "candidate" | "worktree",
-  ): void {
+  ): Promise<void> {
     if (!live.delivery || !p.plan.links?.length) return;
+    if (p.plan.version === 6) {
+      const temp = live.environment?.forWorkspace(cwd);
+      if (!temp) throw new ContractError("unavailable");
+      return provisionPrivateLinks(
+        this.cwd,
+        cwd,
+        p.plan.links,
+        placement,
+        this.linkJournal(live),
+        temp.TMPDIR,
+      );
+    }
     provisionManagedLinks(
       this.cwd,
       cwd,
@@ -839,7 +853,7 @@ export class WorkflowStore {
   ): void {
     const timing = live.run.diagnostics;
     const reportData = {
-      version: 5,
+      version: plan?.version === 6 ? 6 : 5,
       runId: live.run.id,
       goal: plan?.goal ?? live.run.goal,
       conversationModel: live.run.execution?.model ?? null,
@@ -859,9 +873,17 @@ export class WorkflowStore {
         : null,
       deviations: live.run.deviations ?? [],
       changed,
-      reviewLedgerFile: live.verification.reviewLedger
-        ? "review-ledger.json"
-        : null,
+      ...(plan?.version === 6
+        ? {
+            quality: live.run.quality ?? null,
+            verification: live.run.verification ?? null,
+            baseline: live.routing.acceptance?.digest ?? null,
+          }
+        : {
+            reviewLedgerFile: live.verification.reviewLedger
+              ? "review-ledger.json"
+              : null,
+          }),
       timing: {
         acceptedAt: timing?.acceptedAt ?? null,
         acquiredAt: timing?.acquiredAt ?? null,
@@ -912,7 +934,7 @@ export class WorkflowStore {
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes, review ledger and any merge commit.\n\nAutomatic Agent review, not human review.\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nA review's findings identify the explicit source and cycle.\nIts evidence lists checks on that candidate, even when the source was not known at launch.\nRecovery triggerSteps refer back to the rejection; failureEvidence may also include passing checks.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${plan.version === 6 ? (live.run.verification?.caseCount === undefined ? "Final acceptance not yet recorded" : readableCheckAcceptance(live.run.verification.caseCount)) + ". Quality pass: " + (live.run.quality ? JSON.stringify(live.run.quality) : "not recorded") + "." : "Automatic Agent review, not human review."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\n${plan.version === 6 ? "acceptance-baseline.json identifies the fixed case, expectation and input bytes.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps." : "A review's findings identify the explicit source and cycle.\nIts evidence lists checks on that candidate, even when the source was not known at launch.\nRecovery triggerSteps refer back to the rejection; failureEvidence may also include passing checks."}\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

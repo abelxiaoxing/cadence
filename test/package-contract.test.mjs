@@ -172,7 +172,9 @@ describe("@abelxiaoxing/cadence standalone package contract", () => {
     );
     expect(implementation).toMatch(/smallest complete change/i);
     expect(implementation).toMatch(/owner-selected working copy/i);
-    expect(implementation).toMatch(/not passing checks or delivery approval/i);
+    expect(implementation).toContain(
+      "The owner runs the fixed acceptance cases and repository gates",
+    );
     expect(implementation).toContain("cadence_report");
     expect(implementation).toContain("service owns delegation and recovery");
     expect(implementation).toContain(

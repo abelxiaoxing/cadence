@@ -57,7 +57,7 @@ const SETUP_LINK = Type.Object({
   source: Type.Optional(
     Type.String({
       description:
-        "Checkout-relative dependency path in the original checkout to link to. Defaults to path.",
+        "Checkout-relative ignored dependency directory to copy privately into each workspace. Defaults to path.",
     }),
   ),
   placement: Type.Optional(
@@ -254,6 +254,19 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
     Type.String({ description: "Explicit decisions and non-goals." }),
   ),
   acceptance: Type.String(),
+  acceptanceKind: Type.Optional(
+    Type.Union(
+      [
+        Type.Literal("behavior"),
+        Type.Literal("preserve"),
+        Type.Literal("command"),
+      ],
+      {
+        description:
+          "New or corrected behavior requires an expected failing assertion before implementation. Use preserve for behavior-preserving changes with green baselines. Use command only for agreed document or build checks; include targeted fast commands in checks.",
+      },
+    ),
+  ),
   assumptions: Type.Optional(
     Type.String({
       description:
@@ -282,12 +295,6 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   ),
   policy: Type.Optional(
     Type.Object({
-      strictAcceptance: Type.Optional(
-        Type.Boolean({
-          description:
-            "Set true whenever the user requires all acceptance items and checks without deviations or waivers. This is an owner-enforced approval boundary, not merely a statement in decisions.",
-        }),
-      ),
       installs: Type.Optional(
         Type.Boolean({
           description:
@@ -309,7 +316,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   links: Type.Optional(
     Type.Array(SETUP_LINK, {
       description:
-        "Optional owner-managed dependency symlinks from the original checkout into worktrees (e.g. node_modules), at most eight. Omit for local-merge (when policy.installs is false) to let the owner auto-discover ignored node_modules; pass [] to disable auto-discovery; pass an explicit list to override.",
+        "Optional owner-managed symlinks to private per-worktree copies of ignored dependencies (e.g. node_modules), at most eight. Omit for local-merge (when policy.installs is false) to let the owner auto-discover ignored node_modules; pass [] to disable auto-discovery; pass an explicit list to override.",
     }),
   ),
   setup: Type.Optional(
@@ -324,7 +331,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
           ],
           {
             description:
-              "target: preflight once in the original checkout before creating worktrees; candidate: once in the stable candidate; worktree: prepare the candidate and every detached child. Target branch checks belong to target, never worktree. Commands do not export environment into later processes.",
+              "candidate: once in the stable candidate; worktree: prepare the candidate and every detached child. Only direct working-copy delivery permits target placement. Commands do not export environment into later processes.",
           },
         ),
       }),

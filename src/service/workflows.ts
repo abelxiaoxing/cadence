@@ -1,4 +1,12 @@
 /** Persistent conversation workflow coordinator. Clients never own execution. */
+import {
+  chmodSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { ContractError } from "./contracts/core.ts";
 import type { ChoiceVersion } from "./contracts/models.ts";
 import { workflowRoles } from "./contracts/models.ts";
@@ -8,6 +16,9 @@ import {
   type WorkflowRequest,
   type WorkflowRun,
   type WorkflowStep,
+  workflowBuildPaths,
+  workflowCovers,
+  workflowDocuments,
   workflowWrites,
 } from "./contracts/workflow.ts";
 import { HostCapacity } from "./host-capacity.ts";
@@ -15,6 +26,7 @@ import type { LandingLog, MergeQueue } from "./merge-queue.ts";
 import type { AcceptedWorkResult } from "./owner.ts";
 import type { FileSnapshot } from "./private-files.ts";
 import { RunEnvironment } from "./run-environment.ts";
+import { AcceptanceInputError } from "./workflow-acceptance.ts";
 import { AttemptFailure } from "./workflow-controller.ts";
 import {
   assertRepository,
@@ -22,9 +34,14 @@ import {
   assertWorktree,
   committedPaths,
   contentsIdentityAsync,
+  gitHead,
+  snapshotChanges,
+  sourceIdentityAsync,
   WorkflowRefusal,
+  workingSnapshot,
 } from "./workflow-git.ts";
 import { shouldRunStage4PreReview } from "./workflow-triage.ts";
+import { assertBaseline, prepareAcceptance } from "./workflows/acceptance.ts";
 import { WorkflowCarryOver } from "./workflows/carryover.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
@@ -225,6 +242,12 @@ export class Workflows {
     const integration = delivery?.view.worktreeRoot ?? this.store.cwd;
     const runGate = this.verifier.runGate.bind(this.verifier);
 
+    if (
+      plan.version === 6 &&
+      git &&
+      plan.setup.some((step) => step.placement === "target")
+    )
+      throw new ContractError("forbidden");
     if (plan.setup.some((c) => c.placement === "target")) {
       // A target-placement command runs in the user's checkout, the only
       // part of an isolated delivery's start that does.
@@ -242,12 +265,12 @@ export class Workflows {
         (run) => delivery.create(run),
       );
       await assertWorktree(this.store.cwd, integration);
-      this.store.provisionLinks(live, integration, p, "candidate");
-      this.store.provisionLinks(live, integration, p, "worktree");
+      await this.store.provisionLinks(live, integration, p, "candidate");
+      await this.store.provisionLinks(live, integration, p, "worktree");
     }
     await this.runner.setup(live, integration, p, runGate, "candidate");
     await this.runner.setup(live, integration, p, runGate);
-    await this.verifier.runGate(live, integration, p, "baseline", async () => {
+    const baseline = async () => {
       const checks: WorkflowStep[] = [];
       if (
         (await this.runner.checks(live, integration, plan, true, checks)) !==
@@ -261,7 +284,9 @@ export class Workflows {
           failures.map((s) => s.id),
         );
       }
-    });
+    };
+    if (plan.version === 6) await baseline();
+    else await runGate(live, integration, p, "baseline", baseline);
     if (git) {
       await this.runner.unchangedHead(integration, base);
       await assertWorkflowScope(
@@ -271,16 +296,40 @@ export class Workflows {
       );
     }
     if (!plan.tasks.length) await this.planner.planRoute(live, integration, p);
+    if (plan.version === 6) {
+      await prepareAcceptance(this.store, this.verifier, live, integration, p);
+      if (delivery) {
+        await this.runner.commit(
+          live,
+          integration,
+          this.store.scope(live, p),
+          "Cadence: fixed acceptance baseline",
+          await delivery.assertTip(),
+          "acceptance-baseline",
+        );
+        assertBaseline(this.store, live, integration, p);
+        this.store.write(
+          this.store.path(live.run.id, "acceptance-checkpoint.json"),
+          {
+            candidate: await delivery.assertTip(),
+            baseline: live.routing.acceptance!.digest,
+          },
+        );
+      }
+    }
     await this.planner.assignments(live, integration, p);
     // Stage 4: pay for an upfront LLM code pre-review ahead of heavy checks
     // ONLY when both fast and heavy tiers exist AND observed heavy-tier timing
     // exceeds HEAVY_PRE_REVIEW_MS (3 minutes). Fast-finishing full gates run
     // deterministic fast + heavy checks directly before independent review.
-    const preReviewDecision = shouldRunStage4PreReview(
-      plan.checks,
-      this.store.readCheckTimings(),
-      live.verification.checkDurations,
-    );
+    const preReviewDecision =
+      plan.version === 6
+        ? { run: false }
+        : shouldRunStage4PreReview(
+            plan.checks,
+            this.store.readCheckTimings(),
+            live.verification.checkDurations,
+          );
     // The isolated delivery coordinates its checkpoint pre-review with C0 so
     // a pending source recheck and an owed pre-review can share one dispatch.
     if (!git && preReviewDecision.run) {
@@ -290,8 +339,9 @@ export class Workflows {
       });
     }
     if (!git) {
-      await this.knowledge.learn(live, this.store.cwd, p, this.verifier);
-      await this.verifier.verifyAndRepair(live, this.store.cwd, p, false, []);
+      if (plan.version === 6)
+        await this.verifier.verifyAndRepair(live, integration, p, false);
+      await this.finishCandidate(live, integration, p, false);
       this.store.writePrivateReport(
         live,
         plan,
@@ -312,10 +362,7 @@ export class Workflows {
     );
     // Stage 6: shell-free knowledge curation after behavior stabilizes.
     // Zero-edit learn() reuses exact C0 heavy evidence; edits seal C1 and re-verify.
-    await this.knowledge.learn(live, integration, p, this.verifier);
-    await this.verifier.verifyAndRepair(live, integration, p, true, [], {
-      reuseC0: live.verification.c0Checks,
-    });
+    await this.finishCandidate(live, integration, p, true);
     this.store.writePrivateReport(
       live,
       plan,
@@ -393,6 +440,198 @@ export class Workflows {
         `Landed; kept the delivery worktree at ${integration}: ${delivery.view.cleanup.reason}`,
       );
     this.store.writePrivateReport(live, plan, [...live.delivered].sort(), true);
+  }
+
+  private async finishCandidate(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    git: boolean,
+  ) {
+    const direct =
+      !git && p.plan.version === 6 ? live.run.verification : undefined;
+    const revision = live.run.revision;
+    const restore =
+      p.plan.version === 6 ? await this.polish(live, cwd, p) : undefined;
+    const options = { reuseC0: live.verification.c0Checks };
+    await this.knowledge.learn(live, cwd, p, this.verifier);
+    if (
+      direct &&
+      !restore &&
+      !live.knowledge.wrote &&
+      direct === live.run.verification &&
+      revision === live.run.revision &&
+      direct.source ===
+        (await sourceIdentityAsync(
+          cwd,
+          this.store.scope(live, p),
+          live.abort.signal,
+        ))
+    ) {
+      this.store.assertRunning(live);
+      assertBaseline(this.store, live, cwd, p);
+      if (live.knowledge.managed)
+        this.knowledge.assertKnowledge(
+          cwd,
+          [...live.delivered],
+          direct.steps
+            .map((id) => this.store.findStep(live.run, id))
+            .filter((s): s is WorkflowStep => !!s),
+          true,
+        );
+      return;
+    }
+    if (restore) {
+      try {
+        await this.verifier.verificationRound(live, cwd, p, git, [], options, {
+          previous: "",
+        });
+        return;
+      } catch (error) {
+        if (
+          !(
+            error instanceof AttemptFailure ||
+            error instanceof AcceptanceInputError
+          ) ||
+          live.abort.signal.aborted
+        )
+          throw error;
+        // Roll back only optional edits. A replay or a curator may have
+        // changed those exact files since, in which case repair from evidence.
+        const restored = await restore();
+        if (!restored && !(error instanceof AttemptFailure)) throw error;
+        await this.verifier.verifyAndRepair(
+          live,
+          cwd,
+          p,
+          git,
+          [],
+          {},
+          !restored && error instanceof AttemptFailure ? error : undefined,
+        );
+        return;
+      }
+    }
+    await this.verifier.verifyAndRepair(live, cwd, p, git, [], options);
+  }
+
+  private async polish(live: Live, cwd: string, p: WorkflowProposal) {
+    const checkpoint = live.verification.c0Checks?.candidate;
+    const fixed = live.routing.acceptance;
+    if (!fixed) throw new ContractError("stale");
+    const changed =
+      checkpoint && live.delivery
+        ? await committedPaths(cwd, live.delivery.candidateBase(), checkpoint)
+        : [...live.delivered];
+    const documents = [
+      ...workflowDocuments(p.plan),
+      ...(live.routing.planned?.documents ?? []),
+    ];
+    const scope = changed.filter(
+      (path) =>
+        !Object.hasOwn(fixed.inputs, path) &&
+        !Object.hasOwn(fixed.runner.files, path) &&
+        !workflowCovers(
+          [...documents, ...workflowBuildPaths(p.plan.build ?? [])],
+          path,
+        ) &&
+        !path.endsWith(".md") &&
+        !path.startsWith(".cadence/"),
+    );
+    let paths: string[] = [];
+    let step: string | undefined;
+    const base = live.delivery?.candidateBase();
+    const originals = new Map<string, { bytes: Buffer; mode: number }>();
+    // Direct working copies can contain the user's uncommitted edits. Keep
+    // their actual pre-cleanup bytes in memory, never restore them from HEAD.
+    if (!live.delivery)
+      for (const path of [...scope]) {
+        const file = join(cwd, path),
+          stat = lstatSync(file, { throwIfNoEntry: false });
+        if (stat?.isFile() && realpathSync(file) === file)
+          originals.set(path, { bytes: readFileSync(file), mode: stat.mode });
+        else scope.splice(scope.indexOf(path), 1);
+      }
+    let cleaned: string | undefined;
+    if (scope.length) {
+      const before = await workingSnapshot(cwd, scope);
+      const work = await this.verifier.editAttempt(
+        live,
+        cwd,
+        p,
+        "quality-cleanup",
+        "Consider the complete integrated change from " +
+          (live.delivery?.candidateBase() ?? "the starting working copy") +
+          " through " +
+          (checkpoint ?? "the current files") +
+          ". Inspect the complete diff with the fixed-revision changes tool when available. Make one bounded maintainability pass: remove duplication across assignments, clarify interfaces and names, and remove superseded temporary code. Zero edits is a successful outcome. Preserve behavior, documents and acceptance inputs. Files you may edit: " +
+          JSON.stringify(scope),
+        scope,
+        "quality",
+      );
+      step = work.id;
+      const after = await workingSnapshot(cwd, scope);
+      paths = snapshotChanges(before.paths, after.paths);
+      if (paths.some((path) => !scope.includes(path)))
+        throw new ContractError("forbidden");
+      if (paths.length) cleaned = await contentsIdentityAsync(cwd, paths);
+    }
+    const record = (reverted: boolean) => {
+      live.run.quality = { changed: paths.length, reverted };
+      this.store.persist(this.store.path(live.run.id, "quality.json"), {
+        checkpoint: checkpoint ?? null,
+        step: step ?? null,
+        paths,
+        reverted,
+      });
+      this.store.save(live);
+    };
+    record(false);
+    if (!paths.length) return;
+    return async () => {
+      this.store.assertRunning(live);
+      if (
+        base !== live.delivery?.candidateBase() ||
+        cleaned !== (await contentsIdentityAsync(cwd, paths))
+      )
+        return false;
+      if (checkpoint && live.delivery) {
+        await live.delivery.assertTip();
+        await this.runner.gitStep(
+          live,
+          cwd,
+          "restore-quality-edits",
+          async (git) => {
+            await git([
+              "restore",
+              "--source",
+              checkpoint,
+              "--staged",
+              "--worktree",
+              "--",
+              ...paths.map((path) => ":(literal)" + path),
+            ]);
+          },
+        );
+      } else {
+        for (const path of paths) {
+          const file = join(cwd, path),
+            stat = lstatSync(file, { throwIfNoEntry: false });
+          if (
+            realpathSync(dirname(file)) !== dirname(file) ||
+            (stat && !stat.isFile())
+          )
+            return false;
+        }
+        for (const path of paths) {
+          const original = originals.get(path)!;
+          writeFileSync(join(cwd, path), original.bytes);
+          chmodSync(join(cwd, path), original.mode);
+        }
+      }
+      record(true);
+      return true;
+    };
   }
 
   /** What still has to hold when admitted work starts. An isolated delivery

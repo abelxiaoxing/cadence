@@ -11,7 +11,7 @@ import {
   prepareEvidenceArguments,
 } from "../src/evidence-handoff.ts";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
-import { RECOVERY_INSTRUCTIONS } from "../src/service/workflow-controller.ts";
+import { recoveryInstructions } from "../src/service/workflow-controller.ts";
 import {
   EvidenceLedger,
   evaluateEvidenceRecord,
@@ -1096,10 +1096,10 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
   });
 
   it("instructs diagnosis to coalesce sequential recovery work into one owner and preserves multiple repair entries in owner-context", () => {
-    expect(RECOVERY_INSTRUCTIONS).toContain(
+    expect(recoveryInstructions(true)).toContain(
       "All items in work run sequentially",
     );
-    expect(RECOVERY_INSTRUCTIONS).toContain(
+    expect(recoveryInstructions(true)).toContain(
       "Default to ONE cohesive work item",
     );
     expect(

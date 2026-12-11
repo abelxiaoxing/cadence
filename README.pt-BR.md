@@ -11,21 +11,14 @@ No terminal ou na WebUI opcional.
 flowchart TD
     A["/cadence objetivo"] --> B["Investigar somente leitura"]
     B --> C["Alinhar e aprovar uma vez"]
-    C --> D["Planejar rota e executar em worktrees paralelos"]
-    D --> E["Verificações rápidas + revisão automática de Agent"]
-    E -->|"passa"| F["Selar commit + verificações completas"]
-    E -->|"falha"| G["Autocorreção"]
-    F -->|"falha"| G
-    G --> D
-    F -->|"passa"| H["Curar conhecimento (orçamento fixo)"]
-    H -->|"falha"| G
-    H -->|"passa"| I["Merge local + transporte seguro de WIP"]
-    I -.-> B
-```
-
-```mermaid
-flowchart LR
-    A["Verificação falha"] --> B["Reparar"] --> C["Replanejar a rota"] --> D["Desvio registrado"] --> E["Parar só por condições externas"]
+    C --> D["Planejar e fixar os testes de aceitação"]
+    D --> E["Implementar em paralelo e testar cada tarefa"]
+    E --> F["Verificar o comportamento integrado"]
+    F --> H["Uma rodada de limpeza e atualização do conhecimento"]
+    H --> J["Verificar o commit final"]
+    J --> I["Merge local + transporte seguro de WIP"]
+    F -->|"falha"| G["Autocorreção"]
+    G --> F
 ```
 
 ```mermaid
@@ -42,12 +35,12 @@ flowchart LR
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **O trabalho sobrevive à janela** | Os clientes só conectam e desconectam; o owner continua.                                                                                                                 |
 | **Nada muda antes da aprovação**  | Investigação somente leitura e um acordo legível que você confirma.                                                                                                      |
-| **Resultados confiáveis**         | Verificações reais e revisão independente; texto do modelo nunca conta como aprovado.                                                                                    |
-| **Termina sozinho**               | Após aprovar, repara, replaneja ou registra um desvio, e só para por condições fora do repositório.                                                                      |
+| **Resultados confiáveis**         | Os testes fixados e as verificações do repositório rodam no candidato.                                                                                                   |
+| **Termina sozinho**               | O serviço corrige falhas observadas e preserva o trabalho quando não consegue concluir a verificação.                                                                    |
 | **Mais rápido por desenho**       | Tarefas independentes rodam lado a lado em worktrees próprios.                                                                                                           |
 | **Muitas tarefas, uma pasta**     | Inicie quantas tarefas quiser no mesmo checkout; cada uma pousa na branch de origem fazendo backup privado e transportando com segurança suas alterações não commitadas. |
-| **O conhecimento se acumula**     | Tabela de rotas e orçamento fixo: workers leem o contexto correspondente e as atualizações de conhecimento passam pelas mesmas verificações e revisão antes do merge.    |
-| **WebUI que mostra e conduz**     | Quadro de tarefas, revisões, desvios, branches, raciocínio; intervir ou enfileirar mensagem durante a resposta.                                                          |
+| **O conhecimento se acumula**     | A tabela de rotas orienta a consulta e as alterações na documentação são verificadas no candidato final.                                                                 |
+| **WebUI que mostra e conduz**     | Quadro de tarefas, revisões, branches, raciocínio; intervir ou enfileirar mensagem durante a resposta.                                                                   |
 | **Um só histórico**               | As conversas do navegador são as sessões do Pi do projeto; continue em qualquer lugar.                                                                                   |
 
 > O Cadence é um assistente confiável, **não um sandbox**: seus agentes usam ferramentas do host no checkout ou worktree aprovado.

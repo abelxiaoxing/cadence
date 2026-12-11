@@ -92,9 +92,9 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
   expect(summary).toContain("/fixture</code> · <code>release/reader");
   expect(summary).toContain("not in a sandbox");
   expect(summary).toContain(
-    "Create a task branch in an isolated checkout, commit locally",
+    "Verify and land the candidate on the local target branch.",
   );
-  expect(summary).toContain("passed checks and automatic Agent review.");
+  expect(summary).toContain("cannot relax acceptance");
   expect(summary).not.toContain("dependency copying");
   expect(summary).toContain("route and repository write scope");
   expect(summary).toContain("No dependency installation.");
@@ -104,7 +104,7 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
     proposal.plan.assumptions,
     "refs/heads/release/reader",
     "/git/common",
-    "Planned automatically inside the isolated candidate",
+    "Planned automatically in the isolated candidate",
   ]) {
     expect(summary).not.toContain(term);
     expect(details).toContain(term);
@@ -112,7 +112,7 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
   // Commands, refs and angle-bracket placeholders are literal text, not Markdown tags.
   for (const text of [
     readableWorkflowPlan(proposal.plan),
-    readableDelivery(proposal.delivery),
+    readableDelivery(proposal.delivery, proposal.plan.version),
   ]) {
     const exact = renderToStaticMarkup(<pre>{text}</pre>);
     expect(details).toContain(exact);
@@ -233,9 +233,9 @@ it("shows repository write scope independently of strict acceptance on the desig
     const { summary, details, actions } = card(p, { designResult: true }, "zh");
     expect(summary).toContain("调整路线和仓库写入范围");
     expect(summary.includes("不能放宽验收条件或豁免任何已声明的检查")).toBe(
-      strictAcceptance,
+      true,
     );
-    expect(summary.includes("协议偏差须经审阅并记录")).toBe(!strictAcceptance);
+    expect(summary.includes("协议偏差须经审阅并记录")).toBe(false);
     expect(details).toContain(
       renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
     );
@@ -392,13 +392,13 @@ it("keeps recorded prose intact under Chinese controls and the full English deli
     "Acceptance: checks and automatic Agent review",
   );
   expect(details).toContain("完整交付约定");
-  expect(details).toContain("Acceptance: checks and automatic Agent review");
+  expect(details).toContain("Acceptance is based on the fixed tests");
   expect(actions).toContain("按此计划实施");
   p.plan.links = [{ path: "node_modules", placement: "worktree" }];
   expect(card(p, {}, "en").summary).toContain(
     "Managed dependency links (1): node_modules",
   );
   expect(card(p, {}, "zh").summary).toContain(
-    "托管依赖链接（1 项：node_modules）",
+    "托管依赖链接（1 项）：node_modules。每个选定的工作树使用独立副本",
   );
 });

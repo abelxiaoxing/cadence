@@ -15,9 +15,9 @@ import type {
   WorkflowRun,
 } from "../src/service/contracts/workflow.ts";
 import { acceptingFixture } from "./helpers/accepting-fixture.ts";
-import { plan } from "./helpers/workflow-plan.ts";
+import { plan, sampleTasks } from "./helpers/workflow-plan.ts";
 
-it("scoped consent binds cwd/model; admitted Git worktrees, review and checks keep their original execution snapshot", async () => {
+it("scoped consent binds cwd/model; admitted Git worktrees, cleanup and checks keep their original execution snapshot", async () => {
   const f = await acceptingFixture("generated", undefined, null, {
     models: ["fixed", "alternate"],
   });
@@ -72,13 +72,13 @@ it("scoped consent binds cwd/model; admitted Git worktrees, review and checks ke
     const definition = plan();
     definition.goal =
       "Create one scoped file without copying an untracked profile";
-    definition.tasks = [
+    f.route([
       {
-        ...definition.tasks[0],
+        ...sampleTasks()[0],
         writes: ["pkg/a.txt"],
         instructions: "Create the declared checkout-relative file.",
       },
-    ];
+    ]);
     definition.checks = [
       {
         name: "session cwd and actual file",
@@ -139,6 +139,12 @@ it("scoped consent binds cwd/model; admitted Git worktrees, review and checks ke
     const proposal = await propose(),
       fresh = await prepare(proposal);
     f.mode("workflow");
+    f.implementationReply(
+      JSON.stringify({
+        status: "blocked",
+        summary: "Worker asks for a review despite the finished output",
+      }),
+    );
     const admitted = await command({
       action: "execute",
       proposalId: proposal.id,
@@ -194,6 +200,12 @@ it("scoped consent binds cwd/model; admitted Git worktrees, review and checks ke
       throw error;
     }
     expect(run?.status, JSON.stringify(run)).toBe("completed");
+    expect(
+      run?.steps.some(
+        (s) => s.kind === "implementation" && s.status === "blocked",
+      ),
+    ).toBe(true);
+    expect(run?.steps.some((s) => s.kind === "review")).toBe(false);
     expect(run?.mergedCommit).toBe(git("rev-parse", "HEAD"));
     expect(readFileSync(join(cwd, "a.txt"), "utf8")).toBe(
       "implemented pkg/a.txt\n",

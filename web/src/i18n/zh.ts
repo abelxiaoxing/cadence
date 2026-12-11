@@ -34,8 +34,6 @@ export const zh = {
     "此计划要求本地分支交付，但尚未绑定目标。",
   "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.":
     "严格验收：服务可以修复或重新规划，但不能放宽验收条件或豁免任何已声明的检查。",
-  "Approval confirms the goal, decisions, acceptance and assumptions; the service then plans parallel tasks, may adjust the route and repository write scope, records deviations and updates project knowledge to finish on its own.":
-    "批准即确认目标、决定、验收条件及假设；之后服务会自行规划并行任务、按需调整路线与仓库写入范围、记录偏差并更新项目知识以完成交付。",
   "This saved agreement is read-only; its declared paths and commands are fixed.":
     "此已保存的协议只读，列出的路径和命令固定不变。",
   "Revisions may add dependency installs with the project’s package manager.":
@@ -84,15 +82,13 @@ export const zh = {
     "之前的设计协议，在当前上下文中仅供查阅。",
   "No verified plan for these choices on this path.":
     "当前路线没有可核实为本批选择结果的方案。",
-  "Start with these choices": "按这些选择开始",
+  "Start with these choices": "按这些选择开始实施",
   "Use the design card to start this plan. Your draft was not sent.":
     "请在设计卡上确认并开始此方案。草稿未发送。",
   "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch.":
     "在隔离工作树中提交，通过检查与审阅后合入本地目标分支。",
   "The service may revise the route and repository write scope and update project knowledge.":
     "服务可调整路线和仓库写入范围，并更新项目知识。",
-  "Deviations from the agreement require review and are recorded.":
-    "协议偏差须经审阅并记录。",
   "Back to plan status": "返回方案",
   "Plan request not sent. Choose an answer to try again.":
     "方案请求未发送。请重新选择答案以重试。",
@@ -107,7 +103,8 @@ export const zh = {
   Acceptance: "验收",
   "Other idea": "其他想法",
   "Use this answer": "采用这项回答",
-  "Design submitted": "设计已提交",
+  "Choices saved": "选择已保存",
+  quality: "质量整理",
   "Thinking in progress": "思考进行中",
   "Thinking activity ended": "思考活动已结束",
   "Process steps: {count}": "过程记录：{count} 步",
@@ -282,10 +279,18 @@ export const zh = {
   "Delivery target": "交付目标",
   "Worktree preparation": "工作区准备",
   "Last confirmed checkpoint": "最近确认的检查点",
-  "Managed dependency links ({count}): {paths}; created by the service and unlinked only after identity verification.":
-    "托管依赖链接（{count} 项：{paths}）由服务创建，仅在身份核验通过后解除链接。",
+  "Managed dependency links ({count}): {paths}; each selected worktree gets a private dependency copy, unlinked after identity verification.":
+    "托管依赖链接（{count} 项）：{paths}。每个选定的工作树使用独立副本，清理时先核验链接身份。",
   "Candidate commit": "候选提交",
   "Candidate acceptance": "候选验收",
+  "{count} named case(s) and repository checks passed":
+    "{count} 项具名用例和仓库门禁已通过",
+  "Required commands and repository checks passed": "指定命令和仓库门禁已通过",
+  "Verify and land the candidate on the local target branch.":
+    "验证候选提交并合入本地目标分支。",
+  "Quality cleanup": "整体质量整理",
+  "changed files": "个文件有改动",
+  Reverted: "已撤回",
   "Checks and automatic Agent review passed": "检查和自动 Agent review 已通过",
   "Accepted with {count} of {total} checks set aside by a recorded deviation; the others and the automatic Agent review passed":
     "已验收：{total} 项检查中有 {count} 项被已记录的偏离搁置，其余检查和自动 Agent review 已通过",

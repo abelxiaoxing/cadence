@@ -72,7 +72,7 @@ export function DesignLine({
           </span>
         </span>
         <span className="workflow-line-meta ep-state completed" role="status">
-          {t("Design submitted")}
+          {t("Choices saved")}
         </span>
         <span className="design-line-action">{t("Review choices")}</span>
       </button>
@@ -178,9 +178,7 @@ export function DesignCard({
       {statusOnly ? (
         <>
           {children ?? (
-            <strong role="status">
-              {requestStatus ?? t("Design submitted")}
-            </strong>
+            <strong role="status">{requestStatus ?? t("Choices saved")}</strong>
           )}
           {draft.submitted && (
             <button type="button" onClick={onReview}>

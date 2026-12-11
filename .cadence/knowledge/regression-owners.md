@@ -2,7 +2,15 @@
 
 ## Core Workflow and Service Suites
 
-### Workflow V5 planning, links, delivery and review
+### Test-based delivery
+
+The generated owner fixture exercises scoped approval and model binding through real SDK workers.
+The acceptance suite covers exact named results, protected inputs and mismatched receipts.
+Delivery and landing fixtures run real checks in Git worktrees against cleanup edits, integrated behavior, moving targets, user edits and grouped member receipts.
+
+Anchors: `test/service-workflow-context.test.ts`, `test/workflow-test-acceptance.test.ts`, `test/workflow-test-delivery.test.ts`, `test/workflow-test-landing.test.ts`
+
+### Historical V5 planning, links, delivery and review
 
 Kind: practice
 

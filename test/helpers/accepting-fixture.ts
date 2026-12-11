@@ -16,7 +16,7 @@ import { ServiceClient } from "../../src/service-client.ts";
 import { HttpServiceTransport } from "../../src/service-http-client.ts";
 import { nativeBuild, sourceContract } from "./source-build.ts";
 import { windowsSystemEnvironment } from "./windows-environment.ts";
-import { plan as workflowPlan } from "./workflow-plan.ts";
+import { sampleTasks, plan as workflowPlan } from "./workflow-plan.ts";
 
 /** Current OpenAI-compatible messages use either strings or typed text parts. */
 function messageText(content: unknown): string {
@@ -57,6 +57,8 @@ export async function acceptingFixture(
     | "write"
     | "read-then-fail"
     | "research-scan" = "single";
+  let tasks = sampleTasks();
+  let incompleteOutput = false;
   let finalReply: string | undefined;
   let recoverImplementation = false;
   let implementationReply = JSON.stringify({
@@ -199,6 +201,7 @@ export async function acceptingFixture(
       const stepId = /"stepId":"([^"]+)"/.exec(prompt)?.[1];
       if (!stepId) throw new Error("No native evidence in recovery fixture");
       const continuing = recoverImplementation;
+      if (continuing) incompleteOutput = false;
       if (continuing)
         implementationReply =
           '{"status":"completed","summary":"Completed remaining fixture work"}';
@@ -243,48 +246,16 @@ export async function acceptingFixture(
           finish(res, "Route submitted.", false);
           return;
         }
-        const scoped = prompt.includes("Create one scoped file");
-        // The readonly planner submits through its tool, then answers briefly.
-        callTool(
-          res,
-          "route-plan",
-          "cadence_route",
-          scoped
-            ? {
-                tasks: [
-                  {
-                    id: "a",
-                    title: "A",
-                    instructions: "Create the declared checkout-relative file.",
-                    writes: ["pkg/a.txt"],
-                    after: [],
-                    reads: [],
-                  },
-                ],
-              }
-            : {
-                tasks: [
-                  {
-                    id: "a",
-                    title: "A",
-                    instructions: "Create a.txt",
-                    writes: ["a.txt"],
-                    after: [],
-                    reads: [],
-                  },
-                  {
-                    id: "b",
-                    title: "B",
-                    instructions: "Create b.txt",
-                    writes: ["b.txt"],
-                    after: [],
-                    reads: [],
-                  },
-                ],
-                reviewReads: [],
-                documents: [],
-              },
-        );
+        const required = [null, ...tasks.map((t) => t.id)].map((task) => ({
+          task,
+          file: "delivery.test.mjs",
+          name: task ?? "combined output",
+          runner: "node",
+          inputs: [],
+          expectation: "Required output for " + (task ?? "all assignments"),
+          red: "expected output for " + (task ?? "all assignments"),
+        }));
+        callTool(res, "route-plan", "cadence_route", { tasks, required });
       } else if (
         prompt.includes("Independently inspect the implemented files")
       ) {
@@ -305,7 +276,13 @@ export async function acceptingFixture(
         else if (last.tool_call_id === "recovery")
           finish(res, "Decision submitted.", false);
         else {
-          const reply = implementationReply;
+          const reply =
+            last.tool_call_id === "write-acceptance"
+              ? JSON.stringify({
+                  status: "completed",
+                  summary: "Prepared fixed cases",
+                })
+              : implementationReply;
           let report: unknown;
           try {
             report = JSON.parse(reply);
@@ -325,6 +302,48 @@ export async function acceptingFixture(
         const messages = input.messages
           .map((m: { content?: unknown }) => messageText(m.content))
           .join("\n");
+        if (
+          messages.includes("Before any product implementation, reuse or write")
+        ) {
+          const cases = [null, ...tasks].map((task) => {
+            const expected = (task ? [task] : tasks).map((t) => t.writes[0]);
+            return (
+              "test(" +
+              JSON.stringify(task?.id ?? "combined output") +
+              ",()=>assert.ok(" +
+              JSON.stringify(expected) +
+              ".every(p=>existsSync(p)&&readFileSync(p,'utf8')==='implemented '+p+'\\n')," +
+              JSON.stringify(
+                "expected output for " + (task?.id ?? "all assignments"),
+              ) +
+              "));"
+            );
+          });
+          const file =
+            prompt.includes('"pkg"') ||
+            prompt.includes("Create one scoped file")
+              ? "../delivery.test.mjs"
+              : "delivery.test.mjs";
+          callTool(res, "write-acceptance", "write", {
+            path: file,
+            content:
+              "import {test} from 'node:test';import assert from 'node:assert/strict';import {existsSync,readFileSync} from 'node:fs';\n" +
+              cases.join("\n"),
+          });
+          return;
+        }
+        if (
+          messages.includes("Make one bounded maintainability pass") ||
+          (toolNames.includes("cadence_report") &&
+            !toolNames.includes("bash") &&
+            !toolNames.includes("powershell"))
+        ) {
+          callTool(res, "assignment-report", "cadence_report", {
+            status: "completed",
+            summary: "No additional edits needed.",
+          });
+          return;
+        }
         const requested =
           /Write only these exact files: ([^(\n]+)/
             .exec(messages)?.[1]
@@ -348,7 +367,9 @@ export async function acceptingFixture(
           : declared;
         callTool(res, `workflow-${path}`, "write", {
           path,
-          content: `implemented ${declared}\n`,
+          content: incompleteOutput
+            ? "incomplete output\n"
+            : `implemented ${declared}\n`,
         });
       }
       return;
@@ -553,6 +574,12 @@ export async function acceptingFixture(
     tokenLink: link.link,
     longText,
     legacyId,
+    leaveIncomplete() {
+      incompleteOutput = true;
+    },
+    route(value: typeof tasks) {
+      tasks = value;
+    },
     mode: (value: typeof providerMode) => {
       providerMode = value;
     },

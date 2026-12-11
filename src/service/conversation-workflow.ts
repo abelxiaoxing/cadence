@@ -1524,19 +1524,18 @@ export class ConversationWorkflow {
     prior: FileSnapshot | undefined,
   ): WorkbenchResult {
     if (!prior) throw new ContractError("conflict");
-    const saved = closed(
-      parseWireJson(prior.bytes.toString("utf8"), EVIDENCE_BYTES),
-      [
-        "commandId",
-        "conversationId",
-        "revision",
-        "proposalId",
-        "digest",
-        "caller",
-        "epoch",
-        "at",
-      ],
-    );
+    const record = parseWireJson(prior.bytes.toString("utf8"), EVIDENCE_BYTES);
+    const saved = closed(record, [
+      "commandId",
+      "conversationId",
+      "revision",
+      "proposalId",
+      "digest",
+      "caller",
+      "epoch",
+      "at",
+      ...(Object.hasOwn(record ?? {}, "choices") ? ["choices"] : []),
+    ]);
     if (
       saved.commandId !== c.commandId ||
       saved.conversationId !== c.conversationId ||
@@ -1793,6 +1792,17 @@ export class ConversationWorkflow {
               commandId: c.commandId,
               conversationId: state.id,
               revision: c.revision,
+              ...(design && state.design
+                ? {
+                    choices: {
+                      id: state.design.id,
+                      revision: state.design.revision,
+                      answersDigest: hash(canonicalJson(state.design.answers)),
+                      leaf: head,
+                      source: design.source,
+                    },
+                  }
+                : {}),
               proposalId: c.proposalId,
               digest: c.digest,
               caller,

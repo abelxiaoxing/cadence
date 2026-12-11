@@ -733,7 +733,7 @@ it("a refused plan names the field at fault and is never steered into a smaller 
           { id: "a", title: "A", instructions: "Do A", writes: ["a.txt"] },
         ],
       },
-      /^tasks: v5 delivery agreements do not declare tasks/u,
+      /^tasks: Current delivery agreements do not declare tasks/u,
     ],
     [
       { ...plan(), documents: [".cadence/project.md"] },
@@ -1823,6 +1823,24 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
   };
   const admitted = f.cw.approval(approval, caller);
   expect(f.cw.approval(approval, caller)).toEqual(admitted);
+  expect(
+    JSON.parse(
+      readFileSync(
+        join(f.root, id, "approvals", approval.commandId + ".json"),
+        "utf8",
+      ),
+    ),
+  ).toMatchObject({
+    choices: {
+      id: ready.design!.id,
+      revision: ready.design!.revision,
+      answersDigest: hash(canonicalJson(ready.design!.answers)),
+      source:
+        ready.designSubmission?.status === "ready"
+          ? ready.designSubmission.source
+          : "missing",
+    },
+  });
   expect(f.runs.size).toBe(4);
   expect(read().designSubmission).toBeUndefined();
   expect(read().proposal).toBeNull();

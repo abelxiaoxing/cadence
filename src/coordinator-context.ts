@@ -39,7 +39,7 @@ export function conversationContextLine(
 }
 
 export function readableProposal(proposal: WorkflowProposal): string {
-  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded")}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery)}\n\n${readableWorkflowPlan(proposal.plan)}`;
+  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", proposal.plan.version)}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery, proposal.plan.version)}\n\n${readableWorkflowPlan(proposal.plan)}`;
 }
 
 function fitWithNotice(text: string, budget: number, notice: string): string {
@@ -155,7 +155,7 @@ function formatProposalSection(
     sections.push(`Investigations: ${p.investigations.join(", ")}`);
   if (p.documents?.length)
     sections.push(`Documents: ${p.documents.map(clean).join(", ")}`);
-  if (p.policy?.strictAcceptance)
+  if (p.version === 6 || p.policy?.strictAcceptance)
     sections.push("Strict acceptance: no deviations or check waivers.");
   if (p.policy)
     sections.push(`Installs: ${p.policy.installs ? "allowed" : "disallowed"}`);

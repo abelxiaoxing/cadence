@@ -1397,7 +1397,10 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     ]);
     const root = text(c.root, 4096, true);
     if (
-      result.purpose !== "review" ||
+      (result.purpose !== "review" &&
+        !(
+          result.purpose === "edit" && result.assignmentId === "quality-cleanup"
+        )) ||
       !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(root) ||
       root.includes("\0")
     )

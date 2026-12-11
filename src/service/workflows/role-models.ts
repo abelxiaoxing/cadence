@@ -28,8 +28,9 @@ export function selector({
 }: ModelSelector): ModelSelector {
   return { provider, model, api, thinking };
 }
-export function roleSettings(store: WorkflowStore) {
+export function roleSettings(store: WorkflowStore, current = false) {
   const values = store.o.roleConfig ? readRoleSettings(store.o.roleConfig) : {};
+  if (current) delete values.review;
   if (!Object.keys(values).length) return values;
   const safe = publicIdentifierChecker(store.secrets());
   if (
@@ -42,8 +43,9 @@ export function roleSettings(store: WorkflowStore) {
 }
 export function bindRoles(
   store: WorkflowStore,
+  current = false,
 ): RoleMap<RoleBinding> | undefined {
-  const values = roleSettings(store);
+  const values = roleSettings(store, current);
   if (!Object.keys(values).length) return undefined;
   const { entries } = store.o.models.catalog();
   const roles: RoleMap<RoleBinding> = {};
@@ -120,6 +122,7 @@ export function changeRole(
   if (choice && sanitizeData(choice, store.secrets()) !== canonicalJson(choice))
     throw new ContractError("forbidden");
   if (request.kind === "workflow-role-save") {
+    if (role === "review") throw new ContractError("forbidden");
     store.o.owner.lease.assert();
     if (store.o.owner.state !== "idle" || !store.o.roleConfig)
       throw new ContractError("unavailable");
@@ -137,6 +140,8 @@ export function changeRole(
   )
     throw new ContractError("stale");
   store.assertRunning(live);
+  if (live.run.agreementVersion === 6 && role === "review")
+    throw new ContractError("forbidden");
   if (live.landing.modelLocked)
     throw new WorkflowRefusal(
       "conflict",

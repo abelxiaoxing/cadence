@@ -334,7 +334,7 @@ it("route planners and diagnosis workers submit through their tool: closed, self
   // JSON encoding without corrupting escaped quotes.
   const plan = {
     tasks: [task("core"), { ...task("follow"), after: ["core"] }],
-    reviewReads: [{ path: "AGENTS.md", reason: "Rules" }],
+    supportingReads: [{ path: "AGENTS.md", reason: "Rules" }],
   };
   const routeResult = await route.execute("c", plan);
   expect(routeResult.content).toEqual([

@@ -1,14 +1,14 @@
-# V5 two-stage workflow and worktree delivery
+# Test-based workflow and worktree delivery
 
 ## Stage 1 agreements and 3D managed dependency links
 
-### Only version-5 agreements admit execution; earlier versions stay readonly
+### Version-6 agreements admit execution; earlier versions stay readonly
 
 Kind: contract
 
-Why: Version-5 Stage 1 agreements omit `tasks` and `reviewReads`, add `investigations` and advisory `areas`, and forbid `.cadence/` in `documents`.
-Version-4 and older agreements remain readable readonly and cannot be approved; revalidation binds exact unchanged plan content into a fresh snapshot linked to its immutable predecessor.
-When valid `.cadence/derived.json` declares non-empty builds, `publishProposal` refuses accidental empty `build: []` on V5 plans (omit `build` to bind repo builds or provide explicit replacements; malformed `.cadence/derived.json` still allows `[]`).
+Why: Current agreements omit `tasks` and `reviewReads`, add `investigations` and advisory `areas`, and forbid `.cadence/` in `documents`.
+Version-5 and older agreements remain readable readonly and cannot be approved; revalidation binds exact unchanged plan content into a fresh snapshot linked to its immutable predecessor.
+When valid `.cadence/derived.json` declares non-empty builds, `publishProposal` refuses accidental empty `build: []` on current plans (omit `build` to bind repo builds or provide explicit replacements; malformed `.cadence/derived.json` still allows `[]`).
 
 Anchors: `src/service/contracts/workflow.ts#CURRENT_WORKFLOW_PLAN_VERSION`, `src/service/workflows/queries.ts#publishProposal`, `test/workflow-contract.test.ts`, `test/workflow-v5-planning.test.ts`
 
@@ -27,7 +27,7 @@ Source: internalized from engineering/worktree-delivery.md, 2026-11-22
 
 ### Worker models are pinned by purpose, not by profile
 
-`workflows/role-models.ts` resolves the service file’s six optional Pi selectors for the proposal digest (or at research admission).
+`workflows/role-models.ts` resolves the service file’s five current Pi selectors for the proposal digest (or at research admission).
 An absent binding inherits; an unavailable binding does not.
 The worker request and step snapshot take the same model before auth preparation.
 A browser-only `workflow-role-change` compares the run epoch and audit revision, then records the binding and change together before another worker can start.
@@ -59,3 +59,17 @@ Why: Ready assignments with disjoint writes fork detached child worktrees from t
 Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/repository-coordination.ts#RepositoryCoordination`, `test/workflow-recovery-regressions.test.ts`
 
 Source: internalized from engineering/worktree-delivery.md, 2026-11-22
+
+### Freeze overall and assignment acceptance before work forks
+
+Each route declares integrated and per-task checks.
+The writable test step precedes a private baseline record and a checkpoint.
+Draft wiring revisions are recorded by digest.
+A repeated failed baseline with identical inputs cannot start another check.
+Each assignment’s post-check runs on its own bytes before the scheduler integrates it.
+Final verification binds the baseline digest, steps, agreement, context and tree.
+Cleanup runs once after combined checks.
+Replaying or editing the candidate invalidates its check evidence.
+Version 5 review settings grant no authority to writable workers.
+
+Anchors: `src/service/workflows/acceptance.ts#prepareAcceptance`, `src/service/workflows/planner.ts#postCheck`, `src/service/workflows/verifier.ts#verificationRound`, `test/workflow-test-delivery.test.ts`

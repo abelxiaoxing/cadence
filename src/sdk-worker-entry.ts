@@ -616,6 +616,7 @@ try {
     runtime: workerRuntime,
     workspace,
     purpose: publicRequest.purpose,
+    assignmentId: publicRequest.assignmentId,
     changes: publicRequest.changes,
     coordinator,
     writerDelivery: () => {

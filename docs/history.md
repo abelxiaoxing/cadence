@@ -5,11 +5,12 @@ History is evidence, not a second task manager or renewed execution consent.
 
 ## Current workflows
 
-- In the conversation, select a workflow's line to open its steps: actual checks, Agent review, delivery and failures.
+- In the conversation, select a workflow's line to open its steps: test baselines, executed checks, quality cleanup, delivery and failures.
   **Open subagent context** shows the retained transcript; **Read retained step result** reads the retained result rather than its clipped status preview.
 - A delivery's view lists the agreement's assignments with each one's state (queued, running, completed, failed), its steps, and its own worktree when it ran beside others.
   While assignments run side by side, the line in the conversation counts them by state instead of naming steps.
-- A delivery that could not meet an acceptance item or decision as written records a deviation.
+- Version 6 records its fixed acceptance items, executed checks and verified candidate.
+  Earlier deliveries could record a deviation when they could not meet an acceptance item or decision as written.
   The completed line then says "delivered with N deviations", and the view leads with each one: what could not be met, why, what was delivered instead and which declared checks it set aside.
   A check set aside this way ran and failed; it is labelled as set aside, never as passed.
 - A workflow belongs to the conversation that started it, in the browser or in the terminal, and its line stays after the turn it started in.
@@ -24,7 +25,7 @@ The native history command only attaches to an already-running project owner; it
 It remains usable without a selected model.
 If no owner is available, use the explicit service commands in [Service management](service-management.md).
 Known omitted or truncated source content is still omitted or truncated; viewing a full retained result cannot recreate unrecorded data.
-Automatic Agent review is never human review, and a check's actual exit is independent of model prose.
+Historical Agent reviews retain their recorded verdict and are labelled automatic.
 
 ## Shared conversation history
 

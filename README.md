@@ -11,21 +11,14 @@ Use it from the terminal or the optional WebUI.
 flowchart TD
     A["/cadence goal"] --> B["Investigate (readonly)"]
     B --> C["Align, then approve once"]
-    C --> D["Plan route, run in parallel worktrees"]
-    D --> E["Fast checks + automatic Agent review"]
-    E -->|"pass"| F["Seal commit + full checks"]
-    E -->|"fail"| G["Self-revise"]
-    F -->|"fail"| G
-    G --> D
-    F -->|"pass"| H["Curate knowledge (fixed budget)"]
-    H -->|"fail"| G
-    H -->|"pass"| I["Local merge + WIP carry-over"]
-    I -.-> B
-```
-
-```mermaid
-flowchart LR
-    A["Check fails"] --> B["Repair"] --> C["Re-plan the route"] --> D["Recorded deviation"] --> E["Stop only for outside conditions"]
+    C --> D["Plan and fix the acceptance tests"]
+    D --> E["Parallel implementation and assignment checks"]
+    E --> F["Combined behavior passes"]
+    F --> H["One quality pass and knowledge update"]
+    H --> J["Verify final commit"]
+    J --> I["Local merge + WIP carry-over"]
+    F -->|"fail"| G["Self-revise"]
+    G --> F
 ```
 
 ```mermaid
@@ -42,12 +35,12 @@ flowchart LR
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Work outlives the window**        | Clients only attach and detach; the owner keeps running.                                                                                               |
 | **Nothing changes before approval** | Readonly investigation, then one readable agreement you confirm.                                                                                       |
-| **Results you can trust**           | Real checks and independent review; model prose never counts as a pass.                                                                                |
-| **Finishes on its own**             | After approval it repairs, re-plans or records a deviation, and stops only for conditions outside the repository.                                      |
+| **Results you can trust**           | Fixed cases and repository gates run on the candidate.                                                                                                 |
+| **Finishes on its own**             | The owner diagnoses failures, repairs the change and retains the candidate if verification cannot finish.                                              |
 | **Faster by design**                | Independent assignments run side by side in their own worktrees.                                                                                       |
 | **Many tasks, one folder**          | Start as many tasks as you like in the same checkout; each lands on its starting branch, backing up and safely carrying over your uncommitted changes. |
-| **Knowledge compounds**             | A route table and a fixed budget: workers read matching context, and curated updates pass checks and review before landing.                            |
-| **WebUI that shows and steers**     | Assignment board, revisions, deviations, branches, thinking, and steer or queue a message mid-reply.                                                   |
+| **Knowledge compounds**             | Workers read routed knowledge and verify documentation changes in the final candidate.                                                                 |
+| **WebUI that shows and steers**     | Assignment board, revisions, branches, thinking, and steer or queue a message mid-reply.                                                               |
 | **One history**                     | Browser conversations are the project's Pi sessions; continue in either place.                                                                         |
 
 > Cadence is a trusted assistant, **not a sandbox**: its agents use host tools in the approved checkout or worktree.

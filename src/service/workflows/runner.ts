@@ -53,6 +53,7 @@ import {
   type AssignmentContinuation,
   AttemptFailure,
   DirectCheckRepair,
+  IncompleteAssignment,
   modelFailureText,
   modelRequestFailed,
   PartialAssignment,
@@ -435,8 +436,9 @@ export class WorkflowRunner {
     // The worker starts preparing here. No await separates model capture, its
     // step identity and auth preparation; an in-flight worker never changes.
     this.store.assertRunning(live);
-    const model = workerModel(this.store, live, kind);
-    const explicitlyBound = !!live.run.roleModels?.[kind];
+    const modelRole = kind === "quality" ? "implementation" : kind;
+    const model = workerModel(this.store, live, modelRole);
+    const explicitlyBound = !!live.run.roleModels?.[modelRole];
     const attribution = `${kind}: ${modelLabel(model)}`;
     const request = decodeWorkerPublicRequest({
       protocol: 2,
@@ -450,7 +452,8 @@ export class WorkflowRunner {
       childRunId,
       assignmentId: id,
       purpose,
-      ...(readonly && kind === "review" && live.run.delivery?.candidate
+      ...(((readonly && kind === "review") || kind === "quality") &&
+      live.run.delivery?.candidate
         ? {
             changes: {
               root: cwd,
@@ -504,7 +507,7 @@ export class WorkflowRunner {
     // prevents learn() from executing commands or mutating ignored files,
     // allowing zero-edit learn() to safely reuse exact C0 Heavy check evidence.
     const workerRuntime: WorkerRuntime =
-      kind === "knowledge"
+      kind === "knowledge" || kind === "quality"
         ? {
             ...live.runtime,
             tools: {
@@ -853,7 +856,9 @@ export class WorkflowRunner {
   async run(
     live: Live,
     cwd: string,
-    operation: { check: WorkflowCheck } | { git: string[] },
+    operation:
+      | { check: WorkflowCheck; nodeArgs?: string[] }
+      | { git: string[] },
     options: {
       uninterruptible?: boolean;
       temporary?: TemporaryEnvironment;
@@ -911,14 +916,17 @@ export class WorkflowRunner {
       if (!ok) return new Promise<RunResult>(() => {});
       return runProcess({
         command: shell
-          ? process.platform === "win32"
-            ? ((environment as NodeJS.ProcessEnv).COMSPEC ?? "cmd.exe")
-            : "/bin/sh"
+          ? operation.nodeArgs
+            ? process.execPath
+            : process.platform === "win32"
+              ? ((environment as NodeJS.ProcessEnv).COMSPEC ?? "cmd.exe")
+              : "/bin/sh"
           : "git",
         args: shell
-          ? process.platform === "win32"
-            ? ["/d", "/s", "/c", `"${operation.check.command}"`]
-            : ["-c", operation.check.command]
+          ? (operation.nodeArgs ??
+            (process.platform === "win32"
+              ? ["/d", "/s", "/c", `"${operation.check.command}"`]
+              : ["-c", operation.check.command]))
           : gitArguments([
               "--no-lazy-fetch",
               "-c",
@@ -935,7 +943,9 @@ export class WorkflowRunner {
               ...operation.git,
             ]),
         windowsVerbatimArguments:
-          shell && process.platform === "win32" ? true : undefined,
+          shell && !operation.nodeArgs && process.platform === "win32"
+            ? true
+            : undefined,
         cwd: runCwd,
         env: shell
           ? environment
@@ -1018,6 +1028,7 @@ export class WorkflowRunner {
     c: ExecutableCheck,
     title: string,
     process?: StepProcess,
+    nodeArgs?: string[],
   ): Promise<{ result: RunResult; step: WorkflowStep }> {
     const step = this.step(live, title, "check", undefined, true);
     this.store.recordProcess(live, step, {
@@ -1045,7 +1056,7 @@ export class WorkflowRunner {
           return this.run(
             live,
             cwd,
-            { check: command },
+            { check: command, ...(nodeArgs ? { nodeArgs } : {}) },
             {
               temporary,
               cwdRelative,
@@ -1288,7 +1299,7 @@ export class WorkflowRunner {
         }
         continue;
       }
-      await runGate(live, cwd, p, `setup: ${c.name}`, async () => {
+      const prepare = async () => {
         const { result, step } = await this.check(
           live,
           cwd,
@@ -1296,7 +1307,9 @@ export class WorkflowRunner {
           `setup: ${c.name}`,
         );
         this.success(result, step);
-      });
+      };
+      if (p.plan.version === 6 && !live.routing.acceptance) await prepare();
+      else await runGate(live, cwd, p, `setup: ${c.name}`, prepare);
     }
   }
 
@@ -1439,7 +1452,10 @@ export class WorkflowRunner {
     };
     // A declared check a recorded deviation set aside still runs and is shown;
     // its failure no longer gates acceptance. `waived` collects those steps.
-    if (plan.policy?.strictAcceptance && live.run.deviations?.length)
+    if (
+      (plan.version === 6 || plan.policy?.strictAcceptance) &&
+      live.run.deviations?.length
+    )
       throw new ContractError("corrupt-selected");
     const setAside = new Set(
       baseline ? [] : (live.run.deviations ?? []).flatMap((d) => d.waives),
@@ -1725,7 +1741,7 @@ Predecessor assignments already applied here: ${completed.join(", ") || "none"}.
 The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — trust paths, line ranges and contracts already confirmed in the injected investigation(s) and VALID LOCATOR evidence handoff rather than auditing unrelated files outside writes. Batch generous 150–300 line read slices and grep calls in parallel across 1–3 turns instead of dozens of tiny sequential peeks, start editing promptly, and write concise, focused regression tests reusing existing local helpers.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
 ${task.instructions}
 Write only these exact files: ${task.writes.join(", ")} (a declared directory includes its contents)
-Verification for this assignment: run ONLY the test file(s) listed in your writes above (if any, using the project's fast-test filter such as --tags-filter=!slow when applicable) plus the local linter/formatter on your edited files; do not run whole-repository test suites, test files outside your writes, @module-tag slow suites, whole-repository typechecks requiring unbuilt generated files, full verify/build gates, or git checkout/backup-restore baseline experiments — the owner runs combined checks and review after all assignments. Run commands directly without piping through head/tail so diagnostics are never clipped, and submit cadence_report immediately in the very next turn once your assigned test files and lint pass (no post-green file re-reads, unrelated test suites or git diff victory laps).`;
+Verification for this assignment: run ONLY the test file(s) listed in your writes above (if any, using the project's fast-test filter such as --tags-filter=!slow when applicable) plus the local linter/formatter on your edited files; do not run whole-repository test suites, test files outside your writes, @module-tag slow suites, whole-repository typechecks requiring unbuilt generated files, full verify/build gates, or git checkout/backup-restore baseline experiments — the owner runs the combined acceptance checks after all assignments. Run commands directly without piping through head/tail so diagnostics are never clipped, and submit cadence_report immediately in the very next turn once your assigned test files and lint pass (no post-green file re-reads, unrelated test suites or git diff victory laps).`;
   }
 
   /** Focused continuation prompt for an assignment whose prior attempt reported
@@ -1837,6 +1853,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
         this.store.secrets(),
       );
       this.store.save(live);
+      if (kind === "quality") return step;
       const canonicalId = id.replace(/^(?:repair|continue-.*)-\d+$/u, "repair");
       const displayId = stepLabel ?? id;
       if (report?.status === "partial" && report.summary.trim()) {
@@ -1846,7 +1863,9 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
           `assignment:${canonicalId}:partial`,
         );
       }
-      throw new AttemptFailure(
+      const Failure =
+        report?.status === "blocked" ? IncompleteAssignment : AttemptFailure;
+      throw new Failure(
         `${displayId}: ${step.text}`,
         [step.id],
         `assignment:${canonicalId}:${report?.status ?? "invalid-report"}`,

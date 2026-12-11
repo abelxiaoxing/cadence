@@ -155,7 +155,7 @@ export class Workbench implements WorkbenchPort {
         return {
           kind: request.kind,
           epoch: this.o.owner.lease.registration.epoch,
-          roles: roleSettings(this.workflows.store),
+          roles: roleSettings(this.workflows.store, true),
         };
       case "workflow-active": {
         const active = this.workflows.activeRuns();

@@ -3,9 +3,11 @@ import { expect, it, vi } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { plan } from "./helpers/workflow-plan.ts";
+import { plan as currentPlan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
+// Historical reviewer-verdict regressions exercise the formerly admitted rules.
+const plan = () => ({ ...currentPlan(), version: 5 as const });
 const observation = vi.hoisted(() => ({
   value: "a".repeat(64),
   snapshotFiles: new Map<string, string | null>(),

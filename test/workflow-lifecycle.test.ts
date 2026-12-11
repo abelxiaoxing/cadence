@@ -108,6 +108,14 @@ it.each([
           .spyOn(WorkflowTranscript.prototype, "submission")
           .mockReturnValueOnce(
             JSON.stringify({
+              required: [null, "a"].map((task) => ({
+                task,
+                file: "a.test.ts",
+                name: "a works",
+                expectation: "a works",
+                red: "expected",
+                inputs: [],
+              })),
               tasks: [
                 {
                   id: "a",

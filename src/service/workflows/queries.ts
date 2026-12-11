@@ -122,9 +122,40 @@ export class WorkflowQueries {
   }
 
   private observation(plan: WorkflowPlan, runtime: WorkerRuntime) {
+    if (plan.version === 6 && plan.delivery === "local-merge") {
+      const root = this.store.cwd
+        .replaceAll("\\", "/")
+        .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      const checkoutPath = new RegExp(
+        root + "(?=$|[/\\s\"';&|)<>])",
+        process.platform === "win32" ? "iu" : "u",
+      );
+      for (const stage of [
+        "setup",
+        "baselineChecks",
+        "checks",
+        "build",
+      ] as const) {
+        for (const [i, step] of (plan[stage] ?? []).entries()) {
+          if (checkoutPath.test(step.command.replaceAll("\\", "/")))
+            throw new WorkflowRefusal(
+              "invalid",
+              stage +
+                "[" +
+                i +
+                "].command: use the isolated worktree, not the original checkout path",
+            );
+        }
+      }
+    }
     const source = workflowObservation(this.store.cwd, plan);
     if (plan.delivery === "local-merge" && plan.links?.length)
-      validateManagedLinks(this.store.cwd, plan.links, workflowWrites(plan));
+      validateManagedLinks(
+        this.store.cwd,
+        plan.links,
+        workflowWrites(plan),
+        plan.version === 6,
+      );
     // The agreement binds where the delivery lands, not the commit it starts
     // from: the branch's head is taken when the run is admitted.
     const placement = (): DeliveryPlacement => {
@@ -213,7 +244,7 @@ export class WorkflowQueries {
       }
     }
     if (
-      sanitized.version === 5 &&
+      sanitized.version === 6 &&
       !revalidatedFrom &&
       Array.isArray(sanitized.build) &&
       sanitized.build.length === 0
@@ -231,11 +262,11 @@ export class WorkflowQueries {
         );
     }
     const built =
-      sanitized.version === 5 && sanitized.build === undefined
+      sanitized.version === 6 && sanitized.build === undefined
         ? this.withDerived(sanitized, secrets)
         : sanitized;
     const plan: WorkflowPlan =
-      built.version === 5 && built.links === undefined
+      built.version === 6 && built.links === undefined
         ? {
             ...built,
             links:
@@ -253,7 +284,7 @@ export class WorkflowQueries {
       this.store.o.models.workerSettings(cwd, selected),
     );
     const { source, digest, delivery } = this.observation(plan, runtime);
-    const roleModels = bindRoles(this.store);
+    const roleModels = bindRoles(this.store, true);
     const p: WorkflowProposal = {
       ...(roleModels ? { roleModels } : {}),
       ...(revalidatedFrom ? { revalidatedFrom } : {}),
@@ -370,7 +401,9 @@ export class WorkflowQueries {
         binding.requested,
       ]),
     );
-    if (canonicalJson(requested) !== canonicalJson(roleSettings(this.store)))
+    if (
+      canonicalJson(requested) !== canonicalJson(roleSettings(this.store, true))
+    )
       throw new WorkflowRefusal(
         "stale",
         "Workflow role settings changed. Revalidate the plan before approval.",
@@ -872,7 +905,9 @@ export class WorkflowQueries {
               throw new ContractError("invalid");
             })()),
     );
-    const roleModels = proposal ? proposal.roleModels : bindRoles(this.store);
+    const roleModels = proposal
+      ? proposal.roleModels
+      : bindRoles(this.store, true);
     const adjustments = Object.entries(roleModels ?? {}).flatMap(([role, b]) =>
       b.selected &&
       b.selected.thinking !== b.requested.thinking &&
@@ -883,6 +918,7 @@ export class WorkflowQueries {
         : [],
     );
     const run: WorkflowRun = {
+      ...(proposal?.plan.version === 6 ? { agreementVersion: 6 as const } : {}),
       ...(roleModels ? { roleModels: structuredClone(roleModels) } : {}),
       ...(delivery ? { delivery } : {}),
       execution,
@@ -904,7 +940,7 @@ export class WorkflowQueries {
       phase:
         request.action === "research"
           ? "research"
-          : proposal?.plan.version === 5 && !proposal.plan.tasks.length
+          : proposal?.plan.version === 6 && !proposal.plan.tasks.length
             ? "planning"
             : "implementing",
       steps: [],

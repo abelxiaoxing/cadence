@@ -141,14 +141,14 @@ function owner() {
     launches,
   };
 }
-it("binds role defaults and thinking adjustment into approval; changes future reviewers without replay, resetting evidence, or writing the defaults", async () => {
+it("binds role defaults and thinking adjustment into approval; changes future diagnosis workers without replay, resetting evidence, or writing the defaults", async () => {
   const f = owner();
   const { workflows, bench, caller, command, env, epoch } = f;
   const original = vi
     .spyOn(workflows, "execute")
     .mockResolvedValue({ status: "settled" } as never);
   const requested = { ...first, thinking: "xhigh" } as const;
-  writeFileSync(env, `CADENCE_MODEL_REVIEW=${JSON.stringify(requested)}\n`);
+  writeFileSync(env, `CADENCE_MODEL_DIAGNOSIS=${JSON.stringify(requested)}\n`);
   const proposal = command({
     action: "propose",
     plan: plan(),
@@ -159,10 +159,10 @@ it("binds role defaults and thinking adjustment into approval; changes future re
   expect(bench.read({ kind: "workflow-role-settings" })).toEqual({
     kind: "workflow-role-settings",
     epoch,
-    roles: { review: requested },
+    roles: { diagnosis: requested },
   });
   expect(p.roleModels).toEqual({
-    review: {
+    diagnosis: {
       requested,
       selected: { ...first, sourceSelectionId: expect.any(String) },
     },
@@ -176,17 +176,17 @@ it("binds role defaults and thinking adjustment into approval; changes future re
     kind: "workflow-role-save" as const,
     commandId: randomUUID(),
     epoch,
-    role: "review" as const,
+    role: "diagnosis" as const,
     expected: requested,
     choice: second,
   };
   bench.command(save, caller);
-  expect(readRoleSettings(env)).toEqual({ review: second });
+  expect(readRoleSettings(env)).toEqual({ diagnosis: second });
   expect(() => command(prepare)).toThrow("stale");
   expect(workflows.revalidate(randomUUID(), p, p.model).digest).not.toBe(
     p.digest,
   );
-  writeRoleSetting(env, "review", second, requested);
+  writeRoleSetting(env, "diagnosis", second, requested);
   const grant = command(prepare);
   if (grant.type !== "grant") throw Error("grant");
   const id = randomUUID();
@@ -198,8 +198,8 @@ it("binds role defaults and thinking adjustment into approval; changes future re
   live.delivery.prepareHome();
   await live.delivery.create(async (args) => f.git(...args));
   const candidateBefore = f.head(worktree);
-  const rejected = workflows.runner.step(live, "first round", "review");
-  Object.assign(rejected, { status: "rejected", model: first });
+  const rejected = workflows.runner.step(live, "first round", "diagnosis");
+  Object.assign(rejected, { status: "failed", model: first });
   const ledger = { open: ["F01"], examples: ["AC-3"] };
   workflows.store.persist(
     workflows.store.path(id, "review-ledger.json"),
@@ -208,7 +208,7 @@ it("binds role defaults and thinking adjustment into approval; changes future re
   const change = {
     kind: "workflow-role-change" as const,
     commandId: randomUUID(),
-    role: "review" as const,
+    role: "diagnosis" as const,
     epoch,
     runId: id,
     confirmed: true as const,
@@ -247,7 +247,7 @@ it("binds role defaults and thinking adjustment into approval; changes future re
     true,
     p.model,
     undefined,
-    "review",
+    "diagnosis",
   );
   await entered.promise;
   try {
@@ -261,12 +261,12 @@ it("binds role defaults and thinking adjustment into approval; changes future re
   } finally {
     release.resolve();
     await expect(preparing).rejects.toThrow(
-      /review: pi\/reviewer.*auth-unavailable/,
+      /diagnosis: pi\/reviewer.*auth-unavailable/,
     );
   }
   expect(live.run.delivery?.worktreeRoot).toBe(worktree);
   expect(original).toHaveBeenCalledTimes(1);
-  expect(readRoleSettings(env)).toEqual({ review: requested });
+  expect(readRoleSettings(env)).toEqual({ diagnosis: requested });
   expect(workerModel(workflows.store, live, "implementation")).toEqual(
     f.execution.model,
   );
@@ -281,9 +281,9 @@ it("binds role defaults and thinking adjustment into approval; changes future re
       true,
       p.model,
       undefined,
-      "review",
+      "diagnosis",
     ),
-  ).rejects.toThrow(/review: pi\/peer.*auth-unavailable/);
+  ).rejects.toThrow(/diagnosis: pi\/peer.*auth-unavailable/);
   expect(f.launches).toMatchObject([first, second]);
   expect(
     JSON.parse(
@@ -312,7 +312,7 @@ it("binds role defaults and thinking adjustment into approval; changes future re
     { ...change, commandId: randomUUID(), revision: 1, choice: null },
     caller,
   );
-  expect(workerModel(workflows.store, live, "review")).toEqual(
+  expect(workerModel(workflows.store, live, "diagnosis")).toEqual(
     f.execution.model,
   );
   live.abort.abort();

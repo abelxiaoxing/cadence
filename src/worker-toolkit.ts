@@ -49,6 +49,7 @@ export interface WorkerToolkitOptions {
   runtime: WorkerRuntime;
   workspace: WorkerWorkspace;
   purpose: Purpose;
+  assignmentId?: string;
   changes?: ChangeBinding;
   coordinator?: boolean;
   writerDelivery?: WriterObservation;
@@ -83,7 +84,8 @@ export function createWorkerToolkit(
     throw new Error("Invalid worker capability selection");
   if (
     options.changes &&
-    (purpose !== "review" ||
+    ((purpose !== "review" &&
+      !(purpose === "edit" && options.assignmentId === "quality-cleanup")) ||
       coordinator ||
       options.changes.root !== options.workspace.roots[0])
   )
@@ -152,7 +154,7 @@ export function createWorkerToolkit(
       name: "cadence_report",
       label: "Report assignment outcome",
       description:
-        "Submit this assignment's structured result after all work. Completed means assigned work is done, not that owner checks or review passed. Use partial when useful work is preserved but assigned work remains, or blocked when a concrete prerequisite prevents further progress. Neither is an execution crash or passing verification. Then give a brief final answer; no JSON formatting is required in that answer. Any later editing, shell or unknown tool call requires a new report; readonly inspection does not invalidate it.",
+        "Submit this assignment's structured result after all work. Completed means assigned work is done, the owner runs and verifies the required checks. Use partial when useful work is preserved but assigned work remains, or blocked when a concrete prerequisite prevents further progress. Neither is an execution crash or passing verification. Then give a brief final answer; no JSON formatting is required in that answer. Any later editing, shell or unknown tool call requires a new report; readonly inspection does not invalidate it.",
       parameters: Type.Object({
         status: Type.Union([
           Type.Literal("completed"),
@@ -572,11 +574,35 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
         },
       ),
     ),
-    reviewReads: Type.Optional(
+    required: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            task: Type.Union([ID, Type.Null()]),
+            runner: Type.Optional(
+              Type.Union([Type.Literal("node"), Type.Literal("vitest")]),
+            ),
+            expectation: Type.String(),
+            inputs: Type.Array(PATH),
+            check: Type.Optional(Type.String()),
+            file: Type.Optional(PATH),
+            name: Type.Optional(Type.String()),
+            config: Type.Optional(PATH),
+            red: Type.Optional(Type.String()),
+          },
+          { additionalProperties: false },
+        ),
+        {
+          maxItems: 32,
+          description:
+            "Overall (task:null) and per-assignment behavior. For Vitest (default) or node:test (runner=node), give a test file, exact full case name, optional config and expected AssertionError substring (red for a new behavior). Include key fixtures, setup and runner config in inputs. For a command-only obligation reference its approved fast check name and exact script inputs.",
+        },
+      ),
+    ),
+    supportingReads: Type.Optional(
       Type.Array(READING, {
         maxItems: SUBMISSION_LIMITS.readings,
-        description:
-          "At most 16 reads that save review workers from rediscovering the change.",
+        description: "At most 16 supporting reads for the integrated change.",
       }),
     ),
     documents: Type.Optional(
@@ -608,6 +634,12 @@ const ASSIGNMENT = (maxItems: number, description: string) =>
     Type.Object(
       {
         id: ID,
+        accepts: Type.Optional(
+          Type.String({
+            description:
+              "For a new assignment in a test-based route revision, name the original task whose fixed acceptance it must pass.",
+          }),
+        ),
         title: Type.String({
           minLength: 1,
           maxLength: SUBMISSION_LIMITS.title,
@@ -1112,7 +1144,7 @@ interface RouteSubmissionInput {
   action?: unknown;
   reason?: unknown;
   tasks?: RouteTaskInput[];
-  reviewReads?: ReadingInput[];
+  supportingReads?: ReadingInput[];
   documents?: unknown[];
   evidence?: unknown;
 }
@@ -1174,7 +1206,8 @@ export function prepareRouteArguments(input: unknown): unknown {
     "action",
     "reason",
     "tasks",
-    "reviewReads",
+    "required",
+    "supportingReads",
     "documents",
     "evidence",
   ]);
@@ -1192,6 +1225,19 @@ export function prepareRouteArguments(input: unknown): unknown {
       delete out.reason; // Non-executing commentary, not a reading or blocker reason.
     }
   }
+  if (Array.isArray(out.required))
+    out.required = out.required.map((probe) =>
+      isRecord(probe)
+        ? omitNullishKeys(probe, [
+            "check",
+            "file",
+            "name",
+            "runner",
+            "config",
+            "red",
+          ])
+        : probe,
+    );
   if (Array.isArray(out.tasks))
     out.tasks = out.tasks.map((task) => {
       if (!isRecord(task)) return task;
@@ -1200,8 +1246,8 @@ export function prepareRouteArguments(input: unknown): unknown {
         clean.reads = clean.reads.map(prepareReading);
       return clean;
     });
-  if (Array.isArray(out.reviewReads))
-    out.reviewReads = out.reviewReads.map(prepareReading);
+  if (Array.isArray(out.supportingReads))
+    out.supportingReads = out.supportingReads.map(prepareReading);
   return out;
 }
 
@@ -1459,7 +1505,14 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
     "route",
     blocked
       ? ["action", "reason"]
-      : ["tasks", "action", "reviewReads", "documents", "evidence"],
+      : [
+          "tasks",
+          "action",
+          "supportingReads",
+          "documents",
+          "evidence",
+          "required",
+        ],
   );
   if (!blocked && record.action !== undefined && record.action !== "plan")
     throw shapeError("route.action", 'give "plan", "blocked" or omit it');
@@ -1513,7 +1566,7 @@ export function routeSubmission(input: unknown): Record<string, unknown> {
   }
   if (hasCycle(tasks))
     throw shapeError("route.tasks", "after dependencies form a cycle");
-  checkReadings(record.reviewReads, "route.reviewReads");
+  checkReadings(record.supportingReads, "route.supportingReads");
   if (record.documents !== undefined) {
     for (const [i, doc] of record.documents.entries())
       combinedWrites.add(

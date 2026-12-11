@@ -1481,7 +1481,8 @@ const omittedPlan = () => {
   return agreement;
 };
 const batch = { questions: designQuestionsFixture };
-const submit = "Submit design (use recommendations for unanswered questions)";
+const submit =
+  "Prepare result and execution scope (use recommendations for unanswered questions)";
 async function submitDesignCommand(
   h: ReturnType<typeof host>,
   beforeDelivery?: () => void,
@@ -1567,6 +1568,26 @@ it("publishes the whole native agreement with this send's recorded answers, with
   await h.emit("session_shutdown");
 });
 
+function choicesPlan(h: ReturnType<typeof host>) {
+  const current = restoreCadenceMode(
+    h.ctx.sessionManager.getBranch(),
+    h.ctx.cwd,
+  );
+  return {
+    ...omittedPlan(),
+    ...(current.design?.submitted
+      ? {
+          outcomes: [
+            {
+              result: "Apply the selected surface and motion",
+              conditions: ["Local checkout only"],
+              forQuestions: current.design.answers.map((a) => a.question),
+            },
+          ],
+        }
+      : {}),
+  };
+}
 it("a native design keeps the recorded answers from multiple full research batches until plan validation", async () => {
   const h = fileHost();
   await h.start();
@@ -1583,7 +1604,7 @@ it("a native design keeps the recorded answers from multiple full research batch
     submitted: true,
     investigations: ids,
   });
-  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+  await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
     "investigations: has 33 entries",
   );
   expect(h.last().design.investigations).toEqual(ids);
@@ -1604,7 +1625,7 @@ it.each(["command", "recommendations", "tool"])(
     const saved = h.last().design;
     expect(saved.investigations).toEqual([original]);
     if (path !== "tool") {
-      await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+      await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
         "Design choices are open",
       );
       await h.emit("agent_settled");
@@ -1617,12 +1638,12 @@ it.each(["command", "recommendations", "tool"])(
     await h.call("cadence_status", { design: true });
     if (path === "command") await research(h, additional);
     h.refuse.set("propose", refusal("invalid", "none"));
-    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
       "invalid",
     );
     expect(h.last().design.investigations).toEqual([original]);
     const expected = path === "command" ? [original, additional] : [original];
-    const out = await h.call("cadence_plan", omittedPlan());
+    const out = await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(expected);
     expect(out.details.plan).toContain(expected.join("\n"));
     expect(h.last().design).toMatchObject({ id: saved.id, submitted: true });
@@ -1633,7 +1654,7 @@ it.each(["command", "recommendations", "tool"])(
     );
     await h.emit("agent_settled");
     await h.send("use your recommendations");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -1650,14 +1671,14 @@ it("an old submitted design, its exact summary and an extension input are not co
     .text;
   for (const source of ["interactive", "extension"]) {
     await h.send(summary, source);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
   }
   const old = h.last().design.id;
   await h.call("cadence_design", batch);
   expect(h.last().design.id).not.toBe(old);
   await h.send("use your recommendations");
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   await h.emit("session_shutdown");
 });
@@ -1682,7 +1703,7 @@ it.each(["tree", "fork"])(
     }
     await h.send("use your recommendations");
     expect(h.last().design).toMatchObject({ id, submitted: true });
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -1721,10 +1742,10 @@ it.each([
   expect(h.effects).toEqual(["research"]);
   await h.send("use your recommendations");
   h.refuse.set("propose", refusal("invalid", "none"));
-  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+  await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
     "invalid",
   );
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual(
     scenario === "same leaf" ? [id] : [],
   );
@@ -1768,21 +1789,34 @@ it.each(["startup", "resume", "reload"] as const)(
     expect(h.effects).toEqual(["research"]);
     expect(h.messages).toEqual(messages);
     expect(h.user).toEqual([]);
-    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
       "Design choices are open",
     );
     await h.send("use your recommendations");
     expect(h.last().design).toMatchObject({ id: draft.id, submitted: true });
     h.refuse.set("propose", refusal("invalid", "none"));
-    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
       "invalid",
     );
-    await h.call("cadence_plan", omittedPlan());
-    expect(h.proposal.plan).toEqual({ ...plan(), investigations: [id] });
+    await h.call("cadence_plan", choicesPlan(h));
+    expect(h.proposal.plan).toEqual({
+      ...plan(),
+      investigations: [id],
+      outcomes: [
+        {
+          result: "Apply the selected surface and motion",
+          conditions: ["Local checkout only"],
+          choices: [
+            "Where should glass appear? — Frames",
+            "Which motion? — Quiet",
+          ],
+        },
+      ],
+    });
     expect(h.effects).toEqual(["research", "propose", "propose"]);
     await h.reopen("quit", "startup", () => h.use(h.open()));
     await h.send("use your recommendations");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -1813,7 +1847,7 @@ it.each(["original file", "in memory", "submit on sibling"])(
         id: draft.id,
         revision: draft.revision + 1,
       });
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual(expected);
       await h.emit("agent_settled");
     };
@@ -1865,11 +1899,11 @@ it.each([
       await h.reopen("quit", "startup", () => h.use(h.open()));
     await h.navigate(reply);
     await h.send("use your recommendations");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
     await h.navigate(reply);
     await h.send("use your recommendations");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -1898,7 +1932,7 @@ it.each(["original", "replaced", "reload"])(
     await h.navigate(sibling);
     const publish = async (expected: string[]) => {
       await h.send("use your recommendations");
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual(expected);
       await h.emit("agent_settled");
     };
@@ -1947,7 +1981,7 @@ it("two branches of an in-memory session keep independent one-use design positio
     await h.navigate(branch.reply);
     await h.send("use your recommendations");
     expect(h.last().design.id).toBe(branch.draft);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(expected);
     await h.emit("agent_settled");
   }
@@ -1975,12 +2009,12 @@ it("a session renamed after quit still submits the bookmarked design", async () 
   await h.send("use your recommendations");
   expect(h.last().design.id).toBe(draft.id);
   h.refuse.set("propose", refusal("invalid", "none"));
-  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+  await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
     "invalid",
   );
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([id]);
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   await h.emit("session_shutdown");
 });
@@ -2103,7 +2137,7 @@ it("binds a new persistent session when Pi materializes its first delivered mess
   await h.emit("agent_settled");
   await h.reopen("quit", "startup", () => h.use(h.open()));
   await h.send("use your recommendations");
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([id]);
   await h.emit("session_shutdown");
 });
@@ -2116,7 +2150,7 @@ it("a prior message_end extension can replace the user message before Pi's first
     await h.send(goal);
     const id = randomUUID();
     await research(h, id);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
     await h.emit("agent_settled");
   }
@@ -2141,7 +2175,7 @@ it("an extension-replaced submission can consume the design only if Pi delivers 
   for (const expected of [[], [id]]) {
     redirect = expected.length === 0;
     await h.send("use your recommendations");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(expected);
     await h.emit("agent_settled");
   }
@@ -2174,7 +2208,7 @@ it.each([false, true])(
     await h.deliverReply();
     const id = randomUUID();
     await research(h, id);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(onCopy ? [] : [id]);
     await h.emit("session_shutdown");
   },
@@ -2210,18 +2244,18 @@ it.each(["copy at message_end", "copy only during append"])(
       expect(h.open().getEntry(entry)).toBeUndefined();
     };
     await deliverOnCopy(prompt);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("agent_settled");
     await h.send(prompt);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("agent_settled");
     await deliverOnCopy("a new goal");
     await research(h, randomUUID());
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.call("cadence_design", batch);
     expect(h.last().design.investigations).toBeUndefined();
@@ -2242,7 +2276,7 @@ it.each(["copy before context", "missing at context"])(
     if (scenario === "copy before context") {
       await h.emit("message_start", { message: { role: "assistant" } });
       await research(h, randomUUID());
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect.soft(h.proposal.plan.investigations).toEqual([]);
       h.ctx.ui.select.mockResolvedValueOnce(submit);
       await h.call("cadence_design", batch);
@@ -2250,12 +2284,12 @@ it.each(["copy before context", "missing at context"])(
     }
     renameSync(retained, h.file);
     if (scenario === "copy before context") {
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual([]);
     } else {
       const answer = randomUUID();
       await research(h, answer);
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual([answer]);
       expect(h.effects).toEqual(["research", "propose"]);
     }
@@ -2265,7 +2299,7 @@ it.each(["copy before context", "missing at context"])(
     await h.emit("context", { messages: [second] });
     const id = randomUUID();
     await research(h, id);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
     await h.emit("session_shutdown");
   },
@@ -2285,7 +2319,7 @@ it("an existing file can verify the appended design submission after a context r
   restore();
   const current = randomUUID();
   await research(h, current);
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([design, current]);
   await h.emit("session_shutdown");
 });
@@ -2317,7 +2351,7 @@ it.each(["context", "assistant start", "custom tool start", "reload on copy"])(
     if (boundary !== "custom tool start")
       await h.emit("tool_execution_start", { toolName: "cadence_research" });
     await research(h, randomUUID());
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     h.ctx.ui.select.mockResolvedValueOnce(submit);
     await h.call("cadence_design", batch);
@@ -2329,7 +2363,7 @@ it.each(["context", "assistant start", "custom tool start", "reload on copy"])(
     await h.emit("context", { messages: [user] });
     const id = randomUUID();
     await research(h, id);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
     await h.emit("session_shutdown");
   },
@@ -2342,13 +2376,13 @@ it("a file occupying a fresh session's path at delivery cannot claim that Send",
   const user = await h.deliverUser("first send", () => unlinkSync(h.file));
   await h.emit("context", { messages: [user] });
   await research(h, randomUUID());
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   await h.emit("agent_settled");
   await h.deliverUser("new send");
   const id = randomUUID();
   await research(h, id);
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([id]);
   await h.emit("session_shutdown");
 });
@@ -2382,7 +2416,7 @@ it.each(["sibling", "unbound entry", "legacy checkpoint"])(
     });
     await h.send("use your recommendations");
     expect(h.last().design).toMatchObject({ id: draft.id, submitted: true });
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     expect(h.effects).toEqual(["research", "propose"]);
     await h.emit("session_shutdown");
@@ -2421,7 +2455,7 @@ it.each(["startup", "resume", "reload then resume"] as const)(
       (await h.call("cadence_status", { design: true })).content[0].text,
     ).toBe("No current design choices.");
     await h.send("use your recommendations");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -2456,11 +2490,11 @@ it("an imported copy with the same header and leaf cannot take or replay the ori
     expect(h.last().design).toMatchObject({ id: draft, submitted: true });
     if (file === h.file) {
       h.refuse.set("propose", refusal("invalid", "none"));
-      await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+      await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
         "invalid",
       );
     }
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(file === h.file ? [id] : []);
   }
   await h.emit("session_shutdown");
@@ -2491,7 +2525,7 @@ it("an import recycling a deleted inode cannot take the native bookmark", async 
   });
   await h.send("use your recommendations");
   expect(h.last().design.id).toBe(draft.id);
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   await h.emit("session_shutdown");
 });
@@ -2551,13 +2585,13 @@ it.each([
       path !== "recommendation before delivery"
     )
       restore();
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("agent_settled");
     await h.send(prompt);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -2579,10 +2613,10 @@ it.each([false, true])(
     }
     await research(h, current);
     const restore = h.replaceFile();
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     restore();
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(
       confirmed ? [original, current] : [current],
     );
@@ -2605,7 +2639,7 @@ it.each(["delivery", "research", "both", "custom delivery"])(
     if (when === "research") restore = h.replaceFile();
     await research(h, randomUUID());
     restore?.();
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.call("cadence_design", batch);
     expect(h.last().design.investigations).toBeUndefined();
@@ -2632,10 +2666,10 @@ it.each(["before dispatch", "after dispatch"])(
       return reply;
     });
     await research(h, id);
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     restore();
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(
       when === "after dispatch" ? [id] : [],
     );
@@ -2662,12 +2696,12 @@ it.each(["current answers", "design handoff"])(
       restore = h.replaceFile();
       return models(...args);
     });
-    await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+    await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
       "stale",
     );
     expect(h.effects).toEqual(["research"]);
     restore();
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
     await h.emit("session_shutdown");
   },
@@ -2692,12 +2726,12 @@ it("opening an import at the outgoing manager's path cannot take its design book
   await h.reopen("resume", "resume", () => h.use(imported));
   await h.send("use your recommendations");
   expect(h.last().design.id).toBe(draft);
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   renameSync(retained, h.file);
   await h.reopen("resume", "resume", () => h.use(h.open()));
   await h.send("use your recommendations");
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([id]);
   await h.emit("session_shutdown");
 });
@@ -2717,7 +2751,7 @@ it.each(["switch", "fork", "tree"])(
         await h.send("use your recommendations");
       }
       await h.emit(`session_before_${operation}`);
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual([id]);
       await h.emit("session_shutdown");
     }
@@ -2752,7 +2786,7 @@ it.each([false, true])(
     release();
     if (committed) await expect(pending).rejects.toThrow("stale");
     else await pending;
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual(committed ? [] : [id]);
     await h.emit("session_shutdown");
   },
@@ -2776,11 +2810,11 @@ it.each(["current research", "confirmed design", "withdrawn follow-up"])(
     if (scenario === "withdrawn follow-up")
       expect(h.withdrawFollowUp()).toBe("B");
     // Pi emits no message_start for an input removed from the queue.
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([id]);
     if (scenario !== "withdrawn follow-up") {
       await h.deliverFollowUp();
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual([]);
     }
     await h.emit("session_shutdown");
@@ -2806,7 +2840,7 @@ it("preparing the submission does not confirm a different delivered user message
   await h.emit("message_start", {
     message: { role: "user", content: "another goal" },
   });
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   expect(h.last().design.investigations).toEqual([id]);
   await h.emit("session_shutdown");
@@ -2834,7 +2868,7 @@ it("a follow-up during prompt preparation neither takes nor replaces the first u
     message: { role: "user", content: [{ type: "text", text: prompt }] },
   });
   h.refuse.set("propose", refusal("invalid", "none"));
-  await expect(h.call("cadence_plan", omittedPlan())).rejects.toThrow(
+  await expect(h.call("cadence_plan", choicesPlan(h))).rejects.toThrow(
     "invalid",
   );
   expect(
@@ -2842,7 +2876,7 @@ it("a follow-up during prompt preparation neither takes nor replaces the first u
       .investigations,
   ).toEqual([id]);
   await h.deliverFollowUp();
-  await h.call("cadence_plan", omittedPlan());
+  await h.call("cadence_plan", choicesPlan(h));
   expect(h.proposal.plan.investigations).toEqual([]);
   expect(h.last().design.investigations).toEqual([id]);
   await h.emit("session_shutdown");
@@ -2883,7 +2917,7 @@ it.each(["before", "after"])(
     release();
     await late;
     if (when === "before") {
-      await h.call("cadence_plan", omittedPlan());
+      await h.call("cadence_plan", choicesPlan(h));
       expect(h.proposal.plan.investigations).toEqual([id]);
       await deliver();
     }
@@ -2908,7 +2942,7 @@ it.each(["before", "after"])(
         h.ctx,
       );
     await h.call("cadence_status");
-    await h.call("cadence_plan", omittedPlan());
+    await h.call("cadence_plan", choicesPlan(h));
     expect(h.proposal.plan.investigations).toEqual([]);
     await h.emit("session_shutdown");
   },
@@ -2923,7 +2957,7 @@ it("a native batch returns confirmed answers in one tool result and editing it r
     menus++;
     if (menus === 1) return rows.find((r) => r.startsWith("Which motion?"));
     if (menus === 2) return rows.find((r) => r.startsWith("Strong"));
-    return rows.find((r) => r.startsWith("Submit design"));
+    return rows.find((r) => r.startsWith("Prepare result and execution scope"));
   });
   const out = await h.call("cadence_design", {
     questions: designQuestionsFixture,
@@ -2935,7 +2969,8 @@ it("a native batch returns confirmed answers in one tool result and editing it r
   expect(h.last().design.at).toEqual(expect.any(Number));
   expect(h.effects).toEqual(["propose"]);
   await expect(h.call("cadence_start")).rejects.toThrow("No current plan");
-  await h.call("cadence_plan", plan());
+  await expect(h.call("cadence_plan", plan())).rejects.toThrow("outcomes");
+  await h.call("cadence_plan", choicesPlan(h));
   h.enter("按计划实施");
   await h.emit("input", { text: "按计划实施", source: "interactive" });
   await h.call("cadence_start");

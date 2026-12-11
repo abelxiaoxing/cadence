@@ -1,0 +1,219 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import type { WorkflowStep } from "../src/service/contracts/workflow.ts";
+import {
+  decodeWorkflowPlan,
+  workflowPlanInput,
+} from "../src/service/contracts/workflow.ts";
+import type { Live, StepProcess } from "../src/service/workflows/types.ts";
+
+import { plan } from "./helpers/workflow-plan.ts";
+
+it("admits the test-based agreement while retaining the earlier agreement for reading", () => {
+  const historical = { ...plan(), version: 5 as const };
+  expect(decodeWorkflowPlan(historical).version).toBe(5);
+  expect(() => decodeWorkflowPlan(historical, { strict: true })).toThrow();
+  const { version: _version, ...draft } = historical;
+  expect(workflowPlanInput(draft).version).toBe(6);
+  expect(() =>
+    workflowPlanInput({
+      ...draft,
+      setup: [{ name: "prepare", command: "build", placement: "target" }],
+    }),
+  ).toThrow(/target/);
+});
+
+const cwd = "/repo";
+const item = {
+  file: "test/output.test.ts",
+  name: "output combines both tasks",
+  red: "expected 0 to be 2",
+};
+const report = (status: string, failureMessages: string[] = []) => ({
+  testResults: [
+    {
+      name: join(cwd, item.file),
+      assertionResults: [{ fullName: item.name, status, failureMessages }],
+    },
+  ],
+});
+it("only a named assertion failure qualifies as the expected red", async () => {
+  const { caseOutcome } = await import("../src/service/workflow-acceptance.ts");
+  expect(
+    caseOutcome(
+      report("failed", ["AssertionError: expected 0 to be 2"]),
+      cwd,
+      item,
+    ),
+  ).toBe("red");
+  expect(caseOutcome(report("passed"), cwd, item)).toBe("passed");
+  for (const invalid of [
+    report("pending"),
+    report("skipped"),
+    report("failed", ["missing dependency"]),
+    report("failed", [
+      "AssertionError: expected 0 to be 2",
+      "Error: fixture teardown failed",
+    ]),
+    {
+      testResults: [
+        {
+          ...report("failed", ["AssertionError: expected 0 to be 2"])
+            .testResults[0],
+          message: "fixture teardown failed",
+        },
+      ],
+    },
+    report("failed", ["AssertionError: fixture crashed"]),
+    report("failed", [
+      "Error: fixture crashed mentioning AssertionError: expected 0 to be 2",
+    ]),
+    report("failed", ["AssertionError: unrelated\n    at expected 0 to be 2"]),
+    { testResults: [] },
+    report("passed").testResults,
+    {
+      testResults: [
+        ...report("passed").testResults,
+        ...report("passed").testResults,
+      ],
+    },
+  ])
+    expect(() => caseOutcome(invalid, cwd, item)).toThrow();
+  expect(() => caseOutcome(report("passed"), "/other", item)).toThrow();
+});
+it("binds test, fixture and execution entry bytes without freezing unrelated tests", async () => {
+  const { freezeInputs, assertInputs } = await import(
+    "../src/service/workflow-acceptance.ts"
+  );
+  const dir = mkdtempSync(join(tmpdir(), "required-inputs-"));
+  const paths = ["case.ts", "fixture", "runner"];
+  for (const path of paths) writeFileSync(join(dir, path), randomUUID());
+  const pinned = freezeInputs(dir, paths);
+  writeFileSync(join(dir, "development.test.ts"), "additional case");
+  expect(() => assertInputs(dir, pinned)).not.toThrow();
+  for (const path of paths) {
+    const digest = freezeInputs(dir, paths);
+    writeFileSync(join(dir, path), "weakened");
+    expect(() => assertInputs(dir, digest)).toThrow();
+  }
+});
+
+it("rejects another candidate, baseline, revision, duplicate receipt and unexecuted gate", async () => {
+  const { assertAcceptanceSteps } = await import(
+    "../src/service/workflows/acceptance.ts"
+  );
+  const { hash } = await import("../src/service/private-files.ts");
+  const { canonicalJson } = await import("../src/service/contracts/core.ts");
+  const probe = {
+    task: null,
+    check: "present",
+    inputs: [],
+    expectation: "present",
+  };
+  const id = randomUUID(),
+    digest = "a".repeat(64),
+    tip = "b".repeat(40);
+  const required = {
+    id: "required",
+    kind: "check" as const,
+    status: "completed" as const,
+    exitCode: 0,
+    truncated: false,
+    text: "",
+  };
+  const gate = { ...required, id: "gate" };
+  const receipt = {
+    purpose: "acceptance" as const,
+    candidate: tip,
+    revision: 7,
+  };
+  const receipts = new WeakMap<WorkflowStep, StepProcess>();
+  const fixed = {
+    probes: [probe],
+    digest,
+    runner: { node: process.version, scripts: {}, files: {} },
+    inputs: {},
+  };
+  const live = {
+    run: { id, revision: 7 },
+    routing: { acceptance: fixed },
+    verification: { stepProcess: receipts },
+  } as unknown as Live;
+  const claim = hash(canonicalJson([id, digest, probe]));
+  receipts.set(gate, receipt);
+  const verify = (steps = [required, gate]) =>
+    assertAcceptanceSteps(live, live, tip, steps, 1);
+  for (const change of [
+    { candidate: "different" },
+    { purpose: "baseline" as const },
+    { revision: 6 },
+    { required: "another member" },
+  ]) {
+    receipts.set(required, { ...receipt, required: claim, ...change });
+    expect(() => verify()).toThrow();
+  }
+  receipts.set(required, { ...receipt, required: claim });
+  expect(() => verify()).not.toThrow();
+  expect(() => verify([required, required])).toThrow();
+  expect(() => verify([required])).toThrow();
+  receipts.delete(gate);
+  expect(() => verify()).toThrow();
+});
+
+it("binds the script selected by the approved package command and the default runner configuration", async () => {
+  const { runnerInputs } = await import(
+    "../src/service/workflow-acceptance.ts"
+  );
+  const dir = mkdtempSync(join(tmpdir(), "required-entries-"));
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ scripts: { verify: "node gate.js" } }),
+  );
+  writeFileSync(join(dir, "gate.js"), "original gate");
+  const probe = {
+    task: null,
+    file: "case.test.ts",
+    name: "registered",
+    inputs: [],
+    expectation: "result",
+  };
+  mkdirSync(join(dir, "node_modules/vitest/dist"), { recursive: true });
+  for (const entry of ["vitest.mjs", "package.json", "dist/cli.js"])
+    writeFileSync(join(dir, "node_modules/vitest", entry), "runner");
+  const observe = () => runnerInputs(dir, "", ["bun run verify"], [probe]);
+  const fixed = observe();
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "unrelated", scripts: { verify: "node gate.js" } }),
+  );
+  expect(observe()).toEqual(fixed);
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ scripts: { verify: "node ./gate.js" } }),
+  );
+  const revised = observe();
+  expect(revised.wiring).not.toEqual(fixed.wiring);
+  expect({ ...revised, wiring: fixed.wiring }).toEqual(fixed);
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ scripts: { verify: "node gate.js" } }),
+  );
+  symlinkSync(join(dir, "gate.js"), join(dir, "vite.config.mts"));
+  expect(observe).toThrow();
+  const { unlinkSync } = await import("node:fs");
+  unlinkSync(join(dir, "vite.config.mts"));
+  writeFileSync(
+    join(dir, "node_modules/vitest/dist/cli.js"),
+    "different runner",
+  );
+  expect(observe()).not.toEqual(fixed);
+  writeFileSync(join(dir, "node_modules/vitest/dist/cli.js"), "runner");
+  writeFileSync(join(dir, "gate.js"), "weakened");
+  expect(observe()).not.toEqual(fixed);
+  writeFileSync(join(dir, "gate.js"), "original gate");
+  writeFileSync(join(dir, "vitest.config.ts"), "changed budget");
+  expect(observe()).not.toEqual(fixed);
+});

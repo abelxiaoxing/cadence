@@ -1,4 +1,5 @@
 /** Stage 7 per-branch landing queue orchestration, batch group landing, ref/fast-forward move, settlement, and task-branch fallback. */
+
 import { setTimeout as delay } from "node:timers/promises";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
@@ -9,6 +10,7 @@ import type {
   WorkflowRun,
   WorkflowStep,
 } from "../contracts/workflow.ts";
+import { AcceptanceInputError } from "../workflow-acceptance.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { acceptanceRecord } from "../workflow-delivery.ts";
 import {
@@ -36,6 +38,7 @@ import {
   planLanding,
   uncommitted,
 } from "../workflow-landing.ts";
+import { assertAcceptanceSteps, assertBaseline } from "./acceptance.ts";
 import type { WorkflowCarryOver } from "./carryover.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
@@ -248,7 +251,7 @@ export class WorkflowLander {
     };
     const group = carried.acceptance.group;
     live.notes.push(
-      `Landed together with ${carried.size - 1} other deliver${carried.size === 2 ? "y" : "ies"} that became ready at the same time: this one is commit ${carried.commit}; the group was checked and reviewed once, as ${group?.tip ?? carried.commit}${group ? ` in run ${group.run}` : ""}.`,
+      `Landed together with ${carried.size - 1} other deliver${carried.size === 2 ? "y" : "ies"} that became ready at the same time: this one is commit ${carried.commit}; the group was verified, as ${group?.tip ?? carried.commit}${group ? ` in run ${group.run}` : ""}.`,
     );
     this.store.save(live);
   }
@@ -297,7 +300,9 @@ export class WorkflowLander {
         offer.live.abort.signal.aborted ||
         // A follower gets only a clipped group brief. Its exact selected
         // terms must reach the reviewer in full via its own plan context.
-        offer.proposal.plan.outcomes?.length ||
+        offer.proposal.plan.version !== p.plan.version ||
+        (p.plan.version !== 6 && offer.proposal.plan.outcomes?.length) ||
+        (p.plan.version === 6 && !offer.live.routing.acceptance) ||
         waives(offer.live.run) ||
         environment(offer.live, offer.proposal.plan) !== mine ||
         identity(offer.live) !== myIdentity
@@ -598,7 +603,12 @@ export class WorkflowLander {
           }));
         })
         .filter((check) => {
-          const key = `${check.cwdRelative ?? ""}\0${check.command}`;
+          const key = canonicalJson([
+            check.cwdRelative ?? "",
+            check.command,
+            check.timeoutMs ?? null,
+            check.tier ?? "fast",
+          ]);
           return !commands.has(key) && commands.add(key);
         });
       const plan = { ...p.plan, checks };
@@ -608,7 +618,13 @@ export class WorkflowLander {
       const links = this.store.confirmedLinks(live, cwd);
       const observed: WorkflowStep[] = [],
         waived = new Set<string>();
-      let review: WorkflowStep;
+      let review: WorkflowStep | undefined;
+      let expectedGates = checks.length;
+      const required = new Map<string, WorkflowStep[]>();
+      const proofs = new Map<
+        string,
+        ReturnType<typeof assertAcceptanceSteps>
+      >();
       try {
         const beforeSource = await sourceIdentityAsync(
           cwd,
@@ -622,6 +638,22 @@ export class WorkflowLander {
           tip,
           members,
         );
+        expectedGates += siblings.length;
+        if (p.plan.version === 6) {
+          for (const member of members) {
+            required.set(
+              member.live.run.id,
+              await this.verifier.requiredChecks(
+                live,
+                cwd,
+                member.proposal,
+                "final",
+                tip,
+                member.live,
+              ),
+            );
+          }
+        }
         if (
           (await this.runner.checks(live, cwd, plan, false, observed, waived, {
             checks,
@@ -651,34 +683,55 @@ export class WorkflowLander {
           );
           this.knowledge.assertKnowledge(cwd, groupChanged, observed, false);
         }
-        // In full: what was reviewed before was this run's delivery alone.
-        live.verification.lastReviewedCandidate = undefined;
-        const reviewed = await this.verifier.review(live, cwd, p, observed);
-        await this.runner.unchangedHead(cwd, tip);
-        await assertCandidate(cwd, tip, links);
-        if (
-          checkedSource !==
-          (await sourceIdentityAsync(cwd, groupScope, live.abort.signal))
-        )
-          throw new WorkflowRefusal(
-            "stale",
-            "Approved files changed during readonly review.",
-          );
-        if (reviewed.verdict !== "approved") {
-          await restoreTip();
-          return;
+        if (p.plan.version === 6) {
+          for (const member of members) {
+            assertBaseline(this.store, member.live, cwd, member.proposal);
+            proofs.set(
+              member.live.run.id,
+              assertAcceptanceSteps(
+                live,
+                member.live,
+                tip,
+                [...required.get(member.live.run.id)!, ...observed],
+                expectedGates,
+              ),
+            );
+          }
         }
-        review = reviewed.step;
+        // In full: what was reviewed before was this run's delivery alone.
+        if (p.plan.version !== 6) {
+          live.verification.lastReviewedCandidate = undefined;
+          const reviewed = await this.verifier.review(live, cwd, p, observed);
+          await this.runner.unchangedHead(cwd, tip);
+          await assertCandidate(cwd, tip, links);
+          if (
+            checkedSource !==
+            (await sourceIdentityAsync(cwd, groupScope, live.abort.signal))
+          )
+            throw new WorkflowRefusal(
+              "stale",
+              "Approved files changed during readonly review.",
+            );
+          if (reviewed.verdict !== "approved") {
+            await restoreTip();
+            return;
+          }
+          review = reviewed.step;
+        }
       } catch (error) {
         this.store.assertRunning(live);
         if (
-          !(
-            error instanceof AttemptFailure ||
-            error instanceof WorkflowFailure ||
-            error instanceof WorkflowRefusal
-          )
+          error instanceof WorkflowFailure &&
+          ["unknown", "canceled", "timeout"].includes(error.outcome)
         )
           throw error;
+        const recoverable =
+          error instanceof AttemptFailure ||
+          error instanceof AcceptanceInputError ||
+          (p.plan.version !== 6 &&
+            (error instanceof WorkflowFailure ||
+              error instanceof WorkflowRefusal));
+        if (!recoverable) throw error;
         await restoreTip();
         return;
       }
@@ -688,9 +741,9 @@ export class WorkflowLander {
           (await gitText(cwd, ["rev-parse", `${commit}^{tree}`])).trim(),
           member.proposal.digest,
           member.live.execution,
-          observed,
-          review,
-          observed.length,
+          [...(required.get(member.live.run.id) ?? []), ...observed],
+          review ?? proofs.get(member.live.run.id)!,
+          expectedGates + (member.live.routing.acceptance?.probes.length ?? 0),
           waived,
           { run: live.run.id, tip },
         );
@@ -720,7 +773,7 @@ export class WorkflowLander {
           record,
         };
         live.notes.push(
-          `Landed together with ${members.length - 1} other deliver${members.length === 2 ? "y" : "ies"} that became ready at the same time; the group was checked and reviewed once, as commit ${tip}.`,
+          `Landed together with ${members.length - 1} other deliver${members.length === 2 ? "y" : "ies"} that became ready at the same time; the group was verified, as commit ${tip}.`,
         );
         this.store.save(live);
         if (own !== tip)
@@ -835,6 +888,27 @@ export class WorkflowLander {
             live.execution,
             scope,
           );
+          if (p.plan.version === 6) {
+            const members = live.landing.together?.members ?? [
+              { live, proposal: p },
+            ];
+            for (const member of members) {
+              assertBaseline(
+                this.store,
+                member.live,
+                delivery.view.worktreeRoot,
+                member.proposal,
+              );
+              const record =
+                live.landing.together?.records.get(member.live.run.id) ??
+                delivery.view.acceptance;
+              if (
+                record?.version !== 6 ||
+                record.baseline !== member.live.routing.acceptance?.digest
+              )
+                throw new ContractError("stale");
+            }
+          }
           const state = await observeTarget(this.store.cwd, target.branch);
           // Checked out somewhere else in the meantime: look again.
           if (state.holder !== holder) return { kind: "moved" as const };

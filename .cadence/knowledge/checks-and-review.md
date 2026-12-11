@@ -1,5 +1,9 @@
 # Checks, recovery and review
 
+Version 6 binds real test evidence in the [delivery contract](workflow-v6-delivery.md).
+Review cycles, verdicts and waivers below describe historical version 5 runs.
+Cause-based triage and investigation freshness also apply to current runs.
+
 ## Verification stages and evidence reuse
 
 ### A source recheck shares the slow-gate pre-review slot; it never grants acceptance

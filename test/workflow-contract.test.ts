@@ -315,7 +315,7 @@ it("global preferences persist only exact model choice and never silently replac
   expect(readFileSync(p.path, "utf8")).toBe('{"schema":"unknown"}');
 });
 
-it("retained agreements (v1-v4) remain readable but only a current v5 agreement authorizes delivery", () => {
+it("retained agreements (v1-v5) remain readable but only a current v6 agreement authorizes delivery", () => {
   const current = plan();
   expect(decodeWorkflowPlan(current, { strict: true })).toEqual(current);
   const v4 = v4Plan();
@@ -352,7 +352,13 @@ it("retained agreements (v1-v4) remain readable but only a current v5 agreement 
     reviewReads: [],
     policy: { installs: false },
   };
-  for (const retained of [fixed, adaptive, v3, v4]) {
+  for (const retained of [
+    fixed,
+    adaptive,
+    v3,
+    v4,
+    { ...current, version: 5 },
+  ]) {
     expect(decodeWorkflowPlan(retained)).toEqual(retained);
     expect(() => decodeWorkflowPlan(retained, { strict: true })).toThrow(
       "readonly",
@@ -365,7 +371,7 @@ it("retained agreements (v1-v4) remain readable but only a current v5 agreement 
     { ...current, reviewReads: [] },
     { ...adaptive, assumptions: "" },
     { ...v3, build: [] },
-    { ...current, version: 6 },
+    { ...current, version: 7 },
   ])
     expect(() => decodeWorkflowPlan(mixed)).toThrow();
   for (const path of [
@@ -380,7 +386,7 @@ it("retained agreements (v1-v4) remain readable but only a current v5 agreement 
     ).toThrow();
 });
 
-it("a current v5 agreement states assumptions, installation policy, investigations and advisory areas", () => {
+it("a current v6 agreement states assumptions, installation policy, investigations and advisory areas", () => {
   const p = plan();
   p.assumptions = "Keep the public CLI flags unchanged.";
   p.policy = { installs: true };
@@ -399,7 +405,7 @@ it("a current v5 agreement states assumptions, installation policy, investigatio
   expect(readable).toContain(
     "After approval the service works to completion without further confirmation. First, a readonly route planner inspects",
   );
-  expect(readable).toContain("recorded deviation");
+  expect(readable).toContain("fixed tests");
   expect(readable).toContain(
     "Revisions may add dependency-installation commands",
   );
@@ -415,25 +421,24 @@ it("a current v5 agreement states assumptions, installation policy, investigatio
     expect(() => decodeWorkflowPlan(invalid, { strict: true })).toThrow();
 });
 
-it("strict acceptance is a typed V5 approval boundary, never inferred from prose", () => {
-  const original = plan();
-  const strict = workflowPlanInput({
-    ...original,
-    policy: { strictAcceptance: true },
-  });
-  expect(strict.policy).toEqual({ installs: false, strictAcceptance: true });
-  expect(decodeWorkflowPlan(strict, { strict: true })).toEqual(strict);
-  expect(readableWorkflowPlan(strict)).toContain(
+it("all v6 agreements require every declared check; historical strict policies retain their original meaning", () => {
+  const current = plan();
+  expect(readableWorkflowPlan(current)).toContain(
     "no declared check may be waived",
   );
-  expect(readableWorkflowPlan(strict)).not.toContain(
-    "delivers the closest achievable result as a recorded deviation",
-  );
   expect(() =>
-    workflowPlanInput({ ...original, policy: { strictAcceptance: "true" } }),
-  ).toThrow("policy.strictAcceptance");
+    workflowPlanInput({ ...current, policy: { strictAcceptance: false } }),
+  ).toThrow("strictAcceptance");
+  const historical = {
+    ...current,
+    version: 5,
+    policy: { installs: false, strictAcceptance: true },
+  };
+  expect(decodeWorkflowPlan(historical)).toEqual(historical);
+  expect(readableWorkflowPlan(decodeWorkflowPlan(historical))).toContain(
+    "no declared check may be waived",
+  );
 });
-
 it("new setup/check commands default to no timeout without rewriting approved explicit values", () => {
   const p = plan();
   p.setup = [{ name: "setup", command: "prepare", placement: "worktree" }];
@@ -700,7 +705,7 @@ it("a v5 plan input preserves omitted vs empty links, completes defaults and nam
           { id: "a", title: "A", instructions: "Do A", writes: ["a.txt"] },
         ];
       },
-      "tasks: v5 delivery agreements do not declare tasks",
+      "tasks: Current delivery agreements do not declare tasks",
     ],
     [
       (q: Draft) => {
@@ -791,6 +796,7 @@ it("setup placement is explicit in new approvals; retained unplaced setup is nev
   );
   expect(() => workflowPlanInput(p)).toThrow("placement");
   for (const placement of ["target", "candidate", "worktree"] as const) {
+    p.delivery = placement === "target" ? "working-copy" : "local-merge";
     p.setup[0].placement = placement;
     const approved = decodeWorkflowPlan(p, { strict: true });
     expect(approved.setup[0].placement).toBe(placement);
@@ -887,7 +893,7 @@ it("v5 plans express build outputs, check tiers and managed links without extra 
       },
     ],
   });
-  expect(p.version).toBe(5);
+  expect(p.version).toBe(6);
   expect(p.build?.[0].outputs).toEqual([
     "web/dist",
     "provenance/webui-reuse.json",

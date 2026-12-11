@@ -28,15 +28,14 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
    After approval the service first runs a readonly route planner against the isolated candidate to split parallel tasks and write scopes, then finishes on its own: it repairs and re-plans, may bring further files of the repository into the write scope (never credentials, keys, `.env`, `.git` or anything outside the repository), and installs dependencies only if the agreement says revisions may.
    If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
-   A version-5 agreement can instead require **strict acceptance** (`policy.strictAcceptance: true`): repair and replanning remain authorized, but no deviation or check waiver is allowed, and an exhausted run cannot accept a lesser candidate.
-   Without that restriction, if an acceptance item proves impossible it delivers the closest achievable result and records the deviation: what could not be met, why, what was delivered instead and any declared check set aside because of it.
-   The automatic review must confirm each deviation, and a run that deviated says so first when it completes; the task branch is kept, so the merge can be undone.
+   The agreement identifies new behavior, behavior to preserve, or executable document/build checks.
+   Each required check must pass.
 4. For a verified design result, click **Start with these choices** on that card to authorize the displayed agreement once.
    **Selected results and conditions** lists each agreed deliverable with its own limits, such as which logs may be deleted, when, and with whose approval.
    Each result names the questions it implements; Cadence inserts the actual saved choices, including custom answers, beside it.
    These entries are part of the agreement given to the workers, not a browser interpretation of tables or prose in the technical details.
    A design submission missing these entries cannot publish a startable result.
-   For a local branch delivery, the card identifies any setup that runs in your original checkout, only in the isolated candidate, or in the candidate and each child worktree.
+   For a local branch delivery, the card identifies setup for the stable candidate or for every assignment worktree.
    Opening the full agreement to inspect the checks and implementation details is optional.
    There is no second confirmation page; progress, Stop and the eventual result appear in the conversation.
    For an ordinary browser plan, review the proposal from the conversation title, then click **Implement this plan** or enter and send `按计划实施`.
@@ -47,9 +46,9 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    In Pi, type `按计划实施` after the plan to authorize those exact bytes, or use the Start tool's native confirmation of the complete plan.
    Native confirmation retains its raw-terminal guard.
    Quoted/generated text, an old session entry and vague agreement are not approval; browser authentication alone is not consent.
-5. The persistent owner implements, reviews, verifies and delivers.
+5. The persistent owner fixes the tests, implements, tidies the integrated change, verifies and delivers.
    Nothing asks for more approval.
-   It stops early only for a condition outside the repository: an unavailable model, failed authentication, storage or permission limits, an installation the agreement does not allow, or a missing tool.
+   It preserves the candidate and reports the reason if required evidence is missing, a process cannot be confirmed closed, or repair cannot proceed within the agreement.
 6. Completion returns the conversation to Cadence **ready**, not ordinary mode.
    Ask for status, more detail, cancellation, or the next goal normally.
 
@@ -198,7 +197,7 @@ Pi's original model and authentication sources remain authoritative; Cadence doe
 In an attached WebUI, open **More → Workflow role defaults** (mobile: **Preferences**).
 Choose a purpose and an exact Pi catalog entry, then save.
 The editor reads and updates the service’s `.env` directly, including for named services.
-Hand edits use the same six keys shown in `config/.env.example`; each value is a one-line JSON object with `provider`, `model`, `api` and `thinking`.
+Hand edits use the five delivery keys shown in `config/.env.example`; each value is a one-line JSON object with `provider`, `model`, `api` and `thinking`.
 Remove a key to inherit the conversation model.
 There are no new credential or endpoint settings.
 Services started without `--server-config` normally use `<agent-dir>/cadence/.env`; workbench-created project owners share the workbench’s file without sharing its port or token.
@@ -210,45 +209,42 @@ Changing a role default invalidates a pending plan’s binding; revalidate it.
 A narrower thinking range shows both the requested and effective levels.
 An unavailable configured model stops work; it is never replaced by the conversation model.
 
-In an active workflow’s progress card, **Change a role model for this run** lets you select the next reviewer (or any of the other five roles).
+In an active workflow’s progress card, **Change a role model for this run** lets you select the model for a future worker of the selected purpose.
 Confirm the role, model and run ID.
 **Use the conversation model** restores the admitted conversation model, not today’s `.env`.
 Workers already preparing or running finish normally, with the usual Stop semantics.
-Subsequent workers of that role use the new model, on the same candidate with the same ledger and evidence.
+Subsequent workers of that role use the new model, on the same candidate with its recorded evidence.
 A joint landing refuses changes while its participants share a verification.
 The change history and each worker’s model are available in the workflow details and `/cadence-history`.
 Changes are browser-only; neither chat text nor a coordinator tool authorizes one.
 A service running older code cannot gain this action without an upgrade; restarting it does not resume its old runs.
 
 Repository investigation and discussion do not edit business code.
-Approved work maintains the relevant existing project documents named in the agreement; its process reports, step results and review ledger stay in private service storage, outside the checkout.
+Approved work maintains the relevant existing project documents named in the agreement; its process reports, step results and acceptance baseline stay in private service storage, outside the checkout.
 `.cadence/project.md` is a compact knowledge index; optional `.cadence/knowledge/` topics fill gaps, not duplicate existing `engineering/`, `docs/` or `.trellis/spec/`.
 Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 
-After implementation in an isolated delivery, Cadence normally seals the delivery commit (`C0`) and runs the approved checks, fast first.
-Upfront pre-review requires both fast and heavy checks and observed heavy runtimes totalling at least 180 seconds; declaring two tiers alone does not add a review.
+After approval the readonly planner identifies an integrated behavior and independently verifiable assignments.
+An implementation worker writes missing tests before product edits.
+The owner records their inputs, runner, exact case names, expected results and baseline receipts in private storage.
+For a new behavior the initial run must reach its expected assertion failure.
+A behavior-preserving change can start green.
+A document or build agreement can use named, approved fast commands.
+A command receipt attests the command only.
+For a simple Node package script the owner can recognize the same entry with an explicit relative path or different argument spacing.
+It retains both script digests in the receipt and still checks the entry’s bytes.
 
-When independent review rejects a candidate, the first repair receives the open cases under each explicitly identified requirement, their evidence and closing conditions.
-The implementer must identify the shared rule and an adjacent or reverse case that distinguishes fixing the rule from patching the example.
-Untested cases remain unverified; closing conditions do not authorize extra commands.
-After targeted repair, a different candidate can pass every previously open case and still fail on a genuinely new case of the same rule.
-Only independent review can establish that replacement.
-The next repair then audits the whole rule rather than adding a diagnosis just for that replacement; an existing multi-family audit serves the same purpose.
-The audit is handed off once until all cases under that requirement close.
-A renamed or omitted case is not progress, and stalled or reopened families can still require diagnosis or replanning.
+Each assignment passes its own checks before integration.
+The owner runs all required cases on the combined candidate, followed by the repository gates.
+An absent, skipped or ambiguous case leaves the obligation open.
+Settled failures go to the assignment or integrated repair with their actual evidence.
 
-After a repair of such a recurring requirement in an isolated delivery, if approved fast and heavy checks apply and the observed heavy tier meets the same 180-second threshold, passing fast checks lead to an independent recheck on the sealed candidate before heavy checks start.
-An applicable pre-review and recheck are combined.
-A gating fast failure or a concrete blocking counterexample stops that candidate: skipped checks are **not run**, not passed.
-Otherwise all required checks and the independent final review still gate landing.
-A clean first pass gains no recurrence step.
-
-Reviewers submit decisions with `cadence_review`; the wording of the final chat message then has no effect on the verdict.
-Without a tool result, return the decision JSON as the whole message, optionally in a JSON fence or after `Final verdict:`.
-The owner does not extract approvals or case receipts from explanations, quotes or code samples.
-Put explanations in the decision’s `summary` or evidence fields.
+Once behavior passes, the service retains the checkpoint and uses the implementation role for one cleanup of the complete change.
+A zero-edit pass succeeds.
+Cleanup edits and subsequent project knowledge edits enter final verification.
+Earlier reviewer verdicts and ledgers remain available in historical records.
 
 Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
 No knowledge-maintenance or finish command is required.
@@ -266,7 +262,7 @@ The plan chooses one delivery policy:
   Assignments, diagnosis, recovery and knowledge updates reuse that candidate, preserving partial work.
   The target is the current local branch displayed in the agreement, not necessarily `main`; the conversation stays in its original directory.
   The agreement binds that branch, not a commit of it: the run starts from the branch's head when it is admitted, and another delivery landing in the meantime does not make a plan you have not approved yet go stale.
-  The owner commits only declared file changes, runs independent readonly Agent review and real checks, then moves the target branch to that exact commit.
+  The owner commits only declared file changes, runs fixed tests and real repository checks, then moves the target branch to that exact commit.
   Local task commits and moving the target branch are included in the plan approval.
   Git hooks and commit signing are disabled for these internal commits; verification is explicitly declared instead.
   No remote push occurs.
@@ -283,15 +279,14 @@ The result names every such file and what was done with it.
 `git show refs/cadence/wip-backup/<run-id>:<file>` prints a file as it was, and `git stash apply --index refs/cadence/wip-backup/<run-id>` puts all of them back once those files have no uncommitted changes; the reference is deleted, by its exact commit, 30 days after the run settled.
 Bytes that `git update-index --assume-unchanged` or `--skip-worktree` hide are carried over the same way, and the flag is left on.
 A write path naming a directory covers the files below it; in Git, working-copy edits outside the declared writes fail the run (the edits stay).
-A target branch that moved while the delivery worked, through another delivery or your own commits, is followed: the delivery's single commit is replayed onto the branch's current head and checked and reviewed again as the commit that will land.
+A target branch that moved while the delivery worked, through another delivery or your own commits, is followed: the delivery's single commit is replayed onto the branch's current head and verified again as the commit that will land.
 Conflicts are settled in three layers, the cheapest first.
 What a declared build derives is never merged: outputs a build writes as a whole are left as the branch has them and rebuilt from the merged sources, and a file a build only refreshes (a table of content hashes) has its values recomputed on all three sides before it is merged, so only entries both sides changed are left.
 The same file changed in different places merges by itself.
 Lines Git cannot merge go to a worker that is given both versions and what the branch gained, and has to keep what both sides do; it edits only those files, and the delivery does not continue while a line Git marked is still there.
 If that does not produce something that passes, recovery may give the merge up and do the work again on the branch as it is now.
-The merged commit is then checked with this agreement's checks and with the checks of every delivery that landed on the same source files in the meantime, and the review reads what the branch gained (the `changes` tool's `frontier` scope) to confirm none of it was dropped.
-`AGENTS.md` files changed on the branch in the meantime are put before that review, which judges the candidate against their current text.
-Verified work is never thrown away: when nothing can be put on the branch (it was deleted, no merge with what it gained passes verification, or your checkout has an uncommitted submodule pointer or a file where the delivery has a directory of the same name), the last commit that passed checks and review is delivered on the task branch, the run completes, and its result says first that it was not merged, why, and the `git merge` command that takes it in.
+The merged commit is then checked with this agreement's checks and with the checks of every delivery that landed on the same source files in the meantime.
+Verified work is never thrown away: when nothing can be put on the branch (it was deleted, no merge with what it gained passes verification, or your checkout has an uncommitted submodule pointer or a file where the delivery has a directory of the same name), the last commit that passed the required tests and repository gates is delivered on the task branch, the run completes, and its result says first that it was not merged, why, and the `git merge` command that takes it in.
 Cadence never force-pushes, never uses your stash list and never silently cleans an uncertain worktree; the only files of yours it rewrites are the ones a landing changes that you had uncommitted changes to, and only after saving them under the private reference above.
 The named task branch is kept.
 Only owned worktrees at the delivered commit, after it landed and without any residue, are removed with plain `git worktree remove`.
@@ -300,11 +295,11 @@ Separate WebUI or terminal conversations may run independent local-merge workflo
 Shell steps (setup, builds and checks) of all runs are admitted by what the machine can take right now: a `heavy` check counts as four cores and 2 GiB, any other step as one core and 512 MiB, and a step that does not fit waits in arrival order instead of being refused.
 Model workers are not held back; a provider's own rate limits are absorbed by request retries.
 A single conversation still permits only one approved implementation at a time; open another conversation for an independent goal.
-A local-merge workflow holds a checkout only for a `target` setup command and for the fast-forward of the worktree that has its target branch checked out; everything else it does holds nothing.
+A local-merge workflow holds a checkout only for the fast-forward of the worktree that has its target branch checked out; everything else it does holds nothing.
 When no worktree has that branch checked out, for example because you switched your checkout to another branch, the branch reference alone is moved and no working file is touched.
 Nothing is checked in your checkout: every declared check runs on the exact commit, in the delivery's own worktree.
 Deliveries to the same target branch land in the order they became ready; deliveries to different branches never wait on one another.
-Those that are ready at the same time, and share the same setup, build, and pinned model and runtime, land together: the first in line replays each of the others onto the one before it in its own worktree, rebuilds what the builds derive and commits it as that delivery's own commit, then runs every member's checks once on the last commit and has it reviewed once, with each member's goal and acceptance before the reviewer.
+Those that are ready at the same time, and share the same setup, build, and pinned model and runtime, land together: the first in line replays each of the others onto the one before it in its own worktree, rebuilds what the builds derive and commits it as that delivery's own commit, then verifies every member’s fixed acceptance inputs, cases and repository gates on the last commit, retaining member-specific evidence.
 The branch is then moved once, and every delivery keeps its own commit, task branch and record, which says which run verified it and at which commit.
 If that last commit does not pass, half as many are tried, on commits that are already there, down to the first delivery alone, which then goes its ordinary way with repairs; a delivery that cannot be placed on the one before it without a decision, or that does not build there, stays in line with everyone behind it.
 The commits in between are built but not verified by themselves; only the last one of a group is.
@@ -324,13 +319,15 @@ After an owner restart, an unfinished run is shown as `unknown` with its retaine
 Credential-looking text in plans and research questions is shown and approved redacted.
 
 An isolated worktree does **not** inherit ignored build output, credentials or profiles.
-For `local-merge` agreements without dependency installation (`policy.installs: false`), omitting `links` lets the owner auto-discover plain untracked Git-ignored `node_modules` directories at proposal time, display and bind them into the approval digest, and unlink them strictly after identity verification during cleanup (passing `links: []` disables auto-discovery).
+For `local-merge` agreements without dependency installation (`policy.installs: false`), omitting `links` lets the owner auto-discover plain untracked Git-ignored `node_modules` directories at proposal time, display and bind them into the approval digest, and link each worktree to its own private copy of the authorized dependencies.
+External symbolic links are refused.
+Cleanup verifies each link’s identity before unlinking it (passing `links: []` disables auto-discovery).
 A repository declares what its builds derive in `.cadence/derived.json`: `{"build": [{"name", "command", "outputs"?, "refreshes"?, "timeoutMs"?}]}`, at most eight steps, run in order.
 `outputs` are paths the command writes as a whole from the sources (bundles, generated code); `refreshes` are files whose entries people maintain and whose values the command only recomputes in place; a step names at least one path, and a path is one or the other.
 An agreement that leaves `build` out is bound to that declaration when it is published, and the plan card shows the commands for approval with the rest; `build: []` declares none, and an explicit list replaces it.
 The owner runs the steps after edits and again after every merge with the target branch; a step that changes anything it did not declare fails the round.
 Investigate any other prerequisites during planning.
-If dependencies/setup are needed, include the exact commands and their execution placement in the plan for explicit approval: `target` for original-checkout preflight, `candidate` for preparation needed once in the stable candidate, or `worktree` for the candidate and each parallel child.
+If dependencies/setup are needed, include the exact commands and their execution placement in the plan for explicit approval: `candidate` for preparation needed once in the stable candidate, or `worktree` for the candidate and each parallel child.
 Every delivery worktree has a detached HEAD, so a check must not depend on the name of the checked-out branch.
 The plan's displayed service runtime policy includes private temporary directories for this delivery: Cadence supplies `TMPDIR`, `TEMP` and `TMP` to checks and workers, including recovery, so the plan can simply name the project commands.
 These directories are centralized under `<stateHome>/cadence-tmp-v1/`, outside Git and on each workspace's disk; concurrent workspaces are isolated, and no terminal export or extra setup confirmation is needed.
@@ -341,8 +338,8 @@ This permits no dependency installation, profile copying, service restart or unr
 Other command-local exports still do not persist into later processes.
 No dependency/browser download or source-profile copying is implicit.
 Baseline checks are separate from acceptance checks that need newly implemented files.
-Failed candidate/worktree setup, baseline, implementation, checks or review enter source-backed diagnosis when their actual operations have settled.
-A failed target preflight ends without dispatching an editor into the original checkout.
+Failed implementation, builds and checks enter source-backed diagnosis when their actual operations have settled.
+Unavailable preparation or baseline evidence stops implementation.
 Incomplete assignment reports show `partial` or `blocked`, not a process crash; their outputs remain available, but dependencies and final delivery still require completion and real verification.
 Cadence can preserve partial outputs, split remaining work and choose alternative implementations within the approval; it never expands permissions or weakens acceptance.
 Transient model-request failures recover inside the original SDK worker, with visible, cancellable backoff; completed tool results stay with that worker, and a workflow stage that holds checkout access keeps it.
@@ -351,11 +348,11 @@ An exhausted or nonretryable model request stops the delivery with partial work 
 An unchanged failure and identical recovery strategy cannot become an endless replay loop.
 A concrete external blocker is reported with preserved work, not a generic request to type “continue”.
 Final candidate checks must pass before the target branch is moved, and the commit that lands is the commit that passed them.
-Repairs stay in the same named candidate, invalidate its earlier acceptance, and are checked/reviewed against a new exact candidate.
+Repairs stay in the same named candidate, invalidate its earlier acceptance, and are verified on the resulting candidate.
 A delivery whose turn to land finds the branch moved makes one attempt, in its turn, to take the new head in and verify again; if that needs repair it steps aside, repairs in its own worktree and is next again, so no other delivery waits for the repair.
 The user’s unrelated index is never committed.
 Unresolved failures remain failures; no rollback is fabricated.
-Automatic review is never recorded as human review.
+Version 5 and earlier review records retain their original verdicts.
 
 To request orderly closure, ask Cadence to cancel in Pi, or use **Cancel workflow — request stop** in the browser (the browser coordinator cannot cancel).
 A pending or unknown cancellation is not reported as stopped.
@@ -390,7 +387,7 @@ System-service installation and remote access remain separate explicit operation
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
 Its main composer stays in the same conversation; the agreement card appears inline, and each workflow is one line after the turn it started in, showing what it is doing (with **Stop**) or how it ended: its merge commit, or the reason it did not complete.
 Select the line to open the workflow's steps, checks, delivery and diagnostics in the main area; while it runs, the conversation's status names its phase.
-Research, implementation, diagnosis, knowledge and review subagents are listed in the lower-left **Subagents** dock, together with legacy task children; selecting one (or **Open subagent context** on a step) opens its full transcript and retained result in the main area, and **Back to conversation** returns.
+Research, planning, implementation, diagnosis and knowledge subagents are listed in the lower-left **Subagents** dock, together with legacy task children; selecting one (or **Open subagent context** on a step) opens its full transcript and retained result in the main area, and **Back to conversation** returns.
 Active workflows are listed at the top of **Conversation history** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
 The old task creation/Save/Start/check/human-Review controls are retired on both clients and refused by the service.
 Existing task records remain readonly; they are not converted into workflows.
@@ -481,7 +478,8 @@ This discovers neither idle terminals nor other accounts/hosts, and does not pro
 
 ## Investigating installed packages
 
-Cadence research, diagnosis and review remain readonly, but their search roots are defaults rather than a barrier around the checkout.
+Research, route planning and diagnosis use readonly tools.
+Their searches can inspect installed packages outside the checkout.
 Use Pi's standard `read`, `ls`, `grep` and `find` with an explicit host path to inspect an installed package; `~` refers to the service account's home.
 Searches follow Pi's `.gitignore` behavior; inspect ignored dependencies and backups with explicit file paths and directory listings rather than treating no matches as proof that they do not exist.
 `grep` accepts one regular expression by default, or `literal: true` for exact text; `find` accepts glob patterns such as `**/*.ts`.
@@ -502,7 +500,7 @@ For example, Pi's `defaultTools: ["+grep", "+find", "+ls"]` adds those tools to 
 Selecting `powershell` is also supported when that backend is available on the host.
 
 A delivery agreement shows the runtime summary.
-Changing settings/tools requires a fresh agreement before execution; accepted work keeps its snapshot through implementation and independent readonly Review.
+Changing settings/tools requires a fresh agreement before execution; accepted work keeps its snapshot through implementation and final verification.
 Workers do not copy profiles into worktrees or write settings back.
 Persisted Pi project trust controls project **settings**, not execution consent.
 Terminal-only overrides and extension/MCP closures are not silently loaded; unavailable configured tools refuse instead of silently falling back.

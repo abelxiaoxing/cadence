@@ -14,7 +14,22 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readlink,
+  realpath,
+} from "node:fs/promises";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { safeDirectory, withinWorkspace } from "../workspace.ts";
 import { ContractError } from "./contracts/core.ts";
 import {
@@ -159,12 +174,28 @@ export function discoverManagedLinks(
   return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+function assertPrivateDependency(checkout: string, rel: string) {
+  const source = join(checkout, rel);
+  if (
+    realpathSync(source) !== source ||
+    !lstatSync(source).isDirectory() ||
+    gitAnswer(checkout, ["check-ignore", "--", rel]) === null ||
+    gitRead(checkout, ["ls-files", "--", ":(literal)" + rel]).trim()
+  )
+    throw new WorkflowRefusal(
+      "forbidden",
+      "Isolated dependencies must be plain ignored directories without tracked source: " +
+        rel,
+    );
+}
+
 /** Validate declared managed links at proposal/admission against the real checkout.
  * Read-only: creates nothing and copies nothing. */
 export function validateManagedLinks(
   checkoutRoot: string,
   links: readonly WorkflowSetupLink[],
   writes: readonly string[],
+  privateDependencies = false,
 ): void {
   if (!links.length) return;
   const realRoot = realpathSync(checkoutRoot);
@@ -199,6 +230,7 @@ export function validateManagedLinks(
         "forbidden",
         `Managed dependency link source "${sourceRel}" escapes the checkout root.`,
       );
+    if (privateDependencies) assertPrivateDependency(realRoot, sourceRel);
     // Never allow a managed symlink to mask a Git-tracked path. The literal
     // pathspec keeps bracket/glob paths (e.g. apps/[id]/node_modules) from
     // being interpreted as patterns.
@@ -246,6 +278,66 @@ function ensurePlainParent(
   if (parentStat.isSymbolicLink() || !parentStat.isDirectory())
     throw new ContractError("forbidden");
   return { dev: parentStat.dev, ino: parentStat.ino };
+}
+
+/** Give each workspace private dependency bytes. Nested links must remain
+ * relative and resolve within that dependency tree after copying. Never
+ * traverse another project, an external package store or a credential path. */
+export async function provisionPrivateLinks(
+  checkout: string,
+  worktree: string,
+  links: readonly WorkflowSetupLink[],
+  placement: "candidate" | "worktree",
+  journal: ManagedLinkJournal,
+  temp: string,
+) {
+  const selected = links.filter(
+    (link) => (link.placement ?? "worktree") === placement,
+  );
+  if (!selected.length) return;
+  const privateRoot = await mkdtemp(join(temp, "dependencies-"));
+  for (const rel of new Set(selected.map((link) => link.source ?? link.path))) {
+    const source = join(checkout, rel);
+    assertPrivateDependency(checkout, rel);
+    const destination = join(privateRoot, rel);
+    await mkdir(dirname(destination), { recursive: true });
+    await cp(source, destination, {
+      recursive: true,
+      verbatimSymlinks: true,
+      errorOnExist: true,
+      force: false,
+      filter: async (path) => {
+        const name = basename(path);
+        if (
+          name === ".cache" ||
+          !workflowBoundary(relative(checkout, path).split("\\").join("/"))
+        )
+          return false;
+        const entry = await lstat(path);
+        if (entry.isSymbolicLink()) {
+          if (
+            isAbsolute(await readlink(path)) ||
+            !withinWorkspace(
+              source,
+              resolve(dirname(path), await readlink(path)),
+            ) ||
+            !withinWorkspace(source, await realpath(path))
+          )
+            throw new WorkflowRefusal(
+              "forbidden",
+              "Dependency contains a link outside its private copy: " +
+                relative(checkout, path),
+            );
+        } else if (!entry.isDirectory() && !entry.isFile())
+          throw new WorkflowRefusal(
+            "forbidden",
+            "Unsupported dependency entry: " + relative(checkout, path),
+          );
+        return true;
+      },
+    });
+  }
+  provisionManagedLinks(privateRoot, worktree, selected, placement, journal);
 }
 
 /** Provision declared managed links for `worktreeRoot` (candidate or child).

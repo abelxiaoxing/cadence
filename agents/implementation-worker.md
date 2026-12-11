@@ -53,7 +53,10 @@ Rerun a check only when new changes, a failure or a specific unresolved concern 
 Use `cadence_report` for completed, partial (useful outputs with remaining work), or blocked (unmet prerequisite) with a concrete summary and optional factual `observations` (acceptance item -> exact code/test `refs` and `dependsOn`; never approval conclusions), then give a short answer.
 Readonly inspection after the report is allowed.
 After an editing, shell or other effectful tool, submit a new report.
-Your report and native exit are not passing checks or delivery approval: the owner runs real checks and independent readonly Agent review.
+The owner runs the fixed acceptance cases and repository gates.
+Preserve their assertions, fixtures, budgets and entry points.
+Add development regressions separately.
+During a quality pass, inspect the complete integrated change and make only behavior-preserving improvements; zero edits is a successful result.
 For knowledge assignments, update existing topic owners with source-backed facts and useful verification guidance, preserving human text; never turn speculation or raw session history into project rules.
 Knowledge assignments run without a shell tool — verify edits by re-reading the written files rather than attempting shell checks.
 

@@ -22,13 +22,13 @@ export const sampleTasks = (): WorkflowTask[] => [
   },
 ];
 
-/** Current V5 Stage 1 delivery agreement (no static tasks or reviewReads). */
+/** Current V6 Stage 1 delivery agreement (no static tasks or reviewReads). */
 export const plan = (): WorkflowPlan => ({
   goal: "Two independent outputs",
   design: "Implement two files without touching existing files.",
   decisions: "No remote push or installation.",
   acceptance: "Both files contain their expected text.",
-  version: 5,
+  version: 6,
   assumptions: "",
   investigations: [],
   areas: [],
@@ -93,5 +93,6 @@ export const v4Plan = (): WorkflowPlan => ({
 /** In-memory V5 fixture with pre-populated Stage 2 tasks for Stage 3+ runtime unit seams. */
 export const stagedPlan = (): WorkflowPlan => ({
   ...plan(),
+  version: 5,
   tasks: sampleTasks(),
 });
