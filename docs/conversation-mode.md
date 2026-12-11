@@ -68,6 +68,10 @@ Opening a different conversation does not enable Cadence there.
 Restore never replays a command or automatically resumes an interrupted queue.
 When an observation reply is lost, ask for status; do not infer that the action was absent.
 
+In browser chat history, **Show steps** keeps intermediate Bash errors with the rest of the process when a later Bash call returned normally and the same turn ended with an answer.
+Expand the process, then the command, to inspect its recorded error output; folding it does not mark the command as successful.
+A final Bash failure and errors in a running or interrupted reply remain visible.
+
 ## Restore a saved plan without sending a message
 
 A stopped or restarted execution service does not require another discussion or a model-generated replacement plan.

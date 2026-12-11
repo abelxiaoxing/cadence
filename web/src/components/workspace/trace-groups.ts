@@ -2,23 +2,57 @@ import { type TurnSource, unsettled } from "../../client/conversation-reader";
 import { type IndexedStep, toolState } from "./ChatSteps";
 import { stepActive } from "./turn-source";
 
-interface CompletedTrace {
+interface TraceGroup {
   members: IndexedStep[];
   count: number;
+  errors: number;
+}
+
+/** Presentation only: a later Bash result and a final answer make an earlier
+ * error part of the process, not evidence that its command was repaired. */
+function intermediateBashErrors(turn: TurnSource): Set<number> {
+  const errors = new Set<number>();
+  const last = turn.steps.at(-1);
+  if (
+    turn.header.status !== "completed" ||
+    last?.role !== "assistant" ||
+    last.state !== "completed" ||
+    last.error ||
+    !last.text.trim()
+  )
+    return errors;
+
+  let laterResult = false;
+  for (let i = turn.steps.length - 2; i >= 0; i--) {
+    const step = turn.steps[i];
+    if (step.role === "user") break;
+    if (step.role !== "tool" || step.name !== "bash") continue;
+    if (step.state === "completed" && !step.error) laterResult = true;
+    else if (
+      laterResult &&
+      (step.state === "failed" || (step.state === "completed" && step.error))
+    )
+      errors.add(i);
+  }
+  return errors;
 }
 
 /** A view of one turn's reply. Keep the original keyed, indexed steps: neither
  * membership nor the number in a summary is a new step or read coordinate. */
 export function traceGroups(turn: TurnSource, replies: readonly IndexedStep[]) {
-  const entries: (IndexedStep | CompletedTrace)[] = [];
+  const entries: (IndexedStep | TraceGroup)[] = [];
+  const intermediate = intermediateBashErrors(turn);
   let members: IndexedStep[] = [];
   let count = 0;
+  let errors = 0;
   let afterProse = false;
   const flush = () => {
-    if (count >= (afterProse ? 2 : 3)) entries.push({ members, count });
+    if (errors || count >= (afterProse ? 2 : 3))
+      entries.push({ members, count, errors });
     else for (const part of members) entries.push(part);
     members = [];
     count = 0;
+    errors = 0;
   };
   let nextIndex = 0;
   for (const part of replies) {
@@ -42,6 +76,10 @@ export function traceGroups(turn: TurnSource, replies: readonly IndexedStep[]) {
       // An inactive body-free observation can travel with its neighbours,
       // but does not contribute a completed step (nor lower the threshold).
       members.push(part);
+    } else if (intermediate.has(part.index)) {
+      members.push(part);
+      count++;
+      errors++;
     } else if (
       (step.role === "tool" && toolState(turn, part.index) === "ok") ||
       (step.role === "thinking" && !step.error && step.state === "completed")

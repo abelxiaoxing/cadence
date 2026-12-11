@@ -110,6 +110,10 @@ export const zh = {
   "Design submitted": "设计已提交",
   "Thinking in progress": "思考进行中",
   "Thinking activity ended": "思考活动已结束",
+  "Process steps: {count}": "过程记录：{count} 步",
+  "{count} steps completed": "已完成 {count} 步",
+  "Show steps": "展开过程",
+  "Hide steps": "收起过程",
   "Thinking content unavailable": "思考内容不可用",
   "Thinking content is not streamed. Readable recorded thinking can be opened after it is saved.":
     "不传输思考正文；可读取的思考内容落盘后可展开查看。",

@@ -163,6 +163,117 @@ it.each(["running", "completed", "failed", "unknown"] as const)(
   },
 );
 
+const bash = (id: string, failed = false) =>
+  step(id, {
+    name: "bash",
+    state: failed ? "failed" : "completed",
+    error: failed,
+  });
+
+it("folds intermediate Bash errors with their process without calling the steps successful", () => {
+  const steps = [
+    prose("Starting work"),
+    ...tools(2),
+    bash("red-test", true),
+    step("edit"),
+    bash("first-verify", true),
+    bash("final-verify"),
+    prose("Final answer"),
+  ];
+  const folded = render(steps);
+  expect(folded.match(/class="trace-summary"/g)).toHaveLength(1);
+  expect(folded).toContain("过程记录：6 步 · 展开过程");
+  expect(folded).toContain("已记录工具错误: 2");
+  expect(folded).not.toMatch(
+    /class="toolcall err"|已完成 6 步|red-test|first-verify/,
+  );
+  expect(folded).toContain("Final answer");
+
+  const expanded = renderToStaticMarkup(
+    <ChatTurnView
+      turn={source(steps)}
+      expandedSteps={new Set(["legacy:red-test"])}
+    />,
+  );
+  expect(expanded).toContain("Process steps: 6 · Hide steps");
+  expect(expanded.match(/class="toolcall err"/g)).toHaveLength(2);
+  const positions = ["red-test", "edit", "first-verify", "final-verify"].map(
+    (id) => expanded.indexOf(`title="${id}"`),
+  );
+  expect(positions.every((p) => p >= 0)).toBe(true);
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  expect(expanded).not.toContain('class="toolcall-body"');
+});
+
+it("keeps the last Bash error visible even when an earlier one can fold", () => {
+  const html = render([
+    bash("first", true),
+    bash("next"),
+    bash("blocked", true),
+    prose("Cannot finish"),
+  ]);
+  expect(html).toContain("过程记录：2 步");
+  expect(html).not.toContain('title="first"');
+  expect(html).toContain('title="blocked"');
+  expect(html).toContain("Cannot finish");
+});
+
+it("does not fold Bash errors on live, failed, canceled or unconfirmed replies", () => {
+  for (const status of ["running", "failed", "canceled", "unknown"] as const) {
+    const html = render(
+      [bash("error", true), bash("later"), prose("Some text")],
+      status,
+    );
+    expect(html, status).toContain('class="toolcall err"');
+    expect(html, status).not.toContain("过程记录");
+  }
+});
+
+it("requires a later normal Bash result and final readable answer to the same user message", () => {
+  for (const tail of [
+    [bash("later")],
+    [step("read-success"), prose("An answer")],
+    [
+      step("no-result", { name: "bash", state: "unavailable" }),
+      prose("An answer"),
+    ],
+    [
+      bash("later"),
+      step("broken-answer", {
+        role: "assistant",
+        state: "failed",
+        error: true,
+        text: "Partial",
+      }),
+    ],
+    [bash("later"), prose("   ")],
+    [prose("Intermediate text"), bash("later")],
+    [
+      step("another-user", { role: "user", text: "New request" }),
+      bash("later"),
+      prose("Another answer"),
+    ],
+  ]) {
+    expect(render([bash("error", true), ...tail])).toContain('title="error"');
+  }
+  expect(
+    render([
+      step("edit-error", { name: "edit", state: "failed", error: true }),
+      bash("later"),
+      prose("Final answer"),
+    ]),
+  ).toContain('title="edit-error"');
+  for (const state of ["canceled", "unavailable", undefined] as const) {
+    expect(
+      render([
+        step("uncertain", { name: "bash", state, error: true }),
+        bash("later"),
+        prose("Final answer"),
+      ]),
+    ).toContain('title="uncertain"');
+  }
+});
+
 it("only readable completed thinking counts; an inactive body-free observation travels with its neighbours without becoming a result", () => {
   const empty = step("body-free", {
     role: "thinking",

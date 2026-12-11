@@ -146,7 +146,8 @@ export const ChatTurnView = memo(function ChatTurnView({
   // result would group them, keep their exact flat layout until they leave
   // the viewport. This is not an explicit disclosure or a detail read.
   useLayoutEffect(() => {
-    // Both can replace the set of individually displayed DOM rows.
+    // Settlement can regroup earlier rows without changing the steps.
+    void turn.header.status;
     void turn.steps;
     void kept;
     void expandedSteps;
@@ -177,7 +178,7 @@ export const ChatTurnView = memo(function ChatTurnView({
     for (const row of body.querySelectorAll("[data-reading-step]"))
       observer.observe(row);
     return () => observer.disconnect();
-  }, [reading, turn.steps, kept, expandedSteps]);
+  }, [reading, turn.header.status, turn.steps, kept, expandedSteps]);
   function renderPart({ step, index, key }: IndexedStep, grouped = false) {
     if (step.role === "tool" || step.role === "thinking") {
       const keep = () =>
@@ -220,7 +221,7 @@ export const ChatTurnView = memo(function ChatTurnView({
   }
   const timeline = traceGroups(turn, replies).flatMap((entry) => {
     if ("step" in entry) return [renderPart(entry)];
-    const { members, count } = entry;
+    const { members, count, errors } = entry;
     const open = members.some(
       ({ key }) => kept.has(key) || expandedSteps?.has(key),
     );
@@ -228,16 +229,18 @@ export const ChatTurnView = memo(function ChatTurnView({
       return members.map((part) => renderPart(part));
     const results = members.filter(({ step }) => step.role === "tool").length;
     const breakdown = [
-      results > 0 && `${t("Tool result recorded")}: ${results}`,
+      results > errors && `${t("Tool result recorded")}: ${results - errors}`,
+      errors > 0 && `${t("Tool error recorded")}: ${errors}`,
       count > results && `${t("Thinking activity ended")}: ${count - results}`,
     ]
       .filter(Boolean)
       .join(" · ");
     const anchor = members.find(({ key }) => key === focusedHead) ?? members[0];
-    const label =
-      locale === "zh"
-        ? `已完成 ${count} 步 · ${open ? "收起过程" : "展开过程"}`
-        : `${count} steps completed · ${open ? "Hide steps" : "Show steps"}`;
+    const summary = t(
+      errors ? "Process steps: {count}" : "{count} steps completed",
+      { count },
+    );
+    const label = `${summary} · ${t(open ? "Hide steps" : "Show steps")}`;
     return [
       <div
         className="trace-summary"
