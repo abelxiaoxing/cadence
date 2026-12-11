@@ -362,6 +362,7 @@ export class WorkflowRunner {
     stepLabel?: string,
     checkRoute?: ProcessSpec["onRouteCheck"],
     onStep?: (step: WorkflowStep) => void,
+    writeFiles?: string[],
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
@@ -451,6 +452,7 @@ export class WorkflowRunner {
       runId: live.run.id,
       childRunId,
       assignmentId: id,
+      ...(writeFiles ? { writeFiles } : {}),
       purpose,
       ...(((readonly && kind === "review") || kind === "quality") &&
       live.run.delivery?.candidate
@@ -507,7 +509,7 @@ export class WorkflowRunner {
     // prevents learn() from executing commands or mutating ignored files,
     // allowing zero-edit learn() to safely reuse exact C0 Heavy check evidence.
     const workerRuntime: WorkerRuntime =
-      kind === "knowledge" || kind === "quality"
+      kind === "knowledge" || kind === "quality" || writeFiles
         ? {
             ...live.runtime,
             tools: {
@@ -1792,6 +1794,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     kind: WorkflowStep["kind"] = "implementation",
     stepLabel?: string,
     onStep?: (step: WorkflowStep) => void,
+    writeFiles?: string[],
   ): Promise<WorkflowStep> {
     const fullPrompt = this.boundedPrompt(
       prompt,
@@ -1811,6 +1814,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
       stepLabel,
       undefined,
       onStep,
+      writeFiles,
     );
     this.attemptResult(live, result, step);
     // A blocked attempt may have learned as much as a completed one.

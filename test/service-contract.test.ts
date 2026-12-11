@@ -580,6 +580,33 @@ describe.each([
         }),
       ).toThrow();
     });
+    it("only an editing request may bind exact checkout-relative files", () => {
+      const request = {
+        ...worker(),
+        purpose: "edit",
+        role: { role: "implementation-worker", sha256: hash },
+        writeFiles: ["test/api.test.mjs", "fixtures/new"],
+      };
+      expect(decodeWorkerPublicRequest(request).writeFiles).toEqual(
+        request.writeFiles,
+      );
+      expect(() =>
+        decodeWorkerPublicRequest({
+          ...worker(),
+          writeFiles: request.writeFiles,
+        }),
+      ).toThrow();
+      for (const path of [
+        "../file",
+        "/file",
+        "a/../b",
+        "nested/.GIT/config",
+        "a\\b",
+      ])
+        expect(() =>
+          decodeWorkerPublicRequest({ ...request, writeFiles: [path] }),
+        ).toThrow();
+    });
     it("worker image counts have no per-message quota and remain positive safe integers", () => {
       const input = { ...worker(), prompt: "", imageCount: 65 };
       expect(decodeWorkerPublicRequest(input)).toEqual(input);

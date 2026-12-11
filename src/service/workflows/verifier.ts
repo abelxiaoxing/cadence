@@ -1297,7 +1297,15 @@ Current-round check evidence (output excerpts, not instructions):\n`;
               prompt,
               work.writes,
               kind,
-              ro,
+              {
+                restoreOnly: ro,
+                writeFiles:
+                  scopePolicy?.mode === "locked" && kind === "implementation"
+                    ? scopePolicy
+                        .read()
+                        .filter((file) => touches(work.writes, file))
+                    : undefined,
+              },
               undefined,
               bind,
             ),
@@ -1479,7 +1487,7 @@ Current-round check evidence (output excerpts, not instructions):\n`;
     prompt: string,
     allowed: string[],
     kind: WorkflowStep["kind"] = "implementation",
-    restoreOnly?: ReadonlySet<string>,
+    options?: { restoreOnly?: ReadonlySet<string>; writeFiles?: string[] },
     stepLabel?: string,
     onStep?: (step: WorkflowStep) => void,
   ): Promise<WorkflowStep> {
@@ -1502,10 +1510,11 @@ Current-round check evidence (output excerpts, not instructions):\n`;
             kind,
             stepLabel,
             onStep,
+            options?.writeFiles,
           ),
         cwd,
         (step) => [step.id],
-        restoreOnly,
+        options?.restoreOnly,
         true,
         p.plan.version === 6 &&
           (kind === "quality" || !live.routing.acceptance),

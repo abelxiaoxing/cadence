@@ -519,7 +519,9 @@ export function lintKnowledge(
     findings.push({
       kind: "unparsed-route",
       path: KNOWLEDGE_STORE.index,
-      detail: line,
+      detail:
+        "Unparsed route. Use backticks around paths, e.g. - `source/path` -> `document.md#Heading` — summary. Received: " +
+        line,
       blocking: touched(KNOWLEDGE_STORE.index),
     });
   for (const route of store.index?.routes ?? []) {

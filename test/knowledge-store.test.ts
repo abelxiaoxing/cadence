@@ -193,6 +193,17 @@ it("the budget always holds: a route table, topic, entry or store over it fails 
   ).toContain("the store is");
 });
 
+it("an unparseable route identifies the line and shows the accepted syntax to its author", () => {
+  const p = project(files());
+  const bad = "- README.md -> README.md — running the CLI";
+  p.put(".cadence/project.md", TABLE + bad + "\n");
+  const finding = lintKnowledge(p.root, [".cadence/project.md"]).findings.find(
+    (f) => f.kind === "unparsed-route",
+  );
+  expect(finding?.detail).toContain(bad);
+  expect(finding?.detail).toContain("`source/path` -> `document.md#Heading`");
+  expect(finding?.blocking).toBe(true);
+});
 it("a broken reference fails only the delivery that wrote it or moved its target; elsewhere it is a note, and touched code asks for a recheck", () => {
   const p = project(files());
   p.drop("src/delivery/integrate.ts");

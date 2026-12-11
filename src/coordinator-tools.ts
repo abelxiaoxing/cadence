@@ -344,7 +344,7 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
   baselineChecks: Type.Optional(
     Type.Array(CHECK, {
       description:
-        "Optional read-only baseline checks run before edits (at most 16). Omit (or pass []) unless the task specifically requires proving a pre-edit baseline. In local-merge delivery, fresh isolated worktrees do not contain Git-ignored derived build outputs (e.g. compiled bundles or dist/); never put unbuilt-bundle freshness checks (such as build:*:check or check scripts running --check on generated bundles) here unless a setup command generates them first.",
+        "Optional green preconditions before planning (at most 16). Every command here must exit zero on the unchanged starting checkout. Omit (or pass []) unless the user needs a separate, already-passing precondition. Put the expected behavior in acceptance. After approval the owner fixes named tests and observes expected assertion failures before implementation. Never put that red test or a probe for the unfixed bug here. In local-merge delivery, fresh isolated worktrees do not contain Git-ignored derived build outputs (e.g. compiled bundles or dist/); never put unbuilt-bundle freshness checks (such as build:*:check or check scripts running --check on generated bundles) here unless a setup command generates them first.",
     }),
   ),
   delivery: Type.Union([

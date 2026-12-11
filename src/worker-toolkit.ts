@@ -3,9 +3,11 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   createBashToolDefinition,
+  createEditToolDefinition,
   type createLocalBashOperations,
   type createLocalPowerShellOperations,
   createPowerShellToolDefinition,
+  createWriteToolDefinition,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -35,7 +37,10 @@ import type { WorkerRuntime } from "./worker-model.ts";
 import type { Purpose } from "./worker-public.ts";
 import { sanitizeData, sanitizeText } from "./worker-redaction.ts";
 import { captureShell } from "./worker-tools.ts";
-import type { WorkerWorkspace } from "./worker-workspace.ts";
+import {
+  scopedFileOperations,
+  type WorkerWorkspace,
+} from "./worker-workspace.ts";
 
 /** The structured submission of each readonly role that has one; the role's
  * final prose then carries no JSON. */
@@ -50,6 +55,7 @@ export interface WorkerToolkitOptions {
   workspace: WorkerWorkspace;
   purpose: Purpose;
   assignmentId?: string;
+  writeFiles?: string[];
   changes?: ChangeBinding;
   coordinator?: boolean;
   writerDelivery?: WriterObservation;
@@ -93,9 +99,29 @@ export function createWorkerToolkit(
   const runtime = options.runtime;
   if (!runtime) throw new Error("Worker runtime settings are required");
   const readonly = purpose !== "edit";
-  const names = [...runtime.tools[readonly ? "readonly" : "edit"]];
+  const names = runtime.tools[readonly ? "readonly" : "edit"].filter(
+    (name) => !options.writeFiles || !["bash", "powershell"].includes(name),
+  );
+
   const owned: { close?: () => void | Promise<void> }[] = [];
   const customTools: ToolDefinition[] = [];
+  if (options.writeFiles) {
+    if (readonly || coordinator)
+      throw new Error("Invalid restricted edit binding");
+    const ops = scopedFileOperations(options.workspace, options.writeFiles);
+    if (names.includes("write"))
+      customTools.push(
+        createWriteToolDefinition(options.workspace.cwd, {
+          operations: ops,
+        }) as ToolDefinition,
+      );
+    if (names.includes("edit"))
+      customTools.push(
+        createEditToolDefinition(options.workspace.cwd, {
+          operations: ops,
+        }) as ToolDefinition,
+      );
+  }
   if (coordinator) {
     const bridge = createCoordinatorTools(options.writerDelivery);
     owned.push(bridge);
@@ -513,6 +539,19 @@ const evidenceSchema = (implementerOnly: boolean) =>
 const IMPLEMENTER_OBSERVATIONS = evidenceSchema(true);
 const STRUCTURED_EVIDENCE = evidenceSchema(false);
 
+const REQUIRED_CASE_FIELDS = {
+  task: Type.Union([ID, Type.Null()], {
+    description: "null for overall acceptance, otherwise the assignment id",
+  }),
+  expectation: Type.String({
+    description: "The observable result this case or command proves",
+  }),
+  inputs: Type.Array(PATH, {
+    description:
+      "Extra immutable test fixtures and runner helpers only. Usually []. Exclude implementation files and documentation to be edited.",
+  }),
+};
+
 export const ROUTE_PLAN_PARAMETERS = Type.Object(
   {
     action: Type.Optional(
@@ -576,22 +615,41 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
     ),
     required: Type.Optional(
       Type.Array(
-        Type.Object(
-          {
-            task: Type.Union([ID, Type.Null()]),
-            runner: Type.Optional(
-              Type.Union([Type.Literal("node"), Type.Literal("vitest")]),
-            ),
-            expectation: Type.String(),
-            inputs: Type.Array(PATH),
-            check: Type.Optional(Type.String()),
-            file: Type.Optional(PATH),
-            name: Type.Optional(Type.String()),
-            config: Type.Optional(PATH),
-            red: Type.Optional(Type.String()),
-          },
-          { additionalProperties: false },
-        ),
+        Type.Union([
+          Type.Object(
+            {
+              ...REQUIRED_CASE_FIELDS,
+              runner: Type.Optional(
+                Type.Union([Type.Literal("node"), Type.Literal("vitest")]),
+              ),
+              file: Type.String({
+                description:
+                  "Repository-relative .test or .spec file containing the case; may be authored before implementation",
+              }),
+              name: Type.String({
+                description: "Exact registered test name including suite names",
+              }),
+              config: Type.Optional(PATH),
+              red: Type.Optional(
+                Type.String({
+                  description:
+                    "For new behavior, the expected assertion message substring. The test author can supply this explicit message in the assertion.",
+                }),
+              ),
+            },
+            { additionalProperties: false },
+          ),
+          Type.Object(
+            {
+              ...REQUIRED_CASE_FIELDS,
+              check: Type.String({
+                description:
+                  "Exact NAME of an approved fast command for a command-only obligation",
+              }),
+            },
+            { additionalProperties: false },
+          ),
+        ]),
         {
           maxItems: 32,
           description:

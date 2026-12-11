@@ -1314,6 +1314,8 @@ export function decodeHandoff(v: unknown): DependencyHandoff {
 }
 
 export interface WorkerPublicRequest {
+  /** Owner-limited edit tools, relative to the assigned checkout root. */
+  writeFiles?: string[];
   changes?: {
     root: string;
     base: string;
@@ -1357,6 +1359,7 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     "prompt",
     ...(hasOwnKey(v, "imageCount") ? ["imageCount"] : []),
     ...(hasOwnKey(v, "changes") ? ["changes"] : []),
+    ...(hasOwnKey(v, "writeFiles") ? ["writeFiles"] : []),
     "handoff",
   ]);
   const result: WorkerPublicRequest = {
@@ -1385,6 +1388,26 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
   };
   if (result.handoff.inputs.some((i) => i.assignmentId !== result.assignmentId))
     invalid();
+  if (o.writeFiles !== undefined) {
+    if (result.purpose !== "edit" || !Array.isArray(o.writeFiles)) invalid();
+    result.writeFiles = o.writeFiles.map((raw) => {
+      const file = text(raw, 4096, true);
+      if (
+        !/^[\w./@ +\-[\]]+$/u.test(file) ||
+        file
+          .split("/")
+          .some(
+            (part) =>
+              !part ||
+              part === "." ||
+              part === ".." ||
+              part.toLowerCase() === ".git",
+          )
+      )
+        invalid();
+      return file;
+    });
+  }
   if (o.changes !== undefined) {
     const hasDelta = hasOwnKey(o.changes, "deltaBase");
     const hasFrontier = hasOwnKey(o.changes, "frontierBase");

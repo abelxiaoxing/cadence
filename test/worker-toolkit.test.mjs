@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -93,6 +93,46 @@ it("coding capabilities preserve the standard SDK file tools and the no-spill ba
     .execute("id", { command: "synthetic command" });
   expect(result.content[0].text).toBe("(no output)");
   expect(observed.cwd).toBe(kit.sessionOptions.cwd);
+});
+it("acceptance author can correct rejected calls and write only the assigned test and fixture files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "toolkit-acceptance-"));
+  const files = [
+    "test/api.test.mjs",
+    "fixtures/new/data",
+    "alias.test.mjs",
+    "linked.test.mjs",
+    "redirect/fixture",
+  ];
+  const kit = toolkit("edit", root, { writeFiles: files });
+  expect(kit.sessionOptions.tools).not.toContain("bash");
+  expect(kit.sessionOptions.tools).not.toContain("powershell");
+  const tools = kit.wrap(kit.sessionOptions.customTools);
+  const write = (path, content) =>
+    tools.find((t) => t.name === "write").execute("call", { path, content });
+  const edit = (path) =>
+    tools
+      .find((t) => t.name === "edit")
+      .execute("call", { path, edits: [{ oldText: "old", newText: "new" }] });
+  await writeFile(join(root, "product"), "old");
+  await symlink(join(root, "product"), join(root, "alias.test.mjs"));
+  await link(join(root, "product"), join(root, "linked.test.mjs"));
+  await symlink(root, join(root, "redirect"));
+  for (const path of [
+    "product",
+    "test/../product",
+    join(root, "README.md"),
+    ...files.slice(2),
+  ]) {
+    await expect(write(path, "invalid")).rejects.toThrow();
+    await expect(edit(path)).rejects.toThrow();
+  }
+  await write(files[0], "old");
+  await edit(files[0]);
+  await write(files[1], "data");
+  expect(await readFile(join(root, files[0]), "utf8")).toBe("new");
+  expect(await readFile(join(root, files[1]), "utf8")).toBe("data");
+  expect(await readFile(join(root, "product"), "utf8")).toBe("old");
+  await expect(readFile(join(root, "fixture"))).rejects.toThrow();
 });
 it("coordinators expose only their owner bridge and close listeners without gaining host tools", async () => {
   const events = new Map();

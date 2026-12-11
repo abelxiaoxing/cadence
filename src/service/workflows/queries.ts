@@ -1,4 +1,5 @@
 /** Proposal publication, revalidation, approval grants, run admission, cancellation, active roster, history, and view projections. */
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { captureChanges } from "../../task-diff.ts";
@@ -278,6 +279,34 @@ export class WorkflowQueries {
                 : [],
           }
         : built;
+    // The POSIX runner invokes /bin/sh -c. Ask the same shell to parse only;
+    // no expansion, redirection or command may run at proposal publication.
+    if (plan.version === 6 && process.platform !== "win32") {
+      for (const field of [
+        "setup",
+        "baselineChecks",
+        "checks",
+        "build",
+      ] as const) {
+        for (const [index, step] of (plan[field] ?? []).entries()) {
+          const parsed = spawnSync("/bin/sh", ["-n", "-c", step.command], {
+            cwd: this.store.cwd,
+            env: {},
+            stdio: "ignore",
+          });
+          if (parsed.error || parsed.signal || parsed.status === null)
+            throw new WorkflowRefusal(
+              "unavailable",
+              "Could not check /bin/sh command syntax.",
+            );
+          if (parsed.status !== 0)
+            throw new WorkflowRefusal(
+              "invalid",
+              `${field}[${index}].command: invalid /bin/sh syntax; check quoting and shell operators`,
+            );
+        }
+      }
+    }
     const selected = this.store.model(model);
     const cwd = this.store.contexts.capture(model).cwd;
     const runtime = unattendedRuntime(

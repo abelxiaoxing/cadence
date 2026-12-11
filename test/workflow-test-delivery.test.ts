@@ -21,6 +21,15 @@ function scenario(parallel: boolean) {
   const f = repo.delivery("Combine values", {
     scope: ["a.txt", "b.txt", "sum.mjs", "manual.md", "delivery.test.mjs"],
     checks: [
+      ...(parallel
+        ? [
+            {
+              name: "fast suite",
+              command: "node --test",
+              tier: "fast" as const,
+            },
+          ]
+        : []),
       {
         name: "repository gate",
         command: "node --check sum.mjs",
@@ -113,6 +122,35 @@ function scenario(parallel: boolean) {
           red: name,
         })),
     });
+    const duplicateGate = JSON.parse(text);
+    duplicateGate.required.push({
+      task: null,
+      check: "repository gate",
+      inputs: [],
+      expectation: "All tests",
+    });
+    expect(await validate!(JSON.stringify(duplicateGate), [])).toContain(
+      "owner runs the authorized repository gates",
+    );
+    if (parallel) {
+      const docTask = JSON.parse(text);
+      docTask.tasks.push({
+        id: "document-threshold",
+        title: "Document the behavior",
+        instructions: "Update the manual.",
+        writes: ["README.md"],
+        after: [],
+      });
+      docTask.required.push({
+        task: "document-threshold",
+        check: "fast suite",
+        inputs: [],
+        expectation: "The manual documents the behavior",
+      });
+      expect(await validate!(JSON.stringify(docTask), [])).toContain(
+        "runs the suite containing required red cases",
+      );
+    }
     expect(await validate!(text, [])).toBeNull();
     const step = engine.runner.step(live, id, "planning");
     return {
@@ -140,10 +178,14 @@ function scenario(parallel: boolean) {
     _prompt,
     _model,
     kind = "implementation",
+    _label,
+    _onStep,
+    writeFiles,
   ) => {
     events.push(id);
 
     if (id === "acceptance-tests") {
+      expect(writeFiles).toEqual(["delivery.test.mjs"]);
       writeFileSync(
         join(cwd, "delivery.test.mjs"),
         `import {test} from 'node:test';

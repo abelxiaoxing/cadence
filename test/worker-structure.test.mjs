@@ -84,6 +84,30 @@ it("the three shapes that ended a real delivery are refused in-session with the 
   expect(call(route, plan)).toEqual(plan);
 });
 
+it("the SDK distinguishes a named acceptance case from an approved command", () => {
+  const probe = {
+    task: null,
+    expectation: "CLI output at the boundary",
+    inputs: [],
+  };
+  const named = {
+    ...probe,
+    runner: "node",
+    file: "test/cli.test.mjs",
+    name: "boundary",
+    red: "unexpected output",
+  };
+  const command = { ...probe, check: "CLI output" };
+  for (const row of [named, command]) {
+    const input = { tasks: [task("core")], required: [row] };
+    expect(call(route, input)).toEqual(input);
+  }
+  expect(() =>
+    call(route, { required: [{ ...named, check: "CLI output" }] }),
+  ).toThrow();
+  expect(() => call(route, { required: [probe] })).toThrow();
+});
+
 it("what the tool accepts, the owner decodes: the tool's structured details are the submission", async () => {
   const investigation = randomUUID();
   const plan = {

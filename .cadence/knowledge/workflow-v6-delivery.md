@@ -62,14 +62,15 @@ Source: internalized from engineering/worktree-delivery.md, 2026-11-22
 
 ### Freeze overall and assignment acceptance before work forks
 
-Each route declares integrated and per-task checks.
-The writable test step precedes a private baseline record and a checkpoint.
-Draft wiring revisions are recorded by digest.
-A repeated failed baseline with identical inputs cannot start another check.
-Each assignment’s post-check runs on its own bytes before the scheduler integrates it.
-Final verification binds the baseline digest, steps, agreement, context and tree.
-Cleanup runs once after combined checks.
-Replaying or editing the candidate invalidates its check evidence.
-Version 5 review settings grant no authority to writable workers.
+Proposal `baselineChecks` must start green; POSIX commands are parsed with `/bin/sh -n` before publication.
+Routes distinguish integrated and per-task cases from repository gates.
+The owner limits the test author and wiring repairs to exact test and new fixture files, rejecting linked paths.
+It records each draft by digest and checkpoints the observed baseline before workers fork.
+Unchanged failed inputs cannot be replayed.
+Preflight rejects mutable outputs listed as frozen inputs.
+Assignments pass their own checks before integration.
+One cleanup follows combined checks.
+Final evidence binds the baseline, agreement, context and candidate; replay or edits invalidate it.
+Legacy review bindings grant no write authority.
 
 Anchors: `src/service/workflows/acceptance.ts#prepareAcceptance`, `src/service/workflows/planner.ts#postCheck`, `src/service/workflows/verifier.ts#verificationRound`, `test/workflow-test-delivery.test.ts`

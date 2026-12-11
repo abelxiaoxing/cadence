@@ -280,7 +280,9 @@ export class Workflows {
           (s) => s.status !== "completed" && s.status !== "not-run",
         );
         throw new AttemptFailure(
-          "Baseline checks failed; repair repository code, tests or fixtures as needed, extending the write scope through recovery. Preserve the checks' meaning; no implicit installation or copying.",
+          plan.version === 6
+            ? "An agreed starting precondition failed before route planning. The fixed acceptance tests have not run."
+            : "Baseline checks failed; repair repository code, tests or fixtures as needed, extending the write scope through recovery. Preserve the checks' meaning; no implicit installation or copying.",
           failures.map((s) => s.id),
         );
       }

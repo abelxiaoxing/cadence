@@ -618,6 +618,7 @@ try {
     purpose: publicRequest.purpose,
     assignmentId: publicRequest.assignmentId,
     changes: publicRequest.changes,
+    writeFiles: publicRequest.writeFiles,
     coordinator,
     writerDelivery: () => {
       if (!delivery) return;

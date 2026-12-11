@@ -1,6 +1,10 @@
 /** Immutable placement, not a sandbox or permission to create a workspace.
  * The owner supplies paths; tools never discover a different cwd or create Git trees. */
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { constants } from "node:fs";
+import { lstat, open, readFile } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+
+import { absent, safeDirectory } from "./workspace.ts";
 
 export interface WorkerWorkspace {
   readonly cwd: string;
@@ -56,4 +60,59 @@ export function executionDirectory(
   if (!withinRoot(origin, cwd))
     throw new Error("Execution cwd escaped its checkout");
   return resolve(resolvedTree, relative(origin, cwd));
+}
+
+/** Applied to the path resolved by Pi, immediately before an SDK file operation. */
+export function scopedFileOperations(
+  workspace: WorkerWorkspace,
+  files: readonly string[],
+) {
+  const root = workspace.roots[0];
+  const allowed = new Set(files.map((file) => resolve(root, file)));
+  const verifyParent = (path: string, create: boolean) => {
+    if (!allowed.has(path) || !withinRoot(root, path) || path === root)
+      throw new Error("This assignment may write only: " + files.join(", "));
+    if (!safeDirectory(dirname(path), create))
+      throw new Error("Missing test directory");
+  };
+  return {
+    // Pi requests mkdir before supplying the filename. Only create directories
+    // after validating the complete path in writeFile.
+    mkdir: async () => {},
+    access: async (path: string) => {
+      verifyParent(path, false);
+      const stat = await lstat(path);
+      if (!stat.isFile() || stat.nlink !== 1)
+        throw new Error("Expected a plain unshared test file");
+    },
+    readFile,
+    writeFile: async (path: string, content: string) => {
+      verifyParent(path, true);
+      const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+        if (!absent(error)) throw error;
+      });
+      if (stat && (!stat.isFile() || stat.nlink !== 1))
+        throw new Error("Expected a plain unshared test file");
+      const file = await open(
+        path,
+        constants.O_WRONLY |
+          (constants.O_NOFOLLOW ?? 0) |
+          (constants.O_NONBLOCK ?? 0) |
+          (stat ? 0 : constants.O_CREAT | constants.O_EXCL),
+      );
+      try {
+        const opened = await file.stat();
+        if (
+          !opened.isFile() ||
+          opened.nlink !== 1 ||
+          (stat && (stat.dev !== opened.dev || stat.ino !== opened.ino))
+        )
+          throw new Error("Test file identity changed");
+        await file.truncate();
+        await file.writeFile(content);
+      } finally {
+        await file.close();
+      }
+    },
+  };
 }

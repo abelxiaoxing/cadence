@@ -1,7 +1,7 @@
 /** V5 two-stage delivery (Stage 1 proposal + 3D managed links + Stage 2 route-planner)
  * and deterministic planning gates with controlled worker ports. */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChoiceVersion } from "../src/service/contracts/models.ts";
@@ -105,6 +105,33 @@ function v5Fixture(
     },
   };
 }
+
+it.skipIf(process.platform === "win32")(
+  "names a malformed command before publishing without executing valid commands",
+  () => {
+    const f = v5Fixture();
+    try {
+      const propose = (command: string) =>
+        f.workflows.command(randomUUID(), f.epoch, {
+          action: "propose",
+          model: f.version,
+          plan: { ...plan(), checks: [{ name: "gate", command }] },
+        });
+      const marker = join(f.root, "unapproved");
+      const command = 'echo "$(touch unapproved)"';
+      expect(() => propose(command + " '")).toThrow(
+        expect.objectContaining({
+          code: "invalid",
+          detail: expect.stringContaining("checks[0].command"),
+        }),
+      );
+      expect(() => propose(command)).not.toThrow();
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      f.close();
+    }
+  },
+);
 
 it("3D publishProposal auto-discovers ignored node_modules when links is omitted, disables on [], skips when installs=true, and binds into digest", () => {
   const f = v5Fixture({
@@ -438,6 +465,25 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         );
         expect(await check!(replies.shift()!, [])).toContain("ignored by Git");
         const text = replies.shift()!;
+        for (const mutable of ["a.txt", "README.md"]) {
+          const frozenOutput = JSON.parse(text);
+          frozenOutput.required[0].inputs = [mutable];
+          expect(await check!(JSON.stringify(frozenOutput), [])).toContain(
+            "required[0].inputs",
+          );
+        }
+        const sharedCase = JSON.parse(text);
+        sharedCase.required[1] = {
+          task: "core",
+          expectation: "API behavior",
+          inputs: [],
+          runner: "node",
+          file: "test/api.test.mjs",
+          name: "API behavior",
+        };
+        sharedCase.tasks[0].writes.push("test/api.test.mjs");
+        sharedCase.required[0].inputs = ["test/api.test.mjs"];
+        expect(await check!(JSON.stringify(sharedCase), [])).toBeNull();
         expect(await check!(text, [])).toBeNull();
         // No side effect even on a valid preflight.
         expect(written.has(store.path(live1.run.id, "route.json"))).toBe(false);

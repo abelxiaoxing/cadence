@@ -43,6 +43,14 @@ import type { WorkflowVerifier } from "./verifier.ts";
  * rate-limited inference backends stay responsive instead of saturating. */
 export const MAX_PARALLEL_ASSIGNMENTS = 4;
 
+const FULL_TEST_SUITES = new Map([
+  ["node --test", "node"],
+  ["vitest run", "vitest"],
+  ["node_modules/.bin/vitest run", "vitest"],
+  ["./node_modules/.bin/vitest run", "vitest"],
+  ["node node_modules/vitest/vitest.mjs run", "vitest"],
+]);
+
 export class WorkflowPlanner {
   constructor(
     private readonly store: WorkflowStore,
@@ -87,7 +95,7 @@ export class WorkflowPlanner {
         ? `Recorded investigations already injected into context (you may cite their UUIDs in assignment reads and supportingReads): ${plan.investigations.join(", ")}`
         : "",
       plan.version === 6
-        ? "Include required acceptance for the integrated user behavior (task:null) through its real entry point and each independently testable task (task:id). Name Vitest or node:test files and full cases, user-visible expectations, critical fixtures, setup helpers, runner configuration and the scripts behind indirect repository gates in inputs, plus the expected red assertion text. Behavior-preserving cases start green. Reuse existing cases, or specify cases the test author must add before implementation. For a documented command-only concern, reference an approved fast check. Heavy repository gates remain separate."
+        ? 'Include required acceptance for the integrated user behavior (task:null) through its real entry point and each independently testable task (task:id). For node:test an overall row looks like {"task":null,"runner":"node","file":"test/cli.test.mjs","name":"prints the expected result","expectation":"CLI emits the agreed output","inputs":[],"red":"unexpected CLI result"}. Use the project\'s own paths, names and assertion messages. Create a separate row with the task id for the task\'s test. If using Vitest choose runner=vitest. inputs are extra files frozen byte-for-byte: only immutable test fixtures or runner helpers, never code under test or documentation to be updated. Behavior-preserving cases start green. Reuse existing cases, or specify cases the test author must add before implementation. Keep documentation of a behavior in the same assignment unless it has its own independent acceptance. For a command-only concern, reference an approved focused check that proves it. A full suite runs separately after integration, even if fast. For new behavior, each task:null row is a named integrated case; never repeat a repository gate there.'
         : "",
       `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Trust paths, line ranges and symbols already confirmed in the injected recorded investigations — only run 1–2 batched parallel grep/read turns for genuinely unconfirmed boundaries or shared-type callers/deep-equality assertions, and converge within roughly 6–12 batched turns instead of re-auditing every target file (Stage 3 implementation workers perform deep line-level reads deeply). If acceptance distinguishes inputs that become identical after a lossy projection, trace the producer before setting write scope. Put the decision where the distinguishing information still exists and test both inputs through that producer; a consumer cannot reconstruct them from a preview. Decompose assignments by independently verifiable user outcome, NOT by repository directory or architectural layer: a single user-visible behavior spanning data sampling, state/wiring, UI rendering, localization and its regression tests defaults to ONE cohesive implementation assignment (even across 4–8 files in multiple subdirectories) so one implementation owner owns that behavior end-to-end. Split into parallel write assignments ONLY when multiple distinct user outcomes or independent defects can be verified separately, their write paths are strictly disjoint, and merging them does not require re-deciding the same behavior across module boundaries. When multiple distinct defects touch the same file, split each defect into its own focused assignment and chain only tasks sharing that file via after while keeping disjoint defects parallel (after: []). Keep each source change and its directly coupled fast unit/regression test files in the SAME assignment (never split into a serial src -> test chain; omit @module-tag slow test files unless explicitly targeted). Whenever an assignment changes a shared type, interface, state shape or method signature, include every directly affected caller and fast test file in writes so workers never hit out-of-scope test failures. Include concise structured evidence entries in cadence_route.evidence (locator facts for unchanged/out-of-scope files you confirmed irrelevant so later workers can reuse those facts, plus baseline behavior facts or counterexamples with exact refs and dependsOn). Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 supporting reads, 16 documents and 16 evidence entries; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on the specific recorded investigation UUID(s) and relevant .cadence/knowledge/ or docs/ card(s) needed by THAT assignment (do not attach unrelated investigations or pack large source/test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
     ]
@@ -124,10 +132,17 @@ export class WorkflowPlanner {
           )
         )
           throw new InvalidRoute(
-            "required: the overall case must exercise the integrated behavior" +
+            "required: supply a named integration test row (task:null, runner, file, name, expectation, inputs)" +
               (plan.acceptanceKind === "preserve"
                 ? ""
-                : " and identify its expected assertion failure"),
+                : " with red set to the expected assertion message substring"),
+          );
+        if (
+          plan.acceptanceKind !== "preserve" &&
+          integrated.some((probe) => probe.check)
+        )
+          throw new InvalidRoute(
+            "required: use named cases for the integrated behavior (task:null). Remove the duplicate command row. The owner runs the authorized repository gates after implementation.",
           );
         if (
           route.tasks.length > 1 &&
@@ -146,15 +161,52 @@ export class WorkflowPlanner {
             "required: use an independent integrated case for the combined delivery",
           );
       }
-      for (const probe of route.required ?? []) {
+      const fixedCases = new Set(route.required?.map((probe) => probe.file));
+      const mutableOutputs = new Set([
+        ...route.tasks.flatMap((t) => t.writes),
+        ...agreementDocs,
+        ...route.documents,
+        ...buildOutputs,
+        ...refreshed,
+      ]);
+      for (const [index, probe] of (route.required ?? []).entries()) {
+        const conflict = probe.inputs.find(
+          (path) => !fixedCases.has(path) && mutableOutputs.has(path),
+        );
+        if (conflict)
+          throw new InvalidRoute(
+            `required[${index}].inputs: ${conflict} is a planned output. Pin only immutable test fixtures and runner helpers. Use [] if none are needed.`,
+          );
+        if (!probe.check) continue;
+        const check = plan.checks.find(
+          (check) => check.name === probe.check && check.tier !== "heavy",
+        );
+        if (!check)
+          throw new InvalidRoute(
+            `required[${index}].check must be the name of an approved fast check: ${
+              plan.checks
+                .filter((c) => c.tier !== "heavy")
+                .map((c) => c.name)
+                .join(", ") || "(none)"
+            }. A named test uses file, name and runner instead. The owner runs repository gates separately.`,
+          );
+        // A bare runner also discovers other assignments' red cases. It
+        // cannot independently verify this assignment during preparation.
+        const command = check.command.trim().replace(/\s+/gu, " ");
+        const suiteRunner = FULL_TEST_SUITES.get(command);
+        const checkRoot = this.store.cwdRelative(live).replaceAll("\\", "/");
         if (
-          probe.check &&
-          !plan.checks.some(
-            (check) => check.name === probe.check && check.tier !== "heavy",
+          suiteRunner &&
+          route.required?.some(
+            (probe) =>
+              probe.red &&
+              probe.file &&
+              (probe.runner ?? "vitest") === suiteRunner &&
+              (!checkRoot || workflowCovers([checkRoot], probe.file)),
           )
         )
           throw new InvalidRoute(
-            "required.check must name an approved fast check",
+            `required[${index}].check: "${check.name}" runs the suite containing required red cases. Use a focused check for this task or include its documentation with the behavior assignment. The owner still runs the full suite after integration.`,
           );
       }
       const allReadings = [

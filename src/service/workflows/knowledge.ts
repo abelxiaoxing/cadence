@@ -18,7 +18,6 @@ import {
 import { curationInstructions } from "../project-knowledge.ts";
 import {
   type AssignmentContinuation,
-  type AssignmentLifecycle,
   AttemptFailure,
   DirectCheckRepair,
 } from "../workflow-controller.ts";
@@ -32,27 +31,12 @@ import {
   RECORD_BYTES,
 } from "./types.ts";
 
-interface KnowledgeAssignmentPort {
-  runAssignment(
-    live: Live,
-    cwd: string,
-    p: WorkflowProposal,
-    stage: string,
-    lifecycle: AssignmentLifecycle,
-    kind?: "implementation" | "knowledge",
-  ): Promise<void>;
-  editAttempt(
-    live: Live,
-    cwd: string,
-    p: WorkflowProposal,
-    id: string,
-    prompt: string,
-    allowed: string[],
-    kind?: WorkflowStep["kind"],
-    restoreOnly?: ReadonlySet<string>,
-    stepLabel?: string,
-  ): Promise<WorkflowStep>;
-}
+import type { WorkflowVerifier } from "./verifier.ts";
+
+type KnowledgeAssignmentPort = Pick<
+  WorkflowVerifier,
+  "runAssignment" | "editAttempt"
+>;
 
 export class WorkflowKnowledge {
   constructor(

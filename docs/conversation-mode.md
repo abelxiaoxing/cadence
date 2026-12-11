@@ -230,6 +230,7 @@ After approval the readonly planner identifies an integrated behavior and indepe
 An implementation worker writes missing tests before product edits.
 The owner records their inputs, runner, exact case names, expected results and baseline receipts in private storage.
 For a new behavior the initial run must reach its expected assertion failure.
+Optional agreement `baselineChecks` run earlier and must already exit zero on the starting checkout.
 A behavior-preserving change can start green.
 A document or build agreement can use named, approved fast commands.
 A command receipt attests the command only.
