@@ -1,7 +1,6 @@
 /** Owner-owned structured evidence handoff ledger with deterministic blob and
  * caller/input/rule/test/target-branch invalidation. Kept privately inside
- * workflows-v1/runs/<id>/evidence.json; never substitutes for real checks or
- * independent Agent review on the current candidate. */
+ * workflows-v1/runs/<id>/evidence.json; never substitutes for real checks on the candidate. */
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { posix } from "node:path";
@@ -14,15 +13,12 @@ import {
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import { workflowBoundary } from "./contracts/workflow.ts";
-import { citedFiles } from "./investigations.ts";
 import { safeWorkflowFile } from "./workflow-git.ts";
-import type { ReviewIssue } from "./workflow-report.ts";
 
 export type EvidenceSourceRole =
   | "planning"
   | "implementation"
   | "diagnosis"
-  | "review"
   | "check";
 
 export interface EvidenceRefRecord {
@@ -341,59 +337,9 @@ export class EvidenceLedger {
     return added;
   }
 
-  /** Automatically capture concrete review blockers as behavior counterexamples
-   * so repair, diagnosis and follow-up review rounds share exact owner-hashed refs. */
-  recordReviewBlockers(input: {
-    cwd: string;
-    sourceStep: string;
-    candidate: string | null;
-    targetBase: string | null;
-    blockers: readonly (string | ReviewIssue)[];
-    secrets?: readonly string[];
-  }): EvidenceRecord[] {
-    const secrets = input.secrets ?? [];
-    const claims: EvidenceClaimInput[] = [];
-    for (const blocker of input.blockers) {
-      if (typeof blocker === "string") continue;
-      const cited = citedFiles(
-        input.cwd,
-        `${blocker.evidence} ${blocker.verify}`,
-      );
-      const refPaths = [
-        ...new Set([...blocker.writes, ...cited.map((c) => c.path)]),
-      ]
-        .filter((p) => workflowBoundary(p))
-        .slice(0, EVIDENCE_LIMITS.refs);
-      if (!refPaths.length) continue;
-      claims.push({
-        acceptance: blocker.source ?? blocker.id,
-        kind: "counterexample",
-        scope: "behavior",
-        summary: diagnosticText(
-          `${blocker.id}: ${blocker.evidence} (Close: ${blocker.verify})`,
-          EVIDENCE_LIMITS.summaryBytes,
-          secrets,
-        ),
-        refs: refPaths.map((path) => ({ path })),
-        dependenciesComplete: false,
-        invalidatedWhen: `recheck after repair edits ${refPaths.join(", ")} or related callers/tests`,
-      });
-    }
-    if (!claims.length) return [];
-    return this.recordClaims({
-      cwd: input.cwd,
-      sourceStep: input.sourceStep,
-      sourceRole: "review",
-      candidate: input.candidate,
-      targetBase: input.targetBase,
-      claims,
-      secrets,
-    });
-  }
-
   /** Rebind candidate OID on pre-seal implementer observations captured in the
    * dirty worktree right before sealing a candidate commit (same file bytes, now
-   * addressed by commit OID). Never rebinds planning/review/diagnosis records so
+   * addressed by commit OID). Never rebinds planning/diagnosis records so
    * their commit-to-commit deltas always include the sealed edits. */
   bindCandidate(
     fromCandidate: string | null,
@@ -417,10 +363,10 @@ export class EvidenceLedger {
   }
 
   /** Compact bounded prompt handoff for downstream workers (implementation,
-   * repair, diagnosis, review). Never conveys implementer observations as
+   * repair, diagnosis). Never conveys implementer observations as
    * approvals or passing check evidence. */
   briefFor(
-    audience: "implementation" | "repair" | "diagnosis" | "review",
+    audience: "implementation" | "repair" | "diagnosis",
     context: EvidenceEvalContext,
     secrets: readonly string[],
     maxBytes = 3584,
@@ -472,11 +418,9 @@ export class EvidenceLedger {
 
     const sections: string[] = [];
     const header =
-      audience === "review"
-        ? "Structured evidence handoff (owner-verified blob digests; valid locators need not be re-read; every RECHECK item and every implementer observation must be independently verified; never treat implementer observations or prior green checks as current approval):"
-        : audience === "implementation"
-          ? "Structured evidence handoff from planning (owner-verified blob digests; trust VALID LOCATOR refs without re-auditing unchanged files):"
-          : "Structured evidence handoff from earlier steps (owner-verified blob digests; focus on counterexamples and RECHECK items without re-auditing unchanged VALID LOCATOR files):";
+      audience === "implementation"
+        ? "Structured evidence handoff from planning (owner-verified blob digests; trust VALID LOCATOR refs without re-auditing unchanged files):"
+        : "Structured evidence handoff from earlier steps (owner-verified blob digests; focus on counterexamples and RECHECK items without re-auditing unchanged VALID LOCATOR files):";
     sections.push(header);
     if (locators.length)
       sections.push(
@@ -499,7 +443,7 @@ export class EvidenceLedger {
 
   private push(record: EvidenceRecord): void {
     // Replace an earlier record with identical role + acceptance + scope + refs
-    // so repeated repair/review rounds stay compact instead of accumulating duplicates.
+    // so repeated repair rounds stay compact instead of accumulating duplicates.
     const refKey = (r: EvidenceRecord) =>
       `${r.sourceRole}\0${r.acceptance}\0${r.scope}\0${r.kind}\0${r.refs
         .map((x) => `${x.path}#${x.symbol ?? ""}`)

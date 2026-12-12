@@ -1,3 +1,4 @@
+import { recoveryPorts } from "../src/service/workflows/recovery.ts";
 /** Owner control-flow regressions with controlled work; the temporary-environment
  * case also runs one short real shell. No service or provider subprocesses. */
 
@@ -21,17 +22,14 @@ import {
 import { HostCapacity } from "../src/service/host-capacity.ts";
 import { MergeQueue } from "../src/service/merge-queue.ts";
 import { RunEnvironment } from "../src/service/run-environment.ts";
-import {
-  AttemptFailure,
-  type RecoveryPorts,
-} from "../src/service/workflow-controller.ts";
+import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import { deliveryObservation } from "../src/service/workflow-delivery.ts";
 import * as workflowGit from "../src/service/workflow-git.ts";
 import { WorkflowRunner } from "../src/service/workflows/runner.ts";
 import { WorkflowStore } from "../src/service/workflows/store.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { WorkflowVerifier } from "../src/service/workflows/verifier.ts";
-import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 vi.mock("../src/service/workflow-git.ts", async (original) => ({
@@ -54,7 +52,6 @@ function fixture() {
     plan: {
       ...plan(),
       delivery: "working-copy",
-      tasks: [],
       setup: [],
       baselineChecks: [],
     },
@@ -154,15 +151,16 @@ it("generated delivery documents preserve literal agreement text and pass the re
   expect(reportBody).toContain(changed.join("\n"));
   expect(reportBody).toContain("stored privately in Cadence service state");
 });
-it("setup recovery retries only the failed command, never preceding successful effects", async () => {
-  const { workflows, runner, verifier, live, proposal } = fixture();
-  Object.assign(proposal.plan, {
-    setup: ["create-private-root", "prepare-environment"].map((name) => ({
+it("a failed setup before test preparation does not replay successful effects or dispatch edits", async () => {
+  const { workflows, runner, live, proposal } = fixture();
+  proposal.plan.setup = ["create-private-root", "prepare-environment"].map(
+    (name) => ({
       name,
       command: name,
+      placement: "worktree",
       timeoutMs: 1000,
-    })),
-  });
+    }),
+  );
   const calls: string[] = [];
   let failure = true;
   runner.check = async (_l, _c, _definition, title) => {
@@ -179,22 +177,16 @@ it("setup recovery retries only the failed command, never preceding successful e
       step: { id: title } as never,
     };
   };
-  verifier.runGate = (async (_l, _c, _p, _s, action) => {
-    try {
-      return await action();
-    } catch {
-      return action();
-    }
-  }) as typeof verifier.runGate;
-  await workflows.implement(live, proposal);
+  await expect(workflows.implement(live, proposal)).rejects.toThrow(
+    "Operation failed",
+  );
   expect(calls).toEqual([
     "setup: create-private-root",
     "setup: prepare-environment",
-    "setup: prepare-environment",
   ]);
 });
-it("baseline recovery cites only the failed checks of the current round", async () => {
-  const { workflows, runner, verifier, live, proposal } = fixture();
+it("failed preconditions retain fail-fast evidence without starting edits", async () => {
+  const { workflows, runner, live, proposal } = fixture();
   Object.assign(proposal.plan, {
     baselineChecks: ["first", "second"].map((name) => ({
       name,
@@ -203,35 +195,18 @@ it("baseline recovery cites only the failed checks of the current round", async 
     })),
   });
   let number = 0;
-  const failures: string[][] = [];
   runner.check = async (_l, _c, _definition, title) => {
     const step = runner.step(live, title, "check");
-    // Round 1 fails `first` (fail-fast marks `second` not-run);
-    // Round 2 passes `first` (call 1) and fails `second` (call 2).
-    const result = [0, 2].includes(number++)
-      ? { ...success, outcome: "failed" as const, exitCode: 1 }
-      : { ...success, outcome: "completed" as const };
+    number++;
+    const result = { ...success, outcome: "failed" as const, exitCode: 1 };
     runner.finishStep(live, step, result);
     return { result, step };
   };
-  verifier.runGate = (async (_l, _c, _p, stage, action) => {
-    if (stage !== "baseline") return action();
-    for (let round = 0; round < 2; round++) {
-      try {
-        await action();
-      } catch (error) {
-        expect(error).toBeInstanceOf(AttemptFailure);
-        failures.push((error as AttemptFailure).steps);
-      }
-    }
-    throw new Error("fixture stop");
-  }) as typeof verifier.runGate;
-  await expect(workflows.implement(live, proposal)).rejects.toThrow(
-    "fixture stop",
-  );
-  // Round 1 recorded [first(failed), second(not-run)]; round 2 recorded [first(ok), second(failed)].
-  expect(live.run.steps[1].status).toBe("not-run");
-  expect(failures).toEqual([[live.run.steps[0].id], [live.run.steps[3].id]]);
+  await expect(workflows.implement(live, proposal)).rejects.toMatchObject({
+    steps: [expect.stringContaining("first")],
+  });
+  expect(live.run.steps.map((s) => s.status)).toEqual(["failed", "not-run"]);
+  expect(number).toBe(1);
 });
 it("cleanup quarantine cannot be overwritten by a completed workflow status", async () => {
   const { workflows, store, o, live } = fixture();
@@ -341,7 +316,7 @@ it("failed target preflight never dispatches an editor into the target or replay
 it("the owner passes original check context to both diagnosis and repair, without requiring private-record access", async () => {
   const { store, runner, verifier, live, proposal } = fixture();
   Object.assign(live.run, { revision: 0 });
-  Object.assign(proposal.plan, { tasks: plan().tasks });
+  live.run.scope = ["a.txt", "b.txt"];
   const failed = runner.step(live, "setup: branch", "check");
   runner.finishStep(
     live,
@@ -421,7 +396,7 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
       after: [],
       reads: [],
     }));
-    Object.assign(proposal.plan, { tasks });
+    live.run.scope = tasks.flatMap((t) => t.writes);
     const delivery = {
       view: {
         worktreeRoot: store.cwd,
@@ -535,7 +510,7 @@ it.each(["web", "README.md", "test/socket.test.ts"])(
       }
       expect(live.run).toMatchObject({
         revision: 1,
-        scope: ["test/socket.test.ts"],
+        scope: ["src/auth.ts", "web", "README.md", "test/socket.test.ts"],
       });
     } finally {
       observed.mockRestore();
@@ -609,9 +584,9 @@ it("check context is captured before launch, contains only named environment val
   expect(JSON.stringify(record)).not.toContain("secret-fixture");
 });
 
-it("target prerequisite failure names preparation, retains the original outcome and never creates a candidate", async () => {
+it("isolated delivery refuses target setup before accessing the checkout or creating a candidate", async () => {
   for (const outcome of ["failed", "timeout", "unknown", "canceled"] as const) {
-    const { workflows, store, runner, verifier, o, live, proposal } = fixture();
+    const { workflows, runner, verifier, o, live, proposal } = fixture();
     proposal.plan.setup = [
       {
         name: "temporary directory",
@@ -649,27 +624,17 @@ it("target prerequisite failure names preparation, retains the original outcome 
         prepareHome,
       },
     });
-    // A target-placement command is the one part of an isolated delivery's
-    // start that runs in the user's checkout, so it holds that checkout.
     const acquire = vi.fn(async () => ({ assertHeld() {}, release() {} }));
     o.gate = { acquire };
     proposal.plan.delivery = "local-merge";
     await expect(workflows.implement(live, proposal)).rejects.toMatchObject({
-      outcome,
-      step: "target-check",
-      message: expect.stringContaining(
-        "Implementation has not started; no task worktree was created",
-      ),
+      code: "forbidden",
     });
-    expect(acquire).toHaveBeenCalledExactlyOnceWith(
-      store.cwd,
-      live.run.id,
-      live.abort.signal,
-    );
+    expect(acquire).not.toHaveBeenCalled();
     expect(runGateSpy).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     expect(prepareHome).not.toHaveBeenCalled();
-    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(checkSpy).not.toHaveBeenCalled();
     expect(native).toEqual({
       ...success,
       outcome,
@@ -947,28 +912,22 @@ it.each(["cancel", "stop", "quarantine"])(
   },
 );
 
-it("the final successful notice leads with actual reviewed deviations instead of overwriting them", async () => {
+it("an invalid live deviation never manufactures a completed delivery", async () => {
   const f = settlementFixture();
   f.workflows.implement = async () => {
     f.run.deviations = [
       {
         revision: 1,
-        item: "original acceptance",
-        reason: "recorded evidence",
-        delivered: "reviewed alternative",
+        item: "unchanged",
+        reason: "unexpected",
+        delivered: "other",
         waives: [],
       },
     ];
-    f.live.delivered.add("delivered.txt");
   };
   await f.workflows.execute(f.live, { action: "execute" } as never);
-  expect(f.run.status).toBe("completed");
-  expect(f.run.notice).toMatch(/^Delivered with 1 recorded deviation/);
-  expect(f.run.notice).toContain("original acceptance → reviewed alternative");
-  expect(f.run.notice).toContain("delivered.txt");
-  expect(f.snapshots.at(-1)?.notice).toBe(f.run.notice);
+  expect(f.run.status).toBe("failed");
 });
-
 it.each(["removed", "pending", "retained"] as const)(
   "restart keeps actual worktree cleanup evidence (%s) while interrupting unfinished finalization",
   (cleanup) => {
@@ -976,7 +935,6 @@ it.each(["removed", "pending", "retained"] as const)(
     const head = "a".repeat(40);
     const delivery = deliveryObservation(
       {
-        policy: "task-branch-v1",
         target: {
           checkoutRoot: f.store.cwd,
           repository: join(f.store.cwd, ".git"),
@@ -1118,7 +1076,7 @@ it("scoped allows restoring preserved out-of-scope files to HEAD in an isolated 
 });
 
 it("serial candidate assignment recovery enforces and widens owned.get(cwd), while locked knowledge recovery refuses widening", async () => {
-  const { store, runner, verifier, live, proposal } = fixture();
+  const { store, runner, verifier, merge, live, proposal } = fixture();
   live.run.scope = ["src/a.ts", "src/b.ts"];
   const step = {
     id: "step-fail",
@@ -1162,32 +1120,20 @@ it("serial candidate assignment recovery enforces and widens owned.get(cwd), whi
       report: null,
     };
   };
-  const ports = (
-    verifier as unknown as {
-      recoveryPorts: (
-        l: Live,
-        cwd: string,
-        p: WorkflowProposal,
-        kind?: "implementation" | "knowledge",
-        policy?: { mode: "assignment" | "locked"; read: () => string[] },
-      ) => {
-        diagnose: (
-          f: AttemptFailure,
-          prev: undefined,
-          floor: "repair" | "replan",
-        ) => Promise<{ scope: string[]; level: string }>;
-        record: (r: {
-          stage: string;
-          observation: string;
-          failure: string;
-          decision: unknown;
-        }) => number;
-      };
-    }
-  ).recoveryPorts(live, store.cwd, proposal, "implementation", {
-    mode: "assignment",
-    read: () => owned.get(store.cwd) ?? [],
-  });
+  const ports = recoveryPorts(
+    verifier,
+    store,
+    runner,
+    merge,
+    live,
+    store.cwd,
+    proposal,
+    "implementation",
+    {
+      mode: "assignment",
+      read: () => owned.get(store.cwd) ?? [],
+    },
+  );
   const dec = await ports.diagnose(
     new AttemptFailure("failed", ["step-fail"]),
     undefined,
@@ -1196,6 +1142,7 @@ it("serial candidate assignment recovery enforces and widens owned.get(cwd), whi
   expect(prompts[0]).toContain("Current write scope: src/a.ts");
   expect(prompts[0]).not.toContain("Current write scope: src/a.ts, src/b.ts");
   ports.record({
+    revision: 1,
     stage: "a",
     observation: "obs",
     failure: "failed",
@@ -1204,7 +1151,7 @@ it("serial candidate assignment recovery enforces and widens owned.get(cwd), whi
   expect(owned.get(store.cwd)).toEqual(["src/a.ts", "src/c.ts"]);
   expect(live.run.scope).toContain("src/c.ts");
 
-  // 2. Locked scope policy (Stage 6 knowledge curation) refuses src/ widening.
+  // 2. Locked scope policy (Knowledge curation) refuses src/ widening.
   runner.worker = async () => ({
     result: {
       ...success,
@@ -1224,37 +1171,31 @@ it("serial candidate assignment recovery enforces and widens owned.get(cwd), whi
     step: { id: "diag-2" } as never,
     report: null,
   });
-  const lockedPorts = (
-    verifier as unknown as {
-      recoveryPorts: (
-        l: Live,
-        cwd: string,
-        p: WorkflowProposal,
-        kind?: "implementation" | "knowledge",
-        policy?: { mode: "assignment" | "locked"; read: () => string[] },
-      ) => {
-        diagnose: (
-          f: AttemptFailure,
-          prev: undefined,
-          floor: "repair" | "replan",
-        ) => Promise<unknown>;
-      };
-    }
-  ).recoveryPorts(live, store.cwd, proposal, "knowledge", {
-    mode: "locked",
-    read: () => [".cadence/project.md", ".cadence/knowledge"],
-  });
+  const lockedPorts = recoveryPorts(
+    verifier,
+    store,
+    runner,
+    merge,
+    live,
+    store.cwd,
+    proposal,
+    "knowledge",
+    {
+      mode: "locked",
+      read: () => [".cadence/project.md", ".cadence/knowledge"],
+    },
+  );
   await expect(
     lockedPorts.diagnose(
       new AttemptFailure("failed", ["step-fail"]),
       undefined,
       "repair",
     ),
-  ).rejects.toThrow(/Stage 6 knowledge curation cannot widen write scope/);
+  ).rejects.toThrow(/Knowledge curation cannot widen write scope/);
 });
 
 it("parallel child recovery refuses TOCTOU sibling claim or candidate drift between diagnose and record", async () => {
-  const { store, runner, verifier, live, proposal } = fixture();
+  const { store, runner, verifier, merge, live, proposal } = fixture();
   const childA = join(store.cwd, "child-a");
   const childB = join(store.cwd, "child-b");
   const candidate = join(store.cwd, "candidate");
@@ -1305,32 +1246,20 @@ it("parallel child recovery refuses TOCTOU sibling claim or candidate drift betw
     step: { id: "diag-race" } as never,
     report: null,
   });
-  const ports = (
-    verifier as unknown as {
-      recoveryPorts: (
-        l: Live,
-        cwd: string,
-        p: WorkflowProposal,
-        kind?: "implementation" | "knowledge",
-        policy?: { mode: "assignment" | "locked"; read: () => string[] },
-      ) => {
-        diagnose: (
-          f: AttemptFailure,
-          prev: undefined,
-          floor: "repair" | "replan",
-        ) => Promise<unknown>;
-        record: (r: {
-          stage: string;
-          observation: string;
-          failure: string;
-          decision: unknown;
-        }) => number;
-      };
-    }
-  ).recoveryPorts(live, childA, proposal, "implementation", {
-    mode: "assignment",
-    read: () => owned.get(childA) ?? [],
-  });
+  const ports = recoveryPorts(
+    verifier,
+    store,
+    runner,
+    merge,
+    live,
+    childA,
+    proposal,
+    "implementation",
+    {
+      mode: "assignment",
+      read: () => owned.get(childA) ?? [],
+    },
+  );
   const dec = await ports.diagnose(
     new AttemptFailure("failed", ["step-race"]),
     undefined,
@@ -1340,6 +1269,7 @@ it("parallel child recovery refuses TOCTOU sibling claim or candidate drift betw
   owned.get(childB)?.push("src/shared.ts");
   expect(() =>
     ports.record({
+      revision: 1,
       stage: "a",
       observation: "obs",
       failure: "failed",
@@ -1352,6 +1282,7 @@ it("parallel child recovery refuses TOCTOU sibling claim or candidate drift betw
   view.workspace.head = "2".repeat(40);
   expect(() =>
     ports.record({
+      revision: 1,
       stage: "a",
       observation: "obs",
       failure: "failed",
@@ -1383,7 +1314,7 @@ it("outsideScopeGuidance distinguishes integration worktree adoption from detach
 });
 
 it("recoveryPorts.record validates scope-limit overflow before writing revision files or mutating live.run.revision", async () => {
-  const { store, runner, verifier, live, proposal } = fixture();
+  const { store, runner, verifier, merge, live, proposal } = fixture();
   const written: string[] = [];
   const origWrite = store.write.bind(store);
   store.write = ((path: string, data: unknown, prev?: unknown) => {
@@ -1418,15 +1349,15 @@ it("recoveryPorts.record validates scope-limit overflow before writing revision 
     step: { id: "diag-1" } as never,
     report: null,
   });
-  const ports = (
-    verifier as unknown as {
-      recoveryPorts: (
-        l: Live,
-        cwd: string,
-        p: WorkflowProposal,
-      ) => RecoveryPorts;
-    }
-  ).recoveryPorts(live, store.cwd, proposal);
+  const ports = recoveryPorts(
+    verifier,
+    store,
+    runner,
+    merge,
+    live,
+    store.cwd,
+    proposal,
+  );
   const dec = await ports.diagnose(
     new AttemptFailure("failed", [stepId]),
     undefined,

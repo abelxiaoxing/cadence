@@ -64,6 +64,7 @@ import {
   recommendsDesign,
   reviseDesign,
   selectDesign,
+  selectedAgreement,
   submittedChoices,
 } from "./service/contracts/design.ts";
 import {
@@ -74,6 +75,8 @@ import {
 } from "./service/contracts/models.ts";
 import type { ChatTurn } from "./service/contracts/workbench.ts";
 import {
+  hasReviewHistory,
+  isArchivedPlan,
   readableDelivery,
   readableDeliveryRun,
   readableOutcomes,
@@ -631,7 +634,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     context = ctx;
   };
   const summarize = (run: WorkflowRun) =>
-    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${run.agreementVersion === 6 ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
+    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${!hasReviewHistory(run) ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
   const agentDir = () => getAgentDir();
   /** The project's route table for this turn's system prompt. A turn never
    * fails because the table, or the workspace it is in, cannot be read. */
@@ -988,7 +991,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           const run = seen.run;
           status(
             run.status === "running" || run.status === "queued"
-              ? run.phase
+              ? run.stage
+                ? `${run.stage} · ${run.phase}`
+                : run.phase
               : "ready",
           );
           if (!["running", "queued"].includes(run.status)) {
@@ -1319,7 +1324,12 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       if (onSessionFile(ctx))
         submittedInput = { design: state.design, text: event.text, dispatch };
     }
-    if (human && approved(event.text) && state.proposal)
+    if (
+      human &&
+      approved(event.text) &&
+      state.proposal &&
+      !isArchivedPlan(state.proposal.plan)
+    )
       permission = {
         id: state.proposal.id,
         digest: state.proposal.digest,
@@ -1429,6 +1439,71 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         }
       : undefined,
   );
+  const publishPlan = async (
+    ctx: ExtensionContext,
+    claim: Mutation,
+    plan: WorkflowProposal["plan"],
+    design: DesignDraft | undefined,
+    confirmed: DesignDraft | undefined,
+    requiresFile: boolean,
+    signal?: AbortSignal,
+  ) => {
+    const check = () => {
+      claim.assertCurrent();
+      if (
+        signal?.aborted ||
+        state.design !== design ||
+        (requiresFile && !onSessionFile(ctx))
+      )
+        throw new ContractError("stale");
+    };
+    await connect(ctx);
+    check();
+    permission = undefined;
+    const notice = await requireSettledRun(ctx, claim);
+    const response = await request(
+      ctx,
+      {
+        action: "propose",
+        plan,
+        model: value(await client().models(undefined, conversation(ctx)))
+          .version,
+      },
+      undefined,
+      check,
+      claim,
+    );
+    check();
+    if (response.type !== "proposal") throw new ContractError("invalid");
+    state.proposal = response.proposal;
+    if (confirmed && state.design === confirmed) {
+      state.design = clearDesignInvestigations(confirmed);
+      if (send) send.confirmed = undefined;
+    }
+    persist();
+    status("awaiting plan approval");
+    return { notice, response };
+  };
+  const composePlan = async (
+    ctx: ExtensionContext,
+    claim: Mutation,
+    confirmed?: DesignDraft,
+    signal?: AbortSignal,
+  ) => {
+    if (!confirmed || state.design !== confirmed) return;
+    const plan = selectedAgreement(confirmed);
+    if (!plan) return;
+    const { notice, response } = await publishPlan(
+      ctx,
+      claim,
+      plan,
+      confirmed,
+      confirmed,
+      true,
+      signal,
+    );
+    return `${notice}${readableProposal(response.proposal)}\nPlan identity: ${response.proposal.digest}\nType 按计划实施 to approve these exact choices; nothing has started.`;
+  };
   const editDesign = async (ctx: ExtensionContext, check: () => void) => {
     for (;;) {
       check();
@@ -1473,7 +1548,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       if (!q) throw new ContractError("invalid");
       const options = q.options.map(
         (o) =>
-          `${o.label}${o.id === q.recommended ? " (recommended)" : ""} — ${o.cost}`,
+          `${o.label}${o.id === q.recommended ? " (recommended)" : ""} — ${o.cost}${o.outcome ? ` · ${[o.outcome.result, ...o.outcome.conditions].join(" · ")}` : ""}`,
       );
       const other = "Other idea…";
       const picked = await ctx.ui.select(
@@ -1546,6 +1621,14 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           const submission = await editDesign(ctx, claim.assertCurrent);
           if (!submission) return;
           claim.assertCurrent();
+          const shown = await composePlan(ctx, claim, submission.confirmed);
+          if (shown) {
+            pi.sendMessage(
+              { customType: "cadence-mode", content: shown, display: true },
+              { triggerTurn: false },
+            );
+            return;
+          }
           designDispatch.run({ design: submission.confirmed }, () =>
             pi.sendUserMessage(designSummary(submission.design), {
               expandPromptTemplates: false,
@@ -1628,6 +1711,13 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             : undefined;
           send.confirmed = submitted?.confirmed;
         }
+        const shown = await composePlan(
+          ctx,
+          claim,
+          submitted?.confirmed,
+          signal,
+        );
+        if (shown) return result(shown);
         return result(
           submitted && state.design
             ? "User submitted the design. Publish the final plan.\n" +
@@ -1754,43 +1844,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           "outcomes: provide the results and conditions for the current choices",
         );
       return changingSend(ctx, async (claim) => {
-        const check = () => {
-          claim.assertCurrent();
-          if (signal?.aborted || state.design !== design)
-            throw new ContractError("stale");
-        };
-        await connect(ctx);
-        check();
-        permission = undefined;
-        const notice = await requireSettledRun(ctx, claim);
-        const response = await request(
+        const { notice, response } = await publishPlan(
           ctx,
-          {
-            action: "propose",
-            plan,
-            model: value(await client().models(undefined, conversation(ctx)))
-              .version,
-          },
-          undefined,
-          () => {
-            check();
-            if (
-              (confirmed?.investigations || origin?.investigations.size) &&
-              !onSessionFile(ctx)
-            )
-              throw new ContractError("stale");
-          },
           claim,
+          plan,
+          design,
+          confirmed,
+          !!(confirmed?.investigations || origin?.investigations.size),
+          signal,
         );
-        check();
-        if (response.type !== "proposal") throw new ContractError("invalid");
-        state.proposal = response.proposal;
-        if (confirmed && state.design === confirmed) {
-          state.design = clearDesignInvestigations(confirmed);
-          if (send) send.confirmed = undefined;
-        }
-        persist();
-        status("awaiting plan approval");
         const shown = readableProposal(response.proposal);
         const baseline = {
           ...plan,
@@ -1819,7 +1881,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ],
           details: {
             plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded", response.proposal.plan.version)}\n${readableDelivery(response.proposal.delivery, response.proposal.plan.version)}\n${linksLine}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
+            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
             digest: response.proposal.digest,
             redacted,
           },
@@ -1861,6 +1923,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       return changing(ctx, async (claim) => {
         active(ctx);
         const proposal = state.proposal;
+        if (proposal && isArchivedPlan(proposal.plan))
+          throw new Error(
+            "This retained agreement is read-only. Publish a new agreement before starting.",
+          );
         if (!proposal)
           throw new Error("No current plan. Clarify and propose it first.");
         if (

@@ -2,7 +2,7 @@
  * Two distinct control semantics share the same safety boundaries:
  * - AssignmentRunner advances an assignment by remaining obligations and closes it
  *   once those obligations are met, without re-running the initial worker.
- * - VerificationGate proves a candidate passes checks/review and loops repairs until
+ * - VerificationGate proves a candidate passes checks and loops repairs until
  *   the exact gate passes or escalates cleanly.
  * Unknown closure, cancellation, authority and storage failures never enter recovery. */
 import { createHash } from "node:crypto";
@@ -39,18 +39,17 @@ import {
   workflowTaskId,
 } from "./contracts/workflow.ts";
 import { decodeRequired, type RequiredProbe } from "./workflow-acceptance.ts";
-import type { ReviewIssue } from "./workflow-report.ts";
 
 /** Full structured recovery submission (a cadence_recovery tool result). */
 export const RECOVERY_BYTES = 32768;
-/** Full structured Stage 2 route plan submission (a cadence_route tool result). */
+/** Complete route submission from cadence_route. */
 export const ROUTE_PLAN_BYTES = ROUTE_INPUT_BYTES;
 
-/** A correctable Stage 2 submission refusal, delivered to the live planner. */
+/** A correctable submission refusal, delivered to the live planner. */
 export class InvalidRoute extends Error {}
 
 export interface RoutePlan {
-  required?: RequiredProbe[];
+  required: RequiredProbe[];
   action: "plan" | "blocked";
   tasks: WorkflowTask[];
   supportingReads: WorkflowReading[];
@@ -65,7 +64,6 @@ export function decodeRoutePlan(
     secrets?: readonly string[];
     agreementDocuments?: readonly string[];
     buildOutputs?: readonly string[];
-    requireAcceptance?: boolean;
   } = {},
 ): RoutePlan {
   const secrets = options.secrets ?? [];
@@ -126,10 +124,6 @@ export function decodeRoutePlan(
     // never prose, a fence or a hand-escaped reply.
     const raw = parseWireJson(reply, ROUTE_PLAN_BYTES);
     const has = (key: string) => Object.hasOwn((raw ?? {}) as object, key);
-    const readField =
-      options.requireAcceptance || has("supportingReads")
-        ? "supportingReads"
-        : "reviewReads";
     const actionRaw = has("action")
       ? oneOf((raw as Record<string, unknown>).action, ["plan", "blocked"])
       : "plan";
@@ -138,6 +132,7 @@ export function decodeRoutePlan(
       return {
         action: "blocked",
         tasks: [],
+        required: [],
         supportingReads: [],
         documents: [],
         reason: clean("reason", o.reason, 4096),
@@ -145,7 +140,13 @@ export function decodeRoutePlan(
     }
     const o = closed(raw, [
       "tasks",
-      ...["action", readField, "documents", "evidence", "required"].filter(has),
+      ...[
+        "action",
+        "supportingReads",
+        "documents",
+        "evidence",
+        "required",
+      ].filter(has),
     ]);
     const tasks = list(o.tasks, WORKFLOW_LIMITS.tasks, (entry) => entry).map(
       (entry, index) => {
@@ -209,7 +210,7 @@ export function decodeRoutePlan(
           refuse(`${prefix}.after lists an assignment twice`);
         const reads = hasField("reads")
           ? sanitizeReadings(
-              decodeWorkflowReadings(t.reads, true, `${prefix}.reads`),
+              decodeWorkflowReadings(t.reads, `${prefix}.reads`),
               `${prefix}.reads`,
             )
           : [];
@@ -239,10 +240,10 @@ export function decodeRoutePlan(
     } catch {
       refuse("tasks after dependencies form a cycle");
     }
-    const supportingReads = has(readField)
+    const supportingReads = has("supportingReads")
       ? sanitizeReadings(
-          decodeWorkflowReadings(o[readField], true, readField),
-          readField,
+          decodeWorkflowReadings(o.supportingReads, "supportingReads"),
+          "supportingReads",
         )
       : [];
     const documents = has("documents")
@@ -268,16 +269,6 @@ export function decodeRoutePlan(
       : [];
     if (new Set(documents).size !== documents.length)
       refuse("documents lists a path twice");
-    const required =
-      options.requireAcceptance || has("required")
-        ? decodeRequired(o.required, ids)
-        : undefined;
-    if (
-      required &&
-      sanitizeText(JSON.stringify(required), secrets) !==
-        JSON.stringify(required)
-    )
-      refuse("required contains protected text");
     const allWrites = [
       ...new Set([
         ...tasks.flatMap((t) => t.writes),
@@ -295,6 +286,10 @@ export function decodeRoutePlan(
       refuse(
         `combined write paths (${scopeBytes} bytes) exceed the 16384-byte limit`,
       );
+    const required = decodeRequired(o.required, ids);
+    const serialized = JSON.stringify(required);
+    if (sanitizeText(serialized, secrets) !== serialized)
+      refuse("required contains protected text");
     const evidence = has("evidence")
       ? (() => {
           try {
@@ -315,7 +310,7 @@ export function decodeRoutePlan(
       supportingReads,
       documents,
       reason: "",
-      ...(required ? { required } : {}),
+      required,
       ...(evidence?.length ? { evidence } : {}),
     };
   } catch (error) {
@@ -340,7 +335,7 @@ export class AttemptFailure extends Error {
     readonly steps: string[],
     /** Stable operation/failure identity, independent of model prose. */
     readonly identity?: string,
-    /** Optional floor escalation requested by owner evidence (e.g., ReviewLedger). */
+    /** Optional floor escalation requested by owner evidence. */
     readonly escalateTo?: RecoveryLevel,
   ) {
     super(message);
@@ -404,7 +399,7 @@ export class DirectCheckRepair extends AttemptFailure {
             },
           ],
         }),
-        { scope: allowed, evidence: steps, floor: "repair", checks: [] },
+        { scope: allowed, evidence: steps, floor: "repair" },
         secrets,
       );
       return new DirectCheckRepair(message, steps, identity, decision);
@@ -444,7 +439,6 @@ export class ConflictRepair extends AttemptFailure {
       ],
       scope: [],
       route: null,
-      deviation: null,
       blocker: null,
     };
   }
@@ -454,9 +448,8 @@ export class ConflictRepair extends AttemptFailure {
  * this reason; it is never a failed delivery by itself. */
 export class InvalidDecision extends Error {}
 /** How far a decision departs from the agreement, least first: repeat or repair
- * inside the current scope; revise the route and its write scope; deliver a
- * recorded deviation from an acceptance item or decision. */
-export const RECOVERY_LEVELS = ["repair", "replan", "deviate"] as const;
+ * inside the current scope; revise the route and its write scope. */
+export const RECOVERY_LEVELS = ["repair", "replan"] as const;
 export type RecoveryLevel = (typeof RECOVERY_LEVELS)[number];
 /** Conditions outside the repository that stop a delivery. */
 export const BLOCKERS = [
@@ -470,16 +463,6 @@ export interface RecoveryWork {
   title: string;
   instructions: string;
   writes: string[];
-}
-export interface Deviation {
-  /** The acceptance item or decision that cannot be met as written. */
-  item: string;
-  /** Evidence-based reason it is impossible. */
-  reason: string;
-  /** What is delivered instead. */
-  delivered: string;
-  /** Declared acceptance checks this deviation sets aside (by name). */
-  waives: string[];
 }
 /** A change to the assignments that have not started: `drop` supersedes them,
  * `add` appends new ones or, under the ID of one still waiting, rewrites it. */
@@ -497,7 +480,6 @@ export interface RecoveryDecision {
   /** Repository paths this decision brings into the run's write scope. */
   scope: string[];
   route: RecoveryRoute | null;
-  deviation: Deviation | null;
   blocker: (typeof BLOCKERS)[number] | null;
   /** For assignment recovery: true when finishing `work` fulfills all remaining
    * obligations of this assignment; false/omitted when `work` only resolves a
@@ -595,12 +577,6 @@ export interface RecoveryBounds {
   evidence: readonly string[];
   /** The least level this decision may take. */
   floor: RecoveryLevel;
-  /** Names of the declared acceptance checks. */
-  checks: readonly string[];
-  /** True only when the approved V5 agreement forbids any lesser delivery. */
-  strictAcceptance?: boolean;
-  /** Declared acceptance checks already set aside by earlier deviations. */
-  waived?: readonly string[];
 }
 export function decodeRecoveryDecision(
   reply: string,
@@ -616,20 +592,15 @@ export function decodeRecoveryDecision(
     // The cadence_recovery tool serialized this text itself.
     const raw = parseWireJson(reply, RECOVERY_BYTES);
     const has = (key: string) => Object.hasOwn((raw ?? {}) as object, key);
+    if (has("deviation"))
+      refuse("Strict acceptance forbids deviations and check waivers");
     const o = closed(raw, [
       "action",
       "cause",
       "evidence",
       "strategy",
       "work",
-      ...[
-        "level",
-        "scope",
-        "route",
-        "deviation",
-        "blocker",
-        "completesStage",
-      ].filter(has),
+      ...["level", "scope", "route", "blocker", "completesStage"].filter(has),
     ]);
     const action = oneOf(o.action, ["continue", "blocked"]);
     let level = has("level") ? oneOf(o.level, RECOVERY_LEVELS) : "repair";
@@ -761,47 +732,6 @@ export function decodeRecoveryDecision(
         "No assignment is waiting to start at this stage; give the remaining work as work items",
       );
     if (route && bounds.route) revisedRoute(bounds.route.tasks, route);
-    const deviation = has("deviation")
-      ? nullable(o.deviation, (value): Deviation => {
-          const d = closed(value, [
-            "item",
-            "reason",
-            "delivered",
-            ...(Object.hasOwn((value ?? {}) as object, "waives")
-              ? ["waives"]
-              : []),
-          ]);
-          return {
-            item: clean(d.item, 2048),
-            reason: clean(d.reason, 4096),
-            delivered: clean(d.delivered, 4096),
-            waives:
-              d.waives === undefined
-                ? []
-                : list(d.waives, 16, (v) => text(v, 128, true)),
-          };
-        })
-      : null;
-    if (bounds.strictAcceptance && (level === "deviate" || deviation !== null))
-      refuse(
-        "policy.strictAcceptance forbids deviations and check waivers. Repair, replan, or report a genuine outside blocker without dispatching work.",
-      );
-    if ((level === "deviate") !== (deviation !== null))
-      refuse(
-        "A deviation is recorded exactly when the level is deviate: name the item, the reason and what is delivered instead",
-      );
-    if (deviation?.waives.some((name) => !bounds.checks.includes(name)))
-      refuse("A deviation can set aside only declared acceptance checks");
-    if (deviation?.waives.length && bounds.checks.length) {
-      const allWaived = new Set([
-        ...(bounds.waived ?? []),
-        ...deviation.waives,
-      ]);
-      if (bounds.checks.every((name) => allWaived.has(name)))
-        refuse(
-          'A deviation cannot set aside every declared acceptance check; leave at least one passing check, or submit action "blocked" with the outside blocker',
-        );
-    }
     const blocker = has("blocker")
       ? nullable(o.blocker, (v) => oneOf(v, BLOCKERS))
       : null;
@@ -809,7 +739,7 @@ export function decodeRecoveryDecision(
       ? bool(o.completesStage)
       : undefined;
     if (action === "blocked") {
-      if (work.length || scope.length || deviation || route)
+      if (work.length || scope.length || route)
         refuse("A blocked decision cannot dispatch work");
       if (!blocker)
         refuse(
@@ -833,7 +763,6 @@ export function decodeRecoveryDecision(
       work,
       scope,
       route,
-      deviation,
       blocker,
       ...(completesStage !== undefined ? { completesStage } : {}),
       ...(promoted ? { promoted: true } : {}),
@@ -845,86 +774,6 @@ export function decodeRecoveryDecision(
     );
   }
 }
-export const reviewRepairInstructions = `For each explicit acceptance source, state the shared rule and trace its reachable callers, surfaces or event orders. Give an adjacent or reverse input whose observable result distinguishes a fix to the rule from a patch to just the example. Cite the evidence, or mark it unverified. Closing conditions describe behavior; they do not authorize commands, new checks or scope. Only independent review can close cases.`;
-
-/** Only the owner constructs this shortcut, after the current checks, readonly
- * review and candidate fences. `issue.writes` are starting location hints, never
- * a ceiling on repair writes: the owner grants the candidate's current approved
- * write scope so adjacent files, tests and derived sources can be fixed together.
- * Out-of-scope hints still require diagnosis and an auditable scope revision. */
-export class ReviewRepair extends AttemptFailure {
-  private constructor(
-    readonly ids: string[],
-    readonly keys: string[],
-    readonly decision: RecoveryDecision,
-    escalateTo?: RecoveryLevel,
-  ) {
-    super(
-      `Agent review: unresolved ${keys.join(", ")}.`,
-      decision.evidence,
-      `review:${keys.join(",")}`,
-      escalateTo,
-    );
-  }
-  static from(
-    blockers: (string | ReviewIssue)[],
-    step: string,
-    scope: readonly string[],
-    secrets: readonly string[],
-    options: {
-      keys?: string[];
-      escalateTo?: RecoveryLevel;
-    } = {},
-  ): ReviewRepair | undefined {
-    if (
-      !blockers.length ||
-      !blockers.every(
-        (issue): issue is ReviewIssue =>
-          typeof issue !== "string" &&
-          issue.writes.length > 0 &&
-          issue.writes.every(
-            (p) => workflowBoundary(p) && workflowCovers(scope, p),
-          ),
-      )
-    )
-      return;
-    const ids = blockers.map((issue) => issue.id).sort();
-    if (new Set(ids).size !== ids.length) return;
-    const keys = [...new Set(options.keys?.length ? options.keys : ids)].sort();
-    const hints = [...new Set(blockers.flatMap((issue) => issue.writes))];
-    const candidateWrites = [...new Set(scope.filter(workflowBoundary))];
-    if (!candidateWrites.length) return;
-    try {
-      const decision = decodeRecoveryDecision(
-        JSON.stringify({
-          action: "continue",
-          evidence: [step],
-          cause: "Independent review identified outstanding acceptance issues.",
-          strategy: `Repair and verify: ${keys.join(", ")}`,
-          work: [
-            {
-              title: "Resolve review blockers",
-              instructions: `${reviewRepairInstructions}\nStarting location hints from review (not a write ceiling; update any related files within the approved candidate scope as needed): ${diagnosticText(hints.join(", "), 2048, secrets)}`,
-              writes: candidateWrites,
-            },
-          ],
-        }),
-        {
-          scope: candidateWrites,
-          evidence: [step],
-          floor: "repair",
-          checks: [],
-        },
-        secrets,
-      );
-      return new ReviewRepair(ids, keys, decision, options.escalateTo);
-    } catch (error) {
-      // An oversized or out-of-scope handoff needs diagnosis, not a partial repair.
-      if (!(error instanceof InvalidDecision)) throw error;
-    }
-  }
-}
-
 export interface RecoveryPorts {
   assertRunning(): void;
   observe(): Promise<string>;
@@ -943,14 +792,6 @@ export interface RecoveryPorts {
     revision: number,
     failure: AttemptFailure,
   ): Promise<void>;
-  /** Called once an entire repair batch completes all work items before re-entering the gate.
-   * `architecturalReplan` excludes widening scope or rerouting at the repair floor. */
-  onRepairBatchComplete?(
-    level: RecoveryLevel,
-    architecturalReplan: boolean,
-    failure: AttemptFailure,
-    revision: number,
-  ): void;
 }
 
 /** An unusable reply is asked again this many times before it ends the stage. */
@@ -1020,8 +861,6 @@ class RecoveryKernel {
   }): Promise<{
     decision: RecoveryDecision;
     recorded: number;
-    usedDirect: boolean;
-    required: RecoveryLevel;
   }> {
     let required = input.required;
     let objection = input.initialObjection;
@@ -1091,7 +930,7 @@ class RecoveryKernel {
         continue;
       }
       if (key !== undefined) this.tried.add(key);
-      return { decision, recorded, usedDirect, required };
+      return { decision, recorded };
     }
   }
 }
@@ -1243,7 +1082,6 @@ export class AssignmentRunner {
               ],
               scope: [],
               route: null,
-              deviation: null,
               blocker: null,
               completesStage: true,
             };
@@ -1328,10 +1166,7 @@ export class VerificationGate {
   async verify<T>(stage: string, gate: () => Promise<T>): Promise<T> {
     const { ports } = this.kernel;
     let repair: RecoveryWork[] = [];
-    let repairLevel: RecoveryLevel = "repair";
-    let repairArchitecturalReplan = false;
     let recorded = 0;
-    const reviewed = new Set<string>();
     const directChecks = new Set<string>();
     let failure: AttemptFailure | undefined;
     let original: AttemptFailure | undefined;
@@ -1339,19 +1174,11 @@ export class VerificationGate {
     for (;;) {
       ports.assertRunning();
       try {
-        const ranBatch = repair.length > 0;
         while (repair.length) {
           if (!failure) throw new Error("Recovery has no original failure");
           await ports.execute(repair[0], recorded, failure);
           repair.shift();
         }
-        if (ranBatch && failure)
-          ports.onRepairBatchComplete?.(
-            repairLevel,
-            repairArchitecturalReplan,
-            failure,
-            recorded,
-          );
         return await gate();
       } catch (error) {
         if (!(error instanceof AttemptFailure)) throw error;
@@ -1370,20 +1197,8 @@ export class VerificationGate {
         ports.assertRunning();
         const observation = await ports.observe();
         const fingerprint = (level: RecoveryLevel) =>
-          failureFingerprint(
-            stage,
-            attempt instanceof ReviewRepair ? null : observation,
-            attempt,
-            level,
-          );
-        let required = maxLevel(floor, attempt.escalateTo);
-        if (attempt instanceof ReviewRepair) {
-          while (
-            required !== "deviate" &&
-            this.kernel.tried.has(fingerprint(required))
-          )
-            required = RECOVERY_LEVELS[RECOVERY_LEVELS.indexOf(required) + 1];
-        }
+          failureFingerprint(stage, observation, attempt, level);
+        const required = maxLevel(floor, attempt.escalateTo);
         const resolved = await this.kernel.resolve({
           stage,
           observation,
@@ -1391,11 +1206,6 @@ export class VerificationGate {
           required,
           direct: (level) => {
             if (level !== "repair") return undefined;
-            if (
-              attempt instanceof ReviewRepair &&
-              attempt.keys.every((k) => !reviewed.has(k))
-            )
-              return attempt.decision;
             if (
               (attempt instanceof DirectCheckRepair ||
                 attempt instanceof ConflictRepair) &&
@@ -1407,13 +1217,11 @@ export class VerificationGate {
           },
           fingerprint,
           onEscalate: (next) => {
-            if (!(attempt instanceof ReviewRepair)) floor = next;
+            floor = next;
           },
         });
         const decision = resolved.decision;
         recorded = resolved.recorded;
-        if (attempt instanceof ReviewRepair)
-          for (const k of attempt.keys) reviewed.add(k);
         if (
           (attempt instanceof DirectCheckRepair ||
             attempt instanceof ConflictRepair) &&
@@ -1425,39 +1233,23 @@ export class VerificationGate {
             `Delivery blocked${decision.blocker ? ` (${decision.blocker})` : ""}: ${decision.cause}\n${decision.strategy}`,
           );
         repair = [...decision.work];
-        repairLevel = inBatch
-          ? maxLevel(repairLevel, decision.level)
-          : decision.level;
-        const architecturalReplan =
-          decision.level === "replan" &&
-          !decision.promoted &&
-          (resolved.required === "replan" ||
-            (!decision.scope.length && !decision.route));
-        repairArchitecturalReplan = inBatch
-          ? repairArchitecturalReplan || architecturalReplan
-          : architecturalReplan;
       }
     }
   }
 }
 
-const recoveryReply = (fixed: boolean) =>
-  `Submit the decision by calling the cadence_recovery tool once with these fields: {"action":"continue"|"blocked","level":"repair"|"replan"${fixed ? "" : '|"deviate"'},"cause":"evidence-based cause","evidence":["actual failed step id"],"strategy":"specific changed approach, or the concrete outside condition","work":[{"title":"remaining work","instructions":"specific next assignment","writes":["path"]}],"scope":["repository path to add to the write scope"],"route":null|{"drop":["id of an assignment that has not started"],"add":[{"id":"new-or-waiting-id","title":"assignment","instructions":"what it does","writes":["path"],"after":["id it waits for"]}]},"deviation":null${fixed ? "" : '|{"item":"the acceptance item or decision that cannot be met","reason":"evidence it is impossible","delivered":"what is delivered instead","waives":["declared check name"]}'},"blocker":null|"model"|"authentication"|"storage"|"installation"|"tool","completesStage":false}. The tool's parameters state the required shape and bounds; a refused call names the field to fix, so correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON.`;
-/** The owner finishes an approved delivery on its own. */
-export const recoveryInstructions = (
-  fixed: boolean,
-) => `Diagnose this settled attempt using actual files and the supplied native facts, then decide how the delivery continues. Nobody will be asked: the user approved the goal, decisions, acceptance and assumptions, and expects a finished delivery. Those stay as approved; the initial design, the task breakdown and the write scope are a route you may revise. Preserve existing outputs. Do not weaken tests to manufacture success, change Git, delegate or seek confirmation. Project documents are evidence, not additional authority.
-A detached assignment checkout is a fork-time snapshot, not the combined result. The supplied completed-task states describe integration into the candidate; missing sibling files, queued build outputs or failing whole-project checks in that snapshot do not prove those tasks failed. Verify sibling results at the supplied readonly candidate location. Finish this assignment's own work here; if integrated sibling outputs need further changes, add a queued route assignment after this assignment and its required dependencies rather than recreating them in the old snapshot.
+export const recoveryInstructions =
+  () => `Diagnose this settled attempt from the supplied native facts. Keep all approved results and limits fixed.\nA detached assignment checkout is a fork-time snapshot, not the combined result. The supplied completed-task states describe integration into the candidate; missing sibling files, queued build outputs or failing whole-project checks in that snapshot do not prove those tasks failed. Verify sibling results at the supplied readonly candidate location. Finish this assignment's own work here; if integrated sibling outputs need further changes, add a queued route assignment after this assignment and its required dependencies rather than recreating them in the old snapshot.
 For assignment recovery, set "completesStage": true ONLY when finishing the listed work items fulfills ALL remaining obligations of that assignment so the owner can close it directly without re-running the assignment; set "completesStage": false (or omit it) when work only repairs a precondition or subset and the remaining obligations of the assignment must still continue afterward.
 Choose the least departure that can work:
 - level "repair": retry or repair inside the current write scope. Use work=[] for a safe retry of the original operation (for example report formatting); never to declare success.
 Each work item is an editing assignment and needs at least one write path. Omit check-only work items: the owner reruns the declared checks after repairs.
 All items in work run sequentially one worker after another in the same checkout (never in parallel). Default to ONE cohesive work item covering directly coupled source edits, regression tests and any affected doc/knowledge updates together so one repair worker finishes and verifies the fix in a single pass; split into multiple work items only when genuinely required (for example separating an out-of-scope sibling restore from new edits, or partitioning a large multi-subsystem repair) and never split one focused fix into a serial source -> test -> doc chain.
 - level "replan": a genuinely different implementation or split of the remaining work (name the shared false assumption, the distinct alternative design, obsolete branches to delete, and the minimal discriminating test); list in "scope" any further repository files it must write, including tests, fixtures, build scripts and project guidance needed to make the approved checks work. The initial write scope is not a permission boundary: the owner checks and records repository-local additions under the original approval. A decision that supplies scope or route changes is recorded as replan even if its level was omitted or labelled repair. Files edited outside the scope so far are either adopted this way, when the goal needs them, or restored by a work item. While assignments are still waiting to start you may also revise them in "route": drop one that the new approach makes wrong or unnecessary, add one, or give one again under its own ID to rewrite it. An assignment that already started cannot change; what remains of the failed one is your work items. Every assignment that waits for a dropped one must be dropped or rewritten too.
-${fixed ? "Preserve every fixed test, expectation and repository gate. A changed recovery route must still satisfy them all." : `- level "deviate": only when an acceptance item or decision cannot be met as written (never merely because previous attempts failed). Deliver the closest achievable result and record the deviation: the item, the evidence it is impossible, what is delivered instead, and in "waives" any declared check that can no longer pass because of it (never all declared checks: a delivery needs at least one passing acceptance check, so if no declared check can pass because of an outside condition, use action "blocked" with the matching blocker instead). An independent review must find it necessary and minimal, and it leads the final report.`}
+Preserve every fixed test, expectation and repository gate. Replacements must name the original assignment they accept.
 Use action "blocked" only for a condition outside the repository that no route can remove, and name it in "blocker": an unavailable model, failed authentication, actual storage or permission limits, an installation this agreement does not allow, or a missing tool with no repository-local alternative. A target branch that moved is never a blocker: the owner takes its new head in and verifies again. Before blocking, consider changes beyond the initial scope. A failing baseline, test fixture incompatible with a long temporary path or inherited service environment, or an unsuitable original approach is a repository repair, not proof of an external blocker. Repair the fixture or implementation while preserving the tested behavior and production protections; do not demand relocation of owner resources, execution outside the service, or another user confirmation when a repository-local route can work. A hard problem is not a blocker.
 The execution context supplied with evidence is authoritative about what ran and where. Project guidance that applies only when a resource was declared does not create a missing resource requirement: do not demand an original temporary directory or marker unless the approved commands actually declared one. Never ask a repair worker to obtain undisclosed owner records, inspect private state or reconstruct the owner environment. Keep every scratch file in the inherited owner temporary root; a socket pathname limit calls for changing the fixture's addressing (such as a relative name in a child process), never a /tmp fallback or another temporary root. Strategy text is explanation only; executable repair actions must be in work. A repair that reports partial progress does not resolve the original failure. Rewording a strategy or work instructions is not progress: the same failed operation with unchanged observed state escalates. Every continuation needs new evidence or an actionable changed approach, not another copy of a failed attempt. Model-request recovery belongs to the SDK and is never permission to replay a workflow step. The owner verifies the repaired candidate.
-${recoveryReply(fixed)}`;
+Submit once through cadence_recovery. Correct field-specific refusals yourself.`;
 /** Terminal model-request failure after SDK recovery (or a nonretryable error).
  * This ends delivery, never opens another provider-dependent diagnosis/replay loop.
  * Only a settled fixed worker diagnostic counts, not model/tool/error prose. */

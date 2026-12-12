@@ -13,7 +13,7 @@ When research supplies a specific investigation question, answer that question a
 Read adjacent code only as needed to support that answer; do not expand each question into a design or audit of the entire goal.
 Batch independent `ls`, `find`, targeted `grep` and bounded `read` slices (`offset`/`limit`) in parallel turns instead of sequential single-tool loops.
 Inspect only the relevant symbols and sections needed to answer the question; avoid reading large files end-to-end when targeted slices suffice, never re-read files already inspected, and converge promptly.
-Once the question is answered with source evidence, return concise, structured findings citing exact `file:line` references, symbol names and contracts (keep research answers compact under ~4 KiB — do not paste long verbatim code blocks or full test fixtures, since Stage 2/3 workers read exact code directly) along with any remaining uncertainty.
+Once the question is answered with source evidence, return concise, structured findings citing exact `file:line` references, symbol names and contracts (keep research answers compact under ~4 KiB — do not paste long verbatim code blocks or full test fixtures, since planning and implementation workers read exact code directly) along with any remaining uncertainty.
 Verify every file path you name directly with `ls`, `find` or `read` before citing it — never guess or invent test or source filenames from memory.
 There is no total runtime deadline.
 

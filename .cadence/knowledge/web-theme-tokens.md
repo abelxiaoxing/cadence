@@ -4,32 +4,22 @@
 
 ### Passing source contrast checks does not prove a rule ships
 
-Kind: pitfall
-
-Why: `rootTokens` reads two-space `:root` declarations from `SHEETS`, including the `--tl-*` palette in `optical-tokens.css`; the design-input border test also checks canonical `cadence.css` because a source sheet can pass without being imported.
+`rootTokens` reads two-space `:root` declarations from `SHEETS`, including the `--tl-*` palette in `optical-tokens.css`; the design-input border test also checks canonical `cadence.css` because a source sheet can pass without being imported.
 
 Anchors: `test/web/workspace-style-checks.ts#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme-shipped.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom input:not(:focus)`
 
-Source: this delivery, 2026-11-20
-
 ### Built-bundle cases need web/dist, so they live apart from the source-sheet cases
 
-Kind: pitfall
-
-Why: `test/web/theme-shipped.test.tsx` reads `web/dist/assets/cadence.css`, which only `node scripts/build-web.mjs` writes (gitignored, absent in a fresh worktree).
+`test/web/theme-shipped.test.tsx` reads `web/dist/assets/cadence.css`, which only `node scripts/build-web.mjs` writes (gitignored, absent in a fresh worktree).
 A targeted `vitest run --config web/vitest.config.ts <files>` does not build, so a shipped case there fails with ENOENT, asserting nothing.
 Keep source-sheet cases in `test/web/theme.test.tsx`, shipped ones in `test/web/theme-shipped.test.tsx`, each calling `expectWorkspaceReadingSizes`; `bun run verify` runs that file after "web build".
 After a stylesheet change, run it against a real build.
 
 Anchors: `test/web/theme-shipped.test.tsx#browserStylesheet`, `test/web/theme.test.tsx#workspace sheets: workspace reading sizes reach component, compact and inherited text`, `test/web/workspace-style-checks.ts#expectWorkspaceReadingSizes`, `scripts/verify.mjs#web build`
 
-Source: this delivery, 2026-12-09
-
 ### Contrast depends on every painted surface
 
-Kind: pitfall
-
-Why: A selected reasoning level sits on the selected model card, not directly on the menu.
+A selected reasoning level sits on the selected model card, not directly on the menu.
 Compose menu, card and button fills before measuring the label, including the opaque menu fallback.
 Workspace font roles must reach the elements that render status text, including right-inspector error and truncation paragraphs and the centre preview layer's notes on `var(--bg)`, in source and canonical CSS.
 
@@ -37,42 +27,26 @@ Anchors: `web/src/styles/composer.css#.model-item.current`, `web/src/styles/layo
 
 ### A timeline swatch must override both the vendor border and fill
 
-Kind: pitfall
-
-Why: The pinned `.vis-item` supplies its own blue border and background, so a lane sets both and the per-tool rule overrides both lane colours before the error override.
+The pinned `.vis-item` supplies its own blue border and background, so a lane sets both and the per-tool rule overrides both lane colours before the error override.
 
 Anchors: `web/build-vis-style.ts#extractVisStyles`, `web/src/timeline/timeline.css#.rtr-tlbody .vis-item.rtr-tc`, `web/src/timeline/timeline-client.ts#toolClass`
 
-Source: this delivery, 2026-11-20
-
 ### The mode toggle's base and disabled declarations are pinned by the capsule contrast test
 
-Kind: pitfall
-
-Why: The capsule readability test reads the base `.mode-toggle` `background: transparent` and `.mode-toggle:disabled` `opacity: 1` from the stylesheet source and asserts both, so a restyle that drops or changes either declaration fails it.
+The capsule readability test reads the base `.mode-toggle` `background: transparent` and `.mode-toggle:disabled` `opacity: 1` from the stylesheet source and asserts both, so a restyle that drops or changes either declaration fails it.
 
 Anchors: `test/web/theme.test.tsx#keeps the disabled mode label, model and placeholder readable on the input capsule`, `web/src/styles/composer.css#.mode-toggle:disabled`
 
-Source: this delivery, 2026-11-20
-
 ### An exact .toBe() on a multi-line declaration keeps the space after the opening paren
 
-Kind: pitfall
-
-Why: `declaration()` stores each value with its whitespace runs collapsed to one space, so a rule written across lines — the folder-setup `radial-gradient(` — reads back as `radial-gradient( ellipse …` with a space after `(` and before `)`; verify the normalized string with postcss before asserting an exact match.
+`declaration()` stores each value with its whitespace runs collapsed to one space, so a rule written across lines — the folder-setup `radial-gradient(` — reads back as `radial-gradient( ellipse …` with a space after `(` and before `)`; verify the normalized string with postcss before asserting an exact match.
 
 Anchors: `test/web/workspace-style-checks.ts#declaration`, `test/web/theme.test.tsx#gives the no-project welcome a soft brand glow and a glass card`, `web/src/styles/shell.css#.folder-setup .chat-messages`
-
-Source: this delivery, 2026-11-24
 
 ## Centre column stacking
 
 ### The centre preview layer must stay above the transcript's floating parts and below the drawers
 
-Kind: contract
-
-Why: `.file-preview-layer` (18) covers the question rail (15) and jump status (16) of the chat it replaces, while the drawer scrim (19) and inspector drawer (20) stay over it so a narrow window's file tree remains clickable; only the upper half of that order is asserted, so changing 15, 16 or 18 in `transcript.css` or `files.css` must preserve it by hand.
+`.file-preview-layer` (18) covers the question rail (15) and jump status (16) of the chat it replaces, while the drawer scrim (19) and inspector drawer (20) stay over it so a narrow window's file tree remains clickable; only the upper half of that order is asserted, so changing 15, 16 or 18 in `transcript.css` or `files.css` must preserve it by hand.
 
 Anchors: `web/src/styles/files.css#.file-preview-layer`, `web/src/styles/transcript.css#.qn-rail`, `web/src/styles/transcript.css#.chat-jump-status`, `test/web/workspace-layout.test.tsx#the centre overlay is positioned inside the column, under the narrow inspector drawer and its scrim`
-
-Source: this delivery, 2026-12

@@ -1,7 +1,11 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { lintKnowledge } from "../src/service/knowledge-store.ts";
+import {
+  knowledgeRoutes,
+  lintKnowledge,
+  matchKnowledgeRoutes,
+} from "../src/service/knowledge-store.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const read = (p: string) => readFileSync(p, "utf8");
@@ -28,6 +32,22 @@ describe("standalone independence", () => {
     const lint = lintKnowledge(root, []);
     expect(lint.usage.topics.length).toBeGreaterThan(0);
     expect(lint.findings).toEqual([]);
+    // The first match gets the full reader budget. A live link to a broad
+    // overview must not outrank the owner of an execution boundary.
+    const { routes } = knowledgeRoutes(projectIndex);
+    for (const [file, card] of Object.entries({
+      "contracts/workflow.ts": "workflow-delivery",
+      "workflows/planner.ts": "workflow-delivery",
+      "workflows/acceptance.ts": "checks-and-recovery",
+      "workflows/verifier.ts": "checks-and-recovery",
+      "workflows/knowledge.ts": "project-knowledge-store",
+      "workflows/lander.ts": "landing-and-conflicts",
+      "workflows/store.ts": "history-and-redaction",
+    }))
+      expect(
+        matchKnowledgeRoutes(routes, [`src/service/${file}`])[0]?.target,
+        file,
+      ).toBe(`.cadence/knowledge/${card}.md`);
     expect(agents).toContain("`README.md`");
     expect(agents).toContain("`.cadence/project.md`");
     expect(agents).not.toMatch(/trellis/iu);

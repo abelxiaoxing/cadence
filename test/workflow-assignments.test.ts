@@ -37,7 +37,7 @@ function fixture(
   tasks: WorkflowTask[],
   options: { delivery?: boolean; fail?: string[] } = {},
 ) {
-  const definition = { ...plan(), tasks };
+  const definition = plan();
   const proposal = { plan: definition, model: {} };
   const events: string[] = [];
   /** A test holds an assignment open by putting a gate here before it starts. */
@@ -57,6 +57,7 @@ function fixture(
     execution: { cwd: "/controlled/checkout" },
     ...livePhases({
       routing: {
+        planned: { tasks, required: [], documents: [], supportingReads: [] },
         acceptance: {
           probes: [null, ...tasks.map((t) => t.id)].map((task) => ({
             task,
@@ -478,7 +479,12 @@ it("48-char task continuations keep canonical assignmentId and task.reads, and z
   stack.store.save = () => {};
   stack.store.assertRunning = () => {};
   const captured: { id: string; stepLabel?: string; reads: unknown[] }[] = [];
-  f.live.proposal.plan.tasks = [t, sibling];
+  f.live.routing.planned = {
+    tasks: [t, sibling],
+    required: [],
+    documents: [],
+    supportingReads: [],
+  };
   stack.verifier.checkAssignment = f.verifier.checkAssignment;
   stack.verifier.runAssignment = async (_l, cwd, _p, _s, lifecycle) => {
     await lifecycle.continueWork({

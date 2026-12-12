@@ -49,7 +49,7 @@ export const KNOWLEDGE_LIMITS = {
 } as const;
 /** What the project and the agreement name for one reader, ahead of discovery. */
 export interface KnowledgeNamed {
-  /** Documents (and sections) the agreement names for this assignment or review. */
+  /** Documents and sections selected for the assignment or integrated change. */
   reads?: readonly WorkflowReading[];
   /** Already-resolved text from outside the tree, such as a recorded investigation. */
   extra?: readonly { label: string; reason: string; body: string }[];
@@ -859,18 +859,16 @@ export interface CurationBrief {
   lessons: string;
   /** What failed and how the route was revised, oldest first. */
   history: string;
-  /** Recorded deviations from the agreement. */
-  deviations: string;
 }
 /** The curator keeps the store a small, current cache of what cannot be
  * cheaply re-derived from the code. It is run once per delivery, before the
- * assembled implementation goes to checks and independent review. */
+ * final checks are run on the assembled candidate. */
 export function curationInstructions(brief: CurationBrief): string {
   const store = KNOWLEDGE_STORE;
   const managed = brief.managed
     ? `You maintain the project's knowledge store: the route table ${store.index} and topic cards under ${store.topics}/. It is a bounded cache, not a growing document: it holds what a capable engineer could not cheaply re-derive from the code, and new knowledge must displace or compress old knowledge.
 Budget, enforced after you finish (exceeding it fails this delivery): route table ${store.indexBytes} bytes; one topic ${store.topicBytes} bytes; one entry ${store.entryBytes} bytes; the whole store ${store.totalBytes} bytes; at most ${store.topicFiles} topics. Now: route table ${brief.usage.indexBytes} bytes; store ${brief.usage.totalBytes} bytes; ${brief.usage.topics.map((t) => `${t.path} ${t.bytes} bytes/${t.entries} entries`).join("; ") || "no topics yet"}.
-Format. The route table has a "## Routes" section of lines like: - \`src/area\`, \`test/area\` -> \`${store.topics}/topic.md#Heading\` — what that settles. A route may point at a section of an existing project document instead of a topic. A topic has a title, section headings and entries. Each entry states one rule or fact in its heading, then has four short plain-paragraph fields: Kind (contract | decision | pitfall | practice), Why, Anchors and Source. Keep blank lines around headings and between field paragraphs; do not pack the fields into consecutive lines or prefix Anchors with a list marker. Anchor to a symbol or test name that occurs in the file, never to a line number.
+Format. The route table has a "## Routes" section of lines like: - \`src/area\`, \`test/area\` -> \`${store.topics}/topic.md#Heading\` — what that settles. A route may point at a section of an existing project document instead of a topic. A topic has a title, section headings and entries. Each entry states one durable rule or pitfall in its heading, explains why in a short paragraph, and ends with a plain Anchors line. Skip generic source labels, dates and delivery history. Keep blank lines around headings and between paragraphs; never prefix Anchors with a list marker. Anchor to a symbol or test name that occurs in the file, never to a line number.
 Use this topic shape, replacing the placeholders with verified facts:
 \`\`\`markdown
 # Topic
@@ -879,13 +877,9 @@ Use this topic shape, replacing the placeholders with verified facts:
 
 ### One sentence stating the rule or fact
 
-Kind: contract
-
-Why: State the reason in one sentence.
+State the reason and the condition under which it matters.
 
 Anchors: \`src/area.ts#symbol\`
-
-Source: this delivery, YYYY-MM-DD
 \`\`\`
 Apply the project's Markdown conventions to the store too, and verify your edits by re-reading the written documents (this assignment has no shell tool; the owner runs declared checks afterward).
 Admit only what is worth a reader's attention next time: a contract between parts, a decision and its reason, a pitfall this delivery actually hit, a verification recipe. Do not admit what the code states plainly, change history, or how this delivery went.
@@ -900,5 +894,5 @@ ${brief.rotation ? `Also look over ${brief.rotation}, which has gone longest wit
   return `Maintain project knowledge from the actual implemented files and current check evidence, not from the initial plan's predictions.
 ${managed}${documents}What this delivery went through (failures and how the route was revised; the most valuable lessons are usually here):
 ${brief.history || "No recorded failure or revision."}
-${brief.deviations ? `Recorded deviations from the agreement:\n${brief.deviations}\n` : ""}${brief.lessons ? `Lessons this delivery's workers proposed. They are unverified proposals: check each against the committed code, and admit one only if it is true, not already recorded and not plain from the code:\n${brief.lessons}\n` : ""}Do not publish guesses, credentials, raw logs, personal history, temporary paths or anything that is not true of the committed code. Do not modify implementation code, tests or anything outside the paths named here.`;
+${brief.lessons ? `Lessons this delivery's workers proposed. They are unverified proposals: check each against the committed code, and admit one only if it is true, not already recorded and not plain from the code:\n${brief.lessons}\n` : ""}Do not publish guesses, credentials, raw logs, personal history, temporary paths or anything that is not true of the committed code. Do not modify implementation code, tests or anything outside the paths named here.`;
 }

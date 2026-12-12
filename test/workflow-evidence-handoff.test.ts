@@ -1,6 +1,6 @@
 /** Deterministic tests for structured evidence handoff, negative invalidation controls,
  * cause-based failure triage, deterministic-first check scheduling, ReviewLedger
- * multi-counterexample escalation, and Stage 6 zero-signal knowledge fast-path. */
+ * multi-counterexample escalation, and zero-signal knowledge fast-path. */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,14 +17,8 @@ import {
   evaluateEvidenceRecord,
 } from "../src/service/workflow-evidence.ts";
 import { implementationReport } from "../src/service/workflow-report.ts";
-import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
 import {
-  checkTimingKey,
-  decodeCheckTimings,
   extractLocalizedFailurePaths,
-  HEAVY_PRE_REVIEW_MS,
-  recordCheckTiming,
-  shouldRunStage4PreReview,
   triageCheckFailure,
 } from "../src/service/workflow-triage.ts";
 import { WorkflowKnowledge } from "../src/service/workflows/knowledge.ts";
@@ -33,7 +27,7 @@ import {
   prepareReportArguments,
   RECOVERY_PARAMETERS,
 } from "../src/worker-toolkit.ts";
-import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const temps: string[] = [];
@@ -378,14 +372,14 @@ describe("structured evidence handoff & negative invalidation controls", () => {
       secrets: [secret],
     });
     // Bind sealed candidate while blob still matches -> ONLY implementation observations rebind;
-    // planning/review records retain their original commit OID so deltas always include sealed edits.
+    // Planning records retain their original commit OID so deltas always include sealed edits.
     ledger.bindCandidate(null, "2".repeat(40), dir);
     ledger.bindCandidate("1".repeat(40), "2".repeat(40), dir);
     expect(ledger.snapshot().entries[0].candidate).toBe("2".repeat(40));
     expect(ledger.snapshot().entries[1].candidate).toBe("1".repeat(40));
 
     const brief = ledger.briefFor(
-      "review",
+      "diagnosis",
       {
         cwd: dir,
         candidate: "2".repeat(40),
@@ -418,43 +412,6 @@ describe("structured evidence handoff & negative invalidation controls", () => {
 });
 
 describe("cause-based failure triage and deterministic-first scheduling", () => {
-  it("skips Stage 4 pre-review when heavy check timings are absent or fast, and enables it at >=180s", () => {
-    const checks = [
-      { name: "unit", command: "bun test", tier: "fast" as const },
-      { name: "verify", command: "bun run verify", tier: "heavy" as const },
-    ];
-    const empty = decodeCheckTimings(null);
-    expect(shouldRunStage4PreReview(checks, empty).run).toBe(false);
-
-    const fast = recordCheckTiming(empty, "bun run verify", 48_000, 1000);
-    expect(shouldRunStage4PreReview(checks, fast).run).toBe(false);
-
-    // Same-run observed duration >= threshold triggers pre-review.
-    const key = checkTimingKey("bun run verify");
-    expect(
-      shouldRunStage4PreReview(
-        checks,
-        fast,
-        new Map([[key, HEAVY_PRE_REVIEW_MS]]),
-      ).run,
-    ).toBe(true);
-
-    // Persisted heavy duration >= threshold triggers pre-review.
-    const slow = recordCheckTiming(
-      fast,
-      "bun run verify",
-      HEAVY_PRE_REVIEW_MS,
-      2000,
-    );
-    expect(shouldRunStage4PreReview(checks, slow).run).toBe(true);
-    expect(decodeCheckTimings(slow).checks[key]?.maxMs).toBe(
-      HEAVY_PRE_REVIEW_MS,
-    );
-
-    // Only heavy checks (no fast tier) -> never runs Stage 4 pre-review.
-    expect(shouldRunStage4PreReview([checks[1]], slow).run).toBe(false);
-  });
-
   it("routes localized in-scope heavy check failures to direct repair and escalates out-of-scope or unsettled failures to diagnosis", () => {
     const cwd = "/repo";
     const tsOutput =
@@ -553,59 +510,7 @@ describe("cause-based failure triage and deterministic-first scheduling", () => 
   });
 });
 
-describe("ReviewLedger multi-counterexample assumption-break escalation", () => {
-  it("flags auditSources when multiple distinct open families hit the same explicit acceptance source after repair, while preserving verified turnover", () => {
-    const ledger = new ReviewLedger();
-    // Round 1: F01 opened under AC-1.
-    const r1 = ledger.recordReview({
-      approved: false,
-      candidate: "1".repeat(40),
-      reviewStep: "review-1",
-      blockers: [
-        {
-          id: "empty-placeholder",
-          source: "AC-1",
-          family: "new",
-          familySummary: "Placeholder missing on initial render",
-          evidence: "StatusItem returns null",
-          verify: "Render localized placeholder",
-          writes: ["web/src/layout/StatusItem.tsx"],
-        },
-      ],
-    });
-    expect(r1.auditSources).toEqual([]);
-
-    // After repair, F01 remains open AND a second distinct family F02 breaks AC-1 -> auditSources!
-    ledger.markRepaired(["F01"]);
-    const r2 = ledger.recordReview({
-      approved: false,
-      candidate: "2".repeat(40),
-      reviewStep: "review-2",
-      blockers: [
-        {
-          id: "empty-placeholder",
-          source: "AC-1",
-          family: "F01",
-          evidence: "Still returns null in FolderSetup",
-          verify: "Render localized placeholder",
-          writes: ["web/src/components/workspace/FolderSetup.tsx"],
-        },
-        {
-          id: "workbench-ignored",
-          source: "AC-1",
-          family: "new",
-          familySummary: "Workbench API responses ignored by latency sampler",
-          evidence: "/workbench/v1/ dropped by regex",
-          verify: "Record real workbench latency",
-          writes: ["web/src/client/latency.ts"],
-        },
-      ],
-    });
-    expect(r2.auditSources).toEqual(["AC-1"]);
-  });
-});
-
-describe("Stage 6 zero-signal project knowledge fast-path", () => {
+describe("zero-signal project knowledge fast-path", () => {
   it("skips spawning a curator worker when managed store is clean and no curation signal exists, and runs it when a signal appears", async () => {
     const dir = makeTempRepo();
     mkdirSync(join(dir, ".cadence/knowledge"), { recursive: true });
@@ -630,7 +535,6 @@ describe("Stage 6 zero-signal project knowledge fast-path", () => {
     ) => {
       let workerCalls = 0;
       const p = plan();
-      p.version = 5;
       p.delivery = "local-merge";
       p.documents = overrides.documents ?? [];
       const proposal = {
@@ -742,10 +646,12 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
     writeFileSync(join(dir, "src/a.ts"), "export const value = 0;\n", "utf8");
 
     const p = plan();
-    p.version = 5;
+    p.acceptanceKind = "command";
     p.delivery = "working-copy";
-    p.tasks = [];
-    p.checks = [{ name: "verify", command: "bun run verify", tier: "heavy" }];
+    p.checks = [
+      { name: "probe", command: "probe" },
+      { name: "verify", command: "bun run verify", tier: "heavy" },
+    ];
     const runId = randomUUID();
     const proposal = {
       id: randomUUID(),
@@ -761,6 +667,7 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
       delivered: new Set<string>(),
       notes: [] as string[],
       proposal,
+      environment: { forWorkspace: () => ({ TMPDIR: process.env.TMPDIR }) },
       execution: {
         cwd: dir,
         checkoutRoot: dir,
@@ -819,7 +726,7 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
 
     const promptsByKind: { kind: string; name: string; prompt: string }[] = [];
     let heavyChecks = 0;
-    let reviews = 0;
+
     let repairs = 0;
 
     stack.runner.run = async (_live, _cwd, operation) => {
@@ -905,7 +812,12 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
               reads: [],
             },
           ],
-          reviewReads: [],
+          required: [null, "feat-1"].map((task) => ({
+            task,
+            check: "probe",
+            inputs: [],
+            expectation: "export value",
+          })),
           documents: [],
           evidence: [
             {
@@ -962,47 +874,6 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
               : "Fixed review blocker to return 2",
         };
         text = JSON.stringify(report);
-      } else if (k === "review") {
-        reviews++;
-        text =
-          reviews === 1
-            ? JSON.stringify({
-                approved: false,
-                summary: "Value must be 2",
-                blockingIssues: [
-                  {
-                    id: "wrong-value",
-                    source: "AC-1",
-                    family: "new",
-                    familySummary: "Value export wrong",
-                    evidence: "src/a.ts exports 1 instead of 2",
-                    verify: "src/a.ts must export 2",
-                    writes: ["src/a.ts"],
-                  },
-                ],
-                evidence: [
-                  {
-                    acceptance: "AC-0",
-                    kind: "fact",
-                    scope: "locator",
-                    summary: "Confirmed src/unchanged.ts untouched",
-                    refs: [{ path: "src/unchanged.ts", symbol: "UNCHANGED" }],
-                  },
-                ],
-              })
-            : JSON.stringify({
-                approved: true,
-                summary:
-                  "Value is now 2 and unchanged.ts blob stayed identical",
-                blockingIssues: [],
-                closedFamilies: ["F01"],
-                verifiedCases: [
-                  {
-                    ref: "F01/wrong-value",
-                    evidence: "src/a.ts now exports the number 2",
-                  },
-                ],
-              });
       } else {
         throw new Error(`Unexpected worker kind: ${k}`);
       }
@@ -1022,16 +893,18 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
     };
 
     await stack.planner.planRoute(live, dir, proposal);
+    const { prepareAcceptance } = await import(
+      "../src/service/workflows/acceptance.ts"
+    );
+    await prepareAcceptance(stack.store, stack.verifier, live, dir, proposal);
     await stack.planner.assignments(live, dir, proposal);
-    await stack.verifier.verifyAndRepair(live, dir, proposal, false, []);
-
-    // Zero diagnosis workers ran — localized heavy failure AND review rejection both routed directly!
+    await stack.verifier.verifyAndRepair(live, dir, proposal);
     expect(promptsByKind.filter((x) => x.kind === "diagnosis")).toHaveLength(0);
-    expect(heavyChecks).toBe(3); // failed first run, passing after direct check repair, passing after review repair
-    expect(repairs).toBe(2); // 1 direct check repair + 1 review repair
-    expect(reviews).toBe(2);
+    expect(heavyChecks).toBe(2);
+    expect(repairs).toBe(1);
+    expect(promptsByKind.some((x) => x.kind === "review")).toBe(false);
 
-    // Stage 3 implementation worker received route-planner structured evidence.
+    // implementation worker received route-planner structured evidence.
     const implPrompt = promptsByKind.find(
       (x) => x.kind === "implementation" && !x.name.startsWith("repair-"),
     )!.prompt;
@@ -1051,39 +924,14 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
     );
     expect(repairPrompts[0].prompt).toContain("Initial edit to src/a.ts");
 
-    // Review R1 received VALID LOCATOR for unchanged.ts + IMPLEMENTER-OBS for a.ts.
-    const reviewPrompts = promptsByKind.filter((x) => x.kind === "review");
-    expect(reviewPrompts[0].prompt).toContain("VALID LOCATOR (same blob)");
-    expect(reviewPrompts[0].prompt).toContain("src/unchanged.ts");
-    expect(reviewPrompts[0].prompt).toContain("IMPLEMENTER-OBS");
-
-    // ReviewRepair received owner context + review counterexample evidence.
-    expect(repairPrompts[1].prompt).toContain(
-      "Implementation owner work context",
-    );
-    expect(repairPrompts[1].prompt).toContain(
-      "src/a.ts exports 1 instead of 2",
-    );
-
-    expect(repairPrompts[1].prompt).toContain(
-      "Source AC-1\n- F01/wrong-value [this review; first ",
-    );
-    expect(repairPrompts[1].prompt).toContain("Close: src/a.ts must export 2");
-    expect(repairPrompts[1].prompt).toContain("do not authorize commands");
-    expect(repairPrompts[0].prompt).not.toContain(
-      "Open review cases by acceptance source",
-    );
-
-    // Review R2 still sees VALID LOCATOR for unchanged.ts while changed a.ts is flagged RECHECK REQUIRED!
-    expect(reviewPrompts[1].prompt).toContain("VALID LOCATOR (same blob)");
-    expect(reviewPrompts[1].prompt).toContain("RECHECK REQUIRED");
-
+    expect(repairPrompts[0].prompt).toContain("VALID LOCATOR");
+    expect(repairPrompts[0].prompt).toContain("IMPLEMENTER-OBS");
     // Private evidence.json and owner-context.json were persisted.
     const persistedEvidence = JSON.parse(
       records.get(stack.store.path(runId, "evidence.json"))!,
     ) as { version: number; entries: unknown[] };
     expect(persistedEvidence.version).toBe(1);
-    expect(persistedEvidence.entries.length).toBeGreaterThanOrEqual(4);
+    expect(persistedEvidence.entries.length).toBeGreaterThanOrEqual(3);
 
     const persistedOwner = JSON.parse(
       records.get(stack.store.path(runId, "owner-context.json"))!,
@@ -1091,15 +939,14 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
     expect(persistedOwner.entries.map((e) => e.summary)).toEqual([
       "Initial edit to src/a.ts",
       "Fixed TS2322 type error in src/a.ts",
-      "Fixed review blocker to return 2",
     ]);
   });
 
   it("instructs diagnosis to coalesce sequential recovery work into one owner and preserves multiple repair entries in owner-context", () => {
-    expect(recoveryInstructions(true)).toContain(
+    expect(recoveryInstructions()).toContain(
       "All items in work run sequentially",
     );
-    expect(recoveryInstructions(true)).toContain(
+    expect(recoveryInstructions()).toContain(
       "Default to ONE cohesive work item",
     );
     expect(
@@ -1131,7 +978,7 @@ describe("end-to-end producer -> consumer evidence handoff and localized heavy t
       files: ["src/a.ts"],
       stepId: "feat-1-1",
     });
-    // Named Stage 3 task updates in place on continuation.
+    // Named assignment updates in place on continuation.
     stack.store.recordOwnerWork(live, {
       taskId: "feat-1",
       title: "Feature",

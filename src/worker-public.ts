@@ -283,6 +283,12 @@ export const PLAN_OUTCOME_INPUT = {
   required: ["result", "conditions"],
   properties: {
     result: { type: "string" },
+    kind: {
+      type: "string",
+      enum: ["behavior", "preserve", "command"],
+      description:
+        "Override the default acceptance kind for this result. command only for document/build results.",
+    },
     conditions: { type: "array", items: { type: "string" } },
     forQuestions: {
       type: "array",
@@ -476,7 +482,8 @@ export function decodePublicError(v: unknown): PublicError {
 }
 
 export type TaskKind = "code" | "research" | "diagnosis";
-export type Purpose = "research" | "plan" | "diagnosis" | "review" | "edit";
+const workerPurposes = ["research", "plan", "diagnosis", "edit"] as const;
+export type Purpose = (typeof workerPurposes)[number];
 export type ExecutionOutcome =
   | "completed"
   | "failed"
@@ -712,7 +719,8 @@ export function tag(v: unknown, key = "kind"): string {
 
 export interface Assignment {
   id: string;
-  purpose: Purpose;
+  /** A historical graph can name a review; a worker request cannot. */
+  purpose: Purpose | "review";
   instructions: string;
   expectedOutput: string;
   role: RoleSelection;
@@ -770,13 +778,7 @@ export function decodeGraph(v: unknown): Graph {
         ]);
         return {
           id: assignmentId(a.id),
-          purpose: oneOf(a.purpose, [
-            "research",
-            "plan",
-            "diagnosis",
-            "review",
-            "edit",
-          ]),
+          purpose: oneOf(a.purpose, [...workerPurposes, "review"] as const),
           instructions: text(a.instructions, LIMITS.instructionsBytes, true),
           expectedOutput: text(
             a.expectedOutput,
@@ -818,7 +820,10 @@ export function decodeGraph(v: unknown): Graph {
   for (const a of graph.assignments) {
     if (graph.taskKind !== "code" && a.purpose === "edit")
       throw new ContractError("forbidden");
-    if (a.role.role !== roleForPurpose(a.purpose))
+    if (
+      a.role.role !==
+      (a.purpose === "review" ? "design-explorer" : roleForPurpose(a.purpose))
+    )
       throw new ContractError("forbidden");
     visit(a);
   }
@@ -1320,7 +1325,6 @@ export interface WorkerPublicRequest {
     root: string;
     base: string;
     candidate: string;
-    deltaBase?: string;
     /** Where the delivery started, when its target branch moved since:
      * `frontierBase..base` is what the branch gained. */
     frontierBase?: string;
@@ -1369,13 +1373,7 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     runId: decodeId(o.runId),
     childRunId: decodeId(o.childRunId),
     assignmentId: assignmentId(o.assignmentId),
-    purpose: oneOf(o.purpose, [
-      "research",
-      "plan",
-      "diagnosis",
-      "review",
-      "edit",
-    ]),
+    purpose: oneOf(o.purpose, workerPurposes),
     model: decodeModelSelection(o.model),
     role: role(o.role),
     context: text(o.context, 32768),
@@ -1409,36 +1407,32 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     });
   }
   if (o.changes !== undefined) {
-    const hasDelta = hasOwnKey(o.changes, "deltaBase");
     const hasFrontier = hasOwnKey(o.changes, "frontierBase");
     const c = closed(o.changes, [
       "root",
       "base",
       "candidate",
-      ...(hasDelta ? ["deltaBase"] : []),
       ...(hasFrontier ? ["frontierBase"] : []),
     ]);
     const root = text(c.root, 4096, true);
     if (
-      (result.purpose !== "review" &&
-        !(
-          result.purpose === "edit" && result.assignmentId === "quality-cleanup"
-        )) ||
+      !(
+        result.purpose === "edit" && result.assignmentId === "quality-cleanup"
+      ) ||
       !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(root) ||
       root.includes("\0")
     )
-      throw new Error("Invalid review binding");
+      throw new Error("Invalid quality cleanup binding");
     const oid = (value: unknown): string => {
       const s = text(value, 64, true);
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(s))
-        throw new Error("Invalid review object");
+        throw new Error("Invalid fixed Git object");
       return s;
     };
     result.changes = {
       root,
       base: oid(c.base),
       candidate: oid(c.candidate),
-      ...(hasDelta ? { deltaBase: oid(c.deltaBase) } : {}),
       ...(hasFrontier ? { frontierBase: oid(c.frontierBase) } : {}),
     };
   }

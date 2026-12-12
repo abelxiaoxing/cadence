@@ -20,10 +20,7 @@ import {
 } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { RUN_TEMP_DIRECTORY } from "../src/service/run-environment.ts";
-import {
-  reviewVerdict,
-  WorkflowTranscript,
-} from "../src/service/workflow-report.ts";
+import { WorkflowTranscript } from "../src/service/workflow-report.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
@@ -110,6 +107,7 @@ it.each([
             JSON.stringify({
               required: [null, "a"].map((task) => ({
                 task,
+                runner: "node",
                 file: "a.test.ts",
                 name: "a works",
                 expectation: "a works",
@@ -374,16 +372,12 @@ it("admission rolls back when the owner refuses to track the conversation", asyn
 it.each([
   ["implementation", false, "short"],
   ["diagnosis", false, "short"],
-  ["review", false, "short"],
   ["implementation", true, "short"],
   ["diagnosis", true, "short"],
-  ["review", true, "short"],
   ["implementation", true, "shared"],
   ["diagnosis", true, "shared"],
-  ["review", true, "shared"],
   ["implementation", true, "separate"],
   ["diagnosis", true, "separate"],
-  ["review", true, "separate"],
 ] as const)(
   "%s preserves completion boundaries independently of diagnostic truncation (full agreement: %s, temporary path: %s)",
   async (kind, fullAgreement, temporaryPath) => {
@@ -419,9 +413,7 @@ it.each([
       .mockReturnValue(
         kind === "diagnosis"
           ? "Decision submitted; nothing else to add."
-          : kind === "review"
-            ? `{"approved":true}\n${"Context ".repeat(3000)}\n{"approved":false,"blockingIssues":["missing requirement"]}`
-            : undefined,
+          : undefined,
       );
     // The capture parser has separate event-stream tests. This isolates the
     // owner projection when its complete submission survives a missing final
@@ -574,7 +566,7 @@ it.each([
       };
     });
     try {
-      const { result, step } = await runner.worker(
+      const { result } = await runner.worker(
         live as unknown as Live,
         executionRoot,
         "assignment",
@@ -609,13 +601,9 @@ it.each([
           "Do not delegate, restart the workflow, mutate Git",
         );
       }
-      if (kind === "review") {
-        expect(reviewVerdict(result.text)).toBeNull();
-        expect(step.status).toBe("failed");
-      } else
-        expect(JSON.parse(result.text)).toEqual(
-          kind === "diagnosis" ? diagnosis : report,
-        );
+      expect(JSON.parse(result.text)).toEqual(
+        kind === "diagnosis" ? diagnosis : report,
+      );
       expect(result.truncated).toBe(true);
     } finally {
       captured.mockRestore();
@@ -899,7 +887,7 @@ it("worker finally closes early failures without persisting running+settledAt an
   }
 });
 
-it("worker surfaces live model-retry status on step.text, preserves retry reason on cancel, and caps Stage 1 research knowledge to 12 KiB", async () => {
+it("worker surfaces live model-retry status on step.text, preserves retry reason on cancel, and caps initial research knowledge to 12 KiB", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "worker-retry-vis-"));
   mkdirSync(join(cwd, "docs"), { recursive: true });
   for (let i = 0; i < 8; i++)

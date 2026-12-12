@@ -463,7 +463,6 @@ it("projectKnowledge injects named source files, curation avoids shell checks, a
     idle: [],
     lessons: "",
     history: "",
-    deviations: "",
   });
   expect(curation).toContain("no shell tool");
   expect(curation).not.toContain(
@@ -601,12 +600,15 @@ it("waitForRegistry tolerates a brief transient empty lock, PublicError detail r
         catalogId: randomUUID(),
       },
       plan: {
-        version: 5,
         goal: "Refresh provenance",
         design: "Design",
         decisions: "Decisions",
         acceptance: "Acceptance",
-        tasks: [],
+        assumptions: "",
+        policy: { installs: false },
+        areas: [],
+        documents: [],
+        investigations: [],
         setup: [],
         baselineChecks: [],
         checks: [{ name: "verify", command: "bun run verify" }],

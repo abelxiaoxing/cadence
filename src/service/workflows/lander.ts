@@ -1,15 +1,10 @@
-/** Stage 7 per-branch landing queue orchestration, batch group landing, ref/fast-forward move, settlement, and task-branch fallback. */
+/** per-branch landing queue orchestration, batch group landing, ref/fast-forward move, settlement, and task-branch fallback. */
 
 import { setTimeout as delay } from "node:timers/promises";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
-import type {
-  WorkflowPlan,
-  WorkflowProposal,
-  WorkflowRun,
-  WorkflowStep,
-} from "../contracts/workflow.ts";
+import type { WorkflowPlan, WorkflowProposal } from "../contracts/workflow.ts";
 import { AcceptanceInputError } from "../workflow-acceptance.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { acceptanceRecord } from "../workflow-delivery.ts";
@@ -19,7 +14,6 @@ import {
   type Unmerged,
 } from "../workflow-derived.ts";
 import {
-  assertCandidate,
   assertRepository,
   assertWorkflowScope,
   committedPaths,
@@ -27,7 +21,6 @@ import {
   gitRun,
   gitText,
   overlapping,
-  sourceIdentityAsync,
   WorkflowRefusal,
   worktreeResidue,
 } from "../workflow-git.ts";
@@ -38,15 +31,14 @@ import {
   planLanding,
   uncommitted,
 } from "../workflow-landing.ts";
-import { assertAcceptanceSteps, assertBaseline } from "./acceptance.ts";
+import { assertBaseline } from "./acceptance.ts";
 import type { WorkflowCarryOver } from "./carryover.ts";
-import type { WorkflowKnowledge } from "./knowledge.ts";
+
 import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   describeError,
-  type ExecutableCheck,
   gone,
   LANDING_WAIT,
   type LandingOutcome,
@@ -66,14 +58,12 @@ import {
   WorkflowFailure,
 } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
-
 export class WorkflowLander {
   constructor(
     private readonly store: WorkflowStore,
     private readonly runner: WorkflowRunner,
     private readonly merge: WorkflowMerge,
     private readonly verifier: WorkflowVerifier,
-    private readonly knowledge: WorkflowKnowledge,
     private readonly carryOver: WorkflowCarryOver,
   ) {}
 
@@ -99,7 +89,7 @@ export class WorkflowLander {
       try {
         live.run.phase = "integrating";
         this.store.save(live);
-        // Observe the target before spending builds, checks or reviews: a
+        // Observe the target before spending builds, checks : a
         // branch that is gone fails over at once, and one mid-rebase/merge
         // waits without burning a full batch verification on every tick.
         const target = await observeTarget(this.store.cwd, branch);
@@ -124,17 +114,7 @@ export class WorkflowLander {
                 (head !== null && head !== delivery.candidateBase()))
             )
               await this.verifier.settleAttempt(live, "target absorption", () =>
-                this.verifier.verificationRound(
-                  live,
-                  integration,
-                  p,
-                  true,
-                  [],
-                  {},
-                  {
-                    previous: "",
-                  },
-                ),
+                this.verifier.verificationRound(live, integration, p),
               );
           } catch (error) {
             if (!(error instanceof AttemptFailure)) throw error;
@@ -144,9 +124,7 @@ export class WorkflowLander {
               live,
               integration,
               p,
-              true,
-              [],
-              {},
+              undefined,
               error,
             );
             continue;
@@ -276,7 +254,7 @@ export class WorkflowLander {
         plan.build ?? [],
       ]);
     };
-    // The identity the group's one verification and review run under: this
+    // The identity the group's one verification run under: this
     // run's locked model and runtime. A follower locked onto another would
     // be checked and judged as something it is not.
     const identity = (offerLive: Live) =>
@@ -285,9 +263,7 @@ export class WorkflowLander {
         offerLive.run.roleModels ?? {},
         offerLive.runtime ?? null,
       ]);
-    const waives = (run: WorkflowRun) =>
-      (run.deviations ?? []).some((d) => d.waives.length);
-    if (!live.landing.turn || waives(live.run)) return [];
+    if (!live.landing.turn || live.run.deviations?.length) return [];
     const mine = environment(live, p.plan);
     const myIdentity = identity(live);
     const ready: Offer[] = [];
@@ -298,12 +274,8 @@ export class WorkflowLander {
         view.acceptance.candidate !== view.candidate ||
         offer.live.landing.merging ||
         offer.live.abort.signal.aborted ||
-        // A follower gets only a clipped group brief. Its exact selected
-        // terms must reach the reviewer in full via its own plan context.
-        offer.proposal.plan.version !== p.plan.version ||
-        (p.plan.version !== 6 && offer.proposal.plan.outcomes?.length) ||
-        (p.plan.version === 6 && !offer.live.routing.acceptance) ||
-        waives(offer.live.run) ||
+        !offer.live.routing.acceptance ||
+        offer.live.run.deviations?.length ||
         environment(offer.live, offer.proposal.plan) !== mine ||
         identity(offer.live) !== myIdentity
       )
@@ -316,7 +288,7 @@ export class WorkflowLander {
   /** Lands this run's candidate together with those waiting behind it that
    * are ready too. Each is replayed onto the one before it in this run's
    * worktree, rebuilt and sealed as a commit of its own; the last of them is
-   * then checked and reviewed once, for all. If that fails, half as many are
+   * then checked once, for all. If that fails, half as many are
    * tried (their commits are there already), down to this run alone, which
    * goes its ordinary way, repairs included. A follower Git cannot place
    * cleanly, or that does not build, stays in the queue with everyone behind
@@ -423,8 +395,8 @@ export class WorkflowLander {
    * run's worktree: its sealed commit without what the builds derive is
    * picked there, the builds run, and the result is committed under the
    * follower's goal. Null, with the worktree cleanly back on that last commit,
-   * when Git cannot place it cleanly, when it needs its own rule/frontier
-   * review, when it does not build, or when nothing of it is left to commit. */
+   * when Git cannot place it cleanly, its base needs separate verification,
+   * it does not build, or nothing of it is left to commit. */
   private async takeAlong(
     live: Live,
     cwd: string,
@@ -443,12 +415,8 @@ export class WorkflowLander {
     const offerOrigin = theirs.view.binding.target.head;
     const isRule = (path: string) =>
       path === "AGENTS.md" || path.endsWith("/AGENTS.md");
-    // Scheme A: if rules changed since this follower was sealed (and the
-    // leader does not already cover that rule range), or if an earlier member
-    // of this batch changed rules, or if this follower started on an older
-    // origin whose gained commits overlap its own source files (where the
-    // leader's `changes(scope:"frontier")` cannot represent it), leave this
-    // follower to take its own turn with full rule/frontier review.
+    // A follower with different project rules or overlapping changes from
+    // an older base must reconcile them in its own worktree.
     if (
       (await committedPaths(cwd, leaderBase, tip)).some(isRule) ||
       (parent !== leaderBase &&
@@ -561,8 +529,8 @@ export class WorkflowLander {
   }
 
   /** Verifies a group at its last commit, once for all its members (every
-   * member's checks in its own directory, each `(dir, command)` once; one
-   * review told what each member agreed to), and lands it. Nothing when that
+   * member's fixed cases and the union of distinct repository gates).
+   * Nothing lands when that
    * verification does not pass or dirties the worktree: the caller tries
    * fewer. */
   private async landGroup(
@@ -593,131 +561,19 @@ export class WorkflowLander {
     );
     this.store.save(live);
     try {
-      const commands = new Set<string>();
-      const checks: ExecutableCheck[] = members
-        .flatMap((member) => {
-          const cwdRelative = this.store.cwdRelative(member.live);
-          return member.proposal.plan.checks.map((check) => ({
-            ...check,
-            cwdRelative,
-          }));
-        })
-        .filter((check) => {
-          const key = canonicalJson([
-            check.cwdRelative ?? "",
-            check.command,
-            check.timeoutMs ?? null,
-            check.tier ?? "fast",
-          ]);
-          return !commands.has(key) && commands.add(key);
-        });
-      const plan = { ...p.plan, checks };
       const groupScope = [
         ...new Set(members.flatMap((member) => member.scope)),
       ];
-      const links = this.store.confirmedLinks(live, cwd);
-      const observed: WorkflowStep[] = [],
-        waived = new Set<string>();
-      let review: WorkflowStep | undefined;
-      let expectedGates = checks.length;
-      const required = new Map<string, WorkflowStep[]>();
-      const proofs = new Map<
-        string,
-        ReturnType<typeof assertAcceptanceSteps>
-      >();
+      let verified: Awaited<ReturnType<WorkflowVerifier["verifyCandidate"]>>;
       try {
-        const beforeSource = await sourceIdentityAsync(
-          cwd,
-          groupScope,
-          live.abort.signal,
-        );
-        const siblings = await this.merge.siblingChecks(
+        verified = await this.verifier.verifyCandidate(
           live,
           cwd,
-          { ...p, plan },
+          p,
           tip,
-          members,
-        );
-        expectedGates += siblings.length;
-        if (p.plan.version === 6) {
-          for (const member of members) {
-            required.set(
-              member.live.run.id,
-              await this.verifier.requiredChecks(
-                live,
-                cwd,
-                member.proposal,
-                "final",
-                tip,
-                member.live,
-              ),
-            );
-          }
-        }
-        if (
-          (await this.runner.checks(live, cwd, plan, false, observed, waived, {
-            checks,
-            extra: siblings,
-          })) !== "passed"
-        ) {
-          await restoreTip();
-          return;
-        }
-        await this.runner.unchangedHead(cwd, tip);
-        await assertCandidate(cwd, tip, links);
-        const checkedSource = await sourceIdentityAsync(
-          cwd,
           groupScope,
-          live.abort.signal,
+          { group: members },
         );
-        if (beforeSource !== checkedSource)
-          throw new AttemptFailure(
-            "Group checks changed approved source files.",
-            observed.map((s) => s.id),
-          );
-        if (members.some((member) => member.live.knowledge.managed)) {
-          const groupChanged = await committedPaths(
-            cwd,
-            members[0].parent,
-            tip,
-          );
-          this.knowledge.assertKnowledge(cwd, groupChanged, observed, false);
-        }
-        if (p.plan.version === 6) {
-          for (const member of members) {
-            assertBaseline(this.store, member.live, cwd, member.proposal);
-            proofs.set(
-              member.live.run.id,
-              assertAcceptanceSteps(
-                live,
-                member.live,
-                tip,
-                [...required.get(member.live.run.id)!, ...observed],
-                expectedGates,
-              ),
-            );
-          }
-        }
-        // In full: what was reviewed before was this run's delivery alone.
-        if (p.plan.version !== 6) {
-          live.verification.lastReviewedCandidate = undefined;
-          const reviewed = await this.verifier.review(live, cwd, p, observed);
-          await this.runner.unchangedHead(cwd, tip);
-          await assertCandidate(cwd, tip, links);
-          if (
-            checkedSource !==
-            (await sourceIdentityAsync(cwd, groupScope, live.abort.signal))
-          )
-            throw new WorkflowRefusal(
-              "stale",
-              "Approved files changed during readonly review.",
-            );
-          if (reviewed.verdict !== "approved") {
-            await restoreTip();
-            return;
-          }
-          review = reviewed.step;
-        }
       } catch (error) {
         this.store.assertRunning(live);
         if (
@@ -727,10 +583,7 @@ export class WorkflowLander {
           throw error;
         const recoverable =
           error instanceof AttemptFailure ||
-          error instanceof AcceptanceInputError ||
-          (p.plan.version !== 6 &&
-            (error instanceof WorkflowFailure ||
-              error instanceof WorkflowRefusal));
+          error instanceof AcceptanceInputError;
         if (!recoverable) throw error;
         await restoreTip();
         return;
@@ -741,10 +594,8 @@ export class WorkflowLander {
           (await gitText(cwd, ["rev-parse", `${commit}^{tree}`])).trim(),
           member.proposal.digest,
           member.live.execution,
-          [...(required.get(member.live.run.id) ?? []), ...observed],
-          review ?? proofs.get(member.live.run.id)!,
-          expectedGates + (member.live.routing.acceptance?.probes.length ?? 0),
-          waived,
+          verified.steps,
+          verified.proofs.get(member.live.run.id)!,
           { run: live.run.id, tip },
         );
       for (const member of members)
@@ -804,7 +655,7 @@ export class WorkflowLander {
   }
 
   /** Nothing could be put on the target branch. The last candidate that
-   * passed its checks and review is the delivery all the same: the task
+   * passed its required cases and checks is still delivered: the task
    * branch is moved to it and the run completes, saying first that it was not
    * merged, and why. Only a settled failure leads here; a cancellation, or an
    * operation whose outcome is not known, is reported as what it is. */
@@ -888,7 +739,7 @@ export class WorkflowLander {
             live.execution,
             scope,
           );
-          if (p.plan.version === 6) {
+          {
             const members = live.landing.together?.members ?? [
               { live, proposal: p },
             ];
@@ -903,7 +754,8 @@ export class WorkflowLander {
                 live.landing.together?.records.get(member.live.run.id) ??
                 delivery.view.acceptance;
               if (
-                record?.version !== 6 ||
+                !record?.baseline ||
+                record.caseCount === undefined ||
                 record.baseline !== member.live.routing.acceptance?.digest
               )
                 throw new ContractError("stale");
@@ -1207,17 +1059,17 @@ export class WorkflowLander {
         this.merge.landings.add(lane, {
           commit: member.commit,
           paths: sources(paths, member.proposal.plan.build ?? []),
-          checks: member.proposal.plan.checks,
-          cwdRelative: this.store.cwdRelative(member.live),
+          member: { live: member.live, proposal: member.proposal },
         });
       }
-    else
+    else {
+      if (!live.proposal) throw new ContractError("stale");
       this.merge.landings.add(lane, {
         commit: candidate,
-        paths: sources(changed, live.proposal?.plan.build ?? []),
-        checks: live.proposal?.plan.checks ?? [],
-        cwdRelative: this.store.cwdRelative(live),
+        paths: sources(changed, live.proposal.plan.build ?? []),
+        member: { live, proposal: live.proposal },
       });
+    }
     this.merge.retainLandings(lane);
     // Propagate the final sync record (e.g. mode:"wip" + backup ref + fused
     // files) and move each follower's task branch now that the landing settled.

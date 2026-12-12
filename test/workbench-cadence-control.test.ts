@@ -535,7 +535,7 @@ it("a coordinator cannot change a run model or save workflow defaults through it
   for (const name of ["workflow-role-change", "workflow-role-save"])
     await expect(
       f.tool(turn, name, {
-        role: "review",
+        role: "implementation",
         runId: randomUUID(),
         confirmed: true,
         choice: null,
@@ -1516,6 +1516,87 @@ it("a turn that reaches the coordinator carries the project's route table; leavi
   expect(f.context(left)).toBe("");
 });
 
+it("composes settled option outcomes without another Send, never treating edits or custom answers as consent", async () => {
+  const f = fixture(),
+    id = randomUUID(),
+    start = f.send(id, "enter");
+  const questions = designQuestionsFixture.map((q) => ({
+    ...q,
+    options: q.options.map((o) => ({
+      ...o,
+      outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
+    })),
+  }));
+  expect(
+    await f.tool(start, "cadence_design", { questions, agreement: plan() }),
+  ).toMatchObject({ designId: expect.any(String) });
+  await f.settle(start);
+  const read = () => f.cw.records.state(id);
+  const edit = (
+    answers: NonNullable<ReturnType<typeof read>["design"]>["answers"],
+  ) =>
+    f.cw.editDesign(
+      {
+        kind: "cadence-design-edit",
+        commandId: randomUUID(),
+        conversationId: id,
+        revision: read().revision,
+        designId: read().design!.id,
+        answers,
+      },
+      caller,
+    );
+  edit([
+    { question: "surface", option: "everywhere" },
+    { question: "motion", option: "quiet" },
+  ]);
+  expect(read().proposal).toBeNull();
+  edit([
+    { question: "surface", option: "frames" },
+    { question: "motion", option: "quiet" },
+  ]);
+  const ready = read();
+  expect(ready.designSubmission).toMatchObject({
+    status: "ready",
+    commandId: start,
+    designRevision: ready.design?.revision,
+  });
+  expect(ready.proposal?.plan.outcomes?.map((o) => o.result)).toEqual([
+    "Apply Frames",
+    "Apply Quiet",
+  ]);
+  const binding = {
+    conversationId: id,
+    revision: ready.revision,
+    proposalId: ready.proposal!.id,
+    digest: ready.proposal!.digest,
+  };
+  const grant = f.cw.approval(
+    { kind: "cadence-prepare", commandId: randomUUID(), ...binding },
+    caller,
+  );
+  if (grant.kind !== "cadence-grant") throw Error("grant");
+  edit([
+    { question: "surface", option: "frames" },
+    { question: "motion", other: "no animations" },
+  ]);
+  expect(read().proposal).toBeNull();
+  expect(read().design?.submitted).toBe(false);
+  expect(() =>
+    f.cw.approval(
+      {
+        kind: "cadence-approve",
+        commandId: randomUUID(),
+        ...binding,
+        grant: grant.grant,
+      },
+      caller,
+    ),
+  ).toThrow();
+  expect(f.turns.get(id)).toEqual([start]);
+  expect(f.runs.size).toBe(0);
+});
+
 it("a batch survives refresh, refuses stale edits and grants, and starts no work on submission", async () => {
   const prior = randomUUID(),
     afterCard = randomUUID(),
@@ -2395,7 +2476,7 @@ it("an oversized visible design stays complete and readable after a bounded subm
 });
 
 it("coordinator static instructions and worst-case dynamic context always fit worker wire bounds", () => {
-  // Slimmed V5 static policy stays well below 4KiB (and LIMITS.instructionsBytes 16KiB).
+  // Static policy stays well below 4KiB (and LIMITS.instructionsBytes 16KiB).
   expect(
     Buffer.byteLength(BROWSER_COORDINATOR_INSTRUCTIONS, "utf8"),
   ).toBeLessThanOrEqual(4 * 1024);
@@ -2478,7 +2559,7 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
   expect(runsPos).toBeGreaterThan(routePos);
   expect(designPos).toBeGreaterThan(runsPos);
   expect(proposalPos).toBeGreaterThan(designPos);
-  // Full V5 goal (>256B) is preserved rather than clipped to 256 bytes.
+  // Full agreement goal (>256B) is preserved rather than clipped to 256 bytes.
   expect(context).toContain("目".repeat(256));
   const request = decodeWorkerPublicRequest({
     protocol: 2,

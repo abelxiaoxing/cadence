@@ -106,33 +106,20 @@ export function acceptanceRecord(
   digest: string,
   execution: ExecutionContext,
   checks: WorkflowStep[],
-  review: WorkflowStep | { baseline: string; caseCount: number },
-  expectedChecks: number,
-  /** Check steps a recorded deviation set aside: they ran and settled as failed. */
-  waived: ReadonlySet<string> = new Set(),
+  proof: { baseline: string; caseCount: number },
   /** The run and commit a group of deliveries was verified in, for a member. */
   group?: AcceptanceRecord["group"],
 ): AcceptanceRecord {
   if (
-    checks.length !== expectedChecks ||
     !checks.length ||
     new Set(checks.map((s) => s.id)).size !== checks.length ||
-    checks.some((s) =>
-      s.kind !== "check" || waived.has(s.id)
-        ? s.kind !== "check" || s.status !== "failed"
-        : s.status !== "completed" || s.exitCode !== 0,
+    checks.some(
+      (s) => s.kind !== "check" || s.status !== "completed" || s.exitCode !== 0,
     ) ||
-    // Never a delivery whose every check was set aside.
-    checks.every((s) => waived.has(s.id)) ||
-    ("baseline" in review
-      ? waived.size > 0 ||
-        !Number.isInteger(review.caseCount) ||
-        review.caseCount < 0 ||
-        review.caseCount > checks.length ||
-        !/^[a-f0-9]{64}$/u.test(review.baseline)
-      : review.kind !== "review" ||
-        review.status !== "completed" ||
-        review.exitCode !== 0)
+    !Number.isInteger(proof.caseCount) ||
+    proof.caseCount < 0 ||
+    proof.caseCount > 32 ||
+    !/^[a-f0-9]{64}$/u.test(proof.baseline)
   )
     throw new ContractError("stale");
   return {
@@ -141,12 +128,8 @@ export function acceptanceRecord(
     planDigest: digest,
     contextDigest: hash(canonicalJson(execution)),
     checks: checks.map((s) => s.id),
-    ...("baseline" in review
-      ? { version: 6 as const, ...review }
-      : { review: review.id }),
-    ...(waived.size
-      ? { waived: checks.filter((s) => waived.has(s.id)).map((s) => s.id) }
-      : {}),
+    baseline: proof.baseline,
+    caseCount: proof.caseCount,
     ...(group ? { group } : {}),
   };
 }

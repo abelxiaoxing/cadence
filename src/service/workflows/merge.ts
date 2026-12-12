@@ -12,7 +12,6 @@ import { diagnosticText } from "../../verification-diagnostics.ts";
 import { readBounded, safeDirectory } from "../../workspace.ts";
 import { ContractError } from "../contracts/core.ts";
 import {
-  clipUnits,
   type WorkflowProposal,
   type WorkflowRun,
   workflowCovers,
@@ -41,7 +40,6 @@ import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
   CONFLICT_BYTES,
-  type ExecutableCheck,
   type GitCommand,
   type Landed,
   type Live,
@@ -149,13 +147,13 @@ export class WorkflowMerge {
    * they establish has to hold for the merged candidate as well. For a group
    * each member is asked about with its own baseline and its own changes. A
    * command the candidate's checks already run is not run twice. */
-  async siblingChecks(
+  async overlappingDeliveries(
     live: Live,
     cwd: string,
     p: WorkflowProposal,
     candidate: string,
     members?: readonly Member[],
-  ): Promise<ExecutableCheck[]> {
+  ): Promise<Landed[]> {
     const delivery = live.delivery;
     if (!delivery) return [];
     const base = delivery.candidateBase();
@@ -170,16 +168,8 @@ export class WorkflowMerge {
           to: member.commit,
         }))
       : [{ mark: live.landing.landed, from: base, to: candidate }];
-    const checkKey = (cwdRelative: string, command: string) =>
-      `${cwdRelative}\0${command}`;
-    const defaultCwd = this.store.cwdRelative(live);
-    const commands = new Set(
-      (p.plan.checks as readonly ExecutableCheck[]).map((c) =>
-        checkKey(c.cwdRelative ?? defaultCwd, c.command),
-      ),
-    );
     const within = new Map<string, boolean>();
-    const extra: ExecutableCheck[] = [];
+    const extra = new Map<string, Landed>();
     for (const side of sides) {
       const landed =
         side.mark === undefined ? [] : this.landings.since(lane, side.mark);
@@ -204,55 +194,10 @@ export class WorkflowMerge {
             ).code === 0,
           );
         if (!within.get(sibling.commit)) continue;
-        for (const c of sibling.checks) {
-          const key = checkKey(sibling.cwdRelative, c.command);
-          if (commands.has(key)) continue;
-          commands.add(key);
-          const { target: _target, ...check } = c;
-          extra.push({
-            ...check,
-            name: `landed meanwhile: ${c.name}`,
-            cwdRelative: sibling.cwdRelative,
-          });
-        }
+        extra.set(sibling.commit, sibling);
       }
     }
-    return extra;
-  }
-
-  /** What the review of a group is told: who its members are and what each
-   * of them agreed to (goal, design, decisions, assumptions, acceptance, deviations). */
-  togetherBrief(live: Live): string {
-    const members = live.landing.together?.members;
-    if (!members) return "";
-    return `\n${diagnosticText(
-      `This candidate is ${members.length} deliveries landing together, one commit each, in this order. Each has an approved agreement of its own, and each has to hold in the last commit:\n${members
-        .map((member, at) => {
-          const plan = member.proposal.plan;
-          const deviations = member.live.run.deviations ?? [];
-          const lines = [
-            `${at + 1}. commit ${member.commit} — goal: ${clipUnits(plan.goal, 400)}`,
-            plan.design ? `   design: ${clipUnits(plan.design, 500)}` : "",
-            plan.decisions
-              ? `   decisions: ${clipUnits(plan.decisions, 500)}`
-              : "",
-            plan.assumptions
-              ? `   assumptions: ${clipUnits(plan.assumptions, 400)}`
-              : "",
-            `   acceptance: ${clipUnits(plan.acceptance, 900)}`,
-            deviations.length
-              ? `   deviations: ${deviations.map((d) => `${clipUnits(d.item, 200)} -> ${clipUnits(d.delivered, 200)} (${clipUnits(d.reason, 200)})`).join("; ")}`
-              : "",
-            `   files: ${pathList(member.scope)}`,
-          ];
-          return lines.filter(Boolean).join("\n");
-        })
-        .join(
-          "\n",
-        )}\nJudge every one of them against its own agreement; the full diff covers all of them. A blocking issue says which delivery it is about.`,
-      8192,
-      this.store.secrets(),
-    )}`;
+    return [...extra.values()];
   }
 
   /** Seal a single-parent delivery commit onto `parentOid`.
@@ -500,9 +445,7 @@ export class WorkflowMerge {
         to: frontier,
         paths: rules,
       };
-    // The diff base moved: a follow-up review must not span the commits the
-    // branch gained, and evidence taken on the old base is not this commit's.
-    live.verification.lastReviewedCandidate = undefined;
+    // Evidence taken on the old base cannot certify the replayed commit.
     live.verification.c0Checks = undefined;
     if (!unmerged.length) return;
     live.landing.merging = {

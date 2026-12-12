@@ -189,8 +189,8 @@ export interface ConversationControl {
       designId: string,
     ) => DesignBinding | undefined,
   ): Promise<void>;
-  /** Design submissions only: called after auth, native and every command
-   * state have settled. Tool drainage above is not completion evidence. */
+  /** Submitted designs and composable question batches only. Called after auth,
+   * native and every command state have settled. Tool drainage is not completion. */
   finishDesign?(outcome: DesignTurnOutcome): void;
 }
 /** A browser message's durable admission: what was sent, where from. A

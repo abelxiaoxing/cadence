@@ -9,7 +9,8 @@ History is evidence, not a second task manager or renewed execution consent.
   **Open subagent context** shows the retained transcript; **Read retained step result** reads the retained result rather than its clipped status preview.
 - A delivery's view lists the agreement's assignments with each one's state (queued, running, completed, failed), its steps, and its own worktree when it ran beside others.
   While assignments run side by side, the line in the conversation counts them by state instead of naming steps.
-- Version 6 records its fixed acceptance items, executed checks and verified candidate.
+- A delivery links fixed acceptance cases to approved outcomes, executed checks and the verified candidate.
+  One runner process may cover several named cases.
   Earlier deliveries could record a deviation when they could not meet an acceptance item or decision as written.
   The completed line then says "delivered with N deviations", and the view leads with each one: what could not be met, why, what was delivered instead and which declared checks it set aside.
   A check set aside this way ran and failed; it is labelled as set aside, never as passed.

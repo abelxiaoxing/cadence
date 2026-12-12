@@ -38,9 +38,8 @@ function scenario(parallel: boolean) {
     ],
   });
   const { engine, live, proposal } = f;
-  proposal.plan.version = 6;
+  proposal.plan.acceptanceKind = "behavior";
   proposal.plan.documents = ["manual.md"];
-  live.run.agreementVersion = 6;
   live.environment = new RunEnvironment(
     repo.state,
     repo.root,
@@ -251,7 +250,10 @@ it("checks parallel assignments on their fixed baseline and detects broken integ
   expect(events).toEqual(expect.arrayContaining(["a", "b", "diagnose"]));
   expect(
     f.live.run.steps.filter(
-      (s) => s.id.startsWith("Case: integrated sum") && s.status === "failed",
+      (s) =>
+        s.kind === "check" &&
+        s.text.includes("integrated sum") &&
+        s.status === "failed",
     ),
   ).toHaveLength(2);
   expect(f.view.acceptance).toBeNull();
@@ -263,9 +265,9 @@ it("lands only the verified cleanup and documentation on the actual release bran
   const { live } = f;
   await execute();
   expect(events.filter((id) => id === "quality-cleanup")).toHaveLength(1);
-  expect(f.reviewed).toEqual([]);
+  expect(live.run.steps.some((s) => s.kind === "review")).toBe(false);
   expect(f.view.acceptance).toMatchObject({
-    version: 6,
+    baseline: live.routing.acceptance?.digest,
     caseCount: 2,
     candidate: repo.git("rev-parse", "HEAD"),
   });
@@ -308,11 +310,9 @@ it.each([
       writeFileSync(join(repo.root, "a.txt"), "uncommitted prefix\n");
     }
     Object.assign(proposal.plan, {
-      version: 6,
       acceptanceKind: "command",
       documents: ["manual.md"],
     });
-    live.run.agreementVersion = 6;
     live.environment = new RunEnvironment(
       repo.state,
       repo.root,

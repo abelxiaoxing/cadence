@@ -4,18 +4,40 @@ import {
   ContractError,
   canonicalJson,
   closed,
+  decodeHash,
   decodeId,
   integer,
   list,
+  oneOf,
   text,
 } from "./core.ts";
-import { decodeSessionId } from "./models.ts";
-import { entries, fields, issue, words } from "./workflow.ts";
+import {
+  type ChoiceVersion,
+  decodeChoiceVersion,
+  decodeSessionId,
+} from "./models.ts";
+import {
+  type AcceptanceKind,
+  decodeWorkflowPlan,
+  entries,
+  fields,
+  isArchivedPlan,
+  issue,
+  readStoredPlan,
+  type WorkflowPlan,
+  words,
+  workflowPlanInput,
+} from "./workflow.ts";
 
 export interface DesignQuestion {
   id: string;
   question: string;
-  options: { id: string; label: string; cost: string }[];
+  options: {
+    id: string;
+    label: string;
+    cost: string;
+    outcome?: { result: string; conditions: string[]; kind?: AcceptanceKind };
+  }[];
   recommended: string;
   reason: string;
   acceptance: string;
@@ -42,6 +64,15 @@ export interface DesignDraft {
     command: string;
     user: string;
     inputs: string[];
+  };
+  /** Shared terms for choices whose effects can be composed without another turn. */
+  agreement?: WorkflowPlan;
+  /** Owner-only evidence of the completed, unmixed publishing turn. Never consent. */
+  prepared?: {
+    commandId: string;
+    model: ChoiceVersion;
+    leaf: string;
+    fileSeal: string;
   };
   questions: DesignQuestion[];
   answers: DesignAnswer[];
@@ -74,7 +105,21 @@ function designQuestions(
     if (seen.has(id)) return issue(`${path}.id`, "use a distinct question ID");
     const ids = new Set<string>();
     const options = entries(`${path}.options`, q.options, 6, (raw, path) => {
-      const o = fields(path, raw, ["id", "label", "cost"]);
+      const o = fields(path, raw, ["id", "label", "cost"], ["outcome"]);
+      const row =
+        o.outcome == null
+          ? undefined
+          : fields(
+              `${path}.outcome`,
+              o.outcome,
+              ["result", "conditions"],
+              ["kind"],
+            );
+      const line = (s: unknown, field: string) => {
+        const value = words(field, s, 1024, true);
+        if (/[\r\n]/u.test(value)) return issue(field, "use a single line");
+        return value;
+      };
       const id = key(o.id, `${path}.id`);
       if (ids.has(id)) return issue(`${path}.id`, "use a distinct option ID");
       ids.add(id);
@@ -82,6 +127,28 @@ function designQuestions(
         id,
         label: words(`${path}.label`, o.label, 1024, true),
         cost: words(`${path}.cost`, o.cost, 1024, true),
+        ...(row
+          ? {
+              outcome: {
+                result: line(row.result, `${path}.outcome.result`),
+                conditions: entries(
+                  `${path}.outcome.conditions`,
+                  row.conditions,
+                  16,
+                  line,
+                ),
+                ...(row.kind == null
+                  ? {}
+                  : {
+                      kind: oneOf(row.kind, [
+                        "behavior",
+                        "preserve",
+                        "command",
+                      ] as const),
+                    }),
+              },
+            }
+          : {}),
       };
     });
     if (options.length < 2)
@@ -187,6 +254,7 @@ export function decodeDesign(v: unknown): DesignDraft {
     "answers",
     "submitted",
     ...(hasAt ? ["at"] : []),
+    ...["agreement", "prepared"].filter((k) => Object.hasOwn(v ?? {}, k)),
     ...(Object.hasOwn(v ?? {}, "investigations") ? ["investigations"] : []),
     ...(Object.hasOwn(v ?? {}, "publication") ? ["publication"] : []),
     ...(Object.hasOwn(v ?? {}, "pendingPublication")
@@ -195,6 +263,12 @@ export function decodeDesign(v: unknown): DesignDraft {
   ]);
   const questions = designQuestions({ questions: o.questions }, "record");
   const submitted = bool(o.submitted);
+  const prepared =
+    o.prepared === undefined
+      ? undefined
+      : closed(o.prepared, ["commandId", "model", "leaf", "fileSeal"]);
+  if (prepared && (!o.agreement || !o.publication))
+    throw new ContractError("invalid");
   const answers = designAnswers(o.answers);
   if (
     canonicalJson(selectDesign(questions, answers, submitted)) !==
@@ -233,6 +307,19 @@ export function decodeDesign(v: unknown): DesignDraft {
   }
   return {
     id: decodeId(o.id),
+    ...(o.agreement === undefined
+      ? {}
+      : { agreement: readStoredPlan(o.agreement) }),
+    ...(prepared
+      ? {
+          prepared: {
+            commandId: decodeId(prepared.commandId),
+            model: decodeChoiceVersion(prepared.model),
+            leaf: entryId(prepared.leaf),
+            fileSeal: decodeHash(prepared.fileSeal),
+          },
+        }
+      : {}),
     ...(pendingPublication ? { pendingPublication } : {}),
     ...(publication ? { publication } : {}),
     revision: integer(o.revision, 1),
@@ -268,6 +355,7 @@ export function clearDesignInvestigations(d: DesignDraft): DesignDraft {
     investigations: _consumed,
     publication: _source,
     pendingPublication: _pending,
+    prepared: _prepared,
     ...draft
   } = d;
   return draft;
@@ -279,7 +367,19 @@ export function newDesign(
   at?: number,
   investigations?: readonly string[],
 ): DesignDraft {
-  const questions = designQuestions(input, "tool");
+  const batch = fields("design", input, ["questions"], ["agreement"]);
+  const questions = designQuestions({ questions: batch.questions }, "tool");
+  const agreement =
+    batch.agreement == null
+      ? undefined
+      : workflowPlanInput(batch.agreement, {
+          current: [...(investigations ?? [])],
+        });
+  if (agreement && questions.some((q) => q.options.some((o) => !o.outcome)))
+    issue(
+      "questions",
+      "provide each option.outcome for an agreement, or omit agreement for choices needing interpretation",
+    );
   const retained =
     previous?.answers.filter((a) => {
       const before = previous.questions.find((q) => q.id === a.question);
@@ -291,6 +391,7 @@ export function newDesign(
     revision: 1,
     ...(at === undefined ? {} : { at: integer(at, 0) }),
     ...designInvestigations([...new Set(investigations)]),
+    ...(agreement ? { agreement } : {}),
     questions,
     answers: selectDesign(questions, retained),
     submitted: false,
@@ -309,6 +410,27 @@ export function submittedChoices(d: DesignDraft): Map<string, string> {
       return [q.id, `${q.question} — ${answerText(q, a)}`];
     }),
   );
+}
+/** A partial or free-form choice can never infer a consequence or a grant. */
+export function selectedAgreement(d: DesignDraft): WorkflowPlan | undefined {
+  if (
+    !d.agreement ||
+    isArchivedPlan(d.agreement) ||
+    d.answers.length !==
+      d.questions.filter((q) => available(q, d.answers)).length
+  )
+    return;
+  const outcomes = [...(d.agreement.outcomes ?? [])];
+  const choices = submittedChoices(d);
+  for (const a of d.answers) {
+    if ("other" in a) return;
+    const choice = d.questions
+      .find((q) => q.id === a.question)
+      ?.options.find((o) => o.id === a.option)?.outcome;
+    if (!choice) return;
+    outcomes.push({ ...choice, choices: [choices.get(a.question)!] });
+  }
+  return decodeWorkflowPlan({ ...d.agreement, outcomes });
 }
 export function designSummary(d: DesignDraft) {
   return d.questions

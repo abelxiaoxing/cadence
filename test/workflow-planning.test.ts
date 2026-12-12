@@ -1,4 +1,4 @@
-/** V5 two-stage delivery (Stage 1 proposal + 3D managed links + Stage 2 route-planner)
+/** Delivery agreement, managed links and post-approval route planning
  * and deterministic planning gates with controlled worker ports. */
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -21,7 +21,7 @@ import { livePhases } from "./helpers/workflow-stack.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
-function v5Fixture(
+function planningFixture(
   options: {
     ignoreFile?: string;
     createNodeModules?: boolean;
@@ -109,7 +109,7 @@ function v5Fixture(
 it.skipIf(process.platform === "win32")(
   "names a malformed command before publishing without executing valid commands",
   () => {
-    const f = v5Fixture();
+    const f = planningFixture();
     try {
       const propose = (command: string) =>
         f.workflows.command(randomUUID(), f.epoch, {
@@ -133,8 +133,8 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("3D publishProposal auto-discovers ignored node_modules when links is omitted, disables on [], skips when installs=true, and binds into digest", () => {
-  const f = v5Fixture({
+it("publishProposal auto-discovers ignored node_modules when links is omitted, disables on [], skips when installs=true, and binds into digest", () => {
+  const f = planningFixture({
     ignoreFile: "node_modules/\nweb/node_modules/\n",
     createNodeModules: true,
     createWebNodeModules: true,
@@ -201,7 +201,7 @@ it("3D publishProposal auto-discovers ignored node_modules when links is omitted
 });
 
 it("an agreement that leaves build out is bound to the repository's own declaration; [] declares none, and a declaration that cannot be used is refused by name", () => {
-  const f = v5Fixture();
+  const f = planningFixture();
   try {
     const omitBuild = (): WorkflowPlan => {
       const p = plan();
@@ -307,8 +307,8 @@ it("an agreement that leaves build out is bound to the repository's own declarat
   }
 });
 
-it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, validates ignored and link gates, persists route.json and feeds assignments/review/learn", async () => {
-  const f = v5Fixture({
+it("planRoute corrects objections, checks ignored paths and links, and persists the route for implementation and cleanup", async () => {
+  const f = planningFixture({
     ignoreFile: "node_modules/\nignored/\n",
     createNodeModules: true,
   });
@@ -338,12 +338,11 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
       const id = randomUUID();
       const d = deliveryObservation(
         {
-          policy: "task-branch-v3",
           target: { ...proposal.delivery!.target, head: f.base },
         },
         join(f.c.stateHome, "worktrees"),
         id,
-        "v5-route",
+        "planned-route",
       );
       const run: WorkflowRun = {
         id,
@@ -469,7 +468,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
           const frozenOutput = JSON.parse(text);
           frozenOutput.required[0].inputs = [mutable];
           expect(await check!(JSON.stringify(frozenOutput), [])).toContain(
-            "required[0].inputs",
+            "required.inputs",
           );
         }
         const sharedCase = JSON.parse(text);
@@ -483,6 +482,10 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
         };
         sharedCase.tasks[0].writes.push("test/api.test.mjs");
         sharedCase.required[0].inputs = ["test/api.test.mjs"];
+        expect(await check!(JSON.stringify(sharedCase), [])).toContain(
+          "immutable",
+        );
+        sharedCase.tasks[0].writes.pop();
         expect(await check!(JSON.stringify(sharedCase), [])).toBeNull();
         expect(await check!(text, [])).toBeNull();
         // No side effect even on a valid preflight.
@@ -518,12 +521,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
     expect(phases).toContain("planning");
     expect(prompts[0]).toContain("src/core");
     expect(prompts[0]).toContain("node_modules");
-    expect(prompts[0]).toContain(
-      "Decompose assignments by independently verifiable user outcome",
-    );
-    expect(prompts[0]).toContain(
-      "chain only tasks sharing that file via after",
-    );
+    expect(prompts[0]).toContain("Approved IDs and baseline kinds");
     expect(workerSpy).toHaveBeenCalledTimes(1);
     expect(live1.routing.planned).toMatchObject({
       documents: ["README.md"],
@@ -677,7 +675,7 @@ it("Stage 2 planRoute invokes route-planner, retries InvalidRoute objections, va
 
 it("security hardening: auto-discovered links filter secret-bearing paths and decodeRoutePlan forbids .cadence/ writes and sanitizes readings", () => {
   const secret = "secret-workspace-token-99";
-  const f = v5Fixture({
+  const f = planningFixture({
     ignoreFile: "node_modules/\n**/node_modules/\n",
     createNodeModules: true,
     secrets: [secret],
@@ -739,9 +737,15 @@ it("security hardening: auto-discovered links filter secret-bearing paths and de
       ),
     ).toThrow(/JSON object/i);
 
-    // Secret literals inside reads[].reason & reviewReads[].reason of the
+    // Secret literals inside reads[].reason & supportingReads[].reason of the
     // submission are sanitized.
     const submitted = JSON.stringify({
+      required: [null, "core"].map((task) => ({
+        task,
+        check: "fixture",
+        inputs: [],
+        expectation: "passes",
+      })),
       tasks: [
         {
           id: "core",
@@ -757,7 +761,7 @@ it("security hardening: auto-discovered links filter secret-bearing paths and de
           ],
         },
       ],
-      reviewReads: [{ path: "AGENTS.md", reason: `Check ${secret}` }],
+      supportingReads: [{ path: "AGENTS.md", reason: `Check ${secret}` }],
     });
     const decoded = decodeRoutePlan(submitted, { secrets: [secret] });
     expect(JSON.stringify(decoded)).not.toContain(secret);

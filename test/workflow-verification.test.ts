@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
-import { ReviewLedger } from "../src/service/workflow-review-ledger.ts";
+import { runnerInputs } from "../src/service/workflow-acceptance.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { plan as currentPlan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
-// Historical reviewer-verdict regressions exercise the formerly admitted rules.
-const plan = () => ({ ...currentPlan(), version: 5 as const });
+const plan = currentPlan;
 const observation = vi.hoisted(() => ({
   value: "a".repeat(64),
   snapshotFiles: new Map<string, string | null>(),
@@ -25,21 +24,15 @@ it.each([
   "check-failed",
   "heavy-failed",
   "check-change",
-  "review-change",
+  "unchanged checkpoint",
+  "revised checkpoint",
 ])(
   "verification binds actual source and step identities: %s",
   async (scenario) => {
     observation.value = "a".repeat(64);
     const records: unknown[] = [];
-    const check = {
-      id: "check-id",
-      kind: "check",
-      status: ["check-failed", "heavy-failed"].includes(scenario)
-        ? "failed"
-        : "completed",
-    };
-    const review = { id: "review-id", kind: "review", status: "completed" };
     const live = {
+      environment: { forWorkspace: () => ({ TMPDIR: process.env.TMPDIR }) },
       abort: new AbortController(),
       ...livePhases(),
       run: {
@@ -66,141 +59,103 @@ it.each([
       records.push(value);
       return {} as never;
     };
-    verifier.runGate = async (_live, _cwd, _p, _stage, work) => work();
-    runner.checks = async (_live, _cwd, _plan, _baseline, observed) => {
-      live.run.steps.push(check as never);
-      observed?.push(check as never);
-      if (scenario === "check-change") observation.value = "c".repeat(64);
-      return scenario === "check-failed"
-        ? "fast-failed"
-        : scenario === "heavy-failed"
-          ? "heavy-failed"
-          : "passed";
-    };
-    const reviewSpy = vi.fn(async () => {
-      live.run.steps.push(review as never);
-      if (scenario === "review-change") observation.value = "c".repeat(64);
-      return { verdict: "approved" as const, step: review as never };
+    store.assertRunning = () => {};
+    store.cwdRelative = () => "";
+    store.executionCwd = () => "/fixture";
+    Object.assign(live, {
+      execution: { cwd: "/fixture" },
+      delivered: new Set(),
     });
-    verifier.review = reviewSpy;
-    if (scenario === "stable") {
-      await verifier.verifyAndRepair(live, "/candidate", proposal, false);
+    const probe = {
+      task: null,
+      check: "probe",
+      expectation: "expected",
+      inputs: [],
+    };
+    proposal.plan.checks.push({ name: "probe", command: "probe" });
+    live.routing.acceptance = {
+      digest: "d".repeat(64),
+      probes: [probe],
+      inputs: {},
+      runner: runnerInputs("/fixture", "", [], [probe]),
+    };
+    const launched: string[] = [];
+    runner.run = async (_l, _c, op) => {
+      if ("check" in op) launched.push(op.check.name);
+      const gate = "check" in op && op.check.name !== "probe";
+      if (gate && scenario === "check-change")
+        observation.value = "c".repeat(64);
+      const failed = gate && scenario.endsWith("failed");
+      return {
+        outcome: failed ? "failed" : "completed",
+        closed: true,
+        exitCode: failed ? 1 : 0,
+        signal: null,
+        durationMs: 1,
+        text: "",
+        output: "",
+        truncated: false,
+      };
+    };
+    if (scenario === "heavy-failed") proposal.plan.checks[0].tier = "heavy";
+    verifier.runGate = async (_live, _cwd, _p, _stage, work) => work();
+    if (scenario.endsWith("checkpoint")) {
+      proposal.plan.checks.push({
+        name: "full gate",
+        command: "full",
+        tier: "heavy",
+      });
+      await verifier.verifyBehavior(live, "/candidate", proposal);
+      expect(launched).toEqual(["probe", "outputs"]);
+      expect(live.run.verification).toBeUndefined();
+      const checkpoint = live.verification.c0Checks;
+      expect(checkpoint).toBeDefined();
+      if (scenario === "revised checkpoint") live.run.revision = 1;
+      await verifier.verifyAndRepair(live, "/candidate", proposal, checkpoint);
+      expect(launched).toEqual([
+        "probe",
+        "outputs",
+        ...(scenario === "revised checkpoint" ? ["probe", "outputs"] : []),
+        "full gate",
+      ]);
+      expect(live.run.verification?.steps).toHaveLength(3);
+    } else if (scenario === "stable") {
+      await verifier.verifyAndRepair(live, "/candidate", proposal);
       expect(live.run.verification).toMatchObject({
         source: "a".repeat(64),
-        steps: [check.id, review.id],
+        steps: live.run.steps.map((s) => s.id),
       });
-      expect(records[0]).toMatchObject({
+      expect(records.at(-1)).toMatchObject({
         agreement: proposal.digest,
         cwd: "/candidate",
         source: "a".repeat(64),
-        steps: [check.id, review.id],
+        steps: live.run.steps.map((s) => s.id),
       });
     } else {
-      const attempt = verifier.verifyAndRepair(
-        live,
-        "/candidate",
-        proposal,
-        false,
-      );
+      const attempt = verifier.verifyAndRepair(live, "/candidate", proposal);
       if (scenario === "check-failed")
         await expect(attempt).rejects.toThrow("Acceptance checks failed");
       else if (scenario === "heavy-failed")
         await expect(attempt).rejects.toThrow("Diagnose the heavy gate");
       else if (scenario === "check-change")
         await expect(attempt).rejects.toThrow("Checks changed");
-      else
-        await expect(attempt).rejects.toMatchObject({
-          code: "stale",
-          detail: expect.stringContaining("changed during readonly review"),
-        });
       expect(live.run.verification).toBeUndefined();
-      expect(records).toEqual([]);
-      if (scenario !== "review-change")
-        expect(reviewSpy).not.toHaveBeenCalled();
+      expect(records).not.toContainEqual(
+        expect.objectContaining({
+          steps: expect.any(Array),
+          caseCount: expect.any(Number),
+        }),
+      );
     }
   },
 );
 
-it("working-copy verification refuses an approval on a restored failing source digest after a real receipt elsewhere", async () => {
-  const ledger = new ReviewLedger();
-  const live = {
-    ...livePhases({ verification: { reviewLedger: ledger } }),
-    abort: new AbortController(),
-    run: { id: randomUUID(), epoch: randomUUID(), steps: [] },
-  } as unknown as Live;
-  const proposal = { digest: "b".repeat(64), plan: plan() } as WorkflowProposal;
-  const { store, runner, verifier } = createWorkflowStack({
-    cwd: "/fixture",
-    root: "/fixture",
-    o: { secrets: () => [] },
-  });
-  store.save = () => {};
-  store.keep = () => true;
-  const records: unknown[] = [];
-  store.write = (_path, value) => {
-    records.push(value);
-    return {} as never;
-  };
-  runner.checks = async () => "passed";
-  const failed = "a".repeat(64);
-  for (const [id, candidate] of [
-    ["a", failed],
-    ["b", "b".repeat(64)],
-  ]) {
-    ledger.recordReview({
-      candidate,
-      approved: false,
-      reviewStep: `r-${id}`,
-      blockers: [
-        {
-          id,
-          source: "AC-1",
-          family: id === "a" ? "new" : "F01",
-          evidence: `${id} fails`,
-          verify: `inspect ${id}`,
-          writes: [],
-        },
-      ],
-      verifiedCases:
-        id === "b" ? [{ ref: "F01/a", evidence: "a is fixed on b" }] : [],
-    });
-    ledger.markRepaired(["F01"]);
-  }
-  verifier.review = async () => ({
-    verdict: "approved",
-    step: { id: "review" } as never,
-    verifiedCases: [
-      {
-        ref: observation.value === failed ? "F01/b" : "F01/a",
-        evidence: "traced current behavior",
-      },
-    ],
-  });
-  const verify = () =>
-    verifier.verificationRound(
-      live,
-      "/fixture",
-      proposal,
-      false,
-      [],
-      {},
-      { previous: "" },
-    );
-  observation.value = failed;
-  await expect(verify()).rejects.toMatchObject({ escalateTo: "replan" });
-  expect(live.run.verification).toBeUndefined();
-  expect(records).toEqual([]);
-  observation.value = "c".repeat(64);
-  await verify();
-  expect(live.run.verification?.source).toBe(observation.value);
-});
-
-it("fail-fast runs fast checks before heavy checks, marks unstarted trailing checks not-run, and still runs waived checks", async () => {
+it("fail-fast runs fast checks before heavy checks, marks unstarted trailing checks not-run, without waivers", async () => {
   const ran: string[] = [];
   const p = plan();
   p.checks = [
     { name: "optical", command: "optical", tier: "heavy" },
-    { name: "waived-lint", command: "lint", tier: "fast" },
+    { name: "lint", command: "lint", tier: "fast" },
     { name: "unit", command: "unit", tier: "fast" },
   ];
   const live = {
@@ -210,15 +165,6 @@ it("fail-fast runs fast checks before heavy checks, marks unstarted trailing che
       id: randomUUID(),
       epoch: randomUUID(),
       steps: [] as unknown[],
-      deviations: [
-        {
-          revision: 1,
-          item: "lint",
-          reason: "waived",
-          delivered: "alt",
-          waives: ["waived-lint"],
-        },
-      ],
     },
   } as unknown as Live;
   const { store, runner } = createWorkflowStack({
@@ -232,7 +178,7 @@ it("fail-fast runs fast checks before heavy checks, marks unstarted trailing che
     ran.push(c.name);
     const step = runner.step(live, c.name, "check");
     const failed =
-      c.name === "waived-lint" || c.name === "unit" || c.name === "optical";
+      c.name === "lint" || c.name === "unit" || c.name === "optical";
     const result = {
       outcome: (failed ? "failed" : "completed") as "failed" | "completed",
       closed: true,
@@ -247,32 +193,27 @@ it("fail-fast runs fast checks before heavy checks, marks unstarted trailing che
     return { result, step };
   };
   const observed: { id: string; status: string }[] = [];
-  const waived = new Set<string>();
   const passed = await runner.checks(
     live,
     "/candidate",
     p,
     false,
     observed as never,
-    waived,
   );
   expect(passed).toBe("fast-failed");
-  // Fast tier ran before heavy; waived-lint ran and failed without stopping unit;
-  // non-waived unit failure stopped early so heavy optical was marked not-run.
-  expect(ran).toEqual(["waived-lint", "unit"]);
-  expect(waived.size).toBe(1);
+  expect(ran).toEqual(["lint"]);
   expect(observed.map((s) => s.status)).toEqual([
     "failed",
-    "failed",
+    "not-run",
     "not-run",
   ]);
   // When both gates actually fail, the heavy failure requires diagnosis.
   expect(
-    await runner.checks(live, "/candidate", p, false, [], new Set(), {
+    await runner.checks(live, "/candidate", p, false, [], {
       failFast: false,
     }),
   ).toBe("heavy-failed");
-  expect(ran.slice(-3)).toEqual(["waived-lint", "unit", "optical"]);
+  expect(ran.slice(-3)).toEqual(["lint", "unit", "optical"]);
 });
 
 it("syncBuild accepts edits inside declared outputs and refuses unauthorized edits outside outputs", async () => {
@@ -332,7 +273,7 @@ it("syncBuild accepts edits inside declared outputs and refuses unauthorized edi
   ).rejects.toThrow(/modified files outside its declared paths.*LICENSE/u);
 });
 
-it("review and diagnosis disclose declared build outputs/refreshes so derived files are not misclassified as out-of-scope", async () => {
+it("diagnosis discloses declared build outputs/refreshes so derived files are not misclassified as out-of-scope", async () => {
   const withBuild = plan();
   withBuild.build = [
     {
@@ -367,23 +308,16 @@ it("review and diagnosis disclose declared build outputs/refreshes so derived fi
     runner.evidence = () => "check failed";
     runner.worker = async (_live, _cwd, name, prompt) => {
       prompts.push({ name, prompt });
-      const step = runner.step(live, name, "review");
-      const text = name.startsWith("review-")
-        ? JSON.stringify({
-            approved: true,
-            summary: "ok",
-            blockingIssues: [],
-            closedFamilies: [],
-          })
-        : JSON.stringify({
-            action: "continue",
-            level: "repair",
-            cause: "test check failure",
-            evidence: ["failed-step"],
-            strategy: "fix failing code",
-            work: [{ title: "t", instructions: "i", writes: ["src/a.ts"] }],
-            scope: ["src/a.ts"],
-          });
+      const step = runner.step(live, name, "diagnosis");
+      const text = JSON.stringify({
+        action: "continue",
+        level: "repair",
+        cause: "test check failure",
+        evidence: ["failed-step"],
+        strategy: "fix failing code",
+        work: [{ title: "t", instructions: "i", writes: ["src/a.ts"] }],
+        scope: ["src/a.ts"],
+      });
       const result = {
         outcome: "completed" as const,
         closed: true,
@@ -404,19 +338,6 @@ it("review and diagnosis disclose declared build outputs/refreshes so derived fi
     } as unknown as WorkflowProposal;
     return { live, verifier, proposal, prompts, runner };
   };
-
-  const f1 = makeFixture(withBuild);
-  const rev1 = await f1.verifier.review(f1.live, "/candidate", f1.proposal, []);
-  expect(rev1.verdict).toBe("approved");
-  expect(f1.prompts[0].prompt).toContain("Declared builds");
-  expect(f1.prompts[0].prompt).toContain(
-    "manifest (node scripts/build-manifest.mjs)",
-  );
-  expect(f1.prompts[0].prompt).toContain("outputs: dist/api-manifest.json");
-  expect(f1.prompts[0].prompt).toContain("refreshes: dist/schema-index.json");
-  expect(f1.prompts[0].prompt).toContain(
-    "not out-of-scope edits or non-goal violations",
-  );
 
   // Also verify diagnosis receives declared build context (never hand-revert regenerated derived paths).
   let repaired = false;
@@ -445,27 +366,6 @@ it("review and diagnosis disclose declared build outputs/refreshes so derived fi
   );
   expect(diagPrompt).toContain("outputs: dist/api-manifest.json");
   expect(diagPrompt).toContain("refreshes: dist/schema-index.json");
-
-  const withoutBuild = plan();
-  withoutBuild.build = [];
-  const f2 = makeFixture(withoutBuild);
-  await f2.verifier.review(f2.live, "/candidate", f2.proposal, []);
-  expect(f2.prompts[0].prompt).not.toContain("Declared builds");
-  expect(f2.prompts[0].prompt).not.toContain(
-    "Historical check failures before repair",
-  );
-  const prior = f2.runner.step(f2.live, "verify", "check");
-  prior.status = "failed";
-  prior.exitCode = 1;
-  f2.runner.evidence = (_live, steps) =>
-    steps.map((s) => `${s.id}: test hit its 5000ms budget`).join("\n");
-  await f2.verifier.review(f2.live, "/candidate", f2.proposal, []);
-  expect(f2.prompts.at(-1)?.prompt).toContain(
-    `Historical check failures before repair`,
-  );
-  expect(f2.prompts.at(-1)?.prompt).toContain(
-    `${prior.id}: test hit its 5000ms budget`,
-  );
 });
 
 it("gitStep releases its repository lease during orderly stopping and keeps it on quarantine", async () => {

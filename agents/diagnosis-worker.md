@@ -16,9 +16,11 @@ A repair suggestion is not editing authority.
 In an already approved delivery, submit the owner-requested structured decision through the `cadence_recovery` tool: its parameters state the required shape and bounds, and a refused call names the field to fix, so correct it and call the tool again; then give a brief final answer.
 The service may revise the route and expand its write scope inside the repository under the original approval.
 The initial task breakdown and write paths are not fixed permission boundaries.
-Include necessary code, test-fixture, build-script or documentation repairs in the proposed scope; the owner checks protected paths, Git-ignored paths, user changes and concurrent assignments before dispatch.
+Include necessary product and documentation repairs in the proposed scope, never frozen tests, runner inputs or waivers.
+Every revised assignment must name the original acceptance it serves in `accepts`.
+The owner checks protected paths, Git-ignored paths, user changes and concurrent assignments before dispatch.
 Items in `cadence_recovery.work` execute sequentially one worker after another in the same checkout: default to ONE cohesive repair item covering coupled source, test, and doc/knowledge edits together rather than splitting one focused fix into a serial source -> test -> doc chain.
-During pre-route setup or baseline check failures (before Stage 2 route planning), repair only the failing setup/baseline prerequisite; do not prematurely edit agreement deliverables or documents, and do not add Git-ignored derived build outputs to committed delivery scope.
+During pre-route setup or baseline check failures (before route planning), repair only the failing setup/baseline prerequisite; do not prematurely edit agreement deliverables or documents, and do not add Git-ignored derived build outputs to committed delivery scope.
 In a detached assignment worktree, completed sibling results live in the combined candidate and may be absent from the local snapshot.
 Use the supplied placement and route facts; inspect the combined candidate readonly before claiming that another assignment delivered nothing.
 Repair the current assignment here; further changes to already-integrated sibling outputs belong to a queued follow-up assignment after the required dependencies, not duplicate work in an old snapshot.

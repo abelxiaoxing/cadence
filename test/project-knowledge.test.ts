@@ -112,7 +112,6 @@ it("the curator is told to keep a bounded store from evidence: what to admit, wh
     lessons: "- (a) The segmenter caches by locale; reset it in tests",
     history:
       "- Revision 1 (assignment a, replan): tokenizer split CJK runs. Cause: wrong boundary. Then: reuse the shared segmenter",
-    deviations: "",
   };
   const text = curationInstructions(brief);
   for (const expected of [
@@ -167,7 +166,6 @@ it("the curator's topic example parses its anchor and passes the real Markdown g
     idle: [],
     lessons: "",
     history: "",
-    deviations: "",
   });
   const examples = [...instructions.matchAll(/```markdown\n([\s\S]*?)\n```/gu)];
   expect(examples).toHaveLength(1);
@@ -382,7 +380,7 @@ it("route-table-guided launches skip speculative scanned and link-crawled manual
   expect(guidedPaths).not.toContain("docs/scanned-noise.md");
 
   // When no route matches and no named reads/investigations loaded (e.g.
-  // Stage 1 research with no write paths), discovery still supplies matching docs.
+  // initial research with no write paths), discovery still supplies matching docs.
   const unrouted = projectKnowledge(
     root,
     "worker-toolkit validation",

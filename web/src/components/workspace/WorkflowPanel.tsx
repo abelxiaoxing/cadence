@@ -12,10 +12,13 @@ import {
 } from "react-icons/fi";
 import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import {
-  CURRENT_WORKFLOW_PLAN_VERSION,
   type DeliveryArtifact,
   type DeliveryObservation,
   deliveryLabels,
+  deliveryOutcomes,
+  deliveryStages,
+  hasReviewHistory,
+  isArchivedPlan,
   readableDelivery,
   readableWorkflowPlan,
   type WorkflowProposal,
@@ -406,115 +409,44 @@ type WorkflowStageState =
   | "failed"
   | "unmerged"
   | "pending";
-const STAGE_SEQUENCE: readonly {
-  key: MessageKey;
-  phases: readonly WorkflowRun["phase"][];
-}[] = [
-  { key: "Plan", phases: ["planning"] },
-  { key: "Develop", phases: ["implementing", "recovering"] },
-  { key: "Verify", phases: ["verifying", "reviewing", "learning"] },
-  { key: "Merge", phases: ["integrating"] },
-];
-/** When a non-completed run settles, the owner sets `phase` to `"finished"`.
- * Infer which coarse stage stopped from the run's own recorded facts so
- * failed/canceled/unknown runs never masquerade as all-green or always Plan. */
-function settledFailureStage(
-  run: WorkflowRun,
-  sequence: readonly {
-    key: MessageKey;
-    phases: readonly WorkflowRun["phase"][];
-  }[],
-): number {
-  const indexOf = (key: MessageKey) =>
-    sequence.findIndex((stage) => stage.key === key);
-  const mergeIdx = indexOf("Merge");
-  const lastStep = run.steps.at(-1);
-  if (
-    mergeIdx >= 0 &&
-    run.delivery &&
-    (["applying", "applied", "branch", "unknown"].includes(
-      run.delivery.integration.status,
-    ) ||
-      (run.delivery.integration.status === "blocked" &&
-        run.delivery.acceptance !== null &&
-        lastStep?.kind !== "knowledge"))
-  )
-    return mergeIdx;
-  const implIdx = run.steps.findIndex((s) => s.kind === "implementation");
-  const hasPostImplCheck =
-    implIdx >= 0 &&
-    run.steps.slice(implIdx + 1).some((s) => s.kind === "check");
-  if (
-    run.delivery?.acceptance != null ||
-    run.steps.some((s) => s.kind === "review" || s.kind === "knowledge") ||
-    hasPostImplCheck
-  )
-    return Math.max(0, indexOf("Verify"));
-  if (
-    run.tasks?.length ||
-    run.steps.some((s) => s.kind === "implementation" || s.kind === "diagnosis")
-  )
-    return Math.max(0, indexOf("Develop"));
-  return 0;
-}
-/** The run's coarse stages from its phase, not a second state machine: plan →
- * develop → verify, plus merge only for a branch delivery. A research-only
- * run has its single stage. Settled states mark the stage they stopped in. */
+/** Only the owner knows which delivery milestone a repair or failure belongs to.
+ * Keep a historical record without that fact readable without inventing a stage. */
 function workflowStages(
   run: WorkflowRun,
 ): { key: MessageKey; state: WorkflowStageState }[] {
   const failed = ["failed", "canceled", "timeout", "unknown"].includes(
     run.status,
   );
-  const researchOnly =
-    run.phase === "research" ||
-    (!run.delivery &&
-      !run.tasks?.length &&
-      run.steps.length > 0 &&
-      run.steps.every((step) => step.kind === "research"));
-  if (researchOnly) {
-    const state: WorkflowStageState =
-      run.status === "completed"
-        ? "done"
-        : run.status === "queued"
-          ? "pending"
-          : failed
-            ? "failed"
-            : "current";
-    return [{ key: "Research", state }];
-  }
-  const sequence = STAGE_SEQUENCE.filter(
-    (stage) => stage.key !== "Merge" || run.delivery,
-  );
-  if (run.status === "completed") {
-    const unmerged = run.delivery?.integration.status === "branch";
-    return sequence.map((stage) => ({
-      key: stage.key,
-      state: stage.key === "Merge" && unmerged ? "unmerged" : "done",
-    }));
-  }
-  if (run.status === "queued")
-    return sequence.map((stage) => ({ key: stage.key, state: "pending" }));
-  const matched = sequence.findIndex((stage) =>
-    stage.phases.includes(run.phase),
-  );
-  const current =
-    matched >= 0 ? matched : failed ? settledFailureStage(run, sequence) : 0;
-  return sequence.map((stage, index) => ({
-    key: stage.key,
-    state:
-      index < current
-        ? "done"
-        : index > current
-          ? "pending"
-          : failed
-            ? "failed"
-            : "current",
-  }));
+  if (
+    !run.stage &&
+    run.phase !== "research" &&
+    (run.delivery ||
+      run.tasks?.length ||
+      run.stepsBefore ||
+      !run.steps.length ||
+      run.steps.some((step) => step.kind !== "research"))
+  )
+    return [];
+  const stages = run.stage ? deliveryStages : (["Research"] as const);
+  const current = run.stage ? deliveryStages.indexOf(run.stage) : 0;
+  return stages.map((key, index) => {
+    let state: WorkflowStageState;
+    if (
+      run.status === "completed" &&
+      key === "Deliver" &&
+      run.delivery?.integration.status === "branch"
+    )
+      state = "unmerged";
+    else if (run.status === "completed" || index < current) state = "done";
+    else if (run.status === "queued" || index > current) state = "pending";
+    else state = failed ? "failed" : "current";
+    return { key, state };
+  });
 }
 function WorkflowStages({ run }: { run: WorkflowRun }) {
   const { t } = useT();
   const stages = workflowStages(run);
+  if (!stages.length) return null;
   return (
     <ol className="workflow-stages" aria-label={t("Workflow progress")}>
       {stages.map((stage) => (
@@ -625,6 +557,22 @@ function RecentActivity({ run, now }: { run: WorkflowRun; now: number }) {
 /** A settled run's evidence: the actual merge commit, or where the result
  * stayed when it was not merged, what acceptance recorded and how long it
  * took. A run that did not deliver shows its full notice instead. */
+function acceptanceLabel(
+  record: NonNullable<DeliveryObservation["acceptance"]>,
+  t: Translator["t"],
+) {
+  if (record.waived?.length)
+    return t(
+      "Accepted with {count} of {total} checks set aside by a recorded deviation; the others and the automatic Agent review passed",
+      { count: record.waived.length, total: record.checks.length },
+    );
+  if (record.review) return t("Checks and automatic Agent review passed");
+  return record.caseCount
+    ? t("{count} named case(s) and repository checks passed", {
+        count: record.caseCount,
+      })
+    : t("Required commands and repository checks passed");
+}
 function WorkflowOutcome({ run }: { run: WorkflowRun }) {
   const { t, tx } = useT();
   const d = run.delivery;
@@ -664,23 +612,7 @@ function WorkflowOutcome({ run }: { run: WorkflowRun }) {
       {d?.acceptance && (
         <>
           <dt>{t("Candidate acceptance")}</dt>
-          <dd>
-            {d.acceptance.waived?.length
-              ? t(
-                  "Accepted with {count} of {total} checks set aside by a recorded deviation; the others and the automatic Agent review passed",
-                  {
-                    count: d.acceptance.waived.length,
-                    total: d.acceptance.checks.length,
-                  },
-                )
-              : d.acceptance.version === 6
-                ? d.acceptance.caseCount
-                  ? t("{count} named case(s) and repository checks passed", {
-                      count: d.acceptance.caseCount,
-                    })
-                  : t("Required commands and repository checks passed")
-                : t("Checks and automatic Agent review passed")}
-          </dd>
+          <dd>{acceptanceLabel(d.acceptance, t)}</dd>
         </>
       )}
       {duration && (
@@ -723,7 +655,7 @@ function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
         <>
           <p>{t("Model: {model}", { model: display.model })}</p>
           <RoleSummary
-            version={proposal.plan.version}
+            archived={isArchivedPlan(proposal.plan)}
             roles={proposal.roleModels}
             inherited={display.model}
           />
@@ -761,8 +693,7 @@ function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
   );
 }
 
-/** A summary of this agreement's effects, not the permissions of the plan
- * that happened to introduce the card. Retained plans have no v3 policy. */
+/** Summarize only effects of an approvable agreement. */
 function ApprovalScope({
   proposal,
   compact,
@@ -774,6 +705,23 @@ function ApprovalScope({
   const { plan } = proposal;
   const local = plan.delivery === "local-merge";
   const target = local ? proposal.delivery?.target : undefined;
+  if (isArchivedPlan(plan))
+    return (
+      <section className="plan-scope">
+        <p>
+          {t(
+            "This saved agreement is read-only; its declared paths and commands are fixed.",
+          )}
+        </p>
+        {local && !target && (
+          <p>
+            {t(
+              "This plan requests local branch delivery but has no bound target.",
+            )}
+          </p>
+        )}
+      </section>
+    );
   const checkout = local
     ? target?.checkoutRoot
     : (proposal.checkoutRoot ?? proposal.cwd);
@@ -803,70 +751,61 @@ function ApprovalScope({
             !local
               ? "Edit the working copy directly; keep edits on failure. No commit or merge."
               : target
-                ? plan.version === 6
-                  ? "Verify and land the candidate on the local target branch."
-                  : compact
-                    ? "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch."
-                    : "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review."
+                ? "Verify and land the candidate on the local target branch."
                 : "This plan requests local branch delivery but has no bound target.",
           )}
         </li>
         <li>
-          {plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
-            `${t("The service may revise the route and repository write scope and update project knowledge.")} `}
           {t(
-            plan.version === CURRENT_WORKFLOW_PLAN_VERSION
-              ? "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check."
-              : "This saved agreement is read-only; its declared paths and commands are fixed.",
+            "The service may revise the route and repository write scope and update project knowledge.",
+          )}{" "}
+          {t(
+            "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.",
           )}
         </li>
         <li>
           {t(
-            plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
-              plan.policy?.installs
+            plan.policy?.installs
               ? "Revisions may add dependency installs with the project’s package manager."
               : plan.setup.length
                 ? "Dependency installs are limited to the listed setup commands."
                 : "No dependency installation.",
           )}{" "}
-          {plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
-            !!plan.links?.length && (
-              <>
-                {t(
-                  "Managed dependency links ({count}): {paths}; each selected worktree gets a private dependency copy, unlinked after identity verification.",
-                  {
-                    count: plan.links.length,
-                    paths: plan.links
-                      .map((link) => {
-                        if (!compact || !local) return link.path;
-                        return t(
-                          link.placement === "candidate"
-                            ? "{path} (candidate only, from {source} in your checkout)"
-                            : "{path} (candidate and child worktrees, from {source} in your checkout)",
-                          { path: link.path, source: link.source ?? link.path },
-                        );
-                      })
-                      .join(", "),
-                  },
-                )}{" "}
-              </>
-            )}
+          {!!plan.links?.length && (
+            <>
+              {t(
+                "Managed dependency links ({count}): {paths}; each selected worktree gets a private dependency copy, unlinked after identity verification.",
+                {
+                  count: plan.links.length,
+                  paths: plan.links
+                    .map((link) => {
+                      if (!compact || !local) return link.path;
+                      return t(
+                        link.placement === "candidate"
+                          ? "{path} (candidate only, from {source} in your checkout)"
+                          : "{path} (candidate and child worktrees, from {source} in your checkout)",
+                        { path: link.path, source: link.source ?? link.path },
+                      );
+                    })
+                    .join(", "),
+                },
+              )}{" "}
+            </>
+          )}
           {t("No push, publication or deployment.")}
         </li>
         {compact &&
           (local ? (
-            (["target", "candidate", "worktree"] as const).map((place) => {
+            (["candidate", "worktree"] as const).map((place) => {
               const commands = plan.setup.filter(
-                (command) => (command.placement ?? "worktree") === place,
+                (command) => command.placement === place,
               );
               return commands.length ? (
                 <li key={place}>
                   {t(
-                    place === "target"
-                      ? "Setup in your original checkout before worktree creation: {names}."
-                      : place === "candidate"
-                        ? "Setup once in the isolated candidate: {names}."
-                        : "Setup in the isolated candidate and each child worktree: {names}.",
+                    place === "candidate"
+                      ? "Setup once in the isolated candidate: {names}."
+                      : "Setup in the isolated candidate and each child worktree: {names}.",
                     { names: commands.map((c) => c.name).join(", ") },
                   )}
                 </li>
@@ -887,9 +826,7 @@ export function PlanCard({
   canApprove,
   approvalHint,
   onApprove,
-  action = proposal.plan.version === CURRENT_WORKFLOW_PLAN_VERSION
-    ? "approve"
-    : "readonly",
+  action = "approve",
   canValidate = false,
   validating = false,
   previous,
@@ -909,17 +846,20 @@ export function PlanCard({
 }) {
   const { t } = useT();
   const { plan } = proposal;
+  const archived = isArchivedPlan(plan);
   const statusId = useId();
-  if (designResult && !plan.outcomes?.length) action = "readonly";
+  const outcomes =
+    !archived && (!designResult || plan.outcomes?.length)
+      ? deliveryOutcomes(plan)
+      : undefined;
+  if (archived || (designResult && !outcomes)) action = "readonly";
   const disabled =
     validating || (action === "approve" ? !canApprove : !canValidate);
   const prior =
     previous?.id === proposal.revalidatedFrom ? previous : undefined;
   const status =
     action === "readonly"
-      ? ((plan.version === CURRENT_WORKFLOW_PLAN_VERSION
-          ? approvalHint
-          : undefined) ??
+      ? ((!archived ? approvalHint : undefined) ??
         t("This plan is read-only; implementation needs a new proposal."))
       : validating
         ? t("Validating plan…")
@@ -955,13 +895,24 @@ export function PlanCard({
           {plan.goal}
         </h3>
       </header>
-      {plan.outcomes && (
+      {outcomes && (
         <section>
           <h4>{t("Selected results and conditions")}</h4>
           <ul className="plan-outcomes">
-            {plan.outcomes.map(({ result, conditions, choices }, i) => (
+            {outcomes.map(({ result, conditions, choices, kind }, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: ordered rows of one immutable agreement; text may repeat
               <li key={i}>
+                <strong>
+                  O{i + 1} ·{" "}
+                  {t(
+                    kind === "command"
+                      ? "Approved command"
+                      : kind === "preserve"
+                        ? "Preserve behavior"
+                        : "New behavior",
+                  )}{" "}
+                  ·{" "}
+                </strong>
                 {result}
                 {choices?.length ? (
                   <ul>
@@ -996,7 +947,7 @@ export function PlanCard({
           <Markdown text={plan.decisions} />
         </section>
       )}
-      {designResult && plan.assumptions?.trim() && (
+      {plan.assumptions?.trim() && (
         <section>
           <h4>{t("Assumptions confirmed by approval")}</h4>
           <Markdown text={plan.assumptions} />
@@ -1030,11 +981,7 @@ export function PlanCard({
           </details>
         )}
         <pre>{readableWorkflowPlan(plan)}</pre>
-        {proposal.delivery && (
-          <pre>
-            {readableDelivery(proposal.delivery, proposal.plan.version)}
-          </pre>
-        )}
+        {proposal.delivery && <pre>{readableDelivery(proposal.delivery)}</pre>}
       </details>
       {action !== "readonly" && (
         <>
@@ -1211,7 +1158,7 @@ function WorkflowCardView({
         <details>
           <summary>{t("Workflow role models")}</summary>
           <RoleSummary
-            version={run.agreementVersion}
+            archived={!!run.roleModels?.review}
             roles={run.roleModels}
             inherited={modelLabel(run.execution.model)}
           />
@@ -1295,7 +1242,7 @@ function WorkflowCardView({
           {run.quality.reverted ? " · " + t("Reverted") : ""}
         </p>
       )}
-      {run && run.agreementVersion !== 6 && (
+      {run && hasReviewHistory(run) && (
         <p className="inspector-note">
           {t(
             "Agent review is not human review; isolated checkouts and their results are kept.",
@@ -1665,9 +1612,7 @@ export function DeliveryDetails({
       `${d.binding.target.branch} @ ${d.binding.target.head}`,
     ],
     [t("Worktree preparation"), tx(labels.preparation)],
-    ...(d.binding.policy !== "task-branch-v1" ||
-    d.lastCheckpoint !== undefined ||
-    d.checkpointCount !== undefined
+    ...(d.lastCheckpoint !== undefined || d.checkpointCount !== undefined
       ? [
           [
             t("Last confirmed checkpoint"),
@@ -1681,21 +1626,7 @@ export function DeliveryDetails({
       d.acceptance
         ? `${
             // A check a deviation set aside failed: never "checks passed".
-            d.acceptance.waived?.length
-              ? t(
-                  "Accepted with {count} of {total} checks set aside by a recorded deviation; the others and the automatic Agent review passed",
-                  {
-                    count: d.acceptance.waived.length,
-                    total: d.acceptance.checks.length,
-                  },
-                )
-              : d.acceptance.version === 6
-                ? d.acceptance.caseCount
-                  ? t("{count} named case(s) and repository checks passed", {
-                      count: d.acceptance.caseCount,
-                    })
-                  : t("Required commands and repository checks passed")
-                : t("Checks and automatic Agent review passed")
+            acceptanceLabel(d.acceptance, t)
           } · ${d.acceptance.candidate}${
             // Verified once, as part of several deliveries landed together.
             d.acceptance.group

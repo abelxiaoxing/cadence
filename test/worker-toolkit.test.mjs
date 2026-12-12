@@ -34,7 +34,7 @@ function toolkit(purpose, cwd, extra = {}) {
   resources.push(kit);
   return kit;
 }
-it.each(["research", "diagnosis", "review"])(
+it.each(["research", "diagnosis"])(
   "%s gets the observation bundle, never shell/edit or role-supplied permissions",
   async (purpose) => {
     const root = await mkdtemp(join(tmpdir(), "toolkit-observe-"));
@@ -46,9 +46,7 @@ it.each(["research", "diagnosis", "review"])(
     expect(kit.sessionOptions.tools).toEqual(
       purpose === "diagnosis"
         ? ["read", "grep", "find", "ls", "cadence_recovery"]
-        : purpose === "review"
-          ? ["read", "grep", "find", "ls", "cadence_review"]
-          : ["read", "grep", "find", "ls"],
+        : ["read", "grep", "find", "ls"],
     );
     expect(kit.sessionOptions.cwd).toBe(root);
     expect(kit.sessionOptions.tools).toEqual(
@@ -356,7 +354,7 @@ it("route planners and diagnosis workers submit through their tool: closed, self
   ).sessionOptions.customTools.find((t) => t.name === "cadence_recovery");
   expect(recovery).toBeDefined();
   // Only the role that has a structured result gets its tool.
-  for (const purpose of ["research", "review", "edit"])
+  for (const purpose of ["research", "edit"])
     expect(toolkit(purpose, resolve(".")).sessionOptions.tools).not.toContain(
       "cadence_route",
     );
@@ -439,14 +437,14 @@ it("route planners and diagnosis workers submit through their tool: closed, self
     [{ ...decision, evidence: [] }, "recovery.evidence"],
     [{ ...decision, work: null }, "recovery.work"],
     [{ ...decision, route: { drop: [], add: [] } }, "recovery.route"],
-    [{ ...decision, level: "deviate" }, "recovery.deviation"],
+    [{ ...decision, level: "deviate" }, "recovery.level"],
     [
       {
         ...decision,
         level: "repair",
         deviation: { item: "i", reason: "r", delivered: "d" },
       },
-      "recovery.level",
+      "deviation",
     ],
     [
       { ...decision, work: [{ title: "t", instructions: "i", writes: [] }] },
@@ -536,8 +534,8 @@ it.each(["bash", "powershell"])(
 it("configured implementation tools never grant writes to independent readonly work", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-readonly-selection-"));
   const runtime = fixtureRuntime({ defaultTools: ["read", "bash", "write"] });
-  const kit = toolkit("review", root, { runtime });
-  expect(kit.sessionOptions.tools).toEqual(["read", "cadence_review"]);
+  const kit = toolkit("diagnosis", root, { runtime });
+  expect(kit.sessionOptions.tools).toEqual(["read", "cadence_recovery"]);
   expect(() =>
     toolkit("research", root, {
       runtime: { ...runtime, tools: { ...runtime.tools, readonly: ["bash"] } },

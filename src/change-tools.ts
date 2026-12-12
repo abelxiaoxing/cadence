@@ -23,7 +23,7 @@ const parameters = Type.Object(
     mode: optional(
       Type.String({ enum: ["paths", "diff", "base", "candidate"] }),
     ),
-    scope: optional(Type.String({ enum: ["full", "delta", "frontier"] })),
+    scope: optional(Type.String({ enum: ["full", "frontier"] })),
     path: optional(Type.String({ maxLength: 1024 })),
     cursor: optional(Type.String({ maxLength: 128 })),
     close: optional(Type.Boolean({ enum: [true] })),
@@ -45,7 +45,6 @@ export interface ChangeBinding {
   root: string;
   base: string;
   candidate: string;
-  deltaBase?: string;
   frontierBase?: string;
 }
 
@@ -58,7 +57,7 @@ interface ChangeScan {
   bytes: number;
   base: string;
   revision: string;
-  scope: "full" | "delta" | "frontier";
+  scope: "full" | "frontier";
   active: Promise<ChangeRenderResult> | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
   stopped: boolean;
@@ -108,9 +107,9 @@ export function createChangeTools(binding: ChangeBinding): {
     ![frozen.base, frozen.candidate].every(
       (oid) => typeof oid === "string" && OID.test(oid),
     ) ||
-    [frozen.deltaBase, frozen.frontierBase].some(
-      (oid) => oid !== undefined && (typeof oid !== "string" || !OID.test(oid)),
-    )
+    (frozen.frontierBase !== undefined &&
+      (typeof frozen.frontierBase !== "string" ||
+        !OID.test(frozen.frontierBase)))
   )
     throw new Error("Invalid fixed Git evidence binding");
   const scans = new Set<ChangeScan>(),
@@ -178,19 +177,15 @@ export function createChangeTools(binding: ChangeBinding): {
           "Invalid change arguments: close:true requires a returned cursor; omit close and cursor or set them to null for a new query",
         );
       const mode = (args.mode ?? "paths") as string,
-        scope = (args.scope ?? "full") as "full" | "delta" | "frontier",
+        scope = (args.scope ?? "full") as "full" | "frontier",
         path = args.path;
       if (!["paths", "diff", "base", "candidate"].includes(mode))
         throw new Error("Invalid change mode");
-      if (!["full", "delta", "frontier"].includes(scope))
+      if (!["full", "frontier"].includes(scope))
         throw new Error("Invalid change scope");
       if (scope !== "full" && !["paths", "diff"].includes(mode))
         throw new Error(
-          "Delta and frontier scopes apply only to paths and diff modes; use scope full or omit scope for base/candidate file reads",
-        );
-      if (scope === "delta" && !frozen.deltaBase)
-        throw new Error(
-          "Delta scope is unavailable on the first review round; use scope full or omit scope",
+          "The frontier scope applies only to paths and diff modes; use scope full or omit scope for base/candidate file reads",
         );
       if (scope === "frontier" && !frozen.frontierBase)
         throw new Error(
@@ -222,10 +217,7 @@ export function createChangeTools(binding: ChangeBinding): {
       const [effectiveBase, revision]: [string, string] =
         scope === "frontier"
           ? [frozen.frontierBase as string, frozen.base]
-          : [
-              scope === "delta" ? (frozen.deltaBase as string) : frozen.base,
-              frozen.candidate,
-            ];
+          : [frozen.base, frozen.candidate];
       const command =
         mode === "paths" || mode === "diff"
           ? [
@@ -412,7 +404,6 @@ export function createChangeTools(binding: ChangeBinding): {
       scope: scan.scope,
       base: scan.base,
       candidate: scan.revision,
-      ...(frozen.deltaBase ? { deltaBase: frozen.deltaBase } : {}),
       ...(frozen.frontierBase ? { frontierBase: frozen.frontierBase } : {}),
       coverage: {
         complete: state === "done",
@@ -443,7 +434,7 @@ export function createChangeTools(binding: ChangeBinding): {
         name: "changes",
         label: "changes",
         description:
-          "Readonly evidence for the owner's fixed base/candidate commits (and optional deltaBase from the prior review round). mode paths lists changed paths (Git-quoted), diff reads patches, base/candidate reads one file at that revision. scope defaults to full (candidateBase..candidate); scope delta reads deltaBase..candidate when available while full remains always readable; scope frontier, when the target branch moved while the delivery worked, reads what the branch gained (frontierBase..candidateBase). Optional checkout-relative path narrows a diff. Text may split across pages bounded by serialized response bytes: continue exclusively with {cursor}; {cursor,close:true} releases it. more is incomplete, including empty progress. No arbitrary refs, Git commands, shell or writes. Omit unused parameters or set them to null; never invent a cursor or mix query and cursor fields.",
+          "Readonly evidence for the owner's fixed base/candidate commits. mode paths lists changed paths (Git-quoted), diff reads patches, base/candidate reads one file at that revision. scope defaults to full (candidateBase..candidate); scope frontier, when the target branch moved while the delivery worked, reads what the branch gained (frontierBase..candidateBase). Optional checkout-relative path narrows a diff. Text may split across pages bounded by serialized response bytes: continue exclusively with {cursor}; {cursor,close:true} releases it. more is incomplete, including empty progress. No arbitrary refs, Git commands, shell or writes. Omit unused parameters or set them to null; never invent a cursor or mix query and cursor fields.",
         parameters,
         constrainedSampling: { type: "json_schema", strict: "prefer" },
         execute,

@@ -28,8 +28,8 @@ it("two deliveries to one branch, one after the other: the second replays onto w
   writeFileSync(join(y.cwd, "b.txt"), "B\n");
   // Both verified in isolation on the same baseline, in parallel.
   await Promise.all([x.accept(), y.accept()]);
-  expect(x.reviewed).toHaveLength(1);
-  expect(y.reviewed).toHaveLength(1);
+  expect(x.verified).toHaveLength(1);
+  expect(y.verified).toHaveLength(1);
   expect(r.git("rev-parse", "HEAD")).toBe(x.base);
 
   await x.land();
@@ -44,9 +44,9 @@ it("two deliveries to one branch, one after the other: the second replays onto w
   expect(r.git("diff", "--name-only", first, second)).toBe("b.txt");
   // The first landed exactly what was verified; the second was verified again
   // as the commit that landed.
-  expect(x.reviewed).toEqual([first]);
-  expect(y.reviewed).toHaveLength(2);
-  expect(y.reviewed[1]).toBe(second);
+  expect(x.verified).toEqual([first]);
+  expect(y.verified).toHaveLength(2);
+  expect(y.verified[1]).toBe(second);
   // The user's checkout followed by fast-forward.
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toContain("TWO");
   expect(readFileSync(join(r.root, "b.txt"), "utf8")).toBe("B\n");
@@ -79,7 +79,7 @@ it("the same file changed in different places by a delivery and by the branch me
     "one\nTWO\nthree\nfour\nFIVE\n",
   );
   expect(r.git("show", "-s", "--format=%P", "HEAD")).toBe(mine);
-  expect(x.reviewed).toHaveLength(2);
+  expect(x.verified).toHaveLength(2);
 });
 
 it("a checkout that switched to another branch is not touched: the target moves by reference alone", async () => {
@@ -102,7 +102,7 @@ it("a checkout that switched to another branch is not touched: the target moves 
   expect(existsSync(join(r.root, "scratch.txt"))).toBe(true);
   expect(x.view.integration.sync).toEqual({ mode: "ref", worktree: null });
   // Exactly the verified commit: nothing had to be replayed.
-  expect(x.reviewed).toEqual([x.live.run.mergedCommit]);
+  expect(x.verified).toEqual([x.live.run.mergedCommit]);
 });
 
 it("uncommitted and staged changes to other files survive the fast-forward exactly", async () => {
@@ -127,7 +127,7 @@ it("uncommitted and staged changes to other files survive the fast-forward exact
   );
 });
 
-it("rule files the branch changed are remembered for every later review", async () => {
+it("rule files the branch changed invalidate later evidence reuse", async () => {
   const r = repository();
   const x = r.delivery("change two");
   await x.create();
@@ -146,9 +146,6 @@ it("rule files the branch changed are remembered for every later review", async 
   // The candidate's own worktree now holds the current rules for its workers.
   expect(r.git("show", `${x.live.run.mergedCommit}:AGENTS.md`)).toContain(
     "No shouting.",
-  );
-  expect(await x.engine.verifier.rulesBrief(x.live, r.root)).toContain(
-    "+No shouting.",
   );
 });
 
@@ -191,11 +188,11 @@ it("the same line changed on both sides goes to a worker with both versions mark
       "one",
       "<<<<<<< HEAD",
       "two, my way",
-      `||||||| parent of ${x.reviewed[0].slice(0, 7)} (Cadence: change two)`,
+      `||||||| parent of ${x.verified[0].slice(0, 7)} (Cadence: change two)`,
       "two",
       "=======",
       "TWO",
-      `>>>>>>> ${x.reviewed[0].slice(0, 7)} (Cadence: change two)`,
+      `>>>>>>> ${x.verified[0].slice(0, 7)} (Cadence: change two)`,
       "three",
       "four",
       "five",
@@ -206,18 +203,13 @@ it("the same line changed on both sides goes to a worker with both versions mark
   expect(repair?.prompt).toContain("could not merge these files: a.txt");
   expect(repair?.prompt).toContain("the same line");
   // No diagnosis was needed for the first answer.
-  expect(x.asked.map((a) => a.kind)).toEqual(["review", "repair", "review"]);
+  expect(x.asked.map((a) => a.kind)).toEqual(["repair"]);
   expect(r.git("show", "-s", "--format=%P", "HEAD")).toBe(mine);
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
     "one\nTWO, my way\nthree\nfour\nfive\n",
   );
   expect(r.git("status", "--porcelain")).toBe("");
-  // The second review is pointed at the branch's side and at the hand merge.
-  const review = x.asked.at(-1)?.prompt ?? "";
-  expect(review).toContain("Both changed: a.txt.");
-  expect(review).toContain(
-    "Git could not merge a.txt; a worker reconciled them by hand.",
-  );
+  expect(x.live.landing.reconciled?.has("a.txt")).toBe(true);
   expect(x.live.landing.merging).toBeUndefined();
   expect(r.queue.busy).toBe(false);
 });
@@ -348,12 +340,7 @@ it("a file one side deleted and the other changed goes to a decision, said as wh
     "b.txt: deleted on the branch, changed by this delivery",
   );
   // No marked lines, so no worker was sent before the decision.
-  expect(x.asked.map((a) => a.kind)).toEqual([
-    "review",
-    "diagnosis",
-    "repair",
-    "review",
-  ]);
+  expect(x.asked.map((a) => a.kind)).toEqual(["diagnosis", "repair"]);
   expect(existsSync(join(r.root, "b.txt"))).toBe(false);
   expect(r.git("status", "--porcelain")).toBe("");
 });
@@ -405,7 +392,7 @@ it("derived outputs are rebuilt, never merged, and a pinned value both sides cha
   await x.land();
   // Both sides changed the bundle and the pins of a.txt and of the bundle;
   // nobody was asked about any of it.
-  expect(x.asked.map((a) => a.kind)).toEqual(["review", "review"]);
+  expect(x.asked.map((a) => a.kind)).toEqual([]);
   expect(r.git("show", "-s", "--format=%P", "HEAD")).toBe(mine);
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
     "one\nTWO\nthree\nfour\nFIVE\n",
@@ -506,9 +493,15 @@ it("what a sibling's own agreement checks is checked again on the delivery that 
     "grep -q FIVE a.txt",
     "grep -q TWO a.txt",
   ]);
-  expect(
-    y.live.run.steps.some((s) => s.id.startsWith("landed meanwhile: two-")),
-  ).toBe(true);
+  const inherited = [...y.records.entries()]
+    .filter(([path]) => path.includes("/acceptance/"))
+    .map(([, body]) => JSON.parse(body))
+    .find((r) => r.member === x.id && r.candidate === y.view.candidate);
+  expect(inherited).toMatchObject({
+    probe: { check: "two" },
+    observed: "command passed",
+  });
+  expect(y.view.acceptance?.checks).toContain(inherited.step);
   // z shares no source file with either: only its own check ran again.
   expect(ran(z)).toEqual(["grep -q B b.txt", "grep -q B b.txt"]);
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
@@ -700,7 +693,7 @@ it("uncommitted changes to the files a delivery changes are carried over: staged
     untouched,
   );
   // No worker was needed, and the user's own stash list was not used.
-  expect(x.asked.map((a) => a.kind)).toEqual(["review"]);
+  expect(x.asked.map((a) => a.kind)).toEqual([]);
   expect(r.git("stash", "list")).toBe(stashes);
   expect(x.view.integration).toMatchObject({
     status: "applied",
@@ -893,7 +886,7 @@ const from = (d: Awaited<ReturnType<typeof three>>["x"]) => {
   };
 };
 
-it("deliveries that are ready at the same time land together: each its own commit, rebuilt on the one before, and the last is checked and reviewed once for all", async () => {
+it("deliveries that are ready at the same time land together: each its own commit, rebuilt on the one before, and the last is verified once for all", async () => {
   const { r, x, y, z } = await three();
   await Promise.all([x.accept(), y.accept(), z.accept()]);
   const did = { x: from(x), y: from(y), z: from(z) };
@@ -931,7 +924,7 @@ it("deliveries that are ready at the same time land together: each its own commi
   expect(r.git("status", "--porcelain")).toBe("");
   // The first in line did all of it: one rebuild per delivery it took along
   // (the pins both sides had changed were recomputed first, on every side),
-  // every member's check once at the last commit, and one review.
+  // every member's check once at the last commit.
   const ran = did.x.commands();
   expect(ran.filter((command) => command === "./build.sh")).toHaveLength(2);
   expect(ran.filter((command) => command.startsWith("grep"))).toEqual([
@@ -944,14 +937,8 @@ it("deliveries that are ready at the same time land together: each its own commi
   );
   expect(did.y.commands()).toEqual([]);
   expect(did.z.commands()).toEqual([]);
-  const reviews = did.x.asked();
-  expect(reviews.map((a) => a.kind)).toEqual(["review"]);
-  expect(reviews[0].prompt).toContain(
-    "This candidate is 3 deliveries landing together, one commit each, in this order.",
-  );
-  for (const goal of ["change two", "change five", "change b"])
-    expect(reviews[0].prompt).toContain(`goal: ${goal}`);
-  expect(x.reviewed.at(-1)).toBe(third);
+  expect(did.x.asked()).toEqual([]);
+  expect(x.verified.at(-1)).toBe(third);
   expect(did.y.asked()).toEqual([]);
   expect(did.z.asked()).toEqual([]);
   // Each delivery's record: its own commit, accepted as part of that group.
@@ -991,16 +978,14 @@ it("deliveries that are ready at the same time land together: each its own commi
   expect(r.queue.busy).toBe(false);
 }, 20_000);
 
-it("a follower with binding outcomes waits to be reviewed with its full agreement", async () => {
+it("a follower with binding outcomes joins only with its own verified obligations", async () => {
   const { x, y, z } = await three();
   y.proposal.plan.outcomes = [
     { result: "Change five", conditions: ["Keep line two"] },
   ];
   await Promise.all([x.accept(), y.accept(), z.accept()]);
   await Promise.all([x.land(), y.land(), z.land()]);
-  expect(x.view.acceptance?.group).toBeUndefined();
-  expect(y.view.acceptance?.group?.run).toBe(y.id);
-  expect(z.view.acceptance?.group?.run).toBe(y.id);
+  for (const f of [x, y, z]) expect(f.view.acceptance?.group?.run).toBe(x.id);
 }, 20_000);
 
 it("when the last commit of a group does not pass, half of it is tried; whoever stays behind lands by itself, repaired", async () => {
@@ -1038,8 +1023,8 @@ it("when the last commit of a group does not pass, half of it is tried; whoever 
     "grep -q '^l8$' a.txt",
     "grep -q FIVE a.txt",
   ]);
-  expect(did.x.asked().map((a) => a.kind)).toEqual(["review"]);
-  expect(did.x.asked()[0].prompt).toContain("2 deliveries landing together");
+  expect(did.x.asked().map((a) => a.kind)).toEqual([]);
+  expect(x.verified.at(-1)).toBe(y.live.run.mergedCommit);
   expect(lines(r.git("log", "--format=%s", "-3"))).toEqual([
     "Cadence: change eight",
     "Cadence: change five",
@@ -1050,7 +1035,7 @@ it("when the last commit of a group does not pass, half of it is tried; whoever 
   // z took what landed in, was held to x's check as well, and was repaired.
   expect(z.view.acceptance?.group).toBeUndefined();
   expect(did.z.commands()).toContain("grep -q '^l8$' a.txt");
-  expect(did.z.asked().map((a) => a.kind)).toEqual(["repair", "review"]);
+  expect(did.z.asked().map((a) => a.kind)).toEqual(["repair"]);
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
     `${text({ 2: "TWO", 5: "FIVE" })}EIGHT\n`,
   );
@@ -1080,11 +1065,7 @@ it("a delivery Git cannot place on the one before it stays in line, with everyon
   ]);
   // Reconciled and verified off the queue; back in it, what z had landed
   // meanwhile was taken in and verified once more.
-  expect(did.y.asked().map((a) => a.kind)).toEqual([
-    "repair",
-    "review",
-    "review",
-  ]);
+  expect(did.y.asked().map((a) => a.kind)).toEqual(["repair"]);
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
     "one\nTWO, my way\nthree\nfour\nfive\n",
   );
@@ -1102,17 +1083,15 @@ it("a delivery Git cannot place on the one before it stays in line, with everyon
   await Promise.all([plain.land(), built.land()]);
   expect(plain.view.acceptance?.group).toBeUndefined();
   expect(built.view.acceptance?.group).toBeUndefined();
-  expect(built.reviewed).toHaveLength(2);
+  expect(built.verified).toHaveLength(2);
 }, 30_000);
 
 it("a delivery canceled while it is being landed with others is not landed: the rest is verified again without it", async () => {
   const { r, x, y, z } = await three();
   await Promise.all([x.accept(), y.accept(), z.accept()]);
-  // z is canceled while the group of three is under review.
-  let reviews = 0;
-  x.hooks.review = () => {
-    if (++reviews === 1) z.live.abort.abort();
-    return true;
+  let checks = 0;
+  x.hooks.verified = () => {
+    if (++checks === 1) z.live.abort.abort();
   };
   const landed = await Promise.allSettled([x.land(), y.land(), z.land()]);
   expect(landed.map((l) => l.status)).toEqual([
@@ -1132,10 +1111,10 @@ it("a delivery canceled while it is being landed with others is not landed: the 
     "one\nTWO\nthree\nfour\nFIVE\n",
   );
   expect(readFileSync(join(r.root, "b.txt"), "utf8")).toBe("b\n");
-  // One review of the three, by the first in line; then one of the two, by
+  // One verification of the three by the leader; then one of the two, by
   // whichever of them had the turn next.
-  expect(reviews).toBe(1);
-  expect(y.reviewed).toHaveLength(2);
+  expect(checks).toBe(1);
+  expect(y.verified).toHaveLength(2);
   const tip = r.git("rev-parse", "HEAD");
   expect(x.view.acceptance?.group?.tip).toBe(tip);
   expect(y.view.acceptance?.group?.tip).toBe(tip);
@@ -1286,9 +1265,9 @@ it("subdirectory conversations run their own checks in their own directory durin
   ).toBe(0);
 }, 20_000);
 
-it("a batch waiting while the branch is being rebased does not rebuild or review on every wait tick, and an older follower needing rule/frontier review steps out of a newer leader's batch", async () => {
+it("a batch waiting while the branch is being rebased does not rebuild or verify on every wait tick, and an older follower needing rule/frontier review steps out of a newer leader's batch", async () => {
   const { r, build, scope } = derived();
-  // Part 1: rebase wait does zero wasted builds/reviews.
+  // Part 1: rebase wait does zero wasted builds/checks.
   const x = r.delivery("wait x", { build, scope });
   const y = r.delivery("wait y", { build, scope });
   await Promise.all([x.create(), y.create()]);
@@ -1302,7 +1281,7 @@ it("a batch waiting while the branch is being rebased does not rebuild or review
   writeFileSync(join(r.root, "a.txt"), "one\ntwo\nthree\nfour\nMAIN\n");
   r.git("commit", "-qam", "main");
   expect(() => r.git("rebase", "up")).toThrow();
-  const reviewsBefore = x.asked.filter((a) => a.kind === "review").length;
+  const before = x.verified.length;
   const buildsBefore = x.commands.filter(
     (c) => c.command === "./build.sh",
   ).length;
@@ -1318,10 +1297,7 @@ it("a batch waiting while the branch is being rebased does not rebuild or review
   }
   await Promise.all([x.land(), y.land()]);
   expect(pauses).toBe(2);
-  // Zero wasted reviews during the 2 rebase pauses: only the 1 review after rebase finishes!
-  expect(
-    x.asked.filter((a) => a.kind === "review").length - reviewsBefore,
-  ).toBe(1);
+  expect(x.verified.length - before).toBe(1);
   expect(
     x.commands.filter((c) => c.command === "./build.sh").length - buildsBefore,
   ).toBe(2);

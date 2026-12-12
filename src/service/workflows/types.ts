@@ -14,7 +14,6 @@ import {
   type WorkflowBuild,
   type WorkflowCheck,
   type WorkflowProposal,
-  type WorkflowReading,
   type WorkflowRun,
   type WorkflowStep,
   type WorkflowTask,
@@ -39,16 +38,13 @@ import {
   RECOVERY_BYTES,
   type RecoveryRoute,
   ROUTE_PLAN_BYTES,
+  type RoutePlan,
   type VerificationGate,
 } from "../workflow-controller.ts";
 import type { WorkflowDelivery } from "../workflow-delivery.ts";
 import type { EvidenceLedger } from "../workflow-evidence.ts";
 import { gitText, WorkflowRefusal } from "../workflow-git.ts";
 import type { WorkflowTranscript } from "../workflow-report.ts";
-import type {
-  ReviewLedger,
-  ReviewRoundOutcome,
-} from "../workflow-review-ledger.ts";
 
 export const runtimeSummary = (runtime: WorkerRuntime) =>
   `${describeWorkerRuntime(runtime)}\n${RUN_ENVIRONMENT_POLICY}`;
@@ -149,7 +145,7 @@ export const sources = (
 /** What each recovery level means while a replay is unfinished; said with the
  * failure, so that whoever decides knows what its choice does. */
 export const mergeLevels = (branch: string, sealed: string) =>
-  `Level "repair" reconciles those paths in place, in the worktree as it is. Level "replan" or "deviate" gives this merge up: the worktree is put back on ${branch}'s head without this delivery's change, and the work items do that change again there, with the earlier result readable as commit ${sealed}.`;
+  `Level "repair" reconciles those paths in place, in the worktree as it is. Level "replan" gives this merge up: the worktree is put back on ${branch}'s head without this delivery's change, and the work items do that change again there, with the earlier result readable as commit ${sealed}.`;
 
 export const gone = (branch: string) => `${branch} no longer exists`;
 
@@ -244,7 +240,7 @@ export interface OwnerWorkEntry {
   stepId: string;
 }
 
-/** Stage 2-3 route planning and parallel assignment ownership state. */
+/** Route planning and parallel assignment ownership state. */
 
 export interface RoutingState {
   acceptance?: {
@@ -253,15 +249,12 @@ export interface RoutingState {
     inputs: Record<string, string>;
     digest: string;
   };
-  /** Stage 2 planned route for V5 agreements (persisted to route.json). */
-  planned?: {
-    tasks: WorkflowTask[];
-    required?: RequiredProbe[];
-    supportingReads: WorkflowReading[];
-    documents: string[];
-  };
-  /** The current route while assignments are scheduled: the agreement's, as
-   * plan revisions left them. `revise` applies a recorded revision. */
+  /** Owner-validated route (persisted to route.json). */
+  planned?: Pick<
+    RoutePlan,
+    "tasks" | "required" | "supportingReads" | "documents"
+  >;
+  /** The active schedule, revised without replacing the fixed obligations. */
   route?: {
     tasks: WorkflowTask[];
     revise(route: RecoveryRoute, revision: number): string;
@@ -275,7 +268,7 @@ export interface RoutingState {
   ownerContext?: OwnerWorkEntry[];
 }
 
-/** Stage 5 passing check evidence on exact C0, reusable in Stage 6 only on strict zero-edit learn(). */
+/** Behavior evidence reusable only on the same unmodified candidate. */
 export interface C0CheckEvidence {
   /** Missing provenance is never reusable. */
   base?: string;
@@ -285,47 +278,33 @@ export interface C0CheckEvidence {
   revision: number;
   scope: string[];
   steps: WorkflowStep[];
-  /** How many checks that round was to run: the agreement's and those of
-   * siblings that landed on the same files. */
-  expected: number;
-  waived: Set<string>;
+  gates: ExecutableCheck[];
+  members: string[];
+  required: Map<string, WorkflowStep[]>;
+  observed: WorkflowStep[];
 }
 
 /** Private step joins. Check evidence and later findings are not launch reasons. */
 export interface StepProcess {
   /** Identifies the original member and exact frozen obligation, including on a group tip. */
   required?: string;
-  purpose:
-    | "shell"
-    | "baseline"
-    | "acceptance"
-    | "repair"
-    | "diagnosis"
-    | "final-review"
-    | "pre-review"
-    | "recurrence-review"
-    | "combined-pre-review";
+  additional?: string[];
+  purpose: "shell" | "baseline" | "acceptance" | "repair" | "diagnosis";
   revision: number | null;
   candidate: string | null;
   tier?: "fast" | "heavy";
-  /** Recovery steps cite the failure; post-repair gates cite the rejected review. */
-  triggerSteps?: string[];
-  sources?: string[];
+  /** Owner execution and fixed-input identity, independent of step labels. */
+  binding?: string;
   /** All evidence supplied with the failure, not necessarily failing or causal. */
   failureEvidence?: string[];
-  offeredAudits?: ReturnType<ReviewLedger["pendingAudits"]>;
   floor?: string;
-  evidence?: { checks: string[]; reusedC0: boolean };
   skipped?: {
-    reason: "fast-failure" | "check-failure" | "feedback-gate";
+    reason: "fast-failure" | "check-failure";
     steps: string[];
   };
-  /** Explicit sources actually named in the verdict (not dispatch reasons). */
-  findingSources?: string[];
-  observation?: ReviewRoundOutcome["observation"];
 }
 
-/** Stage 4-5 verification, review ledger, adaptive recovery, and acceptance state. */
+/** Verification, adaptive recovery, and acceptance state. */
 export interface VerificationState {
   gates?: Map<string, VerificationGate>;
   /** Keyed by the same object used during dispatch and verdict; paging releases it. */
@@ -333,40 +312,17 @@ export interface VerificationState {
   c0Checks?: C0CheckEvidence;
   /** In-process only; a later recovery revision may change obligations even on the same tree. */
   verifiedRevision?: number;
-  /** Behavior-family review ledger, persisted privately in review-ledger.json. */
-  reviewLedger?: ReviewLedger;
   /** Structured evidence handoff ledger, persisted privately in evidence.json. */
   evidenceLedger?: EvidenceLedger;
-  /** Retained automatic counterexamples labelled by issue ID, not an explicit source. */
-  unclassifiedEvidence?: Set<string>;
-  /** Observed check durations in this run, keyed by checkTimingKey(command). */
-  checkDurations?: Map<string, number>;
-  /** Candidate OID reviewed in the previous round, bound as deltaBase on R2+. */
-  lastReviewedCandidate?: string;
-  /** Behavior families targeted by the active verification repair/replan. */
-  pendingReviewFamilies?: string[];
-  /** One-shot input to verification on re-entry from a completed review repair.
-   * `candidate` is the REJECTED candidate, never evidence on the next candidate. */
-  completedReviewRepair?: ReturnType<ReviewLedger["markRepaired"]> & {
-    cwd: string;
-    revision: number;
-  };
-  /** Owed independent feedback, not evidence. May outlive a failed fast check
-   * and its check-only recovery revision until a sealed candidate reaches review. */
-  pendingRecheck?: VerificationState["completedReviewRepair"];
-  /** Items marked by Stage 4 code pre-review as awaiting real browser verification. */
-  pendingBrowser?: string[];
-  /** Non-build source file edit counts across repairs (advisory churn warning only). */
-  touchedFiles?: Map<string, number>;
   /** POSIX process-group settlement confirmation for timed-out check steps. */
   groupSettled?: Map<string, boolean>;
-  /** The last candidate that passed its checks and review, with the base it
+  /** The last candidate that passed its fixed checks, with the base it
    * was sealed on and that evidence: what the task branch gets when nothing
    * can be landed. */
   accepted?: { candidate: string; base: string; record: AcceptanceRecord };
 }
 
-/** Stage 6 knowledge maintenance state and collected worker lessons. */
+/** Knowledge maintenance state and collected worker lessons. */
 export interface KnowledgeState {
   /** This delivery maintains the project's knowledge store. */
   managed?: boolean;
@@ -390,19 +346,16 @@ interface MergeState {
   discard?: boolean;
 }
 
-/** Stage 7 branch replay, merge queue, conflict reconciliation, and group landing state. */
+/** Branch replay, merge queue, conflict reconciliation and group landing. */
 export interface LandingState {
   modelLocked?: boolean;
   /** How many deliveries had landed on this run's target branch when it took
    * its baseline. */
   landed?: number;
-  /** Project rule files the target branch changed while this run worked, and
-   * the range that changed them: every later review judges the candidate
-   * against their current text. */
+  /** Rule changes invalidate handoff evidence and constrain grouped landings. */
   rules?: { from: string; to: string; paths: string[] };
   merging?: MergeState;
-  /** Files Git could not merge that a worker reconciled; every later review
-   * is pointed at them. */
+  /** Files Git could not merge that a worker reconciled. */
   reconciled?: Set<string>;
   /** This run's place in its target branch's landing order. */
   ticket?: number;
@@ -437,8 +390,6 @@ export interface Live {
   readonly knowledge: KnowledgeState;
   readonly landing: LandingState;
 }
-
-export type Verdict = "approved" | "rejected" | "unparseable";
 
 /** `git` fails the step on a nonzero exit; `attempt` returns the result for a
  * command whose exit code is itself the answer (a pick that may conflict). */
@@ -520,15 +471,8 @@ export type LandingSync = NonNullable<
 export interface Landed {
   commit: string;
   paths: string[];
-  checks: WorkflowCheck[];
-  /** Directory relative to the checkout root where `checks` were approved to run. */
-  cwdRelative: string;
-}
-
-export interface VerificationOptions {
-  tiers?: readonly ("fast" | "heavy")[];
-  preReview?: boolean;
-  reuseC0?: C0CheckEvidence;
+  /** Retain every fixed obligation until the last overlapping run settles. */
+  member: Offer;
 }
 
 export { UnacceptedWorkflowCommand };

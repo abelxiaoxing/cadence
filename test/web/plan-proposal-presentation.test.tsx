@@ -28,19 +28,16 @@ function fixture(): WorkflowProposal {
       catalogId: randomUUID(),
     },
     delivery: {
-      policy: "task-branch-v1",
       target: {
         checkoutRoot: "/fixture",
         repository: "/git/common",
         repositoryIdentity: "c".repeat(64),
         branch: "refs/heads/release/reader",
-        head: "d".repeat(40),
       },
     },
     display: {
       model: "fixture/model · high",
       branch: "release/reader",
-      baseCommit: "d".repeat(40),
       runtime: "Fixture runtime with a different retry policy",
     },
     plan: {
@@ -82,7 +79,7 @@ function card(
   };
 }
 
-it("leads with actual state, goal, declared changes and decisions; long terms occur only inside the technical disclosure", () => {
+it("shows binding assumptions alongside decisions and keeps technical details in the disclosure", () => {
   const proposal = fixture();
   const { summary, details, actions, html } = card(proposal);
   expect(summary).toMatch(
@@ -98,10 +95,11 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
   expect(summary).not.toContain("dependency copying");
   expect(summary).toContain("route and repository write scope");
   expect(summary).toContain("No dependency installation.");
+  expect(summary).toContain(proposal.plan.assumptions);
+  expect(details).toContain(proposal.plan.assumptions);
   for (const term of [
     proposal.digest,
     "Fixture runtime",
-    proposal.plan.assumptions,
     "refs/heads/release/reader",
     "/git/common",
     "Planned automatically in the isolated candidate",
@@ -112,7 +110,7 @@ it("leads with actual state, goal, declared changes and decisions; long terms oc
   // Commands, refs and angle-bracket placeholders are literal text, not Markdown tags.
   for (const text of [
     readableWorkflowPlan(proposal.plan),
-    readableDelivery(proposal.delivery, proposal.plan.version),
+    readableDelivery(proposal.delivery),
   ]) {
     const exact = renderToStaticMarkup(<pre>{text}</pre>);
     expect(details).toContain(exact);
@@ -200,7 +198,7 @@ it("keeps each limit with its own selected result and never enables a missing re
   ];
   const { summary } = render();
   expect(summary).toMatch(
-    /Write &lt;HTML&gt;<ul><li>Staff only<\/li><\/ul><\/li><li>Send a copy<ul><li>Audit team only/,
+    /O1 · New behavior · <\/strong>Write &lt;HTML&gt;<ul><li>Staff only<\/li><\/ul><\/li><li><strong>O2 · New behavior · <\/strong>Send a copy<ul><li>Audit team only/,
   );
   expect(render().actions).toContain("Start with these choices");
   p.plan.outcomes = [
@@ -228,8 +226,8 @@ it("shows repository write scope independently of strict acceptance on the desig
   const p = fixture();
   p.plan.outcomes = [{ result: "Add plain-text export", conditions: [] }];
   p.plan.areas = ["exporter.ts"];
-  for (const strictAcceptance of [false, true]) {
-    p.plan.policy = { installs: false, strictAcceptance };
+  for (const installs of [false, true]) {
+    p.plan.policy = { installs };
     const { summary, details, actions } = card(p, { designResult: true }, "zh");
     expect(summary).toContain("调整路线和仓库写入范围");
     expect(summary.includes("不能放宽验收条件或豁免任何已声明的检查")).toBe(
@@ -253,11 +251,10 @@ it("names where each setup runs on the closed design card, not on ordinary plan 
     command: "install-approved-fixture",
   };
   const locations = {
-    target: "在你的原检出中运行准备命令",
     candidate: "仅在隔离的候选工作树中运行一次准备命令",
     worktree: "在隔离的候选工作树和每个子工作树中运行准备命令",
   };
-  for (const placement of ["candidate", "target", "worktree"] as const) {
+  for (const placement of ["candidate", "worktree"] as const) {
     p.plan.setup = [{ ...command, placement }];
     expect(summary()).toContain(`${locations[placement]}：Prepare fixture`);
     for (const [key, value] of Object.entries(locations))
@@ -278,12 +275,13 @@ it("names where each setup runs on the closed design card, not on ordinary plan 
   p.plan.links = [];
   p.plan.setup.push({
     ...command,
-    name: "Prepare original",
-    placement: "target",
+    name: "Prepare candidate",
+    placement: "candidate",
   });
   expect(summary()).toMatch(
-    /原检出中运行准备命令：Prepare original.*每个子工作树中运行准备命令：Prepare fixture/s,
+    /仅在隔离的候选工作树中运行一次准备命令：Prepare candidate.*每个子工作树中运行准备命令：Prepare fixture/s,
   );
+  expect(summary()).not.toContain("在你的原检出中运行准备命令");
   p.plan.delivery = "working-copy";
   delete p.delivery;
   expect(summary()).toContain("列出的准备命令在你的工作副本中运行。");
@@ -295,7 +293,9 @@ it("takes delivery and installation rights from this plan, including exact setup
   p.plan.delivery = "working-copy";
   delete p.delivery;
   p.plan.decisions = "";
-  p.plan.setup = [{ name: "setup", command: "install-approved-fixture" }];
+  p.plan.setup = [
+    { name: "setup", command: "install-approved-fixture", placement: "target" },
+  ];
   const direct = card(p);
   expect(direct.summary).not.toContain("Decisions and non-goals");
   expect(direct.summary).toContain("No commit or merge.");
@@ -307,7 +307,7 @@ it("takes delivery and installation rights from this plan, including exact setup
   expect(direct.details).toContain("install-approved-fixture");
   p.plan.policy = { installs: true };
   expect(card(p).summary).toContain("Revisions may add dependency installs");
-  p.plan.version = 2;
+  Object.assign(p.plan, { version: 2 });
   delete p.plan.policy;
   const retained = card(p, { canApprove: false });
   expect(retained.summary).toContain(

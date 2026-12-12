@@ -7,10 +7,9 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import { AttemptFailure } from "../src/service/workflow-controller.ts";
-import { acceptanceRecord } from "../src/service/workflow-delivery.ts";
 import { WorkflowRefusal } from "../src/service/workflow-git.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { plan, sampleTasks } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 /** Every file of the controlled tree, so an edit anywhere is observed. */
@@ -37,7 +36,7 @@ const settled = {
   truncated: false,
   signal: null,
 };
-function fixture(reviewReply?: () => object) {
+function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), "workflow-revision-"));
   const definition = plan();
   definition.checks = [
@@ -63,7 +62,7 @@ function fixture(reviewReply?: () => object) {
       steps: [] as { id: string; kind: string; status: string }[],
       notice: "",
       revision: 0,
-      scope: undefined as string[] | undefined,
+      scope: ["a.txt", "b.txt"],
       deviations: undefined as
         | { revision: number; item: string; waives: string[] }[]
         | undefined,
@@ -97,8 +96,7 @@ function fixture(reviewReply?: () => object) {
   ) => {
     prompts.push(prompt);
     const step = runner.step(live, name, kind);
-    const reply =
-      kind === "review" && reviewReply ? reviewReply() : replies.shift();
+    const reply = replies.shift();
     const result = {
       ...settled,
       outcome: "completed" as const,
@@ -203,7 +201,7 @@ it("a recorded revision extends the run's write scope, whatever the user's check
     if (++attempt === 1)
       throw new AttemptFailure("needs a shared type", [first.id]);
   });
-  expect(live.run.scope).toEqual(["shared/types.ts"]);
+  expect(live.run.scope).toEqual(["a.txt", "b.txt", "shared/types.ts"]);
   expect(store.scope(live, proposal)).toEqual([
     "a.txt",
     "b.txt",
@@ -228,17 +226,21 @@ it("a recorded revision extends the run's write scope, whatever the user's check
     if (++attempt === 1)
       throw new AttemptFailure("needs a document", [second.id]);
   });
-  expect(live.run.scope).toEqual(["shared/types.ts", "docs/guide.md"]);
+  expect(live.run.scope).toEqual([
+    "a.txt",
+    "b.txt",
+    "shared/types.ts",
+    "docs/guide.md",
+  ]);
   expect(prompts.at(-1)).not.toContain("could not be used");
   expect(prompts.at(-1)).toContain(
     "Current write scope: a.txt, b.txt, shared/types.ts",
   );
 });
 
-it("the owner refuses a strict agreement's proposed check waiver before recording, accepts an in-bounds replan instead, and stops at an exhausted deviation floor", async () => {
+it("the owner refuses any proposed check waiver before recording, accepts an in-bounds replan instead", async () => {
   const { store, verifier, live, proposal, replies, prompts, failed } =
     fixture();
-  proposal.plan.policy = { installs: false, strictAcceptance: true };
   const step = failed();
   replies.push(
     reply(step.id, {
@@ -259,216 +261,10 @@ it("the owner refuses a strict agreement's proposed check waiver before recordin
   });
   expect(live.run.revision).toBe(1);
   expect(live.run.deviations).toBeUndefined();
-  expect(prompts.at(-1)).toContain("policy.strictAcceptance");
-  expect(live.run.scope).toEqual(["test/fixture.ts"]);
-  const count = prompts.length;
-  await expect(
-    gate.verify("exhausted", async () => {
-      throw new AttemptFailure("failed again", [step.id], "same", "deviate");
-    }),
-  ).rejects.toThrow("Strict acceptance forbids");
-  expect(prompts).toHaveLength(count);
-  expect(live.run.revision).toBe(1);
+  expect(prompts.at(-1)).toContain("Strict acceptance");
+  expect(live.run.scope).toEqual(["a.txt", "b.txt", "test/fixture.ts"]);
 });
 
-it("a deviation is recorded on the run, shown to later workers and the review, and sets aside only the checks it names", async () => {
-  const { store, runner, verifier, live, proposal, replies, prompts, failed } =
-    fixture();
-  const step = failed();
-  replies.push(
-    reply(step.id, {
-      level: "deviate",
-      deviation: {
-        item: "Output is formatted by the house formatter",
-        reason: "The formatter cannot parse the generated grammar file",
-        delivered: "Generated grammar is excluded from formatting",
-        waives: ["format"],
-      },
-    }),
-  );
-  let attempt = 0;
-  await verifier
-    .gate(live, store.cwd, proposal)
-    .verify("verification", async () => {
-      if (++attempt === 1) throw new AttemptFailure("format failed", [step.id]);
-    });
-  expect(live.run.deviations).toMatchObject([
-    { revision: 1, waives: ["format"] },
-  ]);
-  expect(live.run.notice).toContain("Plan revision 1 (deviate)");
-  expect(store.deviationBrief(live, "work")).toContain(
-    "implement the delivered variant",
-  );
-
-  // The declared checks all still run. The one set aside no longer gates;
-  // any other failure still does.
-  const outcomes: Record<string, boolean> = { unit: true, format: false };
-  runner.check = async (_l, _c, c) => {
-    const check = runner.step(live, c.name, "check");
-    const result = outcomes[c.name]
-      ? { ...settled, outcome: "completed" as const }
-      : { ...settled, outcome: "failed" as const, exitCode: 1 };
-    runner.finishStep(live, check, result);
-    return { result, step: check };
-  };
-  const observed: { id: string; status: string }[] = [];
-  const waived = new Set<string>();
-  expect(
-    await runner.checks(
-      live,
-      store.cwd,
-      proposal.plan,
-      false,
-      observed as never,
-      waived,
-    ),
-  ).toBe("passed");
-  expect(observed.map((s) => s.status)).toEqual(["completed", "failed"]);
-  expect([...waived]).toEqual([observed[1].id]);
-  outcomes.unit = false;
-  expect(await runner.checks(live, store.cwd, proposal.plan)).toBe(
-    "fast-failed",
-  );
-
-  // The review is asked to judge the deviation.
-  replies.push({ approved: true, summary: "ok", blockingIssues: [] });
-  await verifier.review(live, store.cwd, proposal, observed as never);
-  expect(prompts.at(-1)).toContain("Recorded deviations from the agreement");
-  expect(prompts.at(-1)).toContain(
-    "unnecessary or larger than needed is a blocking issue",
-  );
-  expect(prompts.at(-1)).toContain("Checks set aside: format");
-
-  // A subsequent deviation cannot waive the last remaining check ("unit"):
-  // diagnosis receives the objection and can block cleanly instead of failing
-  // later with a stale acceptance record.
-  const second = failed();
-  replies.push(
-    reply(second.id, {
-      level: "deviate",
-      deviation: {
-        item: "Unit tests pass",
-        reason: "External runner missing",
-        delivered: "No checks",
-        waives: ["unit"],
-      },
-    }),
-    reply(second.id, {
-      action: "blocked",
-      blocker: "tool",
-      strategy: "External test runner is unavailable on host",
-      work: [],
-    }),
-  );
-  await expect(
-    verifier
-      .gate(live, store.cwd, proposal)
-      .verify("verification", async () => {
-        throw new AttemptFailure("unit failed", [second.id]);
-      }),
-  ).rejects.toThrow("Delivery blocked (tool)");
-  expect(prompts.at(-1)).toContain(
-    "cannot set aside every declared acceptance check",
-  );
-});
-
-it("hands complete review conditions directly to a focused repair and accepts only the next full round", async () => {
-  const issue = {
-    id: "reading-position",
-    evidence: "已核对候选。".repeat(50),
-    verify: "two polls preserve scroll offset",
-    writes: ["a.txt"],
-  };
-  tree.files.set("a.txt", "48 -> 48 -> 0");
-  const { runner, verifier, live, proposal, prompts, cwd } = fixture(() => {
-    const offsets = tree.files.get("a.txt");
-    if (offsets !== "48 -> 48 -> 48")
-      return { approved: false, summary: "one gap", blockingIssues: [issue] };
-    return {
-      approved: true,
-      summary: "fixed",
-      blockingIssues: [],
-      verifiedCases: [
-        {
-          ref: "F01/reading-position",
-          evidence: `a.txt scroll offset (initial -> poll 1 -> poll 2): ${offsets}`,
-        },
-      ],
-    };
-  });
-  runner.check = async (_l, _cwd, c) => {
-    const step = runner.step(live, c.name, "check");
-    const ok = { ...settled, outcome: "completed" as const };
-    runner.finishStep(live, step, ok);
-    return { step, result: ok };
-  };
-  const editSpy = vi.fn(async (_l, _c, _p, _id, prompt, writes) => {
-    expect(prompt).toContain(issue.evidence);
-    expect(prompt).toContain(issue.verify);
-    expect(prompt).toContain("a.txt");
-    // V4 ReviewRepair grants full candidate write scope (issue.writes are location hints).
-    expect(writes).toEqual(["a.txt", "b.txt"]);
-    tree.files.set("a.txt", "48 -> 48 -> 48");
-    return { id: "repair" } as never;
-  });
-  verifier.editAttempt = editSpy;
-  await verifier.verifyAndRepair(live, cwd, proposal, false);
-  expect(prompts).toHaveLength(2);
-  expect(prompts[1]).toContain(issue.id);
-  expect(editSpy).toHaveBeenCalledTimes(1);
-  expect(live.run.steps.map((s) => s.kind)).toEqual([
-    "check",
-    "check",
-    "review",
-    "check",
-    "check",
-    "review",
-  ]);
-  expect(live.run).toMatchObject({
-    verification: { steps: live.run.steps.slice(3).map((s) => s.id) },
-  });
-});
-it("acceptance records which checks were set aside and never accepts a candidate whose every check was", () => {
-  const check = (name: string, ok: boolean) => ({
-    id: `${name}-${randomUUID()}`,
-    kind: "check" as const,
-    status: ok ? ("completed" as const) : ("failed" as const),
-    exitCode: ok ? 0 : 1,
-    text: "",
-    truncated: false,
-  });
-  const review = {
-    ...check("review", true),
-    kind: "review" as const,
-  };
-  const execution = { cwd: "/x", checkoutRoot: "/x" } as never;
-  const args = [
-    "1".repeat(40),
-    "2".repeat(40),
-    "d".repeat(64),
-    execution,
-  ] as const;
-  const unit = check("unit", true),
-    format = check("format", false);
-  const accepted = acceptanceRecord(
-    ...args,
-    [unit, format],
-    review,
-    2,
-    new Set([format.id]),
-  );
-  expect(accepted.waived).toEqual([format.id]);
-  expect(acceptanceRecord(...args, [unit], review, 1).waived).toBeUndefined();
-  // A failed check nobody set aside, a waived check that actually passed, and
-  // a delivery with nothing left to gate it are all refused.
-  expect(() => acceptanceRecord(...args, [unit, format], review, 2)).toThrow();
-  expect(() =>
-    acceptanceRecord(...args, [unit, format], review, 2, new Set([unit.id])),
-  ).toThrow();
-  expect(() =>
-    acceptanceRecord(...args, [format], review, 1, new Set([format.id])),
-  ).toThrow();
-});
 it("changes found outside the scope when a candidate is about to be committed go to recovery as their own failed step; a protected path is left to the commit's refusal", async () => {
   const { store, runner, live } = fixture();
   const changed = vi.spyOn(
@@ -518,7 +314,7 @@ it("a revision made while assignments are scheduled is told the route, changes i
   });
   live.routing.owned = new Map([[child, ["a.txt"]]]);
   live.routing.route = {
-    tasks: proposal.plan.tasks,
+    tasks: sampleTasks(),
     revise: (route, revision) => {
       revised.push({ route, revision });
       return "Assignments added: e.";
@@ -567,7 +363,12 @@ it("a revision made while assignments are scheduled is told the route, changes i
   expect(revised).toEqual([{ route: { drop: [], add: [added] }, revision: 1 }]);
   expect(live.run.notice).toContain("Assignments added: e.");
   // Both paths join the run's scope; this tree owns only what its own work writes.
-  expect(live.run.scope).toEqual(["lib/e.ts", "lib/shared.ts"]);
+  expect(live.run.scope).toEqual([
+    "a.txt",
+    "b.txt",
+    "lib/e.ts",
+    "lib/shared.ts",
+  ]);
   expect(live.routing.owned?.get(child)).toEqual(["a.txt", "lib/shared.ts"]);
   expect(repairs).toEqual([["lib/shared.ts"]]);
   expect(

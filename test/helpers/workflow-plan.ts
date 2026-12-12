@@ -22,13 +22,12 @@ export const sampleTasks = (): WorkflowTask[] => [
   },
 ];
 
-/** Current V6 Stage 1 delivery agreement (no static tasks or reviewReads). */
+/** Agreement only; assignments belong to the owner route. */
 export const plan = (): WorkflowPlan => ({
   goal: "Two independent outputs",
   design: "Implement two files without touching existing files.",
   decisions: "No remote push or installation.",
   acceptance: "Both files contain their expected text.",
-  version: 6,
   assumptions: "",
   investigations: [],
   areas: [],
@@ -36,7 +35,6 @@ export const plan = (): WorkflowPlan => ({
   policy: { installs: false },
   build: [],
   links: [],
-  tasks: [],
   checks: [
     {
       name: "outputs",
@@ -63,36 +61,39 @@ export const designPlan = () => ({
   ],
 });
 
-/** Retained V4 agreement (readonly readable, includes tasks and reviewReads). */
-export const v4Plan = (): WorkflowPlan => ({
-  goal: "Two independent outputs",
-  design: "Implement two files without touching existing files.",
-  decisions: "No remote push or installation.",
-  acceptance: "Both files contain their expected text.",
-  version: 4,
-  assumptions: "",
-  documents: [],
-  reviewReads: [],
-  policy: { installs: false },
-  build: [],
-  links: [],
-  tasks: sampleTasks(),
-  checks: [
-    {
-      name: "outputs",
-      command:
-        "node -e \"const f=require('fs');for(const n of ['a','b'])if(f.readFileSync(n+'.txt','utf8')!=='implemented '+n+'.txt\\n')process.exit(1)\"",
-      timeoutMs: 3000,
-    },
-  ],
-  setup: [],
-  baselineChecks: [],
-  delivery: "local-merge",
-});
+/** Read-only saved proposal for history and consent regressions. */
+export const recordedPlan = () => {
+  const { areas: _areas, investigations: _investigations, ...terms } = plan();
+  return { ...terms, version: 4, reviewReads: [], tasks: sampleTasks() };
+};
 
-/** In-memory V5 fixture with pre-populated Stage 2 tasks for Stage 3+ runtime unit seams. */
-export const stagedPlan = (): WorkflowPlan => ({
-  ...plan(),
-  version: 5,
-  tasks: sampleTasks(),
-});
+/** Historical examples shared by the storage and client consent tests. */
+export function archivedPlans() {
+  const saved = recordedPlan();
+  const {
+    version: _version,
+    assumptions,
+    documents,
+    reviewReads,
+    policy,
+    build: _build,
+    links: _links,
+    tasks,
+    ...body
+  } = saved;
+  const earlier = {
+    ...body,
+    tasks: tasks.map(({ reads: _reads, ...task }) => task),
+  };
+  return [
+    {
+      ...earlier,
+      projectContext: "Original planning notes",
+      repairAttempts: 2,
+    },
+    { ...earlier, version: 2, knowledge: ["docs/guide.md"] },
+    { ...body, tasks, version: 3, assumptions, documents, reviewReads, policy },
+    saved,
+    ...[5, 6, 7].map((version) => ({ ...plan(), version, tasks: [] })),
+  ];
+}

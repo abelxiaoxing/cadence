@@ -2000,6 +2000,71 @@ it.each([
   },
 );
 
+it.each(["original", "replaced", "mixed"])(
+  "direct option composition needs the original unmixed publishing turn: %s",
+  async (scenario) => {
+    const f = coordinatorFixture(),
+      first = await f.startAt(null);
+    const questions = designQuestionsFixture.map((q) => ({
+      ...q,
+      options: q.options.map((o) => ({
+        ...o,
+        outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
+      })),
+    }));
+    await first.worker.tool("cadence_design", { questions, agreement: plan() });
+    if (scenario === "mixed") {
+      const steer = f.input(first, "steer", "new goal", { coordinator: true });
+      first.worker.turn(steer, "new goal", first.commandId);
+    }
+    await f.finish(first.worker);
+    const state = f.state();
+    expect(state.proposal).toBeNull();
+    if (scenario === "mixed") {
+      expect(state.design?.prepared).toBeUndefined();
+      return;
+    }
+    expect(state.design?.prepared?.commandId).toBe(first.commandId);
+    const edit = () =>
+      f.workbench.cadence.editDesign(
+        {
+          kind: "cadence-design-edit",
+          commandId: randomUUID(),
+          conversationId: f.id,
+          revision: state.revision,
+          designId: state.design!.id,
+          answers: [
+            { question: "surface", option: "frames" },
+            { question: "motion", option: "strong" },
+          ],
+        },
+        {
+          attachmentId: randomUUID(),
+          accessGeneration: 1,
+          authority: "browser",
+        },
+      );
+    if (scenario === "replaced") {
+      const file = f.records.sessions.find(f.id)!.path,
+        original = join(f.root, "original");
+      renameSync(file, original);
+      copyFileSync(original, file);
+      expect(edit).toThrow("stale");
+      expect(f.command).not.toHaveBeenCalled();
+      return;
+    }
+    edit();
+    expect(f.state().designSubmission).toMatchObject({
+      status: "ready",
+      commandId: first.commandId,
+      leaf: f.head(f.id).leaf,
+    });
+    expect(f.command.mock.calls.map(([, , request]) => request.action)).toEqual(
+      ["propose"],
+    );
+  },
+);
+
 it("a confirmed design belongs to the delivered submission, not a steer in that run", async () => {
   const f = coordinatorFixture();
   const design = await f.startAt(null);

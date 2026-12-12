@@ -28,6 +28,7 @@ import {
   decodeWorkflowProposal,
   decodeWorkflowRequest,
   decodeWorkflowRun,
+  deliveryOutcomes,
   readableCheckAcceptance,
   readableWorkflowPlan,
   type WorkflowPlan,
@@ -48,15 +49,9 @@ import {
   confirmedManagedLinkPaths,
   type ManagedLinkJournal,
   type ManagedLinkRecord,
-  provisionManagedLinks,
   provisionPrivateLinks,
   unlinkManagedLinks,
 } from "../workflow-links.ts";
-import {
-  type CheckTimingStore,
-  decodeCheckTimings,
-  recordCheckTiming as updateCheckTiming,
-} from "../workflow-triage.ts";
 import {
   clipBytes,
   type Live,
@@ -162,32 +157,6 @@ export class WorkflowStore {
     this.o.owner.lease.assert();
     const existing = this.files.read(path, RECORD_BYTES);
     this.write(path, value, existing ?? undefined);
-  }
-
-  /** Advisory project-level check duration cache used by Stage 4 scheduling.
-   * Unreadable or absent records fall back cleanly without failing a run. */
-  readCheckTimings(): CheckTimingStore {
-    try {
-      const file = this.files.read(
-        join(this.root, "check-timings.json"),
-        RECORD_BYTES,
-      );
-      if (!file) return { version: 1, checks: {} };
-      return decodeCheckTimings(
-        parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
-      );
-    } catch {
-      return { version: 1, checks: {} };
-    }
-  }
-
-  recordCheckTiming(command: string, durationMs: number): void {
-    const next = updateCheckTiming(
-      this.readCheckTimings(),
-      command,
-      durationMs,
-    );
-    this.keep(join(this.root, "check-timings.json"), next);
   }
 
   /** Compact continuable owner context summary for repair and diagnosis prompts. */
@@ -692,21 +661,6 @@ export class WorkflowStore {
     ];
   }
 
-  /** Recorded deviations, for the worker that must honour or judge them. */
-  deviationBrief(live: Live, reader: "work" | "review"): string {
-    const deviations = live.run.deviations ?? [];
-    if (!deviations.length) return "";
-    const lines = deviations.map(
-      (d) =>
-        `- Revision ${d.revision}: "${d.item}" cannot be met (${d.reason}). Delivered instead: ${d.delivered}${d.waives.length ? ` Checks set aside: ${d.waives.join(", ")}.` : ""}`,
-    );
-    return `\n${
-      reader === "review"
-        ? "Recorded deviations from the agreement. Judge each one: approve only if the evidence shows the item could not be met and what is delivered is the closest result; a deviation that is unnecessary or larger than needed is a blocking issue."
-        : "The owner recorded these deviations from the agreement; implement the delivered variant, not the original item:"
-    }\n${diagnosticText(lines.join("\n"), 8192, this.o.secrets())}`;
-  }
-
   stepPage(id: string, offset: number): WorkflowStep[] {
     const file = this.files.read(
       this.path(id, `pages/${offset}.json`),
@@ -785,24 +739,15 @@ export class WorkflowStore {
     placement: "candidate" | "worktree",
   ): Promise<void> {
     if (!live.delivery || !p.plan.links?.length) return;
-    if (p.plan.version === 6) {
-      const temp = live.environment?.forWorkspace(cwd);
-      if (!temp) throw new ContractError("unavailable");
-      return provisionPrivateLinks(
-        this.cwd,
-        cwd,
-        p.plan.links,
-        placement,
-        this.linkJournal(live),
-        temp.TMPDIR,
-      );
-    }
-    provisionManagedLinks(
+    const temp = live.environment?.forWorkspace(cwd);
+    if (!temp) throw new ContractError("unavailable");
+    return provisionPrivateLinks(
       this.cwd,
       cwd,
       p.plan.links,
       placement,
       this.linkJournal(live),
+      temp.TMPDIR,
     );
   }
 
@@ -816,7 +761,7 @@ export class WorkflowStore {
     unlinkManagedLinks(cwd, this.linkJournal(live));
   }
 
-  /** Render V4 private Markdown report preserving literal agreement text and passing rumdl. */
+  /** Preserve the literal agreement in the private Markdown report. */
   privateReportMarkdown(
     live: Live,
     plan: WorkflowPlan,
@@ -826,8 +771,7 @@ export class WorkflowStore {
     return `${this.notesBody(live, plan, changed, merged)}\n## Plan\n\n${markdownLiteral(readableWorkflowPlan(plan))}`;
   }
 
-  /** Separate compact result metadata: the dispatch can precede a native result,
-   * and only a later independent verdict can attach findings to its evidence. */
+  /** Keep the live dispatch identity separate from its sanitized history projection. */
   recordProcess(live: Live, step: WorkflowStep, process: StepProcess): void {
     live.verification.stepProcess ??= new WeakMap();
     live.verification.stepProcess.set(step, process);
@@ -853,7 +797,6 @@ export class WorkflowStore {
   ): void {
     const timing = live.run.diagnostics;
     const reportData = {
-      version: plan?.version === 6 ? 6 : 5,
       runId: live.run.id,
       goal: plan?.goal ?? live.run.goal,
       conversationModel: live.run.execution?.model ?? null,
@@ -871,19 +814,11 @@ export class WorkflowStore {
             cleanup: live.run.delivery.cleanup.status,
           }
         : null,
-      deviations: live.run.deviations ?? [],
       changed,
-      ...(plan?.version === 6
-        ? {
-            quality: live.run.quality ?? null,
-            verification: live.run.verification ?? null,
-            baseline: live.routing.acceptance?.digest ?? null,
-          }
-        : {
-            reviewLedgerFile: live.verification.reviewLedger
-              ? "review-ledger.json"
-              : null,
-          }),
+      quality: live.run.quality ?? null,
+      verification: live.run.verification ?? null,
+      baseline: live.routing.acceptance?.digest ?? null,
+      outcomes: plan ? deliveryOutcomes(plan) : [],
       timing: {
         acceptedAt: timing?.acceptedAt ?? null,
         acquiredAt: timing?.acquiredAt ?? null,
@@ -893,8 +828,8 @@ export class WorkflowStore {
             ? timing.settledAt - timing.acceptedAt
             : null,
       },
-      // Enumerate archived pages and this tail once, by step id. A review's
-      // evidence points to existing steps, including reused C0; never count a
+      // Enumerate archived pages and this tail once, by step id. Verification
+      // points to existing steps, including reused C0; never count a
       // second launch. Missing process/native fields on old records are unknown.
       stepIndex: {
         total: (live.run.stepsBefore ?? 0) + live.run.steps.length,
@@ -934,7 +869,7 @@ export class WorkflowStore {
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${plan.version === 6 ? (live.run.verification?.caseCount === undefined ? "Final acceptance not yet recorded" : readableCheckAcceptance(live.run.verification.caseCount)) + ". Quality pass: " + (live.run.quality ? JSON.stringify(live.run.quality) : "not recorded") + "." : "Automatic Agent review, not human review."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\n${plan.version === 6 ? "acceptance-baseline.json identifies the fixed case, expectation and input bytes.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps." : "A review's findings identify the explicit source and cycle.\nIts evidence lists checks on that candidate, even when the source was not known at launch.\nRecovery triggerSteps refer back to the rejection; failureEvidence may also include passing checks."}\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification?.caseCount === undefined ? "Final acceptance not yet recorded" : readableCheckAcceptance(live.run.verification.caseCount)) + ".\nQuality pass: " + (live.run.quality ? JSON.stringify(live.run.quality) : "not recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nThe acceptance baseline binds each required case to the approved results, expected behavior and input bytes.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

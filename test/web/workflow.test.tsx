@@ -128,7 +128,6 @@ it("the agreement shows every purpose independently, including inherited and adj
   proposal.display = {
     model: "pi/chat · openai-responses · low",
     branch: "main",
-    baseCommit: "",
   };
   const requested = {
     provider: "pi",
@@ -152,7 +151,10 @@ it("the agreement shows every purpose independently, including inherited and adj
   expect(html).not.toContain("<dt>review</dt>");
   const historical = renderToStaticMarkup(
     <PlanCard
-      proposal={{ ...proposal, plan: { ...proposal.plan, version: 5 } }}
+      proposal={{
+        ...proposal,
+        plan: Object.assign({ ...proposal.plan }, { version: 5 }),
+      }}
       canApprove={false}
       onApprove={() => {}}
     />,
@@ -451,21 +453,7 @@ it("a settled line keeps its outcome, owner-clock duration and, when unsuccessfu
   expect(line(merged)).not.toContain("Changed files");
   // Verified work that stayed on its task branch completes, and says where
   // it is: never the line of an ordinary merge.
-  const delivery = deliveryObservation(
-    {
-      policy: "task-branch-v3",
-      target: {
-        checkoutRoot: "/fixture",
-        repository: "/fixture/.git",
-        repositoryIdentity: "a".repeat(64),
-        branch: "refs/heads/main",
-        head: "a".repeat(40),
-      },
-    },
-    "/worktrees",
-    randomUUID(),
-    "feature",
-  );
+  const delivery = observed();
   delivery.integration = {
     status: "branch",
     before: "a".repeat(40),
@@ -512,7 +500,6 @@ const task = (
 const observed = () =>
   deliveryObservation(
     {
-      policy: "task-branch-v1",
       target: {
         checkoutRoot: "/fixture",
         repository: "/fixture/.git",
@@ -908,10 +895,48 @@ it("the line stays collapsed until its chevron opens the progress body in place"
     vi.unstubAllGlobals();
   }
 });
+it("keeps the delivery milestone through recovery and a failed settlement", () => {
+  const live = run({
+    stage: "Finish",
+    phase: "recovering",
+  });
+  const html = progress(live, 1120000, "en", () => {});
+  expect(html).toMatch(
+    />Understand<.*>Agree<.*>Prepare<.*>Implement<.*>Finish<.*>Deliver</s,
+  );
+  expect(html.match(/workflow-stage done/g)).toHaveLength(4);
+  const failed = progress(
+    { ...live, phase: "finished", status: "failed" },
+    1120000,
+    "en",
+    () => {},
+  );
+  expect(failed.match(/workflow-stage done/g)).toHaveLength(4);
+  expect(failed.match(/workflow-stage failed/g)).toHaveLength(1);
+});
+
+it("does not invent delivery milestones from retained steps without a stage", () => {
+  const history = progress(
+    run({
+      phase: "finished",
+      status: "failed",
+      steps: [step("verify", "check", "failed")],
+      notice: "check failed",
+    }),
+  );
+  expect(history).not.toContain("workflow-stages");
+  expect(history).toContain("check failed");
+  const research = progress(
+    run({ phase: "research", steps: [step("r", "research", "running")] }),
+  );
+  expect(research).toContain(">Research<");
+  expect(research.match(/workflow-stage current/g)).toHaveLength(1);
+});
 it("an expanded live workflow shows its stages, current work and recent activity", () => {
   const started = 1_060_000,
     now = 1_120_000;
   const live = run({
+    stage: "Implement",
     tasks: [task("schema", "completed"), task("a", "running")],
     steps: [
       {
@@ -925,12 +950,11 @@ it("an expanded live workflow shows its stages, current work and recent activity
     ],
   });
   const html = progress(live, now, "en", () => {});
-  // Plan is done, Develop is current, Verify waits; no delivery, no Merge.
-  expect(html.match(/workflow-stage done/g)).toHaveLength(1);
+  expect(html.match(/workflow-stage done/g)).toHaveLength(3);
   expect(html.match(/workflow-stage current/g)).toHaveLength(1);
-  expect(html.match(/workflow-stage pending/g)).toHaveLength(1);
-  expect(html).toContain(">Develop<");
-  expect(html).not.toContain(">Merge<");
+  expect(html.match(/workflow-stage pending/g)).toHaveLength(2);
+  expect(html).toContain(">Implement<");
+  expect(html).toContain(">Deliver<");
   // The running step says how long it has been going (now - started = 60s).
   expect(html).toContain("Current activity");
   expect(html).toContain("implementation · a");
@@ -952,9 +976,15 @@ it("an expanded live workflow shows its stages, current work and recent activity
   expect(zh).toContain("分钟前");
 });
 it("a queued or idle run says plainly that no step is running", () => {
-  const queued = run({ status: "queued", phase: "planning", steps: [] });
+  const queued = run({
+    status: "queued",
+    stage: "Prepare",
+    phase: "planning",
+    steps: [],
+  });
   const html = progress(queued);
-  expect(html.match(/workflow-stage pending/g)).toHaveLength(3);
+  expect(html.match(/workflow-stage done/g)).toHaveLength(2);
+  expect(html.match(/workflow-stage pending/g)).toHaveLength(4);
   expect(html).toContain("No step is running right now.");
   expect(html).not.toContain("Recent activity");
   expect(progress(queued, 1_120_000, "zh")).toContain(
@@ -970,7 +1000,8 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
     planDigest: "p".repeat(64),
     contextDigest: "c".repeat(64),
     checks: ["unit-1"],
-    review: "review-1",
+    baseline: "a".repeat(64),
+    caseCount: 1,
   };
   delivery.integration.status = "applied";
   delivery.integration.after = delivery.candidate;
@@ -978,6 +1009,7 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
     {
       status: "completed",
       phase: "finished",
+      stage: "Deliver",
       mergedCommit: delivery.candidate,
       delivery,
     },
@@ -985,32 +1017,32 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
     1_072_000,
   );
   const html = progress(done);
-  expect(html.match(/workflow-stage done/g)).toHaveLength(4);
-  expect(html).toContain(">Merge<");
+  expect(html.match(/workflow-stage done/g)).toHaveLength(6);
+  expect(html).toContain(">Deliver<");
   expect(html).toContain(
     "<code>9a94027ea14a0351c29deb872349614ad9bc7513</code>",
   );
-  expect(html).toContain("Checks and automatic Agent review passed");
+  expect(html).toContain("1 named case(s) and repository checks passed");
   expect(html).toContain("Time elapsed");
   expect(html).toContain(">1m 12s</dd>");
   expect(html).toContain("Open workflow details");
   const zh = progress(done, 1_120_000, "zh");
   expect(zh).toContain("实际本地合并提交：");
-  expect(zh).toContain("检查和自动 Agent review 已通过");
+  expect(zh).toContain("1 项具名用例和仓库门禁已通过");
   expect(zh).toContain("已用时间");
 });
-it("an unmerged delivery marks Merge unmerged and says where the result stayed, and a settled failed run marks its failure stage", async () => {
+it("a verified branch-only result remains unmerged and a settled failure keeps the actual milestone", async () => {
   const delivery = observed();
   delivery.integration.status = "branch";
   delivery.integration.reason =
     "the target moved and verification could not finish";
   const unmerged = run(
-    { status: "completed", phase: "finished", delivery },
+    { status: "completed", phase: "finished", stage: "Deliver", delivery },
     1_000_000,
     1_072_000,
   );
   const html = progress(unmerged);
-  expect(html.match(/workflow-stage done/g)).toHaveLength(3);
+  expect(html.match(/workflow-stage done/g)).toHaveLength(5);
   expect(html.match(/workflow-stage unmerged/g)).toHaveLength(1);
   expect(html).toContain("Local integration");
   expect(html).toContain(
@@ -1019,6 +1051,7 @@ it("an unmerged delivery marks Merge unmerged and says where the result stayed, 
   // Real settled failed runs carry phase: "finished"; the stage bar must still
   // identify the exact stage where it stopped, never all-green done.
   const failedPlan = run({
+    stage: "Prepare",
     status: "failed",
     phase: "finished",
     tasks: [],
@@ -1026,12 +1059,13 @@ it("an unmerged delivery marks Merge unmerged and says where the result stayed, 
     notice: "route planning blocked",
   });
   const planHtml = progress(failedPlan);
-  expect(planHtml.match(/workflow-stage done/g)).toBeNull();
+  expect(planHtml.match(/workflow-stage done/g)).toHaveLength(2);
   expect(planHtml.match(/workflow-stage failed/g)).toHaveLength(1);
-  expect(planHtml.match(/workflow-stage pending/g)).toHaveLength(2);
+  expect(planHtml.match(/workflow-stage pending/g)).toHaveLength(3);
   expect(planHtml).toContain("workflow-outcome-notice");
 
   const failedDev = run({
+    stage: "Implement",
     status: "failed",
     phase: "finished",
     tasks: [task("a", "failed")],
@@ -1039,14 +1073,15 @@ it("an unmerged delivery marks Merge unmerged and says where the result stayed, 
     notice: "checks failed\nfix required",
   });
   const devHtml = progress(failedDev);
-  expect(devHtml.match(/workflow-stage done/g)).toHaveLength(1);
+  expect(devHtml.match(/workflow-stage done/g)).toHaveLength(3);
   expect(devHtml.match(/workflow-stage failed/g)).toHaveLength(1);
-  expect(devHtml.match(/workflow-stage pending/g)).toHaveLength(1);
+  expect(devHtml.match(/workflow-stage pending/g)).toHaveLength(2);
   expect(devHtml).toContain("checks failed");
   expect(devHtml).toContain("fix required");
   expect(devHtml).not.toContain("Current activity");
 
   const failedVerify = run({
+    stage: "Finish",
     status: "canceled",
     phase: "finished",
     tasks: [task("a", "completed")],
@@ -1057,7 +1092,7 @@ it("an unmerged delivery marks Merge unmerged and says where the result stayed, 
     notice: "canceled",
   });
   const verifyHtml = progress(failedVerify);
-  expect(verifyHtml.match(/workflow-stage done/g)).toHaveLength(2);
+  expect(verifyHtml.match(/workflow-stage done/g)).toHaveLength(4);
   expect(verifyHtml.match(/workflow-stage failed/g)).toHaveLength(1);
 
   const mergeFailedDelivery = observed();
@@ -1068,22 +1103,24 @@ it("an unmerged delivery marks Merge unmerged and says where the result stayed, 
     planDigest: "c".repeat(64),
     contextDigest: "d".repeat(64),
     checks: ["unit"],
-    review: "review-1",
+    baseline: "e".repeat(64),
+    caseCount: 0,
   };
   mergeFailedDelivery.integration.status = "blocked";
   const failedMerge = run({
+    stage: "Deliver",
     status: "failed",
     phase: "finished",
     delivery: mergeFailedDelivery,
     tasks: [task("a", "completed")],
     steps: [
       step("a", "implementation", "completed"),
-      step("review-1", "review", "completed"),
+      step("unit", "check", "completed"),
     ],
     notice: "merge blocked",
   });
   const mergeHtml = progress(failedMerge);
-  expect(mergeHtml.match(/workflow-stage done/g)).toHaveLength(3);
+  expect(mergeHtml.match(/workflow-stage done/g)).toHaveLength(5);
   expect(mergeHtml.match(/workflow-stage failed/g)).toHaveLength(1);
 
   // Expanding a failed line hides the collapsed single-line reason so the
@@ -1444,38 +1481,11 @@ it("automatic recovery and knowledge progress remain live and do not request ano
   expect(html).toContain("fixed tests and executed repository gates");
   expect(html).toContain("Assumptions (confirmed by approval)");
   expect(html).not.toContain("At most 2 repair rounds");
-  const strict = renderToStaticMarkup(
-    <PlanCard
-      proposal={{
-        ...s.proposal,
-        plan: {
-          ...s.proposal.plan,
-          policy: { installs: false, strictAcceptance: true },
-        },
-      }}
-      canApprove
-      onApprove={() => {}}
-    />,
-  );
-  expect(strict).toContain("cannot relax acceptance or waive a declared check");
-  expect(strict).not.toContain("records deviations");
+  expect(html).toContain("cannot relax acceptance or waive a declared check");
+  expect(html).not.toContain("records deviations");
 });
 it("delivery UI distinguishes an accepted candidate from an applied merge and names retained workspaces", () => {
-  const d = deliveryObservation(
-    {
-      policy: "task-branch-v3",
-      target: {
-        checkoutRoot: "/fixture",
-        repository: "/fixture/.git",
-        repositoryIdentity: "a".repeat(64),
-        branch: "refs/heads/main",
-        head: "a".repeat(40),
-      },
-    },
-    "/worktrees",
-    randomUUID(),
-    "feature",
-  );
+  const d = observed();
   const card = (status: WorkflowRun["status"]) =>
     renderToStaticMarkup(
       <LocaleProvider initial="en">
@@ -1682,12 +1692,10 @@ it("approval card displays the owner-bound target and branch/worktree delivery p
   );
   expect(html).toContain("refs/heads/release");
   expect(html).toContain("b".repeat(40));
-  expect(html).toContain("after approval");
-  expect(html).toContain("Keep the task branch");
+  expect(html).toContain("Recorded policy: task-branch-v1");
   // A current agreement binds the branch, not a commit: whatever the branch
   // gains before or during the run is followed, so no head is shown.
   s.proposal.delivery = {
-    policy: "task-branch-v3",
     target: {
       checkoutRoot: "/fixture",
       repository: "/fixture/.git",
@@ -1863,11 +1871,11 @@ it("labels the displayed bounded file and its copy action in the selected locale
   expect(html).toContain("  bounded result\n</pre>");
 });
 
-it("renders V5 planning phase and step kind in English and Chinese", () => {
+it("renders planning phase and step kind in English and Chinese", () => {
   const planningRun: WorkflowRun = {
     id: randomUUID(),
     epoch: randomUUID(),
-    goal: "Plan V5 route",
+    goal: "Plan route",
     status: "running",
     phase: "planning",
     notice: "",
@@ -1910,21 +1918,7 @@ it("matches native cadenceExit variants and shows unmerged integration reasons o
     "exit cadence!",
   ])
     expect(cadenceExit(text)).toBe(true);
-  const delivery = deliveryObservation(
-    {
-      policy: "task-branch-v3",
-      target: {
-        checkoutRoot: "/fixture",
-        repository: "/fixture/.git",
-        repositoryIdentity: "a".repeat(64),
-        branch: "refs/heads/main",
-        head: "a".repeat(40),
-      },
-    },
-    "/worktrees",
-    randomUUID(),
-    "feature",
-  );
+  const delivery = observed();
   delivery.integration = {
     status: "branch",
     before: "a".repeat(40),

@@ -1,17 +1,22 @@
-/** Stage 2 readonly route planning and Stage 3 parallel child worktree scheduling & integration. */
+/** Readonly route planning, parallel child worktrees and integration. */
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError } from "../contracts/core.ts";
 import {
+  deliveryOutcomes,
   WORKFLOW_LIMITS,
   type WorkflowProposal,
   type WorkflowTask,
   type WorkflowTaskState,
   workflowBuildPaths,
   workflowCovers,
-  workflowDocuments,
   workflowOrder,
   workflowWrites,
 } from "../contracts/workflow.ts";
+import {
+  bindOutcomes,
+  conflictingInput,
+  immutablePaths,
+} from "../workflow-acceptance.ts";
 import {
   decodeRoutePlan,
   InvalidRoute,
@@ -39,7 +44,7 @@ import {
 } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
 
-/** Default cap on concurrent Stage 3 assignment workers so local and
+/** Default cap on concurrent assignment workers so local and
  * rate-limited inference backends stay responsive instead of saturating. */
 export const MAX_PARALLEL_ASSIGNMENTS = 4;
 
@@ -60,9 +65,9 @@ export class WorkflowPlanner {
     private readonly maxParallel = MAX_PARALLEL_ASSIGNMENTS,
   ) {}
 
-  /** Stage 2 post-approval route planning for V5 agreements: a dedicated
+  /** Post-approval route planning: a dedicated
    * readonly `route-planner` worker inspects the isolated candidate and produces
-   * a validated RoutePlan (`tasks`, `reviewReads`, `documents`) before any edit. */
+   * a validated RoutePlan (`tasks`, `supportingReads`, `documents`) before any edit. */
   async planRoute(
     live: Live,
     integration: string,
@@ -71,7 +76,7 @@ export class WorkflowPlanner {
     const plan = p.plan;
     live.run.phase = "planning";
     this.store.save(live);
-    const agreementDocs = workflowDocuments(plan);
+    const agreementDocs = plan.documents ?? [];
     const buildOutputs = workflowBuildPaths(plan.build ?? []);
     const refreshed = (plan.build ?? []).flatMap((b) => b.refreshes ?? []);
     const linkPaths = (plan.links ?? []).map((l) => l.path);
@@ -94,10 +99,13 @@ export class WorkflowPlanner {
       plan.investigations?.length
         ? `Recorded investigations already injected into context (you may cite their UUIDs in assignment reads and supportingReads): ${plan.investigations.join(", ")}`
         : "",
-      plan.version === 6
-        ? 'Include required acceptance for the integrated user behavior (task:null) through its real entry point and each independently testable task (task:id). For node:test an overall row looks like {"task":null,"runner":"node","file":"test/cli.test.mjs","name":"prints the expected result","expectation":"CLI emits the agreed output","inputs":[],"red":"unexpected CLI result"}. Use the project\'s own paths, names and assertion messages. Create a separate row with the task id for the task\'s test. If using Vitest choose runner=vitest. inputs are extra files frozen byte-for-byte: only immutable test fixtures or runner helpers, never code under test or documentation to be updated. Behavior-preserving cases start green. Reuse existing cases, or specify cases the test author must add before implementation. Keep documentation of a behavior in the same assignment unless it has its own independent acceptance. For a command-only concern, reference an approved focused check that proves it. A full suite runs separately after integration, even if fast. For new behavior, each task:null row is a named integrated case; never repeat a repository gate there.'
-        : "",
-      `Inspect structurally first, then submit the complete route by calling the cadence_route tool once. Trust paths, line ranges and symbols already confirmed in the injected recorded investigations — only run 1–2 batched parallel grep/read turns for genuinely unconfirmed boundaries or shared-type callers/deep-equality assertions, and converge within roughly 6–12 batched turns instead of re-auditing every target file (Stage 3 implementation workers perform deep line-level reads deeply). If acceptance distinguishes inputs that become identical after a lossy projection, trace the producer before setting write scope. Put the decision where the distinguishing information still exists and test both inputs through that producer; a consumer cannot reconstruct them from a preview. Decompose assignments by independently verifiable user outcome, NOT by repository directory or architectural layer: a single user-visible behavior spanning data sampling, state/wiring, UI rendering, localization and its regression tests defaults to ONE cohesive implementation assignment (even across 4–8 files in multiple subdirectories) so one implementation owner owns that behavior end-to-end. Split into parallel write assignments ONLY when multiple distinct user outcomes or independent defects can be verified separately, their write paths are strictly disjoint, and merging them does not require re-deciding the same behavior across module boundaries. When multiple distinct defects touch the same file, split each defect into its own focused assignment and chain only tasks sharing that file via after while keeping disjoint defects parallel (after: []). Keep each source change and its directly coupled fast unit/regression test files in the SAME assignment (never split into a serial src -> test chain; omit @module-tag slow test files unless explicitly targeted). Whenever an assignment changes a shared type, interface, state shape or method signature, include every directly affected caller and fast test file in writes so workers never hit out-of-scope test failures. Include concise structured evidence entries in cadence_route.evidence (locator facts for unchanged/out-of-scope files you confirmed irrelevant so later workers can reuse those facts, plus baseline behavior facts or counterexamples with exact refs and dependsOn). Its parameters state the required shape and bounds: assignment IDs are lowercase letters, digits and hyphens starting with a letter; at most ${WORKFLOW_LIMITS.tasks} assignments, 16 supporting reads, 16 documents and 16 evidence entries; instructions reference files, sections and recorded investigations instead of pasting code; keep task reads focused on the specific recorded investigation UUID(s) and relevant .cadence/knowledge/ or docs/ card(s) needed by THAT assignment (do not attach unrelated investigations or pack large source/test files that the worker will already open via read from writes/instructions). A refused call names the field to fix: correct it and call the tool again. Your final answer may then be a brief summary and carries no JSON. If the agreement cannot be fulfilled inside the repository, submit {"action":"blocked","reason":"Concrete evidence-based explanation"} through the same tool.`,
+      `Each required row references the approved outcomes it proves (outcomes:["O1",...]). Approved IDs and baseline kinds: ${deliveryOutcomes(
+        plan,
+      )
+        .map((o) => o.id + ": " + o.kind)
+        .join(
+          ", ",
+        )}. A new behavior needs an expected failing assertion in an integrated case. For example {"task":null,"outcomes":["O1"],"runner":"node","file":"test/cli.test.mjs","name":"prints result","expectation":"CLI emits the agreed output","inputs":[],"red":"unexpected result"}. Existing files are read-only; use new test files for missing cases. Keep every fixed input outside task writes.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -117,66 +125,43 @@ export class WorkflowPlanner {
       const route = decodeRoutePlan(reply, {
         secrets,
         agreementDocuments: agreementDocs,
-        requireAcceptance: plan.version === 6,
         buildOutputs,
       });
       if (route.action === "blocked") return { route, scope: [] };
-      if (plan.version === 6 && plan.acceptanceKind !== "command") {
-        const integrated = route.required!.filter(
-          (probe) => probe.task === null,
-        );
-        if (
-          !integrated.some(
-            (probe) =>
-              probe.file && (plan.acceptanceKind === "preserve" || probe.red),
-          )
-        )
-          throw new InvalidRoute(
-            "required: supply a named integration test row (task:null, runner, file, name, expectation, inputs)" +
-              (plan.acceptanceKind === "preserve"
-                ? ""
-                : " with red set to the expected assertion message substring"),
-          );
-        if (
-          plan.acceptanceKind !== "preserve" &&
-          integrated.some((probe) => probe.check)
-        )
-          throw new InvalidRoute(
-            "required: use named cases for the integrated behavior (task:null). Remove the duplicate command row. The owner runs the authorized repository gates after implementation.",
-          );
-        if (
-          route.tasks.length > 1 &&
-          integrated.some(
-            (probe) =>
-              probe.file &&
-              route.required!.some(
-                (other) =>
-                  other.task !== null &&
-                  other.file === probe.file &&
-                  other.name === probe.name,
-              ),
-          )
-        )
-          throw new InvalidRoute(
-            "required: use an independent integrated case for the combined delivery",
-          );
+      try {
+        route.required = bindOutcomes(plan, route.required);
+      } catch (error) {
+        throw new InvalidRoute((error as Error).message);
       }
-      const fixedCases = new Set(route.required?.map((probe) => probe.file));
-      const mutableOutputs = new Set([
+      const integrated = route.required.filter((probe) => probe.task === null);
+      if (
+        route.tasks.length > 1 &&
+        integrated.some(
+          (probe) =>
+            probe.file &&
+            route.required.some(
+              (other) =>
+                other.task !== null &&
+                other.file === probe.file &&
+                other.name === probe.name,
+            ),
+        )
+      )
+        throw new InvalidRoute(
+          "required: use an independent integrated case for the combined delivery",
+        );
+      const conflict = conflictingInput(immutablePaths(route.required), [
         ...route.tasks.flatMap((t) => t.writes),
         ...agreementDocs,
         ...route.documents,
         ...buildOutputs,
         ...refreshed,
       ]);
-      for (const [index, probe] of (route.required ?? []).entries()) {
-        const conflict = probe.inputs.find(
-          (path) => !fixedCases.has(path) && mutableOutputs.has(path),
+      if (conflict)
+        throw new InvalidRoute(
+          `required.inputs: ${conflict} is a planned output. Fixed tests, immutable fixtures and runner helpers must not overlap writes.`,
         );
-        if (conflict)
-          throw new InvalidRoute(
-            `required[${index}].inputs: ${conflict} is a planned output. Pin only immutable test fixtures and runner helpers. Use [] if none are needed.`,
-          );
+      for (const [index, probe] of route.required.entries()) {
         if (!probe.check) continue;
         const check = plan.checks.find(
           (check) => check.name === probe.check && check.tier !== "heavy",
@@ -197,7 +182,7 @@ export class WorkflowPlanner {
         const checkRoot = this.store.cwdRelative(live).replaceAll("\\", "/");
         if (
           suiteRunner &&
-          route.required?.some(
+          route.required.some(
             (probe) =>
               probe.red &&
               probe.file &&
@@ -233,7 +218,7 @@ export class WorkflowPlanner {
       const plannedWrites = [
         ...new Set([
           ...route.tasks.flatMap((t) => t.writes),
-          ...(route.required ?? []).flatMap((r) => [
+          ...route.required.flatMap((r) => [
             ...(r.file ? [r.file] : []),
             ...r.inputs.filter(
               (path) =>
@@ -323,14 +308,7 @@ export class WorkflowPlanner {
           step.id,
         );
       }
-      const { supportingReads, ...data } = route;
-      this.store.write(this.store.path(live.run.id, "route.json"), {
-        version: plan.version === 6 ? 2 : 1,
-        ...data,
-        ...(plan.version === 6
-          ? { supportingReads }
-          : { reviewReads: supportingReads }),
-      });
+      this.store.write(this.store.path(live.run.id, "route.json"), route);
       if (route.evidence?.length) {
         let head: string | null = null;
         try {
@@ -353,12 +331,7 @@ export class WorkflowPlanner {
           live.verification.evidenceLedger.snapshot(),
         );
       }
-      live.routing.planned = {
-        required: route.required,
-        tasks: route.tasks,
-        supportingReads: route.supportingReads,
-        documents: route.documents,
-      };
+      live.routing.planned = route;
       live.run.scope = scope;
       live.run.tasks = workflowOrder(route.tasks).map((t) => ({
         id: t.id,
@@ -376,21 +349,23 @@ export class WorkflowPlanner {
     }
   }
 
-  /** Runs the current route's assignments until none is left: the agreement's,
-   * as plan revisions left the ones that had not started. With nothing else
+  /** Run the approved delivery's route including revisions to queued work.
+   * With nothing else
    * running and exactly one assignment able to start, it runs in the
    * candidate, as a serial plan always has. When several can start, each gets
    * its own worktree at the candidate's current commit; the owner commits its
    * work there and picks that commit onto the candidate. Assignments that run
    * together never own the same path, so a pick cannot conflict; whether
-   * their results fit together is what the combined checks and review decide
+   * their results fit together is what the combined checks decide
    * afterwards. */
   async assignments(
     live: Live,
     integration: string,
     p: WorkflowProposal,
   ): Promise<void> {
-    const tasks = workflowOrder(live.routing.planned?.tasks ?? p.plan.tasks);
+    const planned = live.routing.planned;
+    if (!planned || !live.routing.acceptance) throw new ContractError("stale");
+    const tasks = workflowOrder(planned.tasks);
     const acceptanceTasks = new Map(tasks.map((task) => [task.id, task.id]));
     const delivery = live.delivery;
     const states = new Map<string, WorkflowTaskState>(
@@ -489,7 +464,7 @@ export class WorkflowPlanner {
         | undefined;
       await this.verifier.runAssignment(live, cwd, p, `assignment ${task.id}`, {
         initial: async () => {
-          if (p.plan.version === 6) assertBaseline(this.store, live, cwd, p);
+          assertBaseline(this.store, live, cwd, p);
           live.run.phase = "implementing";
           this.store.save(live);
           const handoffEvidence = await this.verifier.evidenceBrief(
@@ -542,22 +517,18 @@ export class WorkflowPlanner {
             `continue-${task.id}-${handoff.revision}`,
           );
         },
-        ...(p.plan.version === 6
-          ? {
-              checkIncomplete: true,
-              postCheck: async () => {
-                receipt = await this.verifier.checkAssignment(
-                  live,
-                  cwd,
-                  p,
-                  acceptanceTasks.get(task.id) ?? task.id,
-                );
-              },
-            }
-          : {}),
+        checkIncomplete: true,
+        postCheck: async () => {
+          receipt = await this.verifier.checkAssignment(
+            live,
+            cwd,
+            p,
+            acceptanceTasks.get(task.id) ?? task.id,
+          );
+        },
         scope: () => owned.get(cwd) ?? task.writes,
       });
-      if (p.plan.version === 6 && !receipt) throw new ContractError("stale");
+      if (!receipt) throw new ContractError("stale");
       return receipt;
     };
     this.store.save(live);
@@ -669,7 +640,7 @@ export class WorkflowPlanner {
     integration: string,
     child: string,
     task: WorkflowTask,
-    receipt?: { source: string; scope: string[] },
+    receipt: { source: string; scope: string[] },
   ): Promise<void> {
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("stale");
@@ -683,9 +654,8 @@ export class WorkflowPlanner {
       `commit-${task.id}`,
     );
     if (
-      receipt &&
       receipt.source !==
-        (await sourceIdentityAsync(child, receipt.scope, live.abort.signal))
+      (await sourceIdentityAsync(child, receipt.scope, live.abort.signal))
     )
       throw new ContractError("stale");
     if (commit)

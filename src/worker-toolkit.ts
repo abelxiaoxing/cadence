@@ -25,12 +25,6 @@ import {
   createResearchTools,
   RESEARCH_INSTRUCTIONS,
 } from "./research-tools.ts";
-import {
-  CASE_EVIDENCE_BYTES,
-  CASE_LIMIT,
-  CASE_REF,
-  verifiedCases,
-} from "./review-cases.ts";
 import { ROUTE_INPUT_BYTES } from "./route-session.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
@@ -47,7 +41,6 @@ import {
 const SUBMISSION: Partial<Record<Purpose, string>> = Object.freeze({
   plan: "cadence_route",
   diagnosis: "cadence_recovery",
-  review: "cadence_review",
 });
 
 export interface WorkerToolkitOptions {
@@ -84,18 +77,17 @@ export function createWorkerToolkit(
 ): WorkerToolkit {
   const { purpose, coordinator = false } = options;
   if (
-    !["edit", "research", "plan", "diagnosis", "review"].includes(purpose) ||
+    !["edit", "research", "plan", "diagnosis"].includes(purpose) ||
     (coordinator && purpose !== "research")
   )
     throw new Error("Invalid worker capability selection");
   if (
     options.changes &&
-    ((purpose !== "review" &&
-      !(purpose === "edit" && options.assignmentId === "quality-cleanup")) ||
+    (!(purpose === "edit" && options.assignmentId === "quality-cleanup") ||
       coordinator ||
       options.changes.root !== options.workspace.roots[0])
   )
-    throw new Error("Invalid review capability binding");
+    throw new Error("Invalid quality cleanup capability binding");
   const runtime = options.runtime;
   if (!runtime) throw new Error("Worker runtime settings are required");
   const readonly = purpose !== "edit";
@@ -388,17 +380,7 @@ export const SUBMISSION_LIMITS = Object.freeze({
   waive: 128,
   cause: 2048,
   strategy: 4096,
-  deviationField: 4096,
   recoveryBytes: 32768,
-  reviewSummary: 8192,
-  reviewIssues: 32,
-  reviewEvidence: 4096,
-  reviewVerify: 2048,
-  reviewSource: 128,
-  reviewFamilySummary: 256,
-  reviewClosedFamilies: 64,
-  reviewPendingBrowser: 32,
-  reviewBytes: 32768,
   handoffEvidence: EVIDENCE_LIMITS.perSubmission,
 });
 
@@ -540,6 +522,12 @@ const IMPLEMENTER_OBSERVATIONS = evidenceSchema(true);
 const STRUCTURED_EVIDENCE = evidenceSchema(false);
 
 const REQUIRED_CASE_FIELDS = {
+  outcomes: Type.Optional(
+    Type.Array(Type.String(), {
+      description:
+        "Approved result IDs (O1, O2, ...). Required for multiple results.",
+    }),
+  ),
   task: Type.Union([ID, Type.Null()], {
     description: "null for overall acceptance, otherwise the assignment id",
   }),
@@ -675,11 +663,7 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
   { additionalProperties: false },
 );
 
-export const RECOVERY_LEVELS = Object.freeze([
-  "repair",
-  "replan",
-  "deviate",
-] as const);
+export const RECOVERY_LEVELS = Object.freeze(["repair", "replan"] as const);
 export const RECOVERY_BLOCKERS = Object.freeze([
   "model",
   "authentication",
@@ -728,7 +712,7 @@ export const RECOVERY_PARAMETERS = Type.Object(
         RECOVERY_LEVELS.map((level) => Type.Literal(level)),
         {
           description:
-            "Least departure that can work: repair inside the current scope, replan with a different approach or split, deviate from an acceptance item. Omit for repair.",
+            "Least departure that can work: repair inside the current scope, replan with a different approach or split. Omit for repair.",
         },
       ),
     ),
@@ -807,44 +791,6 @@ export const RECOVERY_PARAMETERS = Type.Object(
         { description: "Only while assignments are still waiting to start." },
       ),
     ),
-    deviation: Type.Optional(
-      Type.Union(
-        [
-          Type.Null(),
-          Type.Object(
-            {
-              item: Type.String({ minLength: 1, maxLength: 2048 }),
-              reason: Type.String({
-                minLength: 1,
-                maxLength: SUBMISSION_LIMITS.deviationField,
-              }),
-              delivered: Type.String({
-                minLength: 1,
-                maxLength: SUBMISSION_LIMITS.deviationField,
-              }),
-              waives: Type.Optional(
-                Type.Array(
-                  Type.String({
-                    minLength: 1,
-                    maxLength: SUBMISSION_LIMITS.waive,
-                  }),
-                  {
-                    maxItems: SUBMISSION_LIMITS.documents,
-                    description:
-                      "Names of declared acceptance checks this sets aside.",
-                  },
-                ),
-              ),
-            },
-            { additionalProperties: false },
-          ),
-        ],
-        {
-          description:
-            "Exactly when level is deviate: the acceptance item or decision that cannot be met, the evidence, and what is delivered instead.",
-        },
-      ),
-    ),
     blocker: Type.Optional(
       Type.Union(
         [
@@ -860,125 +806,6 @@ export const RECOVERY_PARAMETERS = Type.Object(
           "True only when finishing work fulfills every remaining obligation of the assignment.",
       }),
     ),
-  },
-  { additionalProperties: false },
-);
-
-export const REVIEW_PARAMETERS = Type.Object(
-  {
-    approved: Type.Boolean({
-      description:
-        "True only when every agreed requirement, decision and acceptance check holds with zero blocking issues.",
-    }),
-    summary: Type.String({
-      minLength: 1,
-      maxLength: SUBMISSION_LIMITS.reviewSummary,
-      description:
-        "Concise summary of verified evidence, non-blocking notes, or why the candidate is rejected.",
-    }),
-    blockingIssues: Type.Optional(
-      Type.Array(
-        Type.Object(
-          {
-            id: Type.String({
-              pattern: TASK_ID_PATTERN.source,
-              description:
-                "Stable ID of this concrete counterexample. Reuse it if it still fails; use a fresh ID for a genuinely different condition.",
-            }),
-            source: Type.Optional(
-              Type.String({
-                minLength: 1,
-                maxLength: SUBMISSION_LIMITS.reviewSource,
-                description:
-                  "Acceptance item or invariant this finding violates (e.g. AC-1).",
-              }),
-            ),
-            family: Type.Optional(
-              Type.String({
-                pattern: "^(?:new|F[0-9]{2,4})$",
-                description:
-                  'Existing ledger family ID (e.g. "F01") or "new" for a newly found behavior family.',
-              }),
-            ),
-            familySummary: Type.Optional(
-              Type.String({
-                minLength: 1,
-                maxLength: SUBMISSION_LIMITS.reviewFamilySummary,
-                description:
-                  "Short behavior description when reporting a new family.",
-              }),
-            ),
-            evidence: text(
-              SUBMISSION_LIMITS.reviewEvidence,
-              "Which agreed requirement fails, under what condition, and exact file/symbol evidence.",
-            ),
-            verify: text(
-              SUBMISSION_LIMITS.reviewVerify,
-              "Observable closing condition that proves this issue is fixed.",
-            ),
-            writes: Type.Optional(
-              Type.Array(PATH, {
-                maxItems: SUBMISSION_LIMITS.writes,
-                description:
-                  "Checkout-relative starting file hints for repair; empty [] when unclear.",
-              }),
-            ),
-          },
-          { additionalProperties: false },
-        ),
-        {
-          maxItems: SUBMISSION_LIMITS.reviewIssues,
-          description:
-            "Blocking agreement violations only. Required and non-empty with unique ids when approved is false; must be empty when approved is true.",
-        },
-      ),
-    ),
-    verifiedCases: Type.Optional(
-      Type.Array(
-        Type.Object(
-          {
-            ref: Type.String({ pattern: CASE_REF.source }),
-            evidence: text(
-              CASE_EVIDENCE_BYTES,
-              "Current file/symbol or regression assertion proving this specific prior case now passes.",
-            ),
-          },
-          { additionalProperties: false },
-        ),
-        {
-          maxItems: CASE_LIMIT,
-          description:
-            "Prior cases independently verified fixed on this candidate, including when other cases in that family still block.",
-        },
-      ),
-    ),
-    closedFamilies: Type.Optional(
-      Type.Array(
-        Type.String({
-          pattern: "^F[0-9]{2,4}$",
-          description: "Previously open ledger family ID confirmed fixed.",
-        }),
-        {
-          maxItems: SUBMISSION_LIMITS.reviewClosedFamilies,
-          description:
-            "Previously open family IDs verified fixed in this round.",
-        },
-      ),
-    ),
-    pendingBrowser: Type.Optional(
-      Type.Array(
-        Type.String({
-          minLength: 1,
-          maxLength: 256,
-        }),
-        {
-          maxItems: SUBMISSION_LIMITS.reviewPendingBrowser,
-          description:
-            "Pre-review only: behaviors awaiting real heavy/browser verification.",
-        },
-      ),
-    ),
-    evidence: Type.Optional(STRUCTURED_EVIDENCE),
   },
   { additionalProperties: false },
 );
@@ -1330,229 +1157,9 @@ export function prepareRecoveryArguments(input: unknown): unknown {
       });
     out.route = cleanRoute;
   }
-  if (isRecord(out.deviation))
-    out.deviation = omitNullishKeys(out.deviation, ["waives"]);
   return out;
 }
 
-export function prepareReviewArguments(input: unknown): unknown {
-  if (!isRecord(input)) return input;
-  const out = omitNullishKeys(input, [
-    "blockingIssues",
-    "verifiedCases",
-    "closedFamilies",
-    "pendingBrowser",
-    "evidence",
-  ]);
-  if (out.evidence !== undefined)
-    out.evidence = prepareEvidenceArguments(out.evidence);
-  if (Array.isArray(out.blockingIssues))
-    out.blockingIssues = out.blockingIssues.map((entry) => {
-      if (!isRecord(entry)) return entry;
-      const clean: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(entry)) {
-        if (
-          ["source", "family", "familySummary"].includes(key) &&
-          (value === null ||
-            value === undefined ||
-            (typeof value === "string" && !value.trim()))
-        )
-          continue;
-        if (key === "writes" && (value === null || value === undefined)) {
-          clean.writes = [];
-          continue;
-        }
-        clean[key] = value;
-      }
-      if (!("writes" in clean)) clean.writes = [];
-      return clean;
-    });
-  return out;
-}
-
-const REVIEW_FAMILY_PATTERN = /^(?:new|F[0-9]{2,4})$/u;
-const REVIEW_CLOSED_FAMILY_PATTERN = /^F[0-9]{2,4}$/u;
-
-/** The review verdict as the owner will decode it, or a field-named error. */
-export function reviewSubmission(input: unknown): Record<string, unknown> {
-  const normalized = prepareReviewArguments(input);
-  if (!isRecord(normalized)) throw shapeError("review", "expected one object");
-  only(normalized, "review", [
-    "approved",
-    "summary",
-    "blockingIssues",
-    "verifiedCases",
-    "closedFamilies",
-    "pendingBrowser",
-    "evidence",
-  ]);
-  if (typeof normalized.approved !== "boolean")
-    throw shapeError("review.approved", "must be true or false");
-  boundedText(
-    normalized.summary,
-    "review.summary",
-    SUBMISSION_LIMITS.reviewSummary,
-  );
-  const rawIssues = normalized.blockingIssues ?? [];
-  if (!Array.isArray(rawIssues))
-    throw shapeError("review.blockingIssues", "must be a list");
-  if (rawIssues.length > SUBMISSION_LIMITS.reviewIssues)
-    throw shapeError(
-      "review.blockingIssues",
-      `at most ${SUBMISSION_LIMITS.reviewIssues} issues`,
-    );
-  const seenIds = new Map<string, number>();
-  const blockingIssues = rawIssues.map((entry, i) => {
-    const label = `review.blockingIssues[${i}]`;
-    if (!isRecord(entry)) throw shapeError(label, "expected an object");
-    only(entry, label, [
-      "id",
-      "source",
-      "family",
-      "familySummary",
-      "evidence",
-      "verify",
-      "writes",
-    ]);
-    const id = checkTaskId(entry.id, `${label}.id`);
-    const first = seenIds.get(id);
-    if (first !== undefined)
-      throw shapeError(
-        `${label}.id`,
-        `duplicates review.blockingIssues[${first}].id ("${id}"); every blocking issue must have a unique id`,
-      );
-    seenIds.set(id, i);
-    const evidence = boundedText(
-      entry.evidence,
-      `${label}.evidence`,
-      SUBMISSION_LIMITS.reviewEvidence,
-    );
-    const verify = boundedText(
-      entry.verify,
-      `${label}.verify`,
-      SUBMISSION_LIMITS.reviewVerify,
-    );
-    const rawWrites = entry.writes ?? [];
-    if (!Array.isArray(rawWrites))
-      throw shapeError(`${label}.writes`, "must be a list of paths");
-    if (rawWrites.length > SUBMISSION_LIMITS.writes)
-      throw shapeError(
-        `${label}.writes`,
-        `at most ${SUBMISSION_LIMITS.writes} paths`,
-      );
-    const writes = rawWrites.map((p, j) =>
-      checkRepoPath(p, `${label}.writes[${j}]`),
-    );
-    const source =
-      entry.source === undefined
-        ? undefined
-        : boundedText(
-            entry.source,
-            `${label}.source`,
-            SUBMISSION_LIMITS.reviewSource,
-          );
-    let family: string | undefined;
-    if (entry.family !== undefined) {
-      if (
-        typeof entry.family !== "string" ||
-        !REVIEW_FAMILY_PATTERN.test(entry.family)
-      )
-        throw shapeError(
-          `${label}.family`,
-          'must be an existing family ID (e.g. "F01") or "new"',
-        );
-      family = entry.family;
-    }
-    const familySummary =
-      entry.familySummary === undefined
-        ? undefined
-        : boundedText(
-            entry.familySummary,
-            `${label}.familySummary`,
-            SUBMISSION_LIMITS.reviewFamilySummary,
-          );
-    return {
-      id,
-      ...(source !== undefined ? { source } : {}),
-      ...(family !== undefined ? { family } : {}),
-      ...(familySummary !== undefined ? { familySummary } : {}),
-      evidence,
-      verify,
-      writes,
-    };
-  });
-  if (normalized.approved && blockingIssues.length > 0)
-    throw shapeError(
-      "review.approved",
-      "cannot be true while blockingIssues is non-empty; set approved to false or remove non-blocking items",
-    );
-  if (!normalized.approved && blockingIssues.length === 0)
-    throw shapeError(
-      "review.blockingIssues",
-      "must list at least one concrete blocking issue when approved is false; set approved to true if no blocking issue remains",
-    );
-  const verified = verifiedCases(normalized.verifiedCases);
-  for (const [index, { ref }] of (verified ?? []).entries()) {
-    if (blockingIssues.some((issue) => `${issue.family}/${issue.id}` === ref))
-      throw shapeError(
-        `review.verifiedCases[${index}].ref`,
-        "a case that still blocks cannot be verified fixed",
-      );
-  }
-  let closedFamilies: string[] | undefined;
-  if (normalized.closedFamilies !== undefined) {
-    if (!Array.isArray(normalized.closedFamilies))
-      throw shapeError("review.closedFamilies", "must be a list");
-    if (
-      normalized.closedFamilies.length > SUBMISSION_LIMITS.reviewClosedFamilies
-    )
-      throw shapeError(
-        "review.closedFamilies",
-        `at most ${SUBMISSION_LIMITS.reviewClosedFamilies} family IDs`,
-      );
-    closedFamilies = [
-      ...new Set(
-        normalized.closedFamilies.map((id, i) => {
-          if (typeof id !== "string" || !REVIEW_CLOSED_FAMILY_PATTERN.test(id))
-            throw shapeError(
-              `review.closedFamilies[${i}]`,
-              'must be an existing family ID such as "F01"',
-            );
-          return id;
-        }),
-      ),
-    ];
-  }
-  let pendingBrowser: string[] | undefined;
-  if (normalized.pendingBrowser !== undefined) {
-    if (!Array.isArray(normalized.pendingBrowser))
-      throw shapeError("review.pendingBrowser", "must be a list");
-    if (
-      normalized.pendingBrowser.length > SUBMISSION_LIMITS.reviewPendingBrowser
-    )
-      throw shapeError(
-        "review.pendingBrowser",
-        `at most ${SUBMISSION_LIMITS.reviewPendingBrowser} items`,
-      );
-    pendingBrowser = normalized.pendingBrowser.map((item, i) =>
-      boundedText(item, `review.pendingBrowser[${i}]`, 256),
-    );
-  }
-  const evidence = decodeEvidenceClaims(normalized.evidence, {
-    label: "review.evidence",
-  });
-  return {
-    approved: normalized.approved,
-    summary: normalized.summary,
-    blockingIssues,
-    ...(verified?.length ? { verifiedCases: verified } : {}),
-    ...(closedFamilies !== undefined ? { closedFamilies } : {}),
-    ...(pendingBrowser !== undefined ? { pendingBrowser } : {}),
-    ...(evidence?.length ? { evidence } : {}),
-  };
-}
-
-/** The route plan as the owner will decode it, or a field-named error. */
 export function routeSubmission(input: unknown): Record<string, unknown> {
   const normalized = prepareRouteArguments(input);
   if (!isRecord(normalized)) throw shapeError("route", "expected one object");
@@ -1670,12 +1277,6 @@ interface RecoverySubmissionInput {
       after?: unknown[];
     }[];
   } | null;
-  deviation?: {
-    item?: unknown;
-    reason?: unknown;
-    delivered?: unknown;
-    waives?: unknown[];
-  } | null;
   blocker?: unknown;
   completesStage?: unknown;
 }
@@ -1687,6 +1288,11 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
     throw shapeError("recovery", "expected one object");
   const record = normalized as RecoverySubmissionInput &
     Record<string, unknown>;
+  if (
+    record.level !== undefined &&
+    !RECOVERY_LEVELS.includes(record.level as (typeof RECOVERY_LEVELS)[number])
+  )
+    throw shapeError("recovery.level", "choose repair or replan");
   only(record, "recovery", [
     "action",
     "level",
@@ -1696,7 +1302,6 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
     "work",
     "scope",
     "route",
-    "deviation",
     "blocker",
     "completesStage",
   ]);
@@ -1791,45 +1396,13 @@ export function recoverySubmission(input: unknown): Record<string, unknown> {
     if (hasCycle(addTasks))
       throw shapeError("recovery.route.add", "after dependencies form a cycle");
   }
-  const level = record.level ?? "repair";
-  if ((level === "deviate") !== Boolean(record.deviation))
-    throw shapeError(
-      level === "deviate" ? "recovery.deviation" : "recovery.level",
-      'a deviation is recorded exactly when level is "deviate"',
-    );
-  if (record.deviation) {
-    boundedText(record.deviation.item, "recovery.deviation.item", 2048);
-    boundedText(
-      record.deviation.reason,
-      "recovery.deviation.reason",
-      SUBMISSION_LIMITS.deviationField,
-    );
-    boundedText(
-      record.deviation.delivered,
-      "recovery.deviation.delivered",
-      SUBMISSION_LIMITS.deviationField,
-    );
-    if (record.deviation.waives !== undefined) {
-      for (const [i, name] of record.deviation.waives.entries())
-        boundedText(
-          name,
-          `recovery.deviation.waives[${i}]`,
-          SUBMISSION_LIMITS.waive,
-        );
-    }
-  }
   if (record.action === "blocked") {
     if (!record.blocker)
       throw shapeError(
         "recovery.blocker",
         "a blocked decision names the outside condition",
       );
-    if (
-      record.work.length ||
-      record.scope?.length ||
-      record.route ||
-      record.deviation
-    )
+    if (record.work.length || record.scope?.length || record.route)
       throw shapeError(
         "recovery",
         "a blocked decision cannot dispatch work; give blocker, cause, evidence and strategy only",
@@ -1894,35 +1467,6 @@ export function createSubmissionTools(
         );
         return {
           content: [{ type: "text", text: "Recovery decision submitted." }],
-          details: JSON.parse(text),
-        };
-      },
-    } as ToolDefinition,
-    {
-      name: "cadence_review",
-      label: "Submit the automatic review verdict",
-      description:
-        "Submit the automatic Agent review verdict once, after inspecting the candidate diff, agreed acceptance and check evidence. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
-      parameters: REVIEW_PARAMETERS,
-      prepareArguments: prepareReviewArguments,
-      async execute(_id, input) {
-        const prepared = prepareReviewArguments(input);
-        if (
-          Buffer.byteLength(JSON.stringify(prepared)) >
-          SUBMISSION_LIMITS.reviewBytes
-        )
-          throw shapeError(
-            "review",
-            `the submission exceeds ${SUBMISSION_LIMITS.reviewBytes} bytes; keep evidence concise and cite files instead of pasting large excerpts`,
-          );
-        const text = serialize(
-          reviewSubmission(prepared),
-          "review",
-          SUBMISSION_LIMITS.reviewBytes,
-          secrets,
-        );
-        return {
-          content: [{ type: "text", text: "Review verdict submitted." }],
           details: JSON.parse(text),
         };
       },

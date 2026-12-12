@@ -74,7 +74,7 @@ export interface KnowledgeFinding {
     | "unparsed-route";
   path: string;
   detail: string;
-  /** Whether it fails the delivery, or is only handed to the curator and review. */
+  /** Whether this blocks delivery or is advisory for the curator. */
   blocking: boolean;
 }
 
@@ -165,17 +165,17 @@ export function matchKnowledgeRoutes(
     let bestTier = -1;
     let bestDepth = -1;
     for (const pattern of route.patterns) {
-      if (!workflowCovers([pattern], pattern)) continue;
+      const depthOfPattern = pattern.split("/").length;
       for (const path of writes) {
         let tier = -1;
         let depth = 0;
         if (pattern === path) {
           tier = 2;
-          depth = pattern.split("/").length;
-        } else if (workflowCovers([pattern], path)) {
+          depth = depthOfPattern;
+        } else if (path.startsWith(`${pattern}/`)) {
           tier = 1;
-          depth = pattern.split("/").length;
-        } else if (workflowCovers([path], pattern)) {
+          depth = depthOfPattern;
+        } else if (pattern.startsWith(`${path}/`)) {
           tier = 0;
           depth = path.split("/").length;
         }
@@ -488,7 +488,7 @@ export interface KnowledgeLint {
 /** Deterministic checks of the store against the tree at `root`. `changed` is
  * what this delivery changed: a budget violation always fails it; a broken
  * reference fails it only where this delivery wrote the entry or moved its
- * target, and is otherwise a note for the curator and the review. */
+ * target, and is otherwise a note for the curator. */
 export function lintKnowledge(
   root: string,
   changed: readonly string[],

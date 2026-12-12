@@ -15,7 +15,6 @@ import {
   type RecoveryLevel,
   type RecoveryPorts,
   type RecoveryRecord,
-  ReviewRepair,
   type RouteTask,
   revisedRoute,
   VerificationGate,
@@ -37,14 +36,12 @@ const decision = (
   level: "repair",
   scope: [],
   route: null,
-  deviation: null,
   blocker: null,
 });
 const bounds = (extra: Partial<RecoveryBounds> = {}): RecoveryBounds => ({
   scope: ["src"],
   evidence: ["step-a"],
   floor: "repair",
-  checks: ["unit", "lint"],
   ...extra,
 });
 function fixture(overrides: Partial<RecoveryPorts> = {}) {
@@ -74,55 +71,6 @@ it("more than two failed attempts can complete one goal without another approval
   expect(result).toBe("verified output");
   expect(f.records).toHaveLength(5);
   expect(f.records.map((r) => r.revision)).toEqual([1, 2, 3, 4, 5]);
-});
-it("only the first clear in-scope review goes straight to repair (using full candidate scope, hints in instructions); changed bytes alone cannot repeat it", async () => {
-  const issue = {
-    id: "scroll",
-    evidence: "acceptance 3: stationary poll jumps",
-    verify: "two polls leave the offset unchanged",
-    writes: ["src/view.ts"],
-  };
-  const candidateScope = ["src", "web/dist", "provenance/webui-reuse.json"];
-  const rejection = () =>
-    ReviewRepair.from([issue], "step-a", candidateScope, [])!;
-  for (const issues of [
-    ["uncertain"],
-    [issue, issue],
-    [{ ...issue, writes: [] }],
-    [{ ...issue, writes: ["other.ts"] }],
-    [{ ...issue, writes: ["src/auth.json"] }],
-    [{ ...issue, writes: ["src/../view"] }],
-  ])
-    expect(ReviewRepair.from(issues, "step-a", ["src"], [])).toBeUndefined();
-  let attempts = 0;
-  const f = fixture({
-    observe: async () => String(attempts),
-    diagnose: async (_failure, _previous, floor) => ({
-      ...decision(),
-      level: floor,
-    }),
-  });
-  await f.controller.verify("verification", async () => {
-    if (++attempts <= 2) throw rejection();
-  });
-  expect(f.ports.execute).toHaveBeenCalledTimes(1);
-  expect(f.records.map((r) => r.decision.level)).toEqual(["repair", "replan"]);
-  // Dynamic cases are attached at dispatch, not squeezed into the bounded decision.
-  expect(f.records[0].decision.work[0].instructions).not.toContain(
-    issue.verify,
-  );
-  expect(f.records[0].decision.work[0].instructions).toContain(
-    "state the shared rule",
-  );
-  expect(f.records[0].decision.work[0].instructions).toContain(
-    "adjacent or reverse input",
-  );
-  expect(f.records[0].decision.work[0].instructions).toContain(
-    "mark it unverified",
-  );
-  expect(f.records[0].decision.work[0].instructions).toContain("src/view.ts");
-  // issue.writes is a location hint, not a write ceiling: repair gets full candidate scope.
-  expect(f.records[0].decision.work[0].writes).toEqual(candidateScope);
 });
 it("a diagnosis can split remaining work, and a failed repair is diagnosed rather than abandoned", async () => {
   let attempts = 0,
@@ -163,10 +111,6 @@ it("unchanged evidence and an identical approach move the decision up a level in
       return {
         ...decision(),
         level: floor,
-        deviation:
-          floor === "deviate"
-            ? { item: "exact parity", reason: "x", delivered: "y", waives: [] }
-            : null,
       };
     },
   });
@@ -176,21 +120,9 @@ it("unchanged evidence and an identical approach move the decision up a level in
   await expect(f.controller.verify("implementation", work)).rejects.toThrow(
     "No new evidence or strategy for implementation at any level",
   );
-  // repair, then replan, then deviate are each tried once before the end.
-  expect(f.records.map((r) => r.decision.level)).toEqual([
-    "repair",
-    "replan",
-    "deviate",
-  ]);
-  expect(work).toHaveBeenCalledTimes(4);
-  expect(floors).toEqual([
-    "repair",
-    "repair",
-    "replan",
-    "replan",
-    "deviate",
-    "deviate",
-  ]);
+  expect(f.records.map((r) => r.decision.level)).toEqual(["repair", "replan"]);
+  expect(work).toHaveBeenCalledTimes(3);
+  expect(floors).toEqual(["repair", "repair", "replan", "replan"]);
 });
 it("a reply the owner cannot act on is asked again with the reason, and is not a failed delivery by itself", async () => {
   const objections: (string | undefined)[] = [];
@@ -288,14 +220,7 @@ it("a repair names only paths in the current scope and actual evidence, never ne
     value,
   );
   // A reply may omit the fields a plain repair does not need.
-  const {
-    level: _l,
-    scope: _s,
-    route: _r,
-    deviation: _d,
-    blocker: _b,
-    ...plain
-  } = value;
+  const { level: _l, scope: _s, route: _r, blocker: _b, ...plain } = value;
   expect(decodeRecoveryDecision(JSON.stringify(plain), bounds())).toEqual(
     value,
   );
@@ -496,7 +421,7 @@ it("a revised route may bring repository files into the write scope, never crede
     ),
   ).toThrow("decide at level replan or above");
 });
-it("a deviation names the item, the reason and what is delivered, and can set aside only declared checks", () => {
+it("a recovery cannot set aside any approved check", () => {
   const value = {
     ...decision("The upstream format cannot carry the field"),
     level: "deviate",
@@ -507,8 +432,8 @@ it("a deviation names the item, the reason and what is delivered, and can set as
       waives: ["lint"],
     },
   };
-  expect(decodeRecoveryDecision(JSON.stringify(value), bounds())).toEqual(
-    value,
+  expect(() => decodeRecoveryDecision(JSON.stringify(value), bounds())).toThrow(
+    InvalidDecision,
   );
   for (const invalid of [
     { ...value, deviation: null },
@@ -526,13 +451,15 @@ it("a deviation names the item, the reason and what is delivered, and can set as
     expect(() =>
       decodeRecoveryDecision(
         JSON.stringify({ ...value, deviation: { ...value.deviation, waives } }),
-        bounds({ strictAcceptance: true }),
+        bounds(),
       ),
-    ).toThrow("policy.strictAcceptance");
-  // Cumulative deviations cannot set aside the last remaining declared check either.
+    ).toThrow("Strict acceptance");
   expect(() =>
-    decodeRecoveryDecision(JSON.stringify(value), bounds({ waived: ["unit"] })),
-  ).toThrow(/cannot set aside every declared acceptance check/u);
+    decodeRecoveryDecision(
+      JSON.stringify({ ...decision(), level: "deviate" }),
+      bounds(),
+    ),
+  ).toThrow(InvalidDecision);
 });
 it("model recovery exhaustion never starts diagnosis or replays an earlier repair", async () => {
   let original = 0;
@@ -786,19 +713,16 @@ it("the same route with unchanged evidence is not a new approach", async () => {
         ...decision("Replace c by e"),
         level: floor === "repair" ? "replan" : floor,
         route,
-        deviation:
-          floor === "deviate"
-            ? { item: "x", reason: "y", delivered: "z", waives: [] }
-            : null,
       };
     },
   });
   let attempt = 0;
-  await f.controller.verify("assignment b", async () => {
-    if (++attempt <= 2) throw new AttemptFailure("unfinished", ["step-a"]);
-  });
-  // The second identical replan was moved up instead of being replayed.
-  expect(levels).toEqual(["repair", "repair", "deviate"]);
+  await expect(
+    f.controller.verify("assignment b", async () => {
+      if (++attempt <= 2) throw new AttemptFailure("unfinished", ["step-a"]);
+    }),
+  ).rejects.toThrow("No new evidence or strategy");
+  expect(levels).toEqual(["repair", "repair"]);
 });
 
 it("rephrased strategy and work cannot hide repeated failure with unchanged state", async () => {
@@ -814,10 +738,6 @@ it("rephrased strategy and work cannot hide repeated failure with unchanged stat
           writes: ["src"],
         },
       ],
-      deviation:
-        floor === "deviate"
-          ? { item: "x", reason: "x", delivered: "y", waives: [] }
-          : null,
     }),
   });
   await expect(
@@ -829,12 +749,8 @@ it("rephrased strategy and work cannot hide repeated failure with unchanged stat
       );
     }),
   ).rejects.toThrow("No new evidence or strategy");
-  expect(f.records.map((r) => r.decision.level)).toEqual([
-    "repair",
-    "replan",
-    "deviate",
-  ]);
-  expect(f.ports.execute).toHaveBeenCalledTimes(3);
+  expect(f.records.map((r) => r.decision.level)).toEqual(["repair", "replan"]);
+  expect(f.ports.execute).toHaveBeenCalledTimes(2);
 });
 it("failed repairs retain original operation evidence and supply it to the next repair", async () => {
   const seen: string[][] = [];
@@ -1133,9 +1049,9 @@ it("AssignmentRunner skips redundant continueWork after repairing a postCheck fa
   ]);
 });
 
-it("an explicit replan to widen scope is not an architectural attempt unless the owner required one", async () => {
+it("a scoped replan repairs the failing check and verifies again at either floor", async () => {
   for (const floor of ["repair", "replan"] as const) {
-    const batch = vi.fn();
+    const execute = vi.fn(async () => {});
     const f = fixture({
       diagnose: async () => ({
         ...decision("Need a test fixture"),
@@ -1149,29 +1065,28 @@ it("an explicit replan to widen scope is not an architectural attempt unless the
           },
         ],
       }),
-      onRepairBatchComplete: batch,
+      execute,
     });
     let runs = 0;
     const failure = new AttemptFailure(
-      "Review rejected",
-      ["review-1"],
-      "review:F01",
+      "Check failed",
+      ["check-1"],
+      "check:F01",
       floor,
     );
     await f.controller.verify("verification", async () => {
       if (++runs === 1) throw failure;
     });
-    expect(batch).toHaveBeenCalledExactlyOnceWith(
-      "replan",
-      floor === "replan",
-      failure,
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ writes: ["test/fixture.ts"] }),
       1,
+      failure,
     );
+    expect(runs).toBe(2);
   }
 });
 
-it("VerificationGate calls onRepairBatchComplete only after every work item in a multi-item batch completes", async () => {
-  const completedBatches: [RecoveryLevel, boolean][] = [];
+it("the gate reruns only after every work item in a replacement batch completes", async () => {
   let executed = 0;
   let gateCalls = 0;
   const f = fixture({
@@ -1189,16 +1104,13 @@ it("VerificationGate calls onRepairBatchComplete only after every work item in a
       if (work.title === "step-2" && executed === 2)
         throw new AttemptFailure("step-2 interrupted", ["r2"]);
     },
-    onRepairBatchComplete: (level, architecturalReplan) => {
-      completedBatches.push([level, architecturalReplan]);
-    },
   });
   await f.controller.verify("verification", async () => {
     gateCalls++;
-    if (gateCalls === 1) throw new AttemptFailure("review failed", ["rev-1"]);
+    if (gateCalls === 1) throw new AttemptFailure("check failed", ["check-1"]);
+    expect(executed).toBe(4);
   });
-  // First batch failed at step-2, so onRepairBatchComplete fired ONLY once the full replacement batch finished.
-  expect(completedBatches).toEqual([["replan", true]]);
+  expect(gateCalls).toBe(2);
 });
 
 it("decodeRecoveryDecision names evidence field violations instead of misreporting valid JSON as malformed", () => {
@@ -1373,7 +1285,6 @@ it("AssignmentRunner and VerificationGate retry InvalidDecision from record() wi
   const gateObjections: (string | undefined)[] = [];
   let gateRecordAttempt = 0;
   let gateRuns = 0;
-  const gateBatches: [RecoveryLevel, boolean][] = [];
   const gatePorts: RecoveryPorts = {
     assertRunning: () => {},
     observe: async () => `obs-g-${gateRuns}`,
@@ -1401,9 +1312,6 @@ it("AssignmentRunner and VerificationGate retry InvalidDecision from record() wi
       return rec.revision;
     }),
     execute: vi.fn(async () => {}),
-    onRepairBatchComplete: (level, architecturalReplan) => {
-      gateBatches.push([level, architecturalReplan]);
-    },
   };
   const gate = new VerificationGate(gatePorts);
   await gate.verify("verification", async () => {
@@ -1423,6 +1331,9 @@ it("AssignmentRunner and VerificationGate retry InvalidDecision from record() wi
   });
   expect(gateObjections).toEqual(["Scope ceiling exceeded on direct check"]);
   expect(gateRevisions).toEqual([1]);
-  // Auto-promoted scope decision reports architecturalReplan = false.
-  expect(gateBatches).toEqual([["replan", false]]);
+  expect(gatePorts.execute).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ writes: ["src/extra.ts"] }),
+    1,
+    expect.any(AttemptFailure),
+  );
 });

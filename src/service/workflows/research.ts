@@ -60,7 +60,7 @@ interface ResearchRunnerPort {
   ): Promise<{ result: RunResult; step: WorkflowStep }>;
 }
 
-/** Default cap on concurrent Stage 1 research workers so local and
+/** Default cap on concurrent initial research workers so local and
  * rate-limited inference backends stay responsive instead of saturating. */
 export const MAX_PARALLEL_RESEARCH = 4;
 
@@ -91,7 +91,7 @@ export class WorkflowResearch {
   ) {}
 
   /** What one worker reads first: the agreement's list for its assignment (or
-   * for the review), any recorded investigation that list cites, and the write
+   * for quality cleanup), any recorded investigation that list cites, and the write
    * paths the route table is matched against. */
   async reader(
     live: Live,
@@ -103,25 +103,13 @@ export class WorkflowResearch {
     if (!p) return { writes: [], named: {} };
     const task =
       kind === "implementation"
-        ? (
-            live.routing.route?.tasks ??
-            live.routing.planned?.tasks ??
-            p.plan.tasks
-          ).find((t) => t.id === id)
+        ? (live.routing.route?.tasks ?? live.routing.planned?.tasks)?.find(
+            (t) => t.id === id,
+          )
         : undefined;
-    const groupMembers =
-      kind === "review" ? live.landing.together?.members : undefined;
     const reads: WorkflowReading[] =
-      kind === "review" || kind === "quality"
-        ? groupMembers
-          ? groupMembers.flatMap((member) => [
-              ...(member.proposal.plan.reviewReads ?? []),
-              ...(member.live.routing.planned?.supportingReads ?? []),
-            ])
-          : [
-              ...(p.plan.reviewReads ?? []),
-              ...(live.routing.planned?.supportingReads ?? []),
-            ]
+      kind === "quality"
+        ? (live.routing.planned?.supportingReads ?? [])
         : kind === "planning"
           ? (p.plan.investigations ?? []).map((research) => ({
               research,
@@ -143,8 +131,8 @@ export class WorkflowResearch {
             "No investigation is recorded under this identity, so there is no answer to give here. Read the code as it is now.",
         });
       }
-    // Repair and diagnosis workers (not matched to a specific Stage 3 task) still
-    // inherit freshness-checked V5 agreement investigations so they never re-audit
+    // Repair and diagnosis workers (not matched to a specific assignment) still
+    // inherit freshness-checked agreement investigations so they never re-audit
     // already-investigated modules from scratch.
     if (
       (kind === "diagnosis" ||
@@ -175,9 +163,7 @@ export class WorkflowResearch {
                 ...(p.plan.areas ?? []),
               ]),
             ]
-          : groupMembers
-            ? [...new Set(groupMembers.flatMap((member) => member.scope))]
-            : this.store.scope(live, p),
+          : this.store.scope(live, p),
       named: { reads, extra },
     };
   }
@@ -421,7 +407,7 @@ export class WorkflowResearch {
             live,
             this.store.cwd,
             `research-${i + 1}`,
-            `Goal: ${request.goal}\nInvestigation: ${question}\nRead only. Batch independent grep/find/ls and targeted read slices in parallel to answer this specific question quickly — do not audit unrelated modules or re-read files unnecessarily. Cite exact checkout-relative file:line references, symbol names, contracts and key findings concisely (target under ~4 KiB; do NOT paste long verbatim source-code dumps or full test fixtures, since Stage 2/3 workers read exact code directly). Distinguish verified evidence from assumptions, user decisions and environment prerequisites, and return concisely once answered.`,
+            `Goal: ${request.goal}\nInvestigation: ${question}\nRead only. Batch independent grep/find/ls and targeted read slices in parallel to answer this specific question quickly — do not audit unrelated modules or re-read files unnecessarily. Cite exact checkout-relative file:line references, symbol names, contracts and key findings concisely (target under ~4 KiB; do NOT paste long verbatim source-code dumps or full test fixtures, since planning and implementation workers read exact code directly). Distinguish verified evidence from assumptions, user decisions and environment prerequisites, and return concisely once answered.`,
             true,
             request.model,
             request.roots,

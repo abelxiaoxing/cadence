@@ -12,22 +12,24 @@ import {
   RECOVERY_BYTES,
   ROUTE_PLAN_BYTES,
 } from "../src/service/workflow-controller.ts";
-import {
-  reviewReport,
-  reviewVerdict,
-  WorkflowTranscript,
-} from "../src/service/workflow-report.ts";
+import { WorkflowTranscript } from "../src/service/workflow-report.ts";
 import { sanitizedJsonChunks } from "../src/worker-redaction.ts";
 import {
   createSubmissionTools,
   RECOVERY_PARAMETERS,
-  REVIEW_PARAMETERS,
   ROUTE_PLAN_PARAMETERS,
   SUBMISSION_LIMITS,
 } from "../src/worker-toolkit.ts";
 import { frame } from "./helpers/capture-frames.ts";
 
-const [route, recovery, review] = createSubmissionTools();
+const [route, recovery] = createSubmissionTools();
+const acceptance = (...ids) =>
+  [null, ...ids].map((task) => ({
+    task,
+    check: "fixture",
+    inputs: [],
+    expectation: "fixture passes",
+  }));
 const task = (id, extra = {}) => ({
   id,
   title: "Title",
@@ -111,6 +113,7 @@ it("the SDK distinguishes a named acceptance case from an approved command", () 
 it("what the tool accepts, the owner decodes: the tool's structured details are the submission", async () => {
   const investigation = randomUUID();
   const plan = {
+    required: acceptance("core", "tests"),
     tasks: [
       task("core", {
         after: [],
@@ -133,7 +136,11 @@ it("what the tool accepts, the owner decodes: the tool's structured details are 
   ).toEqual(["core", "tests"]);
   // An explicit "plan" action is the same plan: the schema allows it, the
   // tool accepts it and the owner decodes it, so no objection loop starts.
-  const explicit = { action: "plan", tasks: [task("core")] };
+  const explicit = {
+    action: "plan",
+    tasks: [task("core")],
+    required: acceptance("core"),
+  };
   const explicitResult = await route.execute("c", call(route, explicit));
   expect(explicitResult.details).toEqual(explicit);
   expect(decodeRoutePlan(JSON.stringify(explicitResult.details)).action).toBe(
@@ -152,7 +159,10 @@ it("what the tool accepts, the owner decodes: the tool's structured details are 
 it("a planning explanation never changes the submitted route or its reading reasons", async () => {
   const body = {
     tasks: [task("core", { reads: [{ path: "a.md", reason: "Task rules" }] })],
-    supportingReads: [{ research: randomUUID(), reason: "Review evidence" }],
+    required: acceptance("core"),
+    supportingReads: [
+      { research: randomUUID(), reason: "Supporting evidence" },
+    ],
     documents: [],
   };
   for (const plan of [body, { ...body, action: "plan" }]) {
@@ -251,13 +261,7 @@ it("the recovery schema states the bounds the owner contract enforces", () => {
   const routeObject = props.route.anyOf[1];
   expect(routeObject.properties.drop.maxItems).toBe(WORKFLOW_LIMITS.route);
   expect(routeObject.properties.add.maxItems).toBe(WORKFLOW_LIMITS.tasks);
-  const deviation = props.deviation.anyOf[1];
-  expect(deviation.properties.reason.maxLength).toBe(
-    SUBMISSION_LIMITS.deviationField,
-  );
-  expect(deviation.properties.waives.maxItems).toBe(
-    SUBMISSION_LIMITS.documents,
-  );
+  expect(props).not.toHaveProperty("deviation");
   expect(props.blocker.anyOf.map((b) => b.const ?? b.type)).toEqual([
     "null",
     "model",
@@ -343,6 +347,7 @@ it("structured tool details survive capture sanitization when instructions quote
     return recorder.submission(toolName);
   };
   const routeResult = await route.execute("c1", {
+    required: acceptance("auth"),
     tasks: [
       {
         id: "auth",
@@ -385,6 +390,7 @@ it("structured tool details survive capture sanitization when instructions quote
 it("prepareArguments strips optional null placeholders before SDK coercion on route and recovery tools", async () => {
   const investigation = randomUUID();
   const rawRoute = {
+    required: acceptance("core"),
     action: null,
     reason: null,
     tasks: [
@@ -438,7 +444,7 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
   const step = `step-${randomUUID()}`;
   const rawRecovery = {
     action: "continue",
-    level: "deviate",
+    level: "replan",
     cause: "Missing dep",
     evidence: [step],
     strategy: "Deliver closest alternative",
@@ -456,12 +462,7 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
         },
       ],
     },
-    deviation: {
-      item: "Feature X",
-      reason: "External constraint",
-      delivered: "Closest Y",
-      waives: null,
-    },
+    deviation: null,
     blocker: null,
     completesStage: null,
   };
@@ -478,11 +479,7 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
       },
     ],
   });
-  expect(validatedRecovery.deviation).toEqual({
-    item: "Feature X",
-    reason: "External constraint",
-    delivered: "Closest Y",
-  });
+  expect(validatedRecovery).not.toHaveProperty("deviation");
   const recRes = await recovery.execute("c-null-rec", rawRecovery);
   expect(
     decodeRecoveryDecision(JSON.stringify(recRes.details), {
@@ -500,281 +497,13 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
           },
         ],
       },
-    }).deviation,
-  ).toEqual({
-    item: "Feature X",
-    reason: "External constraint",
-    delivered: "Closest Y",
-    waives: [],
-  });
+    }).level,
+  ).toBe("replan");
 });
 
-it("cadence_review carries independent case closure evidence through the owner projection and refuses invalid claims", async () => {
-  const prior = {
-    ref: "F03/accepted-send",
-    evidence: "chat.ts:42 exact receipt now survives the poll; secret=private",
-  };
-  const args = {
-    approved: false,
-    summary: "Still blocked",
-    blockingIssues: [
-      {
-        family: "F03",
-        id: "replacement",
-        evidence: "No receipt after prepare",
-        verify: "assert the replacement opens",
-      },
-    ],
-    verifiedCases: [prior],
-  };
-  const result = await review.execute("closure", call(review, args));
-  const report = reviewReport(JSON.stringify(result.details), ["private"]);
-  expect(reviewVerdict(report.text)).toMatchObject({
-    approved: false,
-    verifiedCases: [
-      { ref: prior.ref, evidence: expect.stringContaining("chat.ts:42") },
-    ],
-    blockingIssues: [{ id: "replacement" }],
-  });
-  expect(report.text).not.toContain("private");
-  expect(report.truncated).toBe(false);
-  expect(reviewVerdict(report.text).verifiedCases[0].evidence).toBe(
-    prior.evidence.replace("private", "[redacted]"),
-  );
-  expect(report.verdict).toMatchObject({
-    approved: false,
-    blockingIssues: [{ id: "replacement" }],
-  });
-  expect(report.verdict.verifiedCases ?? []).toEqual([]);
-
-  const intact = { ...prior, evidence: "chat.ts:42 preserves the receipt" };
-  const captured = {
-    ref: "F03/poll",
-    evidence: "chat.ts:58 restores [redacted] after refresh",
-  };
-  const mixed = {
-    ...args,
-    verifiedCases: [
-      intact,
-      captured,
-      { ref: "F03/hidden", evidence: "[redacted]" },
-      { ref: "F03/private", evidence: intact.evidence },
-      // Redaction expands the evidence beyond its field budget, clipping the marker.
-      { ref: "F03/long", evidence: `${"a".repeat(1023)}!` },
-    ],
-  };
-  const submitted = await review.execute("mixed", call(review, mixed));
-  const safe = reviewReport(JSON.stringify(submitted.details), [
-    "private",
-    "!",
+it("the only structured planning tools are route and recovery", () => {
+  expect(createSubmissionTools().map((t) => t.name)).toEqual([
+    "cadence_route",
+    "cadence_recovery",
   ]);
-  expect(safe.verdict.verifiedCases).toEqual([intact]);
-  const visible = reviewVerdict(safe.text).verifiedCases;
-  expect(visible).toEqual(expect.arrayContaining([intact, captured]));
-  expect(visible.find((item) => item.ref === "F03/long").evidence).toMatch(
-    /\[truncated\]$/,
-  );
-  expect(safe.text).not.toContain("private");
-  for (const cases of [
-    [{ ...prior, ref: "F03/replacement" }],
-    [prior, prior],
-    [{ ...prior, evidence: " " }],
-    [{ ...prior, ref: "missing-family" }],
-  ]) {
-    await expect(
-      review.execute("invalid", { ...args, verifiedCases: cases }),
-    ).rejects.toThrow(/verifiedCases/);
-  }
-  expect(
-    reviewVerdict(
-      JSON.stringify({ ...args, verifiedCases: [{ ...prior, evidence: 42 }] }),
-    ),
-  ).toBeNull();
-});
-
-it("budgets the displayed review cases even when none is a closure receipt", async () => {
-  const verifiedCases = Array.from({ length: 16 }, (_, i) => ({
-    ref: `F03/surface-${i}`,
-    evidence: `chat.ts:${i + 1} ${"界".repeat(300)} [redacted]`,
-  }));
-  const reviewBody = {
-    approved: false,
-    summary: "",
-    blockingIssues: [
-      {
-        id: "replacement",
-        evidence: "receipt lost",
-        verify: "poll",
-        writes: [],
-      },
-    ],
-    verifiedCases,
-  };
-  const room = 16384 - Buffer.byteLength(JSON.stringify(reviewBody));
-  for (const extra of [0, 1]) {
-    const args = { ...reviewBody, summary: "s".repeat(room + extra) };
-    const result = await review.execute("budget", call(review, args));
-    const report = reviewReport(JSON.stringify(result.details), []);
-    expect(report.truncated).toBe(extra === 1);
-    expect(Buffer.byteLength(report.text)).toBeLessThanOrEqual(16384);
-    const display = reviewVerdict(report.text);
-    expect(display).toMatchObject({
-      approved: false,
-      blockingIssues: [{ id: "replacement" }],
-    });
-    expect(display.verifiedCases.map((item) => item.ref)).toEqual(
-      verifiedCases.map((item) => item.ref),
-    );
-    if (!extra) expect(display.verifiedCases).toEqual(verifiedCases);
-    else
-      expect(display.verifiedCases[0].evidence).toMatch(
-        /^chat\.ts:1 .*\n\[truncated\]$/u,
-      );
-    expect(report.verdict.verifiedCases ?? []).toEqual([]);
-    expect(report.verdict.blockingIssues).toEqual(reviewBody.blockingIssues);
-  }
-});
-
-it("cadence_review validates bounds, strips optional nulls/blanks, rejects contradictory approval, and survives capture sanitization", async () => {
-  const props = REVIEW_PARAMETERS.properties;
-  expect(props.blockingIssues.maxItems).toBe(SUBMISSION_LIMITS.reviewIssues);
-  expect(props.closedFamilies.maxItems).toBe(
-    SUBMISSION_LIMITS.reviewClosedFamilies,
-  );
-  expect(props.pendingBrowser.maxItems).toBe(
-    SUBMISSION_LIMITS.reviewPendingBrowser,
-  );
-  const rawReview = {
-    approved: false,
-    summary: "Guard missing on workbench",
-    blockingIssues: [
-      {
-        id: "workbench-workers",
-        source: "",
-        family: null,
-        familySummary: "  ",
-        evidence: 'src/service/doctor.ts:337 skips workers when token="abc"',
-        verify: "Add test asserting workbench workers-running guard",
-        writes: ["src/service/doctor.ts"],
-      },
-    ],
-    closedFamilies: null,
-    pendingBrowser: null,
-  };
-  const prepared = review.prepareArguments(rawReview);
-  const validated = call(review, prepared);
-  expect(validated.blockingIssues[0]).toEqual({
-    id: "workbench-workers",
-    evidence: 'src/service/doctor.ts:337 skips workers when token="abc"',
-    verify: "Add test asserting workbench workers-running guard",
-    writes: ["src/service/doctor.ts"],
-  });
-  const res = await review.execute("c-review", rawReview);
-  expect(reviewVerdict(JSON.stringify(res.details))).toMatchObject({
-    approved: false,
-    summary: "Guard missing on workbench",
-    blockingIssues: [
-      {
-        id: "workbench-workers",
-        writes: ["src/service/doctor.ts"],
-      },
-    ],
-  });
-  // Contradictory approved: true with blockingIssues is refused in-session with field name.
-  await expect(
-    review.execute("c-contradict", {
-      approved: true,
-      summary: "Looks fine",
-      blockingIssues: [
-        {
-          id: "still-broken",
-          evidence: "src/a.ts:1 fails",
-          verify: "run unit",
-          writes: ["src/a.ts"],
-        },
-      ],
-    }),
-  ).rejects.toThrow(/review\.approved/);
-
-  // Rejecting verdict without any blocking issue is refused in-session on review.blockingIssues.
-  await expect(
-    review.execute("c-empty-reject", {
-      approved: false,
-      summary: "Broken without specifics",
-      blockingIssues: [],
-    }),
-  ).rejects.toThrow(/review\.blockingIssues/);
-  await expect(
-    review.execute("c-omitted-reject", {
-      approved: false,
-      summary: "Broken with omitted issues",
-    }),
-  ).rejects.toThrow(/review\.blockingIssues/);
-
-  // Duplicate blockingIssues[i].id is refused in-session naming the earlier index.
-  await expect(
-    review.execute("c-dup-id", {
-      approved: false,
-      summary: "Duplicate blocker IDs",
-      blockingIssues: [
-        {
-          id: "same-id",
-          evidence: "src/a.ts:1 fails",
-          verify: "check a",
-          writes: ["src/a.ts"],
-        },
-        {
-          id: "same-id",
-          evidence: "src/b.ts:2 fails",
-          verify: "check b",
-          writes: ["src/b.ts"],
-        },
-      ],
-    }),
-  ).rejects.toThrow(/review\.blockingIssues\[1\]\.id.*blockingIssues\[0\]\.id/);
-
-  // Survives capture sanitization through WorkflowTranscript.submission("cadence_review").
-  const envelope = [
-    ...sanitizedJsonChunks(
-      { content: res.content, details: res.details },
-      [],
-      () => ({ grow() {}, release() {} }),
-    ),
-  ].join("");
-  const recorder = new WorkflowTranscript(
-    {
-      id: randomUUID(),
-      epoch: randomUUID(),
-      status: "running",
-      items: [],
-      notice: "",
-      omitted: { thinking: false, media: false, other: false },
-    },
-    () => [],
-  );
-  const callId = randomUUID(),
-    detailId = randomUUID();
-  for (const event of [
-    { kind: "tool-start", callId, name: "cadence_review" },
-    {
-      kind: "detail-begin",
-      detailId,
-      descriptor: {
-        owner: { kind: "tool", callId, stage: "result" },
-        field: "tool-result",
-        encoding: "canonical-json",
-      },
-    },
-    { kind: "detail-chunk", detailId, text: envelope },
-    { kind: "detail-end", detailId },
-    { kind: "tool-end", callId, name: "cadence_review", isError: false },
-  ])
-    recorder.accept(frame(event));
-  const retained = recorder.submission("cadence_review");
-  expect(retained).toBeDefined();
-  const parsed = reviewVerdict(reviewReport(retained, []).text);
-  expect(parsed).toMatchObject({
-    approved: false,
-    blockingIssues: [{ id: "workbench-workers" }],
-  });
 });

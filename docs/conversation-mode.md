@@ -16,11 +16,12 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Each saved answer advances the card.
    Open **View trade-offs** for reasons, costs and acceptance.
    Go back to change an answer, pause, or explicitly use the remaining recommendations; changing a choice can remove questions that no longer apply.
-   Saving the last answer requests a plan once.
+   If each option has a known result and the execution scope is the same, the owner can assemble the agreement directly from your choices without another model turn.
+   Otherwise, including for a custom answer, saving the last answer requests a plan once.
    It does not send your chat draft or attachments, and it does not start implementation.
    This is the last time you are asked: what Cadence decides on your behalf is listed in the agreement as its assumptions.
 3. Cadence presents one readable delivery agreement: expected result, high-level technical design, acceptance, decisions, assumptions, setup/check commands, managed dependency links, documents to update and delivery policy.
-   For a submitted batch, the same card shows the result, key decisions, assumptions and approval scope **from the actual plan** once the owner confirms which plan the completed reply produced.
+   For a submitted batch, the same card shows the result, key decisions, assumptions and approval scope **from the actual plan** once the owner binds the agreement to your current answers and the completed conversation turn.
    A failed, stopped or unconfirmed reply does not substitute an older plan; review your choices or continue the discussion.
    Without design questions, when the turn you are watching publishes a new plan on the latest branch, the plan opens beside the conversation title and stays open as the reply finishes.
    Close it to keep discussing the proposal, or reopen it with **View current plan**.
@@ -46,7 +47,8 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    In Pi, type `按计划实施` after the plan to authorize those exact bytes, or use the Start tool's native confirmation of the complete plan.
    Native confirmation retains its raw-terminal guard.
    Quoted/generated text, an old session entry and vague agreement are not approval; browser authentication alone is not consent.
-5. The persistent owner fixes the tests, implements, tidies the integrated change, verifies and delivers.
+5. The progress bar shows **Understand → Agree → Prepare → Implement → Finish → Deliver**.
+   The persistent owner fixes the tests, implements, tidies the integrated change, verifies and delivers.
    Nothing asks for more approval.
    It preserves the candidate and reports the reason if required evidence is missing, a process cannot be confirmed closed, or repair cannot proceed within the agreement.
 6. Completion returns the conversation to Cadence **ready**, not ordinary mode.
@@ -226,26 +228,30 @@ Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 
-After approval the readonly planner identifies an integrated behavior and independently verifiable assignments.
-An implementation worker writes missing tests before product edits.
+After approval the readonly planner maps every approved result to integrated acceptance and identifies independently verifiable assignments.
+The owner reuses suitable tests and protects them, their fixtures and runner inputs before any product edits.
+Only missing test and fixture files go to a test author.
 The owner records their inputs, runner, exact case names, expected results and baseline receipts in private storage.
 For a new behavior the initial run must reach its expected assertion failure.
 Optional agreement `baselineChecks` run earlier and must already exit zero on the starting checkout.
-A behavior-preserving change can start green.
+A behavior-preserving result requires an integrated case that starts green.
 A document or build agreement can use named, approved fast commands.
 A command receipt attests the command only.
 For a simple Node package script the owner can recognize the same entry with an explicit relative path or different argument spacing.
 It retains both script digests in the receipt and still checks the entry’s bytes.
 
 Each assignment passes its own checks before integration.
-The owner runs all required cases on the combined candidate, followed by the repository gates.
+The owner runs all required cases and fast gates on the combined candidate.
+Cases in the same file can share a runner process, but the owner verifies each result separately.
 An absent, skipped or ambiguous case leaves the obligation open.
 Settled failures go to the assignment or integrated repair with their actual evidence.
 
 Once behavior passes, the service retains the checkpoint and uses the implementation role for one cleanup of the complete change.
 A zero-edit pass succeeds.
 Cleanup edits and subsequent project knowledge edits enter final verification.
-Earlier reviewer verdicts and ledgers remain available in historical records.
+All repository gates, including heavy checks, must pass for the final candidate.
+Earlier agreements, reviewer verdicts and ledgers remain available as historical records.
+You can inspect a retired agreement but cannot revalidate or start it; a new delivery requires a new agreement and explicit approval.
 
 Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
 No knowledge-maintenance or finish command is required.
@@ -286,7 +292,7 @@ What a declared build derives is never merged: outputs a build writes as a whole
 The same file changed in different places merges by itself.
 Lines Git cannot merge go to a worker that is given both versions and what the branch gained, and has to keep what both sides do; it edits only those files, and the delivery does not continue while a line Git marked is still there.
 If that does not produce something that passes, recovery may give the merge up and do the work again on the branch as it is now.
-The merged commit is then checked with this agreement's checks and with the checks of every delivery that landed on the same source files in the meantime.
+The merged commit must satisfy this agreement and the fixed cases, inputs and repository checks of concurrent deliveries that landed on the same source files and are still on the branch.
 Verified work is never thrown away: when nothing can be put on the branch (it was deleted, no merge with what it gained passes verification, or your checkout has an uncommitted submodule pointer or a file where the delivery has a directory of the same name), the last commit that passed the required tests and repository gates is delivered on the task branch, the run completes, and its result says first that it was not merged, why, and the `git merge` command that takes it in.
 Cadence never force-pushes, never uses your stash list and never silently cleans an uncertain worktree; the only files of yours it rewrites are the ones a landing changes that you had uncommitted changes to, and only after saving them under the private reference above.
 The named task branch is kept.
@@ -353,7 +359,6 @@ Repairs stay in the same named candidate, invalidate its earlier acceptance, and
 A delivery whose turn to land finds the branch moved makes one attempt, in its turn, to take the new head in and verify again; if that needs repair it steps aside, repairs in its own worktree and is next again, so no other delivery waits for the repair.
 The user’s unrelated index is never committed.
 Unresolved failures remain failures; no rollback is fabricated.
-Version 5 and earlier review records retain their original verdicts.
 
 To request orderly closure, ask Cadence to cancel in Pi, or use **Cancel workflow — request stop** in the browser (the browser coordinator cannot cancel).
 A pending or unknown cancellation is not reported as stopped.

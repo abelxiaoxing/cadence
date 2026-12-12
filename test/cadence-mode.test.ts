@@ -1588,6 +1588,34 @@ function choicesPlan(h: ReturnType<typeof host>) {
       : {}),
   };
 }
+it("native selections can publish their complete agreement without another Send or execution", async () => {
+  const h = fileHost();
+  await h.start();
+  await h.send("choose theme");
+  h.ctx.ui.select.mockResolvedValueOnce(submit);
+  const shown = await h.call("cadence_design", {
+    agreement: omittedPlan(),
+    questions: designQuestionsFixture.map((q) => ({
+      ...q,
+      options: q.options.map((o) => ({
+        ...o,
+        outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
+      })),
+    })),
+  });
+  expect(shown.content[0].text).toContain("Plan identity:");
+  expect(h.proposal.plan.outcomes?.map((o) => o.result)).toEqual([
+    "Apply Frames",
+    "Apply Quiet",
+  ]);
+  expect(
+    injected.client.workbenchCommand.mock.calls.map(
+      ([c]: [{ request: { action: string } }]) => c.request.action,
+    ),
+  ).toEqual(["propose"]);
+  await h.emit("session_shutdown");
+});
+
 it("a native design keeps the recorded answers from multiple full research batches until plan validation", async () => {
   const h = fileHost();
   await h.start();
@@ -3047,7 +3075,9 @@ it("native before_agent_start shares bounded working-memory projection and caden
     (await h.call("cadence_status", { proposal: true })).content[0].text,
   ).toBe("No current pending proposal.");
   const longGoal =
-    "Deliver unified V5 working memory without 256-byte clipping. ".repeat(6);
+    "Deliver unified coordinator working memory without 256-byte clipping. ".repeat(
+      6,
+    );
   await h.call("cadence_plan", {
     ...plan(),
     goal: longGoal,

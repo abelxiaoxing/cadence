@@ -75,7 +75,7 @@ export const RESEARCH_PARAMETERS: TSchema = Type.Object({
     }),
     {
       description:
-        "Keep Stage 1 research to ONE cohesive batch of 1–4 concise design/contract/check questions. Never ask workers to quote verbatim code blocks or full test fixtures — Stage 2 route planning and Stage 3 workers read exact source lines directly. The service runs up to 4 questions concurrently.",
+        "Keep initial research to ONE cohesive batch of 1–4 concise design/contract/check questions. Never ask workers to quote verbatim code blocks or full test fixtures — route planning and implementation workers read exact source lines directly. The service runs up to 4 questions concurrently.",
     },
   ),
   roots: Type.Optional(
@@ -186,7 +186,7 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
   match: Type.Optional(
     Type.String({
       description:
-        "A literal on a line of this file (e.g. a build script or constant). Do not use repeated match calls to read source/test files piece-by-piece — use one cadence_research call or leave file details to Stage 2 route planning.",
+        "A literal on a line of this file (e.g. a build script or constant). Do not use repeated match calls to read source/test files piece-by-piece — use one cadence_research call or leave file details to route planning.",
     }),
   ),
   investigation: Type.Optional(
@@ -196,7 +196,7 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
     }),
   ),
 });
-export const DESIGN_PARAMETERS: TSchema = Type.Object({
+const DESIGN_QUESTIONS = Type.Object({
   questions: Type.Array(
     Type.Object({
       id: Type.String(),
@@ -214,6 +214,25 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
           cost: Type.String({
             description: "What the user gives up by choosing this option.",
           }),
+          outcome: Type.Optional(
+            Type.Object(
+              {
+                result: Type.String(),
+                conditions: Type.Array(Type.String()),
+                kind: Type.Optional(
+                  Type.Union([
+                    Type.Literal("behavior"),
+                    Type.Literal("preserve"),
+                    Type.Literal("command"),
+                  ]),
+                ),
+              },
+              {
+                description:
+                  "Exact observable consequence and all limits of selecting this option. Required when supplying agreement.",
+              },
+            ),
+          ),
         }),
       ),
       recommended: Type.String({ description: "Recommended option ID" }),
@@ -238,12 +257,12 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
     }),
   ),
 });
-export const PLAN_PARAMETERS: TSchema = Type.Object({
+export const PLAN_PARAMETERS = Type.Object({
   goal: Type.String(),
   outcomes: Type.Optional(
     Type.Array(PLAN_OUTCOME_INPUT, {
       description:
-        "Required for a submitted browser design: the actual selected deliverables, each with all and only its applicable permissions, schedule, scope and limits as single lines of plain text in the user's language. Use [] for a result without conditions. These terms bind implementation; do not put alternatives or internal steps here.",
+        "List every independent observable result separately, including for ordinary plans. Required for a submitted design. These are the actual selected deliverables, each with all and only its applicable permissions, schedule, scope and limits as single lines of plain text in the user's language. Use [] for a result without conditions. These terms bind implementation; do not put alternatives or internal steps here.",
     }),
   ),
   design: Type.String({
@@ -351,6 +370,19 @@ export const PLAN_PARAMETERS: TSchema = Type.Object({
     Type.Literal("local-merge"),
     Type.Literal("working-copy"),
   ]),
+});
+
+export const DESIGN_PARAMETERS: TSchema = Type.Object({
+  ...DESIGN_QUESTIONS.properties,
+  agreement: Type.Optional(
+    Type.Object(
+      { ...PLAN_PARAMETERS.properties },
+      {
+        description:
+          "Complete common plan when every option has a known independent effect. Include only invariant outcomes. Omit if choices change the authorized commands or boundaries, or need interpretation.",
+      },
+    ),
+  ),
 });
 
 export interface CoordinatorToolResult {
@@ -498,7 +530,7 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     {
       name: "cadence_research",
       description:
-        "Investigate focused, independent project questions with readonly subagents (up to 4 concurrently); returns each question's recorded answer and its investigation identity. Keep Stage 1 questions cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
+        "Investigate focused, independent project questions with readonly subagents (up to 4 concurrently); returns each question's recorded answer and its investigation identity. Keep initial questions cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
       parameters: RESEARCH_PARAMETERS,
     },
     {

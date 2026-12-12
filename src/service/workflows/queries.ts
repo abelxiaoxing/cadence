@@ -28,6 +28,7 @@ import {
   decodeDeliveryObservation,
   decodeWorkflowPlan,
   decodeWorkflowRun,
+  isArchivedPlan,
   WORKFLOW_LIMITS,
   WorkflowInputError,
   type WorkflowPlan,
@@ -123,7 +124,7 @@ export class WorkflowQueries {
   }
 
   private observation(plan: WorkflowPlan, runtime: WorkerRuntime) {
-    if (plan.version === 6 && plan.delivery === "local-merge") {
+    if (plan.delivery === "local-merge") {
       const root = this.store.cwd
         .replaceAll("\\", "/")
         .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
@@ -155,13 +156,13 @@ export class WorkflowQueries {
         this.store.cwd,
         plan.links,
         workflowWrites(plan),
-        plan.version === 6,
+        true,
       );
     // The agreement binds where the delivery lands, not the commit it starts
     // from: the branch's head is taken when the run is admitted.
     const placement = (): DeliveryPlacement => {
       const { head: _head, ...target } = deliveryTarget(this.store.cwd, source);
-      return { policy: "task-branch-v3", target };
+      return { target };
     };
     const delivery = plan.delivery === "local-merge" ? placement() : undefined;
     return {
@@ -186,6 +187,18 @@ export class WorkflowQueries {
     return this.store.readProposal(id);
   }
 
+  /** The store has decoded either a current agreement or a display-only snapshot.
+   * Revalidation, grant issuance and consumption all cross the same boundary. */
+  private currentProposal(id: string): WorkflowProposal {
+    const proposal = this.proposal(id);
+    if (isArchivedPlan(proposal.plan))
+      throw new WorkflowRefusal(
+        "invalid",
+        "This retained agreement is read-only. Publish a new delivery agreement; nothing was started.",
+      );
+    return proposal;
+  }
+
   /** Rebind the exact retained agreement, not its old authority. The original
    * stays immutable and the new snapshot must be displayed and confirmed. */
   revalidate(
@@ -194,7 +207,7 @@ export class WorkflowQueries {
     model: ChoiceVersion,
   ): WorkflowProposal {
     this.store.current();
-    const kept = this.proposal(previous.id);
+    const kept = this.currentProposal(previous.id);
     if (canonicalJson(kept) !== canonicalJson(previous))
       throw new ContractError("stale");
     if (
@@ -234,7 +247,7 @@ export class WorkflowQueries {
     // agreement with a redaction marker and then certify those changed bytes.
     if (input.outcomes && safe !== canonicalJson(input))
       throw new ContractError("forbidden");
-    const sanitized = decodeWorkflowPlan(JSON.parse(safe), { strict: true });
+    const sanitized = decodeWorkflowPlan(JSON.parse(safe));
     if (!revalidatedFrom) {
       for (const [i, id] of (sanitized.investigations ?? []).entries()) {
         if (!this.research.investigated(id))
@@ -245,7 +258,6 @@ export class WorkflowQueries {
       }
     }
     if (
-      sanitized.version === 6 &&
       !revalidatedFrom &&
       Array.isArray(sanitized.build) &&
       sanitized.build.length === 0
@@ -263,11 +275,11 @@ export class WorkflowQueries {
         );
     }
     const built =
-      sanitized.version === 6 && sanitized.build === undefined
+      sanitized.build === undefined
         ? this.withDerived(sanitized, secrets)
         : sanitized;
     const plan: WorkflowPlan =
-      built.version === 6 && built.links === undefined
+      built.links === undefined
         ? {
             ...built,
             links:
@@ -281,7 +293,7 @@ export class WorkflowQueries {
         : built;
     // The POSIX runner invokes /bin/sh -c. Ask the same shell to parse only;
     // no expansion, redirection or command may run at proposal publication.
-    if (plan.version === 6 && process.platform !== "win32") {
+    if (process.platform !== "win32") {
       for (const field of [
         "setup",
         "baselineChecks",
@@ -313,7 +325,7 @@ export class WorkflowQueries {
       this.store.o.models.workerSettings(cwd, selected),
     );
     const { source, digest, delivery } = this.observation(plan, runtime);
-    const roleModels = bindRoles(this.store, true);
+    const roleModels = bindRoles(this.store);
     const p: WorkflowProposal = {
       ...(roleModels ? { roleModels } : {}),
       ...(revalidatedFrom ? { revalidatedFrom } : {}),
@@ -329,8 +341,6 @@ export class WorkflowQueries {
         runtime: sanitizeText(runtimeSummary(runtime), secrets),
         model: sanitizeText(modelLabel(selected), secrets),
         branch: sanitizeText(source.branch, secrets),
-        // An agreement binds its branch, not a commit of it.
-        baseCommit: "",
       },
       digest: proposalDigest(plan, delivery, roleModels),
     };
@@ -366,7 +376,7 @@ export class WorkflowQueries {
         `${DERIVED_FILE}: holds text that matches a known secret; pass build explicitly`,
       );
     try {
-      return decodeWorkflowPlan({ ...plan, build }, { strict: true });
+      return decodeWorkflowPlan({ ...plan, build });
     } catch (error) {
       if (!(error instanceof WorkflowInputError)) throw error;
       throw new WorkflowRefusal("invalid", `${DERIVED_FILE}: ${error.message}`);
@@ -407,15 +417,6 @@ export class WorkflowQueries {
   /** Full consent observation at prepare/execute admission. */
   private assertProposal(p: WorkflowProposal, digest: string) {
     this.store.current();
-    // Retained proposals still read; executing one needs the current rules.
-    try {
-      decodeWorkflowPlan(p.plan, { strict: true });
-    } catch {
-      throw new WorkflowRefusal(
-        "invalid",
-        "This retained proposal predates self-revising delivery. Publish a current delivery agreement; nothing was started.",
-      );
-    }
     const selected = this.store.model(p.model);
     const runtime = unattendedRuntime(
       this.store.o.models.workerSettings(
@@ -430,9 +431,7 @@ export class WorkflowQueries {
         binding.requested,
       ]),
     );
-    if (
-      canonicalJson(requested) !== canonicalJson(roleSettings(this.store, true))
-    )
+    if (canonicalJson(requested) !== canonicalJson(roleSettings(this.store)))
       throw new WorkflowRefusal(
         "stale",
         "Workflow role settings changed. Revalidate the plan before approval.",
@@ -816,7 +815,7 @@ export class WorkflowQueries {
       };
     }
     if (r.action === "prepare") {
-      const p = this.proposal(r.proposalId);
+      const p = this.currentProposal(r.proposalId);
       this.assertProposal(p, r.digest);
       const now = Date.now();
       this.expireGrants(now);
@@ -869,7 +868,7 @@ export class WorkflowQueries {
     let declared: string | undefined;
     let runtime: WorkerRuntime;
     if (request.action === "execute") {
-      proposal = this.proposal(request.proposalId);
+      proposal = this.currentProposal(request.proposalId);
       const observed = this.assertProposal(proposal, request.digest);
       const source = observed.source;
       runtime = observed.runtime;
@@ -903,7 +902,6 @@ export class WorkflowQueries {
       if (proposal.delivery) {
         delivery = deliveryObservation(
           {
-            policy: proposal.delivery.policy,
             // The baseline: the target branch as it stands at admission.
             target: { ...proposal.delivery.target, head: source.head },
           },
@@ -934,9 +932,7 @@ export class WorkflowQueries {
               throw new ContractError("invalid");
             })()),
     );
-    const roleModels = proposal
-      ? proposal.roleModels
-      : bindRoles(this.store, true);
+    const roleModels = proposal ? proposal.roleModels : bindRoles(this.store);
     const adjustments = Object.entries(roleModels ?? {}).flatMap(([role, b]) =>
       b.selected &&
       b.selected.thinking !== b.requested.thinking &&
@@ -947,7 +943,7 @@ export class WorkflowQueries {
         : [],
     );
     const run: WorkflowRun = {
-      ...(proposal?.plan.version === 6 ? { agreementVersion: 6 as const } : {}),
+      ...(proposal ? { stage: "Prepare" as const } : {}),
       ...(roleModels ? { roleModels: structuredClone(roleModels) } : {}),
       ...(delivery ? { delivery } : {}),
       execution,
@@ -966,12 +962,7 @@ export class WorkflowQueries {
         },
       },
       status: "queued",
-      phase:
-        request.action === "research"
-          ? "research"
-          : proposal?.plan.version === 6 && !proposal.plan.tasks.length
-            ? "planning"
-            : "implementing",
+      phase: request.action === "research" ? "research" : "planning",
       steps: [],
       stepsBefore: 0,
       revision: 0,

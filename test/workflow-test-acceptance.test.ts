@@ -12,12 +12,22 @@ import type { Live, StepProcess } from "../src/service/workflows/types.ts";
 
 import { plan } from "./helpers/workflow-plan.ts";
 
-it("admits the test-based agreement while retaining the earlier agreement for reading", () => {
-  const historical = { ...plan(), version: 5 as const };
-  expect(decodeWorkflowPlan(historical).version).toBe(5);
-  expect(() => decodeWorkflowPlan(historical, { strict: true })).toThrow();
-  const { version: _version, ...draft } = historical;
-  expect(workflowPlanInput(draft).version).toBe(6);
+it("publishes one agreement shape, without versions, assignments or obsolete gate switches", () => {
+  const draft = plan();
+  expect(draft).not.toHaveProperty("version");
+  expect(draft).not.toHaveProperty("tasks");
+  expect(workflowPlanInput(draft)).toEqual(draft);
+  expect(decodeWorkflowPlan(draft)).toEqual(draft);
+  for (const extra of [
+    { version: 6 },
+    { version: 7 },
+    { tasks: [] },
+    { reviewReads: [] },
+    { checks: [{ name: "test", command: "test", target: "skip" }] },
+  ]) {
+    expect(() => decodeWorkflowPlan({ ...draft, ...extra })).toThrow();
+    expect(() => workflowPlanInput({ ...draft, ...extra })).toThrow();
+  }
   expect(() =>
     workflowPlanInput({
       ...draft,
@@ -102,7 +112,7 @@ it("binds test, fixture and execution entry bytes without freezing unrelated tes
 });
 
 it("rejects another candidate, baseline, revision, duplicate receipt and unexecuted gate", async () => {
-  const { assertAcceptanceSteps } = await import(
+  const { assertAcceptanceSteps, gateKey } = await import(
     "../src/service/workflows/acceptance.ts"
   );
   const { hash } = await import("../src/service/private-files.ts");
@@ -127,6 +137,7 @@ it("rejects another candidate, baseline, revision, duplicate receipt and unexecu
   const gate = { ...required, id: "gate" };
   const receipt = {
     purpose: "acceptance" as const,
+    binding: hash(canonicalJson([id, "epoch", digest, { cwd: "/test" }])),
     candidate: tip,
     revision: 7,
   };
@@ -138,14 +149,16 @@ it("rejects another candidate, baseline, revision, duplicate receipt and unexecu
     inputs: {},
   };
   const live = {
-    run: { id, revision: 7 },
+    run: { id, epoch: "epoch", revision: 7 },
+    execution: { cwd: "/test" },
     routing: { acceptance: fixed },
     verification: { stepProcess: receipts },
   } as unknown as Live;
   const claim = hash(canonicalJson([id, digest, probe]));
-  receipts.set(gate, receipt);
+  const expected = { name: "gate", command: "verify" };
+  receipts.set(gate, { ...receipt, required: gateKey(expected) });
   const verify = (steps = [required, gate]) =>
-    assertAcceptanceSteps(live, live, tip, steps, 1);
+    assertAcceptanceSteps(live, live, tip, steps, [expected]);
   for (const change of [
     { candidate: "different" },
     { purpose: "baseline" as const },

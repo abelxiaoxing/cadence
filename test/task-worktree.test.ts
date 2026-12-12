@@ -56,8 +56,7 @@ async function candidate() {
     digest,
     f.execution,
     [step("check-1", "check")],
-    step("review-1", "review"),
-    1,
+    { baseline: "e".repeat(64), caseCount: 0 },
   );
   return { ...f, cwd, oid };
 }
@@ -194,24 +193,22 @@ it.each([false, true])(
     f.delivery.finish();
   },
 );
-it("acceptance requires every current check and an approved review, not a zero exit alone", () => {
+it("acceptance requires passing checks and a bound baseline", () => {
   const f = deliveryFixture(),
     oid = f.base;
-  for (const [checks, review, count] of [
-    [[step("c", "check", "failed")], step("r", "review"), 1],
-    [[step("c", "check")], step("r", "review", "failed"), 1],
-    [[step("c", "check")], step("r", "review"), 2],
+  for (const [checks, proof] of [
+    [
+      [step("c", "check", "failed")],
+      { baseline: "a".repeat(64), caseCount: 0 },
+    ],
+    [[step("c", "check")], { baseline: "", caseCount: 1 }],
+    [
+      [step("c", "check"), step("c", "check")],
+      { baseline: "a".repeat(64), caseCount: 0 },
+    ],
   ] as const)
     expect(() =>
-      acceptanceRecord(
-        oid,
-        oid,
-        digest,
-        f.execution,
-        [...checks],
-        review,
-        count,
-      ),
+      acceptanceRecord(oid, oid, digest, f.execution, [...checks], proof),
     ).toThrow("stale");
   expect(taskBranch("../中文 🔒 -- unsafe title", f.run)).toBe(
     `refs/heads/cadence/unsafe-title-${f.run}`,
@@ -221,16 +218,16 @@ it("acceptance requires every current check and an approved review, not a zero e
   expect(() => decodeDeliveryObservation(invalid)).toThrow();
 });
 
-it("only the public review purpose can carry fixed Git observation binding", () => {
+it("only quality cleanup can carry a fixed Git observation binding", () => {
   const f = deliveryFixture();
   const request = {
     protocol: 2,
     taskId: randomUUID(),
-    taskKind: "research",
+    taskKind: "code",
     runId: randomUUID(),
     childRunId: randomUUID(),
-    assignmentId: "review",
-    purpose: "review",
+    assignmentId: "quality-cleanup",
+    purpose: "edit",
     model: {
       sourceSelectionId: randomUUID(),
       provider: "fixture",
@@ -238,7 +235,7 @@ it("only the public review purpose can carry fixed Git observation binding", () 
       api: "openai-completions",
       thinking: "off",
     },
-    role: { role: "design-explorer", sha256: "a".repeat(64) },
+    role: { role: "implementation-worker", sha256: "a".repeat(64) },
     context: "fixture",
     instructions: "Readonly",
     prompt: "Review",
@@ -246,6 +243,9 @@ it("only the public review purpose can carry fixed Git observation binding", () 
     changes: { root: f.root, base: f.base, candidate: f.base },
   };
   expect(decodeWorkerPublicRequest(request).changes).toEqual(request.changes);
+  expect(() =>
+    decodeWorkerPublicRequest({ ...request, purpose: "review" }),
+  ).toThrow();
   expect(() =>
     decodeWorkerPublicRequest({ ...request, purpose: "research" }),
   ).toThrow();
@@ -277,8 +277,7 @@ it("a clean substituted candidate cannot smuggle committed changes outside appro
     digest,
     f.execution,
     [step("c", "check")],
-    step("r", "review"),
-    1,
+    { baseline: "e".repeat(64), caseCount: 0 },
   );
   await expect(
     f.delivery.assertAccepted(digest, f.execution, ["a.txt"]),
@@ -529,8 +528,7 @@ it("dev checkpoints stay pinned under private refs, the candidate is sealed on i
     digest,
     f.execution,
     [step("check-1", "check")],
-    step("review-1", "review"),
-    1,
+    { baseline: "e".repeat(64), caseCount: 0 },
   );
   await expect(
     f.delivery.assertAccepted(digest, f.execution, ["a.txt"]),
@@ -586,8 +584,7 @@ it("a zero-change delivery is retained on its task branch at the base it sealed:
     digest,
     f.execution,
     [step("check-1", "check")],
-    step("review-1", "review"),
-    1,
+    { baseline: "e".repeat(64), caseCount: 0 },
   );
   await f.delivery.retainOnBranch(
     f.base,

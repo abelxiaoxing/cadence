@@ -28,8 +28,6 @@ export const zh = {
   "What approval allows": "批准范围",
   "Edit the working copy directly; keep edits on failure. No commit or merge.":
     "直接编辑工作副本；失败时保留改动。不提交或合并。",
-  "Create a task branch in an isolated checkout, commit locally and move the target branch to the commit that passed checks and automatic Agent review.":
-    "在隔离的检出中创建任务分支，在本地提交，并把目标分支推进到通过检查与自动 Agent 审阅的提交。",
   "This plan requests local branch delivery but has no bound target.":
     "此计划要求本地分支交付，但尚未绑定目标。",
   "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.":
@@ -44,8 +42,6 @@ export const zh = {
     "{path}（仅候选工作树，链接到原检出的 {source}）",
   "{path} (candidate and child worktrees, from {source} in your checkout)":
     "{path}（候选工作树和子工作树，链接到原检出的 {source}）",
-  "Setup in your original checkout before worktree creation: {names}.":
-    "创建工作树前，在你的原检出中运行准备命令：{names}。",
   "Setup once in the isolated candidate: {names}.":
     "仅在隔离的候选工作树中运行一次准备命令：{names}。",
   "Setup in the isolated candidate and each child worktree: {names}.":
@@ -85,8 +81,6 @@ export const zh = {
   "Start with these choices": "按这些选择开始实施",
   "Use the design card to start this plan. Your draft was not sent.":
     "请在设计卡上确认并开始此方案。草稿未发送。",
-  "Commit in isolated worktrees and integrate the checked, reviewed commit into the local target branch.":
-    "在隔离工作树中提交，通过检查与审阅后合入本地目标分支。",
   "The service may revise the route and repository write scope and update project knowledge.":
     "服务可调整路线和仓库写入范围，并更新项目知识。",
   "Back to plan status": "返回方案",
@@ -461,9 +455,15 @@ export const zh = {
   "Timing and runtime": "时序与运行时",
   "Show workflow progress": "展开任务进度",
   "Hide workflow progress": "收起任务进度",
-  Develop: "开发",
-  Verify: "验证",
-  Merge: "合并",
+  Understand: "理解",
+  Agree: "对齐",
+  Prepare: "准备",
+  Implement: "实现",
+  Finish: "收尾",
+  Deliver: "交付",
+  "Approved command": "已约定的命令",
+  "Preserve behavior": "保持现有行为",
+  "New behavior": "新增或修正行为",
   Research: "调研",
   "Current activity": "当前进行",
   "No step is running right now.": "此刻没有正在运行的步骤。",
@@ -656,7 +656,6 @@ export const zh = {
   Model: "模型",
   "Return — accepted work continues": "返回——已接受的工作会继续",
   Return: "返回",
-  Plan: "计划",
   "Execution and cancellation": "执行与取消",
   "Open active task": "打开活动任务",
   "Cancel run — request stop": "取消运行——请求停止",

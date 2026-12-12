@@ -20,7 +20,7 @@ import {
   workingSnapshot,
   worktreeResidue,
 } from "../src/service/workflow-git.ts";
-import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 
 function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), "workflow-scope-"));
@@ -132,8 +132,13 @@ it("a declared directory scope covers its contents in scope and commit checks", 
 it("a local-merge agreement binds the branch, not its head or any uncommitted bytes; a working-copy one binds the exact bytes", () => {
   const { cwd, git } = fixture();
   const p = plan();
-  p.tasks[0].writes = ["allowed.txt"];
-  p.tasks[1].writes = ["protected.txt"];
+  p.build = [
+    {
+      name: "outputs",
+      command: "make",
+      outputs: ["allowed.txt", "protected.txt"],
+    },
+  ];
   const first = workflowObservation(cwd, p);
   expect(first.branch).toBe(git("symbolic-ref", "HEAD"));
   // Guidance, notes and even a declared target changed in the checkout: the
@@ -253,8 +258,13 @@ it("local merge refuses ignored targets; ignored residue outside task writes is 
   git("add", ".gitignore");
   git("commit", "-qm", "ignore");
   const p = plan();
-  p.tasks[0].writes = ["generated/out.txt"];
-  p.tasks[1].writes = ["b.txt"];
+  p.build = [
+    {
+      name: "outputs",
+      command: "make",
+      outputs: ["generated/out.txt", "b.txt"],
+    },
+  ];
   let refusal: unknown;
   try {
     workflowObservation(cwd, p);

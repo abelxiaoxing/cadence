@@ -321,7 +321,7 @@ it("real generated owner: independent assignments run in their own worktrees bes
     );
     expect(run.steps.some((s) => s.kind === "review")).toBe(false);
     expect(run.delivery?.acceptance).toMatchObject({
-      version: 6,
+      baseline: expect.stringMatching(/^[a-f0-9]{64}$/),
       caseCount: 3,
     });
     expect(run.steps.filter((s) => s.kind === "quality")).toHaveLength(1);

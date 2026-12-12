@@ -24,13 +24,13 @@ import {
   decodeWorkflowRun,
   deliveryLabels,
   investigationId,
+  isArchivedPlan,
   readableWorkflowPlan,
+  readStoredPlan,
   recordedInvestigations,
   researchInput,
   WORKFLOW_LIMITS,
   WorkflowInputError,
-  type WorkflowPlan,
-  workflowAncestors,
   workflowBuildPaths,
   workflowContext,
   workflowCovers,
@@ -43,7 +43,12 @@ import {
   InvalidRoute,
 } from "../src/service/workflow-controller.ts";
 
-import { plan, v4Plan } from "./helpers/workflow-plan.ts";
+import {
+  archivedPlans,
+  plan,
+  recordedPlan,
+  sampleTasks,
+} from "./helpers/workflow-plan.ts";
 
 /** A plan as a model may send it: any field present, absent or of any type. */
 type Draft = Record<string, unknown>;
@@ -62,7 +67,7 @@ it("keeps selected results with their own conditions in worker context and the c
   );
   for (const view of [workflowContext(p), readableWorkflowPlan(p)])
     expect(view).toContain(
-      "Delete from archive.db at noon Europe/Paris\n  - DBA sign-off\n\nNotify staff",
+      "Delete from archive.db at noon Europe/Paris\n  - DBA sign-off\n\nO2 [behavior] Notify staff",
     );
   expect(workflowPlanInput(plan())).not.toHaveProperty("outcomes");
   for (const [bad, field] of [
@@ -146,45 +151,40 @@ it("binds Pi plan outcome references without making ordinary plans omit an empty
   ).toThrow('has no field "forQuestions"');
 });
 
-it("retained task plans remain finite DAGs and checks are mandatory; route revisions belong to the owner", () => {
-  expect(
-    workflowOrder(decodeWorkflowPlan(v4Plan()).tasks).map((t) => t.id),
-  ).toEqual(["a", "b"]);
+it("recorded routes remain readable but never supply executable assignments", () => {
+  const saved = recordedPlan();
+  expect(workflowOrder(saved.tasks).map((t) => t.id)).toEqual(["a", "b"]);
+  expect(readStoredPlan(saved)).toEqual(saved);
   for (const mutate of [
-    (p: WorkflowPlan) => {
+    (p: typeof saved) => {
       p.tasks[0].after = ["b"];
       p.tasks[1].after = ["a"];
     },
-    (p: WorkflowPlan) => {
+    (p: typeof saved) => {
       p.tasks[1].after = ["missing"];
     },
-    (p: WorkflowPlan) => {
+    (p: typeof saved) => {
       p.tasks[0].writes = ["../outside"];
     },
-    (p: WorkflowPlan) => {
+    (p: typeof saved) => {
       p.tasks[0].writes = [".git/config"];
     },
-    (p: WorkflowPlan) => {
+    (p: typeof saved) => {
       p.checks = [];
     },
-    (p: WorkflowPlan) => {
-      p.repairAttempts = 3;
+    (p: typeof saved) => {
+      p.tasks[0].id = "a".repeat(65);
     },
   ]) {
-    const p = v4Plan();
+    const p = recordedPlan();
     mutate(p);
-    expect(() => decodeWorkflowPlan(p)).toThrow();
+    expect(() => readStoredPlan(p)).toThrow();
   }
-  const p = v4Plan();
-  p.tasks[1].after = ["a"];
-  p.tasks[1].writes = ["a.txt"];
-  expect(
-    workflowAncestors(decodeWorkflowPlan(p).tasks, "b").map((t) => t.id),
-  ).toEqual(["a"]);
+  expect(workflowCovers(["src"], "src/b.txt")).toBe(true);
+  expect(workflowCovers(["src"], "srcx/b.txt")).toBe(false);
 });
 
-it("new plans refuse invisible path characters; retained 2.0.21 task shapes still read", () => {
-  const strict = { strict: true };
+it("invisible paths and saved long task ids cannot enter a new agreement", () => {
   for (const path of [
     "src/\u202eevil.ts",
     "src/a\u200b.ts",
@@ -192,44 +192,29 @@ it("new plans refuse invisible path characters; retained 2.0.21 task shapes stil
     "src/\ufeffa.ts",
     "src/a\u2028b.ts",
   ]) {
-    const v5 = plan();
-    v5.areas = [path];
-    expect(
-      () => decodeWorkflowPlan(v5, strict),
-      JSON.stringify(path),
-    ).toThrow();
-    const legacy = v4Plan();
-    legacy.tasks[0].writes = [path];
-    // Read decoding keeps accepting what 2.0.21 accepted.
-    expect(decodeWorkflowPlan(legacy).tasks[0].writes).toEqual([path]);
+    expect(() => decodeWorkflowPlan({ ...plan(), areas: [path] })).toThrow();
+    const old = recordedPlan();
+    old.tasks[0].writes = [path];
+    expect(readStoredPlan(old)).toEqual(old);
   }
-  const long = v4Plan();
-  long.tasks[0].id = `a${"b".repeat(48)}`;
-  expect(() => decodeWorkflowPlan(long, strict)).toThrow();
-  expect(decodeWorkflowPlan(long).tasks[0].id).toHaveLength(49);
-  const retained = {
-    id: "00000000-0000-4000-8000-000000000000",
-    epoch: "00000000-0000-4000-8000-000000000001",
+  const old = recordedPlan();
+  old.tasks[0].id = "a".repeat(49);
+  const snapshot = {
+    id: randomUUID(),
+    epoch: randomUUID(),
     digest: "0".repeat(64),
     observation: "1".repeat(64),
     model: {
-      epoch: "00000000-0000-4000-8000-000000000001",
+      epoch: randomUUID(),
       accessGeneration: 1,
       configRev: 1,
-      catalogId: "00000000-0000-4000-8000-000000000002",
+      catalogId: randomUUID(),
     },
-    plan: long,
+    plan: old,
     cwd: "/project",
   };
-  expect(decodeWorkflowProposal(retained).plan.tasks[0].id).toHaveLength(49);
-  long.tasks[0].id = `a${"b".repeat(64)}`;
-  expect(() => decodeWorkflowPlan(long)).toThrow();
-  const nestedScope = v4Plan();
-  nestedScope.tasks[0].writes = ["src"];
-  nestedScope.tasks[1].writes = ["src/b.txt"];
-  expect(decodeWorkflowPlan(nestedScope).tasks).toHaveLength(2);
-  expect(workflowCovers(["src"], "src/b.txt")).toBe(true);
-  expect(workflowCovers(["src"], "srcx/b.txt")).toBe(false);
+  expect(decodeWorkflowProposal(snapshot)).toEqual(snapshot);
+  expect(() => decodeWorkflowPlan(old)).toThrow();
 });
 
 it("unit clipping never leaves a lone surrogate", () => {
@@ -315,63 +300,34 @@ it("global preferences persist only exact model choice and never silently replac
   expect(readFileSync(p.path, "utf8")).toBe('{"schema":"unknown"}');
 });
 
-it("retained agreements (v1-v5) remain readable but only a current v6 agreement authorizes delivery", () => {
+it("archived snapshots remain read-only on every publication route", () => {
   const current = plan();
-  expect(decodeWorkflowPlan(current, { strict: true })).toEqual(current);
-  const v4 = v4Plan();
-  const {
-    version: _version,
-    assumptions: _assumptions,
-    documents: _documents,
-    reviewReads: _reviewReads,
-    policy: _policy,
-    build: _build,
-    links: _links,
-    tasks,
-    ...body
-  } = v4;
-  const earlierTasks = tasks.map(({ reads: _reads, ...task }) => task);
-  const fixed = {
-    ...body,
-    tasks: earlierTasks,
-    projectContext: "Original planning notes",
-    repairAttempts: 2,
-  };
-  const adaptive = {
-    ...body,
-    tasks: earlierTasks,
-    version: 2,
-    knowledge: ["docs/guide.md"],
-  };
-  const v3 = {
-    ...body,
-    tasks,
-    version: 3,
-    assumptions: "",
-    documents: [],
-    reviewReads: [],
-    policy: { installs: false },
-  };
-  for (const retained of [
-    fixed,
-    adaptive,
-    v3,
-    v4,
-    { ...current, version: 5 },
-  ]) {
-    expect(decodeWorkflowPlan(retained)).toEqual(retained);
-    expect(() => decodeWorkflowPlan(retained, { strict: true })).toThrow(
-      "readonly",
-    );
+  expect(decodeWorkflowPlan(current)).toEqual(current);
+  for (const retained of archivedPlans()) {
+    expect(readStoredPlan(retained)).toEqual(retained);
+    expect(isArchivedPlan(retained)).toBe(true);
+    expect(() => decodeWorkflowPlan(retained)).toThrow();
+    expect(() =>
+      decodeWorkflowRequest({
+        action: "propose",
+        plan: retained,
+        model: {
+          epoch: randomUUID(),
+          configRev: 1,
+          accessGeneration: 1,
+          catalogId: randomUUID(),
+        },
+      }),
+    ).toThrow();
   }
-  // Versions do not mix their fields.
+  // No retired fields are admitted on the live protocol.
   for (const mixed of [
     { ...current, repairAttempts: 2 },
     { ...current, knowledge: [] },
     { ...current, reviewReads: [] },
-    { ...adaptive, assumptions: "" },
-    { ...v3, build: [] },
-    { ...current, version: 7 },
+    { ...current, projectContext: "old context" },
+    { ...current, tasks: sampleTasks() },
+    { ...current, version: 8 },
   ])
     expect(() => decodeWorkflowPlan(mixed)).toThrow();
   for (const path of [
@@ -382,18 +338,18 @@ it("retained agreements (v1-v5) remain readable but only a current v6 agreement 
     ".cadence/knowledge/topic.md",
   ])
     expect(() =>
-      decodeWorkflowPlan({ ...current, documents: [path] }, { strict: true }),
+      decodeWorkflowPlan({ ...current, documents: [path] }),
     ).toThrow();
 });
 
-it("a current v6 agreement states assumptions, installation policy, investigations and advisory areas", () => {
+it("an agreement states assumptions, installation policy, investigations and advisory areas", () => {
   const p = plan();
   p.assumptions = "Keep the public CLI flags unchanged.";
   p.policy = { installs: true };
   p.investigations = ["0f8b1a52-7a3c-4f0e-9d51-2f6c1e7a9b10"];
   p.areas = ["src/service", "test/workflow-contract.test.ts"];
   p.documents = ["engineering/limits.md"];
-  const decoded = decodeWorkflowPlan(p, { strict: true });
+  const decoded = decodeWorkflowPlan(p);
   expect(decoded).toEqual(p);
   const readable = readableWorkflowPlan(decoded);
   expect(readable).toContain("## Assumptions (confirmed by approval)");
@@ -418,10 +374,10 @@ it("a current v6 agreement states assumptions, installation policy, investigatio
     { ...p, areas: [".env"] },
     { ...p, documents: [".cadence/project.md"] },
   ])
-    expect(() => decodeWorkflowPlan(invalid, { strict: true })).toThrow();
+    expect(() => decodeWorkflowPlan(invalid)).toThrow();
 });
 
-it("all v6 agreements require every declared check; historical strict policies retain their original meaning", () => {
+it("all agreements require every declared check; historical strict policies retain their original meaning", () => {
   const current = plan();
   expect(readableWorkflowPlan(current)).toContain(
     "no declared check may be waived",
@@ -434,9 +390,9 @@ it("all v6 agreements require every declared check; historical strict policies r
     version: 5,
     policy: { installs: false, strictAcceptance: true },
   };
-  expect(decodeWorkflowPlan(historical)).toEqual(historical);
-  expect(readableWorkflowPlan(decodeWorkflowPlan(historical))).toContain(
-    "no declared check may be waived",
+  expect(readStoredPlan(historical)).toEqual(historical);
+  expect(readableWorkflowPlan(readStoredPlan(historical))).toContain(
+    '"strictAcceptance": true',
   );
 });
 it("new setup/check commands default to no timeout without rewriting approved explicit values", () => {
@@ -444,7 +400,7 @@ it("new setup/check commands default to no timeout without rewriting approved ex
   p.setup = [{ name: "setup", command: "prepare", placement: "worktree" }];
   p.baselineChecks = [{ name: "baseline", command: "inspect" }];
   p.checks = [{ name: "verify", command: "verify" }];
-  const decoded = decodeWorkflowPlan(p, { strict: true });
+  const decoded = decodeWorkflowPlan(p);
   for (const commands of [
     decoded.setup,
     decoded.baselineChecks,
@@ -632,15 +588,9 @@ it("a draft binds only its own batch and keeps its snapshot through edits and su
   ).toThrow();
 });
 
-it("a v5 plan input preserves omitted vs empty links, completes defaults and names every refusal field", () => {
+it("plan input preserves omitted vs empty links, completes defaults and names every refusal field", () => {
   const p = plan();
-  const {
-    version: _version,
-    setup: _setup,
-    links: _links,
-    tasks: _tasks,
-    ...partial
-  } = p;
+  const { setup: _setup, links: _links, ...partial } = p;
   const completed = workflowPlanInput(partial);
   expect(completed.links).toBeUndefined();
   expect({ ...completed, links: [] }).toEqual(p);
@@ -697,7 +647,7 @@ it("a v5 plan input preserves omitted vs empty links, completes defaults and nam
       (q: Draft) => {
         q.version = 4;
       },
-      "earlier agreements are readonly",
+      "archived agreements are readonly",
     ],
     [
       (q: Draft) => {
@@ -789,16 +739,19 @@ it("a v5 plan input preserves omitted vs empty links, completes defaults and nam
 
 it("setup placement is explicit in new approvals; retained unplaced setup is never reinterpreted", () => {
   const p = plan();
-  p.setup = [{ name: "branch", command: "git symbolic-ref -q HEAD" }];
-  expect(decodeWorkflowPlan(p).setup).toEqual(p.setup);
-  expect(() => decodeWorkflowPlan(p, { strict: true })).toThrow(
+  const command = { name: "branch", command: "git symbolic-ref -q HEAD" };
+  const unplaced = { ...p, setup: [command] };
+  expect(readStoredPlan({ ...unplaced, version: 4 }).setup).toEqual(
+    unplaced.setup,
+  );
+  expect(() => decodeWorkflowPlan(unplaced)).toThrow(
     "setup[0]: is missing placement",
   );
-  expect(() => workflowPlanInput(p)).toThrow("placement");
+  expect(() => workflowPlanInput(unplaced)).toThrow("placement");
   for (const placement of ["target", "candidate", "worktree"] as const) {
     p.delivery = placement === "target" ? "working-copy" : "local-merge";
-    p.setup[0].placement = placement;
-    const approved = decodeWorkflowPlan(p, { strict: true });
+    p.setup = [{ ...command, placement }];
+    const approved = decodeWorkflowPlan(p);
     expect(approved.setup[0].placement).toBe(placement);
     expect(readableWorkflowPlan(approved)).toContain(
       `[${placement}] branch: git symbolic-ref -q HEAD`,
@@ -864,7 +817,7 @@ it("partial and blocked are assignment/planning reports, not check/review approv
   ).toThrow();
 });
 
-it("v5 plans express build outputs, check tiers and managed links without extra forms", () => {
+it("plans express build outputs, check tiers and managed links without extra forms", () => {
   const p = workflowPlanInput({
     ...plan(),
     build: [
@@ -883,17 +836,15 @@ it("v5 plans express build outputs, check tiers and managed links without extra 
         name: "verify",
         command: "bun run verify",
         tier: "fast",
-        target: "run",
       },
       {
         name: "optical",
         command: "bun run check:heavy",
         tier: "heavy",
-        target: "skip",
       },
     ],
   });
-  expect(p.version).toBe(6);
+  expect(p).not.toHaveProperty("version");
   expect(p.build?.[0].outputs).toEqual([
     "web/dist",
     "provenance/webui-reuse.json",
@@ -907,9 +858,9 @@ it("v5 plans express build outputs, check tiers and managed links without extra 
   expect(readable).toContain("web/dist, provenance/webui-reuse.json");
   expect(readable).toContain("## Managed dependency links");
   expect(readable).toContain("[worktree] node_modules -> node_modules");
-  // A retained target choice still decodes, and is no longer shown: checks
-  // are decided on the exact candidate, never rerun in the user's checkout.
-  expect(p.checks.map((c) => c.target)).toEqual(["run", "skip"]);
+  expect(() =>
+    workflowPlanInput({ ...p, checks: [{ ...p.checks[0], target: "skip" }] }),
+  ).toThrow(/target/);
   expect(readable).toContain("verify [fast]:");
   expect(readable).toContain("optical [heavy]:");
   expect(readable).not.toContain("target:");
@@ -1036,7 +987,7 @@ it("a delivery that stayed on its task branch is labelled as that, never as merg
   );
 });
 
-it("decodeRoutePlan validates Stage 2 DAGs, blocked replies and rejects unsafe or cyclic routes", () => {
+it("decodeRoutePlan validates DAGs, blocked replies and rejects unsafe or cyclic routes", () => {
   const investigation = randomUUID();
   // The cadence_route tool serialized this text itself: no fence, no prose.
   const plan = JSON.stringify({
@@ -1060,11 +1011,19 @@ it("decodeRoutePlan validates Stage 2 DAGs, blocked replies and rejects unsafe o
         after: ["core"],
       },
     ],
-    reviewReads: [
+    supportingReads: [
       { path: "engineering/architecture.md", reason: "Module boundary" },
     ],
     documents: ["engineering/architecture.md"],
+    required: [null, "core", "tests"].map((task) => ({
+      task,
+      check: "fixture",
+      inputs: [],
+      expectation: "passes",
+    })),
   });
+  const { required: _missing, ...incomplete } = JSON.parse(plan);
+  expect(() => decodeRoutePlan(JSON.stringify(incomplete))).toThrow(/required/);
   const valid = decodeRoutePlan(plan);
   expect(valid).toMatchObject({
     action: "plan",
@@ -1082,6 +1041,7 @@ it("decodeRoutePlan validates Stage 2 DAGs, blocked replies and rejects unsafe o
   expect(blocked).toMatchObject({
     action: "blocked",
     tasks: [],
+    required: [],
     reason: "Agreement contradicts existing immutable public API.",
   });
 
@@ -1164,9 +1124,9 @@ it("decodeRoutePlan validates Stage 2 DAGs, blocked replies and rejects unsafe o
   }
 });
 
-it("normalizes trailing slashes in v5 plan areas and reports multiple invalid area items together", () => {
+it("normalizes trailing slashes in plan areas and reports multiple invalid area items together", () => {
   const p = plan();
-  const { version: _v, setup: _s, links: _l, tasks: _t, ...partial } = p;
+  const { setup: _s, links: _l, ...partial } = p;
   const normalized = workflowPlanInput({
     ...partial,
     areas: ["src/service/", "src/service", "agents/"],

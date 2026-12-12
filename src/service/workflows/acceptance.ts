@@ -9,21 +9,32 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
-import type { WorkflowProposal, WorkflowStep } from "../contracts/workflow.ts";
+import {
+  deliveryOutcomes,
+  type WorkflowProposal,
+  type WorkflowStep,
+} from "../contracts/workflow.ts";
 import { hash } from "../private-files.ts";
 import type { RequiredProbe } from "../workflow-acceptance.ts";
 import {
   AcceptanceInputError,
   assertInputs,
   caseOutcome,
+  conflictingInput,
   freezeInputs,
+  immutablePaths,
   runnerInputs,
 } from "../workflow-acceptance.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { gitHead, sourceIdentityAsync } from "../workflow-git.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import { type Live, type StepProcess, WorkflowFailure } from "./types.ts";
+import {
+  type ExecutableCheck,
+  type Live,
+  type StepProcess,
+  WorkflowFailure,
+} from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
 
 /** Adapt the built-in node:test event stream to the same named-case evidence.
@@ -56,9 +67,18 @@ const nodeReporter = `export default async function* (events) {
   yield JSON.stringify({ testResults: [...suites.values()] });
 }`;
 
-export function requiredCaseArguments(probe: RequiredProbe, report: string) {
+export function requiredCaseArguments(
+  probe: RequiredProbe,
+  report: string,
+  batch = [probe],
+) {
   if (!probe.file || !probe.name) return;
-  const match = "^" + probe.name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&") + "$";
+  const names = [
+    ...new Set(
+      batch.map((p) => p.name!.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")),
+    ),
+  ];
+  const match = `^(?:${names.join("|")})$`;
   if (probe.runner === "node")
     return [
       "--test",
@@ -99,6 +119,42 @@ function reportAt(path: string): unknown {
   }
 }
 
+export function gateKey(check: ExecutableCheck) {
+  return hash(
+    canonicalJson([
+      "gate",
+      check.cwdRelative ?? "",
+      check.command,
+      check.timeoutMs ?? null,
+      check.tier ?? "fast",
+    ]),
+  );
+}
+
+/** Only combine cases from the exact same test module and configuration. */
+export function probeBatches(probes: RequiredProbe[], baseline = false) {
+  const batches = new Map<string, RequiredProbe[]>();
+  for (const p of probes) {
+    const key = canonicalJson(
+      p.check
+        ? ["command", p.check]
+        : [p.runner ?? "vitest", p.config ?? null, p.file, baseline && !!p.red],
+    );
+    const batch = batches.get(key) ?? [];
+    batch.push(p);
+    batches.set(key, batch);
+  }
+  return [...batches.values()];
+}
+/** Gate receipts belong to the dispatching owner; a grouped probe additionally
+ * names its originating member. Baselines already include the plan digest. */
+export function receiptBinding(live: Live) {
+  const fixed = live.routing.acceptance;
+  if (!fixed || !live.execution) throw new ContractError("stale");
+  return hash(
+    canonicalJson([live.run.id, live.run.epoch, fixed.digest, live.execution]),
+  );
+}
 function obligation(owner: Live, probe: RequiredProbe) {
   return hash(
     canonicalJson([owner.run.id, owner.routing.acceptance!.digest, probe]),
@@ -112,39 +168,63 @@ export function assertAcceptanceSteps(
   owner: Live,
   candidate: string,
   checks: WorkflowStep[],
-  gateCount: number,
+  gates: readonly ExecutableCheck[],
   task?: string,
 ) {
   const fixed = owner.routing.acceptance;
   const probes = task
     ? fixed?.probes.filter((probe) => probe.task === task)
     : fixed?.probes;
+  const batches = probeBatches(probes ?? []);
   if (
     !fixed ||
     !probes?.length ||
-    checks.length !== probes.length + gateCount ||
+    checks.length !== batches.length + gates.length ||
     new Set(checks.map((step) => step.id)).size !== checks.length
   )
     throw new AcceptanceInputError(
       "Required acceptance receipts are missing or duplicated",
     );
-  for (const [index, step] of checks.entries()) {
-    const probe = probes[index];
+  const binding = receiptBinding(live);
+  // Match whole batches. A gate is always a singleton, so no runner's list
+  // of case results can stand in for a second executable or a different file.
+  const expected = new Map<string, number | null>();
+  const batchKey = (keys: string[]) => {
+    if (new Set(keys).size !== keys.length)
+      throw new AcceptanceInputError("Duplicate required obligation");
+    return canonicalJson(keys.sort());
+  };
+  for (const batch of batches)
+    expected.set(
+      batchKey(batch.map((probe) => obligation(owner, probe))),
+      owner.run.revision ?? null,
+    );
+  for (const gate of gates)
+    expected.set(batchKey([gateKey(gate)]), live.run.revision ?? null);
+  if (expected.size !== batches.length + gates.length)
+    throw new AcceptanceInputError("Duplicate required obligation");
+  for (const step of checks) {
     const receipt: StepProcess | undefined =
       live.verification.stepProcess?.get(step);
+    const key = receipt?.required
+      ? batchKey([receipt.required, ...(receipt.additional ?? [])])
+      : "";
     if (
       step.kind !== "check" ||
       step.status !== "completed" ||
       step.exitCode !== 0 ||
       receipt?.purpose !== "acceptance" ||
       receipt.candidate !== candidate ||
-      receipt.revision !== ((probe ? owner : live).run.revision ?? null) ||
-      receipt.required !== (probe ? obligation(owner, probe) : undefined)
+      receipt.binding !== binding ||
+      expected.get(key) !== receipt.revision ||
+      !expected.delete(key)
     )
       throw new AcceptanceInputError(
         "A required receipt does not match the verified member, revision or candidate",
       );
   }
+  if (expected.size)
+    throw new AcceptanceInputError("Missing required case or repository gate");
   return {
     baseline: fixed.digest,
     caseCount: new Set(
@@ -205,7 +285,9 @@ export async function prepareAcceptance(
   const files = [
     ...new Set(
       probes.flatMap((probe) => [
-        ...(probe.file ? [probe.file] : []),
+        ...(probe.file && !existsSync(join(cwd, probe.file))
+          ? [probe.file]
+          : []),
         ...probe.inputs.filter(
           (path) =>
             !path.startsWith(".cadence/") &&
@@ -215,22 +297,39 @@ export async function prepareAcceptance(
       ]),
     ),
   ];
+  const paths = immutablePaths(probes);
+  const original = freezeInputs(
+    cwd,
+    paths.filter((path) => !files.includes(path)),
+  );
+  const before = runnerInputs(
+    cwd,
+    store.cwdRelative(live),
+    p.plan.checks.map((c) => c.command),
+    probes,
+  );
+  const conflict = conflictingInput(
+    [...paths, ...Object.keys(before.files)],
+    live.routing.planned?.tasks?.flatMap((t) => t.writes) ?? [],
+  );
+  if (conflict)
+    throw new AcceptanceInputError(
+      `Implementation would change fixed input: ${conflict}`,
+    );
   const attempted = new Set<string>();
   const baseline = async () => {
-    const inputs = freezeInputs(
-      cwd,
-      probes.flatMap((probe) => [
-        ...probe.inputs,
-        ...(probe.file ? [probe.file] : []),
-        ...(probe.config ? [probe.config] : []),
-      ]),
-    );
+    assertInputs(cwd, original);
+    const inputs = freezeInputs(cwd, paths);
     const runner = runnerInputs(
       cwd,
       store.cwdRelative(live),
       p.plan.checks.map((check) => check.command),
       probes,
     );
+    if (canonicalJson(before) !== canonicalJson(runner))
+      throw new AcceptanceInputError(
+        "Runner changed during acceptance preparation",
+      );
     const digest = hash(
       canonicalJson({ agreement: p.digest, probes, inputs, runner }),
     );
@@ -240,7 +339,6 @@ export async function prepareAcceptance(
       );
     attempted.add(digest);
     const draft = {
-      version: 6,
       agreement: p.digest,
       probes,
       inputs,
@@ -311,6 +409,7 @@ export async function runRequired(
   selection: { task: string } | "baseline" | "final",
   candidate?: string,
   owner = live,
+  failedCommand?: (step: WorkflowStep) => never,
 ): Promise<WorkflowStep[]> {
   const fixed = owner.routing.acceptance;
   if (!fixed) throw new ContractError("stale");
@@ -319,17 +418,27 @@ export async function runRequired(
   );
   if (!probes.length)
     throw new Error("No fixed acceptance for this assignment");
+  const commandOutcomes = new Set(
+    deliveryOutcomes(p.plan)
+      .filter((row) => row.kind === "command")
+      .map((row) => row.id),
+  );
   const scope = store.scope(owner, p);
   const source = await sourceIdentityAsync(cwd, scope, live.abort.signal);
   const head = live.delivery ? await gitHead(cwd) : null;
   if (candidate && head !== candidate) throw new ContractError("stale");
   const steps: WorkflowStep[] = [];
-  for (const probe of probes) {
+  for (const batch of probeBatches(probes, selection === "baseline")) {
+    const [probe] = batch;
     const wiring = assertBaseline(store, owner, cwd, p);
     const temp = live.environment?.forWorkspace(cwd);
     if (!temp) throw new ContractError("unavailable");
     const report = "required-" + randomUUID() + ".json";
-    const nodeArgs = requiredCaseArguments(probe, join(temp.TMPDIR, report));
+    const nodeArgs = requiredCaseArguments(
+      probe,
+      join(temp.TMPDIR, report),
+      batch,
+    );
     const command = nodeArgs
       ? {
           name: probe.name!,
@@ -346,7 +455,11 @@ export async function runRequired(
       probe.check ? "Command: " + probe.check : "Case: " + probe.name,
       {
         purpose: baseline ? "baseline" : "acceptance",
+        binding: receiptBinding(live),
         required: obligation(owner, probe),
+        ...(batch.length > 1
+          ? { additional: batch.slice(1).map((p) => obligation(owner, p)) }
+          : {}),
         candidate: candidate ?? source,
         revision: owner.run.revision ?? null,
       },
@@ -379,7 +492,6 @@ export async function runRequired(
     let observed = "command passed";
     const expectedRed = selection === "baseline" && !!probe.red;
     if (probe.file && probe.name) {
-      let outcome: ReturnType<typeof caseOutcome>;
       let actual: unknown;
       try {
         actual = reportAt(join(temp.TMPDIR, report));
@@ -390,47 +502,58 @@ export async function runRequired(
         store.save(live);
         throw new Error(step.text);
       }
-      try {
-        outcome = caseOutcome(actual, cwd, {
-          file: probe.file,
-          name: probe.name,
-          red: probe.red,
-        });
-      } catch (error) {
-        step.status = "failed";
-        step.text = store.notice(
-          "Required case did not supply the expected evidence.",
-          String(error),
-        );
-        store.save(live);
-        throw new AttemptFailure(
-          "Required case lacks the agreed evidence: " +
-            probe.expectation +
-            " (" +
-            String(error) +
-            ")",
-          [step.id],
-        );
-      }
-      observed = outcome;
-      if (outcome !== (expectedRed ? "red" : "passed")) {
-        step.status = "failed";
-        step.text = store.notice(
-          "Unexpected required case outcome",
-          probe.name,
-          outcome,
-        );
-        store.save(live);
-        throw new AttemptFailure(
-          "Unexpected result for " + probe.name + ": " + outcome,
-          [step.id],
-        );
+      const selected = new Set(batch.map((p) => p.name!));
+      for (const item of batch) {
+        let outcome: ReturnType<typeof caseOutcome>;
+        try {
+          outcome = caseOutcome(
+            actual,
+            cwd,
+            {
+              file: item.file!,
+              name: item.name!,
+              red: item.red,
+            },
+            selected,
+          );
+        } catch (error) {
+          step.status = "failed";
+          step.text = store.notice(
+            "Required case did not supply the expected evidence.",
+            String(error),
+          );
+          store.save(live);
+          throw new AttemptFailure(
+            "Required case lacks the agreed evidence: " +
+              item.expectation +
+              " (" +
+              String(error) +
+              ")",
+            [step.id],
+          );
+        }
+        observed = outcome;
+        if (outcome !== (expectedRed ? "red" : "passed")) {
+          step.status = "failed";
+          step.text = store.notice(
+            "Unexpected required case outcome",
+            item.name!,
+            outcome,
+          );
+          store.save(live);
+          throw new AttemptFailure(
+            "Unexpected result for " + item.name + ": " + outcome,
+            [step.id],
+          );
+        }
       }
     }
     if (
       baseline &&
       probe.check &&
-      p.plan.acceptanceKind === "command" &&
+      batch.every((item) =>
+        (item.outcomes ?? ["O1"]).every((id) => commandOutcomes.has(id)),
+      ) &&
       result.outcome === "failed" &&
       result.exitCode !== null &&
       result.exitCode !== 0
@@ -440,12 +563,14 @@ export async function runRequired(
       expectedRed
         ? result.outcome !== "failed" || result.exitCode !== 1
         : result.outcome !== "completed" || result.exitCode !== 0
-    )
+    ) {
+      if (probe.check && selection === "final") failedCommand?.(step);
       throw new AttemptFailure(
         "Required check did not produce its expected outcome: " +
           probe.expectation,
         [step.id],
       );
+    }
     store.write(
       store.path(live.run.id, "acceptance/" + hash(step.id) + ".json"),
       {
@@ -455,6 +580,11 @@ export async function runRequired(
         candidate: candidate ?? null,
         member: owner.run.id,
         probe,
+        obligations: batch.map((item) => ({
+          id: obligation(owner, item),
+          probe: item,
+          observed,
+        })),
         observed,
         ...(wiring.length ? { wiring } : {}),
         step: step.id,
@@ -462,7 +592,7 @@ export async function runRequired(
     );
     step.text = store.notice(
       (baseline ? "Baseline: " : "") + observed,
-      probe.expectation,
+      batch.map((item) => item.expectation).join("; "),
     );
     store.save(live);
     steps.push(step);

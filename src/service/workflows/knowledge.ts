@@ -1,12 +1,8 @@
-/** Stage 6 shell-free knowledge maintenance, usage rotation, and knowledge-store invariant checks. */
+/** shell-free knowledge maintenance, usage rotation, and knowledge-store invariant checks. */
 import { join } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { parseWireJson } from "../contracts/core.ts";
-import {
-  type WorkflowProposal,
-  type WorkflowStep,
-  workflowDocuments,
-} from "../contracts/workflow.ts";
+import type { WorkflowProposal, WorkflowStep } from "../contracts/workflow.ts";
 import {
   advanceKnowledgeUse,
   decodeKnowledgeUse,
@@ -46,7 +42,7 @@ export class WorkflowKnowledge {
 
   /** Deterministic knowledge-store invariant check for combined candidates
    * (after target absorption or multi-member batching). Parallel deliveries can
-   * each pass Stage 6 learn() in isolation yet exceed the store budget or break
+   * each pass learn() in isolation yet exceed the store budget or break
    * an anchor once combined. */
   assertKnowledge(
     cwd: string,
@@ -151,7 +147,7 @@ export class WorkflowKnowledge {
    * they are and this delivery picks a topic without it. */
   /** Periodic maintenance rotation cadence (in deliveries) when a delivery has
    * no direct curation signals (no affected anchors, findings, revisions,
-   * lessons, deviations, idle routes or named documents). */
+   * lessons, idle routes or named documents). */
   private static readonly ROTATION_CADENCE = 8;
 
   private knowledgeTurn(
@@ -207,16 +203,11 @@ export class WorkflowKnowledge {
     live.knowledge.wrote = false;
     const documents = [
       ...new Set([
-        ...workflowDocuments(p.plan),
+        ...(p.plan.documents ?? []),
         ...(live.routing.planned?.documents ?? []),
       ]),
     ];
-    const managed =
-      (p.plan.version === 3 ||
-        p.plan.version === 4 ||
-        p.plan.version === 5 ||
-        p.plan.version === 6) &&
-      (await this.storeDeliverable(live, cwd));
+    const managed = await this.storeDeliverable(live, cwd);
     if (!documents.length && !managed) return;
     live.knowledge.managed = managed;
     const paths = [...(managed ? KNOWLEDGE_SCOPE : []), ...documents];
@@ -230,7 +221,7 @@ export class WorkflowKnowledge {
         : { rotation: null, rotationDue: false, idle: [] };
     // Allow zero modifications without spawning an LLM curator when the store
     // already exists, passes lint cleanly, no anchored code changed, and this
-    // delivery produced no lessons, revisions, deviations, idle routes, named
+    // delivery produced no lessons, revisions, idle routes, named
     // documents, or due periodic rotation.
     const needsCurator =
       documents.length > 0 ||
@@ -241,7 +232,6 @@ export class WorkflowKnowledge {
           initialLint.findings.length > 0)) ||
       (live.knowledge.lessons?.length ?? 0) > 0 ||
       (live.run.revision ?? 0) > 0 ||
-      (live.run.deviations?.length ?? 0) > 0 ||
       turn.idle.length > 0 ||
       turn.rotationDue;
     if (!needsCurator) {
@@ -275,23 +265,19 @@ export class WorkflowKnowledge {
           this.store.secrets(),
         ),
         history: this.revisionHistory(live),
-        deviations: this.store.deviationBrief(live, "work").trim(),
       });
       const continuationSuffix = continuation
         ? `\nContinue remaining knowledge curation from prior progress:\n${diagnosticText(continuation.summary, 4096, this.store.secrets())}`
         : "";
-      const reserve =
-        Buffer.byteLength(IMPLEMENTATION_REPORT) +
-        Buffer.byteLength(this.store.deviationBrief(live, "work")) +
-        256;
+      const reserve = Buffer.byteLength(IMPLEMENTATION_REPORT) + 256;
       if (!facts.length)
         return this.runner.boundedPrompt(
           lead,
           "",
-          `\nFinal candidate checks${p.plan.version === 6 ? "" : " and independent review"} are pending. Base knowledge on the implemented files and their sources.${continuationSuffix}`,
+          `\nFinal candidate checks are pending. Base knowledge on the implemented files and their sources.${continuationSuffix}`,
           PROMPT_BYTES - reserve,
         );
-      const heading = `\n${live.verification.c0Checks?.steps.length ? (continuation ? "Stage 5 behavior check evidence on exact C0:" : "Stage 5 behavior check evidence on exact C0 (make zero edits if nothing worth curating was learned):") : "Prior verification evidence (historical):"}\n`;
+      const heading = `\n${live.verification.c0Checks?.steps.length ? (continuation ? "Behavior check evidence on exact C0:" : "Behavior check evidence on exact C0 (make zero edits if nothing worth curating was learned):") : "Prior verification evidence (historical):"}\n`;
       const budget = this.runner.evidenceBudget(
         Buffer.byteLength(lead) +
           Buffer.byteLength(heading) +

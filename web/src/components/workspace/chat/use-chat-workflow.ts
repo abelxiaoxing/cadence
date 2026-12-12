@@ -24,7 +24,7 @@ import type {
   ChatSummary,
 } from "../../../../../src/service/contracts/workbench.ts";
 import {
-  CURRENT_WORKFLOW_PLAN_VERSION,
+  isArchivedPlan,
   type WorkflowProposal,
 } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
@@ -238,7 +238,8 @@ export function useChatWorkflow({
     !!draftModel &&
     canonicalJson(draftModel) !== canonicalJson(context?.model ?? null);
   const planApprovable =
-    state?.proposal?.plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
+    !!state?.proposal &&
+    !isArchivedPlan(state.proposal.plan) &&
     state.enabled &&
     state.id === id &&
     !!summary &&
@@ -493,7 +494,7 @@ export function useChatWorkflow({
     invalidated,
   );
   const approvalAction: "approve" | "validate" | "restore" | "readonly" =
-    state?.proposal?.plan.version === CURRENT_WORKFLOW_PLAN_VERSION
+    state?.proposal && !isArchivedPlan(state.proposal.plan)
       ? planAction(
           state.proposal,
           actionsReady,
@@ -1111,7 +1112,12 @@ export function useChatWorkflow({
         next.head !== state.head ||
         next.revision !== state.revision + 1 ||
         !draft ||
-        canonicalJson(draft) !== canonicalJson(expected) ||
+        canonicalJson(draft) !==
+          canonicalJson(
+            designProposal(next) && expected.prepared
+              ? { ...expected, submitted: true }
+              : expected,
+          ) ||
         !(
           (last.revision === state.revision &&
             last.design?.id === activeDesign.id &&
@@ -1125,6 +1131,7 @@ export function useChatWorkflow({
       latestState.current = next;
       setEditedState(next);
       if (
+        !draft.submitted &&
         draft.questions.filter((q) => questionAvailable(q, draft.answers))
           .length === draft.answers.length
       ) {

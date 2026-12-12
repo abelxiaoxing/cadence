@@ -1,12 +1,12 @@
 /** Fast owner-loop regression: no service, SDK subprocess, provider or Git process. */
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { stagedPlan as plan } from "./helpers/workflow-plan.ts";
+import { plan, sampleTasks } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 vi.mock("../src/service/workflow-git.ts", async (original) => {
@@ -14,7 +14,14 @@ vi.mock("../src/service/workflow-git.ts", async (original) => {
     await original<typeof import("../src/service/workflow-git.ts")>();
   return {
     ...actual,
-    workingSnapshot: async () => ({ git: false, paths: new Map() }),
+    workingSnapshot: async (cwd: string, scope: string[]) => ({
+      git: false,
+      paths: new Map(
+        scope
+          .filter((p) => existsSync(join(cwd, p)))
+          .map((p) => [p, readFileSync(join(cwd, p), "utf8")]),
+      ),
+    }),
     sourceIdentityAsync: async () => "known-source-state",
   };
 });
@@ -22,30 +29,48 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
   const cwd = mkdtempSync(join(tmpdir(), "cadence-delivery-"));
   const definition = plan();
   definition.delivery = "working-copy";
-  definition.tasks = [definition.tasks[0]];
+  const tasks = sampleTasks().slice(0, 1);
   definition.documents = ["knowledge.md"];
+  definition.acceptanceKind = "command";
   const records = new Map<string, unknown>();
   const phases: string[] = [];
   let implementations = 0,
     checks = 0,
-    reviews = 0;
+    cleanups = 0;
   const proposal = {
     plan: definition,
+    digest: "d".repeat(64),
     model: {},
   } as unknown as WorkflowProposal;
   const live = {
-    execution: {},
+    execution: { cwd },
+    environment: { forWorkspace: () => ({ TMPDIR: tmpdir() }) },
     abort: new AbortController(),
     proposal,
     delivered: new Set<string>(),
     notes: [] as string[],
-    ...livePhases(),
+    ...livePhases({
+      routing: {
+        planned: {
+          tasks,
+          documents: [],
+          supportingReads: [],
+          required: [null, "a"].map((task) => ({
+            task,
+            expectation: "output",
+            check: "outputs",
+            inputs: [],
+          })),
+        },
+      },
+    }),
     run: {
       id: randomUUID(),
       epoch: randomUUID(),
       goal: definition.goal,
       status: "running",
       phase: "implementing",
+      scope: ["a.txt"],
       steps: [],
       revision: 0,
     },
@@ -82,15 +107,19 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
     records.set(path, value);
     return { bytes: Buffer.from(JSON.stringify(value)) } as never;
   };
+  // Start with the controlled post-planning route above.
+  workflows.planner.planRoute = vi.fn(async () => {});
   const setup = vi.fn(async () => {});
   runner.setup = setup;
-  runner.check = async (_live, _cwd, _check, title) => {
+  runner.check = async (_live, _cwd, _check, title, process) => {
     checks++;
     const step = runner.step(live, title, "check");
+    if (process) store.recordProcess(live, step, process);
+    const failed = implementations === 1;
     const result = {
-      outcome: "completed" as const,
+      outcome: failed ? ("failed" as const) : ("completed" as const),
       closed: true,
-      exitCode: 0,
+      exitCode: failed ? 1 : 0,
       text: "",
       output: "real fixture check evidence",
       durationMs: 1,
@@ -110,12 +139,7 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
     _roots,
     kind,
   ) => {
-    const step = runner.step(
-      live,
-      id,
-      kind ?? (readonly ? "review" : "implementation"),
-      randomUUID(),
-    );
+    const step = runner.step(live, id, kind ?? "implementation", randomUUID());
     let text: string,
       report: {
         status: "completed" | "partial" | "blocked";
@@ -125,7 +149,7 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
       const failed = live.run.steps.find((s: { status: string }) =>
         ["failed", "partial", "blocked"].includes(s.status),
       )! as { id: string };
-      expect(readFileSync(join(cwd, "partial.txt"), "utf8")).toBe("preserved");
+      expect(readFileSync(join(cwd, "a.txt"), "utf8")).toBe("preserved");
       text = JSON.stringify({
         action: "continue",
         cause: "report after partial output",
@@ -135,9 +159,7 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
       });
       expect(prompt).toContain("native facts");
     } else if (kind === "knowledge") {
-      expect(prompt).toContain(
-        "Final candidate checks and independent review are pending",
-      );
+      expect(prompt).toContain("Behavior check evidence");
       writeFileSync(
         join(cwd, "knowledge.md"),
         "Verified fixture fact, with test reference.",
@@ -147,13 +169,14 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
         summary: "Updated existing topic using evidence",
       };
       text = JSON.stringify(report);
-    } else if (readonly) {
-      expect(prompt).toContain("real fixture check evidence");
-      reviews++;
-      text = '{"approved":true,"summary":"inspected","blockingIssues":[]}';
+    } else if (kind === "quality") {
+      cleanups++;
+      report = { status: "completed", summary: "No cleanup edits" };
+      text = JSON.stringify(report);
     } else {
+      expect(readonly).toBe(false);
       implementations++;
-      writeFileSync(join(cwd, "partial.txt"), "preserved");
+      writeFileSync(join(cwd, "a.txt"), "preserved");
       report =
         implementations === 1
           ? {
@@ -184,8 +207,9 @@ it("one admitted delivery recovers implement failure, preserves partial work, le
   expect(live.run.revision).toBe(1);
   expect(phases).toContain("recovering");
   expect(phases).toContain("learning");
-  expect(checks).toBe(1);
-  expect(reviews).toBe(1);
+  expect(checks).toBe(5);
+  expect(cleanups).toBe(1);
+  expect(live.run.steps.some((s) => s.kind === "review")).toBe(false);
   expect(readFileSync(join(cwd, "knowledge.md"), "utf8")).toContain("Verified");
   expect(setup).toHaveBeenCalledTimes(2); // candidate, then per-worktree preparation
   expect([...records.keys()].some((p) => p.endsWith("report.json"))).toBe(true);

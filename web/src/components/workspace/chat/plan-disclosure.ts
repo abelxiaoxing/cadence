@@ -1,6 +1,6 @@
 /** Workspace-local presentation evidence. None of these values is an action ticket or a grant. */
 import type { CadenceConversation } from "../../../../../src/service/contracts/workbench.ts";
-import { CURRENT_WORKFLOW_PLAN_VERSION } from "../../../../../src/service/contracts/workflow.ts";
+import { isArchivedPlan } from "../../../../../src/service/contracts/workflow.ts";
 import type { PendingSend } from "../../../client/conversation-send";
 import type { useWorkbench } from "../../../client/use-workbench";
 
@@ -109,7 +109,7 @@ function newPlan(read: CadenceConversation, prior: CadenceConversation) {
     read.enabled &&
     !!p &&
     p.id !== prior.proposal?.id &&
-    p.plan.version === CURRENT_WORKFLOW_PLAN_VERSION &&
+    !isArchivedPlan(p.plan) &&
     !p.revalidatedFrom
   );
 }

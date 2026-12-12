@@ -228,6 +228,7 @@
 }
 .workflow-stages {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin: 0;
@@ -235,7 +236,7 @@
   list-style: none;
 }
 .workflow-stage {
-  flex: 1 1 0;
+  flex: 1 1 max-content;
   display: flex;
   align-items: center;
   gap: 6px;

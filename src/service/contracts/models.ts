@@ -26,15 +26,15 @@ export const workflowRoles = [
   "implementation",
   "knowledge",
   "diagnosis",
-  "review",
 ] as const;
+export const recordedRoles = [...workflowRoles, "review"] as const;
 export type WorkflowRole = (typeof workflowRoles)[number];
-export type RoleMap<T> = Partial<Record<WorkflowRole, T>>;
+export type RoleMap<T> = Partial<Record<(typeof recordedRoles)[number], T>>;
 export function decodeRoleMap<T>(
   value: unknown,
   decode: (v: unknown) => T,
 ): RoleMap<T> {
-  const keys = workflowRoles.filter((role) => Object.hasOwn(value ?? {}, role));
+  const keys = recordedRoles.filter((role) => Object.hasOwn(value ?? {}, role));
   const o = closed(value, keys);
   return Object.fromEntries(keys.map((role) => [role, decode(o[role])]));
 }
@@ -57,10 +57,9 @@ export function modelLabel(m: ModelSelector): string {
 export function readableRoleModels(
   roles: RoleMap<RoleBinding> | undefined,
   inherited: string,
-  version?: number,
+  archived = false,
 ): string {
-  return workflowRoles
-    .filter((role) => role !== "review" || version !== 6)
+  return (archived && roles?.review ? recordedRoles : workflowRoles)
     .map((role) => `${role}: ${roleLabel(roles?.[role], inherited)}`)
     .join("\n");
 }

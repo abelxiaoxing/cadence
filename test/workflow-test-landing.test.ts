@@ -21,9 +21,7 @@ async function member(
     checks: [command],
     scope: [file, ...(extra ? [extra] : [])],
   });
-  f.proposal.plan.version = 6;
   f.proposal.plan.acceptanceKind = "command";
-  f.live.run.agreementVersion = 6;
   f.live.environment = new RunEnvironment(
     repo.state,
     repo.root,
@@ -72,13 +70,12 @@ it.each([false, true])(
       conflict ? "fixture.txt" : undefined,
     );
     await Promise.all([first.land(), second.land()]);
-    expect(first.reviewed).toEqual([]);
-    expect(second.reviewed).toEqual([]);
+    for (const f of [first, second])
+      expect(f.live.run.steps.some((s) => s.kind === "review")).toBe(false);
     const tip = repo.git("rev-parse", "HEAD");
     for (const f of [first, second]) {
       const record = f.view.acceptance!;
       expect(record).toMatchObject({
-        version: 6,
         caseCount: 0,
         baseline: f.live.routing.acceptance?.digest,
         candidate: f.live.run.mergedCommit,
@@ -95,15 +92,15 @@ it.each([false, true])(
         const receipts = [...first.records.entries()]
           .filter(([path]) => path.includes("/acceptance/"))
           .map(([, text]) => JSON.parse(text));
-        expect(receipts).toContainEqual(
-          expect.objectContaining({
-            candidate: tip,
-            member: f.id,
-            baseline: record.baseline,
-            step: record.checks[0],
-            observed: "command passed",
-          }),
+        const matching = receipts.filter(
+          (r) =>
+            r.candidate === tip &&
+            r.member === f.id &&
+            r.baseline === record.baseline &&
+            r.observed === "command passed",
         );
+        expect(matching).toHaveLength(1);
+        expect(record.checks).toContain(matching[0].step);
       }
     }
     expect(repo.git("show", "HEAD^:a.txt")).toBe("a delivered");
@@ -128,7 +125,9 @@ it("rechecks a moved target, carries local edits and retains an accepted branch 
   repo.git("branch", "-D", "release");
   await next.deliver();
   expect(next.view.integration.status).toBe("branch");
-  expect(next.view.acceptance?.version).toBe(6);
+  expect(next.view.acceptance?.baseline).toBe(
+    next.live.routing.acceptance?.digest,
+  );
   expect(repo.git("rev-parse", next.view.taskBranch)).toBe(
     next.view.acceptance?.candidate,
   );

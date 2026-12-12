@@ -4,6 +4,7 @@ import {
   modelLabel,
   type RoleBinding,
   type RoleMap,
+  recordedRoles,
   type WorkflowRole,
   workflowRoles,
 } from "../../../../src/service/contracts/models.ts";
@@ -15,18 +16,17 @@ import { describeError, useT } from "../../i18n/locale";
 export function RoleSummary({
   roles,
   inherited,
-  version,
+  archived,
 }: {
-  version?: number;
+  archived?: boolean;
   roles?: RoleMap<RoleBinding>;
   inherited: string;
 }) {
   const { t, tx } = useT();
   return (
     <dl>
-      {workflowRoles
-        .filter((role) => role !== "review" || version !== 6)
-        .map((role) => {
+      {(archived && roles?.review ? recordedRoles : workflowRoles).map(
+        (role) => {
           const binding = roles?.[role];
           return (
             <div key={role}>
@@ -45,7 +45,8 @@ export function RoleSummary({
               </dd>
             </div>
           );
-        })}
+        },
+      )}
     </dl>
   );
 }
@@ -198,20 +199,16 @@ function EditorForm({
     <section>
       {values && (
         <dl>
-          {workflowRoles
-            .filter(
-              (r) => r !== "review" || (!!run && run.agreementVersion !== 6),
-            )
-            .map((r) => (
-              <div key={r}>
-                <dt>{tx(r)}</dt>
-                <dd>
-                  {values.roles[r]
-                    ? modelLabel(values.roles[r])
-                    : t("Use the conversation model")}
-                </dd>
-              </div>
-            ))}
+          {workflowRoles.map((r) => (
+            <div key={r}>
+              <dt>{tx(r)}</dt>
+              <dd>
+                {values.roles[r]
+                  ? modelLabel(values.roles[r])
+                  : t("Use the conversation model")}
+              </dd>
+            </div>
+          ))}
         </dl>
       )}
       <label>
@@ -223,15 +220,11 @@ function EditorForm({
             setSelected("");
           }}
         >
-          {workflowRoles
-            .filter(
-              (r) => r !== "review" || (!!run && run.agreementVersion !== 6),
-            )
-            .map((r) => (
-              <option key={r} value={r}>
-                {tx(r)}
-              </option>
-            ))}
+          {workflowRoles.map((r) => (
+            <option key={r} value={r}>
+              {tx(r)}
+            </option>
+          ))}
         </select>
       </label>
       <label>

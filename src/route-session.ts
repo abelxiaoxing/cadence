@@ -1,4 +1,4 @@
-/** One readonly Stage 2 worker lifetime. Only failed submissions spend a correction;
+/** One readonly planning worker lifetime. Only failed submissions spend a correction;
  * source inspection and SDK model-request retries are not planning attempts. */
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import { diagnosticText } from "./verification-diagnostics.ts";

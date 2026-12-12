@@ -43,7 +43,6 @@ export function deliveryFixture() {
     epoch = randomUUID(),
     run = randomUUID();
   const binding = {
-    policy: "task-branch-v3" as const,
     target: deliveryTarget(root, { head: base, branch: "refs/heads/main" }),
   };
   const view = deliveryObservation(

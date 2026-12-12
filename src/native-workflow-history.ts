@@ -4,6 +4,7 @@ import { type NativeViews, pretty, value } from "./native-history.ts";
 import { modelLabel, readableRoleModels } from "./service/contracts/models.ts";
 import type { WorkbenchResult } from "./service/contracts/workbench.ts";
 import {
+  hasReviewHistory,
   readableDeliveryRun,
   workflowDiagnostics,
 } from "./service/contracts/workflow.ts";
@@ -32,7 +33,7 @@ export async function workflowDetails(
       throw new ContractError("invalid");
     const run = view.response.run;
     await ui.show(
-      `${run.goal}\n${run.id} • ${run.status} / ${run.phase}\n${run.notice}\n${workflowDiagnostics(run)}\n${readableRoleModels(run.roleModels, run.execution?.model ? modelLabel(run.execution.model) : "not recorded", run.agreementVersion)}\nModel changes: ${pretty(run.modelChanges ?? [])}\n${readableDeliveryRun(run)}\nMerged commit: ${run.mergedCommit ?? "none"}\n${run.agreementVersion === 6 ? `Quality cleanup: ${run.quality ? pretty(run.quality) : "not recorded"}.` : "Automatic Agent review is not human review."} Step summaries are previews; select a step for its retained result.\n${pretty(run.steps)}`,
+      `${run.goal}\n${run.id} • ${run.status} / ${run.stage ? `${run.stage} · ` : ""}${run.phase}\n${run.notice}\n${workflowDiagnostics(run)}\n${readableRoleModels(run.roleModels, run.execution?.model ? modelLabel(run.execution.model) : "not recorded", !!run.roleModels?.review)}\nModel changes: ${pretty(run.modelChanges ?? [])}\n${readableDeliveryRun(run)}\nMerged commit: ${run.mergedCommit ?? "none"}\n${hasReviewHistory(run) ? "Automatic Agent review is not human review." : run.quality ? `Quality cleanup: ${pretty(run.quality)}.` : ""} Step summaries are previews; select a step for its retained result.\n${pretty(run.steps)}`,
     );
     const labels = run.steps.map(
       (s, i) => `${i + 1}. ${s.kind} • ${s.id} • ${s.status}`,

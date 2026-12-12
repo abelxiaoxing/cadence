@@ -10,19 +10,13 @@ Delivery and landing fixtures run real checks in Git worktrees against cleanup e
 
 Anchors: `test/service-workflow-context.test.ts`, `test/workflow-test-acceptance.test.ts`, `test/workflow-test-delivery.test.ts`, `test/workflow-test-landing.test.ts`
 
-### Historical V5 planning, links, delivery and review
+### Outcome coverage, landing and retained records
 
-Kind: practice
+Use fast obligation regressions to exercise absent outcomes, substituted gate receipts and existing-test reuse.
+Delivery-runtime and merge-queue fixtures own moving-branch and exact candidate assertions.
+Use the contract and admission suites for the separation of saved records from executable agreements.
 
-Why: `renderDelivery` reviews the sealed candidate's default and per-surface overrides.
-Compare heavy launches on identical bad bytes with and without slow-gate history.
-After fast fails, trace the recheck through check-only repair to the candidate that passes fast.
-The 32-source fixture checks the repair prompt and combined-tip receipt, not the preview.
-Use ledger for omitted or reopened cases, worker-structure for display versus trusted receipts, and delivery-runtime for C0 reuse through landing.
-
-Anchors: `test/workflow-delivery-runtime.test.ts#renderDelivery`, `test/workflow-review-ledger.test.ts#all prior cases need independent closure`, `test/worker-structure.test.mjs#cadence_review carries independent case closure evidence`, `test/workflow-v5-planning.test.ts`, `test/workflow-links.test.ts`, `test/merge-queue-delivery.test.ts`
-
-Source: this delivery
+Anchors: `test/workflow-obligations.test.ts`, `test/workflow-delivery-runtime.test.ts`, `test/workflow-runtime.test.ts`, `test/workflow-planning.test.ts`, `test/workflow-links.test.ts`, `test/merge-queue-delivery.test.ts`
 
 ### Gateway, owner lifetimes, self-heal and maintenance
 
@@ -34,14 +28,10 @@ Anchors: `test/gateway-prepare.test.ts`, `test/gateway-send.test.ts`, `test/gate
 
 ### Coordinator, workers, capture and history
 
-Kind: practice
-
-Why: Pair the owner test for a design submission's completed command and current leaf with the Web test for inline disclosure, grant expiry and revalidation.
+Pair the owner test for a design submission's completed command and current leaf with the Web test for inline disclosure, grant expiry and revalidation.
 A component fixture can supply a matching proposal but cannot prove the owner would certify it.
 
 Anchors: `test/workbench-cadence-control.test.ts#a design result binds its exact leaf`, `test/web/current-plan-entry.test.tsx#presents only the submitted turn's certified result inline`, `test/cadence-mode.test.ts`, `test/plan-revalidation.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
-
-Source: this delivery, owner and Web regression fixtures.
 
 ### WebUI rendering, streaming and theme suites
 
@@ -67,21 +57,13 @@ Anchors: `test/web/statusbar.test.tsx`, `test/web/entry-recovery.test.tsx`, `tes
 
 ### Web suites run only through web/vitest.config.ts, which declares no tags
 
-Kind: pitfall
-
-Why: The root config includes `test/**/*.test.{ts,mjs}` only, so `vitest run test/web/<file>.tsx` finds no test file; the Web config lists no `slow` tag, so adding `--tags-filter` there is rejected.
+The root config includes `test/**/*.test.{ts,mjs}` only, so `vitest run test/web/<file>.tsx` finds no test file; the Web config lists no `slow` tag, so adding `--tags-filter` there is rejected.
 Run one file with `bun run test:web <file>` or `node_modules/.bin/vitest run --config web/vitest.config.ts <file>`.
 
 Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.json#test:web`
 
-Source: this delivery, 2026-12
-
 ### Web copy tests pin the Chinese value as often as the English key
 
-Kind: pitfall
-
-Why: Suites that render in zh (`test/web/workflow.test.tsx`, `model-picker`, `plan-proposal-presentation`, `service-dialog`, `context-usage`, `conversation-inputs`) assert `zh.ts` values with `toContain`, so searching `test/web` for the English key alone misses them; rewording either side of a `zh.ts` entry updates those exact-copy assertions in the same change with behaviour assertions untouched, then runs each touched file with `bun run test:web <file>`.
+Suites that render in zh (`test/web/workflow.test.tsx`, `model-picker`, `plan-proposal-presentation`, `service-dialog`, `context-usage`, `conversation-inputs`) assert `zh.ts` values with `toContain`, so searching `test/web` for the English key alone misses them; rewording either side of a `zh.ts` entry updates those exact-copy assertions in the same change with behaviour assertions untouched, then runs each touched file with `bun run test:web <file>`.
 
 Anchors: `test/web/model-picker.test.tsx#%s explains the execution state instead of a model catalog error`, `test/web/plan-proposal-presentation.test.tsx`, `test/web/service-dialog.test.tsx`
-
-Source: this delivery, 2026-12

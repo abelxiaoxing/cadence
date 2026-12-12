@@ -59,7 +59,6 @@ it("browsing archived steps keeps polling current run status and does not expose
   };
   fixture.current.delivery = deliveryObservation(
     {
-      policy: "task-branch-v1",
       target: {
         checkoutRoot: "/project",
         repository: "/project/.git",

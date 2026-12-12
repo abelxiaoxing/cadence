@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import type { WorkflowRun } from "../src/service/contracts/workflow.ts";
 import { hash } from "../src/service/private-files.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { stagedPlan } from "./helpers/workflow-plan.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 it("step bounds are readonly page bounds, not a lifetime execution quota; archived membership remains inspectable", () => {
@@ -78,7 +78,7 @@ it("step bounds are readonly page bounds, not a lifetime execution quota; archiv
     records.set(path, value);
     return true;
   };
-  store.writePrivateReport(live, stagedPlan(), []);
+  store.writePrivateReport(live, plan(), []);
   const report = records.get(`/fixture/runs/${run.id}/report.json`);
   expect(report).toMatchObject({
     stepIndex: { total: 600, archived: 384 },

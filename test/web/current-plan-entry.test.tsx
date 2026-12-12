@@ -22,9 +22,9 @@ import type {
   WorkbenchCommand,
 } from "../../src/service/contracts/workbench.ts";
 import {
-  decodeWorkflowPlan,
   decodeWorkflowProposal,
   readableWorkflowPlan,
+  readStoredPlan,
 } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
@@ -49,7 +49,7 @@ import { MessageAction } from "../../web/src/components/workspace/MessageActions
 import { WaitingMessages } from "../../web/src/components/workspace/WaitingMessages";
 import { currentToasts } from "../../web/src/layout/toasts";
 import { designQuestionsFixture } from "../helpers/design-questions.ts";
-import { plan, v4Plan } from "../helpers/workflow-plan";
+import { archivedPlans, plan } from "../helpers/workflow-plan";
 import { transport } from "./fixtures";
 
 const f = vi.hoisted(() => ({
@@ -343,41 +343,16 @@ it("opens and closes the current plan at the title, not the stream tail; later d
   expect(read).not.toHaveBeenCalled();
 });
 
-function recordedProposal(version: 2 | 3 | 4 | 5 | undefined) {
+function recordedProposal(snapshot: unknown) {
   const p = proposal("Recorded material");
-  if (version === 5) return p;
-  const legacy = { ...v4Plan(), goal: "Recorded material" };
-  if (version === 4) {
-    p.plan = decodeWorkflowPlan(legacy);
-    return p;
-  }
-  const {
-    version: _version,
-    assumptions,
-    documents,
-    reviewReads,
-    policy,
-    build: _build,
-    links: _links,
-    tasks,
-    ...retained
-  } = legacy;
-  p.plan = decodeWorkflowPlan({
-    ...retained,
-    tasks: version === 3 ? tasks : tasks.map(({ reads, ...task }) => task),
-    ...(version === 3
-      ? { version, assumptions, documents, reviewReads, policy }
-      : version === 2
-        ? { version, knowledge: [] }
-        : { projectContext: "Older context", repairAttempts: 2 }),
-  });
+  if (snapshot) p.plan = readStoredPlan(snapshot);
   return p;
 }
 
-it.each([2, 3, 4, undefined, 5] as const)(
-  "version %s: real title disclosure and workspace eligibility under matched and stale bindings",
-  (version) => {
-    const p = recordedProposal(version);
+it.each([...archivedPlans(), null])(
+  "snapshot %#: real title disclosure and workspace eligibility under matched and stale bindings",
+  (snapshot) => {
+    const p = recordedProposal(snapshot);
     f.state = {
       id: "chat",
       revision: 1,
@@ -426,7 +401,7 @@ it.each([2, 3, 4, undefined, 5] as const)(
       expect(card).toContain(
         renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
       );
-      if (version !== 5) {
+      if (snapshot) {
         expect(card).toMatch(
           /class="plan-status" role="status">This plan is read-only; implementation needs a new proposal.<\/p>/,
         );
@@ -902,10 +877,10 @@ function discussionFixture(
   return { client, command, prepare, model };
 }
 
-it.each([2, 3, undefined] as const)(
-  "version %s: submitting to the collapsed read-only proposal explains the refusal; discussion still sends",
-  async (version) => {
-    const p = recordedProposal(version);
+it.each(archivedPlans())(
+  "snapshot %#: submitting to the collapsed read-only proposal explains the refusal; discussion still sends",
+  async (snapshot) => {
+    const p = recordedProposal(snapshot);
     f.state = {
       id: "chat",
       revision: 1,
@@ -2196,7 +2171,6 @@ function certifiedDesignPlan(epoch: string = crypto.randomUUID()) {
   const p: Proposal = {
     ...proposal("Plan produced for this batch", epoch),
     delivery: {
-      policy: "task-branch-v3",
       target: {
         repository: "/git/common",
         repositoryIdentity: "e".repeat(64),

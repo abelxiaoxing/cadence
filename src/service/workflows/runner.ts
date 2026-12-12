@@ -40,6 +40,7 @@ import {
   type WorkflowProposal,
   type WorkflowSetup,
   type WorkflowStep,
+  type WorkflowTask,
   workflowBoundary,
   workflowBuildPaths,
   workflowContext,
@@ -73,10 +74,6 @@ import {
 } from "../workflow-git.ts";
 import {
   implementationReport,
-  issueText,
-  type ReviewVerdict,
-  reviewReport,
-  reviewVerdict,
   WorkflowTranscript,
 } from "../workflow-report.ts";
 import {
@@ -85,7 +82,7 @@ import {
   usableResearchAnswer,
   workflowResult,
 } from "../workflow-result.ts";
-import { checkTimingKey } from "../workflow-triage.ts";
+import { gateKey } from "./acceptance.ts";
 import type { WorkflowResearch } from "./research.ts";
 import { selector, workerModel } from "./role-models.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -263,7 +260,6 @@ export class WorkflowRunner {
     preview?: string,
     report?: ReturnType<typeof implementationReport>,
     operation?: Record<string, unknown>,
-    review?: ReviewVerdict | null,
   ): void {
     const result = this.sanitizeResult(original);
     this.store.write(
@@ -305,30 +301,6 @@ export class WorkflowRunner {
       s.status = "failed";
       s.text = "Research worker returned no usable answer.";
     }
-    // Observers stop following a settled step; publish its verdict atomically.
-    if (
-      s.kind === "review" &&
-      result.outcome === "completed" &&
-      result.closed &&
-      result.exitCode === 0
-    ) {
-      const verdict =
-        review === undefined ? reviewVerdict(result.text) : review;
-      s.status = verdict
-        ? verdict.approved
-          ? "completed"
-          : "rejected"
-        : "failed";
-      s.text = diagnosticText(
-        verdict
-          ? verdict.approved
-            ? `Agent review approved (automatic, not human review). ${verdict.summary}`
-            : `Agent review rejected: ${[verdict.summary, ...verdict.blockingIssues.map(issueText)].filter(Boolean).join(" | ") || "no reason given"}`
-          : `Agent review reply could not be parsed as a verdict${result.truncated ? " (the reply was clipped)" : ""}; it is not counted as approval.`,
-        1024,
-        this.store.secrets(),
-      );
-    }
     if (
       report !== undefined &&
       result.outcome === "completed" &&
@@ -367,11 +339,10 @@ export class WorkflowRunner {
     result: RunResult;
     step: WorkflowStep;
     report: ReturnType<typeof implementationReport>;
-    /** Complete sanitized review, never copied to the bounded result record. */
-    review?: ReviewVerdict | null;
   }> {
     this.store.assertRunning(live);
     if (
+      kind === "review" ||
       kind === "check" ||
       kind === "git" ||
       canonicalJson(version) !== canonicalJson(live.execution.version)
@@ -385,9 +356,7 @@ export class WorkflowRunner {
         ? "diagnosis"
         : kind === "planning"
           ? "plan"
-          : kind === "review"
-            ? "review"
-            : "research"
+          : "research"
       : "edit";
     const role = loadAgentDefinitions().find(
       (r) => r.role === roleForPurpose(purpose),
@@ -421,9 +390,9 @@ export class WorkflowRunner {
       `${live.run.goal} ${id} ${prompt.slice(0, 1024)}`,
       reader.writes,
       this.store.secrets(),
-      // Stage 1 research has no approved plan or write routes, so keep discovery
+      // Research has no approved plan or write routes, so keep discovery
       // bounded to KNOWLEDGE_LIMITS.contextBytes (12 KiB) instead of stuffing
-      // unrelated docs into every research worker; Stage 2-6 plan-backed workers
+      // unrelated docs into every research worker; plan-backed workers
       // receive the full remaining 32 KiB headroom for routed cards & investigations.
       kind === "research"
         ? Math.min(KNOWLEDGE_LIMITS.contextBytes, remainingContext)
@@ -454,8 +423,7 @@ export class WorkflowRunner {
       assignmentId: id,
       ...(writeFiles ? { writeFiles } : {}),
       purpose,
-      ...(((readonly && kind === "review") || kind === "quality") &&
-      live.run.delivery?.candidate
+      ...(kind === "quality" && live.run.delivery?.candidate
         ? {
             changes: {
               root: cwd,
@@ -463,11 +431,6 @@ export class WorkflowRunner {
                 live.delivery?.candidateBase() ??
                 live.run.delivery.binding.target.head,
               candidate: live.run.delivery.candidate,
-              ...(live.verification.lastReviewedCandidate &&
-              live.verification.lastReviewedCandidate !==
-                live.run.delivery.candidate
-                ? { deltaBase: live.verification.lastReviewedCandidate }
-                : {}),
               // What the target branch gained while this delivery worked.
               ...(live.delivery &&
               live.delivery.candidateBase() !==
@@ -722,32 +685,16 @@ export class WorkflowRunner {
               ...credentials,
             ])
           : undefined;
-      let review: ReviewVerdict | null = null;
       if (completed.outcome === "completed") {
         // The runner's preview may cut through an owner literal before it is
         // sanitized: use the sanitized complete message, then bound it.
         const selected = recorder.selected(selectedMessageId);
         if (selected === undefined && recorder.complete)
           throw new ContractError("corrupt-selected");
-        const reviewSubmission =
-          kind === "review" ? recorder.submission("cadence_review") : undefined;
-        const reviewReply = kind === "review" ? selected : undefined;
         if (structured !== undefined) {
           // Structured roles never fall back to final prose (or FINAL_UNAVAILABLE):
           // an empty string triggers the caller's missing-submission objection.
           completed.text = structured;
-        } else if (
-          reviewReply !== undefined ||
-          reviewSubmission !== undefined
-        ) {
-          const parsed = reviewReport(
-            reviewReply ?? "",
-            [...this.store.secrets(), ...credentials],
-            reviewSubmission,
-          );
-          review = parsed.verdict;
-          completed.text = parsed.text;
-          completed.truncated ||= parsed.truncated;
         } else if (selected === undefined) {
           completed.text = report
             ? canonicalJson(report, RECORD_BYTES)
@@ -815,8 +762,6 @@ export class WorkflowRunner {
         completed,
         refused ?? planningFailure ?? retryNotice,
         readonly ? undefined : report,
-        undefined,
-        kind === "review" ? review : undefined,
       );
       if (refused && explicitlyBound)
         throw new Error(`${attribution}: ${refused}`);
@@ -832,7 +777,6 @@ export class WorkflowRunner {
         result: completed,
         step,
         report,
-        ...(kind === "review" ? { review } : {}),
       };
     } finally {
       await auth.settled;
@@ -1079,19 +1023,6 @@ export class WorkflowRunner {
         live.verification.groupSettled ??= new Map();
         live.verification.groupSettled.set(step.id, groupSettled);
       }
-      if (
-        result.closed &&
-        (result.outcome === "completed" || result.outcome === "failed") &&
-        Number.isFinite(result.durationMs) &&
-        result.durationMs >= 0
-      ) {
-        live.verification.checkDurations ??= new Map();
-        live.verification.checkDurations.set(
-          checkTimingKey(command.command),
-          result.durationMs,
-        );
-        this.store.recordCheckTiming(command.command, result.durationMs);
-      }
       if (step.timing) step.timing.settledAt = Date.now();
       this.finishStep(
         live,
@@ -1273,13 +1204,12 @@ export class WorkflowRunner {
       stage: string,
       work: () => Promise<T>,
     ) => Promise<T>,
-    placement: NonNullable<WorkflowSetup["placement"]> = "worktree",
+    placement: WorkflowSetup["placement"] = "worktree",
   ): Promise<void> {
     // A failed command may be diagnosed and retried; already successful setup
     // commands are effects, not preconditions to replay on every continuation.
-    for (const c of p.plan.setup.filter(
-      (c) => (c.placement ?? "worktree") === placement,
-    )) {
+    for (const c of p.plan.setup) {
+      if (c.placement !== placement) continue;
       // Target preflight is not an editing/recovery workspace. Never dispatch
       // a repair into the user checkout to satisfy a host/target prerequisite.
       if (placement === "target") {
@@ -1310,7 +1240,7 @@ export class WorkflowRunner {
         );
         this.success(result, step);
       };
-      if (p.plan.version === 6 && !live.routing.acceptance) await prepare();
+      if (!live.routing.acceptance) await prepare();
       else await runGate(live, cwd, p, `setup: ${c.name}`, prepare);
     }
   }
@@ -1427,14 +1357,8 @@ export class WorkflowRunner {
     plan: WorkflowPlan,
     baseline = false,
     observed: WorkflowStep[] = [],
-    waived: Set<string> = new Set(),
     options: {
       failFast?: boolean;
-      tiers?: readonly ("fast" | "heavy")[];
-      /** Checks from outside this agreement that gate the candidate too. */
-      extra?: readonly ExecutableCheck[];
-      /** Optional feedback gate on this candidate, after gating fast checks, before heavy admission. */
-      beforeHeavy?: (remaining: readonly ExecutableCheck[]) => Promise<void>;
       process?: StepProcess;
       /** Explicit check list (with per-check directories) replacing `plan.checks`. */
       checks?: readonly ExecutableCheck[];
@@ -1452,19 +1376,11 @@ export class WorkflowRunner {
           : null,
       revision: live.run.revision ?? null,
     };
-    // A declared check a recorded deviation set aside still runs and is shown;
-    // its failure no longer gates acceptance. `waived` collects those steps.
-    if (
-      (plan.version === 6 || plan.policy?.strictAcceptance) &&
-      live.run.deviations?.length
-    )
+    if (live.run.deviations?.length)
       throw new ContractError("corrupt-selected");
-    const setAside = new Set(
-      baseline ? [] : (live.run.deviations ?? []).flatMap((d) => d.waives),
-    );
     const raw: readonly ExecutableCheck[] = baseline
       ? plan.baselineChecks
-      : [...(options.checks ?? plan.checks), ...(options.extra ?? [])];
+      : (options.checks ?? plan.checks);
     // Run fast checks before heavy checks (preserving declared order inside
     // each tier) so gating failures stop early before slow browser/integration runs.
     const ordered = baseline
@@ -1472,54 +1388,13 @@ export class WorkflowRunner {
       : [
           ...raw.filter((c) => (c.tier ?? "fast") === "fast"),
           ...raw.filter((c) => c.tier === "heavy"),
-        ].filter(
-          (c) => !options.tiers || options.tiers.includes(c.tier ?? "fast"),
-        );
+        ];
     for (let i = 0; i < ordered.length; i++) {
       const c = ordered[i];
-      if (
-        options.beforeHeavy &&
-        verdict === "passed" &&
-        c.tier === "heavy" &&
-        i > 0 &&
-        ordered[i - 1].tier !== "heavy"
-      ) {
-        const remaining = ordered.slice(i);
-        try {
-          await options.beforeHeavy(remaining);
-          this.store.assertRunning(live);
-        } catch (error) {
-          const reason =
-            error instanceof AttemptFailure
-              ? ` (${error.steps.join(", ")})`
-              : "";
-          for (const pending of remaining)
-            observed.push(
-              this.recordNotRunCheck(
-                live,
-                pending,
-                `Not run: pre-heavy review gate did not pass${reason}.`,
-                {
-                  ...process,
-                  skipped: {
-                    reason: "feedback-gate",
-                    steps: error instanceof AttemptFailure ? error.steps : [],
-                  },
-                },
-              ),
-            );
-          throw error;
-        }
-        live.run.phase = "verifying";
-        this.store.save(live);
-      }
-      const { result: r, step } = await this.check(
-        live,
-        cwd,
-        c,
-        c.name,
-        process,
-      );
+      const { result: r, step } = await this.check(live, cwd, c, c.name, {
+        ...process,
+        required: gateKey(c),
+      });
       observed.push(step);
       if (
         !r.closed ||
@@ -1529,10 +1404,6 @@ export class WorkflowRunner {
       )
         this.success(r, step);
       const ok = r.outcome === "completed" && r.exitCode === 0;
-      if (!ok && setAside.has(c.name)) {
-        waived.add(step.id);
-        continue;
-      }
       if (!ok) {
         if (c.tier === "heavy") verdict = "heavy-failed";
         else if (verdict === "passed") verdict = "fast-failed";
@@ -1629,7 +1500,7 @@ export class WorkflowRunner {
 
   /** Native facts from this round, not worker prose or status previews. Private
    * records stay private; only redacted, explicitly bounded failure-first excerpts
-   * cross into review/diagnosis/repair prompts within the remaining prompt budget. */
+   * cross into diagnosis/repair prompts within the remaining prompt budget. */
   evidence(
     live: Live,
     steps: WorkflowStep[],
@@ -1668,6 +1539,7 @@ export class WorkflowRunner {
         truncated: result.truncated,
         context,
         output: diagnosticText(
+          // Retained review steps recorded the verdict in text, not stdout.
           step.kind === "review" ? result.text : result.output || result.text,
           RECORD_BYTES,
           this.store.secrets(),
@@ -1732,7 +1604,7 @@ export class WorkflowRunner {
   }
 
   assignment(
-    task: WorkflowPlan["tasks"][number],
+    task: WorkflowTask,
     completed: string[],
     isolated = false,
     evidenceBrief = "",
@@ -1740,7 +1612,7 @@ export class WorkflowRunner {
     return `Execute the remaining work for assignment ${task.id}: ${task.title} in the admitted delivery. Inspect actual existing outputs first; an earlier failed attempt or recovery may already have completed part or all of it. Do not redo completed work. The initial implementation instructions are a route; equivalent in-scope implementations are allowed. Preserve the goal, explicit decisions and acceptance.
 Setup has completed for this checkout. The run's baseline checks passed before implementation (on the integration candidate for local-merge). Do not rerun initial cleanliness preconditions against predecessor outputs or restart the whole plan.
 Predecessor assignments already applied here: ${completed.join(", ") || "none"}. Preserve their outputs; their presence is not an authorization conflict. Unexpected edits still require reporting, not overwriting.
-The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — trust paths, line ranges and contracts already confirmed in the injected investigation(s) and VALID LOCATOR evidence handoff rather than auditing unrelated files outside writes. Batch generous 150–300 line read slices and grep calls in parallel across 1–3 turns instead of dozens of tiny sequential peeks, start editing promptly, and write concise, focused regression tests reusing existing local helpers.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
+The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — trust paths, line ranges and contracts already confirmed in the injected investigation(s) and VALID LOCATOR evidence handoff rather than auditing unrelated files outside writes. Batch generous 150–300 line read slices and grep calls in parallel across 1–3 turns instead of dozens of tiny sequential peeks, then implement the assigned behavior. The owner has fixed the required tests, fixtures and runner inputs. Do not edit, replace or bypass them.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
 ${task.instructions}
 Write only these exact files: ${task.writes.join(", ")} (a declared directory includes its contents)
 Verification for this assignment: run ONLY the test file(s) listed in your writes above (if any, using the project's fast-test filter such as --tags-filter=!slow when applicable) plus the local linter/formatter on your edited files; do not run whole-repository test suites, test files outside your writes, @module-tag slow suites, whole-repository typechecks requiring unbuilt generated files, full verify/build gates, or git checkout/backup-restore baseline experiments — the owner runs the combined acceptance checks after all assignments. Run commands directly without piping through head/tail so diagnostics are never clipped, and submit cadence_report immediately in the very next turn once your assigned test files and lint pass (no post-green file re-reads, unrelated test suites or git diff victory laps).`;
@@ -1750,7 +1622,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
    * partial progress or completed a precondition repair. Closing this closes the task. */
   assignmentContinuation(
     live: Live,
-    task: WorkflowPlan["tasks"][number],
+    task: WorkflowTask,
     completed: string[],
     isolated: boolean,
     handoff: AssignmentContinuation,
@@ -1761,10 +1633,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
       ? `A precondition repair completed for assignment ${task.id} (${task.title}). That repair resolved: ${handoff.reason}. Inspect existing files in this checkout and finish ONLY the remaining obligations of assignment ${task.id}; do not redo completed work.`
       : `Continue assignment ${task.id} (${task.title}) directly from its preserved partial progress. Previous worker summary of completed work and remaining items:\n${handoff.summary}\nInspect actual existing files first, preserve completed outputs, finish the remaining obligations of this assignment, run focused checks, and report completed once done.`;
     const base = `${lead}\nOriginal assignment instructions:\n${task.instructions}${evidenceBrief ? `\n${evidenceBrief}` : ""}\nPredecessor assignments already applied: ${completed.join(", ") || "none"}.${isolated ? " Detached assignment snapshot: judge only this assignment's obligations." : ""}\nWrite only: ${allowed.join(", ")}`;
-    const reserve =
-      Buffer.byteLength(IMPLEMENTATION_REPORT) +
-      Buffer.byteLength(this.store.deviationBrief(live, "work")) +
-      64;
+    const reserve = Buffer.byteLength(IMPLEMENTATION_REPORT) + 64;
     const priorSteps = handoff.priorSteps
       .map((id) => this.store.findStep(live.run, id))
       .filter((s): s is WorkflowStep => !!s);
@@ -1881,11 +1750,8 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     this.store.save(live);
     if (kind === "implementation") {
       const task = (
-        live.routing.route?.tasks ??
-        live.routing.planned?.tasks ??
-        live.proposal?.plan.tasks ??
-        []
-      ).find((t) => t.id === id);
+        live.routing.route?.tasks ?? live.routing.planned?.tasks
+      )?.find((t) => t.id === id);
       this.store.recordOwnerWork(live, {
         taskId: id,
         title: task?.title ?? stepLabel ?? id,

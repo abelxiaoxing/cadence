@@ -18,7 +18,8 @@ import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import {
   plan as agreement,
-  stagedPlan as plan,
+  plan,
+  sampleTasks,
 } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
@@ -90,8 +91,7 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
       phase: "verifying",
       steps: [] as { id: string }[],
       revision: 0,
-      scope: undefined as string[] | undefined,
-      deviations: undefined,
+      scope: sampleTasks().flatMap((t) => t.writes),
       verification: undefined,
     },
   };
@@ -187,11 +187,9 @@ it("every delivery of a current agreement curates the store; the first one is as
     paths: [".cadence/project.md", ".cadence/knowledge"],
   });
   expect(f.prompts[0].prompt).toContain("There is no route table yet");
-  expect(f.prompts[0].prompt).toContain(
-    "Final candidate checks and independent review are pending",
-  );
+  expect(f.prompts[0].prompt).toContain("Final candidate checks are pending");
   expect(f.live.knowledge.done).toBe(true);
-  // From now on the store belongs to what this run commits and reviews.
+  // The knowledge store joins the planned paths in final verification.
   expect(f.store.scope(f.live as unknown as Live, f.proposal)).toEqual([
     "a.txt",
     "b.txt",
@@ -311,7 +309,9 @@ it("the curator is given what failed along the way, and each worker what the agr
     join(f.store.root, "runs", researchRun, "results", `${hash(step)}.json`),
     { result: { text: "Outputs are written by write.ts." } },
   );
-  f.proposal.plan.tasks[0].reads = [
+  const tasks = sampleTasks();
+  f.live.run.scope = tasks.flatMap((t) => t.writes);
+  tasks[0].reads = [
     {
       path: ".cadence/knowledge/outputs.md",
       section: "Files",
@@ -320,7 +320,12 @@ it("the curator is given what failed along the way, and each worker what the agr
     { research: investigation, reason: "Where to edit" },
     { research: randomUUID(), reason: "Never recorded" },
   ];
-  f.proposal.plan.reviewReads = [{ path: "AGENTS.md", reason: "Rules" }];
+  f.live.routing.planned = {
+    tasks,
+    required: [],
+    documents: [],
+    supportingReads: [{ path: "AGENTS.md", reason: "Rules" }],
+  };
   const worker = await f.research.reader(
     f.live as unknown as Live,
     f.cwd,
@@ -344,14 +349,14 @@ it("the curator is given what failed along the way, and each worker what the agr
   expect(extra[0].body).toContain("Where are outputs written?");
   // The checkout moved since it was recorded: it says so.
   expect(extra[0].body).toContain("the checkout has changed since");
-  const review = await f.research.reader(
+  const quality = await f.research.reader(
     f.live as unknown as Live,
     f.cwd,
-    "review-x",
-    "review",
+    "quality-cleanup",
+    "quality",
   );
-  expect(review.named.reads).toEqual([{ path: "AGENTS.md", reason: "Rules" }]);
-  expect(review.writes).toContain("b.txt");
+  expect(quality.named.reads).toEqual([{ path: "AGENTS.md", reason: "Rules" }]);
+  expect(quality.writes).toContain("b.txt");
   // A repair or a diagnosis gets no assignment list, only routes and discovery.
   expect(
     (
@@ -473,7 +478,7 @@ it("a recorded investigation is given only while the files it cites read as they
     },
   });
   // The same new-agreement decoder used for publication binds the original
-  // observation. Stage 2 reads through that plan, not its own recent history.
+  // observation. The planner reads through that plan, not its own recent history.
   const { investigations: _omitted, ...draft } = agreement();
   f.proposal.plan = workflowPlanInput(draft, { current: [id] });
   const planning = () =>
@@ -587,7 +592,7 @@ it("lessons a worker proposes in its report are kept for the curator, from block
   expect(f.live.knowledge.lessons).toHaveLength(32);
 });
 
-it("Stage 6 knowledge curation checks worktree gitignore, escalates stalled continuations, locks scope, and cites latest knowledge step", async () => {
+it("Knowledge curation checks worktree gitignore, escalates stalled continuations, locks scope, and cites latest knowledge step", async () => {
   const f = fixture(() => {});
   const worktreeCwd = mkdtempSync(join(tmpdir(), "workflow-knowledge-wt-"));
   mkdirSync(join(worktreeCwd, ".cadence", "knowledge"), { recursive: true });
@@ -609,8 +614,10 @@ it("Stage 6 knowledge curation checks worktree gitignore, escalates stalled cont
         truncated: false,
       },
     ],
-    expected: 1,
-    waived: new Set(),
+    gates: [],
+    members: [],
+    required: new Map(),
+    observed: [],
   };
   // Use real verifier.runAssignment + AssignmentRunner, mocking only worker execution & scoped.
   const seenWork: {
@@ -705,10 +712,7 @@ it("Stage 6 knowledge curation checks worktree gitignore, escalates stalled cont
         };
       }
       const floorMatch = /Least level for this decision: (\w+)/u.exec(prompt);
-      const level = (floorMatch?.[1] ?? "repair") as
-        | "repair"
-        | "replan"
-        | "deviate";
+      const level = floorMatch?.[1] ?? "repair";
       return {
         result: {
           outcome: "completed",
@@ -725,15 +729,6 @@ it("Stage 6 knowledge curation checks worktree gitignore, escalates stalled cont
             evidence: [lastKnowledgeId],
             strategy: `Try ${level}`,
             work: [],
-            ...(level === "deviate"
-              ? {
-                  deviation: {
-                    item: "knowledge",
-                    reason: "stalled",
-                    delivered: "none",
-                  },
-                }
-              : {}),
           }),
         },
         step: step as never,
@@ -767,10 +762,10 @@ it("Stage 6 knowledge curation checks worktree gitignore, escalates stalled cont
   );
   // storeDeliverable checked the isolated worktree cwd, not this.store.cwd.
   expect(git.checkIgnoreCwds).toContain(worktreeCwd);
-  // Widening into src/ was refused by Stage 6 locked knowledge scope.
+  // Widening into src/ was refused by the locked knowledge scope.
   expect(
     diagDecisions.some((p) =>
-      p.includes("Stage 6 knowledge curation cannot widen write scope"),
+      p.includes("Knowledge curation cannot widen write scope"),
     ),
   ).toBe(true);
   // Continuations stayed within PROMPT_BYTES, omitted the zero-edit hint, and escalated instead of looping.

@@ -128,17 +128,17 @@ it("missing and binary objects refuse complete coverage; explicit close joins ac
   await running;
   await expect(f.call({ mode: "paths" })).rejects.toThrow("closed");
 });
-it("the registry grants fixed changes only to quality cleanup or review on the admitted root", async () => {
+it("the registry grants fixed changes only to quality cleanup on the admitted root", async () => {
   const f = fixture(),
     workspace = bindWorkerWorkspace(f.root);
-  const kit = createWorkerToolkit({
-    workspace,
-    purpose: "review",
-    runtime: fixtureRuntime(),
-    changes: f.binding,
-  });
-  owned.push(kit);
-  expect(kit.sessionOptions.tools).toContain("changes");
+  expect(() =>
+    createWorkerToolkit({
+      workspace,
+      purpose: "review",
+      runtime: fixtureRuntime(),
+      changes: f.binding,
+    }),
+  ).toThrow("capability");
   const quality = createWorkerToolkit({
     workspace,
     purpose: "edit",
@@ -156,17 +156,17 @@ it("the registry grants fixed changes only to quality cleanup or review on the a
   expect(() =>
     createWorkerToolkit({
       workspace,
-      purpose: "review",
+      purpose: "edit",
+      assignmentId: "quality-cleanup",
       changes: { ...f.binding, root: join(f.home, "other") },
     }),
   ).toThrow("binding");
 });
-it("delta scope shows deltaBase..candidate while full scope stays readable, and escaping stays under responseBytes", async () => {
+it("quality cleanup observes the full change and escaping stays under responseBytes", async () => {
   const f = deliveryFixture();
   writeFileSync(join(f.root, "a.txt"), "round-1\n");
   f.git("add", "--", "a.txt");
   f.git("commit", "-qm", "round 1");
-  const deltaBase = f.head(f.root);
   // Heavy JSON escaping + multi-byte UTF-8: quotes, backslashes, control chars, CJK.
   const escapedText = `${'\\"\\\t\r\n\u0007你🚀'.repeat(400)}\n`;
   writeFileSync(join(f.root, "b.txt"), escapedText);
@@ -177,7 +177,6 @@ it("delta scope shows deltaBase..candidate while full scope stays readable, and 
   const kit = createChangeTools({
     root: f.root,
     base: f.base,
-    deltaBase,
     candidate,
   });
   owned.push(kit);
@@ -195,15 +194,9 @@ it("delta scope shows deltaBase..candidate while full scope stays readable, and 
     return { text: pages.map((p) => p.text).join(""), pages };
   };
 
-  // Delta paths and diff include only b.txt (deltaBase..candidate).
-  const deltaPaths = await collect({ mode: "paths", scope: "delta" });
-  expect(deltaPaths.text).toContain("b.txt");
-  expect(deltaPaths.text).not.toContain("a.txt");
-  const deltaDiff = await collect({ mode: "diff", scope: "delta" });
-  expect(deltaDiff.text).toContain("b.txt");
-  expect(deltaDiff.text).not.toContain("round-1");
-
-  // Full scope remains readable at all times (never locked out by deltaBase).
+  const diff = await collect({ mode: "diff", scope: "full" });
+  expect(diff.text).toContain("round-1");
+  expect(diff.text).toContain("b.txt");
   const fullPaths = await collect({ mode: "paths", scope: "full" });
   expect(fullPaths.text).toContain("a.txt");
   expect(fullPaths.text).toContain("b.txt");
@@ -219,17 +212,10 @@ it("delta scope shows deltaBase..candidate while full scope stays readable, and 
   // Invalid scope combinations are refused.
   await expect(
     call({ mode: "candidate", path: "b.txt", scope: "delta" }),
-  ).rejects.toThrow(/delta/i);
-
-  const noDeltaKit = createChangeTools({
-    root: f.root,
-    base: f.base,
-    candidate,
-  });
-  owned.push(noDeltaKit);
-  await expect(
-    noDeltaKit.tools[0].execute("id", { mode: "paths", scope: "delta" }),
-  ).rejects.toThrow(/delta/i);
+  ).rejects.toThrow(/Invalid change scope/);
+  await expect(call({ mode: "paths", scope: "delta" })).rejects.toThrow(
+    /Invalid change scope/,
+  );
 });
 it("frontier scope shows what the target branch gained (frontierBase..base), apart from the candidate's own change", async () => {
   const f = deliveryFixture();
@@ -271,7 +257,7 @@ it("frontier scope shows what the target branch gained (frontierBase..base), apa
   expect(own).toMatchObject({ scope: "full", base, candidate });
   await expect(
     read({ mode: "base", path: "a.txt", scope: "frontier" }),
-  ).rejects.toThrow(/frontier scopes apply only to paths and diff/u);
+  ).rejects.toThrow(/frontier scope applies only to paths and diff/u);
 
   // A branch that did not move has no frontier to read.
   const still = createChangeTools({ root: f.root, base, candidate });

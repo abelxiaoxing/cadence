@@ -161,7 +161,7 @@ function fixture({
     false,
   );
   // Retained observation fixtures, in the same store the real publisher and
-  // Stage 2 reader use. No worker is launched to construct these snapshots.
+  // Planner use. No worker is launched to construct these snapshots.
   const record = (answer: string) => {
     const run = randomUUID(),
       id = randomUUID(),

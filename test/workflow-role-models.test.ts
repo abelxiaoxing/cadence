@@ -39,26 +39,28 @@ it("changes only the selected .env line through its original link, refusing stal
   const real = join(dir, "dotfile"),
     path = join(dir, ".env");
   const other =
-    "# user file\r\nCADENCE_PORT=18765\r\nCADENCE_TOKEN=preserved\r\nSUBAGENT_MODEL=unused\r\n";
+    "# user file\r\nCADENCE_PORT=18765\r\nCADENCE_TOKEN=preserved\r\nSUBAGENT_MODEL=unused\r\nCADENCE_MODEL_REVIEW=retained\r\n";
   writeFileSync(real, other);
   symlinkSync(real, path);
-  writeRoleSetting(path, "review", null, first);
-  expect(readRoleSettings(path)).toEqual({ review: first });
+  writeRoleSetting(path, "implementation", null, first);
+  expect(readRoleSettings(path)).toEqual({ implementation: first });
   if (process.platform !== "win32")
     expect(statSync(real).mode & 0o777).toBe(0o600);
   writeFileSync(
     real,
-    other + `CADENCE_MODEL_REVIEW='${JSON.stringify(second)}'\r\n`,
+    other + `CADENCE_MODEL_IMPLEMENTATION='${JSON.stringify(second)}'\r\n`,
   );
-  expect(readRoleSettings(path)).toEqual({ review: second });
-  expect(() => writeRoleSetting(path, "review", first, null)).toThrow("stale");
-  writeRoleSetting(path, "review", second, null);
+  expect(readRoleSettings(path)).toEqual({ implementation: second });
+  expect(() => writeRoleSetting(path, "implementation", first, null)).toThrow(
+    "stale",
+  );
+  writeRoleSetting(path, "implementation", second, null);
   expect(readFileSync(real, "utf8")).toBe(other);
   for (const bad of [
     JSON.stringify({ ...first, apiKey: "not allowed" }),
-    `${JSON.stringify(first)}\nCADENCE_MODEL_REVIEW=${JSON.stringify(second)}`,
+    `${JSON.stringify(first)}\nCADENCE_MODEL_IMPLEMENTATION=${JSON.stringify(second)}`,
   ]) {
-    writeFileSync(real, other + `CADENCE_MODEL_REVIEW=${bad}`);
+    writeFileSync(real, other + `CADENCE_MODEL_IMPLEMENTATION=${bad}`);
     expect(() => readRoleSettings(path)).toThrow("corrupt-selected");
   }
 });
@@ -270,7 +272,7 @@ it("binds role defaults and thinking adjustment into approval; changes future di
   expect(workerModel(workflows.store, live, "implementation")).toEqual(
     f.execution.model,
   );
-  // At the real auth-preparation boundary the next review uses exactly the new
+  // At the real auth-preparation boundary the next diagnosis uses exactly the new
   // model. A refusal ends the attempt, never substituting the conversation model.
   await expect(
     workflows.runner.worker(

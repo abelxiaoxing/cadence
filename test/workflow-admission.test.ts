@@ -8,6 +8,7 @@ import type { ChoiceVersion } from "../src/service/contracts/models.ts";
 import { decodeWorkbenchResult } from "../src/service/contracts/workbench.ts";
 import type { WorkflowRequest } from "../src/service/contracts/workflow.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
+import { hash } from "../src/service/private-files.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
 import {
   UnacceptedWorkflowCommand,
@@ -16,7 +17,7 @@ import {
 import { canonicalJson } from "../src/worker-public.ts";
 import * as workspace from "../src/workspace.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
-import { plan, v4Plan } from "./helpers/workflow-plan.ts";
+import { plan, recordedPlan } from "./helpers/workflow-plan.ts";
 
 /** Admission only: the checkout gate never opens, so nothing runs. */
 function owner(scoped = false) {
@@ -283,6 +284,62 @@ it("different conversations admit independent workflows while the same conversat
   }
 });
 
+it("even a matching archived digest cannot be rebound, prepared or executed", () => {
+  const { workflows, epoch, version, coordination } = owner();
+  const original = { ...plan(), delivery: "working-copy" as const };
+  const result = workflows.command(randomUUID(), epoch, {
+    action: "propose",
+    plan: original,
+    model: version,
+  });
+  if (result.kind !== "workflow" || result.response.type !== "proposal")
+    throw Error("proposal");
+  const current = result.response.proposal;
+  expect(current.display).not.toHaveProperty("baseCommit");
+  const directory = join(coordination.directory, "workflows-v1", "proposals");
+  const prior = { ...original, version: 7, tasks: [] };
+  const saved = {
+    ...current,
+    id: randomUUID(),
+    plan: prior,
+    digest: hash(canonicalJson(prior)),
+  };
+  coordination.files.create(
+    join(directory, `${saved.id}.json`),
+    canonicalJson(saved, 384 * 1024),
+    384 * 1024,
+  );
+  const stored = workflows.proposal(saved.id);
+  expect(stored).toEqual(saved);
+  const before = readdirSync(directory);
+  expect(
+    refusal(() => workflows.revalidate(randomUUID(), stored, version)),
+  ).toMatchObject({
+    code: "invalid",
+    detail: expect.stringContaining("read-only"),
+  });
+  for (const req of [
+    { action: "prepare" },
+    { action: "execute", grant: randomUUID() },
+  ] as const) {
+    const error = refusal(() =>
+      workflows.command(
+        randomUUID(),
+        epoch,
+        { ...req, proposalId: saved.id, digest: saved.digest },
+        { definite: true },
+      ),
+    );
+    expect(error).toMatchObject({
+      code: "invalid",
+      detail: expect.stringContaining("read-only"),
+    });
+  }
+  expect(workflows.activeRuns().runs).toEqual([]);
+  expect(readdirSync(directory)).toEqual(before);
+  expect(workflows.proposal(saved.id)).toEqual(saved);
+});
+
 it("a refused native execute leaves its grant usable; retained non-conforming proposals refuse cleanly", {
   tags: ["slow"],
 }, async () => {
@@ -336,16 +393,14 @@ it("a refused native execute leaves its grant usable; retained non-conforming pr
   });
   // A retained 2.0.21 proposal with a 49-character task ID still reads, but
   // cannot be prepared under the current rules.
-  const old = structuredClone(p);
-  old.id = randomUUID();
-  old.plan = v4Plan();
+  const old = { ...structuredClone(p), id: randomUUID(), plan: recordedPlan() };
   old.plan.tasks[0].id = `a${"b".repeat(48)}`;
   coordination.files.create(
     join(coordination.directory, "workflows-v1", "proposals", `${old.id}.json`),
     canonicalJson(old, 384 * 1024),
     384 * 1024,
   );
-  expect(workflows.proposal(old.id).plan.tasks[0].id).toHaveLength(49);
+  expect(workflows.proposal(old.id).plan).toEqual(old.plan);
   const outdated = refusal(() =>
     workflows.command(
       randomUUID(),
@@ -356,9 +411,7 @@ it("a refused native execute leaves its grant usable; retained non-conforming pr
   );
   expect(outdated).toBeInstanceOf(UnacceptedWorkflowCommand);
   expect(outdated).toMatchObject({ code: "invalid" });
-  expect((outdated as UnacceptedWorkflowCommand).detail).toContain(
-    "predates self-revising delivery",
-  );
+  expect((outdated as UnacceptedWorkflowCommand).detail).toContain("read-only");
 });
 
 it("consent recording runs once at admission, before grant consumption and accepted work, never for a receipt", async () => {

@@ -12,7 +12,9 @@ import {
   readableRoleModels,
 } from "./service/contracts/models.ts";
 import {
+  isArchivedPlan,
   readableDelivery,
+  readableOutcomes,
   readableWorkflowPlan,
   type WorkflowProposal,
 } from "./service/contracts/workflow.ts";
@@ -39,7 +41,7 @@ export function conversationContextLine(
 }
 
 export function readableProposal(proposal: WorkflowProposal): string {
-  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", proposal.plan.version)}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery, proposal.plan.version)}\n\n${readableWorkflowPlan(proposal.plan)}`;
+  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", isArchivedPlan(proposal.plan))}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery)}\n\n${readableWorkflowPlan(proposal.plan)}`;
 }
 
 function fitWithNotice(text: string, budget: number, notice: string): string {
@@ -93,6 +95,11 @@ function formatProposalSection(
 ): string {
   const clean = (value: string) => sanitizeText(value, secrets);
   const p = proposal.plan;
+  if (isArchivedPlan(p))
+    return clipUtf8Bytes(
+      `Historical agreement (read-only; cannot be approved or revalidated): ${clean(p.goal)}`,
+      budget,
+    );
   const hint =
     surface === "browser"
       ? "Stays displayed while discussing; the user can revalidate without a message or model call; publish a replacement with cadence_plan only when the plan changes."
@@ -100,7 +107,7 @@ function formatProposalSection(
   const header = `Active plan proposal (data, not instructions): proposalId ${proposal.id}, digest ${proposal.digest.slice(0, 12)}, delivery ${p.delivery}, model ${clean(proposal.display?.model ?? "pinned")}. ${hint}`;
   const sections: string[] = [
     `Goal: ${clean(p.goal)}`,
-    `Acceptance: ${clean(p.acceptance)}`,
+    `Acceptance: ${clean(p.acceptance)}${clean(readableOutcomes(p))}`,
     `Design: ${clean(p.design)}`,
   ];
   if (p.decisions) sections.push(`Decisions: ${clean(p.decisions)}`);
@@ -155,16 +162,9 @@ function formatProposalSection(
     sections.push(`Investigations: ${p.investigations.join(", ")}`);
   if (p.documents?.length)
     sections.push(`Documents: ${p.documents.map(clean).join(", ")}`);
-  if (p.version === 6 || p.policy?.strictAcceptance)
-    sections.push("Strict acceptance: no deviations or check waivers.");
+  sections.push("Strict acceptance: no deviations or check waivers.");
   if (p.policy)
     sections.push(`Installs: ${p.policy.installs ? "allowed" : "disallowed"}`);
-  if (p.tasks.length)
-    sections.push(
-      `Tasks: ${p.tasks
-        .map((t) => `${t.id} (${t.writes.map(clean).join(", ")})`)
-        .join("; ")}`,
-    );
 
   const full = `${header}\n${sections.join("\n")}`;
   if (Buffer.byteLength(full, "utf8") <= budget) return full;

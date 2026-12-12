@@ -20,6 +20,8 @@ import { ServiceCoordination } from "../../src/service/coordination.ts";
 import { HostCapacity } from "../../src/service/host-capacity.ts";
 import { LandingLog, MergeQueue } from "../../src/service/merge-queue.ts";
 import { RepositoryCoordination } from "../../src/service/repository-coordination.ts";
+import { RunEnvironment } from "../../src/service/run-environment.ts";
+import { runnerInputs } from "../../src/service/workflow-acceptance.ts";
 import {
   deliveryObservation,
   WorkflowDelivery,
@@ -31,7 +33,7 @@ import type {
   Offer,
   Taken,
 } from "../../src/service/workflows/types.ts";
-import { stagedPlan } from "./workflow-plan.ts";
+import { plan } from "./workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./workflow-stack.ts";
 
 const IDENTITY = [
@@ -119,7 +121,6 @@ export function repository(branchName = "main") {
     const base = git("rev-parse", BRANCH);
     const view = deliveryObservation(
       {
-        policy: "task-branch-v3",
         target: deliveryTarget(root, { head: base, branch: BRANCH }),
       },
       join(state, "cadence-worktrees-v1", "fixture"),
@@ -127,7 +128,8 @@ export function repository(branchName = "main") {
       goal,
     );
     const definition = {
-      ...stagedPlan(),
+      ...plan(),
+      acceptanceKind: "command" as const,
       goal,
       tasks: [],
       build: options.build ?? [],
@@ -187,8 +189,13 @@ export function repository(branchName = "main") {
     active.set(id, live);
     /** What the stand-in workers were asked, in order. */
     const asked: { kind: string; prompt: string; writes?: string[] }[] = [];
-    /** The commits the review was shown, in order. */
-    const reviewed: string[] = [];
+    const verified: string[] = [];
+    live.environment = new RunEnvironment(
+      state,
+      root,
+      () => {},
+      () => {},
+    );
     /** Every shell command that really ran, with where. */
     const commands: { cwd: string; command: string }[] = [];
     const hooks: {
@@ -200,8 +207,7 @@ export function repository(branchName = "main") {
       }) => void;
       /** Stands in for the diagnosis: returns a recovery decision. */
       diagnose?: (prompt: string, failed: string) => Record<string, unknown>;
-      /** Stands in for the review's verdict. */
-      review?: (prompt: string) => boolean;
+      verified?: () => void;
     } = {};
     const stack = createWorkflowStack({
       cwd: root,
@@ -234,6 +240,13 @@ export function repository(branchName = "main") {
       },
     });
     const { workflows: engine, store, runner, verifier, lander } = stack;
+    const verify = verifier.verifyCandidate.bind(verifier);
+    verifier.verifyCandidate = async (...args) => {
+      const result = await verify(...args);
+      if (args[3]) verified.push(args[3]);
+      hooks.verified?.();
+      return result;
+    };
     store.save = () => {};
     store.assertRunning = () => {
       if (live.abort.signal.aborted) throw new Error("canceled");
@@ -284,7 +297,7 @@ export function repository(branchName = "main") {
     };
     runner.worker = async (
       _live,
-      cwd,
+      _cwd,
       name,
       prompt,
       _readonly,
@@ -295,14 +308,7 @@ export function repository(branchName = "main") {
       asked.push({ kind, prompt });
       const step = runner.step(live, name, kind, randomUUID());
       let text: string;
-      if (kind === "review") {
-        reviewed.push(gitAt(cwd, "rev-parse", "HEAD"));
-        text = JSON.stringify({
-          approved: hooks.review?.(prompt) ?? true,
-          summary: "inspected",
-          blockingIssues: [],
-        });
-      } else if (kind === "diagnosis") {
+      if (kind === "diagnosis") {
         const failed = [...run.steps]
           .reverse()
           .find((s) => s.status === "failed");
@@ -343,7 +349,7 @@ export function repository(branchName = "main") {
       proposal,
       records,
       asked,
-      reviewed,
+      verified,
       commands,
       hooks,
       async create() {
@@ -353,9 +359,27 @@ export function repository(branchName = "main") {
         );
         return cwd;
       },
-      /** One gated verification: builds, commit, seal on the branch's head,
-       * checks, review; failures go through the real recovery gate. */
-      accept: () => verifier.verifyAndRepair(live, cwd, proposal, true, []),
+      /** Isolated landing tests begin at a fixed command baseline. */
+      accept: () => {
+        const checks = definition.checks;
+        const check = checks.find((c) => c.tier !== "heavy");
+        if (!check && !live.routing.acceptance)
+          throw new Error("landing fixture requires a focused check");
+        live.routing.acceptance ??= {
+          probes: [
+            { task: null, check: check!.name, inputs: [], expectation: goal },
+          ],
+          inputs: {},
+          digest: "b".repeat(64),
+          runner: runnerInputs(
+            cwd,
+            store.cwdRelative(live),
+            checks.map((c) => c.command),
+            [],
+          ),
+        };
+        return verifier.verifyAndRepair(live, cwd, proposal);
+      },
       land: () => lander.land(live, cwd, proposal),
       /** The landing, and what the engine does when nothing can be landed. */
       async deliver(): Promise<void> {
