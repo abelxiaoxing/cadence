@@ -2,7 +2,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import { routeAssertion } from "../route-session.ts";
 import {
+  type AcceptanceKind,
   deliveryOutcomes,
   entries,
   fields,
@@ -47,7 +49,7 @@ export function decodeRequired(
   value: unknown,
   tasks: readonly string[],
 ): RequiredProbe[] {
-  const probes = entries("required", value, 32, (raw, path) => {
+  const probes = entries<RequiredProbe>("required", value, 32, (raw, path) => {
     const command = Object.hasOwn(raw ?? {}, "check");
     const row = fields(
       path,
@@ -102,6 +104,7 @@ export function decodeRequired(
       (!outcomes.length || new Set(outcomes).size !== outcomes.length)
     )
       issue(path + ".outcomes", "supply distinct result IDs");
+    const red = routeAssertion(row.red, `${path}.red`);
     return {
       task,
       ...(outcomes ? { outcomes } : {}),
@@ -118,20 +121,39 @@ export function decodeRequired(
             ...(row.config === undefined
               ? {}
               : { config: requiredPath(row.config, path + ".config") }),
-            ...(row.red === undefined
-              ? {}
-              : { red: words(path + ".red", row.red, 512, true) }),
+            ...(red === undefined ? {} : { red }),
           }),
     };
   });
-  for (const task of [null, ...tasks])
-    if (!probes.some((p) => p.task === task))
+  const covered = new Set(probes.map((p) => p.task));
+  if (!covered.has(null))
+    issue(
+      "required",
+      "identify the combined behavior through its real entry point (task:null)",
+    );
+  const missing = tasks.filter((task) => !covered.has(task));
+  if (missing.length)
+    issue(
+      "required",
+      `missing acceptance for ${missing.join(", ")}; submit all task and integrated rows together`,
+    );
+  if (tasks.length > 1) {
+    // Report the entire collision set in one correction, not one retry per test.
+    const caseKey = (p: RequiredProbe) => JSON.stringify([p.file, p.name]);
+    const assignmentCases = new Set(
+      probes.filter((p) => p.task !== null && p.file).map(caseKey),
+    );
+    const reused = probes.flatMap((probe, i) =>
+      probe.task === null && probe.file && assignmentCases.has(caseKey(probe))
+        ? [`required[${i}]`]
+        : [],
+    );
+    if (reused.length)
       issue(
-        "required",
-        task === null
-          ? "identify the combined behavior through its real entry point"
-          : "missing acceptance for " + task,
+        reused.join(", "),
+        "use independent integrated cases (task:null) through the combined entry point. Each file + name pair here repeats an assignment case. Keep the task rows and all approved outcomes; resubmit the complete route.",
       );
+  }
   return probes;
 }
 
@@ -170,6 +192,11 @@ export function bindOutcomes(
       );
     claimed.add(key);
   }
+  const missing: Record<AcceptanceKind, string[]> = {
+    behavior: [],
+    preserve: [],
+    command: [],
+  };
   for (const { id, kind } of approved) {
     const overall = bound.filter(
       (p) => p.task === null && p.outcomes.includes(id),
@@ -181,16 +208,23 @@ export function bindOutcomes(
           : !!p.file && (kind === "preserve" ? !p.red : !!p.red),
       )
     )
-      issue(
-        "required.outcomes",
-        `${id} needs ${kind === "command" ? "an approved focused command" : kind === "preserve" ? "a passing named integrated case without red" : "a named integration test row (task:null, runner, file, name, expectation, inputs) with red set to the expected assertion message substring"}`,
-      );
+      missing[kind].push(id);
     if (kind !== "command" && overall.some((p) => p.check))
       issue(
         "required.outcomes",
         `${id}: use named cases for the integrated behavior. The owner runs the authorized repository gates after implementation.`,
       );
   }
+  const corrections = [
+    missing.behavior.length &&
+      `${missing.behavior.join(", ")}: use a named integrated test with red set to a nonempty expected assertion message substring`,
+    missing.preserve.length &&
+      `${missing.preserve.join(", ")}: use a passing named integrated case without red (omit or set null)`,
+    missing.command.length &&
+      `${missing.command.join(", ")}: name an approved focused command`,
+  ].filter(Boolean);
+  if (corrections.length)
+    issue("required.outcomes", `for task:null, ${corrections.join("; ")}`);
   return bound;
 }
 

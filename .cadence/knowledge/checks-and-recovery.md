@@ -14,6 +14,16 @@ Runner manifests compare the selected scripts, allowing only narrowly equivalent
 
 Anchors: `src/service/workflow-acceptance.ts#bindOutcomes`, `src/service/workflows/acceptance.ts#prepareAcceptance`, `src/service/workflows/planner.ts#planRoute`, `test/workflow-obligations.test.ts`
 
+### Mixed baselines need explicit, independent cases
+
+A planner can fill an unused optional `red` field with a blank string.
+Normalize that to absence before SDK coercion and again when decoding the retained route; never invent a failure marker or trim a nonblank substring.
+Absence requires a passing baseline and cannot prove a new behavior.
+With multiple tasks, an integrated case must not reuse an assignment’s file and full test name.
+Report all repeated integrated row indices together: each refusal costs a full route resubmission.
+
+Anchors: `src/route-session.ts#routeAssertion`, `src/worker-toolkit.ts#prepareRouteArguments`, `src/service/workflow-acceptance.ts#decodeRequired`, `test/route-session.test.ts#corrects ten copied cases`
+
 ### Check the candidate that will be delivered
 
 A process exit alone cannot prove a named case.

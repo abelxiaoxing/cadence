@@ -7,10 +7,15 @@ import {
   RouteSession,
   routeCheckClient,
 } from "../src/route-session.ts";
-import { routeFailureText } from "../src/service/workflow-controller.ts";
+import { bindOutcomes } from "../src/service/workflow-acceptance.ts";
+import {
+  decodeRoutePlan,
+  routeFailureText,
+} from "../src/service/workflow-controller.ts";
 import { runProcess } from "../src/subagent-process.ts";
 import type { WorkerPublicRequest } from "../src/worker-public.ts";
 import { createSubmissionTools } from "../src/worker-toolkit.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 
 const task = (id: string) => ({
   id,
@@ -109,6 +114,69 @@ it("distinguishes silence from refusal and corrects an owner objection in the sa
   expect(session.correction()).toContain("refused");
   expect(session.correction()).toBeUndefined();
   expect(session.stop).toContain("No corrected route");
+});
+
+it("corrects ten copied cases in one refusal without dropping the green rows from a full mixed route", async () => {
+  const tasks = Array.from({ length: 8 }, (_, i) => ({
+    ...task(`t${i}`),
+    writes: [`src/${i}.ts`],
+  }));
+  const agreement = {
+    ...plan(),
+    outcomes: [
+      ...tasks.map((t) => ({ result: t.title, conditions: [] })),
+      {
+        result: "Keep existing behavior",
+        conditions: [],
+        kind: "preserve" as const,
+      },
+    ],
+  };
+  const cases = Array.from({ length: 10 }, (_, i) => ({
+    task: tasks[i % 8].id,
+    outcomes: [`O${(i % 8) + 1}`],
+    expectation: `observable change ${i}`,
+    runner: "vitest",
+    file: "test/web/changes.test.tsx",
+    config: "web/vitest.config.ts",
+    name: `change ${i}`,
+    inputs: [],
+    red: `missing change ${i}`,
+  }));
+  const green = Array.from({ length: 12 }, (_, i) => ({
+    ...cases[0],
+    task: null,
+    name: `existing ${i}`,
+    outcomes: ["O9"],
+    red: "",
+  }));
+  const submit = (copy: boolean) => ({
+    tasks,
+    required: [
+      ...cases.flatMap((row) => [
+        row,
+        { ...row, task: null, name: copy ? row.name : `combined ${row.name}` },
+      ]),
+      ...green,
+    ],
+  });
+  const session = new RouteSession([]);
+  const [tool] = createSubmissionTools([], async (text) => {
+    bindOutcomes(agreement, decodeRoutePlan(text).required);
+  });
+  await call(session, tool, submit(true));
+  const reason = session.correction();
+  for (let i = 1; i < 20; i += 2) expect(reason).toContain(`required[${i}]`);
+  expect(reason).toMatch(/independent.*file.*name.*complete route/);
+  const accepted = await call(session, tool, submit(false));
+  expect(session.stop).toBe("");
+  expect(session.correction()).toBeUndefined();
+  const retained = bindOutcomes(
+    agreement,
+    decodeRoutePlan(JSON.stringify(accepted)).required,
+  );
+  expect(retained).toHaveLength(32);
+  expect(retained.filter((p) => !p.red)).toHaveLength(12);
 });
 
 it("bounds alternating submission failures and gives only one reminder for a missing call", async () => {

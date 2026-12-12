@@ -25,7 +25,11 @@ import {
   createResearchTools,
   RESEARCH_INSTRUCTIONS,
 } from "./research-tools.ts";
-import { ROUTE_INPUT_BYTES } from "./route-session.ts";
+import {
+  ROUTE_ASSERTION_BYTES,
+  ROUTE_INPUT_BYTES,
+  routeAssertion,
+} from "./route-session.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
 import type { Purpose } from "./worker-public.ts";
@@ -612,17 +616,26 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
               ),
               file: Type.String({
                 description:
-                  "Repository-relative .test or .spec file containing the case; may be authored before implementation",
+                  "Repository-relative .test or .spec file. For multiple tasks, integrated cases must not reuse any assignment's file + name pair.",
               }),
               name: Type.String({
                 description: "Exact registered test name including suite names",
               }),
               config: Type.Optional(PATH),
               red: Type.Optional(
-                Type.String({
-                  description:
-                    "For new behavior, the expected assertion message substring. The test author can supply this explicit message in the assertion.",
-                }),
+                Type.Union(
+                  [
+                    Type.String({
+                      minLength: 1,
+                      maxLength: ROUTE_ASSERTION_BYTES,
+                    }),
+                    Type.Null(),
+                  ],
+                  {
+                    description:
+                      "New behavior: exact nonempty substring of the expected assertion failure before implementation. For an initially passing case (preserve), omit red or set it to null.",
+                  },
+                ),
               ),
             },
             { additionalProperties: false },
@@ -1111,18 +1124,23 @@ export function prepareRouteArguments(input: unknown): unknown {
     }
   }
   if (Array.isArray(out.required))
-    out.required = out.required.map((probe) =>
-      isRecord(probe)
-        ? omitNullishKeys(probe, [
-            "check",
-            "file",
-            "name",
-            "runner",
-            "config",
-            "red",
-          ])
-        : probe,
-    );
+    out.required = out.required.map((probe, index) => {
+      if (!isRecord(probe)) return probe;
+      const row = omitNullishKeys(probe, [
+        "check",
+        "file",
+        "name",
+        "runner",
+        "config",
+        "red",
+      ]);
+      if (
+        !Object.hasOwn(row, "check") &&
+        routeAssertion(row.red, `required[${index}].red`) === undefined
+      )
+        delete row.red;
+      return row;
+    });
   if (Array.isArray(out.tasks))
     out.tasks = out.tasks.map((task) => {
       if (!isRecord(task)) return task;

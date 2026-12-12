@@ -610,7 +610,7 @@
     "web/src/components/workspace/WorkingFolderButton.tsx": "375a04cc39b8aac1356621a34ee4781784644a1ccc9b9092a2bb625f8f4f7849",
     "web/src/client/last-project.ts": "b70ded428532b31c8f885588e4844b8ae0e25846d1eea287088206548052ce99",
     "src/cadence-instructions.ts": "e755027c52806b1082882b249e494c3fd277983d5497b92967afebc1b2d29943",
-    "src/coordinator-tools.ts": "ce8a9acca3e513e708a7510a1b857f37a0bfdad72bb42beb127885d5a17956dd",
+    "src/coordinator-tools.ts": "c40b576fcb82fe1a1c1f40b58c9ff289a18aa0f8993d6224b014b9bbc7eb77b5",
     "src/service/conversation-workflow.ts": "d35f476ddf8111e916d3f24e8dd441736137ca3b125dbf34cbcea7c71d7649e2",
     "web/src/client/workflow-entry.ts": "9af14192f07553655e322d23e3f20bb5f04c896f4f34fa9e28603e366674491e",
     "web/src/components/workspace/RetainedStepResult.tsx": "cc9c4383e69172ace66196ab6893a4144d37db9861f863a28181ad29b0f8dfad",

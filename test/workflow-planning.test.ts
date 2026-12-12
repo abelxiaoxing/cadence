@@ -522,6 +522,8 @@ it("planRoute corrects objections, checks ignored paths and links, and persists 
     expect(prompts[0]).toContain("src/core");
     expect(prompts[0]).toContain("node_modules");
     expect(prompts[0]).toContain("Approved IDs and baseline kinds");
+    expect(prompts[0]).toMatch(/preserve.*omit red.*null/);
+    expect(prompts[0]).toMatch(/multiple tasks.*independent.*file.*name/);
     expect(workerSpy).toHaveBeenCalledTimes(1);
     expect(live1.routing.planned).toMatchObject({
       documents: ["README.md"],

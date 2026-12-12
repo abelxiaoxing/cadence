@@ -372,7 +372,7 @@ export async function prepareAcceptance(
         "acceptance-tests",
         "Before any product implementation, reuse or write the specified acceptance cases. Edit only these test files: " +
           JSON.stringify(files) +
-          ". Exercise the integrated behavior through its real entry point, and each task independently. Retain all existing assertions. If red is specified, use its exact text as the assertion message for the expected failure. Stop after writing the tests and report completion; the owner runs them against the unchanged product. Reuse an existing suitable test without editing it. Required behavior: " +
+          ". Exercise the integrated behavior through its real entry point, and each task independently. Retain all existing assertions. If red is specified, use its exact text as the assertion message for the expected failure. Cases without red must already pass on the unchanged product. Stop after writing the tests and report completion; the owner runs them against the unchanged product. Reuse an existing suitable test without editing it. Required behavior: " +
           JSON.stringify(probes) +
           remaining,
         files,

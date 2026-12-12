@@ -2,9 +2,28 @@
  * source inspection and SDK model-request retries are not planning attempts. */
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import { diagnosticText } from "./verification-diagnostics.ts";
+import { text } from "./worker-public.ts";
 
 export const ROUTE_REFUSALS = { consecutive: 3, total: 8 } as const;
 export const ROUTE_INPUT_BYTES = 65536;
+export const ROUTE_ASSERTION_BYTES = 512;
+
+/** A blank optional diagnostic denotes a passing baseline, never evidence of a
+ * failing assertion. Keep nonblank substrings exact, including edge spaces. */
+export function routeAssertion(
+  value: unknown,
+  path: string,
+): string | undefined {
+  if (value == null) return;
+  try {
+    const message = text(value, ROUTE_ASSERTION_BYTES);
+    return message.trim() ? message : undefined;
+  } catch {
+    throw new Error(
+      `${path}: give an expected assertion substring (at most ${ROUTE_ASSERTION_BYTES} bytes), or null for an initially passing case`,
+    );
+  }
+}
 
 export class RouteSession {
   private failures = 0;

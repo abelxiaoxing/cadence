@@ -327,15 +327,15 @@ export const PLAN_PARAMETERS = Type.Object({
       "The real acceptance commands: at least one, at most 16. Bind any authorized independent regression probe as an actual check on the candidate, not a baseline prerequisite or just design prose. Preserve the failing input, producer boundary and expected observable result; a smaller input exercising a different display limit is not equivalent. Inspect the actual script definitions in package.json (or equivalent manifest/verify script) before naming a script so fast checks never invoke unbuilt-bundle freshness checks (--check) or whole-repo test/typecheck suites that require bundles/dist built only by a heavy verify gate. Prefer declared local scripts (e.g. bun run ..., npm run ...) or installed binaries (node_modules/.bin/...) over package-downloading runners (bunx/npx/pnpm dlx) when policy.installs is false, and verify any explicit file path exists. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
   }),
   build: Type.Optional(
-    Type.Array(BUILD, {
+    Type.Union([Type.Array(BUILD), Type.Null()], {
       description:
-        "Owner-run build commands, run after edits before combined verification, at most eight; each names the exact repository-relative paths it may write. Omit (do not pass []) to bind the builds the repository declares in .cadence/derived.json (none when absent); pass a non-empty list to declare explicit builds.",
+        "Omit or use null (not []) to bind the builds declared in .cadence/derived.json, none when absent. To specify builds explicitly, list up to eight owner-run commands and the exact repository-relative paths they may write after edits before combined verification.",
     }),
   ),
   links: Type.Optional(
-    Type.Array(SETUP_LINK, {
+    Type.Union([Type.Array(SETUP_LINK), Type.Null()], {
       description:
-        "Optional owner-managed symlinks to private per-worktree copies of ignored dependencies (e.g. node_modules), at most eight. Omit for local-merge (when policy.installs is false) to let the owner auto-discover ignored node_modules; pass [] to disable auto-discovery; pass an explicit list to override.",
+        "Owner-managed links to private per-worktree copies of ignored dependencies, at most eight. For local-merge without installs, omit or use null to auto-discover ignored node_modules. Use [] only to disable discovery, or supply an explicit list.",
     }),
   ),
   setup: Type.Optional(

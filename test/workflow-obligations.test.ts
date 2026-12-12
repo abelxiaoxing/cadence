@@ -121,6 +121,53 @@ it("distinguishes a preservation baseline from a new behavior and rejects duplic
   );
 });
 
+it("keeps a green preservation row in a mixed route without turning empty red into assertion evidence", () => {
+  const mixed = {
+    ...agreement,
+    outcomes: [outcomes[0], { ...outcomes[1], kind: "preserve" as const }],
+  };
+  const first = probes.map((p) => ({ ...p, outcomes: ["O1"] }));
+  const green = {
+    ...selected,
+    task: null,
+    outcomes: ["O1", "O2"],
+    name: "keeps formatting",
+    red: "",
+  };
+  const rows = decodeRequired([...first, green], ["csv"]);
+  expect(rows[2]).not.toHaveProperty("red");
+  const bound = bindOutcomes(mixed, rows);
+  expect(bound).toHaveLength(3);
+  expect(probeBatches(bound, true).map((batch) => batch.length)).toEqual([
+    2, 1,
+  ]);
+  expect(probeBatches(bound)).toHaveLength(1);
+  expect(() =>
+    bindOutcomes(
+      mixed,
+      decodeRequired([{ ...first[0], red: "" }, first[1], green], ["csv"]),
+    ),
+  ).toThrow(/O1.*red/);
+  expect(() =>
+    bindOutcomes(
+      mixed,
+      decodeRequired([...first, { ...green, red: "bogus" }], ["csv"]),
+    ),
+  ).toThrow(/O2.*without red/);
+  expect(() =>
+    bindOutcomes(
+      agreement,
+      decodeRequired([{ ...first[0], red: null }, first[1], green], ["csv"]),
+    ),
+  ).toThrow(/O1, O2.*red/);
+  expect(() =>
+    decodeRequired([...first, { ...green, red: 42 }], ["csv"]),
+  ).toThrow(/required\[2\]\.red/);
+  expect(() => decodeRequired([green], ["csv", "phone"])).toThrow(
+    /missing acceptance for csv, phone/,
+  );
+});
+
 it("never substitutes two different executions of gate A for A and B", () => {
   const id = "run",
     digest = "a".repeat(64),

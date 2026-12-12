@@ -235,6 +235,8 @@ The owner records their inputs, runner, exact case names, expected results and b
 For a new behavior the initial run must reach its expected assertion failure.
 Optional agreement `baselineChecks` run earlier and must already exit zero on the starting checkout.
 A behavior-preserving result requires an integrated case that starts green.
+A delivery can combine both kinds of results.
+When several assignments contribute, integrated tests must exercise the combined behavior independently of the individual assignment tests.
 A document or build agreement can use named, approved fast commands.
 A command receipt attests the command only.
 For a simple Node package script the owner can recognize the same entry with an explicit relative path or different argument spacing.

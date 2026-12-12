@@ -875,6 +875,39 @@ it("plans express build outputs, check tiers and managed links without extra for
     expect(() => workflowPlanInput(invalid)).toThrow(WorkflowInputError);
 });
 
+it("offers an explicit null for owner-discovered builds and links without changing the meaning of []", () => {
+  const tool = {
+    name: "cadence_plan",
+    description: "",
+    parameters: PLAN_PARAMETERS,
+  };
+  const { goal, design, acceptance, delivery } = plan();
+  const parse = (value: null | []) =>
+    workflowPlanInput(
+      validateToolArguments(tool, {
+        type: "toolCall",
+        name: tool.name,
+        id: "plan",
+        arguments: {
+          goal,
+          design,
+          acceptance,
+          delivery,
+          checks: [{ name: "test", command: "bun test" }],
+          build: value,
+          links: value,
+        },
+      }),
+    );
+  for (const key of ["build", "links"] as const) {
+    expect(tool.parameters.properties[key]).toMatchObject({
+      anyOf: expect.arrayContaining([{ type: "null" }]),
+    });
+    expect(parse(null)).not.toHaveProperty(key);
+    expect(parse([])[key]).toEqual([]);
+  }
+});
+
 it("a build step declares what it derives as a whole and what it only refreshes; a current agreement may leave build to the repository", () => {
   const { build: _build, links: _links, ...partial } = plan();
   // Left out: the owner binds the repository's own declaration on publication.

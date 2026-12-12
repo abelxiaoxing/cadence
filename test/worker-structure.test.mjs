@@ -110,6 +110,53 @@ it("the SDK distinguishes a named acceptance case from an approved command", () 
   expect(() => call(route, { required: [probe] })).toThrow();
 });
 
+it("canonicalizes only blank red placeholders before SDK coercion, preflight and capture", async () => {
+  const checked = [];
+  const [tool] = createSubmissionTools([], async (text) => {
+    checked.push(text);
+  });
+  const named = {
+    task: null,
+    runner: "vitest",
+    file: "test/web/scroll.test.tsx",
+    config: "web/vitest.config.ts",
+    name: "keeps position",
+    expectation: "scroll position is stable",
+    inputs: [],
+    outcomes: ["O2"],
+  };
+  const behavior = {
+    ...named,
+    name: "counts one sweep",
+    outcomes: ["O1"],
+    red: "  scanned twice  ",
+  };
+  const expected = {
+    tasks: [task("scroll")],
+    required: [behavior, { ...behavior, task: "scroll" }, named],
+  };
+  for (const red of ["", "  ", null, undefined]) {
+    const raw = {
+      ...expected,
+      required: [behavior, { ...behavior, task: "scroll" }, { ...named, red }],
+    };
+    const args = call(tool, tool.prepareArguments(raw));
+    const result = await tool.execute("case", args);
+    expect(result.details).toStrictEqual(expected);
+    expect(JSON.parse(checked.at(-1))).toStrictEqual(expected);
+    expect(decodeRoutePlan(checked.at(-1)).required).toStrictEqual(
+      expected.required,
+    );
+    expect(raw.required[2].red).toBe(red);
+  }
+  for (const red of [false, 0, [], "字".repeat(171)]) {
+    expect(() =>
+      tool.prepareArguments({ required: [{ ...named, red }] }),
+    ).toThrow("required[0].red");
+  }
+  expect(checked).toHaveLength(4);
+});
+
 it("what the tool accepts, the owner decodes: the tool's structured details are the submission", async () => {
   const investigation = randomUUID();
   const plan = {

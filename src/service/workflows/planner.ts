@@ -103,9 +103,9 @@ export class WorkflowPlanner {
         plan,
       )
         .map((o) => o.id + ": " + o.kind)
-        .join(
-          ", ",
-        )}. A new behavior needs an expected failing assertion in an integrated case. For example {"task":null,"outcomes":["O1"],"runner":"node","file":"test/cli.test.mjs","name":"prints result","expectation":"CLI emits the agreed output","inputs":[],"red":"unexpected result"}. Existing files are read-only; use new test files for missing cases. Keep every fixed input outside task writes.`,
+        .join(", ")}.`,
+      `Submit one complete required list: at least one row per task plus integrated rows (task:null) covering every outcome. With multiple tasks, use independent integrated cases through the combined entry point: never repeat an assignment's file + name pair. One case can cover several outcomes.`,
+      `For behavior, supply a named integrated test with red set to a nonempty substring of its expected assertion failure. For preserve, use a named integrated test that already passes: omit red or set it to null. For command, name the approved fast check. Existing files are read-only; use new test files for missing cases. Keep every fixed input outside task writes.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -133,23 +133,6 @@ export class WorkflowPlanner {
       } catch (error) {
         throw new InvalidRoute((error as Error).message);
       }
-      const integrated = route.required.filter((probe) => probe.task === null);
-      if (
-        route.tasks.length > 1 &&
-        integrated.some(
-          (probe) =>
-            probe.file &&
-            route.required.some(
-              (other) =>
-                other.task !== null &&
-                other.file === probe.file &&
-                other.name === probe.name,
-            ),
-        )
-      )
-        throw new InvalidRoute(
-          "required: use an independent integrated case for the combined delivery",
-        );
       const conflict = conflictingInput(immutablePaths(route.required), [
         ...route.tasks.flatMap((t) => t.writes),
         ...agreementDocs,
