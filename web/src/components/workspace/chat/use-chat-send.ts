@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -73,6 +74,7 @@ import {
   persistSend,
   readbacks,
   recoverSend,
+  type SendEcho,
   type SendEvent,
   type SendOperation,
   saveDetachedRefusal,
@@ -91,17 +93,28 @@ function liveInputOutcome(
     : inputOutcome(reply);
 }
 
-export function readerConfirms(
-  pending: string,
+/** A receipt and a displayed row are distinct. Recheck each on its own
+ * observation inputs, not on draft edits while the Send is in flight. */
+export function useSendObservation(
   view: ReturnType<typeof useConversation>,
+  pending: string,
+  echo: SendEcho | null,
 ) {
-  return (
-    !!pending &&
-    (view.summary?.live?.commandId === pending ||
-      view.attempt?.commandId === pending ||
-      view.turns.some((turn) => turn.header.id === pending) ||
-      view.commands.includes(pending))
+  const { turns, summary, attempt, commands, undelivered } = view;
+  const ownsEcho = useMemo(
+    () => !!echo && viewOwns(echo.commandId, { turns, attempt, undelivered }),
+    [echo, turns, attempt, undelivered],
   );
+  const matchedPending = useMemo(
+    () =>
+      !!pending &&
+      (summary?.live?.commandId === pending ||
+        attempt?.commandId === pending ||
+        turns.some((turn) => turn.header.id === pending) ||
+        commands.includes(pending)),
+    [pending, summary, attempt, turns, commands],
+  );
+  return { ownsEcho, matchedPending };
 }
 
 export function useChatSendState(id: string, draftKey: string) {
@@ -204,6 +217,7 @@ export function useChatSend({
   actionsReady,
   displayedUnresolved,
   matchedPending,
+  ownsEcho,
   canResume,
   canInterrupt,
   viewer,
@@ -266,6 +280,7 @@ export function useChatSend({
   displayedUnresolved: string;
   canResume: boolean;
   matchedPending: boolean;
+  ownsEcho: boolean;
   canInterrupt: boolean;
   viewer?: ViewerTicket;
   prepareForSend?: PrepareChat;
@@ -500,15 +515,20 @@ export function useChatSend({
   // turn or attempt, and the moment this tab's echo of a message yields to
   // that message's own row.
   const { echo, reads } = lifecycle;
+  const { summary: readSummary, attempt, error: readError } = conversation;
+  const mode = cadenceKnown ? state : undefined;
+  const observations = useMemo(
+    () =>
+      readbacks(
+        reads,
+        { turns, summary: readSummary, attempt, error: readError },
+        mode,
+      ),
+    [reads, turns, readSummary, attempt, readError, mode],
+  );
   useEffect(() => {
-    for (const event of readbacks(
-      reads,
-      conversation,
-      cadenceKnown ? state : undefined,
-    ))
-      apply(event);
-    if (echo && viewOwns(echo.commandId, conversation))
-      apply({ type: "echo-retired", id: echo.commandId });
+    for (const event of observations) apply(event);
+    if (echo && ownsEcho) apply({ type: "echo-retired", id: echo.commandId });
   });
 
   const send = async (

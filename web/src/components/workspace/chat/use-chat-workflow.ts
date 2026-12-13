@@ -729,7 +729,10 @@ export function useChatWorkflow({
   const latestDesignSource = useRef(designSource);
   latestDesignSource.current = designSource;
 
-  const firstAt = turns.find((turn) => turn.header.at > 0)?.header.at;
+  const firstAt = useMemo(
+    () => turns.find((turn) => turn.header.at > 0)?.header.at,
+    [turns],
+  );
   const allTurns = !earlier && turns.length > 0;
   useEffect(() => {
     if (!available) return;

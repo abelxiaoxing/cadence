@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
+  memo,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -45,7 +46,7 @@ export function observeQuestionTrack(
   return () => observer.disconnect();
 }
 
-export function QuestionRail({
+export const QuestionRail = memo(function QuestionRail({
   questions,
   active,
   reading,
@@ -187,4 +188,4 @@ export function QuestionRail({
       )}
     </nav>
   );
-}
+});

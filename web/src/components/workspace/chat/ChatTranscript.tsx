@@ -1,5 +1,5 @@
 /** Streaming transcript region with current-plan drawer, lazy turn rows, and question rail. */
-import { Fragment, type ReactNode, type RefObject } from "react";
+import { Fragment, type ReactNode, type RefObject, useMemo } from "react";
 import { FiArrowDown } from "react-icons/fi";
 import type {
   CadenceConversation,
@@ -18,13 +18,16 @@ import {
 import type { LoadedTurn } from "../../../client/conversation-reader";
 import { describeError, type Translator } from "../../../i18n/locale";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
-import type { useLazyWindow } from "../../../transcript/use-lazy-window";
+import type {
+  useLazyWindow,
+  WindowRow,
+} from "../../../transcript/use-lazy-window";
 import { LazyMount } from "../../transcript/LazyMount";
 import type { WorkflowAgent } from "../AgentDock";
 import { ConversationTreeIcon } from "../BranchesPanel";
 import { ChatTurnView, WorkingRow } from "../ChatTurnView";
 import type { placeDesign } from "../DesignCard";
-import { QuestionRail } from "../QuestionRail";
+import { QuestionRail, type RailQuestion } from "../QuestionRail";
 import { undeliveredRow, WaitingMessages } from "../WaitingMessages";
 import {
   type CanCancelWorkflow,
@@ -34,26 +37,43 @@ import {
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { Target } from "./types";
 
+interface TranscriptRowsProps {
+  t: Translator["t"];
+  client: ServiceClient;
+  count: number;
+  rows: readonly (WindowRow & { turn: LoadedTurn })[];
+  lazy: ReturnType<typeof useLazyWindow>;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  placed: ReturnType<typeof placeWorkflows>;
+  canCancelWorkflow?: CanCancelWorkflow;
+  onOpenAgent?(agent: WorkflowAgent): void;
+  onWorkflowChanged(): void;
+  designSlot: ReturnType<typeof placeDesign>;
+  designLine?: ReactNode;
+  versions: ReadonlyMap<string, readonly ChatTreeNode[]>;
+  firstOff?: string;
+  jumpId: string | null;
+  traceBranch: number;
+  reading: boolean;
+  expandedTraces?: ReadonlyMap<string, ReadonlySet<string>>;
+  onExpandSteps(turn: string, steps: ReadonlySet<string>): void;
+  canAnchor: boolean;
+  onContinue(turnId: string): void;
+  onEdit(turnId: string): void;
+  onVersion(turnId: string, step: -1 | 1): void;
+  anchored: SendAnchor | null;
+}
+
 export interface ChatTranscriptProps {
   t: Translator["t"];
   tx: Translator["tx"];
-  client: ServiceClient;
-  hidden: boolean;
   observed: boolean;
   available: boolean;
   activitySelected: boolean;
   summary?: ChatSummary;
-  count: number;
   earlier: boolean;
   loadingEarlier: boolean;
-  turns: readonly LoadedTurn[];
-  rows: readonly {
-    id: string;
-    role: string;
-    version: number;
-    turn: LoadedTurn;
-  }[];
-  lazy: ReturnType<typeof useLazyWindow>;
+  history: ReturnType<typeof useTranscriptRows>;
   scrollRef: RefObject<HTMLDivElement | null>;
   onScroll(): void;
   slowReading: boolean;
@@ -69,24 +89,7 @@ export interface ChatTranscriptProps {
   planOpen: boolean;
   planPanelId: string;
   planCard: ReactNode;
-  placed: ReturnType<typeof placeWorkflows>;
-  canCancelWorkflow?: CanCancelWorkflow;
-  onOpenAgent?(agent: WorkflowAgent): void;
-  onWorkflowChanged(): void;
-  designSlot: ReturnType<typeof placeDesign>;
-  designLine?: ReactNode;
-  versions: ReadonlyMap<string, readonly ChatTreeNode[]>;
-  firstOff?: string;
-  jumpId: string | null;
-  traceBranch: number;
   away: boolean;
-  expandedTraces?: ReadonlyMap<string, ReadonlySet<string>>;
-  onExpandSteps(turn: string, steps: ReadonlySet<string>): void;
-  canAnchor: boolean;
-  onContinue(turnId: string): void;
-  onEdit(turnId: string): void;
-  onVersion(turnId: string, step: -1 | 1): void;
-  anchored: SendAnchor | null;
   attempt?: ChatAttempt | null;
   pendingInputs: readonly ChatPending[];
   undelivered: readonly ChatAttempt[];
@@ -103,7 +106,7 @@ export interface ChatTranscriptProps {
   onRefreshConversation(): void;
   onScrollToLatest(): void;
   target: Target | null;
-  questions: readonly { id: string; text: string }[];
+  questions: readonly RailQuestion[];
   activeQuestion: number;
   onJump(messageId: string): void;
 }
@@ -122,31 +125,16 @@ function TranscriptNote({
   );
 }
 
-export function ChatTranscript({
+/** Keep the loaded history independent of draft-bound controls, the plan
+ * drawer and the Send's first-frame echo. Only the window's rendering inputs
+ * matter here, not the identity of its controller. */
+export function useTranscriptRows({
   t,
-  tx,
   client,
-  hidden,
-  observed,
-  available,
-  activitySelected,
-  summary,
   count,
-  earlier,
-  loadingEarlier,
-  turns,
   rows,
-  lazy,
+  lazy: { hidden, placeholder, recordMeasured, register },
   scrollRef,
-  onScroll,
-  slowReading,
-  showTranscriptReading,
-  echo,
-  unsent,
-  onPutBack,
-  planOpen,
-  planPanelId,
-  planCard,
   placed,
   canCancelWorkflow,
   onOpenAgent,
@@ -157,7 +145,7 @@ export function ChatTranscript({
   firstOff,
   jumpId,
   traceBranch,
-  away,
+  reading,
   expandedTraces,
   onExpandSteps,
   canAnchor,
@@ -165,6 +153,143 @@ export function ChatTranscript({
   onEdit,
   onVersion,
   anchored,
+}: TranscriptRowsProps) {
+  return useMemo(() => {
+    const workflowLine = (run: WorkflowRun) => (
+      <WorkflowLine
+        key={run.id}
+        client={client}
+        run={run}
+        canCancelWorkflow={canCancelWorkflow}
+        onOpen={() =>
+          onOpenAgent?.({ runId: run.id, stepId: null, label: run.goal })
+        }
+        onOpenStep={(step) =>
+          onOpenAgent?.({
+            runId: run.id,
+            stepId: step.id,
+            label: workflowAgentLabel(step.id),
+          })
+        }
+        onChanged={onWorkflowChanged}
+      />
+    );
+
+    return {
+      start: placed.start.map(workflowLine),
+      startDesign: designSlot.kind === "start" && designLine,
+      rows: rows.map(({ id: rowId, version, turn }, position) => {
+        const forks = versions.get(rowId);
+        const renderId = turn.renderId ?? turn.header.id;
+        return (
+          <Fragment key={renderId}>
+            {rowId === firstOff && (
+              <p className="chat-anchor-divider">
+                <ConversationTreeIcon />
+                {t(
+                  "From here on, the turns stay on their own path: the message being written will not have them in its context.",
+                )}
+              </p>
+            )}
+            <LazyMount
+              id={rowId}
+              show={!hidden.has(rowId) || rowId === jumpId}
+              height={placeholder(rowId, version, 320)}
+              containerRef={scrollRef}
+              onMeasured={recordMeasured}
+              lazyRef={register(rowId)}
+            >
+              {/* An earlier settled turn offers its end as the place to
+                  continue from; a message may be rewritten where the
+                  entry it continued is known. */}
+              <ChatTurnView
+                key={traceBranch}
+                reading={reading}
+                expandedSteps={expandedTraces?.get(renderId)}
+                onExpandSteps={onExpandSteps}
+                turn={turn}
+                onContinue={
+                  canAnchor && turn.header.entry && turn.ordinal < count - 1
+                    ? onContinue
+                    : undefined
+                }
+                onEdit={
+                  canAnchor &&
+                  editHead(turn, rows[position - 1]?.turn) !== undefined
+                    ? onEdit
+                    : undefined
+                }
+                version={
+                  forks ? forks.findIndex((node) => node.id === rowId) + 1 : 0
+                }
+                versions={forks?.length ?? 0}
+                onVersion={onVersion}
+                off={offBranch(anchored, turn.ordinal)}
+              />
+            </LazyMount>
+            {/* Workflows that started in this turn. */}
+            {placed.after.get(rowId)?.map(workflowLine)}
+            {designSlot.kind === "after" &&
+              designSlot.turnId === rowId &&
+              designLine}
+          </Fragment>
+        );
+      }),
+      end: placed.end.map(workflowLine),
+      endDesign: designSlot.kind === "end" && designLine,
+    };
+  }, [
+    t,
+    client,
+    count,
+    rows,
+    hidden,
+    placeholder,
+    recordMeasured,
+    register,
+    scrollRef,
+    placed,
+    canCancelWorkflow,
+    onOpenAgent,
+    onWorkflowChanged,
+    designSlot,
+    designLine,
+    versions,
+    firstOff,
+    jumpId,
+    traceBranch,
+    reading,
+    expandedTraces,
+    onExpandSteps,
+    canAnchor,
+    onContinue,
+    onEdit,
+    onVersion,
+    anchored,
+  ]);
+}
+
+export function ChatTranscript({
+  t,
+  tx,
+  observed,
+  available,
+  activitySelected,
+  summary,
+  earlier,
+  loadingEarlier,
+  history,
+  scrollRef,
+  onScroll,
+  slowReading,
+  showTranscriptReading,
+  echo,
+  unsent,
+  onPutBack,
+  planOpen,
+  planPanelId,
+  planCard,
+  away,
   attempt,
   pendingInputs,
   undelivered,
@@ -185,26 +310,6 @@ export function ChatTranscript({
   activeQuestion,
   onJump,
 }: ChatTranscriptProps) {
-  const workflowLine = (run: WorkflowRun) => (
-    <WorkflowLine
-      key={run.id}
-      client={client}
-      run={run}
-      canCancelWorkflow={canCancelWorkflow}
-      onOpen={() =>
-        onOpenAgent?.({ runId: run.id, stepId: null, label: run.goal })
-      }
-      onOpenStep={(step) =>
-        onOpenAgent?.({
-          runId: run.id,
-          stepId: step.id,
-          label: workflowAgentLabel(step.id),
-        })
-      }
-      onChanged={onWorkflowChanged}
-    />
-  );
-
   return (
     <div
       className="chat-messages-wrap"
@@ -255,7 +360,7 @@ export function ChatTranscript({
         )}
         {/* The row keeps its place: a ring while the earlier page is read,
             with the status word for readers of the page. */}
-        {turns.length > 0 && earlier && (
+        {history.rows.length > 0 && earlier && (
           <div className="chat-earlier" role="status">
             {loadingEarlier && (
               <>
@@ -267,67 +372,11 @@ export function ChatTranscript({
             )}
           </div>
         )}
-        {placed.start.map(workflowLine)}
-        {designSlot.kind === "start" && designLine}
-        {rows.map(({ id: rowId, version, turn }, position) => {
-          const forks = versions.get(rowId);
-          const renderId = turn.renderId ?? turn.header.id;
-          return (
-            <Fragment key={renderId}>
-              {rowId === firstOff && (
-                <p className="chat-anchor-divider">
-                  <ConversationTreeIcon />
-                  {t(
-                    "From here on, the turns stay on their own path: the message being written will not have them in its context.",
-                  )}
-                </p>
-              )}
-              <LazyMount
-                id={rowId}
-                show={!lazy.hidden.has(rowId) || rowId === jumpId}
-                height={lazy.placeholder(rowId, version, 320)}
-                containerRef={scrollRef}
-                onMeasured={lazy.recordMeasured}
-                lazyRef={lazy.register(rowId)}
-              >
-                {/* An earlier settled turn offers its end as the place to
-                    continue from; a message may be rewritten where the
-                    entry it continued is known. */}
-                <ChatTurnView
-                  key={traceBranch}
-                  reading={away && !hidden}
-                  expandedSteps={expandedTraces?.get(renderId)}
-                  onExpandSteps={onExpandSteps}
-                  turn={turn}
-                  onContinue={
-                    canAnchor && turn.header.entry && turn.ordinal < count - 1
-                      ? onContinue
-                      : undefined
-                  }
-                  onEdit={
-                    canAnchor &&
-                    editHead(turn, rows[position - 1]?.turn) !== undefined
-                      ? onEdit
-                      : undefined
-                  }
-                  version={
-                    forks ? forks.findIndex((node) => node.id === rowId) + 1 : 0
-                  }
-                  versions={forks?.length ?? 0}
-                  onVersion={onVersion}
-                  off={offBranch(anchored, turn.ordinal)}
-                />
-              </LazyMount>
-              {/* Workflows that started in this turn. */}
-              {placed.after.get(rowId)?.map(workflowLine)}
-              {designSlot.kind === "after" &&
-                designSlot.turnId === rowId &&
-                designLine}
-            </Fragment>
-          );
-        })}
-        {placed.end.map(workflowLine)}
-        {designSlot.kind === "end" && designLine}
+        {history.start}
+        {history.startDesign}
+        {history.rows}
+        {history.end}
+        {history.endDesign}
         {unsent.map((waiting) => (
           <Fragment key={waiting.commandId}>
             {undeliveredRow({

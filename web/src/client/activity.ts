@@ -46,11 +46,15 @@ export function observeActivity(
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout>;
   let paused = false;
-  let value: ActivityDiscovery | undefined;
+  let latest: ActivityDiscovery | undefined;
   let announcedEpoch: string | undefined;
   let lastKey: string | undefined;
   const emit = (next: ActivityDiscovery | undefined, error: string) => {
-    const key = JSON.stringify([error, next ?? null]);
+    // Discovery and row observation times drive expiry, not the displayed state.
+    const key = JSON.stringify(
+      [error, next ?? null],
+      (field, value: unknown) => (field === "observedAt" ? undefined : value),
+    );
     if (key === lastKey) return;
     lastKey = key;
     publish(next, error);
@@ -67,20 +71,22 @@ export function observeActivity(
         throw new Error("stale");
       }
       announcedEpoch = undefined;
-      value = next;
-      emit(value, "");
+      // Even a silent poll refreshes the per-row clocks for later failures.
+      latest = next;
+      emit(next, "");
     } catch (error) {
       if (abort.signal.aborted) return;
       const code = error instanceof Error ? error.message : "unavailable";
       if (refusedAccess(code)) {
         abort.abort();
         invalidateEntry(code);
+        latest = undefined;
         lastKey = undefined;
         publish(undefined, code);
         return;
       }
-      value = value ? staleActivity(value, Date.now()) : undefined;
-      emit(value, code);
+      if (latest) latest = staleActivity(latest, Date.now());
+      emit(latest, code);
     } finally {
       if (!abort.signal.aborted) {
         if (pageHidden()) paused = true;

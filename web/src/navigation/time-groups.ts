@@ -11,18 +11,24 @@ export interface TimeGroup<T> {
 }
 const ORDER: readonly TimeGroupKey[] = ["today", "yesterday", "earlier"];
 
+function timeGroupClassifier(now: number): (time: number) => TimeGroupKey {
+  const day = new Date(now);
+  const today = day.setHours(0, 0, 0, 0);
+  // Calendar arithmetic, not 24 hours: a daylight-saving day is not that long.
+  const yesterday = day.setDate(day.getDate() - 1);
+  return (time) => {
+    if (time >= today) return "today";
+    return time >= yesterday ? "yesterday" : "earlier";
+  };
+}
+
 /** Which day a time (epoch milliseconds) belongs to. An unknown time (0) is
  * earlier, and one ahead of this browser's clock still counts as today. */
 export function timeGroupOf(
   time: number,
   now: number = Date.now(),
 ): TimeGroupKey {
-  const day = new Date(now);
-  day.setHours(0, 0, 0, 0);
-  if (time >= day.getTime()) return "today";
-  // Calendar arithmetic, not 24 hours: a daylight-saving day is not that long.
-  day.setDate(day.getDate() - 1);
-  return time >= day.getTime() ? "yesterday" : "earlier";
+  return timeGroupClassifier(now)(time);
 }
 
 export function groupByTime<T>(
@@ -30,14 +36,16 @@ export function groupByTime<T>(
   at: (item: T) => number,
   now: number = Date.now(),
 ): TimeGroup<T>[] {
-  const groups = new Map<TimeGroupKey, T[]>();
-  for (const item of items) {
-    const key = timeGroupOf(at(item), now);
-    groups.set(key, [...(groups.get(key) ?? []), item]);
-  }
+  const classify = timeGroupClassifier(now);
+  const groups: Record<TimeGroupKey, T[]> = {
+    today: [],
+    yesterday: [],
+    earlier: [],
+  };
+  for (const item of items) groups[classify(at(item))].push(item);
   return ORDER.flatMap((key) => {
-    const group = groups.get(key);
-    return group ? [{ key, items: group }] : [];
+    const group = groups[key];
+    return group.length ? [{ key, items: group }] : [];
   });
 }
 

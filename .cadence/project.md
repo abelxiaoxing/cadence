@@ -11,8 +11,8 @@
 - `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts`, `src/service/workflows/store.ts` -> `.cadence/knowledge/history-and-redaction.md` - retained facts
 - `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` - owner, queue
 - `src/worker-public.ts`, `src/worker-model.ts`, `src/service/contracts/` -> `.cadence/knowledge/resource-ceilings.md` - bounds
-- `web/src/components/workspace/`, `web/src/client/`, `web/src/rich/`, `web/src/i18n/` -> `.cadence/knowledge/browser-shell.md` - conversation UI
-- `web/src/app/`, `web/src/client/project-route.ts`, `web/src/client/use-conversation-history.ts`, `web/src/components/workspace/WorkspaceNotice.tsx` -> `.cadence/knowledge/browser-status-and-history.md` - status, history
+- `web/src/components/workspace/`, `web/src/client/`, `web/src/transcript/`, `web/src/rich/`, `web/src/i18n/` -> `.cadence/knowledge/browser-shell.md` - conversation UI
+- `web/src/app/`, `web/src/layout/`, `web/src/navigation/time-groups.ts`, `web/src/client/activity.ts`, `web/src/client/project-route.ts`, `web/src/client/use-conversation-history.ts`, `web/src/components/workspace/WorkspaceNotice.tsx` -> `.cadence/knowledge/browser-status-and-history.md` - status, history
 - `web/src/optical-tokens.css`, `web/src/styles.css`, `web/src/styles/`, `web/src/timeline/`, `test/web/theme.test.tsx` -> `.cadence/knowledge/web-theme-tokens.md` - CSS
 - `src/service/run-environment.ts`, `scripts/`, `test/no-fsync.mjs` -> `.cadence/knowledge/verification-and-builds.md` - verify, temp
 - `test/` -> `.cadence/knowledge/regression-owners.md` - coverage

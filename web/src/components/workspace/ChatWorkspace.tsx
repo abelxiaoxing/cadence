@@ -5,7 +5,7 @@
  * continues (the anchor) are separate. Choosing a branch, a version or a
  * question only reads; an anchor only changes what the next Send names. */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts";
 import { draftKey as selectDraftKey } from "../../client/conversation-send";
 import { cadenceInput } from "../../client/use-workbench";
@@ -18,8 +18,8 @@ import { OrdinarySendFeedback } from "./ChatWelcome";
 import "./conversation-entry.css";
 import { ChatComposerDock } from "./chat/ChatComposerDock";
 import { ChatHeader } from "./chat/ChatHeader";
-import { ChatTranscript } from "./chat/ChatTranscript";
-import { projectSend, type SendEcho, viewOwns } from "./chat/send-lifecycle";
+import { ChatTranscript, useTranscriptRows } from "./chat/ChatTranscript";
+import { projectSend, type SendEcho } from "./chat/send-lifecycle";
 import {
   type ChatActs,
   type ChatDiagnostics,
@@ -38,9 +38,9 @@ import { useChatDraft, useDraftEditing } from "./chat/use-chat-draft";
 import { useChatPresence, useChatReaders } from "./chat/use-chat-observation";
 import { useChatScroll } from "./chat/use-chat-scroll";
 import {
-  readerConfirms,
   useChatSend,
   useChatSendState,
+  useSendObservation,
 } from "./chat/use-chat-send";
 import { useChatWorkflow } from "./chat/use-chat-workflow";
 import { DesignCard, DesignLine } from "./DesignCard";
@@ -158,7 +158,6 @@ export function ChatWorkspace({
 
   const {
     conversation,
-    turns,
     observed,
     contextRead,
     context,
@@ -204,10 +203,12 @@ export function ChatWorkspace({
   const branch = conversation.pinned ? conversation.leaf : null;
   const onBranch = (echo: SendEcho) => echo.view === branch;
   const sent = sendState.lifecycle.echo;
-  const echo =
-    sent && onBranch(sent) && !viewOwns(sent.commandId, conversation)
-      ? sent
-      : null;
+  const { ownsEcho, matchedPending } = useSendObservation(
+    conversation,
+    sendState.pending,
+    sent,
+  );
+  const echo = sent && onBranch(sent) && !ownsEcho ? sent : null;
   const unsent = sendState.lifecycle.undelivered.filter(onBranch);
   const draftHidden = [echo, ...unsent].some(
     (standing) =>
@@ -372,7 +373,6 @@ export function ChatWorkspace({
     ].join(),
   });
 
-  const matchedPending = readerConfirms(sendState.pending, conversation);
   const {
     inFlight: sendInFlight,
     unresolved: unconfirmedCommandId,
@@ -463,7 +463,6 @@ export function ChatWorkspace({
     summary,
     conversation,
     replacedHeads: readers.replacedHeads,
-    rows: scrollState.rows,
     activeTurn: scrollState.activeTurn,
     setJump: scrollState.setJump,
     centerEntry: presence.centerEntry,
@@ -491,6 +490,7 @@ export function ChatWorkspace({
     displayedUnresolved: hidden ? "" : unconfirmedCommandId,
     canResume,
     matchedPending,
+    ownsEcho,
     canInterrupt,
     viewer,
     prepareForSend,
@@ -668,7 +668,10 @@ export function ChatWorkspace({
   );
   const [reviewDesign, setReviewDesign] = useState("");
   const designVersion = `${wf.activeDesign?.id}:${wf.activeDesign?.revision}`;
-  const openDesign = () => setReviewDesign(designVersion);
+  const openDesign = useCallback(
+    () => setReviewDesign(designVersion),
+    [designVersion],
+  );
   const designCard = wf.activeDesign && (
     <DesignCard
       key={wf.activeDesign.id}
@@ -700,9 +703,48 @@ export function ChatWorkspace({
       {wf.inlineProposal ? planCard : undefined}
     </DesignCard>
   );
-  const designLine = wf.activeDesign?.submitted ? (
-    <DesignLine draft={wf.activeDesign} active={!hidden} onOpen={openDesign} />
-  ) : undefined;
+  const designLine = useMemo(
+    () =>
+      wf.activeDesign?.submitted ? (
+        <DesignLine
+          draft={wf.activeDesign}
+          active={!hidden}
+          onOpen={openDesign}
+        />
+      ) : undefined,
+    [wf.activeDesign, hidden, openDesign],
+  );
+  const refreshWorkflow = workflow.refresh;
+  const onWorkflowChanged = useCallback(() => {
+    refreshWorkflow();
+    onChanged();
+  }, [refreshWorkflow, onChanged]);
+  const history = useTranscriptRows({
+    t,
+    client,
+    count: conversation.count,
+    rows: scrollState.rows,
+    lazy: scrollState.lazy,
+    scrollRef: scrollState.scroll,
+    placed: wf.placed,
+    canCancelWorkflow,
+    onOpenAgent,
+    onWorkflowChanged,
+    designSlot: wf.designSlot,
+    designLine,
+    versions: branching.versions,
+    firstOff: branching.firstOff,
+    jumpId: scrollState.jump?.id ?? null,
+    traceBranch: branching.traceBranch,
+    reading: scrollState.away && !hidden,
+    expandedTraces: branching.expandedTraces,
+    onExpandSteps: branching.rememberTrace,
+    canAnchor: branching.canAnchor,
+    onContinue: branching.continueFrom,
+    onEdit: branching.editFrom,
+    onVersion: branching.versionStep,
+    anchored: branching.anchored,
+  });
 
   const quietInitialRead =
     presence.waitingInitialRead &&
@@ -906,18 +948,13 @@ export function ChatWorkspace({
       <ChatTranscript
         t={t}
         tx={tx}
-        client={client}
-        hidden={hidden}
         observed={observed}
         available={available}
         activitySelected={activitySelected}
         summary={summary}
-        count={conversation.count}
         earlier={conversation.earlier}
         loadingEarlier={conversation.loadingEarlier}
-        turns={turns}
-        rows={scrollState.rows}
-        lazy={scrollState.lazy}
+        history={history}
         scrollRef={scrollState.scroll}
         onScroll={scrollState.handleScroll}
         slowReading={presence.slowReading}
@@ -928,27 +965,7 @@ export function ChatWorkspace({
         planOpen={wf.planOpen}
         planPanelId={wf.planPanelId}
         planCard={planCard}
-        placed={wf.placed}
-        canCancelWorkflow={canCancelWorkflow}
-        onOpenAgent={onOpenAgent}
-        onWorkflowChanged={() => {
-          workflow.refresh();
-          onChanged();
-        }}
-        designSlot={wf.designSlot}
-        designLine={designLine}
-        versions={branching.versions}
-        firstOff={branching.firstOff}
-        jumpId={scrollState.jump?.id ?? null}
-        traceBranch={branching.traceBranch}
         away={scrollState.away}
-        expandedTraces={branching.expandedTraces}
-        onExpandSteps={branching.rememberTrace}
-        canAnchor={branching.canAnchor}
-        onContinue={branching.continueFrom}
-        onEdit={branching.editFrom}
-        onVersion={branching.versionStep}
-        anchored={branching.anchored}
         attempt={conversation.attempt}
         pendingInputs={conversation.pending}
         undelivered={conversation.undelivered}

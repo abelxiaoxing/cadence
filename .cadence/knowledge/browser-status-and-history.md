@@ -22,6 +22,14 @@ Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplySta
 
 Anchors: `web/src/client/project-route.ts#restoreLoginReturn`, `web/src/client/project-route.ts#signInAgain`, `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `test/web/entry-recovery.test.tsx`
 
+### Activity expiry uses the last successful read, not the last render
+
+A change only to discovery or row `observedAt` refreshes the retained clocks without publishing to the workbench.
+Failures age rows from those clocks; changes to identity, freshness, completeness or error still publish.
+Access refusal clears retained activity and stops the subscription.
+
+Anchors: `web/src/client/activity.ts#observeActivity`, `web/src/client/activity.ts#staleActivity`, `test/web/activity-publication.test.tsx`
+
 ### The sidebar's conversation history appends older pages as a chain behind the polling first page
 
 `useConversationHistory` keeps each older page as `{ after, page }`, read behind the cursor the page before it ended with (the first page's `next` for the first of them).
@@ -47,3 +55,19 @@ The notice "No listed conversation matches; pages not loaded are not searched." 
 Only `ArchivedList` keeps an "Older conversations" button and a post-failure "Refresh".
 
 Anchors: `web/src/components/workspace/TaskSidebar.tsx#earlierExpanded`, `web/src/components/workspace/ConversationRow.tsx#ArchivedList`, `web/src/app/AppSidebar.tsx#chatHistoryControls`, `test/web/conversation-history.test.tsx`
+
+### History filtering groups by calendar day in one pass
+
+Compute local midnight boundaries once per filter pass, not per item or for the lifetime of the component.
+Append in source order to fresh group arrays; copying the growing group per item makes a same-day history quadratic.
+
+Anchors: `web/src/navigation/time-groups.ts#groupByTime`, `test/web/history-grouping-work.test.tsx`
+
+### Panel previews are not saved preferences
+
+During a desktop drag the shell previews the latest pointer position once per frame.
+Release flushes the final position even before a pending frame; cancellation discards the preview.
+Only a changed release, keyboard adjustment or reset commits width.
+Viewport constraints never overwrite a saved wider layout.
+
+Anchors: `web/src/layout/ResizeHandle.tsx#onPointerDown`, `web/src/layout/AppShell.tsx#previewLeft`, `web/src/layout/use-panel-layout.ts#preview`, `test/web/panel-drag-work.test.tsx`

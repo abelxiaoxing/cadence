@@ -475,7 +475,7 @@ export function viewOwns(
 
 export function readbacks(
   reads: Lifecycle["reads"],
-  view: ConversationView,
+  view: Pick<ConversationView, "turns" | "summary" | "attempt" | "error">,
   mode?: CadenceConversation,
 ): SendEvent[] {
   if (!reads.size) return [];

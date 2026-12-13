@@ -28,7 +28,6 @@ import { rememberBranch } from "../../../client/project-route";
 import type { useConversation } from "../../../client/use-conversation";
 import { describeError, useT } from "../../../i18n/locale";
 import type { BranchesView } from "../BranchesPanel";
-import { turnParts } from "../ChatSteps";
 import type { useSendAnchor } from "../use-send-anchor";
 import type { ChatActsRef, Target } from "./types";
 
@@ -40,7 +39,6 @@ export function useChatBranching({
   summary,
   conversation,
   replacedHeads,
-  rows,
   activeTurn,
   setJump,
   centerEntry,
@@ -66,7 +64,6 @@ export function useChatBranching({
   summary?: ChatSummary;
   conversation: ReturnType<typeof useConversation>;
   replacedHeads: RefObject<WeakSet<ChatSummary>>;
-  rows: readonly { id: string; turn: LoadedTurn }[];
   activeTurn: string | null;
   setJump(jump: { id: string } | null): void;
   centerEntry: boolean;
@@ -142,27 +139,33 @@ export function useChatBranching({
   );
   const { tree } = treeRead;
 
+  const nodes = tree?.nodes;
+  const truncated = tree?.truncated ?? false;
   const versions = useMemo(
-    () => messageVersions(tree ?? { nodes: [], truncated: false }),
-    [tree],
+    () => messageVersions({ nodes: nodes ?? [], truncated }),
+    [nodes, truncated],
   );
 
-  // The branch's user messages; a live turn's own is not on the listed branch
-  // until it settles, so it is added from the turn shown.
+  // The listed questions stay put while the latest reply streams. A live
+  // turn can supply its own question before it appears on the listed path.
+  const listed = useMemo(
+    () => branchQuestions(nodes ?? []).map(({ id, text }) => ({ id, text })),
+    [nodes],
+  );
+  const liveId = newestLive ? newest?.header.id : undefined;
+  const liveSteps = newestLive ? newest?.steps : undefined;
+  const liveText = useMemo(
+    () => liveSteps?.find((step) => step.role === "user")?.text ?? "",
+    [liveSteps],
+  );
   const questions = useMemo(() => {
-    const listed = branchQuestions(tree?.nodes ?? []).map((node) => ({
-      id: node.id,
-      text: node.text,
-    }));
     if (
-      !newest ||
-      !newestLive ||
-      listed.some((question) => question.id === newest.header.id)
+      liveId === undefined ||
+      listed.some((question) => question.id === liveId)
     )
       return listed;
-    const text = turnParts(newest.steps).user[0]?.step.text ?? "";
-    return [...listed, { id: newest.header.id, text: firstLine(text) }];
-  }, [tree, newest, newestLive]);
+    return [...listed, { id: liveId, text: firstLine(liveText) }];
+  }, [listed, liveId, liveText]);
 
   const [target, setTarget] = useState<Target | null>(null);
 
@@ -265,12 +268,35 @@ export function useChatBranching({
     [acts],
   );
 
-  // The target's turn is shown: act on it and scroll there. Until then the
-  // tree of the branch shown says where it is: on another branch, which is
-  // then shown, or at a turn of this one, which is then read.
-  useEffect(() => {
+  // Locate a pending jump only when its inputs change, even if the composer
+  // keeps updating while earlier turns are being read. The actions below still
+  // use the current render's draft, capabilities and branch controls.
+  const count = conversation.count;
+  const awaitingTurns = !observed || (!turns.length && count > 0);
+  const canLocate = treeRead.current && !awaitingTurns && !conversation.error;
+  const destination = useMemo(() => {
     if (!target) return;
     const shown = turns.find((turn) => turn.header.id === target.id);
+    if (shown) return { shown };
+    if (!canLocate) return;
+    const node = nodes?.find((other) => other.id === target.id);
+    if (node && !node.current && !target.switched) return { node };
+    const ordinal = questionOrdinal(
+      questions,
+      target.id,
+      turns,
+      count,
+      newestLive,
+    );
+    // Not in the tree read, or the turn in its place is another message.
+    if (ordinal === undefined || turns.some((turn) => turn.ordinal === ordinal))
+      return;
+    return { ordinal };
+  }, [target, turns, canLocate, nodes, questions, count, newestLive]);
+
+  useEffect(() => {
+    if (!target) return;
+    const shown = destination?.shown;
     if (shown) {
       setTarget(null);
       if (target.then === "edit") startEdit(shown);
@@ -284,26 +310,19 @@ export function useChatBranching({
     };
     // The conversation's own read error is already shown in the transcript.
     if (conversation.error) return setTarget(null);
-    if (!observed || (!turns.length && conversation.count > 0)) return;
+    if (awaitingTurns) return;
     if (!treeRead.current) {
       if (treeRead.error && !treeRead.loading)
         giveUp(describeError(t, treeRead.error));
       return;
     }
-    const node = tree?.nodes.find((other) => other.id === target.id);
-    if (node && !node.current && !target.switched) {
+    const node = destination?.node;
+    if (node) {
       chooseBranch(node.leaf === summary?.leaf ? null : node.leaf);
       return setTarget({ ...target, switched: true });
     }
-    const ordinal = questionOrdinal(
-      questions,
-      target.id,
-      turns,
-      conversation.count,
-      newestLive,
-    );
-    // Not in the tree read, or the turn in its place is another message.
-    if (ordinal === undefined || turns.some((turn) => turn.ordinal === ordinal))
+    const ordinal = destination?.ordinal;
+    if (ordinal === undefined)
       return giveUp(t("That message could not be found in this conversation."));
     conversation.showFrom(ordinal);
   });
@@ -353,19 +372,29 @@ export function useChatBranching({
 
   // The turns the message being composed will not have in its context. A
   // restored anchor dims nothing unless its own turn is on the branch shown.
-  const anchored =
-    anchor !== null &&
-    (turns.some((turn) => turn.header.id === anchor.turnId) ||
-      questions.some((question) => question.id === anchor.turnId))
-      ? anchor
-      : null;
-  const firstOff = anchored
-    ? rows.find(({ turn }) => offBranch(anchored, turn.ordinal))?.id
-    : undefined;
-  const activeQuestion =
-    activeTurn === null
-      ? questions.length - 1
-      : questions.findIndex((question) => question.id === activeTurn);
+  const anchored = useMemo(
+    () =>
+      anchor !== null &&
+      (turns.some((turn) => turn.header.id === anchor.turnId) ||
+        questions.some((question) => question.id === anchor.turnId))
+        ? anchor
+        : null,
+    [anchor, turns, questions],
+  );
+  const firstOff = useMemo(
+    () =>
+      anchored
+        ? turns.find((turn) => offBranch(anchored, turn.ordinal))?.header.id
+        : undefined,
+    [anchored, turns],
+  );
+  const activeQuestion = useMemo(
+    () =>
+      activeTurn === null
+        ? questions.length - 1
+        : questions.findIndex((question) => question.id === activeTurn),
+    [activeTurn, questions],
+  );
 
   return {
     expandedTraces,

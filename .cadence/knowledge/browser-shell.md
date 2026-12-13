@@ -19,6 +19,13 @@ Scroll behavior follows explicit user intent rather than yanking readers back to
 
 Anchors: `web/src/rich/stream-markdown.ts#segmentStream`, `web/src/client/conversation-reader.ts`, `test/web/chat-timeline.test.tsx`
 
+### Draft edits leave history alone
+
+Reuse `turns` only for identical objects in order; a row version hints at height, not content.
+Prepended rows register last: sample visibility and active question together in display order, but resolve jumps by current read ID.
+
+Anchors: `web/src/components/workspace/chat/ChatTranscript.tsx#useTranscriptRows`, `web/src/transcript/use-lazy-window.ts#sweep`, `test/web/chat-interaction-work.test.tsx`
+
 ### Sending and displaying a send are separate lifetimes
 
 A Send's own message stands in the transcript from its first frame with only a spinning reply slot; its text is tab-local, never stored, so a recovered Send never echoes.

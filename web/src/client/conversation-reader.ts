@@ -95,7 +95,8 @@ export function reconcileSteps(
     if (seen.has(id)) throw new ReadError("stale");
     seen.add(id);
     const old = known.get(id);
-    return old && JSON.stringify(old) === JSON.stringify(step) ? old : step;
+    if (!old || old === step) return step;
+    return JSON.stringify(old) === JSON.stringify(step) ? old : step;
   });
 }
 
@@ -273,12 +274,13 @@ export class ConversationReader {
     const meta = this.viewMeta(next);
     const prev = this.snapshot;
     if (
-      prev.observation === next.observation &&
-      this.snapshotMeta === meta &&
       prev.turns.length === next.turns.length &&
       prev.turns.every((turn, index) => turn === next.turns[index])
-    )
-      return;
+    ) {
+      if (prev.observation === next.observation && this.snapshotMeta === meta)
+        return;
+      next.turns = prev.turns;
+    }
     this.snapshot = next;
     this.snapshotMeta = meta;
     this.notify();
@@ -292,8 +294,9 @@ export class ConversationReader {
     for (; o >= (this.first ?? this.count); o--) {
       const turn = this.turns.get(o);
       if (!turn) break;
-      turns.unshift(turn);
+      turns.push(turn);
     }
+    turns.reverse();
     return {
       observation: this.observation,
       summary: this.summary,

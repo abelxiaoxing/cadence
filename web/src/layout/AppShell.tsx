@@ -47,6 +47,8 @@ const THEMES: Readonly<
   dark: [FiMoon, "Dark"],
 };
 
+type PanelLayout = ReturnType<typeof usePanelLayout>;
+
 export function AppShell({
   panels,
   navigation,
@@ -67,7 +69,7 @@ export function AppShell({
   content,
   overlay,
 }: {
-  panels: ReturnType<typeof usePanelLayout>;
+  panels: Omit<PanelLayout, "preview"> & { preview?: PanelLayout["preview"] };
   navigation: ReactNode;
   inspector: ReactNode;
   inspectorLabel?: string;
@@ -100,7 +102,15 @@ export function AppShell({
     current: t(themeName),
     next: t(THEMES[nextTheme(theme)][1]),
   });
-  const { mobile, overlay: drawer, closeDrawer } = panels;
+  // Keep drag frames local to the shell, not the app that owns preferences.
+  const [left, previewLeft] = useState<number>();
+  const [right, previewRight] = useState<number>();
+  const display =
+    panels.preview && (left !== undefined || right !== undefined)
+      ? panels.preview(left, right)
+      : panels;
+  const { mobile, overlay: drawer } = display;
+  const { closeDrawer } = panels;
   const layout = useRef<HTMLDivElement>(null);
   const moreMenu = useRef<HTMLDetailsElement>(null);
   const mobileFolderBox = useRef<HTMLDivElement>(null);
@@ -151,7 +161,7 @@ export function AppShell({
   const toggleLocale = () => setLocale(locale === "zh" ? "en" : "zh");
   const titleText = mobileTitle || "Cadence";
   return (
-    <div className={`app${panels.className}${mobile ? " is-mobile" : ""}`}>
+    <div className={`app${display.className}${mobile ? " is-mobile" : ""}`}>
       <header
         className={`topbar${mobile ? " mobile-topbar" : ""}`}
         inert={mobile && detailsOpen}
@@ -327,8 +337,8 @@ export function AppShell({
         className="layout"
         style={
           {
-            "--left-w": `${panels.left}px`,
-            "--right-w": `${panels.right}px`,
+            "--left-w": `${display.left}px`,
+            "--right-w": `${display.right}px`,
           } as CSSProperties
         }
       >
@@ -353,9 +363,14 @@ export function AppShell({
         </section>
         <ResizeHandle
           side="left"
-          width={panels.left}
-          maximum={panels.leftMaximum}
-          onResize={(width) => panels.resize("left", width)}
+          width={display.left}
+          maximum={display.leftMaximum}
+          disabled={mobile}
+          onPreview={panels.preview ? previewLeft : undefined}
+          onResize={(width) => {
+            previewLeft(undefined);
+            panels.resize("left", width);
+          }}
         />
         {/* `.main-content` is `display: contents`: the content keeps its place
             among the column's flex children whether or not an overlay covers it. */}
@@ -371,9 +386,14 @@ export function AppShell({
         </main>
         <ResizeHandle
           side="right"
-          width={panels.right}
-          maximum={panels.rightMaximum}
-          onResize={(width) => panels.resize("right", width)}
+          width={display.right}
+          maximum={display.rightMaximum}
+          disabled={mobile}
+          onPreview={panels.preview ? previewRight : undefined}
+          onResize={(width) => {
+            previewRight(undefined);
+            panels.resize("right", width);
+          }}
         />
         <section
           className={`panel-drawer drawer-right${drawer === "right" ? " open" : ""}`}

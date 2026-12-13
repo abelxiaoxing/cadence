@@ -98,7 +98,7 @@ export function useChatScroll({
     () =>
       turns.map((turn) => ({
         // Read/navigation coordinate, shared by LazyMount, measurements and
-        // jump pins. The Fragment below has a separate stable render identity.
+        // jump pins. ChatTranscript keys the Fragment by stable render identity.
         id: turn.header.id,
         role: "assistant",
         version: turn.steps.reduce(
@@ -108,14 +108,6 @@ export function useChatScroll({
         turn,
       })),
     [turns],
-  );
-
-  const lazy = useLazyWindow(
-    scroll,
-    rows,
-    jump?.id ?? null,
-    undefined,
-    keepEnd,
   );
 
   // Earlier turns load while the reader is near the top, on scroll and after
@@ -131,53 +123,6 @@ export function useChatScroll({
     void conversation.loadingEarlier;
     nearTop();
   }, [nearTop, turns.length, conversation.loadingEarlier]);
-
-  // The question the transcript is at: the last one at its end, else the
-  // turn that has reached the top of the view.
-  const tracking = useRef(0);
-  const trackActive = useCallback(() => {
-    if (tracking.current) return;
-    tracking.current = requestAnimationFrame(() => {
-      tracking.current = 0;
-      const el = scroll.current;
-      if (!el) return;
-      let at: string | null = null;
-      if (!stick.current) {
-        const line = el.getBoundingClientRect().top + 140;
-        for (const row of el.querySelectorAll<HTMLElement>("[data-lazy-id]")) {
-          if (at !== null && row.getBoundingClientRect().top > line) break;
-          at = row.dataset.lazyId ?? null;
-        }
-      }
-      setActiveTurn(at);
-    });
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (tracking.current) cancelAnimationFrame(tracking.current);
-    },
-    [],
-  );
-
-  // Scroll to the row jumped to once it is mounted at its real height.
-  useEffect(() => {
-    if (!jump) return;
-    const frame = requestAnimationFrame(() => {
-      const row = [
-        ...(scroll.current?.querySelectorAll<HTMLElement>("[data-lazy-id]") ??
-          []),
-      ].find((el) => el.dataset.lazyId === jump.id);
-      if (!row) return;
-      stick.current = false;
-      row.scrollIntoView({ block: "start" });
-      row.classList.remove("msg-flash");
-      void row.offsetWidth;
-      row.classList.add("msg-flash");
-      setActiveTurn(jump.id);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [jump]);
 
   // Inserted earlier turns must not move what is being read. Scroll anchoring
   // does this natively; without it the inserted height is skipped here.
@@ -226,6 +171,37 @@ export function useChatScroll({
     keepEnd,
   ]);
 
+  // Sample after any earlier-page compensation. While following, null lets
+  // the rail select the last question even as new turns arrive.
+  const lazy = useLazyWindow(scroll, rows, {
+    pinned: jump?.id,
+    onContentResize: keepEnd,
+    tracking: hidden
+      ? undefined
+      : {
+          offset: 140,
+          onSample: (id) => setActiveTurn(stick.current ? null : id),
+        },
+  });
+
+  // Pin first, then resolve the current node in the scroll frame: mounting
+  // the full row can replace the placeholder under the same read id.
+  const { getElement } = lazy;
+  useLayoutEffect(() => {
+    if (!jump) return;
+    const frame = requestAnimationFrame(() => {
+      const row = getElement(jump.id);
+      if (!row || !scroll.current) return;
+      stick.current = false;
+      row.scrollIntoView({ block: "start" });
+      row.classList.remove("msg-flash");
+      void row.offsetWidth;
+      row.classList.add("msg-flash");
+      setActiveTurn(jump.id);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jump, getElement]);
+
   // Animate from the editor's actual last position, not a guessed viewport
   // midpoint. Layout itself stays final (including the scroll/follow area).
   const dock = useRef<HTMLDivElement>(null);
@@ -266,13 +242,13 @@ export function useChatScroll({
       setAway(!stick.current);
       scheduleSweep();
       nearTop();
-      trackActive();
     }
-  }, [hidden, scheduleSweep, nearTop, trackActive]);
+  }, [hidden, scheduleSweep, nearTop]);
 
   const scrollToLatest = useCallback(() => {
     stick.current = true;
     keepEnd(true);
+    setActiveTurn(null);
     setAway(false);
   }, [keepEnd]);
 

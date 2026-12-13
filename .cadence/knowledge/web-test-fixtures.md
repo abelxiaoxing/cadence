@@ -16,6 +16,17 @@ The container is an `EventTarget` with `nodeType`, `tagName` and a bare `EventTa
 
 Anchors: `test/web/file-manager.test.tsx#headlessRoot`, `test/web/file-manager.test.tsx#layerHarness`, `test/web/workspace-layout.test.tsx#centreOf`
 
+### Count interaction work on a mounted host, not elapsed test time
+
+The chat fixture mounts React with controlled geometry and animation frames.
+Its inspection helpers bypass the transcript query counter; projection probes are armed before mount and reset after layout settles.
+For keyboard input, dispatch `focusin` and `focusout` around the edit.
+A repeated plain Enter is the positive control for composing Enter.
+The host does not insert clipboard text: set the selection and dispatch `input`, then check the rendered value and stored draft.
+These tests measure work and behavior, not browser latency or frame rate.
+
+Anchors: `test/web/chat-interaction-work.test.tsx#workspace`, `test/web/chat-interaction-work.test.tsx#projections`, `web/src/components/workspace/ChatComposer.tsx#onKeyDown`
+
 ### A headless Web test stubs `window` and `document`, with one URL under both `location` names
 
 react-dom's commit and `root.unmount()` need a `window` stub (`location`, `HTMLIFrameElement`), and a `LocaleProvider` needs `document` (`documentElement`, `title`) for the effect that writes `document.title`; `project-route.ts` reads the bare `location` global as well as `window.location`, so one URL stub must sit under both names, carrying the `reload` spy a refused sign-in calls.
