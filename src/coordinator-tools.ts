@@ -459,7 +459,7 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     // transport, never the tool channel.
     if (
       typeof reply?.kind === "string" &&
-      ["auth", "input", "input-cancel"].includes(reply.kind)
+      ["auth", "input", "input-part", "input-cancel"].includes(reply.kind)
     )
       return;
     if (

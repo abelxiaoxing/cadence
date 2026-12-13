@@ -14,6 +14,7 @@ import {
   IDLE_MS,
   LIVE_MS,
 } from "../../web/src/client/conversation-reader";
+import { messageDigest } from "../../web/src/client/conversation-send";
 import { ChatTurnView } from "../../web/src/components/workspace/ChatTurnView";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { PNG } from "../helpers/images.ts";
@@ -147,6 +148,63 @@ const kinds = (reads: WorkbenchRead[]) =>
   reads.map((r) =>
     r.kind === "conversation-turn" ? `turn ${r.ordinal}/${r.before}` : r.kind,
   );
+
+it("restores a verified undelivered body across parts, never a partial message", async () => {
+  const text = "x".repeat(65535) + "🙂\nrest";
+  const textRef = await messageDigest(text);
+  const o = owner([]);
+  const commandId = crypto.randomUUID();
+  o.extra.undelivered = [
+    {
+      commandId,
+      status: "failed",
+      notice: "",
+      text: text.slice(0, 1024),
+      textRef,
+    },
+  ];
+  let corrupt = true;
+  const offsets: number[] = [];
+  const reader = new ConversationReader(
+    {
+      workbenchRead: async (request) => {
+        if (request.kind !== "conversation-text")
+          return o.client.workbenchRead(request);
+        expect(request.commandId).toBe(commandId);
+        expect(request.sha256).toBe(textRef.sha256);
+        offsets.push(request.offset);
+        return {
+          kind: "ok",
+          value: decodeWorkbenchResult({
+            kind: request.kind,
+            data:
+              request.offset === 0
+                ? text.slice(0, 65535)
+                : corrupt
+                  ? "changed"
+                  : text.slice(65535),
+            next: request.offset === 0 ? 65535 : null,
+          }),
+        };
+      },
+    },
+    id,
+    () => {},
+  );
+  try {
+    reader.setActive(true);
+    await vi.waitFor(() => expect(reader.view().error).toBe("stale"));
+    expect(reader.view().undelivered).toEqual([]);
+    corrupt = false;
+    reader.refresh();
+    await vi.waitFor(() =>
+      expect(reader.view().undelivered[0]?.text).toBe(text),
+    );
+    expect(offsets).toEqual([0, 65535, 0, 65535]);
+  } finally {
+    reader.close();
+  }
+});
 
 it("shows the newest turns first, reads a settled turn once and loads earlier ones on request", async () => {
   vi.useFakeTimers();

@@ -15,6 +15,7 @@ import {
   restoreModelPlan,
   sendCommand,
   sendFailureMessage,
+  uploadMessage,
   withSendModel,
 } from "../../web/src/client/conversation-send";
 import { transport } from "./fixtures";
@@ -75,10 +76,60 @@ it("ordinary Send stays ordinary, exit-ordinary binds exitRevision and model, an
   expect(() =>
     sendCommand(captureSend({ ...base, intent: "enter" })),
   ).toThrow();
+  const long = "字".repeat(1 << 20);
+  expect(captureSend({ ...base, intent: "ordinary", text: long }).text).toBe(
+    long,
+  );
   expect(() =>
-    captureSend({ ...base, intent: "ordinary", text: "字".repeat(16384) }),
-  ).toThrow();
+    captureSend({ ...base, intent: "message", text: `${long}🙂` }),
+  ).toThrow("oversize");
 });
+it("one maximum-length Cadence input uses bounded frames and never continues a departed view", async () => {
+  const text = "🙂".repeat(1 << 20);
+  const intent = captureSend({
+    id: randomUUID(),
+    head: null,
+    text,
+    revision: 7,
+    intent: "message",
+  });
+  const command = sendCommand(intent, model);
+  if (command.kind !== "cadence-send") throw Error("send");
+  let seen = 0;
+  const send = vi.fn(
+    async (c: Parameters<ServiceClient["workbenchCommand"]>[0]) => {
+      if (c.kind !== "text-upload") throw Error("dispatch");
+      expect(c.offset).toBe(seen);
+      expect(c.data).toBe(text.slice(seen, seen + c.data.length));
+      expect(Buffer.byteLength(JSON.stringify(c))).toBeLessThan(1024 * 1024);
+      seen += c.data.length;
+      return {
+        kind: "ok" as const,
+        value: { kind: c.kind, offset: seen, commandId: c.commandId },
+      };
+    },
+  );
+  const staged = await uploadMessage(
+    { workbenchCommand: send },
+    command,
+    () => true,
+  );
+  expect(staged).toMatchObject({
+    kind: "cadence-send",
+    text: "",
+    revision: 7,
+    commandId: command.commandId,
+    textRef: { bytes: 4 << 20 },
+  });
+  expect(seen).toBe(text.length);
+  seen = 0;
+  send.mockClear();
+  await expect(
+    uploadMessage({ workbenchCommand: send }, command, () => seen === 0),
+  ).rejects.toThrow("stale");
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it("draft lookup keeps existing namespaces and never copies, clears or resurrects an intentionally empty draft", () => {
   const values = new Map<string, string>();
   const writes = vi.fn();

@@ -1,8 +1,13 @@
 import { IMAGE_LIMITS, IMAGE_TYPES } from "../../image-content.ts";
 import {
+  decodeMessageRef,
   decodeModelRetry,
   knowledgeFields,
+  MAX_USER_INPUT_TEXT_CHARS,
+  MESSAGE_PART_UNITS,
+  type MessageRef,
   type ModelRetry,
+  messageText,
 } from "../../worker-public.ts";
 /** Finite, authenticated workbench API. Ordinary chat is not task admission. */
 import {
@@ -328,6 +333,13 @@ export type WorkbenchRead =
       part: number;
     }
   | { kind: "conversation-tree"; id: string; leaf: string | null }
+  | {
+      kind: "conversation-text";
+      id: string;
+      commandId: string;
+      sha256: string;
+      offset: number;
+    }
   | { kind: "files"; path: string; location?: ConversationLocation }
   | { kind: "file"; path: string; location?: ConversationLocation }
   | {
@@ -345,8 +357,8 @@ export type WorkbenchRead =
 export const FILE_PART_BYTES = 192 * 1024;
 /** The largest file a download reads; a larger one is refused as oversize. */
 export const FILE_DOWNLOAD_BYTES = 64 * 1024 * 1024;
-/** Maximum UTF-8 bytes of one explicit conversation Send. */
-export const CONVERSATION_SEND_BYTES = 16 * 1024;
+/** The synthetic design-card submission has its own stable preview format. */
+export const DESIGN_MESSAGE_BYTES = 16 * 1024;
 /** Code points of a conversation name: as many as a listed title shows. */
 export const CONVERSATION_NAME_CHARS = 100;
 /** Messages one running reply takes besides its own, withdrawn ones included;
@@ -356,14 +368,24 @@ export const RUN_INPUTS = 32;
 export const WAITING_INPUTS = 8;
 /** Encoded bytes of a waiting message's text a conversation read states. */
 export const PENDING_TEXT_BYTES = 256;
-/** Encoded bytes of an undelivered message's text a conversation read states:
- * a whole message unless most of it needs escaping. */
-export const UNDELIVERED_TEXT_BYTES = 2 * CONVERSATION_SEND_BYTES;
+/** Encoded preview budget per undelivered message; longer text is read in parts. */
+export const UNDELIVERED_TEXT_BYTES = 32 * 1024;
+export type MessageCommand = Extract<
+  WorkbenchCommand,
+  { kind: "send" | "cadence-send" | "conversation-input" }
+>;
 export type ImageSend = Extract<
   WorkbenchCommand,
   { kind: "send" | "cadence-send" }
 >;
 export type WorkbenchCommand =
+  | {
+      kind: "text-upload";
+      commandId: string;
+      send: MessageCommand;
+      offset: number;
+      data: string;
+    }
   | {
       kind: "image-upload";
       commandId: string;
@@ -403,6 +425,7 @@ export type WorkbenchCommand =
       conversationId: string;
       head: string | null;
       text: string;
+      textRef?: MessageRef;
       images?: string[];
       model: ChoiceVersion;
       revision: number;
@@ -477,6 +500,7 @@ export type WorkbenchCommand =
       conversationId: string;
       head: string | null;
       text: string;
+      textRef?: MessageRef;
       images?: string[];
       model: ChoiceVersion;
       /** Atomically exit Cadence mode when admitting this ordinary message. */
@@ -495,6 +519,7 @@ export type WorkbenchCommand =
       epoch: string;
       mode: "steer" | "queue";
       text: string;
+      textRef?: MessageRef;
     }
   | {
       /** Withdraws a `conversation-input` that still waits: `inputId` is its
@@ -666,6 +691,7 @@ export interface ChatCache {
  * or a message sent into a reply that ended before delivering it. */
 export interface ChatAttempt {
   commandId: string;
+  textRef?: MessageRef;
   text: string;
   status: ChatStatus;
   notice: string;
@@ -701,7 +727,7 @@ export const STEP_READ = 24;
 export function clipText(value: string, bytes: number): string {
   const size = (s: string) =>
     new TextEncoder().encode(JSON.stringify(s)).length;
-  if (size(value) <= bytes) return value;
+  if (value.length <= bytes && size(value) <= bytes) return value;
   let low = 0,
     high = Math.min(value.length, bytes);
   while (low < high) {
@@ -786,6 +812,8 @@ export interface FileEntry {
   directory: boolean;
 }
 export type WorkbenchResult =
+  | { kind: "text-upload"; commandId: string; offset: number }
+  | { kind: "conversation-text"; data: string; next: number | null }
   | { kind: "image-upload"; commandId: string; imageId: string; offset: number }
   | {
       kind: "conversation-image";
@@ -946,6 +974,16 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
       const o = closed(v, ["kind", "location"]);
       return { kind, location: decodeConversationLocation(o.location) };
     }
+    case "conversation-text": {
+      const o = closed(v, ["kind", "id", "commandId", "sha256", "offset"]);
+      return {
+        kind,
+        id: decodeSessionId(o.id),
+        commandId: decodeId(o.commandId),
+        sha256: decodeHash(o.sha256),
+        offset: integer(o.offset, 0, 2 * MAX_USER_INPUT_TEXT_CHARS - 1),
+      };
+    }
     case "conversation-turn": {
       const o = closed(v, ["kind", "id", "leaf", "ordinal", "before"]);
       return {
@@ -1104,6 +1142,18 @@ function decodeConversationName(v: unknown): string {
     throw new ContractError("oversize");
   return name;
 }
+function messageFields(o: Record<string, unknown>, nonempty = false) {
+  if (!Object.hasOwn(o, "textRef"))
+    return { text: messageText(o.text, nonempty) };
+  if (o.text !== "") throw new ContractError("invalid");
+  return { text: "", textRef: decodeMessageRef(o.textRef) };
+}
+function partData(value: unknown) {
+  const data = text(value, 3 * MESSAGE_PART_UNITS);
+  if (!data.length || data.length > MESSAGE_PART_UNITS)
+    throw new ContractError("invalid");
+  return data;
+}
 export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
   const kind = Object.getOwnPropertyDescriptor(v ?? {}, "kind")?.value;
   if (kind === "conversation-model") {
@@ -1214,6 +1264,33 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       revision: integer(o.revision, 0),
     };
   }
+  if (kind === "text-upload") {
+    const o = closed(v, ["kind", "commandId", "send", "offset", "data"]);
+    const nested = Object.getOwnPropertyDescriptor(o.send ?? {}, "kind")?.value;
+    if (
+      nested !== "send" &&
+      nested !== "cadence-send" &&
+      nested !== "conversation-input"
+    )
+      throw new ContractError("invalid");
+    const send = decodeWorkbenchCommand(o.send);
+    if (
+      (send.kind !== "send" &&
+        send.kind !== "cadence-send" &&
+        send.kind !== "conversation-input") ||
+      !send.textRef ||
+      (send.kind !== "conversation-input" && send.images) ||
+      (send.kind === "cadence-send" && send.intent === "exit")
+    )
+      throw new ContractError("invalid");
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      send,
+      offset: integer(o.offset, 0, 2 * MAX_USER_INPUT_TEXT_CHARS - 1),
+      data: partData(o.data),
+    };
+  }
   if (kind === "image-upload") {
     const o = closed(v, [
       "kind",
@@ -1256,6 +1333,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       "conversationId",
       "head",
       "text",
+      ...(Object.hasOwn(v ?? {}, "textRef") ? ["textRef"] : []),
       ...(Object.hasOwn(v ?? {}, "images") ? ["images"] : []),
       "model",
       "revision",
@@ -1266,7 +1344,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       commandId: decodeId(o.commandId),
       conversationId: decodeSessionId(o.conversationId),
       head: nullable(o.head, decodeEntryId),
-      text: text(o.text, CONVERSATION_SEND_BYTES),
+      ...messageFields(o),
       ...(o.images === undefined
         ? {}
         : { images: list(o.images, Number.MAX_SAFE_INTEGER, decodeId) }),
@@ -1360,6 +1438,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       "conversationId",
       "head",
       "text",
+      ...(Object.hasOwn(v ?? {}, "textRef") ? ["textRef"] : []),
       ...(Object.hasOwn(v ?? {}, "images") ? ["images"] : []),
       "model",
       ...(Object.hasOwn(v ?? {}, "exitRevision") ? ["exitRevision"] : []),
@@ -1369,7 +1448,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       commandId: decodeId(o.commandId),
       conversationId: decodeSessionId(o.conversationId),
       head: nullable(o.head, decodeEntryId),
-      text: text(o.text, CONVERSATION_SEND_BYTES),
+      ...messageFields(o),
       ...(o.images === undefined
         ? {}
         : { images: list(o.images, Number.MAX_SAFE_INTEGER, decodeId) }),
@@ -1391,7 +1470,11 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       "turnId",
       "epoch",
       ...(kind === "conversation-input"
-        ? ["mode", "text"]
+        ? [
+            "mode",
+            "text",
+            ...(Object.hasOwn(v ?? {}, "textRef") ? ["textRef"] : []),
+          ]
         : kind === "conversation-input-cancel"
           ? ["inputId"]
           : []),
@@ -1407,7 +1490,7 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
         kind,
         ...run,
         mode: oneOf(o.mode, ["steer", "queue"]),
-        text: text(o.text, CONVERSATION_SEND_BYTES, true),
+        ...messageFields(o, true),
       };
     return kind === "interrupt"
       ? { kind, ...run }
@@ -1711,10 +1794,19 @@ export function decodeChatSummary(v: unknown): ChatSummary {
   };
 }
 function decodeChatAttempt(v: unknown): ChatAttempt {
-  const o = closed(v, ["commandId", "text", "status", "notice"]);
+  const o = closed(v, [
+    "commandId",
+    "text",
+    "status",
+    "notice",
+    ...(Object.hasOwn(v ?? {}, "textRef") ? ["textRef"] : []),
+  ]);
   return {
     commandId: decodeId(o.commandId),
-    text: text(o.text, 16 * 1024),
+    ...(o.textRef === undefined
+      ? {}
+      : { textRef: decodeMessageRef(o.textRef) }),
+    text: text(o.text, UNDELIVERED_TEXT_BYTES),
     status: oneOf(o.status, CHAT_STATUSES),
     notice: text(o.notice, 1024),
   };
@@ -1757,6 +1849,24 @@ function decodeChatTreeNode(v: unknown): ChatTreeNode {
 export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
   canonicalJson(v, 512 * 1024);
   const k = Object.getOwnPropertyDescriptor(v ?? {}, "kind")?.value;
+  if (k === "text-upload") {
+    const o = closed(v, ["kind", "commandId", "offset"]);
+    return {
+      kind: k,
+      commandId: decodeId(o.commandId),
+      offset: integer(o.offset, 1, 2 * MAX_USER_INPUT_TEXT_CHARS),
+    };
+  }
+  if (k === "conversation-text") {
+    const o = closed(v, ["kind", "data", "next"]);
+    return {
+      kind: k,
+      data: partData(o.data),
+      next: nullable(o.next, (n) =>
+        integer(n, 1, 2 * MAX_USER_INPUT_TEXT_CHARS),
+      ),
+    };
+  }
   if (k === "image-upload") {
     const o = closed(v, ["kind", "commandId", "imageId", "offset"]);
     return {

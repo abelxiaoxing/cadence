@@ -43,6 +43,7 @@ import { createWorkerDispatcher } from "./worker-dispatcher.ts";
 import {
   type ConversationInputChannel,
   conversationInputs,
+  verifiedMessage,
 } from "./worker-inputs.ts";
 import {
   decodeWorkerRuntime,
@@ -335,8 +336,8 @@ try {
           "agentDir",
           ...(typeof rawConversation === "object" &&
           rawConversation !== null &&
-          Object.hasOwn(rawConversation, "images")
-            ? ["images"]
+          Object.hasOwn(rawConversation, "payload")
+            ? ["payload"]
             : []),
           ...(typeof rawConversation === "object" &&
           rawConversation !== null &&
@@ -936,23 +937,26 @@ try {
         .digest("hex"),
     },
   });
-  await activeCapture.context(publicRequest, activeSession.systemPrompt);
   stage = "prompt";
   let images: ImageContent[] | undefined;
-  if (Boolean(publicRequest.imageCount) !== Boolean(conversation?.images))
-    throw new Error("Missing image channel");
-  if (conversation?.images !== undefined) {
-    const descriptor = closed(conversation.images, ["bytes", "sha256"]);
+  let body = prompt;
+  if (
+    Boolean(publicRequest.imageCount || publicRequest.promptRef) !==
+    Boolean(conversation?.payload)
+  )
+    throw new Error("Missing conversation payload");
+  if (conversation?.payload !== undefined) {
+    const descriptor = closed(conversation.payload, ["bytes", "sha256"]);
     if (
       typeof descriptor.bytes !== "number" ||
       !Number.isSafeInteger(descriptor.bytes) ||
       descriptor.bytes < 1 ||
       typeof descriptor.sha256 !== "string" ||
       !/^[a-f0-9]{64}$/.test(descriptor.sha256) ||
-      !model.input?.includes("image")
+      (publicRequest.imageCount && !model.input?.includes("image"))
     )
-      throw new Error("Invalid image context");
-    const imageChunks: Buffer[] = [];
+      throw new Error("Invalid conversation payload");
+    const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of createReadStream(null as unknown as PathLike, {
       fd: 3,
@@ -960,21 +964,25 @@ try {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += buffer.length;
       if (size > descriptor.bytes)
-        throw new Error("Image payload exceeds bound");
-      imageChunks.push(buffer);
+        throw new Error("Conversation payload exceeds bound");
+      chunks.push(buffer);
     }
-    const imageBytes = Buffer.concat(imageChunks);
+    const payload = Buffer.concat(chunks);
     if (
       size !== descriptor.bytes ||
-      createHash("sha256").update(imageBytes).digest("hex") !==
-        descriptor.sha256
+      createHash("sha256").update(payload).digest("hex") !== descriptor.sha256
     )
-      throw new Error("Incomplete image payload");
-    const parsedImages: unknown = JSON.parse(imageBytes.toString("utf8"));
+      throw new Error("Incomplete conversation payload");
+    const { text, images: parsedImages } = closed(
+      JSON.parse(payload.toString("utf8")),
+      ["text", "images"],
+    );
+    if (publicRequest.promptRef)
+      body = verifiedMessage(text, publicRequest.promptRef);
+    else if (text !== null) throw new Error("Unexpected message payload");
     if (
       !Array.isArray(parsedImages) ||
-      !parsedImages.length ||
-      parsedImages.length !== publicRequest.imageCount
+      parsedImages.length !== (publicRequest.imageCount ?? 0)
     )
       throw new Error("Invalid images");
     const validatedImages: ImageContent[] = [];
@@ -994,8 +1002,12 @@ try {
         mimeType: entry.mimeType,
       });
     }
-    images = validatedImages;
+    if (validatedImages.length) images = validatedImages;
   }
+  await activeCapture.context(
+    { ...publicRequest, prompt: body },
+    activeSession.systemPrompt,
+  );
   const suppliedPrompt = [
     ...(conversation ? [] : [publicRequest.context]),
     ...(!conversation && kind !== "code"
@@ -1007,7 +1019,7 @@ try {
       (input) =>
         `Dependency ${input.assignmentId} (recorded input):\n${input.text}`,
     ),
-    prompt,
+    body,
   ]
     .filter(Boolean)
     .join("\n\n");

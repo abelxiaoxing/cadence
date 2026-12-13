@@ -26,11 +26,13 @@ import {
   FiImage,
   FiList,
   FiSquare,
+  FiX,
 } from "react-icons/fi";
 import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import { messageCharacters } from "../../../../src/worker-public.ts";
 import { useWorkbench } from "../../client/use-workbench";
 import {
   applyMention,
@@ -40,6 +42,13 @@ import {
   mentionReadable,
 } from "../../composer/at-mention";
 import { caretVisualLineFlags } from "../../composer/caret-visual-line";
+import {
+  editPastes,
+  expandRange,
+  FOLD_AFTER,
+  foldPaste,
+  type PasteDraft,
+} from "../../composer/pasted-text";
 import {
   HISTORY_IDLE,
   loadPromptHistory,
@@ -186,6 +195,17 @@ export function ChatComposer({
   const form = useRef<HTMLFormElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const listId = useId();
+  const [projection, setProjection] = useState<PasteDraft>();
+  const folded = projection?.full === draft ? projection : undefined;
+  const value = folded?.value ?? draft;
+  const [expanded, setExpanded] = useState<string>();
+  const commit = (
+    next: PasteDraft,
+    origin: Parameters<typeof onDraft>[1] = "edit",
+  ) => {
+    setProjection(next.pastes.length ? next : undefined);
+    onDraft(next.full, origin);
+  };
 
   // ---- Height: grows with the text unless a manual height was set. ----
   const [manual, setManual] = useState<number | null>(() => {
@@ -199,7 +219,7 @@ export function ChatComposer({
   // The form's width (text wraps differently) and the window's height (cap).
   const [frame, setFrame] = useState("");
   useLayoutEffect(() => {
-    void draft;
+    void value;
     void frame;
     const ta = inputRef.current;
     if (!ta) return;
@@ -217,7 +237,7 @@ export function ChatComposer({
     ta.style.height = `${next}px`;
     ta.style.overflowY = natural > next ? "auto" : "hidden";
     setHeight(next);
-  }, [draft, manual, frame, inputRef]);
+  }, [value, manual, frame, inputRef]);
   const resized = useRef(onResized);
   resized.current = onResized;
   useEffect(() => {
@@ -270,13 +290,13 @@ export function ChatComposer({
   const caretTo = useRef<number | null>(null);
   const [caret, setCaret] = useState(-1);
   useLayoutEffect(() => {
-    void draft;
+    void value;
     const ta = inputRef.current;
     if (!ta || caretTo.current === null) return;
     ta.setSelectionRange(caretTo.current, caretTo.current);
     setCaret(caretTo.current);
     caretTo.current = null;
-  }, [draft, inputRef]);
+  }, [value, inputRef]);
   const show = (text: string, origin: "history" | "restore") => {
     recalled.current = text;
     caretTo.current = text.length;
@@ -292,8 +312,8 @@ export function ChatComposer({
   const [typed, setTyped] = useState<string | null>(null);
   const { location } = files;
   const token =
-    location && focused && !locked && typed === draft
-      ? matchAtToken(draft, caret)
+    location && focused && !locked && typed === value
+      ? matchAtToken(value, caret)
       : null;
   const query = mentionQuery(token?.query ?? "");
   const open =
@@ -322,10 +342,11 @@ export function ChatComposer({
   }, [rowId]);
   const accept = (entry: FileEntry) => {
     if (!token) return;
-    const next = applyMention(draft, token, caret, entry);
+    const next = applyMention(value, token, caret, entry);
     caretTo.current = next.cursor;
     setTyped(next.text);
-    onDraft(next.text);
+    if (folded) commit(editPastes(folded, next.text, next.cursor));
+    else onDraft(next.text);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -503,6 +524,72 @@ export function ChatComposer({
           ))}
         </div>
       )}
+      {folded && (
+        <div className="composer-pastes">
+          {folded.pastes.map((p) => {
+            const label = t("Pasted text {index} · {count} characters", {
+              index: p.label,
+              count: messageCharacters(p.body),
+            });
+            return (
+              <div key={p.label}>
+                <button
+                  type="button"
+                  className="ghost"
+                  aria-expanded={expanded === p.label}
+                  onClick={() =>
+                    setExpanded(expanded === p.label ? undefined : p.label)
+                  }
+                >
+                  {label}
+                </button>
+                <button
+                  type="button"
+                  className="ghost icon"
+                  aria-label={t("Remove pasted text {index}", {
+                    index: p.label,
+                  })}
+                  disabled={locked}
+                  onClick={() => {
+                    setExpanded(undefined);
+                    caretTo.current = p.at;
+                    commit(
+                      editPastes(
+                        folded,
+                        value.slice(0, p.at) + value.slice(p.at + 1),
+                        p.at,
+                      ),
+                    );
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <FiX aria-hidden="true" />
+                </button>
+                {expanded === p.label && (
+                  <textarea
+                    aria-label={label}
+                    readOnly={locked}
+                    rows={6}
+                    value={p.body}
+                    onInput={(event) => {
+                      const pastes = folded.pastes.map((item) =>
+                        item === p
+                          ? { ...item, body: event.currentTarget.value }
+                          : item,
+                      );
+                      commit({
+                        value,
+                        pastes,
+                        full: expandRange(value, pastes),
+                      });
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {status && (
         <p className="composer-status" role="status">
           {status}
@@ -581,7 +668,7 @@ export function ChatComposer({
         aria-autocomplete={location ? "list" : undefined}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={open ? rowId : undefined}
-        value={draft}
+        value={value}
         placeholder={t("Message")}
         rows={1}
         onInput={(event) => {
@@ -595,10 +682,17 @@ export function ChatComposer({
             inputType?.startsWith("insert") && data?.trim() === value.trim();
           setCaret(selectionStart);
           setTyped(restored ? null : value);
-          onDraft(
-            value,
-            restored ? "native-history" : replaced ? "replace" : "edit",
-          );
+          const origin = restored
+            ? "native-history"
+            : replaced
+              ? "replace"
+              : "edit";
+          if (folded && !replaced)
+            commit(editPastes(folded, value, selectionStart), origin);
+          else {
+            setProjection(undefined);
+            onDraft(value, origin);
+          }
         }}
         onSelect={(event) => {
           const { selectionStart, selectionEnd } = event.currentTarget;
@@ -606,13 +700,54 @@ export function ChatComposer({
         }}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
+        onCopy={(event) => {
+          if (!folded) return;
+          const { selectionStart, selectionEnd } = event.currentTarget;
+          if (selectionStart === selectionEnd) return;
+          event.clipboardData.setData(
+            "text/plain",
+            expandRange(value, folded.pastes, selectionStart, selectionEnd),
+          );
+          event.preventDefault();
+        }}
+        onCut={(event) => {
+          if (!folded || locked) return;
+          const { selectionStart: start, selectionEnd: end } =
+            event.currentTarget;
+          if (start === end) return;
+          event.clipboardData.setData(
+            "text/plain",
+            expandRange(value, folded.pastes, start, end),
+          );
+          event.preventDefault();
+          caretTo.current = start;
+          commit(
+            editPastes(folded, value.slice(0, start) + value.slice(end), start),
+          );
+        }}
         onPaste={(event) => {
+          if (locked) return;
           const pasted = Array.from(event.clipboardData.files).filter((f) =>
             f.type.startsWith("image/"),
           );
-          if (!pasted.length) return;
+          if (pasted.length) {
+            event.preventDefault();
+            onAddImages(pasted);
+            return;
+          }
+          const body = event.clipboardData
+            .getData?.("text/plain")
+            ?.replace(/\r\n?/g, "\n");
+          if (!body || messageCharacters(body) <= FOLD_AFTER) return;
+          const { selectionStart: start, selectionEnd: end } =
+            event.currentTarget;
+          const next = foldPaste(value, folded?.pastes ?? [], start, end, body);
+          if (!next) return;
           event.preventDefault();
-          onAddImages(pasted);
+          setExpanded(undefined);
+          setTyped(null);
+          caretTo.current = start + 1;
+          commit(next);
         }}
         onKeyDown={onKeyDown}
       />

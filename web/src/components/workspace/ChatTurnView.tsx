@@ -429,6 +429,16 @@ export const ChatTurnView = memo(function ChatTurnView({
             ` ${t("The provider said: {reason}", { reason: header.retry.reason })}`}
         </p>
       )}
+      {header.status === "failed" &&
+        /context_length_exceeded|maximum context length|context (?:window|length) (?:has been )?exceeded|exceeds? (?:the )?(?:model['’]s )?context window|prompt is too long/i.test(
+          header.notice,
+        ) && (
+          <p className="inspector-note chat-turn-notice">
+            {t(
+              "This request exceeds the model's context window. Shorten the message, start a new conversation or choose a model with a larger context.",
+            )}
+          </p>
+        )}
       {notice.length > 0 && (
         <p className="inspector-note chat-turn-notice">
           {notice.map((line) => tx(line)).join("\n")}

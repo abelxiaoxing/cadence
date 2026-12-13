@@ -190,6 +190,54 @@ export function utf8Bytes(v: string): number {
   return new TextEncoder().encode(v).length;
 }
 
+/** One logical user input, not a control frame or an agent assignment. Count
+ * Unicode scalars, including whitespace; UTF-8 storage needs at most four each. */
+export const MAX_USER_INPUT_TEXT_CHARS = 1 << 20;
+export const MESSAGE_BYTES = 4 * MAX_USER_INPUT_TEXT_CHARS;
+export function messageCharacters(value: string): number {
+  let count = 0;
+  for (const _ of value) count++;
+  return count;
+}
+export function messageText(value: unknown, nonempty = false): string {
+  const s = text(value, MESSAGE_BYTES, nonempty);
+  if (
+    s.length > MAX_USER_INPUT_TEXT_CHARS &&
+    messageCharacters(s) > MAX_USER_INPUT_TEXT_CHARS
+  )
+    throw new ContractError("oversize");
+  return s;
+}
+export interface MessageRef {
+  bytes: number;
+  sha256: string;
+}
+export function decodeMessageRef(value: unknown): MessageRef {
+  const o = closed(value, ["bytes", "sha256"]);
+  return {
+    bytes: integer(o.bytes, 1, MESSAGE_BYTES),
+    sha256: decodeHash(o.sha256),
+  };
+}
+/** The inline threshold bounds JSON escaping in metadata and worker envelopes.
+ * This is a routing decision, never a refusal. */
+export function separateMessage(value: string): boolean {
+  return value.length > 16384 || utf8Bytes(JSON.stringify(value)) > 16384;
+}
+/** UTF-16 offsets allow slicing without re-encoding every preceding part.
+ * Even six-byte JSON escapes fit one page. Never split a surrogate pair. */
+export const MESSAGE_PART_UNITS = 64 * 1024;
+export function messagePart(
+  value: string,
+  offset: number,
+  units = MESSAGE_PART_UNITS,
+): string {
+  let end = Math.min(offset + units, value.length);
+  if (end < value.length && /[\uD800-\uDBFF]/.test(value.charAt(end - 1)))
+    end--;
+  return value.slice(offset, end);
+}
+
 export function integer(
   v: unknown,
   min = 0,
@@ -1341,7 +1389,8 @@ export interface WorkerPublicRequest {
   context: string;
   instructions: string;
   prompt: string;
-  /** Image bytes travel only on the private conversation pipe. */
+  /** Large prompts and image bytes travel only on the private conversation pipe. */
+  promptRef?: MessageRef;
   imageCount?: number;
   handoff: DependencyHandoff;
 }
@@ -1362,6 +1411,7 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     "instructions",
     "prompt",
     ...(hasOwnKey(v, "imageCount") ? ["imageCount"] : []),
+    ...(hasOwnKey(v, "promptRef") ? ["promptRef"] : []),
     ...(hasOwnKey(v, "changes") ? ["changes"] : []),
     ...(hasOwnKey(v, "writeFiles") ? ["writeFiles"] : []),
     "handoff",
@@ -1378,12 +1428,20 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     role: role(o.role),
     context: text(o.context, 32768),
     instructions: text(o.instructions, LIMITS.instructionsBytes, true),
-    prompt: text(o.prompt, 32768, o.imageCount === undefined),
+    prompt: text(
+      o.prompt,
+      o.promptRef === undefined ? 32768 : 0,
+      o.imageCount === undefined && o.promptRef === undefined,
+    ),
+    ...(o.promptRef === undefined
+      ? {}
+      : { promptRef: decodeMessageRef(o.promptRef) }),
     ...(o.imageCount === undefined
       ? {}
       : { imageCount: integer(o.imageCount, 1) }),
     handoff: decodeHandoff(o.handoff),
   };
+  if (result.promptRef && result.assignmentId !== "conversation") invalid();
   if (result.handoff.inputs.some((i) => i.assignmentId !== result.assignmentId))
     invalid();
   if (o.writeFiles !== undefined) {

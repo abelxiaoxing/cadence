@@ -18,6 +18,8 @@ import type {
 } from "../../../src/service/contracts/workbench.ts";
 import { STEP_READ } from "../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../src/service-client.ts";
+import { MESSAGE_PART_UNITS } from "../../../src/worker-public.ts";
+import { messageDigest } from "./conversation-send";
 import { readImage } from "./images";
 import { onPageVisible, pageHidden } from "./visibility";
 
@@ -401,6 +403,16 @@ export class ConversationReader {
         ),
       ),
     );
+    for (const item of [head.attempt, ...(head.undelivered ?? [])]) {
+      if (!item?.textRef) continue;
+      const prior = [this.attempt, ...this.undelivered].find(
+        (p) =>
+          p?.commandId === item.commandId &&
+          p?.textRef?.sha256 === item.textRef?.sha256,
+      );
+      if (signal.aborted) return;
+      item.text = prior?.text ?? (await this.readAttempt(item, signal));
+    }
     if (signal.aborted) return;
     if (reset) this.forget();
     this.leaf = head.leaf;
@@ -420,6 +432,40 @@ export class ConversationReader {
     this.first = Math.min(first, this.first ?? first);
     this.opening = null;
     for (const turn of loaded) this.turns.set(turn.ordinal, turn);
+  }
+  private async readAttempt(item: ChatAttempt, signal: AbortSignal) {
+    if (!item.textRef) return item.text;
+    const { sha256, bytes } = item.textRef;
+    let text = "";
+    for (;;) {
+      const part = await this.read(
+        {
+          kind: "conversation-text",
+          id: this.id,
+          commandId: item.commandId,
+          sha256,
+          offset: text.length,
+        },
+        signal,
+      );
+      if (part.kind !== "conversation-text") throw new ReadError("invalid");
+      text += part.data;
+      if (part.next === null) break;
+      if (
+        part.next !== text.length ||
+        text.length >= bytes ||
+        part.data.length < MESSAGE_PART_UNITS - 1
+      )
+        throw new ReadError("invalid");
+    }
+    const digest = await messageDigest(text);
+    if (
+      digest.bytes !== bytes ||
+      digest.sha256 !== sha256 ||
+      !text.startsWith(item.text)
+    )
+      throw new ReadError("stale");
+    return text;
   }
   private async load(
     ordinal: number,

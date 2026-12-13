@@ -36,9 +36,11 @@ import {
   decodeStopCause,
   decodeWorkerPublicRequest,
   LIMITS,
+  messagePart,
   type NativeSettlement,
   type RecordingLink,
   type StopCause,
+  separateMessage,
   thinkingLevels,
   type WorkerCompletion,
   type WorkerPublicRequest,
@@ -71,6 +73,30 @@ export interface WorkerRequest {
 export type WorkerInput =
   | { kind: "input"; id: string; mode: "steer" | "queue"; text: string }
   | { kind: "input-cancel"; id: string };
+/** FIFO private IPC; only the final descriptor delivers a single logical input. */
+export function* inputFrames(message: WorkerInput) {
+  if (message.kind === "input" && separateMessage(message.text)) {
+    const { text, id } = message;
+    let offset = 0;
+    while (offset < text.length) {
+      const data = messagePart(
+        text,
+        offset,
+        Math.floor((LIMITS.workerRequestBytes - 256) / 6),
+      );
+      yield { kind: "input-part", id, offset, data };
+      offset += data.length;
+    }
+    yield {
+      ...message,
+      text: "",
+      ref: {
+        bytes: Buffer.byteLength(text),
+        sha256: createHash("sha256").update(text).digest("hex"),
+      },
+    };
+  } else yield message;
+}
 export interface WorkerInputs {
   /** Called once with the sender, which returns false when the worker can no
    * longer receive. The caller sends nothing before the worker is ready: an
@@ -97,7 +123,7 @@ export interface ProcessSpec {
   signal: AbortSignal;
   input?: string;
   /** Private fd 3 payload, never part of the bounded public stdin envelope. */
-  imageInput?: string;
+  conversationPayload?: string;
   env?: NodeJS.ProcessEnv;
   windowsVerbatimArguments?: boolean;
   /** Service lease ownership, rechecked for EVERY TERM/KILL, including recorder failure. */
@@ -228,11 +254,11 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         spec.input === undefined ? "ignore" : "pipe",
         "pipe",
         "pipe",
-        // Image bytes use fd 3; owner IPC (auth, coordinator calls and
+        // Large text and images use fd 3; owner IPC (auth, coordinator calls and
         // messages for a running reply) retains fd 4.
-        ...(spec.imageInput !== undefined || ipc
+        ...(spec.conversationPayload !== undefined || ipc
           ? [
-              spec.imageInput !== undefined
+              spec.conversationPayload !== undefined
                 ? ("pipe" as const)
                 : ("ignore" as const),
             ]
@@ -271,7 +297,7 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
     let ready = false;
     let capture: CaptureState | undefined;
     let inputDelivered = spec.input === undefined;
-    let imagesDelivered = spec.imageInput === undefined;
+    let payloadDelivered = spec.conversationPayload === undefined;
     let stdin: NativeSettlement["stdin"] =
       spec.input === undefined ? "not-required" : "failed";
     const stdoutDecoder = new StringDecoder("utf8");
@@ -316,7 +342,7 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
           final === undefined ||
           pending.length ||
           (spec.input !== undefined && stdin !== "delivered") ||
-          !imagesDelivered) &&
+          !payloadDelivered) &&
         outcome === "completed"
       )
         outcome = "failed";
@@ -657,15 +683,9 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         }
       });
       inputs.open((message) => {
-        if (
-          settled ||
-          stopping ||
-          !child.connected ||
-          Buffer.byteLength(JSON.stringify(message)) > LIMITS.workerRequestBytes
-        )
-          return false;
+        if (settled || stopping || !child.connected) return false;
         try {
-          child.send(message, () => {});
+          for (const frame of inputFrames(message)) child.send(frame, () => {});
           return true;
         } catch {
           return false;
@@ -961,18 +981,18 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         );
       else close();
     });
-    if (spec.imageInput !== undefined) {
+    if (spec.conversationPayload !== undefined) {
       const pipe = child.stdio[3] as Writable;
       pipe.on("error", () => {
         stdin = "failed";
         stop("failed");
       });
       pipe.once("finish", () => {
-        imagesDelivered = true;
+        payloadDelivered = true;
         if (inputDelivered) stdin = "delivered";
       });
       try {
-        pipe.end(spec.imageInput);
+        pipe.end(spec.conversationPayload);
       } catch {
         stdin = "failed";
         stop("failed");
@@ -985,7 +1005,7 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
       });
       child.stdin.once("finish", () => {
         inputDelivered = true;
-        if (imagesDelivered) stdin = "delivered";
+        if (payloadDelivered) stdin = "delivered";
       });
       try {
         child.stdin.end(spec.input);
@@ -1119,7 +1139,7 @@ function launchEncoded(
     | "onAuth"
     | "onRouteCheck"
     | "inputs"
-    | "imageInput"
+    | "conversationPayload"
     | "secrets"
   > = {},
   temporaryDirectory?: string,
@@ -1324,21 +1344,28 @@ export function launchConversation(
     onNative(native: NativeSettlement): void;
     onFrame(frame: CaptureFrame, secrets: readonly string[]): void;
     images?: InputImage[];
+    body?: string;
     ownerSecrets(): readonly string[];
     onCoordinator?: ProcessSpec["onCoordinator"];
     inputs?: WorkerInputs;
   },
 ): Promise<RunResult> {
   let encoded: ReturnType<typeof encodeEnvelope> | undefined;
-  const imageInput = options.images?.length
-    ? JSON.stringify(options.images)
-    : undefined;
-  const imageDescriptor =
-    imageInput === undefined
+  const conversationPayload =
+    options.images?.length || options.body
+      ? JSON.stringify({
+          text: options.body ?? null,
+          images: options.images ?? [],
+        })
+      : undefined;
+  const descriptor =
+    conversationPayload === undefined
       ? undefined
       : {
-          bytes: Buffer.byteLength(imageInput),
-          sha256: createHash("sha256").update(imageInput).digest("hex"),
+          bytes: Buffer.byteLength(conversationPayload),
+          sha256: createHash("sha256")
+            .update(conversationPayload)
+            .digest("hex"),
         };
   return prepared.consume(
     (material) => {
@@ -1352,7 +1379,7 @@ export function launchConversation(
         investigation: encoded.investigation,
         conversation: {
           ...conversation,
-          ...(imageDescriptor ? { images: imageDescriptor } : {}),
+          ...(descriptor ? { payload: descriptor } : {}),
         },
       });
       return encoded.input;
@@ -1368,7 +1395,7 @@ export function launchConversation(
         onNative: options.onNative,
         onCoordinator: options.onCoordinator,
         inputs: options.inputs,
-        imageInput,
+        conversationPayload,
         onFrame: (frame) => options.onFrame(frame, secrets),
       });
     },

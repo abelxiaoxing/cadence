@@ -21,6 +21,8 @@ Anchors: `web/src/rich/stream-markdown.ts#segmentStream`, `web/src/client/conver
 
 ### Draft edits leave history alone
 
+Folded pastes are display spans only: storage, approval and Send see the expanded text.
+
 Reuse `turns` only for identical objects in order; a row version hints at height, not content.
 Prepended rows register last: sample visibility and active question together in display order, but resolve jumps by current read ID.
 

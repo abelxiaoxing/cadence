@@ -685,6 +685,48 @@ it("twenty independent draft edits leave ten and five hundred loaded chat projec
   ]);
 });
 
+it("long pastes fold at the caret, preserve typed labels, expand, copy, remove and restore as plain text", () => {
+  const f = workspace(10);
+  try {
+    f.draw();
+    const field = f.textarea();
+    f.edit("①ab", "insertText", 2);
+    const paste = (text: string) =>
+      f.fire(field, "paste", {
+        clipboardData: { files: [], getData: () => text },
+      });
+    expect(paste("🙂".repeat(1000)).defaultPrevented).toBe(false);
+    const a = "🙂".repeat(1001),
+      b = "文".repeat(6000);
+    expect(paste(a).defaultPrevented).toBe(true);
+    expect(field.value).toBe("①a②b");
+    field.setSelectionRange(3, 3);
+    expect(paste(b).defaultPrevented).toBe(true);
+    expect(field.value).toBe("①a②③b");
+    const controls = f.container.one(".composer-pastes").all("button");
+    f.fire(controls[0], "click");
+    const opened = f.container.one(".composer-pastes").one("textarea");
+    expect(opened.value).toBe(a);
+    opened.value = "modified";
+    f.fire(opened, "input", { inputType: "insertText", data: "modified" });
+    const setData = vi.fn();
+    field.setSelectionRange(1, 4);
+    f.fire(field, "copy", { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", `amodified${b}`);
+    f.fire(controls[1], "click");
+    expect(field.value).toBe("①a③b");
+    field.value = "①a③b!";
+    field.setSelectionRange(5, 5);
+    f.fire(field, "input", { inputType: "insertText", data: "!" });
+    f.clear();
+    f.draw();
+    expect(f.textarea().value).toBe(`①a${b}b!`);
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
 it("chat composition Enter and plain text paste preserve immediate editing and draft restoration", () => {
   const f = workspace(10);
   try {

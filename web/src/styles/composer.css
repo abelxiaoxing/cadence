@@ -835,6 +835,26 @@
   background: var(--text-secondary);
 }
 
+.composer-pastes {
+  max-height: min(32vh, 280px);
+  overflow: auto;
+  padding: 8px 12px 0;
+}
+.composer-pastes > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--workspace-prose-fg);
+}
+.composer-pastes textarea {
+  border: 1px solid var(--workspace-meta-fg);
+  border-radius: 8px;
+}
+.composer-pastes textarea:focus {
+  border-color: var(--focus);
+}
+
 /* Image drafts and lazy, authenticated session images share a bounded layout. */
 .chat-images {
   display: flex;

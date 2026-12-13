@@ -30,7 +30,7 @@ import {
 import type { ChoiceVersion } from "./contracts/models.ts";
 import {
   type CadenceConversation,
-  CONVERSATION_SEND_BYTES,
+  DESIGN_MESSAGE_BYTES,
   type DesignSubmission,
   decodeCadenceConversation,
   decodeSessionId,
@@ -719,7 +719,7 @@ export class ConversationWorkflow {
         c.intent === "design" &&
         (design.submitted ||
           submitted.answers.length !== design.answers.length ||
-          c.text !== designMessage(submitted, CONVERSATION_SEND_BYTES))
+          c.text !== designMessage(submitted, DESIGN_MESSAGE_BYTES))
       )
         throw new ContractError("stale");
       design = submitted;

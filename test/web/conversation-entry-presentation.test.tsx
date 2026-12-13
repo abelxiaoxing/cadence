@@ -11,7 +11,7 @@ import {
 } from "../../src/service/contracts/design.ts";
 import {
   type ChatSummary,
-  CONVERSATION_SEND_BYTES,
+  DESIGN_MESSAGE_BYTES,
 } from "../../src/service/contracts/workbench.ts";
 import type { WorkflowProposal } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
@@ -482,6 +482,90 @@ const imageReason =
 /** What nothing delivered waits as: its reason, then the way back. */
 const undeliveredRow = (text: string, status: "failed" | "unknown") =>
   `<article class="chat-attempt chat-undelivered"><p class="chat-attempt-text">${text}</p><p class="inspector-note"><span class="ep-state ${status}">${status}</span> ${status === "failed" ? "Not delivered." : ""}</p>`;
+
+it("long text stages before images and one dispatch, without repeating the body on image chunks", async () => {
+  const w = workspace(
+    transport({
+      workbenchCommand: async (cmd) => ({
+        kind: "ok",
+        value:
+          cmd.kind === "text-upload"
+            ? {
+                kind: cmd.kind,
+                commandId: cmd.commandId,
+                offset: cmd.offset + cmd.data.length,
+              }
+            : cmd.kind === "image-upload"
+              ? {
+                  kind: cmd.kind,
+                  commandId: cmd.commandId,
+                  imageId: cmd.imageId,
+                  offset: cmd.offset + cmd.data.length,
+                }
+              : { kind: "accepted", commandId: cmd.commandId },
+      }),
+    }),
+  );
+  const input = w.draw().input;
+  const text = "字".repeat(65535) + "🙂final";
+  input.onDraft(text);
+  input.onAddImages([
+    new File([pngBytes()], "test.png", { type: "image/png" }),
+  ]);
+  w.draw().input.onSend();
+  await vi.waitFor(() => expect(w.command).toHaveBeenCalledTimes(4));
+  const commands = w.command.mock.calls.map(([c]) => c);
+  expect(commands.map((c) => c.kind)).toEqual([
+    "text-upload",
+    "text-upload",
+    "image-upload",
+    "send",
+  ]);
+  const [first, second, image, send] = commands;
+  if (
+    first.kind !== "text-upload" ||
+    second.kind !== "text-upload" ||
+    image.kind !== "image-upload" ||
+    send.kind !== "send"
+  )
+    throw Error("unexpected command");
+  expect(first.data + second.data).toBe(text);
+  expect(first.send).toEqual(image.send);
+  expect(send).toMatchObject({
+    ...first.send,
+    text: "",
+    images: [image.imageId],
+  });
+  expect(JSON.stringify(send)).not.toContain("字");
+});
+
+it("too many Unicode characters fail before upload; a lost upload never dispatches a Send", async () => {
+  const w = workspace(
+    transport({
+      workbenchCommand: async () => {
+        throw Error("lost");
+      },
+    }),
+  );
+  const text = "字".repeat(1048577);
+  w.draw().input.onDraft(text);
+  w.draw().input.onSend();
+  expect(currentToasts().at(-1)?.text).toContain(
+    "1048577 characters, maximum 1048576",
+  );
+  expect(w.draw().input.draft).toBe(text);
+  expect(w.command).not.toHaveBeenCalled();
+  w.draw().input.onDraft(text.slice(0, 70000));
+  w.draw().input.onSend();
+  await vi.waitFor(() =>
+    expect(currentToasts().at(-1)?.text).toContain("Message upload failed"),
+  );
+  expect(w.command.mock.calls.map(([c]) => c.kind)).toEqual(["text-upload"]);
+  expect(w.draw().html).toContain(">Put back in the message box</button>");
+  f.putBack?.();
+  expect(w.draw().input.draft).toBe(text.slice(0, 70000));
+  expect(w.command).toHaveBeenCalledOnce();
+});
 
 it.each([
   "accepted",
@@ -1128,7 +1212,7 @@ it.each([
     const image = new File([pngBytes()], "draft.png", { type: "image/png" });
     const message = designMessage(
       reviseDesign(design, design.answers, true),
-      CONVERSATION_SEND_BYTES,
+      DESIGN_MESSAGE_BYTES,
     );
     const text = wording === "identical" ? message : "unsent draft";
     const initial = w.draw().input;

@@ -4,8 +4,28 @@
  * and becomes the next prompt once the reply has ended normally. Nothing here
  * outlives the worker, and a message is identified by the order Pi was given
  * it in, never by its text. */
-import { closed, decodeId, LIMITS } from "./worker-public.ts";
+import { createHash } from "node:crypto";
+import {
+  closed,
+  decodeId,
+  decodeMessageRef,
+  LIMITS,
+  MAX_USER_INPUT_TEXT_CHARS,
+  messageText,
+  text,
+} from "./worker-public.ts";
 import { own } from "./worker-redaction.ts";
+
+export function verifiedMessage(body: unknown, descriptor: unknown) {
+  const ref = decodeMessageRef(descriptor);
+  const value = messageText(body);
+  if (
+    Buffer.byteLength(value) !== ref.bytes ||
+    createHash("sha256").update(value).digest("hex") !== ref.sha256
+  )
+    throw new Error("Invalid message payload");
+  return value;
+}
 
 export interface ConversationInputEntry {
   id: string;
@@ -101,14 +121,32 @@ export function conversationInputs(
         },
       );
   };
+  let partial: { id: string; text: string } | undefined;
   const receive = (message: unknown) => {
     // Credential and coordinator replies share this channel.
     const kind =
       message && typeof message === "object"
         ? (message as { kind?: unknown }).kind
         : undefined;
-    if (kind !== "input" && kind !== "input-cancel") return;
+    if (kind !== "input" && kind !== "input-cancel" && kind !== "input-part")
+      return;
     try {
+      if (kind === "input-part") {
+        const row = closed(message, ["kind", "id", "offset", "data"]);
+        const id = decodeId(row.id);
+        const data = text(row.data, LIMITS.workerRequestBytes);
+        partial ??= { id, text: "" };
+        if (
+          !data.length ||
+          known.has(id) ||
+          partial.id !== id ||
+          partial.text.length !== row.offset ||
+          partial.text.length + data.length > 2 * MAX_USER_INPUT_TEXT_CHARS
+        )
+          throw new Error("Invalid input part");
+        partial.text += data;
+        return;
+      }
       if (kind === "input-cancel") {
         const id = decodeId(closed(message, ["kind", "id"]).id);
         const at = waiting.findIndex((input) => input.id === id);
@@ -116,17 +154,27 @@ export function conversationInputs(
         channel.send({ kind, id, removed: at >= 0 }, () => {});
         return;
       }
-      const row = closed(message, ["kind", "id", "mode", "text"]);
+      const row = closed(message, [
+        "kind",
+        "id",
+        "mode",
+        "text",
+        ...(partial ? ["ref"] : []),
+      ]);
       const id = decodeId(row.id);
-      if (
-        (row.mode !== "steer" && row.mode !== "queue") ||
-        typeof row.text !== "string" ||
-        !row.text.trim() ||
-        Buffer.byteLength(row.text) > LIMITS.workerRequestBytes ||
-        known.has(id)
-      )
+      if ((row.mode !== "steer" && row.mode !== "queue") || known.has(id))
         throw new Error("Invalid input");
-      const input: ConversationInputEntry = { id, text: row.text };
+      let body = text(row.text, LIMITS.workerRequestBytes);
+      if (partial) {
+        body = verifiedMessage(partial.text, row.ref);
+        if (row.text !== "" || partial.id !== id)
+          throw new Error("Invalid input identity");
+        partial = undefined;
+      }
+      const input: ConversationInputEntry = {
+        id,
+        text: messageText(body, true),
+      };
       known.add(input.id);
       // The reply is ending or has failed: the owner records it undelivered.
       if (!open) return;

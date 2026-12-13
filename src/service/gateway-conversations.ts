@@ -41,6 +41,7 @@ function retainedRead(request: WorkbenchRead): boolean {
     "conversation-turn",
     "conversation-step",
     "conversation-image",
+    "conversation-text",
     "cadence-conversation",
     "conversation-context",
     "conversation-tree",
@@ -203,6 +204,9 @@ export class GatewayConversations {
           request.ordinal,
           request.before,
         );
+        break;
+      case "conversation-text":
+        result = view.records.textPart(request);
         break;
       case "conversation-image":
         result = view.records.image(request);

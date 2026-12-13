@@ -15,7 +15,6 @@ import { ContractError, LIMITS } from "../src/service/contracts/core.ts";
 import {
   type ChatTurn,
   CONVERSATION_NAME_CHARS,
-  CONVERSATION_SEND_BYTES,
   decodeChatItem,
   decodeChatSummary,
   decodeChatTurn,
@@ -29,7 +28,10 @@ import {
 } from "../src/service/contracts/workbench.ts";
 import { TurnCapture } from "../src/service/turn-capture.ts";
 import { WorkbenchFiles } from "../src/service/workbench-files.ts";
-import type { CaptureFrame } from "../src/worker-public.ts";
+import {
+  type CaptureFrame,
+  MAX_USER_INPUT_TEXT_CHARS,
+} from "../src/worker-public.ts";
 import {
   httpFixture,
   request,
@@ -779,14 +781,14 @@ it("a message for a running reply and its withdrawal are closed commands that na
   expect(
     decodeWorkbenchCommand({
       ...input,
-      text: "x".repeat(CONVERSATION_SEND_BYTES),
+      text: "🙂".repeat(MAX_USER_INPUT_TEXT_CHARS),
     }),
   ).toMatchObject({ kind: "conversation-input" });
   for (const refused of [
     { ...input, mode: "followUp" },
     { ...input, text: "" },
     { ...input, text: " \n" },
-    { ...input, text: "x".repeat(CONVERSATION_SEND_BYTES + 1) },
+    { ...input, text: "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1) },
     { ...input, turnId: "latest" },
     { ...input, head: null },
     { ...input, images: [randomUUID()] },

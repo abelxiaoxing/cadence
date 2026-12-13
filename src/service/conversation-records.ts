@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
+import { MESSAGE_BYTES, messagePart, messageText } from "../worker-public.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import {
   ContractError,
@@ -38,6 +39,7 @@ import {
   WAITING_INPUTS,
   type WorkbenchResult,
 } from "./contracts/workbench.ts";
+import { textReference } from "./conversation-text.ts";
 import type {
   Accepted,
   CommandState,
@@ -343,6 +345,84 @@ export class ConversationRecords {
   accepted(commandId: string): Accepted | undefined {
     const value = this.read(this.path(commandId, "accepted.json"));
     return value === undefined ? undefined : decodeAccepted(value);
+  }
+  /** Cache one verified projection across consecutive part reads. Any change
+   * in the body identity or the redaction inputs retires it. */
+  private lastBody?: {
+    key: string;
+    secrets: readonly string[];
+    text: string;
+    sha256: string;
+  };
+  private body(accepted: Accepted, secrets: readonly string[]) {
+    const { commandId, text, textRef } = accepted.command;
+    if (!textRef) {
+      const value = sanitizeText(text, secrets);
+      return { text: value, sha256: textReference(value).sha256 };
+    }
+    const path = this.path(commandId, "message.txt");
+    const key = `${commandId}:${textRef.sha256}:${textRef.bytes}:${observedFile(path)}`;
+    const hit = this.lastBody;
+    if (
+      hit?.key === key &&
+      hit.secrets.length === secrets.length &&
+      secrets.every((s, i) => s === hit.secrets[i])
+    )
+      return hit;
+    const file = this.files.read(path, MESSAGE_BYTES);
+    if (
+      !file ||
+      file.identity !== textRef.sha256 ||
+      file.bytes.length !== textRef.bytes
+    )
+      throw new ContractError("corrupt-selected");
+    const value = sanitizeText(
+      messageText(file.bytes.toString("utf8")),
+      secrets,
+    );
+    this.lastBody = {
+      key,
+      secrets: [...secrets],
+      text: value,
+      sha256: textReference(value).sha256,
+    };
+    return this.lastBody;
+  }
+  private attemptText(accepted: Accepted, secrets: readonly string[]) {
+    const { text, sha256 } = this.body(accepted, secrets);
+    const preview = clipText(text, UNDELIVERED_TEXT_BYTES);
+    return preview === text
+      ? { text }
+      : { text: preview, textRef: { bytes: Buffer.byteLength(text), sha256 } };
+  }
+  textPart(
+    request: Extract<WorkbenchRead, { kind: "conversation-text" }>,
+  ): WorkbenchResult {
+    const { commandId, id, offset, sha256 } = request;
+    const accepted = this.accepted(commandId);
+    if (
+      !accepted ||
+      accepted.session !== id ||
+      accepted.command.commandId !== commandId ||
+      this.active.has(commandId) ||
+      this.inputs.has(commandId) ||
+      this.state(commandId).user !== null
+    )
+      throw new ContractError("stale");
+    const body = this.body(accepted, this.readSecrets());
+    if (
+      sha256 !== body.sha256 ||
+      offset >= body.text.length ||
+      /[\uDC00-\uDFFF]/.test(body.text.charAt(offset))
+    )
+      throw new ContractError("stale");
+    const data = messagePart(body.text, offset);
+    const next = offset + data.length;
+    return {
+      kind: request.kind,
+      data,
+      next: next === body.text.length ? null : next,
+    };
   }
   state(commandId: string): CommandState {
     const live = this.active.get(commandId) ?? this.inputs.get(commandId);
@@ -1089,10 +1169,7 @@ export class ConversationRecords {
           : [
               {
                 commandId,
-                text: clipText(
-                  sanitizeText(accepted.command.text, redaction),
-                  UNDELIVERED_TEXT_BYTES,
-                ),
+                ...this.attemptText(accepted, redaction),
                 status: state.status,
                 notice: sanitizeText(state.notice, redaction),
               },
@@ -1125,7 +1202,7 @@ export class ConversationRecords {
     const redaction = secrets ?? this.readSecrets();
     return {
       commandId,
-      text: sanitizeText(accepted.command.text, redaction),
+      ...this.attemptText(accepted, redaction),
       status: state.status,
       notice: sanitizeText(state.notice, redaction),
     };
@@ -1481,6 +1558,7 @@ export class ConversationRecords {
   }
   closeReads(): void {
     this.sessions.close();
+    this.lastBody = undefined;
     this.states.clear();
     this.summaryStatuses.clear();
   }

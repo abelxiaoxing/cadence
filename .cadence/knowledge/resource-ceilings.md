@@ -21,6 +21,16 @@ Coordinator memory has its own byte budget, and gateway preparation separately b
 
 Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/service/workflows/research.ts#this.maxParallel`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`, `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`
 
+### Long conversation inputs are not control documents
+
+One Unicode-scalar budget covers Send, Cadence, steer and queue.
+A large encoded body uses ordered surrogate-safe parts bound to the caller, command, context and digest; staging is not admission.
+The owner redacts before storing the private body beside its acceptance record.
+Initial prompts use the verified private pipe alongside images, live inputs use private IPC and undelivered text uses verified read parts.
+Neither assignment budgets nor synthetic design-card previews track the user-input ceiling.
+
+Anchors: `src/worker-public.ts#messageText`, `src/service/conversation-text.ts#ConversationText`, `src/service/conversations.ts#recordAcceptance`, `src/worker-inputs.ts#verifiedMessage`, `test/conversation-input.test.ts`, `test/web/conversation-send.test.tsx`
+
 ### Session walks, workflow results and storage floor
 
 Shared Pi session scanning bounds file counts and byte walks via `USAGE_WALK`, and persisted workflow result projections enforce `WORKFLOW_RESULT_BYTES` so large command logs stay bounded in service storage and HTTP responses.

@@ -141,6 +141,14 @@ A stale or unavailable observation keeps readable history but cannot establish t
 
 Unsent text and images are not synchronized across devices.
 Text drafts and pending model choices are local to that browser session when storage is available; images remain local to the tab.
+A large paste appears as a numbered marker in the message box.
+Select its label to read or edit the text, or remove it with the adjacent button.
+If the browser restores only the draft, you see the expanded text.
+Ordinary messages, Cadence messages, steers and queued messages use the same character limit.
+Send transfers long text in parts as **one message**; it never splits a prompt into several turns or writes it to your project.
+The model's context window is a separate token limit, including conversation history and tool output.
+If an upload fails before submission, use **Put back in the message box** when offered.
+Nothing is resubmitted automatically.
 For an ordinary Send, the message appearing in the conversation is the visible confirmation; routine progress and the matching receipt are announced to screen readers without adding a row to the composer.
 While a Send prepares execution, the model control shows a spinner in place of a status word and keeps a known model's name; its name for screen readers and its tooltip still say what is happening.
 A preparation failure keeps your text the same way, as a not-delivered message with its way back into the message box, and explains whether preparation was never dispatched, is unconfirmed, or was confirmed before a later wait failed.

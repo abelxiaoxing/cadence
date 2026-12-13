@@ -23,7 +23,10 @@ import {
   type DetailDescriptor,
   decodeWorkerPublicRequest,
   LIMITS,
+  MESSAGE_BYTES,
+  messageText,
   type NativeSettlement,
+  separateMessage,
 } from "../worker-public.ts";
 import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
 import { resolveWorkspace } from "../workspace.ts";
@@ -43,6 +46,7 @@ import {
   clipText,
   decodeSessionId,
   isLiveChatStatus,
+  type MessageCommand,
   RUN_INPUTS,
   WAITING_INPUTS,
   type WorkbenchCommand,
@@ -62,6 +66,7 @@ import {
   UNOBSERVED,
   WITHDRAWN,
 } from "./conversation-records.ts";
+import { recordedCommand, textReference } from "./conversation-text.ts";
 import type { ServiceCoordination } from "./coordination.ts";
 import type { OwnerModelChoice } from "./model-choice.ts";
 import type { OwnerModelContext } from "./model-context.ts";
@@ -722,10 +727,48 @@ export class Conversations {
     );
   }
   private command<C extends Send | Input>(input: C, reply = false): C {
+    if (input.textRef) throw new ContractError("invalid");
     return {
       ...input,
-      text: reply ? "exit cadence" : sanitizeText(input.text, this.o.secrets()),
+      text: reply
+        ? "exit cadence"
+        : messageText(sanitizeText(input.text, this.o.secrets())),
     };
+  }
+  private recordAcceptance(accepted: Accepted): void {
+    const command = recordedCommand(accepted.command);
+    if (command.textRef) {
+      this.o.owner.lease.assert();
+      try {
+        this.files.create(
+          this.records.path(command.commandId, "message.txt"),
+          accepted.command.text,
+          MESSAGE_BYTES,
+        );
+      } catch (error) {
+        this.o.owner.quarantine();
+        throw error;
+      }
+    }
+    this.write(this.records.path(command.commandId, "accepted.json"), {
+      ...accepted,
+      command,
+    });
+  }
+  /** A consumed upload no longer exists. Compare the retained receipt, never
+   * recreate the body or issue a new Send. An altered/redacted digest cannot
+   * establish equality; in that case only observation by ID is available. */
+  uploadReceipt(input: MessageCommand): WorkbenchResult | undefined {
+    const prior = this.records.accepted(input.commandId);
+    if (!prior) return;
+    let command: Send | Input;
+    if (input.kind === "cadence-send") {
+      const { revision: _, intent: __, ...rest } = input;
+      command = { ...rest, kind: "send" };
+    } else command = input;
+    if (canonicalJson(prior.command) !== canonicalJson(command))
+      throw new ContractError("conflict");
+    return { kind: "accepted", commandId: input.commandId };
   }
   /** A lost reply observes its original acceptance; it never admits again.
    * Any caller-side freshness check must come after this lookup. */
@@ -736,7 +779,7 @@ export class Conversations {
     const compare = (c: Send | Input) => (reply ? withoutModel(c) : c);
     if (
       canonicalJson(compare(prior.command)) !==
-      canonicalJson(compare(this.command(input, reply)))
+      canonicalJson(compare(recordedCommand(this.command(input, reply))))
     )
       throw new ContractError("conflict");
     return { kind: "accepted", commandId: input.commandId };
@@ -861,7 +904,8 @@ export class Conversations {
       epoch: input.model.epoch,
       title: listed
         ? summaryTitle(listed.summary)
-        : [...command.text.trim()].slice(0, 100).join("") || "Conversation",
+        : [...command.text.trim().slice(0, 200)].slice(0, 100).join("") ||
+          "Conversation",
       state: {
         status: control ? "queued" : "starting",
         notice: "",
@@ -906,7 +950,7 @@ export class Conversations {
       throw error;
     }
     try {
-      this.write(this.records.path(input.commandId, "accepted.json"), accepted);
+      this.recordAcceptance(accepted);
       live.stateFile = this.write(
         this.records.path(input.commandId, "state.json"),
         live.state,
@@ -1030,7 +1074,7 @@ export class Conversations {
     };
     // Beyond this point even a failed write is uncertain.
     beforeAccept?.();
-    this.write(this.records.path(request.commandId, "accepted.json"), accepted);
+    this.recordAcceptance(accepted);
     const input: LiveInput = {
       commandId: request.commandId,
       accepted,
@@ -1298,6 +1342,9 @@ export class Conversations {
           ? control.context(live.execution)
           : conversationContextLine(live.execution)
         : "";
+      const body = separateMessage(accepted.command.text)
+        ? accepted.command.text
+        : undefined;
       const request = decodeWorkerPublicRequest({
         protocol: 2,
         taskId: randomUUID(),
@@ -1313,7 +1360,8 @@ export class Conversations {
         },
         context,
         instructions,
-        prompt: accepted.command.text,
+        prompt: body ? "" : accepted.command.text,
+        ...(body ? { promptRef: textReference(body) } : {}),
         ...(live.images?.length ? { imageCount: live.images.length } : {}),
         handoff: { graphRevision: 1, inputs: [] },
       });
@@ -1384,6 +1432,7 @@ export class Conversations {
           abort.signal,
           {
             images: live.images,
+            body,
             ownerSecrets: this.o.secrets,
             onCoordinator:
               control &&

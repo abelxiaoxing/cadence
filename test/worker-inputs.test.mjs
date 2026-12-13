@@ -25,6 +25,7 @@ import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { conversationResources } from "../src/conversation-resources.ts";
 import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
+import { inputFrames } from "../src/subagent-process.ts";
 import {
   CaptureEmitter,
   CaptureState,
@@ -32,6 +33,7 @@ import {
 } from "../src/worker-capture.ts";
 import { conversationInputs } from "../src/worker-inputs.ts";
 import { WORKER_POLICY } from "../src/worker-model.ts";
+import { LIMITS } from "../src/worker-public.ts";
 
 const model = {
   id: "fixture",
@@ -467,6 +469,69 @@ it("a steer Pi had already taken when the turn is stopped is still marked as its
   } finally {
     await f.close();
   }
+});
+
+it("Pi records one whole long queued prompt and the provider sees the same text", async () => {
+  const f = await fixture(async () => response(said("OK")));
+  try {
+    const id = randomUUID();
+    const text = `${"汉🙂".repeat(6000)} END`;
+    for (const frame of inputFrames({ kind: "input", mode: "queue", id, text }))
+      f.channel.emit("message", frame);
+    expect(await f.next()).toBe(id);
+    expect(f.written()).toEqual([{ text, commands: [id] }]);
+    expect(f.requests).toHaveLength(1);
+    expect(JSON.stringify(f.requests[0])).toContain(text);
+    expect((await f.final()).selected).toBeTruthy();
+    expect(f.failures).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+it("private IPC stages long steer and queue bodies until the matching final digest", () => {
+  const channel = new EventEmitter();
+  const failures = [];
+  const received = [];
+  const inputs = conversationInputs(
+    channel,
+    {
+      isStreaming: true,
+      prompt: async (body, o) => {
+        received.push(body);
+        o.preflightResult("queued");
+      },
+    },
+    (failure) => failures.push(failure),
+  );
+  const text = '中🙂\n"'.repeat(25000);
+  for (const mode of ["steer", "queue", "corrupt"]) {
+    const id = randomUUID();
+    const frames = [
+      ...inputFrames({
+        kind: "input",
+        id,
+        mode: mode === "corrupt" ? "queue" : mode,
+        text,
+      }),
+    ];
+    expect(frames.length).toBeGreaterThan(2);
+    const last = frames.pop();
+    for (const part of frames) {
+      expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThanOrEqual(
+        LIMITS.workerRequestBytes,
+      );
+      channel.emit("message", part);
+    }
+    expect(received).toHaveLength(mode === "steer" ? 0 : 1);
+    if (mode === "corrupt") last.ref.sha256 = "0".repeat(64);
+    channel.emit("message", last);
+    if (mode === "steer") expect(inputs.delivered()).toEqual({ id, text });
+    if (mode === "queue") expect(inputs.next()).toEqual({ id, text });
+  }
+  expect(received).toEqual([text]);
+  expect(failures).toEqual(["invalid-input"]);
+  expect(inputs.next()).toBeUndefined();
 });
 
 it("a stopped reply delivers nothing further, and a malformed or repeated message is a failure", async () => {

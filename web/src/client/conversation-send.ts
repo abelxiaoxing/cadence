@@ -8,7 +8,6 @@ import {
   decodeId,
   integer,
   publicError,
-  text,
 } from "../../../src/service/contracts/core.ts";
 import {
   decodeModelSelector,
@@ -23,13 +22,18 @@ import {
   nearestSelectableThinkingLevel,
 } from "../../../src/service/contracts/models.ts";
 import {
-  CONVERSATION_SEND_BYTES,
   decodeEntryId,
   decodeSessionId,
   decodeWorkbenchCommand,
+  type MessageCommand,
   type WorkbenchCommand,
 } from "../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../src/service-client.ts";
+import {
+  messagePart,
+  messageText,
+  separateMessage,
+} from "../../../src/worker-public.ts";
 
 type Intent =
   | Omit<Extract<WorkbenchCommand, { kind: "send" }>, "model">
@@ -149,11 +153,7 @@ export function captureSend(input: {
     : undefined;
   if (location && location.id !== common.conversationId)
     throw new ContractError("stale");
-  const message = text(
-    input.text,
-    CONVERSATION_SEND_BYTES,
-    !input.images?.length,
-  );
+  const message = messageText(input.text, !input.images?.length);
   const command: Intent =
     input.intent === "exit"
       ? {
@@ -186,6 +186,48 @@ export function captureSend(input: {
     ...(location ? { location: Object.freeze(location) } : {}),
     ...(input.model ? { model: Object.freeze(selector(input.model)) } : {}),
   });
+}
+export async function messageDigest(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sha256 = Array.from(new Uint8Array(digest), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+  return { bytes: bytes.length, sha256 };
+}
+
+/** Stage text before any images or final dispatch. A partial upload is never
+ * an accepted message. Recheck the original view even after the last chunk. */
+export async function uploadMessage<C extends MessageCommand>(
+  client: Pick<ServiceClient, "workbenchCommand">,
+  command: C,
+  current: () => boolean,
+): Promise<C> {
+  const text = messageText(command.text, command.kind === "conversation-input");
+  if (!separateMessage(text)) return command;
+  const send = { ...command, text: "", textRef: await messageDigest(text) };
+  for (let offset = 0; offset < text.length; ) {
+    if (!current()) throw new ContractError("stale");
+    const data = messagePart(text, offset);
+    const commandId = crypto.randomUUID();
+    const reply = await client.workbenchCommand({
+      kind: "text-upload",
+      commandId,
+      send,
+      offset,
+      data,
+    });
+    offset += data.length;
+    if (!current()) throw new ContractError("stale");
+    if (reply.kind === "error") throw new ContractError(reply.error.code);
+    if (
+      reply.value.kind !== "text-upload" ||
+      reply.value.commandId !== commandId ||
+      reply.value.offset !== offset
+    )
+      throw new ContractError("invalid");
+  }
+  return send;
 }
 export function selector(model: ModelSelector): ModelSelector {
   return decodeModelSelector({

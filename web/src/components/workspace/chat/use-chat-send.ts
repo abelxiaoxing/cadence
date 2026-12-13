@@ -22,10 +22,15 @@ import {
   type CadenceConversation,
   type ChatPending,
   type ChatSummary,
-  CONVERSATION_SEND_BYTES,
+  DESIGN_MESSAGE_BYTES,
 } from "../../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
+import {
+  MAX_USER_INPUT_TEXT_CHARS,
+  messageCharacters,
+  separateMessage,
+} from "../../../../../src/worker-public.ts";
 import { sendHead } from "../../../client/conversation-anchor";
 import {
   type InputMode,
@@ -50,6 +55,7 @@ import {
   sendCommand,
   sendFailureMessage,
   unsentMessage,
+  uploadMessage,
   waitForPreparation,
   waitingModelSend,
   withSendModel,
@@ -531,6 +537,20 @@ export function useChatSend({
     if (echo && ownsEcho) apply({ type: "echo-retired", id: echo.commandId });
   });
 
+  const tooLong = (text: string) => {
+    if (text.length <= MAX_USER_INPUT_TEXT_CHARS) return false;
+    const actual = messageCharacters(text);
+    if (actual <= MAX_USER_INPUT_TEXT_CHARS) return false;
+    refuse(
+      t(
+        "Message too long: {actual} characters, maximum {max}. Not sent; draft kept.",
+        { actual, max: MAX_USER_INPUT_TEXT_CHARS },
+      ),
+    );
+    return true;
+  };
+  const uploadFailure = () =>
+    refuse(t("Message upload failed. Nothing was sent; your draft is kept."));
   const send = async (
     override?: string,
     retained?: PendingSend,
@@ -546,6 +566,7 @@ export function useChatSend({
       return;
     const fromComposer = !retained && !submitDesign && override === undefined;
     const message = retained?.text ?? override ?? (fromComposer ? draft : "");
+    if (tooLong(message)) return;
     const images = retained?.images ?? (fromComposer ? imageFiles : []);
     const slash =
       !submitDesign && cadenceInput(message, "chat").mode === "cadence";
@@ -919,6 +940,17 @@ export function useChatSend({
           );
           return;
         }
+      }
+      if (command.kind !== "cadence-exit" && separateMessage(command.text)) {
+        try {
+          command = await uploadMessage(client, command, admissible);
+        } catch {
+          if (current()) uploadFailure();
+          return;
+        }
+        check(catalog.value.version.epoch);
+      }
+      if (intent.images.length) {
         if (command.kind === "cadence-exit") throw new Error("invalid");
         command = await uploadImages(
           client,
@@ -986,7 +1018,7 @@ export function useChatSend({
       void sendLatest.current(
         designMessage(
           reviseDesign(draft, draft.answers, true),
-          CONVERSATION_SEND_BYTES,
+          DESIGN_MESSAGE_BYTES,
         ),
         undefined,
         true,
@@ -1082,6 +1114,11 @@ export function useChatSend({
 
   // The whole text of messages this tab sent, which the head read may clip.
   const sentInputs = useRef(new Map<string, string>());
+  // Only this reply's queued inputs can still be withdrawn into the editor.
+  const replyId = liveRun?.commandId;
+  useEffect(() => {
+    if (replyId) sentInputs.current.clear();
+  }, [replyId]);
   const inputBlock = inputRefusal({
     images: imageFiles.length,
     modeChange: cadence !== nextCadence,
@@ -1122,21 +1159,25 @@ export function useChatSend({
       return;
     }
     const text = draft;
-    if (new TextEncoder().encode(text).length > CONVERSATION_SEND_BYTES) {
-      refuse(
-        t(
-          "The running reply did not take the message ({reason}). Your text stays here.",
-          { reason: describeError(t, "oversize") },
-        ),
-      );
-      return;
-    }
+    if (tooLong(text)) return;
     const generation = sendGeneration.current;
     clearError();
     inputBusy.current = true;
     setBusy(true);
     try {
-      const command = inputCommand(id, liveRun, mode, text);
+      let command = inputCommand(id, liveRun, mode, text);
+      if (separateMessage(text)) {
+        const current = () =>
+          inputCurrent() && generation === sendGeneration.current;
+        try {
+          command = await uploadMessage(client, command, current);
+        } catch {
+          if (alive.current && generation === sendGeneration.current)
+            uploadFailure();
+          return;
+        }
+        if (!current()) return;
+      }
       const reply = await client.workbenchCommand(command);
       const outcome = liveInputOutcome(reply);
       if (!alive.current || sendGeneration.current !== generation) return;

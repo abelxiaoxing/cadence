@@ -41,6 +41,10 @@ import {
   UNOBSERVED,
   WITHDRAWN,
 } from "../src/service/conversation-records.ts";
+import {
+  ConversationText,
+  textReference,
+} from "../src/service/conversation-text.ts";
 import type { ConversationControl } from "../src/service/conversations.ts";
 import { ServiceCoordination } from "../src/service/coordination.ts";
 import { ServiceOwner } from "../src/service/owner.ts";
@@ -58,6 +62,7 @@ import {
   decodeWorkerPublicRequest,
   type NativeSettlement,
 } from "../src/worker-public.ts";
+import { uploadMessage } from "../web/src/client/conversation-send.ts";
 import { designQuestionsFixture } from "./helpers/design-questions.ts";
 import { coverage, deferred } from "./helpers/service-http-fixture.ts";
 import { designPlan, plan } from "./helpers/workflow-plan.ts";
@@ -2703,11 +2708,171 @@ it("plan approval binds the run of the newest message: a coordinator turn takes 
   });
 });
 
+it("text staging checks offsets, the final digest, caller lifetime and the exact live input mode", () => {
+  let now = 0;
+  const store = new ConversationText(() => now);
+  const caller = {
+    authority: "browser" as const,
+    attachmentId: randomUUID(),
+    accessGeneration: 1,
+  };
+  const data = "汉".repeat(65536);
+  const body = `${data}🙂`;
+  const send = {
+    kind: "conversation-input" as const,
+    commandId: randomUUID(),
+    conversationId: randomUUID(),
+    epoch: randomUUID(),
+    turnId: randomUUID(),
+    mode: "queue" as const,
+    text: "",
+    textRef: textReference(body),
+  };
+  const part = {
+    kind: "text-upload" as const,
+    send,
+    commandId: randomUUID(),
+    offset: 0,
+    data,
+  };
+  const last = {
+    ...part,
+    commandId: randomUUID(),
+    offset: data.length,
+    data: "🙂",
+  };
+  try {
+    store.upload(part, caller);
+    expect(() => store.claim(send, caller)).toThrow("stale");
+    expect(() => store.upload(part, caller)).toThrow("conflict");
+    expect(() => store.upload({ ...last, data: "🙃" }, caller)).toThrow(
+      "invalid",
+    );
+    expect(() => store.claim(send, caller)).toThrow("stale");
+    for (const finish of ["detach", "expire", "claim"]) {
+      store.upload(part, caller);
+      store.upload(last, caller);
+      expect(() => store.claim({ ...send, mode: "steer" }, caller)).toThrow(
+        "stale",
+      );
+      if (finish === "detach") store.detach(caller.attachmentId);
+      if (finish === "expire") now += 60 * 60_000;
+      if (finish === "claim") expect(store.claim(send, caller).text).toBe(body);
+      expect(() => store.claim(send, caller)).toThrow("stale");
+    }
+  } finally {
+    store.clear();
+  }
+});
+
+it("multipart Send binds the exact view and caller and recovers a failed message without replay", async () => {
+  const f = fixture();
+  const caller = {
+    authority: "browser" as const,
+    attachmentId: randomUUID(),
+    accessGeneration: 1,
+  };
+  const body = "汉".repeat(65535) + "🙂\n" + "x".repeat(8000);
+  const original = f.message(randomUUID(), body);
+  const wire = await uploadMessage(
+    {
+      workbenchCommand: async (command) => {
+        expect(command.kind).toBe("text-upload");
+        return {
+          kind: "ok",
+          value: decodeWorkbenchResult(
+            await f.workbench.command(command, caller),
+          ),
+        };
+      },
+    },
+    original,
+    () => true,
+  );
+  expect(f.settled).toHaveLength(0);
+  expect(JSON.stringify(wire).length).toBeLessThan(1024);
+  expect(() =>
+    f.workbench.command({ ...wire, head: randomUUID() }, caller),
+  ).toThrow("stale");
+  expect(() =>
+    f.workbench.command(wire, { ...caller, attachmentId: randomUUID() }),
+  ).toThrow("stale");
+  const receipt = await f.workbench.command(wire, caller);
+  expect(receipt).toEqual({ kind: "accepted", commandId: original.commandId });
+  await vi.waitFor(() => expect(child.launch).toHaveBeenCalledOnce());
+  expect(child.launch.mock.calls[0][3].body).toBe(body);
+  expect(decodeWorkerPublicRequest(f.preparedRequests[0])).toMatchObject({
+    prompt: "",
+    promptRef: { bytes: Buffer.byteLength(body) },
+  });
+  expect(await f.workbench.command(wire, caller)).toEqual(receipt);
+  expect(f.settled).toHaveLength(1);
+  f.conversations.interrupt(
+    original.conversationId,
+    original.commandId,
+    f.epoch,
+  );
+  await f.settled[0];
+  const reopened = fixture(f.root);
+  const head = reopened.head(original.conversationId);
+  expect(head.attempt?.text).not.toBe(body);
+  const request = {
+    kind: "conversation-text" as const,
+    id: original.conversationId,
+    commandId: original.commandId,
+    sha256: head.attempt!.textRef!.sha256,
+    offset: 0,
+  };
+  expect(() =>
+    reopened.workbench.read({ ...request, id: randomUUID() }),
+  ).toThrow("stale");
+  let result = "";
+  for (;;) {
+    const part = decodeWorkbenchResult(
+      await reopened.workbench.read({ ...request, offset: result.length }),
+    );
+    if (part.kind !== "conversation-text") throw Error("part");
+    result += part.data;
+    if (part.next === null) break;
+    expect(part.next).toBe(result.length);
+  }
+  expect(result).toBe(body);
+  reopened.secrets(["xxxxxxxx"]);
+  expect(() => reopened.workbench.read(request)).toThrow("stale");
+});
+
+it("a queued long input keeps a bounded admission and can be put back whole after restart", async () => {
+  const f = fixture();
+  const run = await f.start();
+  run.worker.ready();
+  const text = "长🙂".repeat(9000);
+  const id = f.input(run, "queue", text);
+  expect(run.worker.received.at(-1)).toMatchObject({ id, text });
+  expect(f.records.accepted(id)?.command).toMatchObject({
+    text: "",
+    textRef: { bytes: Buffer.byteLength(text) },
+  });
+  run.worker.end("failed");
+  await f.settled[0];
+  const g = fixture(f.root);
+  const [missed] = g.head(run.conversationId).undelivered!;
+  expect(missed.commandId).toBe(id);
+  expect(
+    g.records.textPart({
+      kind: "conversation-text",
+      id: run.conversationId,
+      commandId: id,
+      sha256: missed.textRef!.sha256,
+      offset: 0,
+    }),
+  ).toEqual({ kind: "conversation-text", data: text, next: null });
+});
+
 it("a head read stays one bounded reply with eight long undelivered messages", async () => {
   const f = fixture();
   const run = await f.start();
   run.worker.ready();
-  // The longest message there is, every character of it escaped when encoded.
+  // A full preview budget, every character escaped when encoded.
   const text = '"'.repeat(16 * 1024);
   for (let n = 0; n < WAITING_INPUTS; n++) f.input(run, "queue", text);
   const pending: WorkbenchResult = f.head(run.conversationId);

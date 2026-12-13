@@ -23,6 +23,7 @@ import {
 } from "./contracts/workbench.ts";
 import type { ConversationContexts } from "./conversation-contexts.ts";
 import { ConversationImages } from "./conversation-images.ts";
+import { ConversationText } from "./conversation-text.ts";
 import { ConversationWorkflow } from "./conversation-workflow.ts";
 import { Conversations } from "./conversations.ts";
 import type { ServiceCoordination } from "./coordination.ts";
@@ -38,6 +39,7 @@ import { Workflows } from "./workflows.ts";
 
 export class Workbench implements WorkbenchPort {
   readonly images = new ConversationImages();
+  private readonly texts = new ConversationText();
   readonly conversations: Conversations;
   readonly contexts: ConversationContexts;
   readonly files: WorkbenchFiles;
@@ -104,16 +106,19 @@ export class Workbench implements WorkbenchPort {
   }
   closeReads(): void {
     this.images.clear();
+    this.texts.clear();
     this.workflows.closeHistory();
     this.conversations.records.closeReads();
   }
   detach(attachmentId: string): void {
     this.cadence.detach(attachmentId);
     this.images.detach(attachmentId);
+    this.texts.detach(attachmentId);
   }
   revokeGrants(): void {
     this.cadence.revokeGrants();
     this.images.clear();
+    this.texts.clear();
   }
   flushPreferences(): Promise<void> {
     return this.contexts.flushPreferences();
@@ -215,6 +220,8 @@ export class Workbench implements WorkbenchPort {
           request.ordinal,
           request.before,
         );
+      case "conversation-text":
+        return this.conversations.records.textPart(request);
       case "conversation-image":
         return this.conversations.records.image(request);
       case "conversation-step":
@@ -255,8 +262,9 @@ export class Workbench implements WorkbenchPort {
     >,
     caller?: Caller,
   ): WorkbenchResult {
+    const wire = request;
     const claimImages = () =>
-      request.kind === "cadence-exit" ? [] : this.images.claim(request, caller);
+      wire.kind === "cadence-exit" ? [] : this.images.claim(wire, caller);
     let mayHaveEffects = true;
     try {
       const state = this.cadence.records.state(request.conversationId);
@@ -267,6 +275,13 @@ export class Workbench implements WorkbenchPort {
       const accepting = () => {
         mayHaveEffects = true;
       };
+      if (request.kind !== "cadence-exit" && request.textRef) {
+        if (mayHaveEffects) {
+          const receipt = this.conversations.uploadReceipt(request);
+          if (receipt) return receipt;
+        }
+        request = this.texts.claim(request, caller);
+      }
       if (request.kind === "send") {
         if (request.exitRevision !== undefined)
           return this.cadence.exitAndSend(request, accepting, claimImages);
@@ -306,6 +321,7 @@ export class Workbench implements WorkbenchPort {
    * mode the run is the coordinator turn the mode names. */
   private input(
     request: Extract<WorkbenchCommand, { kind: "conversation-input" }>,
+    caller?: Caller,
   ): WorkbenchResult {
     let mayHaveEffects = true;
     try {
@@ -313,6 +329,13 @@ export class Workbench implements WorkbenchPort {
       mayHaveEffects =
         this.o.owner.state !== "idle" ||
         this.conversations.attempted(request.conversationId, request.commandId);
+      if (request.textRef) {
+        if (mayHaveEffects) {
+          const receipt = this.conversations.uploadReceipt(request);
+          if (receipt) return receipt;
+        }
+        request = this.texts.claim(request, caller);
+      }
       // A lost reply observes its original acceptance before mode checks.
       const receipt = this.conversations.receipt(request);
       if (receipt) return receipt;
@@ -383,6 +406,17 @@ export class Workbench implements WorkbenchPort {
     caller?: Caller,
   ): WorkbenchResult | Promise<WorkbenchResult> {
     const request = decodeWorkbenchCommand(value);
+    if (request.kind === "text-upload") {
+      this.o.owner.lease.assert();
+      if (this.o.owner.state !== "idle") throw new ContractError("quarantine");
+      const epoch =
+        request.send.kind === "conversation-input"
+          ? request.send.epoch
+          : request.send.model.epoch;
+      if (epoch !== this.o.owner.lease.registration.epoch)
+        throw new ContractError("stale");
+      return this.texts.upload(request, caller);
+    }
     if (request.kind === "image-upload") {
       this.o.owner.lease.assert();
       if (this.o.owner.state !== "idle") throw new ContractError("quarantine");
@@ -466,7 +500,8 @@ export class Workbench implements WorkbenchPort {
         request.request,
         { definite: true },
       );
-    if (request.kind === "conversation-input") return this.input(request);
+    if (request.kind === "conversation-input")
+      return this.input(request, caller);
     if (request.kind === "conversation-input-cancel")
       return this.withdraw(request);
     if (request.kind === "interrupt") {

@@ -422,7 +422,14 @@ function contentText(content: unknown, omitted?: ChatTurn["omitted"]): string {
   return parts.join("\n");
 }
 const firstLine = (value: string) =>
-  [...(value.trim().split("\n", 1)[0] ?? "")].slice(0, TITLE_CHARS).join("");
+  [
+    ...(value
+      .trim()
+      .slice(0, 2 * TITLE_CHARS)
+      .split("\n", 1)[0] ?? ""),
+  ]
+    .slice(0, TITLE_CHARS)
+    .join("");
 const time = (value: string) => {
   const ms = Date.parse(value);
   return Number.isFinite(ms) && ms > 0 ? ms : 0;

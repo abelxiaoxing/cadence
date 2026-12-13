@@ -368,6 +368,15 @@ export const zh = {
   "Declared write paths use the checkout root:":
     "声明的写入路径以此 checkout 根目录为基准：",
   "No model": "未使用模型",
+  "Message too long: {actual} characters, maximum {max}. Not sent; draft kept.":
+    "消息过长，当前 {actual} 个字符，最多支持 {max} 个字符。消息未发送，草稿已保留。",
+  "Message upload failed. Nothing was sent; your draft is kept.":
+    "消息正文上传失败，消息未发送，草稿已保留。",
+  "This request exceeds the model's context window. Shorten the message, start a new conversation or choose a model with a larger context.":
+    "本次请求超出模型的上下文容量。请缩短消息、开启新会话或选择上下文更大的模型。",
+  "Pasted text {index} · {count} characters":
+    "已粘贴文本 {index} · {count} 个字符",
+  "Remove pasted text {index}": "删除粘贴文本 {index}",
   "The message was not sent ({code}). Its draft is kept.":
     "消息尚未发送（{code}）。草稿已保留。",
   "Execution was prepared, but the conversation was unreadable, so this message was not sent. Review it and send again.":
