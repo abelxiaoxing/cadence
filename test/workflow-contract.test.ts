@@ -865,6 +865,8 @@ it("plans express build outputs, check tiers and managed links without extra for
   expect(readable).toContain("optical [heavy]:");
   expect(readable).not.toContain("target:");
   for (const invalid of [
+    { ...p, testTools: ["typescript"] },
+    { ...p, testTools: [] },
     { ...p, build: [{ name: "b", command: "run", outputs: [] }] },
     { ...p, build: [{ name: "b", command: "run", outputs: [".env"] }] },
     { ...p, links: [{ path: ".git/hooks" }] },

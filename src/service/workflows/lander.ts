@@ -749,6 +749,7 @@ export class WorkflowLander {
                 member.live,
                 delivery.view.worktreeRoot,
                 member.proposal,
+                live,
               );
               const record =
                 live.landing.together?.records.get(member.live.run.id) ??

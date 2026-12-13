@@ -200,6 +200,49 @@ it("publishProposal auto-discovers ignored node_modules when links is omitted, d
   }
 });
 
+it("binds configured test draft tools at publication, never adds them during revalidation", () => {
+  const f = planningFixture();
+  try {
+    const propose = () => {
+      const r = f.workflows.command(randomUUID(), f.epoch, {
+        action: "propose",
+        model: f.version,
+        plan: { ...plan(), delivery: "working-copy" },
+      });
+      if (r.kind !== "workflow" || r.response.type !== "proposal")
+        throw Error("proposal");
+      return r.response.proposal;
+    };
+    const prior = propose();
+    expect(prior.plan.testTools).toBeUndefined();
+    writeFileSync(
+      join(f.root, "package.json"),
+      JSON.stringify({
+        devDependencies: { "@biomejs/biome": "2", typescript: "6" },
+      }),
+    );
+    writeFileSync(join(f.root, "biome.json"), "{}");
+    expect(propose().plan.testTools).toBeUndefined();
+    for (const tool of ["@biomejs/biome", "typescript"]) {
+      const dir = join(f.root, "node_modules", tool);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "package.json"), "{}");
+    }
+    const next = propose();
+    expect(next.plan.testTools).toEqual(["biome", "typescript"]);
+    expect(readableWorkflowPlan(next.plan)).toMatch(
+      /before freezing.*Biome.*TypeScript/i,
+    );
+    expect(next.digest).not.toEqual(prior.digest);
+    expect(f.workflows.revalidate(randomUUID(), prior, f.version).plan).toEqual(
+      prior.plan,
+    );
+    expect(f.workflows.proposal(next.id).plan).toEqual(next.plan);
+  } finally {
+    f.close();
+  }
+});
+
 it("an agreement that leaves build out is bound to the repository's own declaration; [] declares none, and a declaration that cannot be used is refused by name", () => {
   const f = planningFixture();
   try {
@@ -487,6 +530,10 @@ it("planRoute corrects objections, checks ignored paths and links, and persists 
         );
         sharedCase.tasks[0].writes.pop();
         expect(await check!(JSON.stringify(sharedCase), [])).toBeNull();
+        sharedCase.required[1].config = "missing/tsconfig.json";
+        expect(await check!(JSON.stringify(sharedCase), [])).toContain(
+          "existing plain TypeScript config",
+        );
         expect(await check!(text, [])).toBeNull();
         // No side effect even on a valid preflight.
         expect(written.has(store.path(live1.run.id, "route.json"))).toBe(false);

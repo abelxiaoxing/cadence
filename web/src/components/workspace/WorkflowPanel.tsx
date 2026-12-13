@@ -763,6 +763,22 @@ function ApprovalScope({
             "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.",
           )}
         </li>
+        {!!plan.testTools?.length && (
+          <li>
+            {t(
+              "Before freezing newly authored tests only: {tools}. No installation.",
+              {
+                tools: plan.testTools
+                  .map((tool) =>
+                    tool === "biome"
+                      ? t("Biome formatting and checks")
+                      : t("TypeScript diagnostics"),
+                  )
+                  .join(", "),
+              },
+            )}
+          </li>
+        )}
         <li>
           {t(
             plan.policy?.installs

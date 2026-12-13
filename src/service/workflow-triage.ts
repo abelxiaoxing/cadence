@@ -52,7 +52,14 @@ export function extractLocalizedFailurePaths(
   output: string,
   cwd: string,
 ): string[] {
-  const clean = output.replace(ANSI_ESCAPE, "");
+  // Biome's default output interleaves errors with unrelated suggestions.
+  // Do not infer repair scope from info/warning headers or their excerpts.
+  const clean = output
+    .replace(ANSI_ESCAPE, "")
+    .replaceAll("\r\n", "\n")
+    .split(/\n(?=\S)/u)
+    .filter((block) => !/^\S[^\n]*━+\s*\n\s*[i!]\s/u.test(block))
+    .join("\n");
   const found = new Set<string>();
   for (const pattern of DIAGNOSTIC_PATH_PATTERNS) {
     pattern.lastIndex = 0;

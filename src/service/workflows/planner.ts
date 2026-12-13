@@ -1,4 +1,5 @@
 /** Readonly route planning, parallel child worktrees and integration. */
+import { existsSync } from "node:fs";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError } from "../contracts/core.ts";
 import {
@@ -16,6 +17,7 @@ import {
   bindOutcomes,
   conflictingInput,
   immutablePaths,
+  isTypeScriptConfig,
 } from "../workflow-acceptance.ts";
 import {
   decodeRoutePlan,
@@ -29,6 +31,7 @@ import {
   assertWorkflowScope,
   gitHead,
   gitRun,
+  safeWorkflowFile,
   sourceIdentityAsync,
   WorkflowRefusal,
 } from "../workflow-git.ts";
@@ -105,6 +108,7 @@ export class WorkflowPlanner {
         .map((o) => o.id + ": " + o.kind)
         .join(", ")}.`,
       `Submit one complete required list: at least one row per task plus integrated rows (task:null) covering every outcome. With multiple tasks, use independent integrated cases through the combined entry point: never repeat an assignment's file + name pair. One case can cover several outcomes.`,
+      `config is only a Vitest runner configuration. For node:test or default Vitest discovery, omit config or set it to null. List any required tsconfig.json in inputs, not config.`,
       `For behavior, supply a named integrated test with red set to a nonempty substring of its expected assertion failure. For preserve, use a named integrated test that already passes: omit red or set it to null. For command, name the approved fast check. Existing files are read-only; use new test files for missing cases. Keep every fixed input outside task writes.`,
     ]
       .filter(Boolean)
@@ -145,6 +149,16 @@ export class WorkflowPlanner {
           `required.inputs: ${conflict} is a planned output. Fixed tests, immutable fixtures and runner helpers must not overlap writes.`,
         );
       for (const [index, probe] of route.required.entries()) {
+        for (const path of probe.inputs.filter(isTypeScriptConfig)) {
+          try {
+            if (existsSync(safeWorkflowFile(integration, path))) continue;
+          } catch {
+            /* refuse in the planner session */
+          }
+          throw new InvalidRoute(
+            `required[${index}].inputs: ${path} must be an existing plain TypeScript config. For node:test without a project config use config:null and omit that input.`,
+          );
+        }
         if (!probe.check) continue;
         const check = plan.checks.find(
           (check) => check.name === probe.check && check.tier !== "heavy",

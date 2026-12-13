@@ -277,6 +277,10 @@ export const zh = {
     "托管依赖链接（{count} 项）：{paths}。每个选定的工作树使用独立副本，清理时先核验链接身份。",
   "Candidate commit": "候选提交",
   "Candidate acceptance": "候选验收",
+  "Before freezing newly authored tests only: {tools}. No installation.":
+    "冻结前仅对新编写的测试执行：{tools}。不安装依赖。",
+  "Biome formatting and checks": "Biome 格式化与检查",
+  "TypeScript diagnostics": "TypeScript 类型诊断",
   "{count} named case(s) and repository checks passed":
     "{count} 项具名用例和仓库门禁已通过",
   "Required commands and repository checks passed": "指定命令和仓库门禁已通过",

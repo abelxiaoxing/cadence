@@ -231,6 +231,12 @@ Source paths and partial coverage are recorded; longer documents remain availabl
 After approval the readonly planner maps every approved result to integrated acceptance and identifies independently verifiable assignments.
 The owner reuses suitable tests and protects them, their fixtures and runner inputs before any product edits.
 Only missing test and fixture files go to a test author.
+The approval card lists any local tools the owner will use to prepare new tests.
+For projects declaring Biome with a root configuration, the owner formats and checks new test sources only, never reused tests or fixtures.
+For TypeScript projects it checks new typed tests included by a detected or declared project configuration, without emitting files.
+These steps use local dependencies and do not install packages.
+The author can correct problems before the owner freezes the files and runs the baseline.
+Neither draft checks nor a later repair can replace the required cases or the final repository checks.
 The owner records their inputs, runner, exact case names, expected results and baseline receipts in private storage.
 For a new behavior the initial run must reach its expected assertion failure.
 Optional agreement `baselineChecks` run earlier and must already exit zero on the starting checkout.

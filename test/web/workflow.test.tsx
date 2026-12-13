@@ -243,6 +243,7 @@ it("only exact unquoted approval/exit inputs are action intents", () => {
 it("plan cards expose actual checks and local delivery, not old Save/Start/Review steps", () => {
   const s = state();
   if (!s.proposal) throw Error("fixture proposal");
+  s.proposal.plan.testTools = ["biome", "typescript"];
   s.proposal.display = {
     model: "fixture/fixed",
     branch: "main",
@@ -261,6 +262,9 @@ it("plan cards expose actual checks and local delivery, not old Save/Start/Revie
   expect(html).toContain("Implement this plan");
   expect(html).toContain("<code>/fixture/subdir</code>");
   expect(html).toContain("Declared write paths use the checkout root:");
+  expect(html).toContain(
+    "Before freezing newly authored tests only: Biome formatting and checks, TypeScript diagnostics. No installation.",
+  );
   expect(html).toContain("<code>/fixture</code>");
   expect(html).toContain("No push, publication or deployment");
   expect(html).toContain(

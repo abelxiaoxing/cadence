@@ -121,7 +121,8 @@ const gate = [
   stage({
     name: "lint",
     run: [
-      [bin("biome"), "check", "."],
+      // Keep blocking diagnostics visible even with many suggestions.
+      [bin("biome"), "check", "--diagnostic-level=error", "."],
       [bin("rumdl"), "check", "."],
     ],
   }),

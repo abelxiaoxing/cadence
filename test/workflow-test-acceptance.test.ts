@@ -176,6 +176,60 @@ it("rejects another candidate, baseline, revision, duplicate receipt and unexecu
   expect(() => verify()).toThrow();
 });
 
+it("pins a literal Vitest script in a confirmed private dependency copy without accepting arbitrary links", async () => {
+  const { runnerInputs, freezeInputs } = await import(
+    "../src/service/workflow-acceptance.ts"
+  );
+  const base = mkdtempSync(join(tmpdir(), "literal-runner-"));
+  const dir = join(base, "checkout"),
+    deps = join(base, "private");
+  mkdirSync(dir);
+  mkdirSync(join(deps, "vitest/dist"), { recursive: true });
+  for (const file of ["vitest.mjs", "dist/cli.js", "package.json"])
+    writeFileSync(join(deps, "vitest", file), "runner");
+  symlinkSync(deps, join(dir, "node_modules"), "junction");
+  const cli = "node_modules/vitest/vitest.mjs";
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({
+      scripts: { verify: `node ${cli} run --config unit/vitest.config.ts` },
+    }),
+  );
+  const observe = (confirmed: string[]) =>
+    runnerInputs(
+      dir,
+      "",
+      ["bun run verify"],
+      [
+        {
+          task: null,
+          file: "panel.test.ts",
+          name: "rounded",
+          inputs: [],
+          expectation: "emit once",
+        },
+      ],
+      confirmed,
+    );
+  const before = observe(["node_modules"]);
+  expect(before.files[cli]).toMatch(/^[0-9a-f]{64}$/);
+  expect(() => observe([])).toThrow();
+  expect(() => freezeInputs(dir, [cli])).toThrow();
+  writeFileSync(join(dir, cli), "substituted");
+  expect(observe(["node_modules"]).files[cli]).not.toEqual(before.files[cli]);
+  symlinkSync(dir, join(deps, "foreign"), "junction");
+  writeFileSync(join(dir, "outside.js"), "outside");
+  expect(() =>
+    runnerInputs(
+      dir,
+      "",
+      ["node node_modules/foreign/outside.js"],
+      [],
+      ["node_modules"],
+    ),
+  ).toThrow();
+});
+
 it("binds the script selected by the approved package command and the default runner configuration", async () => {
   const { runnerInputs } = await import(
     "../src/service/workflow-acceptance.ts"

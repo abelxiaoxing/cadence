@@ -116,6 +116,49 @@ it("distinguishes silence from refusal and corrects an owner objection in the sa
   expect(session.stop).toContain("No corrected route");
 });
 
+it("retains a Node planner's tsconfig as a protected input, never a test runner argument", async () => {
+  const tasks = [task("a")];
+  const entry = {
+    runner: "node",
+    file: "history.test.ts",
+    name: "first unique",
+    expectation: "stop at limit",
+    inputs: [],
+    red: "extra reads",
+  };
+  const submit = async (config: unknown) => {
+    const session = new RouteSession([]);
+    const [tool] = createSubmissionTools([], async (text) => {
+      decodeRoutePlan(text);
+    });
+    const route = await call(session, tool, {
+      tasks,
+      required: [
+        { ...entry, task: "a", config },
+        { ...entry, task: null, config, inputs: ["tsconfig.json"] },
+      ],
+    });
+    if (!route) throw Error(session.correction());
+    return decodeRoutePlan(JSON.stringify(route)).required;
+  };
+  for (const config of [
+    null,
+    "",
+    "  ",
+    "tsconfig.json",
+    "lib/tsconfig.tests.json",
+  ]) {
+    const [a, integrated] = await submit(config);
+    expect(a.config).toBeUndefined();
+    expect(a.inputs).toEqual(config?.trim() ? [config] : []);
+    expect(integrated.inputs).toEqual([
+      ...new Set(["tsconfig.json", ...a.inputs]),
+    ]);
+  }
+  await expect(submit("vitest.config.ts")).rejects.toThrow(/config.*Vitest/);
+  await expect(submit("../tsconfig.json")).rejects.toThrow(/config/);
+});
+
 it("corrects ten copied cases in one refusal without dropping the green rows from a full mixed route", async () => {
   const tasks = Array.from({ length: 8 }, (_, i) => ({
     ...task(`t${i}`),

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import { canonicalJson } from "../src/service/contracts/core.ts";
 import type { WorkflowStep } from "../src/service/contracts/workflow.ts";
@@ -12,6 +12,7 @@ import {
   decodeRequired,
   runnerInputs,
 } from "../src/service/workflow-acceptance.ts";
+import { DirectCheckRepair } from "../src/service/workflow-controller.ts";
 import {
   assertAcceptanceSteps,
   gateKey,
@@ -21,7 +22,9 @@ import {
   requiredCaseArguments,
 } from "../src/service/workflows/acceptance.ts";
 import { WorkflowPlanner } from "../src/service/workflows/planner.ts";
+import type { WorkflowRunner } from "../src/service/workflows/runner.ts";
 import type { Live, StepProcess } from "../src/service/workflows/types.ts";
+import { WorkflowVerifier } from "../src/service/workflows/verifier.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 
 const selected = {
@@ -49,6 +52,9 @@ const store = {
   },
   cwdRelative() {
     return "";
+  },
+  confirmedLinks() {
+    return [];
   },
 };
 async function preflight(required: unknown[], writes = ["export.js"]) {
@@ -296,6 +302,127 @@ it("observes distinct assertion errors in one real node:test batch without accep
   expect(() =>
     caseOutcome(actual, cwd, { ...second, red: selected.red }, names),
   ).toThrow();
+});
+
+it("prepares only authored test sources and freezes the post-format bytes after a type repair", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "draft-"));
+  const file = "export.test.ts";
+  const path = join(cwd, file);
+  writeFileSync(join(cwd, selected.file), "original");
+  for (const entry of [
+    "node_modules/@biomejs/biome/bin/biome",
+    "node_modules/typescript/lib/typescript.js",
+    "tsconfig.json",
+  ]) {
+    mkdirSync(dirname(join(cwd, entry)), { recursive: true });
+    writeFileSync(join(cwd, entry), "{}");
+  }
+  const required = [
+    ...probes,
+    { ...selected, file, task: null, inputs: ["fixtures/data.ts"] },
+  ];
+  const live = {
+    run: { id: "run" },
+    delivered: new Set(),
+    routing: { planned: { required } },
+  } as unknown as Live;
+  let tries = 0,
+    baselines = 0;
+  const calls: string[] = [];
+  const check: WorkflowRunner["check"] = async (
+    _live,
+    dir,
+    command,
+    title,
+    process,
+    args,
+  ) => {
+    expect(live.routing.acceptance).toBeUndefined();
+    expect(dir).toBe(cwd);
+    expect(process?.purpose).toBe("test-draft");
+    expect(command.cwdRelative).toBe("");
+    expect(args?.at(-1)).toBe(file);
+    expect(args).not.toContain(selected.file);
+    expect(args).not.toContain("fixtures/data.ts");
+    calls.push(title);
+    if (args?.includes("--write")) {
+      expect(args[1]).toBe("format");
+      expect(readFileSync(path, "utf8")).toBe(tries ? "repaired" : "draft");
+      writeFileSync(path, tries ? "formatted" : "formatted draft");
+    }
+    const failed = !!args?.includes("-e") && ++tries === 1;
+    return {
+      step: { id: title },
+      result: {
+        closed: true,
+        exitCode: failed ? 1 : 0,
+        outcome: failed ? "failed" : "completed",
+        output: failed ? file + "(163,7): error TS7023: return type" : "",
+      },
+    } as never;
+  };
+  const verifier = new WorkflowVerifier(
+    store as never,
+    {
+      check,
+      success(result: { exitCode: number }) {
+        expect(result.exitCode).toBe(0);
+      },
+    } as never,
+    {} as never,
+    {} as never,
+  );
+  await prepareAcceptance(
+    store as never,
+    {
+      async editAttempt() {
+        writeFileSync(path, "draft");
+        mkdirSync(join(cwd, "fixtures"));
+        writeFileSync(join(cwd, "fixtures/data.ts"), "literal");
+      },
+      prepareDraft: verifier.prepareDraft.bind(verifier),
+      async runAssignment(
+        _l: Live,
+        _cwd: string,
+        _p: unknown,
+        _s: string,
+        lifecycle: { initial(): Promise<void>; postCheck(): Promise<void> },
+      ) {
+        await lifecycle.initial();
+        const first = lifecycle.postCheck();
+        await expect(first).rejects.toBeInstanceOf(DirectCheckRepair);
+        await expect(first).rejects.toMatchObject({
+          decision: { work: [{ writes: [file] }] },
+        });
+        expect(live.routing.acceptance).toBeUndefined();
+        writeFileSync(path, "repaired");
+        await lifecycle.postCheck();
+      },
+      async requiredChecks() {
+        baselines++;
+        expect(live.routing.acceptance?.inputs[file]).toBe(hash("formatted"));
+        return [];
+      },
+    } as never,
+    live,
+    cwd,
+    {
+      digest: "abc",
+      plan: { ...plan(), testTools: ["biome", "typescript"] },
+    } as never,
+  );
+  expect(baselines).toBe(1);
+  expect(tries).toBe(2);
+  expect(calls).toHaveLength(6);
+  expect(calls.slice(0, 3)).toEqual(calls.slice(3));
+  await expect(
+    verifier.prepareDraft(live, cwd, [file], required, ["biome"]),
+  ).rejects.toThrow(/stale/);
+  expect(live.routing.acceptance?.inputs).toEqual({
+    [file]: hash("formatted"),
+    [selected.file]: hash("original"),
+    "fixtures/data.ts": hash("literal"),
+  });
 });
 
 it("does not give the author an existing test file or launch it just to reuse existing cases", async () => {

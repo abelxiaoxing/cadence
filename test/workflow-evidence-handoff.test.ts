@@ -412,6 +412,20 @@ describe("structured evidence handoff & negative invalidation controls", () => {
 });
 
 describe("cause-based failure triage and deterministic-first scheduling", () => {
+  it("does not implicate Biome info and warnings in an unrelated formatting failure", () => {
+    const notes =
+      "src/other.ts:19:6 lint/style/useTemplate  FIXABLE  ━━━━━\n\n  i Prefer a template.\n\nsrc/theme.css:2:9 lint/style/noDescendingSpecificity ━━━━━\n\n  ! Selector order.\n";
+    expect(
+      extractLocalizedFailurePaths(notes + "Found 2 errors.\n", "/repo"),
+    ).toEqual([]);
+    expect(
+      extractLocalizedFailurePaths(
+        notes +
+          "test/scroll.test.tsx format ━━━━━\n\n  × Formatter would have printed the following content:\n",
+        "/repo",
+      ),
+    ).toEqual(["test/scroll.test.tsx"]);
+  });
   it("routes localized in-scope heavy check failures to direct repair and escalates out-of-scope or unsettled failures to diagnosis", () => {
     const cwd = "/repo";
     const tsOutput =

@@ -1120,6 +1120,17 @@ export class AssignmentRunner {
           observation,
           attempt,
           required: maxLevel(floor, attempt.escalateTo),
+          // A localized draft check can be repaired inside the original
+          // assignment. Never widen its scope or repeat direct repair.
+          direct: (level) =>
+            level === "repair" &&
+            attempt instanceof DirectCheckRepair &&
+            phase.kind !== "work" &&
+            attempt.decision.work.every((w) =>
+              w.writes.every((path) => assignment.scope().includes(path)),
+            )
+              ? attempt.decision
+              : undefined,
           initialObjection,
           fingerprint: (level) =>
             failureFingerprint(stage, observation, attempt, level),

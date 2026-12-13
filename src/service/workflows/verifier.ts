@@ -6,6 +6,7 @@ import {
   parseWireJson,
 } from "../contracts/core.ts";
 import {
+  type WorkflowPlan,
   type WorkflowProposal,
   type WorkflowStep,
   workflowBoundary,
@@ -13,7 +14,12 @@ import {
 } from "../contracts/workflow.ts";
 import { KNOWLEDGE_SCOPE } from "../knowledge-store.ts";
 import { hash } from "../private-files.ts";
-import { conflictingInput } from "../workflow-acceptance.ts";
+import {
+  assertInputs,
+  conflictingInput,
+  freezeInputs,
+  type RequiredProbe,
+} from "../workflow-acceptance.ts";
 import {
   type AssignmentLifecycle,
   AssignmentRunner,
@@ -29,12 +35,14 @@ import {
   committedPaths,
   gitHead,
   gitText,
+  safeWorkflowFile,
   snapshotChanges,
   sourceIdentityAsync,
   WorkflowRefusal,
   workingSnapshot,
 } from "../workflow-git.ts";
 import {
+  extractLocalizedFailurePaths,
   type FailedCheckDiagnostic,
   triageCheckFailure,
 } from "../workflow-triage.ts";
@@ -50,6 +58,7 @@ import type { WorkflowMerge } from "./merge.ts";
 import { recoveryPorts } from "./recovery.ts";
 import type { CheckVerdict, WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
+import { draftChecks } from "./test-draft.ts";
 import {
   type C0CheckEvidence,
   type ExecutableCheck,
@@ -95,6 +104,86 @@ export class WorkflowVerifier {
           "A required approved command failed on the candidate.",
         ),
     );
+  }
+
+  /** Test authors have no shell. Run the approved local tools while their
+   * scope is still locked to missing files, never against a frozen baseline. */
+  async prepareDraft(
+    live: Live,
+    cwd: string,
+    files: string[],
+    probes: RequiredProbe[],
+    tools: NonNullable<WorkflowPlan["testTools"]>,
+  ) {
+    if (live.routing.acceptance) throw new ContractError("stale");
+    const head = live.delivery ? await live.delivery.assertTip(cwd) : null;
+    const steps: string[] = [];
+    for (const { name, args, files: targets, format } of draftChecks(
+      cwd,
+      tools,
+      files,
+      probes,
+      this.store.confirmedLinks(live, cwd),
+    )) {
+      for (const file of targets) safeWorkflowFile(cwd, file);
+      const before = freezeInputs(cwd, files);
+      const command = `node ${args.map((a) => JSON.stringify(a)).join(" ")}`;
+      const { step, result } = await this.scoped(
+        live,
+        format ? targets : [],
+        () =>
+          this.runner.check(
+            live,
+            cwd,
+            { name, command, cwdRelative: "" },
+            name,
+            {
+              purpose: "test-draft",
+              candidate: null,
+              binding: hash(canonicalJson(before)),
+              revision: live.run.revision ?? null,
+            },
+            args,
+          ),
+        cwd,
+        undefined,
+        undefined,
+        true,
+        true,
+      );
+      if (head) await this.runner.unchangedHead(cwd, head);
+      if (!format) assertInputs(cwd, before);
+      steps.push(step.id);
+      if (
+        result.closed &&
+        result.outcome === "failed" &&
+        !result.signal &&
+        result.exitCode !== null &&
+        result.exitCode !== 0
+      ) {
+        const locations = extractLocalizedFailurePaths(
+          result.output || result.text,
+          cwd,
+        );
+        if (
+          locations.length &&
+          locations.every((file) => targets.includes(file))
+        ) {
+          const repair = DirectCheckRepair.from(
+            "test preparation",
+            `${name} failed before freezing. Correct only the new test sources, keeping every assertion, expected failure and exact case name. No suppressions, global type patches or config edits. The owner reruns the tools and checks.`,
+            [step.id],
+            `draft:${name}`,
+            locations,
+            this.store.secrets(),
+            locations,
+          );
+          if (repair) throw repair;
+        }
+      }
+      this.runner.success(result, step);
+    }
+    return steps;
   }
 
   async checkAssignment(
@@ -474,7 +563,7 @@ export class WorkflowVerifier {
       const fixed = owner.routing.acceptance;
       if (!fixed || owner.run.deviations?.length)
         throw new ContractError("stale");
-      assertBaseline(this.store, owner, cwd, proposal);
+      assertBaseline(this.store, owner, cwd, proposal, live);
       identities.push(
         canonicalJson([
           id,
@@ -568,7 +657,7 @@ export class WorkflowVerifier {
     }
     const proofs = new Map<string, ReturnType<typeof assertAcceptanceSteps>>();
     for (const [id, { live: owner, proposal }] of owners) {
-      assertBaseline(this.store, owner, cwd, proposal);
+      assertBaseline(this.store, owner, cwd, proposal, live);
       proofs.set(
         id,
         assertAcceptanceSteps(

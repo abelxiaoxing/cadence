@@ -7,18 +7,30 @@
 The owner binds every integrated case to approved outcomes before editing.
 New behavior needs an observed assertion failure; preservation requires a green named baseline.
 A focused command can record a nonzero baseline, never a nonzero final result.
-Each initial assignment also has required cases.
-Changing the route does not edit this baseline.
-Only missing inputs can be authored; an empty author scope skips the model call.
-Runner manifests compare the selected scripts, allowing only narrowly equivalent direct Node entry points; the owner records wiring changes separately.
+Replanning preserves the original assignment baselines.
+Skip authoring when no inputs are missing.
+Allow only equivalent direct Node script spellings; record wiring changes separately.
+Hash literal CLI entries even in private copies, using the executing worktree's confirmed links for every member and rejecting escapes.
 
-Anchors: `src/service/workflow-acceptance.ts#bindOutcomes`, `src/service/workflows/acceptance.ts#prepareAcceptance`, `src/service/workflows/planner.ts#planRoute`, `test/workflow-obligations.test.ts`
+Anchors: `src/service/workflow-acceptance.ts#bindOutcomes`, `src/service/workflow-acceptance.ts#dependencyEntry`, `src/service/workflows/acceptance.ts#prepareAcceptance`, `test/workflow-test-acceptance.test.ts`, `test/workflow-obligations.test.ts`
+
+### Run draft checks before committing to the bytes
+
+A valid red or green test can still fail formatting or strict typing, and a frozen test cannot be repaired later.
+Bind local test tools at publication only; revalidation cannot discover new ones.
+The shell-free author can correct draft errors only within the missing-file scope.
+Only the formatter may edit new test sources, never fixtures or reused files.
+Run the project compiler for the matching tests, including tests outside a runner config's directory.
+Freeze the resulting bytes for the real baseline; draft checks are not case or final gate receipts.
+
+Anchors: `src/service/workflows/test-draft.ts#draftChecks`, `src/service/workflows/verifier.ts#prepareDraft`, `test/workflow-planning.test.ts`, `test/workflow-obligations.test.ts`
 
 ### Mixed baselines need explicit, independent cases
 
 A planner can fill an unused optional `red` field with a blank string.
 Normalize that to absence before SDK coercion and again when decoding the retained route; never invent a failure marker or trim a nonblank substring.
 Absence requires a passing baseline and cannot prove a new behavior.
+A Node case's `tsconfig` belongs to fixed inputs, not to the Vitest `config` flag; reject other nonempty Node runner configs.
 With multiple tasks, an integrated case must not reuse an assignment’s file and full test name.
 Report all repeated integrated row indices together: each refusal costs a full route resubmission.
 

@@ -122,6 +122,8 @@ export interface WorkflowPlan {
   areas?: string[];
   documents?: string[];
   policy?: WorkflowPolicy;
+  /** Owner-discovered draft tooling, bound before approval. */
+  testTools?: ("biome" | "typescript")[];
   /** Omission binds the repository declaration; an explicit list replaces it. */
   build?: WorkflowBuild[];
   /** Omission permits discovery; an empty list disables managed links. */
@@ -469,7 +471,7 @@ export function issue(path: string, problem: string): never {
 }
 const quoted = (value: string) => JSON.stringify(clipUnits(value, 80));
 /** Reads one field; whatever refuses it is reported under the field's name. */
-function at<T>(path: string, read: () => T): T {
+export function at<T>(path: string, read: () => T): T {
   try {
     return read();
   } catch (error) {
@@ -787,7 +789,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       "baselineChecks",
       "delivery",
     ],
-    ["outcomes", "acceptanceKind", "build", "links"],
+    ["outcomes", "acceptanceKind", "build", "links", "testTools"],
   );
   const documents = entries("documents", o.documents, 16, (value, path) =>
     at(path, () => {
@@ -953,6 +955,13 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     areas,
     documents,
     policy: { installs: policy.installs },
+    ...(o.testTools === undefined
+      ? {}
+      : {
+          testTools: entries("testTools", o.testTools, 2, (tool, path) =>
+            at(path, () => oneOf(tool, ["biome", "typescript"] as const)),
+          ),
+        }),
     ...(build === undefined ? {} : { build }),
     ...(links === undefined ? {} : { links }),
     checks,
@@ -1166,6 +1175,11 @@ export function workflowPlanInput(
       if (value !== null && value !== undefined) result[key] = value;
     return result;
   };
+  if (Object.hasOwn(v, "testTools"))
+    issue(
+      "testTools",
+      "omit this field; the owner binds local test tools before approval",
+    );
   const plan = completed(v, {
     decisions: "",
     assumptions: "",
@@ -2170,6 +2184,17 @@ const readableBuild = (b: WorkflowBuild) =>
   `${b.name}: ${b.command} (${b.timeoutMs === undefined ? "no timeout" : `${b.timeoutMs}ms`})${b.outputs.length ? ` -> outputs: ${b.outputs.join(", ")}` : ""}${b.refreshes?.length ? ` -> refreshes: ${b.refreshes.join(", ")}` : ""}`;
 const readableLink = (l: WorkflowSetupLink) =>
   `[${l.placement ?? "worktree"}] ${l.path} -> ${l.source ?? l.path}`;
+export function readableTestTools(
+  tools: NonNullable<WorkflowPlan["testTools"]>,
+) {
+  return tools
+    .map((tool) =>
+      tool === "biome"
+        ? "local Biome format --write and check"
+        : "local TypeScript diagnostics for included tests (no emit)",
+    )
+    .join("; ");
+}
 export function readableWorkflowPlan(p: WorkflowPlan): string {
   if (isArchivedPlan(p))
     return `# ${p.goal}\n\nHistorical agreement (read-only).\n\n${JSON.stringify(p, null, 2)}`;
@@ -2193,6 +2218,8 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
     p.build?.length &&
       `## Build (owner-synced derived outputs)\n${p.build.map(readableBuild).join("\n")}`,
     `## Baseline verification\n${p.baselineChecks.map((c) => readableCheck(c)).join("\n") || "No separate baseline checks declared."}`,
+    p.testTools?.length &&
+      `Before freezing new test files only: ${readableTestTools(p.testTools)}. No installation. Existing tests and fixtures are not formatted.`,
     `## Verification\n${p.checks.map((c) => readableCheck(c, true)).join("\n")}`,
     `## Automation boundary\nAfter approval the service works to completion without further confirmation. First, a readonly route planner inspects the repository. The owner fixes overall and assignment acceptance before implementation. Repairs may adjust the route and repository write scope, but no acceptance item can be relaxed and no declared check may be waived. One cleanup and any needed knowledge maintenance precede final verification. Acceptance is based on the fixed tests and executed repository gates. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project's own package manager." : "No additional installation."} ${local ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. Related project knowledge is included; workflow process reports stay in private service records. Worktrees/tools are not a sandbox.`,
     `## Project documents\n${p.documents?.join("\n") || "No existing document is named for update; project knowledge is still read."}`,

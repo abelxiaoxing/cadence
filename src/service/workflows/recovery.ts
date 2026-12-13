@@ -524,7 +524,9 @@ export function recoveryPorts(
       const checkGuidance =
         kind === "knowledge"
           ? "Re-read the updated documents to verify Markdown format and anchors before reporting completion (this knowledge assignment has no shell tool; the owner validates afterward)."
-          : "Verify the closing conditions with focused local checks before reporting completion; if still open, continue the repair or report partial with the remaining evidence. Do not duplicate the owner's full acceptance pipeline.";
+          : scopePolicy?.mode === "locked"
+            ? "Test drafts are not frozen yet. Preserve the original assertions, registered names and expected failures. No shell, suppressions or global type workarounds. Re-read your edits; the owner will run the draft checks and baselines."
+            : "Verify the closing conditions with focused local checks before reporting completion; if still open, continue the repair or report partial with the remaining evidence. Do not duplicate the owner's full acceptance pipeline.";
       const ownerCtx =
         kind === "knowledge" ? "" : store.ownerContextBrief(live, 1536);
       const handoffEvidence =

@@ -242,19 +242,41 @@ export function assertAcceptanceSteps(
   };
 }
 
+/** A combined tip uses each member's commands, but the host worktree's
+ * own confirmed dependency links, not links from another assignment. */
+function observeRunner(
+  store: WorkflowStore,
+  workspace: Live,
+  owner: Live,
+  cwd: string,
+  p: WorkflowProposal,
+  probes: RequiredProbe[],
+) {
+  return runnerInputs(
+    cwd,
+    store.cwdRelative(owner),
+    p.plan.checks.map((check) => check.command),
+    probes,
+    store.confirmedLinks(workspace, cwd),
+  );
+}
+
 export function assertBaseline(
   store: WorkflowStore,
   owner: Live,
   cwd: string,
   p: WorkflowProposal,
+  workspace = owner,
 ) {
   const fixed = owner.routing.acceptance;
   if (!fixed) throw new ContractError("stale");
   assertInputs(cwd, fixed.inputs);
-  const { wiring, ...entries } = runnerInputs(
+  const { wiring, ...entries } = observeRunner(
+    store,
+    workspace,
+    owner,
     cwd,
-    store.cwdRelative(owner),
-    p.plan.checks.map((check) => check.command),
+    p,
     fixed.probes,
   );
   const { wiring: initial, ...original } = fixed.runner;
@@ -302,12 +324,7 @@ export async function prepareAcceptance(
     cwd,
     paths.filter((path) => !files.includes(path)),
   );
-  const before = runnerInputs(
-    cwd,
-    store.cwdRelative(live),
-    p.plan.checks.map((c) => c.command),
-    probes,
-  );
+  const before = observeRunner(store, live, live, cwd, p, probes);
   const conflict = conflictingInput(
     [...paths, ...Object.keys(before.files)],
     live.routing.planned?.tasks?.flatMap((t) => t.writes) ?? [],
@@ -316,16 +333,25 @@ export async function prepareAcceptance(
     throw new AcceptanceInputError(
       `Implementation would change fixed input: ${conflict}`,
     );
+  const tests = files.filter((file) =>
+    probes.some((probe) => probe.file === file),
+  );
   const attempted = new Set<string>();
   const baseline = async () => {
     assertInputs(cwd, original);
+    let preparation: string[] = [];
+    if (tests.length && p.plan.testTools?.length) {
+      preparation = await verifier.prepareDraft(
+        live,
+        cwd,
+        tests,
+        probes,
+        p.plan.testTools,
+      );
+      assertInputs(cwd, original);
+    }
     const inputs = freezeInputs(cwd, paths);
-    const runner = runnerInputs(
-      cwd,
-      store.cwdRelative(live),
-      p.plan.checks.map((check) => check.command),
-      probes,
-    );
+    const runner = observeRunner(store, live, live, cwd, p, probes);
     if (canonicalJson(before) !== canonicalJson(runner))
       throw new AcceptanceInputError(
         "Runner changed during acceptance preparation",
@@ -354,6 +380,7 @@ export async function prepareAcceptance(
       const steps = await verifier.requiredChecks(live, cwd, p, "baseline");
       store.write(store.path(live.run.id, "acceptance-baseline.json"), {
         ...draft,
+        ...(preparation.length ? { preparation } : {}),
         steps: steps.map((step) => step.id),
       });
     } catch (error) {
@@ -372,7 +399,7 @@ export async function prepareAcceptance(
         "acceptance-tests",
         "Before any product implementation, reuse or write the specified acceptance cases. Edit only these test files: " +
           JSON.stringify(files) +
-          ". Exercise the integrated behavior through its real entry point, and each task independently. Retain all existing assertions. If red is specified, use its exact text as the assertion message for the expected failure. Cases without red must already pass on the unchanged product. Stop after writing the tests and report completion; the owner runs them against the unchanged product. Reuse an existing suitable test without editing it. Required behavior: " +
+          ". Exercise the integrated behavior through its real entry point, and each task independently. Retain all existing assertions. If red is specified, use its exact text as the assertion message for the expected failure. Cases without red must already pass on the unchanged product. You have no shell. Keep tests type-correct against the starting code, annotate recursive getters and helpers, and do not add ambient declarations, type suppressions or gate workarounds. The owner prepares new tests and runs their baselines before freezing them. Reuse an existing suitable test without editing it. Required behavior: " +
           JSON.stringify(probes) +
           remaining,
         files,
@@ -430,7 +457,7 @@ export async function runRequired(
   const steps: WorkflowStep[] = [];
   for (const batch of probeBatches(probes, selection === "baseline")) {
     const [probe] = batch;
-    const wiring = assertBaseline(store, owner, cwd, p);
+    const wiring = assertBaseline(store, owner, cwd, p, live);
     const temp = live.environment?.forWorkspace(cwd);
     if (!temp) throw new ContractError("unavailable");
     const report = "required-" + randomUUID() + ".json";
@@ -481,7 +508,7 @@ export async function runRequired(
     }
     if (
       canonicalJson(wiring) !==
-      canonicalJson(assertBaseline(store, owner, cwd, p))
+      canonicalJson(assertBaseline(store, owner, cwd, p, live))
     )
       throw new ContractError("stale");
     if (

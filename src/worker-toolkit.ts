@@ -29,6 +29,7 @@ import {
   ROUTE_ASSERTION_BYTES,
   ROUTE_INPUT_BYTES,
   routeAssertion,
+  routeConfig,
 } from "./route-session.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
@@ -621,7 +622,12 @@ export const ROUTE_PLAN_PARAMETERS = Type.Object(
               name: Type.String({
                 description: "Exact registered test name including suite names",
               }),
-              config: Type.Optional(PATH),
+              config: Type.Optional(
+                Type.Union([PATH, Type.Null()], {
+                  description:
+                    "Vitest config file only. Omit or set null for node:test or default Vitest discovery. TypeScript tsconfig files belong in inputs.",
+                }),
+              ),
               red: Type.Optional(
                 Type.Union(
                   [
@@ -1134,11 +1140,12 @@ export function prepareRouteArguments(input: unknown): unknown {
         "config",
         "red",
       ]);
-      if (
-        !Object.hasOwn(row, "check") &&
-        routeAssertion(row.red, `required[${index}].red`) === undefined
-      )
-        delete row.red;
+      if (!Object.hasOwn(row, "check")) {
+        if (routeAssertion(row.red, `required[${index}].red`) === undefined)
+          delete row.red;
+        if (routeConfig(row.config, `required[${index}].config`) === undefined)
+          delete row.config;
+      }
       return row;
     });
   if (Array.isArray(out.tasks))

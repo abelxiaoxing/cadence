@@ -2,9 +2,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { routeAssertion } from "../route-session.ts";
+import { routeAssertion, routeConfig } from "../route-session.ts";
 import {
   type AcceptanceKind,
+  at,
   deliveryOutcomes,
   entries,
   fields,
@@ -35,7 +36,7 @@ export interface RequiredProbe {
 }
 
 function requiredPath(value: unknown, path: string) {
-  const name = workflowPath(value, true);
+  const name = at(path, () => workflowPath(value, true));
   if (
     !workflowBoundary(name) ||
     !/^[\w./@ +\-[\]]+$/u.test(name) ||
@@ -43,6 +44,10 @@ function requiredPath(value: unknown, path: string) {
   )
     return issue(path, "use a literal repository-relative test input path");
   return name;
+}
+
+export function isTypeScriptConfig(path: string) {
+  return /(?:^|\/)tsconfig(?:\.[\w.-]+)?\.json$/u.test(path);
 }
 
 export function decodeRequired(
@@ -78,9 +83,27 @@ export function decodeRequired(
         path + ".runner",
         "choose the installed Vitest or node:test runner",
       );
-    if (row.runner === "node" && row.config !== undefined)
-      issue(path + ".config", "applies only to Vitest");
     const inputs = entries(path + ".inputs", row.inputs, 32, requiredPath);
+    const configured = routeConfig(row.config, path + ".config");
+    let config = configured && requiredPath(configured, path + ".config");
+    if (row.runner === "node" && config) {
+      // Node's native TS stripping does not consume a project config. A
+      // declared tsconfig is still an immutable input, not a CLI flag.
+      if (!isTypeScriptConfig(config))
+        issue(
+          path + ".config",
+          "only Vitest takes a runner config. Use null for node:test and list immutable helpers in inputs",
+        );
+      if (!inputs.includes(config)) {
+        if (inputs.length >= 32)
+          issue(
+            path + ".inputs",
+            "at most 32 inputs including the TypeScript config",
+          );
+        inputs.push(config);
+      }
+      config = undefined;
+    }
     if (
       !command &&
       !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(
@@ -118,9 +141,7 @@ export function decodeRequired(
               : { runner: row.runner as "node" | "vitest" }),
             file: requiredPath(row.file, path + ".file"),
             name: words(path + ".name", row.name, 512, true),
-            ...(row.config === undefined
-              ? {}
-              : { config: requiredPath(row.config, path + ".config") }),
+            ...(config ? { config } : {}),
             ...(red === undefined ? {} : { red }),
           }),
     };
@@ -268,6 +289,30 @@ export function freezeInputs(
   );
 }
 
+/** Resolve only within a real dependency directory or a private copy whose
+ * link identity the workspace owner has just confirmed. Never use this for
+ * test sources, fixtures, or arbitrary checkout inputs. */
+export function dependencyEntry(
+  cwd: string,
+  root: string,
+  file: string,
+  confirmed: readonly string[],
+) {
+  const dir = join(cwd, root);
+  const base = realpathSync(dir);
+  const resolved = realpathSync(join(cwd, file));
+  const inside = relative(base, resolved);
+  if (
+    (base !== dir && !confirmed.includes(root)) ||
+    !inside ||
+    inside.startsWith("..") ||
+    isAbsolute(inside) ||
+    !lstatSync(resolved).isFile()
+  )
+    throw new AcceptanceInputError("Invalid installed runner entry: " + file);
+  return resolved;
+}
+
 /** Discover conventional runner configuration and literal local command entry
  * points. Indirect helpers and fixtures are named by the route in inputs. */
 export function runnerInputs(
@@ -275,7 +320,9 @@ export function runnerInputs(
   project: string,
   commands: readonly string[],
   probes: readonly RequiredProbe[],
+  confirmed: readonly string[] = [],
 ) {
+  const files: Record<string, string> = {};
   const paths = new Set<string>(),
     scripts: Record<string, string> = {},
     wiring: Record<string, string> = {};
@@ -287,7 +334,13 @@ export function runnerInputs(
       throw new AcceptanceInputError(
         "Required runner entry is not a plain file: " + file,
       );
-    paths.add(file);
+    const link = confirmed.find((root) => file.startsWith(root + "/"));
+    if (link) {
+      const entry = dependencyEntry(cwd, link, file, confirmed);
+      files[file] = createHash("sha256")
+        .update(readFileSync(entry))
+        .digest("hex");
+    } else paths.add(file);
   };
   const queue = [...commands],
     seen = new Set<string>();
@@ -340,26 +393,19 @@ export function runnerInputs(
   }
   const nativeEntries: Record<string, string> = {};
   if (probes.some((p) => p.file && p.runner !== "node")) {
-    const deps = realpathSync(join(cwd, "node_modules"));
     for (const name of [
       "vitest/vitest.mjs",
       "vitest/dist/cli.js",
       "vitest/package.json",
     ]) {
-      const resolved = realpathSync(join(deps, name)),
-        inside = relative(deps, resolved);
-      if (
-        !inside ||
-        inside.startsWith("..") ||
-        isAbsolute(inside) ||
-        !lstatSync(resolved).isFile()
-      )
-        throw new AcceptanceInputError(
-          "Invalid installed Vitest entry: " + name,
-        );
-      nativeEntries[name] = createHash("sha256")
-        .update(readFileSync(resolved))
-        .digest("hex");
+      const file = "node_modules/" + name;
+      nativeEntries[name] =
+        files[file] ??
+        createHash("sha256")
+          .update(
+            readFileSync(dependencyEntry(cwd, "node_modules", file, confirmed)),
+          )
+          .digest("hex");
     }
   }
   for (const probe of probes) {
@@ -374,7 +420,7 @@ export function runnerInputs(
     nativeEntries,
     scripts,
     wiring,
-    files: freezeInputs(cwd, [...paths]),
+    files: { ...freezeInputs(cwd, [...paths]), ...files },
   };
 }
 

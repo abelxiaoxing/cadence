@@ -60,6 +60,7 @@ import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowResearch } from "./research.ts";
 import { bindRoles, roleSettings } from "./role-models.ts";
 import type { WorkflowStore } from "./store.ts";
+import { discoverTestTools } from "./test-draft.ts";
 import {
   clipBytes,
   type Live,
@@ -249,6 +250,11 @@ export class WorkflowQueries {
       throw new ContractError("forbidden");
     const sanitized = decodeWorkflowPlan(JSON.parse(safe));
     if (!revalidatedFrom) {
+      if (sanitized.testTools !== undefined)
+        throw new WorkflowRefusal(
+          "invalid",
+          "testTools: only the owner can select draft tools",
+        );
       for (const [i, id] of (sanitized.investigations ?? []).entries()) {
         if (!this.research.investigated(id))
           throw new WorkflowRefusal(
@@ -291,6 +297,10 @@ export class WorkflowQueries {
                 : [],
           }
         : built;
+    if (!revalidatedFrom) {
+      const tools = discoverTestTools(this.store.cwd, plan);
+      if (tools.length) plan.testTools = tools;
+    }
     // The POSIX runner invokes /bin/sh -c. Ask the same shell to parse only;
     // no expansion, redirection or command may run at proposal publication.
     if (process.platform !== "win32") {

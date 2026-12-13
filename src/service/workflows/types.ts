@@ -289,7 +289,13 @@ export interface StepProcess {
   /** Identifies the original member and exact frozen obligation, including on a group tip. */
   required?: string;
   additional?: string[];
-  purpose: "shell" | "baseline" | "acceptance" | "repair" | "diagnosis";
+  purpose:
+    | "shell"
+    | "test-draft"
+    | "baseline"
+    | "acceptance"
+    | "repair"
+    | "diagnosis";
   revision: number | null;
   candidate: string | null;
   tier?: "fast" | "heavy";

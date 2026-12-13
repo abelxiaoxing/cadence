@@ -1015,6 +1015,47 @@ it("AssignmentRunner bounds consecutive direct partial continuations even when f
   expect(f.ports.diagnose).toHaveBeenCalledTimes(1);
 });
 
+it("repairs a localized draft error directly once inside the author scope and rechecks without restarting the author", async () => {
+  const draft = "test/history.test.ts";
+  const failure = DirectCheckRepair.from(
+    "draft types",
+    "TS7023",
+    ["typecheck"],
+    "draft",
+    [draft],
+    [],
+  )!;
+  const f = fixture({
+    diagnose: vi.fn(async () => ({
+      ...decision(),
+      work: [
+        {
+          title: "retry",
+          instructions: "fix the return type",
+          writes: [draft],
+        },
+      ],
+    })),
+  });
+  const initial = vi.fn(async () => {}),
+    continueWork = vi.fn(async () => {});
+  let checks = 0;
+  await f.runner.run("prepare", {
+    initial,
+    continueWork,
+    scope: () => [draft],
+    postCheck: async () => {
+      if (++checks < 3) throw failure;
+    },
+  });
+  expect(initial).toHaveBeenCalledTimes(1);
+  expect(continueWork).not.toHaveBeenCalled();
+  expect(checks).toBe(3);
+  expect(f.ports.diagnose).toHaveBeenCalledTimes(1);
+  expect(f.records[0].decision).toEqual(failure.decision);
+  expect(f.records[1].decision.work[0].title).toBe("retry");
+});
+
 it("AssignmentRunner skips redundant continueWork after repairing a postCheck failure", async () => {
   const calls: string[] = [];
   let linted = 0;

@@ -186,7 +186,7 @@ it("one fast development/release gate keeps static, unit, web and real-pack chec
     'tsc("root", "--noEmit")',
     '"web/tsconfig.json"',
     '"scripts/build-web.mjs"',
-    '[bin("biome"), "check", "."]',
+    '[bin("biome"), "check", "--diagnostic-level=error", "."]',
     '[bin("rumdl"), "check", "."]',
     '"scripts/check-agents.mjs"',
     '"--tags-filter=!slow"',

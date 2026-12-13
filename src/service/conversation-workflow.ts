@@ -1295,6 +1295,9 @@ export class ConversationWorkflow {
     }
     const baseline = {
       ...plan,
+      ...(proposal.plan.testTools
+        ? { testTools: proposal.plan.testTools }
+        : {}),
       ...(plan.links === undefined && proposal.plan.links !== undefined
         ? { links: proposal.plan.links }
         : {}),

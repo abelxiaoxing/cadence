@@ -8,16 +8,28 @@ export const ROUTE_REFUSALS = { consecutive: 3, total: 8 } as const;
 export const ROUTE_INPUT_BYTES = 65536;
 export const ROUTE_ASSERTION_BYTES = 512;
 
-/** A blank optional diagnostic denotes a passing baseline, never evidence of a
- * failing assertion. Keep nonblank substrings exact, including edge spaces. */
+/** Strict tool providers can require placeholders for optional text fields.
+ * Normalize before SDK coercion and at the owner; preserve nonblank bytes. */
+function optionalRouteText(value: unknown, limit: number) {
+  if (value == null) return;
+  const raw = text(value, limit);
+  return raw.trim() ? raw : undefined;
+}
+export function routeConfig(value: unknown, path: string) {
+  try {
+    return optionalRouteText(value, 1024);
+  } catch {
+    throw new Error(
+      `${path}: give the Vitest config path or null (node:test has no runner config)`,
+    );
+  }
+}
 export function routeAssertion(
   value: unknown,
   path: string,
 ): string | undefined {
-  if (value == null) return;
   try {
-    const message = text(value, ROUTE_ASSERTION_BYTES);
-    return message.trim() ? message : undefined;
+    return optionalRouteText(value, ROUTE_ASSERTION_BYTES);
   } catch {
     throw new Error(
       `${path}: give an expected assertion substring (at most ${ROUTE_ASSERTION_BYTES} bytes), or null for an initially passing case`,
