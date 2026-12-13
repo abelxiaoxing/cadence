@@ -5,12 +5,7 @@ import {
   workflowBoundary,
   workflowCovers,
 } from "./contracts/workflow.ts";
-
-// Strip ANSI escape sequences before parsing check diagnostics.
-const ANSI_ESCAPE = new RegExp(
-  `${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`,
-  "gu",
-);
+import { blockingDiagnostics } from "./workflow-diagnostics.ts";
 
 /** Diagnostic patterns emitted by TypeScript, Biome, rumdl, Vitest, Vite, and Node. */
 const DIAGNOSTIC_PATH_PATTERNS: readonly RegExp[] = [
@@ -18,6 +13,8 @@ const DIAGNOSTIC_PATH_PATTERNS: readonly RegExp[] = [
   /^([^\s:(]+?\.[cm]?[jt]sx?)\(\d+,\d+\):\s*error\s+TS\d+/gmu,
   // TypeScript / esbuild / Biome / rumdl / Vite: path/to/file.ext:line:col
   /(?:^|[\s(❯×])((?:file:\/\/)?[^\s:()"']+?\.(?:[cm]?[jt]sx?|json|md|css|html|ya?ml)):\d+(?::\d+)?(?=\s|$|\)|:|-)/gmu,
+  // ESLint stylish: file heading followed by a selected line:column row.
+  /^([^\s:]+?\.[cm]?[jt]sx?)[ \t]*\n(?=[ \t]+\d+:\d+\s+(?:error|warning)\s)/gmu,
   // Biome header format line: path/to/file.ts format ━
   /^([^\s:]+?\.(?:[cm]?[jt]sx?|json|css))\s+(?:format|lint|parse)\b/gmu,
   // Vitest failure line: FAIL  test/foo.test.ts  [ ... ]
@@ -51,15 +48,9 @@ function normalizeDiagnosticPath(raw: string, cwd: string): string | null {
 export function extractLocalizedFailurePaths(
   output: string,
   cwd: string,
+  command?: string,
 ): string[] {
-  // Biome's default output interleaves errors with unrelated suggestions.
-  // Do not infer repair scope from info/warning headers or their excerpts.
-  const clean = output
-    .replace(ANSI_ESCAPE, "")
-    .replaceAll("\r\n", "\n")
-    .split(/\n(?=\S)/u)
-    .filter((block) => !/^\S[^\n]*━+\s*\n\s*[i!]\s/u.test(block))
-    .join("\n");
+  const clean = blockingDiagnostics(output, command);
   const found = new Set<string>();
   for (const pattern of DIAGNOSTIC_PATH_PATTERNS) {
     pattern.lastIndex = 0;
@@ -73,6 +64,7 @@ export function extractLocalizedFailurePaths(
 
 export interface FailedCheckDiagnostic {
   name: string;
+  command?: string;
   status: WorkflowStep["status"];
   exitCode: number | null;
   output: string;
@@ -121,7 +113,11 @@ export function triageCheckFailure(input: {
   }
   const localized = new Set<string>();
   for (const check of input.failedChecks) {
-    for (const path of extractLocalizedFailurePaths(check.output, input.cwd))
+    for (const path of extractLocalizedFailurePaths(
+      check.output,
+      input.cwd,
+      check.command,
+    ))
       localized.add(path);
   }
   const paths = [...localized].sort();

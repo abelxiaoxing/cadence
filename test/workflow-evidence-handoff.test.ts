@@ -426,6 +426,46 @@ describe("cause-based failure triage and deterministic-first scheduling", () => 
       ),
     ).toEqual(["test/scroll.test.tsx"]);
   });
+  it("uses the same blocking diagnostics for repair scope, including warning-as-error policies", () => {
+    const warning = "src/warn.ts:3:4: warning: legacy API";
+    const output = [
+      "[info] src/extra.ts:2:1 unrelated",
+      warning,
+      "src/main.ts:1:2: error: bad result",
+    ].join("\n");
+    const triage = (command: string) =>
+      triageCheckFailure({
+        verdict: "heavy-failed",
+        failedChecks: [
+          { name: "lint", status: "failed", exitCode: 1, output, command },
+        ],
+        candidateScope: ["src/main.ts"],
+        cwd: "/repo",
+      });
+    expect(triage("lint")).toMatchObject({
+      route: "direct-repair",
+      inScope: ["src/main.ts"],
+      outOfScope: [],
+    });
+    expect(triage("lint --error-on-warnings")).toMatchObject({
+      route: "diagnose",
+      outOfScope: ["src/warn.ts"],
+    });
+    expect(
+      extractLocalizedFailurePaths(
+        "src/important.ts:2:3 lint/style/useTemplate ━━━━━\n\n  ! Too many warnings.\nFound 1 warning.",
+        "/repo",
+      ),
+    ).toEqual(["src/important.ts"]);
+  });
+  it("keeps ESLint file headings with their blocking rows only", () => {
+    const output =
+      "/repo/test/other.ts\n   1:4  warning  Unrelated   sample\n\n/repo/src/a.ts\n   3:6  error    Bad import  sample\n\n✖ 2 problems (1 error, 1 warning)";
+    expect(extractLocalizedFailurePaths(output, "/repo")).toEqual(["src/a.ts"]);
+    expect(
+      extractLocalizedFailurePaths(output, "/repo", "eslint --max-warnings 0"),
+    ).toEqual(["src/a.ts", "test/other.ts"]);
+  });
   it("routes localized in-scope heavy check failures to direct repair and escalates out-of-scope or unsettled failures to diagnosis", () => {
     const cwd = "/repo";
     const tsOutput =

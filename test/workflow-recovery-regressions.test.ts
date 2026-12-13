@@ -314,23 +314,33 @@ it("failed target preflight never dispatches an editor into the target or replay
 });
 
 it("the owner passes original check context to both diagnosis and repair, without requiring private-record access", async () => {
+  await checkPrompts("silent");
+});
+
+it("keeps raw status previews out of diagnostic and repair prompts", async () => {
+  await checkPrompts("noisy");
+});
+
+async function checkPrompts(mode: "silent" | "noisy") {
   const { store, runner, verifier, live, proposal } = fixture();
   Object.assign(live.run, { revision: 0 });
   live.run.scope = ["a.txt", "b.txt"];
   const failed = runner.step(live, "setup: branch", "check");
-  runner.finishStep(
-    live,
-    failed,
-    { ...success, outcome: "failed", exitCode: 1, output: "" },
-    undefined,
-    undefined,
-    {
-      command: { name: "branch", command: "git symbolic-ref -q HEAD" },
-      cwd: "/child",
-      placement: "child",
-      environment: { TMPDIR: null, TEMP: null, TMP: null },
-    } as never,
-  );
+  const result = {
+    ...success,
+    outcome: "failed" as const,
+    exitCode: 1,
+    output:
+      mode === "silent"
+        ? ""
+        : "warning: irrelevant migration\nerror: missing branch",
+  };
+  runner.finishStep(live, failed, result, undefined, undefined, {
+    command: { name: "branch", command: "git symbolic-ref -q HEAD" },
+    cwd: "/child",
+    placement: "child",
+    environment: { TMPDIR: null, TEMP: null, TMP: null },
+  } as never);
   const prompts: string[] = [];
   runner.worker = async (_l, _c, _id, prompt) => {
     prompts.push(prompt);
@@ -361,20 +371,23 @@ it("the owner passes original check context to both diagnosis and repair, withou
     prompts.push(prompt);
     return { id: _id } as never;
   };
-  const gate = verifier.gate(live, store.cwd, proposal);
   let attempt = 0;
-  await gate.verify("setup", async () => {
-    if (++attempt === 1)
-      throw new AttemptFailure("Silent failure", [failed.id], "branch");
+  const runGate = WorkflowVerifier.prototype.runGate.bind(verifier);
+  await runGate(live, store.cwd, proposal, "setup", async () => {
+    if (++attempt === 1) runner.success(result, failed);
   });
   expect(prompts).toHaveLength(2);
   for (const prompt of prompts) {
     expect(prompt).toContain("git symbolic-ref -q HEAD");
+    if (mode === "noisy") {
+      expect(prompt).not.toContain("irrelevant migration");
+      expect(prompt.match(/missing branch/g)).toHaveLength(1);
+    }
     expect(prompt).toContain('"cwd":"/child"');
     expect(prompt).toContain('"TMPDIR":null');
   }
   expect(prompts[1]).toContain("Original failure to resolve");
-});
+}
 
 it.each(["web", "README.md", "test/socket.test.ts"])(
   "detached recovery keeps new %s scope usable but routes integrated sibling output through a follow-up",

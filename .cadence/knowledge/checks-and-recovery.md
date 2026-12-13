@@ -50,6 +50,16 @@ Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workf
 
 ## Recovery
 
+### Select diagnostics before budgeting model evidence
+
+Triage and recovery share a projection of the recorded check, not its status preview.
+Remove nonblocking diagnostic blocks, not individual hint lines attached to an error.
+Preserve warning-only failures, strict warning policies, missing-diagnostic notices and unrecognized output.
+Prefer failures over successful step headers even when the latter alone would fill the prompt.
+Never use the excerpt to compute a receipt or failure fingerprint, change a native outcome, rewrite history or repeat a command.
+
+Anchors: `src/service/workflow-diagnostics.ts#blockingDiagnostics`, `src/service/workflow-result.ts#formatStepEvidence`, `src/service/workflows/verifier.ts#settleAttempt`, `test/workflow-evidence.test.ts`, `test/workflow-recovery-regressions.test.ts`
+
 ### Recover only a settled failure
 
 Use `DirectCheckRepair` for localized in-scope failures; escalate ambiguous failures and recurrence to readonly diagnosis.

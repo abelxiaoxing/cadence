@@ -944,6 +944,7 @@ it("formatStepEvidence gives compact summaries to passing/not-run steps and pres
     [
       {
         stepId: "lint-step",
+        kind: "check",
         status: "completed",
         outcome: "completed",
         exitCode: 0,
@@ -953,6 +954,7 @@ it("formatStepEvidence gives compact summaries to passing/not-run steps and pres
       },
       {
         stepId: "unit-step",
+        kind: "check",
         status: "failed",
         outcome: "failed",
         exitCode: 1,
@@ -962,6 +964,7 @@ it("formatStepEvidence gives compact summaries to passing/not-run steps and pres
       },
       {
         stepId: "optical-step",
+        kind: "check",
         status: "not-run",
         outcome: "completed",
         exitCode: null,
@@ -981,6 +984,24 @@ it("formatStepEvidence gives compact summaries to passing/not-run steps and pres
   expect(output).toContain(
     "run 00000000-0000-4000-8000-000000000001 step unit-step",
   );
+});
+
+it("counts separators when even one header per failed step will not fit", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    stepId: `failure-${i}`,
+    kind: "check" as const,
+    status: "failed",
+    outcome: "failed",
+    exitCode: 1,
+    closed: true,
+    truncated: false,
+    output: "Error: 缺少文件",
+  }));
+  for (const budget of [1, 20, 39, 80, 500, 4096]) {
+    const prompt = formatStepEvidence("run", rows, budget);
+    expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(budget);
+    expect(prompt).not.toContain("�");
+  }
 });
 
 it("AssignmentRunner bounds consecutive direct partial continuations even when files keep changing", async () => {

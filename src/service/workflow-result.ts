@@ -5,6 +5,8 @@ import {
   canonicalJson,
   parseWireJson,
 } from "./contracts/core.ts";
+import type { WorkflowStep } from "./contracts/workflow.ts";
+import { blockingDiagnostics } from "./workflow-diagnostics.ts";
 
 /** Encoded result, not raw stdout bytes. Leaves 16 KiB for the step/native
  * wrappers below the 256 KiB file-text DTO and 384 KiB journal record. Even
@@ -217,6 +219,8 @@ export function workflowResultDetail(
 
 export interface StepEvidenceRow {
   stepId: string;
+  kind: WorkflowStep["kind"];
+  command?: string;
   status: string;
   outcome: string;
   exitCode: number | null;
@@ -229,7 +233,7 @@ export interface StepEvidenceRow {
 }
 
 const FAILURE_ANCHOR =
-  /(?:^|\s)(?:FAIL\b|AssertionError|Error:|SyntaxError|TypeError|ReferenceError|RangeError|Expected[:\s]|Received[:\s]|❯|×|✖|✗|Found \d+ error|verify FAILED|error TS\d+|Traceback\b|panic:|npm ERR!|ELIFECYCLE|Command failed)/u;
+  /(?:^|\s)(?:FAIL\b|AssertionError|[Ee]rror[:[]|fatal:|SyntaxError|TypeError|ReferenceError|RangeError|Expected[:\s]|Received[:\s]|❯|×|✖|✗|Found \d+ error|verify FAILED|error TS\d+|Traceback\b|panic:|npm ERR!|ELIFECYCLE|Command failed)/u;
 
 function clipUtf8(value: string, maximum: number): string {
   if (maximum <= 0) return "";
@@ -312,7 +316,10 @@ export function formatStepEvidence(
   if (!rows.length || maxBytes <= 0) return "";
   const isNotRun = (r: StepEvidenceRow) => r.status === "not-run";
   const isPassing = (r: StepEvidenceRow) =>
-    r.status === "completed" && r.outcome === "completed" && r.exitCode === 0;
+    r.status === "completed" &&
+    r.outcome === "completed" &&
+    r.exitCode === 0 &&
+    r.closed;
   const headerOf = (r: StepEvidenceRow) =>
     canonicalJson({
       stepId: r.stepId,
@@ -322,70 +329,66 @@ export function formatStepEvidence(
       closed: r.closed,
       truncated: r.truncated,
     });
-  const passingCount = rows.filter(isPassing).length;
-  const failingIndices = rows
-    .map((r, i) => (!isNotRun(r) && !isPassing(r) ? i : -1))
-    .filter((i) => i >= 0);
-
-  // Reserve concise budgets for non-failing steps first; give everything else to failures.
-  const entries: string[] = new Array(rows.length);
-  let used = Math.max(0, rows.length - 1) * 2; // "\n\n" separators
-  const passSummaryBudget = failingIndices.length
-    ? Math.min(256, Math.floor((maxBytes * 0.2) / Math.max(1, passingCount)))
-    : Math.floor(maxBytes / Math.max(1, rows.length));
-
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (isNotRun(r)) {
-      const line = `${headerOf(r)}\nNot run: ${clipUtf8(r.output || "stopped early after a gating failure", 200)}`;
-      entries[i] = line;
-      used += Buffer.byteLength(line);
-    } else if (isPassing(r)) {
-      const header = headerOf(r);
-      const prefix = r.context
-        ? `${header}\n${clipUtf8(r.context, 256)}`
-        : header;
-      const bodyBudget = Math.max(
-        0,
-        passSummaryBudget - Buffer.byteLength(prefix) - 32,
-      );
-      const summary =
-        bodyBudget >= 48 && r.output
-          ? `\nSummary: ${tailUtf8(r.output, bodyBudget)}`
-          : "";
-      const block = `${prefix}${summary}`;
-      entries[i] = block;
-      used += Buffer.byteLength(block);
+  const failures = rows.filter((r) => !isPassing(r) && !isNotRun(r));
+  const summaries: string[] = [];
+  // A passing check's identity and native status suffice; its log is not a
+  // diagnosis. Bound *all* summary bytes including headers and separators.
+  const limit = failures.length ? Math.floor(maxBytes * 0.2) : maxBytes;
+  let used = 0;
+  for (const r of rows) {
+    if (!isPassing(r) && !isNotRun(r)) continue;
+    let block = headerOf(r);
+    if (isNotRun(r))
+      block += `\nNot run: ${clipUtf8(r.output || "stopped early after a gating failure", 200)}`;
+    else if (r.kind !== "check" && r.output)
+      block += `\nSummary: ${tailUtf8(r.output, Math.min(256, Math.floor(limit / rows.length)))}`;
+    const cost = Buffer.byteLength(block) + 2;
+    if (used + cost <= limit) {
+      summaries.push(block);
+      used += cost;
     }
   }
-
-  if (failingIndices.length) {
-    const remaining = Math.max(0, maxBytes - used);
-    const perFailure = Math.floor(remaining / failingIndices.length);
-    for (const i of failingIndices) {
-      const r = rows[i];
-      const header = headerOf(r);
-      const contextLine = r.context
-        ? `${clipUtf8(r.context, Math.min(1024, Math.floor(perFailure * 0.35)))}\n`
-        : "";
-      const label = "Retained failure excerpt:\n";
-      const fixedBytes =
-        Buffer.byteLength(header) +
-        1 +
-        Buffer.byteLength(contextLine) +
-        Buffer.byteLength(label);
-      const outBudget = Math.max(64, perFailure - fixedBytes);
-      const excerpted = failureFocusedExcerpt(
-        r.output,
-        outBudget,
-        `run ${runId} step ${r.stepId}`,
-      );
-      entries[i] = `${header}\n${contextLine}${label}${excerpted}`;
-    }
+  if (!failures.length) return summaries.join("\n\n");
+  let remaining = maxBytes - used - 2 * (failures.length - 1);
+  if (remaining < failures.length)
+    return clipUtf8(headerOf(failures[0]), maxBytes);
+  const contextLimit = Math.min(
+    1024,
+    Math.floor((0.35 * remaining) / failures.length),
+  );
+  const blocks = failures.map((r, index) => {
+    const context = r.context ? `${clipUtf8(r.context, contextLimit)}\n` : "";
+    const prefix = `${headerOf(r)}\n${context}Retained failure excerpt:\n`;
+    const output =
+      r.kind === "check" &&
+      r.closed &&
+      r.outcome === "failed" &&
+      r.exitCode !== null &&
+      r.exitCode !== 0
+        ? blockingDiagnostics(r.output, r.command)
+        : r.output;
+    return {
+      index,
+      prefix,
+      output,
+      size: Buffer.byteLength(prefix) + Buffer.byteLength(output),
+    };
+  });
+  // Allocate short diagnostics first so their unused shares go to longer
+  // traces. Render in the original failure order, ahead of summaries.
+  const entries: string[] = [];
+  let pending = failures.length;
+  for (const { index, prefix, output } of blocks.sort(
+    (a, b) => a.size - b.size,
+  )) {
+    const budget = Math.floor(remaining / pending--);
+    const excerpted = failureFocusedExcerpt(
+      output,
+      budget - Buffer.byteLength(prefix),
+      `run ${runId} step ${failures[index].stepId}`,
+    );
+    entries[index] = clipUtf8(prefix + excerpted, budget);
+    remaining -= Buffer.byteLength(entries[index]);
   }
-
-  const joined = entries.join("\n\n");
-  return Buffer.byteLength(joined) <= maxBytes
-    ? joined
-    : clipUtf8(joined, maxBytes);
+  return [...entries, ...summaries].join("\n\n");
 }

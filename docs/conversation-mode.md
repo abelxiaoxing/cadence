@@ -253,6 +253,9 @@ The owner runs all required cases and fast gates on the combined candidate.
 Cases in the same file can share a runner process, but the owner verifies each result separately.
 An absent, skipped or ambiguous case leaves the obligation open.
 Settled failures go to the assignment or integrated repair with their actual evidence.
+For check failures, the service prioritizes blocking diagnostics over passing logs and unrelated suggestions when preparing the worker's excerpt.
+Warnings remain relevant when they are the only failure signal or the check treats them as errors.
+The recorded check result and exit status stay available in step details; filtering does not waive a check or rerun a command.
 
 Once behavior passes, the service retains the checkpoint and uses the implementation role for one cleanup of the complete change.
 A zero-edit pass succeeds.

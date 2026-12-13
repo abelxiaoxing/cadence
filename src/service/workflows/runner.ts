@@ -61,6 +61,7 @@ import {
   routeFailureText,
   settledWorkerCleanup,
 } from "../workflow-controller.ts";
+import { recordedCommand } from "../workflow-diagnostics.ts";
 import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
   assertWorkflowCommit,
@@ -1532,6 +1533,8 @@ export class WorkflowRunner {
         : undefined;
       return {
         stepId: sanitizeText(step.id, this.store.secrets()),
+        kind: step.kind,
+        command: recordedCommand(record.operation),
         status: step.status,
         outcome: result.outcome,
         exitCode: result.exitCode,

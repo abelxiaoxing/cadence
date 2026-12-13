@@ -28,6 +28,7 @@ import {
   VerificationGate,
 } from "../workflow-controller.ts";
 import { acceptanceRecord } from "../workflow-delivery.ts";
+import { recordedCommand } from "../workflow-diagnostics.ts";
 import {
   assertCandidate,
   assertCommittedScope,
@@ -164,6 +165,7 @@ export class WorkflowVerifier {
         const locations = extractLocalizedFailurePaths(
           result.output || result.text,
           cwd,
+          command,
         );
         if (
           locations.length &&
@@ -391,8 +393,12 @@ export class WorkflowVerifier {
                 result?: RunResult;
               })
             : undefined;
+          // Check previews can contain the same raw noise twice. Both
+          // recovery prompts already receive the step's selected evidence.
           throw new AttemptFailure(
-            error.message,
+            step.kind === "check"
+              ? `Operation ${error.outcome}: ${step.id} (exit ${step.exitCode ?? "unknown"}).`
+              : error.message,
             [step.id],
             hash(
               canonicalJson({
@@ -861,26 +867,29 @@ export class WorkflowVerifier {
       await this.verificationRound(live, cwd, p, reuse);
     });
   }
-  private readCheckOutput(live: Live, step: WorkflowStep): string {
+  private readCheckDiagnostic(live: Live, step: WorkflowStep) {
     try {
       const file = this.store.files.read(
         this.store.path(live.run.id, `results/${hash(step.id)}.json`),
         RECORD_BYTES,
       );
-      if (!file) return step.text ?? "";
+      if (!file) return { output: step.text ?? "" };
       const record = parseWireJson(
         file.bytes.toString("utf8"),
         RECORD_BYTES,
-      ) as { result?: { output?: unknown; text?: unknown } };
+      ) as {
+        operation?: unknown;
+        result?: { output?: unknown; text?: unknown };
+      };
       const raw =
         typeof record?.result?.output === "string" && record.result.output
           ? record.result.output
           : typeof record?.result?.text === "string"
             ? record.result.text
             : (step.text ?? "");
-      return raw;
+      return { output: raw, command: recordedCommand(record.operation) };
     } catch {
-      return step.text ?? "";
+      return { output: step.text ?? "" };
     }
   }
 
@@ -911,8 +920,8 @@ export class WorkflowVerifier {
       (step) => ({
         name: step.id.replace(/-[0-9a-f-]{36}$/u, ""),
         status: step.status,
-        exitCode: step.exitCode ?? (step.status === "failed" ? 1 : null),
-        output: this.readCheckOutput(live, step),
+        exitCode: step.exitCode,
+        ...this.readCheckDiagnostic(live, step),
       }),
     );
     const triage = triageCheckFailure({

@@ -175,6 +175,216 @@ it("retained results without context explicitly report it unrecorded instead of 
   );
 });
 
+it("filters settled check noise before budgeting without rewriting retained output or losing a related hint", () => {
+  const f = fixture();
+  const failed = f.step(),
+    passed = f.step({ status: "completed", exitCode: 0 });
+  const issue = `src/panel.ts format ━━━━━\n\n  × Wrong layout ${f.secret}\n\n  i Use this layout:\n    - bad\n    + good`;
+  const output = [
+    "✓ web types 1.2s",
+    "✗ lint 0.5s",
+    "src/other.ts:1:4 lint/style/useTemplate ━━━━━\n\n  i Irrelevant tip.\n    1 │ unrelated code",
+    "src/theme.css:9:4 lint/style/noDescendingSpecificity ━━━━━\n\n  ! Unrelated warning.",
+    issue,
+    issue,
+    "Found 1 error.",
+    "Found 45 warnings.",
+    "Found 71 infos.",
+    "    Tests  1000 passed (1000)",
+  ].join("\r\n");
+  const kept = f.record(failed, { output });
+  f.record(passed, {
+    outcome: "completed",
+    exitCode: 0,
+    output: "very noisy successful output",
+  });
+  const text = f.evidence([passed, failed]);
+  expect(text).toContain("✗ lint");
+  expect(text).toContain("src/panel.ts format");
+  expect(text).not.toContain("━━━");
+  expect(text.match(/Wrong layout/g)).toHaveLength(1);
+  expect(text).toContain("Use this layout");
+  expect(text).toContain("+ good");
+  expect(text).toContain("[redacted]");
+  expect(text).not.toContain(f.secret);
+  expect(text).not.toMatch(
+    /other\.ts|theme\.css|Irrelevant|unrelated code|Unrelated warning|infos|45 warnings|1000 passed|web types|very noisy/i,
+  );
+  expect(text).toContain(passed.id);
+  expect(f.evidence([passed])).not.toContain("very noisy");
+  expect(kept.result.output).toBe(output);
+  expect(kept.result.truncated).toBe(false);
+});
+
+it("keeps missing-diagnostic notices instead of implicating unrelated files when the tool hid all blocking details", () => {
+  const f = fixture(),
+    step = f.step();
+  f.record(step, {
+    output: [
+      "✗ lint 0.7s",
+      ...Array.from(
+        { length: 20 },
+        (_, i) =>
+          `noise${i}.ts:2:3 lint/style/useTemplate ━━━━━\n\n  i ${"tip ".repeat(140)}`,
+      ),
+      "Diagnostics not shown: 98.",
+      "Found 2 errors.",
+      "Found 45 warnings.",
+      "Found 71 infos.",
+      "verify FAILED",
+    ].join("\n"),
+  });
+  const evidence = f.evidence([step]);
+  expect(evidence).toContain("Diagnostics not shown: 98.");
+  expect(evidence).toContain("Found 2 errors.");
+  expect(evidence).not.toMatch(/noise|tip /);
+  expect(Buffer.byteLength(evidence)).toBeLessThan(512);
+});
+
+it("keeps blocking warnings, unknown failures and non-check content even when they look like noise", () => {
+  const f = fixture(),
+    step = f.step();
+  const warning = "src/legacy.ts:7:8: warning: removed API";
+  const error = "src/main.ts(7,4): error TS2322: wrong result";
+  f.record(
+    step,
+    { output: warning + "\nError: invalid state" },
+    { command: { command: "eslint --max-warnings=0 ." } },
+  );
+  expect(f.evidence([step])).toContain(warning);
+  for (const output of [
+    warning + '\nerror: script "lint" exited with code 1',
+    warning + "\nWarnings treated as errors",
+    "[info] no targets selected",
+    "Unrecognized: pipeline returned 14",
+  ]) {
+    f.record(step, { output });
+    expect(f.evidence([step])).toContain(output);
+  }
+  const worker = f.step({ kind: "implementation" });
+  f.record(worker, { output: warning + "\n" + error });
+  expect(f.evidence([worker])).toContain(warning);
+  f.record(step, {
+    output: [
+      warning,
+      "[info] compiled",
+      error,
+      error,
+      "src/b.ts(3,4): error TS2322: wrong result",
+    ].join("\n"),
+  });
+  const text = f.evidence([step]);
+  expect(text).not.toContain(warning);
+  expect(text).not.toContain("compiled");
+  expect(text.match(/error TS2322/g)).toHaveLength(2);
+  expect(text).toContain("src/b.ts");
+});
+
+it("preserves warnings under a strict policy and does not mistake an exit wrapper for the root cause", () => {
+  const f = fixture(),
+    step = f.step();
+  const issue = "src/a.ts:1:3 lint/style/useConst ━━━━━\n\n  ! Use const.";
+  for (const tail of [
+    "Error: Process completed with exit code 1.",
+    "✖ 1 problem (0 errors, 1 warning)",
+    "check ━━━━━\n\n  × Some warnings were emitted while running checks.",
+  ]) {
+    f.record(step, {
+      output: "[info] scanning workspace\n" + issue + "\n" + tail,
+    });
+    const prompt = f.evidence([step]);
+    expect(prompt).toContain("Use const.");
+    expect(prompt).not.toContain("scanning workspace");
+  }
+});
+
+it("keeps failure excerpts for timeouts, unconfirmed exits and unfamiliar output unchanged", () => {
+  const f = fixture(),
+    step = f.step();
+  const output = "warning: last observed progress\nerror: still running";
+  for (const result of [
+    { outcome: "timeout" as const },
+    { closed: false },
+    { exitCode: null },
+  ]) {
+    f.record(step, { output, ...result });
+    expect(f.evidence([step])).toContain(output);
+  }
+});
+
+it("does not mistake source file names for log levels or deduplicate different continuations", () => {
+  const f = fixture(),
+    step = f.step();
+  f.record(step, {
+    output: [
+      "info.ts(1,2): error TS2352: invalid type",
+      "  Missing field one",
+      "info.ts(1,2): error TS2352: invalid type",
+      "  Missing field two",
+      "warn.ts(4,1): error TS1005: missing comma",
+    ].join("\n"),
+  });
+  const prompt = f.evidence([step]);
+  expect(prompt.match(/TS2352/g)).toHaveLength(2);
+  expect(prompt).toContain("Missing field one");
+  expect(prompt).toContain("Missing field two");
+  expect(prompt).toContain("warn.ts(4,1): error TS1005");
+});
+
+it("retains the blocking location and its continuation before clipping long generic logs", () => {
+  const f = fixture(),
+    step = f.step();
+  const filler = "progress: loading data\n".repeat(600);
+  const error =
+    "\u001b[31msrc/main.ts:18:5: error: invalid import\u001b[0m\r\n  note: exported from src/old.ts:3:1";
+  f.record(step, { output: filler + error + "\n" + filler });
+  const prompt = f.evidence([step]);
+  expect(prompt).toContain("src/main.ts:18:5: error: invalid import");
+  expect(prompt).toContain("note: exported from src/old.ts:3:1");
+  expect(prompt).not.toContain("\u001b");
+  expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(8192);
+});
+
+it("redistributes unused space from short failures before clipping larger ones", () => {
+  const f = fixture(),
+    large = f.step(),
+    small = f.step();
+  const errors = Array.from(
+    { length: 105 },
+    (_, i) => `src/t.ts(${i + 1},1): error TS2322: wrong value for field ${i}`,
+  ).join("\n");
+  f.record(large, { output: errors });
+  f.record(small, { output: "Error: missing config" });
+  const text = f.evidence([large, small]);
+  expect(text).toContain(errors);
+  expect(text).toContain("missing config");
+  expect(text.indexOf(large.id)).toBeLessThan(text.indexOf(small.id));
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8192);
+});
+
+it("never spends a late failure's budget on passing commands and skipped stages", () => {
+  const f = fixture();
+  const successes = Array.from({ length: 48 }, () =>
+    f.step({ status: "completed", exitCode: 0 }),
+  );
+  for (const step of successes)
+    f.record(step, {
+      outcome: "completed",
+      exitCode: 0,
+      output: "PASS unrelated.test.ts",
+    });
+  const failed = f.step();
+  f.record(failed, {
+    output:
+      "AssertionError: unexpected panel width\nExpected: 123\nReceived: 456",
+  });
+  const evidence = f.evidence([...successes, failed], true);
+  expect(evidence).toContain(failed.id);
+  expect(evidence).toContain("Expected: 123");
+  expect(evidence).toContain("Received: 456");
+  expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(8192);
+});
+
 it("failure-focused evidence preserves verify-gate ✗ lint diagnostics amidst verbose passing output", () => {
   const f = fixture(),
     step = f.step({ id: `check-verify-${randomUUID()}` });
