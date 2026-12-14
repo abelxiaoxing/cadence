@@ -398,12 +398,7 @@ try {
     refuse("parse", "invalid-coordinator");
   const request = {
     ...envelope,
-    kind:
-      publicRequest.purpose === "edit"
-        ? "code"
-        : publicRequest.purpose === "diagnosis"
-          ? "diagnosis"
-          : "research",
+    kind: publicRequest.purpose === "edit" ? "code" : "research",
     prompt: publicRequest.prompt,
     instructions: publicRequest.instructions,
     thinkingLevel: publicRequest.model.thinking,
@@ -417,7 +412,7 @@ try {
     typeof cwd !== "string" ||
     typeof prompt !== "string" ||
     typeof instructions !== "string" ||
-    !["code", "research", "diagnosis"].includes(kind)
+    !["code", "research"].includes(kind)
   )
     refuse("auth-model", "invalid-request");
   if (
@@ -607,10 +602,7 @@ try {
       ? openConversation(target, workspace.cwd, model, requestedThinkingLevel)
       : SessionManager.inMemory(workspace.cwd);
   const engineer = envelope.engineer !== undefined;
-  const initial =
-    engineer && envelope.engineer !== true
-      ? (envelope.engineer as EngineerTurn)
-      : undefined;
+  const initial = envelope.engineer as EngineerTurn | undefined;
   if (
     engineer &&
     (publicRequest.purpose !== "edit" || !ownsChannel || conversation)
@@ -619,11 +611,10 @@ try {
   if (publicRequest.purpose === "plan" || engineer) {
     if (conversation || !ownsChannel || !process.send)
       refuse("session", "route-check-unavailable");
-    if (!initial) planning = new RouteSession(secrets);
+    if (!engineer) planning = new RouteSession(secrets);
   }
   let firstUser: string | undefined;
   let delivery: Omit<WriterDelivery, "source"> | undefined;
-  const handoff: { next?: EngineerTurn } = {};
   let multipleCalls = false;
   const routeClient =
     planning || engineer
@@ -633,12 +624,7 @@ try {
         })
       : undefined;
   toolkit = createWorkerToolkit({
-    engineer,
     initial,
-    activate: (_names, next) => {
-      handoff.next = next;
-      if (!next) session?.setActiveToolsByName([]);
-    },
     checkRoute: routeClient
       ? (text, signal) => {
           if (multipleCalls)
@@ -651,9 +637,6 @@ try {
     runtime: workerRuntime,
     workspace,
     purpose: publicRequest.purpose,
-    assignmentId: publicRequest.assignmentId,
-    changes: publicRequest.changes,
-    writeFiles: publicRequest.writeFiles,
     coordinator,
     writerDelivery: () => {
       if (!delivery) return;
@@ -676,12 +659,13 @@ try {
   const rich =
     typeof agentDir === "string" &&
     !coordinator &&
-    publicRequest.purpose === "edit" &&
-    !publicRequest.writeFiles &&
-    !publicRequest.changes;
+    publicRequest.purpose === "edit";
   const options = {
     ...toolkit.sessionOptions,
-    customTools: ingress.wrap(toolkit.definitions()),
+    ...(publicRequest.purpose !== "edit"
+      ? { excludeTools: ["edit", "write", "bash", "powershell"] }
+      : {}),
+    customTools: ingress.wrap(toolkit.definitions(), !rich),
     agentDir: typeof agentDir === "string" ? agentDir : workspace.cwd,
     model,
     modelRuntime: runtime,
@@ -696,9 +680,7 @@ try {
     sessionRuntime = await openWorkerSession(
       options,
       !!conversation,
-      engineer,
       toolkit,
-      initial?.phase === "implement",
       ingress,
       async (event) => {
         try {
@@ -729,8 +711,6 @@ try {
     refuse("session", "model-substitution");
   if (sessionRuntime)
     await activeSession.bindExtensions({ mode: "print", onError: () => {} });
-  if (engineer && initial?.phase !== "implement")
-    activeSession.setActiveToolsByName(toolkit.active());
   const activeTools = activeSession.getActiveToolNames();
   if (
     (!rich && activeTools.length !== toolkit.active().length) ||
@@ -1095,22 +1075,6 @@ try {
     stage = "assistant-final";
     if (!failure && terminalStopReason === "error")
       refuse("assistant-final", "model-request-failed");
-    if (
-      handoff.next &&
-      !failure &&
-      !pendingAbort &&
-      ["toolUse", "stop"].includes(terminalStopReason)
-    ) {
-      const next = handoff.next;
-      delete handoff.next;
-      stage = "prompt";
-      if (sessionRuntime)
-        await sessionRuntime.selectImplementation(next.phase === "implement");
-      else activeSession.setActiveToolsByName(toolkit.active());
-      terminalStopReason = "UNKNOWN";
-      await activeSession.prompt(next.prompt, { expandPromptTemplates: false });
-      continue;
-    }
     if (
       failure ||
       pendingAbort ||

@@ -106,7 +106,7 @@ export function acceptanceRecord(
   digest: string,
   execution: ExecutionContext,
   checks: WorkflowStep[],
-  proof: { baseline: string; caseCount: number },
+  proof: { baseline: string; testFileCount: number },
   /** The run and commit a group of deliveries was verified in, for a member. */
   group?: AcceptanceRecord["group"],
 ): AcceptanceRecord {
@@ -116,9 +116,9 @@ export function acceptanceRecord(
     checks.some(
       (s) => s.kind !== "check" || s.status !== "completed" || s.exitCode !== 0,
     ) ||
-    !Number.isInteger(proof.caseCount) ||
-    proof.caseCount < 0 ||
-    proof.caseCount > 32 ||
+    !Number.isInteger(proof.testFileCount) ||
+    proof.testFileCount < 0 ||
+    proof.testFileCount > 256 ||
     !/^[a-f0-9]{64}$/u.test(proof.baseline)
   )
     throw new ContractError("stale");
@@ -129,7 +129,7 @@ export function acceptanceRecord(
     contextDigest: hash(canonicalJson(execution)),
     checks: checks.map((s) => s.id),
     baseline: proof.baseline,
-    caseCount: proof.caseCount,
+    testFileCount: proof.testFileCount,
     ...(group ? { group } : {}),
   };
 }

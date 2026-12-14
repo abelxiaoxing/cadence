@@ -250,12 +250,7 @@ function archiveFixture() {
   const root = temp();
   mkdirSync(join(root, "agents"));
   mkdirSync(join(root, "provenance"));
-  const roles = [
-    "design-explorer",
-    "implementation-worker",
-    "diagnosis-worker",
-    "route-planner",
-  ];
+  const roles = ["design-explorer", "implementation-worker", "route-planner"];
   const bodies = { "notice.txt": "fixture notice" };
   let pins = "agents:\n";
   for (const role of roles) {

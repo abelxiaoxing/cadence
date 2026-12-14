@@ -32,27 +32,24 @@ Anchors: `src/service/contracts/models.ts#workflowRoles`, `src/service/workflows
 
 ## Execution
 
-### Preparation separates the route from the baseline
+### Start with one Engineer
 
-Setup and starting preconditions precede readonly planning.
-One Engineer stays parked at sequential owner checkpoints through draft, implementation, cleanup and required documentation.
-Explicit role bindings and independent worktrees can require separate workers.
-The same worker corrects refused fields and settled local errors.
-No product writes before overall and assignment baselines.
-A blocked route dispatches no edits.
-Join the native original and recheck candidate identity before accepting or integrating its result.
-The route owns tasks, write paths, dependencies and supporting reads; fixed cases and runner inputs belong to the owner, not the implementation scope.
+After setup and preconditions a working copy or ordinary single delivery goes directly to the Engineer.
+Only isolated delivery with `parallel` or an explicitly bound planning role asks a readonly planner for a DAG.
+The planner can correct a refused submission in-session; a blocked route dispatches no edits.
+Tasks contain only identity, title, instructions, writes and dependencies.
+Only detached children have a task write allowlist; all Engineers respect protected paths and owner checkpoints.
 
-Anchors: `src/service/workflows/engineer.ts#EngineerSession`, `src/route-session.ts#RouteSession`, `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`, `src/service/workflows/acceptance.ts#prepareAcceptance`
+Anchors: `src/service/workflows.ts#implement`, `src/service/workflows/engineer.ts#EngineerSession`, `src/route-session.ts#RouteSession`, `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`
 
 ### Integration requires an observed assignment result
 
 Only ready, disjoint assignments can run together, in detached worktrees based on the integration checkpoint.
 Compare a child's checked source again after committing and before picking it onto the candidate.
-A direct working copy runs sequentially.
+Dependents receive the upstream summary and the actual commit diffstat after integration.
 After any failure join outstanding children, preserving their real outcomes.
 
-Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/workflows/verifier.ts#checkAssignment`, `test/workflow-assignments.test.ts`
+Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/workflows/recovery.ts#runEngineer`, `test/workflow-assignments.test.ts`
 
 ### Progress is not authority
 
@@ -61,4 +58,4 @@ An admitted run records Prepare, Implement, Finish and Deliver as milestones; tr
 Do not infer missing milestones from partial step pages.
 Only evidence for the final candidate authorizes landing, never a stage label, model report or completed step count.
 
-Anchors: `src/service/contracts/workflow.ts#deliveryStages`, `src/service/workflows.ts#finishCandidate`, `web/src/components/workspace/WorkflowPanel.tsx#workflowStages`, `test/web/workflow.test.tsx`
+Anchors: `src/service/contracts/workflow.ts#deliveryStages`, `src/service/workflows.ts#implement`, `web/src/components/workspace/WorkflowPanel.tsx#workflowStages`, `test/web/workflow.test.tsx`

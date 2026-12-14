@@ -35,6 +35,10 @@ async function setup(
         encoding: "utf8",
         env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
       });
+    writeFileSync(
+      join(f.root, ".cadence/config.json"),
+      JSON.stringify({ testFile: ["node", "{file}"] }),
+    );
     if (initializeGit) {
       git("init", "-q");
       git("config", "user.name", "Cadence fixture");
@@ -237,6 +241,7 @@ it("real generated owner: independent assignments run in their own worktrees bes
     );
     f.mode("workflow");
     const definition = plan();
+    definition.parallel = true;
     f.route(
       sampleTasks().map((t, i) => ({
         ...t,
@@ -322,9 +327,16 @@ it("real generated owner: independent assignments run in their own worktrees bes
     expect(run.steps.some((s) => s.kind === "review")).toBe(false);
     expect(run.delivery?.acceptance).toMatchObject({
       baseline: expect.stringMatching(/^[a-f0-9]{64}$/),
-      caseCount: 3,
+      testFileCount: 2,
     });
-    expect(run.steps.filter((s) => s.kind === "quality")).toHaveLength(1);
+    expect(
+      run.steps.filter(
+        (s) =>
+          s.kind === "quality" ||
+          s.kind === "diagnosis" ||
+          s.kind === "knowledge",
+      ),
+    ).toHaveLength(0);
     expect(run.mergedCommit).toBe(git("rev-parse", "HEAD").trim());
     expect(run.delivery?.taskBranch).toMatch(/^refs\/heads\/cadence\//u);
     expect(run.delivery?.acceptance?.candidate).toBe(run.mergedCommit);
@@ -466,7 +478,7 @@ it("stale plans refuse before effects; generated research remains readonly and C
   }
 }, 20000);
 
-it("failed verification reaches readonly diagnosis and never merges a genuinely blocked candidate", async () => {
+it("failed verification returns evidence to the Engineer and never merges blocked work", async () => {
   const { f, command, start, wait, model, git } = await setup();
   try {
     f.mode("workflow");
@@ -484,8 +496,10 @@ it("failed verification reaches readonly diagnosis and never merges a genuinely 
     if (proposed.type !== "proposal") throw Error("proposal");
     const run = await wait(await start(proposed.proposal));
     expect(run.status).toBe("failed");
-    expect(run.notice).toContain("Delivery blocked");
-    expect(run.steps.filter((s) => s.kind === "diagnosis")).toHaveLength(1);
+    expect(run.notice).toContain("blocked");
+    expect(run.steps.filter((s) => s.kind === "implementation")).toHaveLength(
+      1,
+    );
     expect(
       run.steps
         .filter((s) => s.id.startsWith("real failure"))
@@ -497,36 +511,10 @@ it("failed verification reaches readonly diagnosis and never merges a genuinely 
     expect(run.steps.some((s) => s.kind === "review")).toBe(false);
     const repair = f.observations
       .map((o) => JSON.stringify(o.messages))
-      .find((text) => text.includes("Diagnose this settled attempt"));
+      .find((text) => text.includes("Owner feedback"));
     expect(repair).toContain("fixture-check-diagnostic");
     expect(repair).toContain(
       run.steps.find((s) => s.id.startsWith("real failure"))!.id,
-    );
-    expect(repair).toContain("Current write scope: a.txt, b.txt");
-    expect(repair).toContain("Least level for this decision: repair");
-    // Each working-copy assignment owns its own scope, not the union: the
-    // first worker writes b.txt, which only the second assignment may write.
-    const direct = plan();
-    direct.delivery = "working-copy";
-    f.route(
-      sampleTasks().map((t, i) => (i === 0 ? { ...t, writes: ["c.txt"] } : t)),
-    );
-    const scoped = await command({ action: "propose", plan: direct, model });
-    if (scoped.type !== "proposal") throw Error("proposal");
-    const outside = await wait(await start(scoped.proposal));
-    // The edit is preserved and handed to recovery as a settled fact; here the
-    // scripted diagnosis then stops the delivery.
-    expect(outside.status).toBe("failed");
-    expect(outside.notice).toContain("Delivery blocked");
-    const decided = f.observations
-      .map((o) => JSON.stringify(o.messages))
-      .filter((text) => text.includes("Diagnose this settled attempt"))
-      .at(-1);
-    expect(decided).toContain("outside the write scope");
-    expect(decided).toContain("b.txt");
-    expect(decided).toContain("Current write scope: c.txt, b.txt");
-    expect(readFileSync(join(f.root, "b.txt"), "utf8")).toBe(
-      "implemented b.txt\n",
     );
   } finally {
     await f.close();
@@ -571,14 +559,12 @@ it("explicit working-copy delivery works without Git and never initializes or co
     expect(readFileSync(join(f.root, "a.txt"), "utf8")).toBe(
       "implemented a.txt\n",
     );
-    const prompts = f.observations.map((o) => JSON.stringify(o.messages));
-    const second = prompts.find((text) =>
-      text.includes("Execute the remaining work for assignment b:"),
+    expect(run.steps.filter((s) => s.kind === "implementation")).toHaveLength(
+      1,
     );
-    expect(second).toContain("Predecessor assignments already applied here: a");
-    expect(second).toContain("Do not rerun initial cleanliness preconditions");
+    expect(run.steps.some((s) => s.kind === "planning")).toBe(false);
     expect(run.steps.some((s) => s.kind === "review")).toBe(false);
-    expect(run.verification?.caseCount).toBe(3);
+    expect(run.verification?.testFileCount).toBe(1);
     expect(run.verification?.steps.some((id) => id.startsWith("outputs"))).toBe(
       true,
     );
@@ -611,7 +597,7 @@ it("passing fixed cases and commands complete a working-copy delivery without re
     expect(
       run.steps.some((s) => s.kind === "diagnosis" || s.kind === "review"),
     ).toBe(false);
-    expect(run.verification).toMatchObject({ caseCount: 3 });
+    expect(run.verification).toMatchObject({ testFileCount: 1 });
     expect(readFileSync(join(f.root, "a.txt"), "utf8")).toBe(
       "implemented a.txt\n",
     );
@@ -630,7 +616,7 @@ it.each([
   ["blocked", "local-merge"],
   ["unparseable", "local-merge"],
 ] as const)(
-  "a zero-exit %s implementation in %s is diagnosed before dependents or final verification, preserving native facts",
+  "a zero-exit %s implementation in %s never satisfies delivery, preserving native facts",
   async (report, delivery) => {
     const { f, propose, start, wait, git, worktrees } = await setup();
     try {
@@ -649,20 +635,16 @@ it.each([
       );
       const run = await wait(await start(await propose(definition)));
       expect(run.status).toBe("failed");
-      expect(run.steps.some((s) => s.kind === "diagnosis")).toBe(true);
+      expect(run.steps.some((s) => s.kind === "diagnosis")).toBe(false);
       expect(run.verification).toBeUndefined();
-      const step = run.steps.find(
-        (s) => s.kind === "implementation" && s.id.startsWith("a-"),
-      )!;
+      const step = run.steps.find((s) => s.kind === "implementation")!;
       expect(step).toMatchObject({
         kind: "implementation",
         status: report === "blocked" ? "blocked" : "failed",
         exitCode: 0,
       });
       expect(step.text).toContain(
-        report === "blocked"
-          ? "Assignment blocked"
-          : "structured completion report",
+        report === "blocked" ? "Assignment blocked" : "structured report",
       );
       const edited =
         delivery === "working-copy"
@@ -707,25 +689,21 @@ it.each([
   20000,
 );
 
-it("a real worker's first blocked report is recovered without another user Send or approval", async () => {
+it("one Engineer repairs its own failed check without another Send or approval", async () => {
   const { f, propose, start, wait } = await setup(false);
   try {
     f.mode("workflow");
-    f.implementationReply(
-      '{"status":"blocked","summary":"Partial output remains"}',
-    );
     f.leaveIncomplete();
     f.recoverImplementation();
     const definition = plan();
     definition.delivery = "working-copy";
     const run = await wait(await start(await propose(definition)));
     expect(run.status).toBe("completed");
-    expect(run.revision).toBe(1);
-    expect(run.steps.filter((s) => s.kind === "diagnosis")).toHaveLength(1);
+    expect(run.steps.filter((s) => s.kind === "implementation")).toHaveLength(
+      1,
+    );
     expect(
-      run.steps.some(
-        (s) => s.kind === "implementation" && s.status === "failed",
-      ),
+      run.steps.some((s) => s.kind === "checkpoint" && s.status === "failed"),
     ).toBe(true);
     expect(readFileSync(join(f.root, "a.txt"), "utf8")).toBe(
       "implemented a.txt\n",
@@ -803,11 +781,11 @@ it.each([
       });
       expect(result.output).toContain("IMPORTANT_FAILURE_TAIL");
       expect(Buffer.byteLength(result.output)).toBeGreaterThan(65536);
-      const diagnosis = f.observations
+      const feedback = f.observations
         .map((o) => JSON.stringify(o.messages))
-        .find((p) => p.includes("Diagnose this settled attempt"));
-      expect(diagnosis).toContain("IMPORTANT_FAILURE_TAIL");
-      expect(diagnosis).toContain("[excerpt: middle omitted]");
+        .find((text) => text.includes("Owner feedback"));
+      expect(feedback).toContain("IMPORTANT_FAILURE_TAIL");
+      expect(feedback).toContain("[excerpt: middle omitted]");
     } finally {
       await f.close();
     }
@@ -836,9 +814,7 @@ it("a structured completion report containing credential-shaped text survives re
       "node -e \"if(require('fs').readFileSync('a.txt','utf8')!=='implemented a.txt\\n')process.exit(1)\"";
     const run = await wait(await start(await propose(definition)));
     expect(run.status, JSON.stringify(run)).toBe("completed");
-    for (const step of run.steps.filter(
-      (s) => s.kind === "implementation" && s.id.startsWith("a-"),
-    )) {
+    for (const step of run.steps.filter((s) => s.kind === "implementation")) {
       expect(step).toMatchObject({ status: "completed", exitCode: 0 });
       const detail = await f.client.workbenchRead({
         kind: "workflow-detail",

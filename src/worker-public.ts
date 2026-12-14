@@ -530,7 +530,7 @@ export function decodePublicError(v: unknown): PublicError {
 }
 
 export type TaskKind = "code" | "research" | "diagnosis";
-const workerPurposes = ["research", "plan", "diagnosis", "edit"] as const;
+const workerPurposes = ["research", "plan", "edit"] as const;
 export type Purpose = (typeof workerPurposes)[number];
 export type ExecutionOutcome =
   | "completed"
@@ -670,11 +670,9 @@ export function role(v: unknown): RoleSelection {
 export function roleForPurpose(purpose: Purpose): RoleSelection["role"] {
   return purpose === "edit"
     ? "implementation-worker"
-    : purpose === "diagnosis"
-      ? "diagnosis-worker"
-      : purpose === "plan"
-        ? "route-planner"
-        : "design-explorer";
+    : purpose === "plan"
+      ? "route-planner"
+      : "design-explorer";
 }
 
 export interface ContentRef {
@@ -768,7 +766,7 @@ export function tag(v: unknown, key = "kind"): string {
 export interface Assignment {
   id: string;
   /** A historical graph can name a review; a worker request cannot. */
-  purpose: Purpose | "review";
+  purpose: Purpose | "diagnosis" | "review";
   instructions: string;
   expectedOutput: string;
   role: RoleSelection;
@@ -826,7 +824,11 @@ export function decodeGraph(v: unknown): Graph {
         ]);
         return {
           id: assignmentId(a.id),
-          purpose: oneOf(a.purpose, [...workerPurposes, "review"] as const),
+          purpose: oneOf(a.purpose, [
+            ...workerPurposes,
+            "diagnosis",
+            "review",
+          ] as const),
           instructions: text(a.instructions, LIMITS.instructionsBytes, true),
           expectedOutput: text(
             a.expectedOutput,
@@ -870,7 +872,11 @@ export function decodeGraph(v: unknown): Graph {
       throw new ContractError("forbidden");
     if (
       a.role.role !==
-      (a.purpose === "review" ? "design-explorer" : roleForPurpose(a.purpose))
+      (a.purpose === "review"
+        ? "design-explorer"
+        : a.purpose === "diagnosis"
+          ? "diagnosis-worker"
+          : roleForPurpose(a.purpose))
     )
       throw new ContractError("forbidden");
     visit(a);
@@ -1367,16 +1373,6 @@ export function decodeHandoff(v: unknown): DependencyHandoff {
 }
 
 export interface WorkerPublicRequest {
-  /** Owner-limited edit tools, relative to the assigned checkout root. */
-  writeFiles?: string[];
-  changes?: {
-    root: string;
-    base: string;
-    candidate: string;
-    /** Where the delivery started, when its target branch moved since:
-     * `frontierBase..base` is what the branch gained. */
-    frontierBase?: string;
-  };
   protocol: 2;
   taskId: string;
   taskKind: TaskKind;
@@ -1410,11 +1406,9 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
     "context",
     "instructions",
     "prompt",
+    "handoff",
     ...(hasOwnKey(v, "imageCount") ? ["imageCount"] : []),
     ...(hasOwnKey(v, "promptRef") ? ["promptRef"] : []),
-    ...(hasOwnKey(v, "changes") ? ["changes"] : []),
-    ...(hasOwnKey(v, "writeFiles") ? ["writeFiles"] : []),
-    "handoff",
   ]);
   const result: WorkerPublicRequest = {
     protocol: literal(o.protocol, WORKER_PROTOCOL),
@@ -1444,56 +1438,6 @@ export function decodeWorkerPublicRequest(v: unknown): WorkerPublicRequest {
   if (result.promptRef && result.assignmentId !== "conversation") invalid();
   if (result.handoff.inputs.some((i) => i.assignmentId !== result.assignmentId))
     invalid();
-  if (o.writeFiles !== undefined) {
-    if (result.purpose !== "edit" || !Array.isArray(o.writeFiles)) invalid();
-    result.writeFiles = o.writeFiles.map((raw) => {
-      const file = text(raw, 4096, true);
-      if (
-        !/^[\w./@ +\-[\]]+$/u.test(file) ||
-        file
-          .split("/")
-          .some(
-            (part) =>
-              !part ||
-              part === "." ||
-              part === ".." ||
-              part.toLowerCase() === ".git",
-          )
-      )
-        invalid();
-      return file;
-    });
-  }
-  if (o.changes !== undefined) {
-    const hasFrontier = hasOwnKey(o.changes, "frontierBase");
-    const c = closed(o.changes, [
-      "root",
-      "base",
-      "candidate",
-      ...(hasFrontier ? ["frontierBase"] : []),
-    ]);
-    const root = text(c.root, 4096, true);
-    if (
-      !(
-        result.purpose === "edit" && result.assignmentId === "quality-cleanup"
-      ) ||
-      !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(root) ||
-      root.includes("\0")
-    )
-      throw new Error("Invalid quality cleanup binding");
-    const oid = (value: unknown): string => {
-      const s = text(value, 64, true);
-      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(s))
-        throw new Error("Invalid fixed Git object");
-      return s;
-    };
-    result.changes = {
-      root,
-      base: oid(c.base),
-      candidate: oid(c.candidate),
-      ...(hasFrontier ? { frontierBase: oid(c.frontierBase) } : {}),
-    };
-  }
   if (
     (result.taskKind !== "code" && result.purpose === "edit") ||
     result.role.role !== roleForPurpose(result.purpose)

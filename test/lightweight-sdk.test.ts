@@ -71,7 +71,6 @@ for (const lane of [
   // Maps only max, like DeepSeek configurations from newer Pi.
   "max-readonly",
   "headers-only-readonly",
-  "diagnosis-readonly",
   "planner-readonly",
   "oauth-only-api",
   "resolved-baseurl-null",
@@ -316,11 +315,7 @@ for (const lane of [
           cwd,
           model: { ...model },
           auth,
-          kind: toolLane
-            ? "code"
-            : lane === "diagnosis-readonly"
-              ? "diagnosis"
-              : "research",
+          kind: toolLane ? "code" : "research",
           thinkingLevel:
             lane === "xhigh-key-tool"
               ? "xhigh"

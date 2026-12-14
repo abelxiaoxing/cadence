@@ -34,7 +34,7 @@ function toolkit(purpose, cwd, extra = {}) {
   resources.push(kit);
   return kit;
 }
-it.each(["research", "diagnosis"])(
+it.each(["research", "plan"])(
   "%s gets the observation bundle, never shell/edit or role-supplied permissions",
   async (purpose) => {
     const root = await mkdtemp(join(tmpdir(), "toolkit-observe-"));
@@ -44,8 +44,8 @@ it.each(["research", "diagnosis"])(
     expect(kit.instructions).toContain("no bash, write or edit");
     // A structured readonly role submits through its tool; nothing else changes.
     expect(kit.sessionOptions.tools).toEqual(
-      purpose === "diagnosis"
-        ? ["read", "grep", "find", "ls", "cadence_recovery"]
+      purpose === "plan"
+        ? ["read", "grep", "find", "ls", "cadence_route"]
         : ["read", "grep", "find", "ls"],
     );
     expect(kit.sessionOptions.cwd).toBe(root);
@@ -92,7 +92,7 @@ it("coding capabilities preserve the standard SDK file tools and the no-spill ba
   expect(result.content[0].text).toBe("(no output)");
   expect(observed.cwd).toBe(kit.sessionOptions.cwd);
 });
-it("acceptance author can correct rejected calls and write only the assigned test and fixture files", async () => {
+it("parallel writes reject aliases and linked files without denying unrelated Pi tools", async () => {
   const root = await mkdtemp(join(tmpdir(), "toolkit-acceptance-"));
   const files = [
     "test/api.test.mjs",
@@ -101,9 +101,12 @@ it("acceptance author can correct rejected calls and write only the assigned tes
     "linked.test.mjs",
     "redirect/fixture",
   ];
-  const kit = toolkit("edit", root, { writeFiles: files });
-  expect(kit.sessionOptions.tools).not.toContain("bash");
-  expect(kit.sessionOptions.tools).not.toContain("powershell");
+  const kit = toolkit("edit", root, {
+    initial: { prompt: "", protected: [], writes: files },
+    reporting: true,
+    checkRoute: async () => undefined,
+  });
+  expect(kit.sessionOptions.tools).toContain("bash");
   const tools = kit.wrap(kit.sessionOptions.customTools);
   const write = (path, content) =>
     tools.find((t) => t.name === "write").execute("call", { path, content });
@@ -264,62 +267,77 @@ it("existing execution context maps subdirectories into the owner-selected tree 
     ),
   ).toThrow("escaped");
 });
-it("guards registered Pi definitions across warm turns, including strict-provider placeholder arrays", async () => {
-  const root = await mkdtemp(join(tmpdir(), "engineer-tools-"));
-  const draft = {
-    phase: "draft",
-    prompt: "write tests",
-    writes: ["a.test.js"],
-    protected: [],
-  };
-  const implement = {
-    phase: "implement",
-    prompt: "fix",
-    writes: ["a.js"],
-    protected: ["a.test.js"],
-  };
+it("has one stable set of tools and freezes reported paths only on owner feedback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "engineer-"));
   const checkRoute = vi
     .fn()
-    .mockResolvedValueOnce(draft)
-    .mockResolvedValueOnce(implement)
-    .mockResolvedValueOnce(null);
+    .mockResolvedValueOnce({
+      prompt: "Baseline frozen",
+      protected: ["test_api.py"],
+    })
+    .mockResolvedValueOnce(undefined);
   const kit = toolkit("edit", root, {
-    engineer: true,
+    initial: { prompt: "", protected: [] },
     reporting: true,
     checkRoute,
   });
-  const definitions = kit.definitions();
+  const names = [...kit.active()];
+  expect(names).not.toContain("cadence_route");
+  const tools = kit.definitions();
   const call = (name, args) =>
-    definitions.find((d) => d.name === name).execute("call", args);
+    tools.find((t) => t.name === name).execute("id", args);
   const write = (path) => call("write", { path, content: "fixture" });
-  const completed = { status: "completed", summary: "done" };
-  expect(kit.active()).not.toContain("write");
-  await expect(write("a.js")).rejects.toThrow();
-  await call("cadence_route", {
-    tasks: [{ id: "a", title: "A", instructions: "Fix", writes: ["a.js"] }],
-    required: [{ task: null, file: "a.test.js", expectation: "A", inputs: [] }],
+  await write("test_api.py");
+  const result = await call("cadence_report", {
+    status: "baseline",
+    summary: "red",
+    tests: ["test_api.py"],
   });
-  expect(kit.active()).not.toContain("bash");
-  await expect(write("a.js")).rejects.toThrow(/outside/);
-  await write("a.test.js");
-  await call("cadence_report", {
-    ...completed,
-    cases: [{ name: "real case", red: "wrong value" }],
-  });
-  expect(kit.active()).toContain("bash");
-  await expect(write("a.test.js")).rejects.toThrow(/frozen/);
-  await write("a.js");
-  await expect(
-    call("cadence_report", { ...completed, cases: [{ name: "late" }] }),
-  ).rejects.toThrow("Invalid assignment report");
+  expect(result.terminate).not.toBe(true);
+  expect(result.content[0].text).toContain("frozen");
+  expect(kit.active()).toEqual(names);
+  await expect(write("test_api.py")).rejects.toThrow(/frozen/);
+  await expect(write(".env")).rejects.toThrow();
+  await write("arbitrary-product");
   expect(
-    await call("cadence_report", { ...completed, cases: [] }),
-  ).toMatchObject({ terminate: true, details: completed });
-  expect(kit.active()).toEqual([]);
-  expect(checkRoute).toHaveBeenCalledTimes(3);
-  await expect(write("a.js")).rejects.toThrow();
+    await call("cadence_report", {
+      status: "completed",
+      summary: "green",
+      tests: [],
+    }),
+  ).toMatchObject({ terminate: true });
+  expect(kit.active()).toEqual(names);
+  expect(kit.settled()).toBe(true);
 });
-
+it("does not forward echoed or substituted test lists as completion authority", async () => {
+  const checkRoute = vi.fn(async () => undefined);
+  const kit = toolkit("edit", resolve("."), {
+    reporting: true,
+    initial: { prompt: "finish", protected: ["test_api.py"] },
+    checkRoute,
+  });
+  const submit = (args) =>
+    kit
+      .definitions()
+      .find((t) => t.name === "cadence_report")
+      .execute("report", args);
+  const done = { status: "completed", summary: "green" };
+  await expect(
+    submit({ status: "baseline", tests: [], summary: "draft" }),
+  ).rejects.toThrow(/tests/);
+  for (const tests of [
+    "test_api.py",
+    [{ command: "true" }],
+    Array(33).fill("test.py"),
+  ])
+    await expect(submit({ ...done, tests })).rejects.toThrow(/tests/);
+  expect(checkRoute).not.toHaveBeenCalled();
+  const result = await submit({ ...done, tests: ["different.test.mjs"] });
+  expect(result).toMatchObject({ terminate: true });
+  expect(result.details).toEqual(done);
+  expect(checkRoute).toHaveBeenCalledOnce();
+  expect(JSON.parse(checkRoute.mock.calls[0][0])).toEqual(done);
+});
 it("only admitted editing workers get structured reporting; it grants no execution authority", async () => {
   const kit = toolkit("edit", resolve("."), {
     reporting: true,
@@ -342,8 +360,8 @@ it("only admitted editing workers get structured reporting; it grants no executi
   });
   expect(Object.keys(report.parameters.properties)).toEqual([
     "status",
+    "tests",
     "summary",
-    "cases",
   ]);
   await expect(
     report.execute("report", {
@@ -382,123 +400,6 @@ it("only admitted editing workers get structured reporting; it grants no executi
   expect(toolkit("edit", resolve(".")).sessionOptions.tools).not.toContain(
     "cadence_report",
   );
-});
-
-it("route planners and diagnosis workers submit through their tool: closed, self-consistent and serialized by the tool itself", async () => {
-  const planner = toolkit("plan", resolve("."));
-  expect(planner.sessionOptions.tools).toEqual([
-    "read",
-    "grep",
-    "find",
-    "ls",
-    "cadence_route",
-  ]);
-  const route = planner.sessionOptions.customTools.find(
-    (t) => t.name === "cadence_route",
-  );
-  const recovery = toolkit(
-    "diagnosis",
-    resolve("."),
-  ).sessionOptions.customTools.find((t) => t.name === "cadence_recovery");
-  expect(recovery).toBeDefined();
-  // Only the role that has a structured result gets its tool.
-  for (const purpose of ["research", "edit"])
-    expect(toolkit(purpose, resolve(".")).sessionOptions.tools).not.toContain(
-      "cadence_route",
-    );
-  expect(toolkit("plan", resolve(".")).sessionOptions.tools).not.toContain(
-    "cadence_recovery",
-  );
-  const task = (id) => ({
-    id,
-    title: "A",
-    instructions: "Create a.txt",
-    writes: ["a.txt"],
-  });
-  // Values pass through untouched (secrets stay the owner's to refuse), in the
-  // tool's structured details payload so capture sanitizes string values before
-  // JSON encoding without corrupting escaped quotes.
-  const plan = {
-    tasks: [task("core"), { ...task("follow"), after: ["core"] }],
-    supportingReads: [{ path: "AGENTS.md", reason: "Rules" }],
-  };
-  const routeResult = await route.execute("c", plan);
-  expect(routeResult.content).toEqual([
-    { type: "text", text: "Route plan submitted." },
-  ]);
-  expect(routeResult.details).toEqual(plan);
-  for (const [input, field] of [
-    [{ tasks: [] }, "route.tasks"],
-    [{ tasks: [task("a"), task("a")] }, "tasks[1].id"],
-    [{ tasks: [{ ...task("a"), after: ["zzz"] }] }, "tasks[0].after"],
-    [{ tasks: [{ ...task("a"), after: ["a"] }] }, "route.tasks"],
-    [
-      {
-        tasks: [
-          { ...task("a"), after: ["b"] },
-          { ...task("b"), after: ["a"] },
-        ],
-      },
-      "cycle",
-    ],
-    [{ tasks: [{ ...task("a"), writes: [] }] }, "tasks[0].writes"],
-    [{ tasks: [{ ...task("a"), writes: ["a.txt", "a.txt"] }] }, "writes"],
-    [{ tasks: [task("a")], documents: ["a.md", "a.md"] }, "documents"],
-    [{ action: "blocked" }, "route.reason"],
-    [{ action: "later", tasks: [task("a")] }, "route.action"],
-    [{ tasks: [task("a")], extra: 1 }, "route"],
-    [
-      { tasks: [{ ...task("a"), instructions: "x".repeat(70000) }] },
-      "exceeds 65536 bytes",
-    ],
-  ])
-    await expect(route.execute("c", input)).rejects.toThrow(field);
-  expect(
-    (await route.execute("c", { action: "blocked", reason: "Immutable API" }))
-      .details,
-  ).toEqual({ action: "blocked", reason: "Immutable API" });
-  const decision = {
-    action: "continue",
-    cause: "c",
-    strategy: "s",
-    work: [{ title: "t", instructions: "i", writes: ["a.ts"] }],
-  };
-  const recResult = await recovery.execute("c", decision);
-  expect(recResult.content).toEqual([
-    { type: "text", text: "Recovery decision submitted." },
-  ]);
-  expect(recResult.details).toEqual(decision);
-  // A route revision that only drops a waiting assignment may pass add: [].
-  expect(
-    (
-      await recovery.execute("c", {
-        ...decision,
-        level: "replan",
-        route: { drop: ["old"], add: [] },
-      })
-    ).details,
-  ).toMatchObject({ route: { drop: ["old"], add: [] } });
-  for (const [input, field] of [
-    [{ ...decision, action: "blocked" }, "recovery.blocker"],
-    [{ ...decision, blocker: "model" }, "recovery.blocker"],
-    [{ ...decision, evidence: ["invented"] }, "evidence"],
-    [{ ...decision, work: null }, "recovery.work"],
-    [{ ...decision, route: { drop: [], add: [] } }, "recovery.route"],
-    [{ ...decision, level: "deviate" }, "recovery.level"],
-    [
-      {
-        ...decision,
-        level: "repair",
-        deviation: { item: "i", reason: "r", delivered: "d" },
-      },
-      "deviation",
-    ],
-    [
-      { ...decision, work: [{ title: "t", instructions: "i", writes: [] }] },
-      "recovery.work[0].writes",
-    ],
-  ])
-    await expect(recovery.execute("c", input)).rejects.toThrow(field);
 });
 
 it("a research worker can inspect an installed-package fixture outside its cwd without new execution rights", async () => {
@@ -581,8 +482,8 @@ it.each(["bash", "powershell"])(
 it("configured implementation tools never grant writes to independent readonly work", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-readonly-selection-"));
   const runtime = fixtureRuntime({ defaultTools: ["read", "bash", "write"] });
-  const kit = toolkit("diagnosis", root, { runtime });
-  expect(kit.sessionOptions.tools).toEqual(["read", "cadence_recovery"]);
+  const kit = toolkit("plan", root, { runtime });
+  expect(kit.sessionOptions.tools).toEqual(["read", "cadence_route"]);
   expect(() =>
     toolkit("research", root, {
       runtime: { ...runtime, tools: { ...runtime.tools, readonly: ["bash"] } },

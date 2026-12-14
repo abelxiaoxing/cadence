@@ -2,40 +2,9 @@
  * source inspection and SDK model-request retries are not planning attempts. */
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import { diagnosticText } from "./verification-diagnostics.ts";
-import { text } from "./worker-public.ts";
 
 export const ROUTE_REFUSALS = { consecutive: 3, total: 8 } as const;
 export const ROUTE_INPUT_BYTES = 65536;
-export const ROUTE_ASSERTION_BYTES = 512;
-
-/** Strict tool providers can require placeholders for optional text fields.
- * Normalize before SDK coercion and at the owner; preserve nonblank bytes. */
-function optionalRouteText(value: unknown, limit: number) {
-  if (value == null) return;
-  const raw = text(value, limit);
-  return raw.trim() ? raw : undefined;
-}
-export function routeConfig(value: unknown, path: string) {
-  try {
-    return optionalRouteText(value, 1024);
-  } catch {
-    throw new Error(
-      `${path}: give the Vitest config path or null (node:test has no runner config)`,
-    );
-  }
-}
-export function routeAssertion(
-  value: unknown,
-  path: string,
-): string | undefined {
-  try {
-    return optionalRouteText(value, ROUTE_ASSERTION_BYTES);
-  } catch {
-    throw new Error(
-      `${path}: give an expected assertion substring (at most ${ROUTE_ASSERTION_BYTES} bytes), or null for an initially passing case`,
-    );
-  }
-}
 
 export class RouteSession {
   private failures = 0;
@@ -126,9 +95,8 @@ export class RouteSession {
  * return the next authorized assignment to this same Pi session. No command,
  * authority or check verdict is supplied by the worker. */
 export interface EngineerTurn {
-  phase: "draft" | "implement" | "cleanup" | "knowledge";
   prompt: string;
-  writes: string[];
+  writes?: string[];
   protected: string[];
 }
 export type OwnerFeedback = string | null | EngineerTurn;

@@ -25,28 +25,32 @@ export function RoleSummary({
   const { t, tx } = useT();
   return (
     <dl>
-      {(archived && roles?.review ? recordedRoles : workflowRoles).map(
-        (role) => {
-          const binding = roles?.[role];
-          return (
-            <div key={role}>
-              <dt>{tx(role)}</dt>
-              <dd>
-                {binding
-                  ? binding.selected
-                    ? modelLabel(binding.selected) +
-                      (binding.requested.thinking !== binding.selected.thinking
-                        ? ` (${t("Requested thinking: {level}", { level: binding.requested.thinking })})`
-                        : "")
-                    : t("Unavailable: {model}", {
-                        model: modelLabel(binding.requested),
-                      })
-                  : t("Conversation model: {model}", { model: inherited })}
-              </dd>
-            </div>
-          );
-        },
-      )}
+      {(archived
+        ? recordedRoles.filter(
+            (role) =>
+              workflowRoles.some((active) => role === active) || roles?.[role],
+          )
+        : workflowRoles
+      ).map((role) => {
+        const binding = roles?.[role];
+        return (
+          <div key={role}>
+            <dt>{tx(role)}</dt>
+            <dd>
+              {binding
+                ? binding.selected
+                  ? modelLabel(binding.selected) +
+                    (binding.requested.thinking !== binding.selected.thinking
+                      ? ` (${t("Requested thinking: {level}", { level: binding.requested.thinking })})`
+                      : "")
+                  : t("Unavailable: {model}", {
+                      model: modelLabel(binding.requested),
+                    })
+                : t("Conversation model: {model}", { model: inherited })}
+            </dd>
+          </div>
+        );
+      })}
     </dl>
   );
 }

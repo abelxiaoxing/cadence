@@ -38,10 +38,6 @@ import {
   workflowPlanInput,
   workflowWrites,
 } from "../src/service/contracts/workflow.ts";
-import {
-  decodeRoutePlan,
-  InvalidRoute,
-} from "../src/service/workflow-controller.ts";
 
 import {
   archivedPlans,
@@ -354,16 +350,16 @@ it("an agreement states assumptions, installation policy, investigations and adv
   const readable = readableWorkflowPlan(decoded);
   expect(readable).toContain("## Assumptions (confirmed by approval)");
   expect(readable).toContain("Keep the public CLI flags unchanged.");
-  expect(readable).toContain("## Focus areas (advisory for route planning)");
+  expect(readable).toContain("## Focus areas (advisory)");
   expect(readable).toContain("src/service");
-  expect(readable).toContain("## Investigations passed to route planning");
+  expect(readable).toContain("## Prior investigations");
   expect(readable).toContain("0f8b1a52-7a3c-4f0e-9d51-2f6c1e7a9b10");
   expect(readable).toContain(
-    "After approval the service works to completion without further confirmation. First, a readonly route planner inspects",
+    "After approval the service works to completion without further confirmation. The owner runs tests and checks.",
   );
   expect(readable).toContain("fixed tests");
   expect(readable).toContain(
-    "Revisions may add dependency-installation commands",
+    "Only agreed installation commands are authorized",
   );
   for (const invalid of [
     { ...p, policy: {} },
@@ -1020,143 +1016,6 @@ it("a delivery that stayed on its task branch is labelled as that, never as merg
   expect(deliveryLabels(delivery, "completed").integration).toBe(
     "Not merged; delivered on the task branch",
   );
-});
-
-it("decodeRoutePlan validates DAGs, blocked replies and rejects unsafe or cyclic routes", () => {
-  const investigation = randomUUID();
-  // The cadence_route tool serialized this text itself: no fence, no prose.
-  const plan = JSON.stringify({
-    tasks: [
-      {
-        id: "core",
-        title: "Shared contract",
-        instructions: "Update src/core.ts",
-        writes: ["src/core.ts"],
-        after: [],
-        reads: [
-          { path: "AGENTS.md", section: "Development", reason: "Rules" },
-          { research: investigation, reason: "Prior evidence" },
-        ],
-      },
-      {
-        id: "tests",
-        title: "Unit tests",
-        instructions: "Add coverage",
-        writes: ["test/core.test.ts"],
-        after: ["core"],
-      },
-    ],
-    supportingReads: [
-      { path: "engineering/architecture.md", reason: "Module boundary" },
-    ],
-    documents: ["engineering/architecture.md"],
-    required: [null, "core", "tests"].map((task) => ({
-      task,
-      check: "fixture",
-      inputs: [],
-      expectation: "passes",
-    })),
-  });
-  const { required: _missing, ...incomplete } = JSON.parse(plan);
-  expect(() => decodeRoutePlan(JSON.stringify(incomplete))).toThrow(/required/);
-  const valid = decodeRoutePlan(plan);
-  expect(valid).toMatchObject({
-    action: "plan",
-    documents: ["engineering/architecture.md"],
-  });
-  expect(valid.tasks.map((t) => t.id)).toEqual(["core", "tests"]);
-  expect(valid.tasks[1].reads).toEqual([]);
-
-  const blocked = decodeRoutePlan(
-    JSON.stringify({
-      action: "blocked",
-      reason: "Agreement contradicts existing immutable public API.",
-    }),
-  );
-  expect(blocked).toMatchObject({
-    action: "blocked",
-    tasks: [],
-    required: [],
-    reason: "Agreement contradicts existing immutable public API.",
-  });
-
-  for (const [reply, match] of [
-    ["not json at all", /JSON object/i],
-    [`\`\`\`json\n${plan}\n\`\`\``, /JSON object/i],
-    [`Plan:\n${plan}`, /JSON object/i],
-    ['{"tasks":[]}', /at least one assignment/],
-    [
-      JSON.stringify({
-        tasks: [
-          {
-            id: "a",
-            title: "A",
-            instructions: "Do A",
-            writes: ["a.ts"],
-            after: ["b"],
-          },
-          {
-            id: "b",
-            title: "B",
-            instructions: "Do B",
-            writes: ["b.ts"],
-            after: ["a"],
-          },
-        ],
-      }),
-      /cycle/,
-    ],
-    [
-      JSON.stringify({
-        tasks: [
-          {
-            id: "a",
-            title: "A",
-            instructions: "Do A",
-            writes: ["a.ts"],
-            after: ["missing"],
-          },
-        ],
-      }),
-      /not in tasks/,
-    ],
-    [
-      JSON.stringify({
-        tasks: [
-          { id: "a", title: "A", instructions: "Do A", writes: [".env"] },
-        ],
-      }),
-      /\.env/,
-    ],
-    [
-      JSON.stringify({
-        tasks: [
-          { id: "a", title: "A", instructions: "Do A", writes: ["../x.ts"] },
-        ],
-      }),
-      /writes\[0\]/,
-    ],
-    [
-      JSON.stringify({
-        tasks: [
-          { id: "a", title: "A", instructions: "Do A", writes: ["a.ts"] },
-        ],
-        documents: [".cadence/project.md"],
-      }),
-      /\.cadence\//,
-    ],
-    [
-      JSON.stringify({
-        tasks: [
-          { id: "a", title: "A", instructions: "Do A", writes: ["a.ts"] },
-        ],
-      }) + JSON.stringify({ tasks: [] }),
-      /more than one|JSON/i,
-    ],
-  ] as const) {
-    expect(() => decodeRoutePlan(reply), String(match)).toThrow(InvalidRoute);
-    expect(() => decodeRoutePlan(reply), String(match)).toThrow(match);
-  }
 });
 
 it("normalizes trailing slashes in plan areas and reports multiple invalid area items together", () => {

@@ -10,7 +10,6 @@ export const sampleTasks = (): WorkflowTask[] => [
     instructions: "Create a.txt",
     writes: ["a.txt"],
     after: [],
-    reads: [],
   },
   {
     id: "b",
@@ -18,7 +17,6 @@ export const sampleTasks = (): WorkflowTask[] => [
     instructions: "Create b.txt",
     writes: ["b.txt"],
     after: [],
-    reads: [],
   },
 ];
 
@@ -64,7 +62,12 @@ export const designPlan = () => ({
 /** Read-only saved proposal for history and consent regressions. */
 export const recordedPlan = () => {
   const { areas: _areas, investigations: _investigations, ...terms } = plan();
-  return { ...terms, version: 4, reviewReads: [], tasks: sampleTasks() };
+  return {
+    ...terms,
+    version: 4,
+    reviewReads: [],
+    tasks: sampleTasks().map((task) => ({ ...task, reads: [] })),
+  };
 };
 
 /** Historical examples shared by the storage and client consent tests. */

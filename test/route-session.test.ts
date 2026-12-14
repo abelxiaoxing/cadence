@@ -7,15 +7,11 @@ import {
   RouteSession,
   routeCheckClient,
 } from "../src/route-session.ts";
-import { bindOutcomes } from "../src/service/workflow-acceptance.ts";
-import {
-  decodeRoutePlan,
-  routeFailureText,
-} from "../src/service/workflow-controller.ts";
+
+import { routeFailureText } from "../src/service/workflow-controller.ts";
 import { runProcess } from "../src/subagent-process.ts";
 import type { WorkerPublicRequest } from "../src/worker-public.ts";
-import { createSubmissionTools } from "../src/worker-toolkit.ts";
-import { plan } from "./helpers/workflow-plan.ts";
+import { createRouteTool } from "../src/worker-toolkit.ts";
 
 const task = (id: string) => ({
   id,
@@ -26,7 +22,7 @@ const task = (id: string) => ({
 // The public SDK emits start/end even for validation failures before execute.
 async function call(
   session: RouteSession,
-  tool: ReturnType<typeof createSubmissionTools>[number],
+  tool: ReturnType<typeof createRouteTool>,
   args: Record<string, unknown>,
 ) {
   const event = { toolName: tool.name, toolCallId: "call" };
@@ -66,7 +62,7 @@ async function call(
 
 it("names SDK refusals before execute, without echoing the input, and counts the same task across reordering", async () => {
   const check = vi.fn(async () => {});
-  const [tool] = createSubmissionTools([], check);
+  const tool = createRouteTool([], check);
   const session = new RouteSession([]);
   for (let i = 0; i < ROUTE_REFUSALS.consecutive; i++) {
     const invalid = {
@@ -98,7 +94,7 @@ it("distinguishes silence from refusal and corrects an owner objection in the sa
     if (text.includes("linked/file"))
       throw Error("writes overlap managed link private-literal");
   });
-  const [tool] = createSubmissionTools([], check);
+  const tool = createRouteTool([], check);
   const good = { tasks: [task("core")] };
   await call(session, tool, {
     tasks: [{ ...task("core"), writes: ["linked/file"] }],
@@ -116,114 +112,8 @@ it("distinguishes silence from refusal and corrects an owner objection in the sa
   expect(session.stop).toContain("No corrected route");
 });
 
-it("retains a Node planner's tsconfig as a protected input, never a test runner argument", async () => {
-  const tasks = [task("a")];
-  const entry = {
-    runner: "node",
-    file: "history.test.ts",
-    name: "first unique",
-    expectation: "stop at limit",
-    inputs: [],
-    red: "extra reads",
-  };
-  const submit = async (config: unknown) => {
-    const session = new RouteSession([]);
-    const [tool] = createSubmissionTools([], async (text) => {
-      decodeRoutePlan(text);
-    });
-    const route = await call(session, tool, {
-      tasks,
-      required: [
-        { ...entry, task: "a", config },
-        { ...entry, task: null, config, inputs: ["tsconfig.json"] },
-      ],
-    });
-    if (!route) throw Error(session.correction());
-    return decodeRoutePlan(JSON.stringify(route)).required;
-  };
-  for (const config of [
-    null,
-    "",
-    "  ",
-    "tsconfig.json",
-    "lib/tsconfig.tests.json",
-  ]) {
-    const [a, integrated] = await submit(config);
-    expect(a.config).toBeUndefined();
-    expect(a.inputs).toEqual(config?.trim() ? [config] : []);
-    expect(integrated.inputs).toEqual([
-      ...new Set(["tsconfig.json", ...a.inputs]),
-    ]);
-  }
-  await expect(submit("vitest.config.ts")).rejects.toThrow(/config.*Vitest/);
-  await expect(submit("../tsconfig.json")).rejects.toThrow(/config/);
-});
-
-it("corrects ten copied cases in one refusal without dropping the green rows from a full mixed route", async () => {
-  const tasks = Array.from({ length: 8 }, (_, i) => ({
-    ...task(`t${i}`),
-    writes: [`src/${i}.ts`],
-  }));
-  const agreement = {
-    ...plan(),
-    outcomes: [
-      ...tasks.map((t) => ({ result: t.title, conditions: [] })),
-      {
-        result: "Keep existing behavior",
-        conditions: [],
-        kind: "preserve" as const,
-      },
-    ],
-  };
-  const cases = Array.from({ length: 10 }, (_, i) => ({
-    task: tasks[i % 8].id,
-    outcomes: [`O${(i % 8) + 1}`],
-    expectation: `observable change ${i}`,
-    runner: "vitest",
-    file: "test/web/changes.test.tsx",
-    config: "web/vitest.config.ts",
-    name: `change ${i}`,
-    inputs: [],
-    red: `missing change ${i}`,
-  }));
-  const green = Array.from({ length: 12 }, (_, i) => ({
-    ...cases[0],
-    task: null,
-    name: `existing ${i}`,
-    outcomes: ["O9"],
-    red: "",
-  }));
-  const submit = (copy: boolean) => ({
-    tasks,
-    required: [
-      ...cases.flatMap((row) => [
-        row,
-        { ...row, task: null, name: copy ? row.name : `combined ${row.name}` },
-      ]),
-      ...green,
-    ],
-  });
-  const session = new RouteSession([]);
-  const [tool] = createSubmissionTools([], async (text) => {
-    bindOutcomes(agreement, decodeRoutePlan(text).required);
-  });
-  await call(session, tool, submit(true));
-  const reason = session.correction();
-  for (let i = 1; i < 20; i += 2) expect(reason).toContain(`required[${i}]`);
-  expect(reason).toMatch(/independent.*file.*name.*complete route/);
-  const accepted = await call(session, tool, submit(false));
-  expect(session.stop).toBe("");
-  expect(session.correction()).toBeUndefined();
-  const retained = bindOutcomes(
-    agreement,
-    decodeRoutePlan(JSON.stringify(accepted)).required,
-  );
-  expect(retained).toHaveLength(32);
-  expect(retained.filter((p) => !p.red)).toHaveLength(12);
-});
-
 it("bounds alternating submission failures and gives only one reminder for a missing call", async () => {
-  const [tool] = createSubmissionTools();
+  const tool = createRouteTool();
   const empty = new RouteSession([]);
   expect(empty.correction()).toBeTruthy();
   expect(empty.correction()).toBeUndefined();

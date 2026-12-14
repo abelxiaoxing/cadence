@@ -109,7 +109,6 @@ export interface WorkflowTask {
   writes: string[];
   after: string[];
   /** What this assignment reads first. */
-  reads?: WorkflowReading[];
 }
 export interface WorkflowPolicy {
   installs: boolean;
@@ -122,8 +121,10 @@ export interface WorkflowPlan {
   areas?: string[];
   documents?: string[];
   policy?: WorkflowPolicy;
-  /** Owner-discovered draft tooling, bound before approval. */
-  testTools?: ("biome" | "typescript")[];
+  /** Scheduling hint, never a route or a write grant. */
+  parallel?: boolean;
+  /** Owner-bound argv, not supplied by a model. */
+  testFile?: string[];
   /** Omission binds the repository declaration; an explicit list replaces it. */
   build?: WorkflowBuild[];
   /** Omission permits discovery; an empty list disables managed links. */
@@ -175,6 +176,8 @@ export interface AcceptanceRecord {
   checks: string[];
   review?: string;
   baseline?: string;
+  testFileCount?: number;
+  /** Historical named-case receipts only. */
   caseCount?: number;
   /** Among `checks`, those a recorded deviation set aside; they failed. */
   waived?: string[];
@@ -291,7 +294,7 @@ export interface WorkflowDiagnostics {
   };
 }
 export interface WorkflowStep {
-  /** The owner observed the fixed assertion failure; native status remains failed. */
+  /** The owner observed a failing test command; native status remains failed. */
   expectedRed?: true;
   model?: ModelSelector;
   timing?: WorkflowTiming;
@@ -309,6 +312,7 @@ export interface WorkflowStep {
     | "knowledge"
     | "review"
     | "check"
+    | "checkpoint"
     | "git";
   status:
     | "running"
@@ -412,6 +416,8 @@ export interface WorkflowRun {
     id: string;
     source: string;
     steps: string[];
+    testFileCount?: number;
+    /** Historical named-case receipts only. */
     caseCount?: number;
   };
   delivery?: DeliveryObservation;
@@ -762,6 +768,32 @@ export function workflowOrder(tasks: WorkflowTask[]): WorkflowTask[] {
 }
 /** The only executable contract. Publication, revalidation and admission all
  * apply the same closed decoder; history never relaxes these checks. */
+export function decodeTestFile(value: unknown): string[] {
+  const argv = entries("testFile", value, 64, (entry, path) => {
+    const arg = words(path, entry, 4096, true);
+    if (/[{}\0\r\n]/u.test(arg.replace(/\{(?:file|dir|stem)\}/gu, "")))
+      issue(path, "only {file}, {dir} and {stem} substitutions are allowed");
+    return arg;
+  });
+  if (
+    !argv.length ||
+    argv[0].includes("{") ||
+    !argv.slice(1).some((a) => /\{(?:file|dir|stem)\}/u.test(a))
+  )
+    issue("testFile", "use a fixed executable and at least one file argument");
+  if (
+    /(?:^|[\\/])(?:sh|bash|zsh|fish|dash|cmd|powershell|pwsh)(?:\.exe)?$/iu.test(
+      argv[0],
+    ) ||
+    argv.some((a) => /^(-[ce]|--eval|--command|\/c)$/iu.test(a))
+  )
+    issue(
+      "testFile",
+      "invoke the test executable directly, without shell or eval",
+    );
+  return argv;
+}
+
 export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
   try {
     canonicalJson(v, WORKFLOW_LIMITS.bytes);
@@ -791,7 +823,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       "baselineChecks",
       "delivery",
     ],
-    ["outcomes", "acceptanceKind", "build", "links", "testTools"],
+    ["outcomes", "acceptanceKind", "build", "links", "testFile", "parallel"],
   );
   const documents = entries("documents", o.documents, 16, (value, path) =>
     at(path, () => {
@@ -957,13 +989,12 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     areas,
     documents,
     policy: { installs: policy.installs },
-    ...(o.testTools === undefined
+    ...(o.parallel === undefined
       ? {}
-      : {
-          testTools: entries("testTools", o.testTools, 2, (tool, path) =>
-            at(path, () => oneOf(tool, ["biome", "typescript"] as const)),
-          ),
-        }),
+      : { parallel: at("parallel", () => bool(o.parallel)) }),
+    ...(o.testFile === undefined
+      ? {}
+      : { testFile: decodeTestFile(o.testFile) }),
     ...(build === undefined ? {} : { build }),
     ...(links === undefined ? {} : { links }),
     checks,
@@ -1064,12 +1095,20 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
  * In particular never turn a saved plan into a fresh proposal by stripping keys. */
 export function isArchivedPlan(value: unknown): boolean {
   return (
-    Object.hasOwn(value ?? {}, "version") || Object.hasOwn(value ?? {}, "tasks")
+    Object.hasOwn(value ?? {}, "version") ||
+    Object.hasOwn(value ?? {}, "tasks") ||
+    Object.hasOwn(value ?? {}, "testTools")
   );
 }
 export function readStoredPlan(value: unknown): WorkflowPlan {
   if (!isArchivedPlan(value)) return decodeWorkflowPlan(value);
   canonicalJson(value, WORKFLOW_LIMITS.bytes);
+  if (Object.hasOwn(value ?? {}, "testTools")) {
+    const { testTools, ...terms } = value as Record<string, unknown>;
+    list(testTools, 2, (t) => oneOf(t, ["biome", "typescript"]));
+    decodeWorkflowPlan(terms);
+    return value as WorkflowPlan;
+  }
   const o = fields(
     "record",
     value,
@@ -1178,10 +1217,10 @@ export function workflowPlanInput(
       if (value !== null && value !== undefined) result[key] = value;
     return result;
   };
-  if (Object.hasOwn(v, "testTools"))
+  if (Object.hasOwn(v, "testFile"))
     issue(
-      "testTools",
-      "omit this field; the owner binds local test tools before approval",
+      "testFile",
+      "omit this field; the owner binds the project command before approval",
     );
   const plan = completed(v, {
     decisions: "",
@@ -1372,7 +1411,7 @@ export function workflowWrites(p: WorkflowPlan): string[] {
     ...new Set([...workflowBuildPaths(p.build ?? []), ...(p.documents ?? [])]),
   ];
 }
-/** Whether a revision may bring this path into a run's write scope: a plain
+/** Whether the owner may include this path in the observed write scope: a plain
  * repository path that names no credential, key or private-state file. */
 export function workflowBoundary(path: string): boolean {
   try {
@@ -1390,37 +1429,6 @@ export function workflowBoundary(path: string): boolean {
         /\.(?:pem|key|p12|pfx)$/iu.test(name),
     );
 }
-export function decodeWorkflowReadings(
-  value: unknown,
-  name: string,
-): WorkflowReading[] {
-  return entries(name, value, 16, (entry, path): WorkflowReading => {
-    if (Object.hasOwn((entry ?? {}) as object, "research")) {
-      const r = fields(path, entry, ["research", "reason"]);
-      // Either spelling of the record; the plan keeps its uuid.
-      const id =
-        typeof r.research === "string" ? investigationId(r.research) : null;
-      if (id === null)
-        issue(
-          `${path}.research`,
-          `${typeof r.research === "string" ? `${quoted(r.research)} ` : ""}is not an investigation; give the "investigation" value of a completed research step`,
-        );
-      return {
-        research: id as string,
-        reason: words(`${path}.reason`, r.reason, WORKFLOW_LIMITS.reason, true),
-      };
-    }
-    const r = fields(path, entry, ["path", "reason"], ["section"]);
-    return {
-      path: at(`${path}.path`, () => workflowPath(r.path, true)),
-      ...(r.section === undefined
-        ? {}
-        : { section: words(`${path}.section`, r.section, 256, true) }),
-      reason: words(`${path}.reason`, r.reason, WORKFLOW_LIMITS.reason, true),
-    };
-  });
-}
-/** Within a bound agreement order is immutable. One unstructured goal has one result. */
 export function deliveryOutcomes(plan: WorkflowPlan) {
   return (plan.outcomes ?? [{ result: plan.acceptance, conditions: [] }]).map(
     (row, index) => ({
@@ -1442,7 +1450,7 @@ export function readableOutcomes(p: WorkflowPlan): string {
   return `\n\n## Selected results and their binding execution limits\n${rows.join("\n\n")}`;
 }
 const agreementText = (p: WorkflowPlan) =>
-  `# ${p.goal}${readableOutcomes(p)}\n\nInitial route (the owner may revise it): ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
+  `# ${p.goal}${readableOutcomes(p)}\n\nTechnical design: ${p.design}\n\nExplicit decisions and non-goals: ${p.decisions}${p.assumptions ? `\n\nAssumptions confirmed with the agreement: ${p.assumptions}` : ""}\n\nAcceptance: ${p.acceptance}`;
 export function workflowContext(p: WorkflowPlan): string {
   return text(agreementText(p), WORKFLOW_LIMITS.context, true);
 }
@@ -1560,7 +1568,9 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
       ...(tested
         ? [
             "baseline",
-            "caseCount",
+            Object.hasOwn(v ?? {}, "testFileCount")
+              ? "testFileCount"
+              : "caseCount",
             ...(Object.hasOwn(v ?? {}, "version") ? ["version"] : []),
           ]
         : ["review"]),
@@ -1586,7 +1596,11 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
               ? {}
               : { version: integer(a.version, 6, 7) }),
             baseline: decodeHash(a.baseline),
-            caseCount: integer(a.caseCount, 0, 32),
+            ...(a.testFileCount === undefined
+              ? { caseCount: integer(a.caseCount, 0, 32) }
+              : {
+                  testFileCount: integer(a.testFileCount, 0, ACCEPTANCE_CHECKS),
+                }),
           }
         : { review: step(a.review) }),
       ...(a.waived === undefined
@@ -1775,7 +1789,15 @@ export function deliveryLabels(
     cleanup: pending(d.cleanup.status),
   } as const;
 }
-export function readableCheckAcceptance(caseCount: number) {
+export function readableCheckAcceptance({
+  caseCount = 0,
+  testFileCount = 0,
+}: {
+  caseCount?: number;
+  testFileCount?: number;
+}) {
+  if (testFileCount)
+    return testFileCount + " frozen test file(s) and repository checks passed";
   return caseCount > 0
     ? caseCount + " named case(s) and repository checks passed"
     : "Required commands and repository checks passed";
@@ -1790,15 +1812,17 @@ export function hasReviewHistory(run: WorkflowRun) {
 export function readableDeliveryRun(run: WorkflowRun): string {
   const d = run.delivery;
   if (!d)
-    return run.verification?.caseCount !== undefined
-      ? readableCheckAcceptance(run.verification.caseCount)
+    return run.verification &&
+      (run.verification.caseCount !== undefined ||
+        run.verification.testFileCount !== undefined)
+      ? readableCheckAcceptance(run.verification)
       : "";
   const labels = deliveryLabels(d, run.status);
   const checkpointLine =
     d.lastCheckpoint !== undefined || d.checkpointCount !== undefined
       ? `\nLast confirmed checkpoint: ${d.lastCheckpoint ?? labels.missingCandidate}${d.checkpointCount ? ` (${d.checkpointCount} total)` : ""}`
       : "";
-  return `Task branch: ${d.taskBranch}\nWorktree: ${d.worktreeRoot}\nTarget: ${d.binding.target.branch} @ ${d.binding.target.head}\nPreparation: ${labels.preparation}${checkpointLine}\nCandidate: ${d.candidate ?? labels.missingCandidate}\nAcceptance: ${d.acceptance ? `${d.acceptance.baseline !== undefined ? readableCheckAcceptance(d.acceptance.caseCount ?? 0) + " on" : "checks + automatic Agent review of"} ${d.acceptance.candidate}${d.acceptance.group ? ` (verified once, together with other deliveries, as ${d.acceptance.group.tip} in run ${d.acceptance.group.run})` : ""}` : labels.missingCandidate}\nIntegration: ${labels.integration}${d.integration.after ? ` @ ${d.integration.after}` : ""}${d.integration.sync ? ` (${d.integration.sync.worktree ? `fast-forward in ${d.integration.sync.worktree}${d.integration.sync.backup ? `, carrying over uncommitted changes to ${d.integration.sync.fused?.length ?? 0} file(s); as they were: ${d.integration.sync.backup.ref}` : ""}` : "branch reference only; no worktree had it checked out"})` : ""}${d.integration.reason ? ` — ${d.integration.reason}` : ""}${d.postChecks === undefined ? "" : `\nPost-merge checks: ${d.postChecks}`}\nWorktree cleanup: ${labels.cleanup}${d.cleanup.reason ? ` — ${d.cleanup.reason}` : ""}\nPolicy: keep the task branch; no push or deployment.`;
+  return `Task branch: ${d.taskBranch}\nWorktree: ${d.worktreeRoot}\nTarget: ${d.binding.target.branch} @ ${d.binding.target.head}\nPreparation: ${labels.preparation}${checkpointLine}\nCandidate: ${d.candidate ?? labels.missingCandidate}\nAcceptance: ${d.acceptance ? `${d.acceptance.baseline !== undefined ? readableCheckAcceptance(d.acceptance) + " on" : "checks + automatic Agent review of"} ${d.acceptance.candidate}${d.acceptance.group ? ` (verified once, together with other deliveries, as ${d.acceptance.group.tip} in run ${d.acceptance.group.run})` : ""}` : labels.missingCandidate}\nIntegration: ${labels.integration}${d.integration.after ? ` @ ${d.integration.after}` : ""}${d.integration.sync ? ` (${d.integration.sync.worktree ? `fast-forward in ${d.integration.sync.worktree}${d.integration.sync.backup ? `, carrying over uncommitted changes to ${d.integration.sync.fused?.length ?? 0} file(s); as they were: ${d.integration.sync.backup.ref}` : ""}` : "branch reference only; no worktree had it checked out"})` : ""}${d.integration.reason ? ` — ${d.integration.reason}` : ""}${d.postChecks === undefined ? "" : `\nPost-merge checks: ${d.postChecks}`}\nWorktree cleanup: ${labels.cleanup}${d.cleanup.reason ? ` — ${d.cleanup.reason}` : ""}\nPolicy: keep the task branch; no push or deployment.`;
 }
 export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
   const hasDisplay = Object.hasOwn(v ?? {}, "display");
@@ -1977,22 +2001,22 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
             const tested =
               o.stage !== undefined ||
               o.agreementVersion !== undefined ||
-              Object.hasOwn(o.verification ?? {}, "caseCount");
+              Object.hasOwn(o.verification ?? {}, "caseCount") ||
+              Object.hasOwn(o.verification ?? {}, "testFileCount");
+            const count = Object.hasOwn(o.verification ?? {}, "testFileCount")
+              ? "testFileCount"
+              : "caseCount";
             const evidence = closed(o.verification, [
               "id",
               "source",
               "steps",
-              ...(tested ? ["caseCount"] : []),
+              ...(tested ? [count] : []),
             ]);
             return {
               id: decodeId(evidence.id),
               ...(tested
                 ? {
-                    caseCount: integer(
-                      evidence.caseCount,
-                      0,
-                      ACCEPTANCE_CHECKS,
-                    ),
+                    [count]: integer(evidence[count], 0, ACCEPTANCE_CHECKS),
                   }
                 : {}),
               source: decodeHash(evidence.source),
@@ -2118,7 +2142,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         (s.expectedRed !== true ||
           s.kind !== "check" ||
           s.status !== "failed" ||
-          s.exitCode !== 1)
+          typeof s.exitCode !== "number" ||
+          s.exitCode === 0 ||
+          [126, 127, 9009].includes(s.exitCode))
       )
         throw new ContractError("invalid");
       if (
@@ -2159,6 +2185,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
           "knowledge",
           "review",
           "check",
+          "checkpoint",
           "git",
         ]),
         status:
@@ -2206,44 +2233,32 @@ const readableBuild = (b: WorkflowBuild) =>
   `${b.name}: ${b.command} (${b.timeoutMs === undefined ? "no timeout" : `${b.timeoutMs}ms`})${b.outputs.length ? ` -> outputs: ${b.outputs.join(", ")}` : ""}${b.refreshes?.length ? ` -> refreshes: ${b.refreshes.join(", ")}` : ""}`;
 const readableLink = (l: WorkflowSetupLink) =>
   `[${l.placement ?? "worktree"}] ${l.path} -> ${l.source ?? l.path}`;
-export function readableTestTools(
-  tools: NonNullable<WorkflowPlan["testTools"]>,
-) {
-  return tools
-    .map((tool) =>
-      tool === "biome"
-        ? "local Biome format --write and check"
-        : "local TypeScript diagnostics for included tests (no emit)",
-    )
-    .join("; ");
-}
 export function readableWorkflowPlan(p: WorkflowPlan): string {
   if (isArchivedPlan(p))
     return `# ${p.goal}\n\nHistorical agreement (read-only).\n\n${JSON.stringify(p, null, 2)}`;
   const local = p.delivery === "local-merge";
   const sections = [
     `# ${p.goal}${readableOutcomes(p)}`,
-    `## Initial route (the service may revise it)\n${p.design}`,
+    `## Technical design\n${p.design}`,
     `## Decisions\n${p.decisions}`,
     `## Acceptance\n${p.acceptance}`,
     !p.outcomes &&
-      `Acceptance baseline: ${p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, passing baseline required" : "new or corrected behavior, expected assertion failure before implementation"}`,
+      `Acceptance baseline: ${p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, passing baseline required" : "new or corrected behavior, failing test command before implementation"}`,
     `## Assumptions (confirmed by approval)\n${p.assumptions || "None beyond the decisions above."}`,
-    p.areas?.length &&
-      `## Focus areas (advisory for route planning)\n${p.areas.join("\n")}`,
+    p.areas?.length && `## Focus areas (advisory)\n${p.areas.join("\n")}`,
     p.investigations?.length &&
-      `## Investigations passed to route planning\n${p.investigations.join("\n")}`,
-    `## Execution route\nPlanned automatically in the ${local ? "isolated candidate" : "authorized working copy"} after approval (readonly route-planner), validated against write boundaries, Git-ignore rules and managed links before editing.`,
+      `## Prior investigations\n${p.investigations.join("\n")}`,
+    `## Execution route\n${local ? "Work in the isolated candidate. A parallel request or an explicit planning model enables a readonly dependency plan after approval." : "One Engineer works directly in the approved working copy."}`,
     `## Setup (explicitly authorized commands)\nExecution order: ${local ? "candidate once, then worktree in the candidate and every detached child" : "target, candidate, then worktree in the authorized working copy"}; listed order within each stage. Each command is a separate process; exports do not persist.\n${p.setup.map((c) => `[${c.placement}] ${readableCheck(c)}`).join("\n") || "No setup commands."}`,
     p.links?.length &&
       `## Managed dependency links (private dependency copies in each selected worktree, owner-created, identity-verified unlink on cleanup)\n${p.links.map(readableLink).join("\n")}`,
     p.build?.length &&
       `## Build (owner-synced derived outputs)\n${p.build.map(readableBuild).join("\n")}`,
     `## Baseline verification\n${p.baselineChecks.map((c) => readableCheck(c)).join("\n") || "No separate baseline checks declared."}`,
-    p.testTools?.length &&
-      `Before freezing new test files only: ${readableTestTools(p.testTools)}. No installation. Existing tests and fixtures are not formatted.`,
+    p.testFile &&
+      `Test command (argv, per test file): ${JSON.stringify(p.testFile)}`,
     `## Verification\n${p.checks.map((c) => readableCheck(c, true)).join("\n")}`,
-    `## Automation boundary\nAfter approval the service works to completion without further confirmation. First, a readonly route planner inspects the repository. The owner fixes overall and assignment acceptance before implementation. Repairs may adjust the route and repository write scope, but no acceptance item can be relaxed and no declared check may be waived. One cleanup and any needed knowledge maintenance precede final verification. Acceptance is based on the fixed tests and executed repository gates. ${p.policy?.installs ? "Revisions may add dependency-installation commands with the project's own package manager." : "No additional installation."} ${local ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. Related project knowledge is included; workflow process reports stay in private service records. Worktrees/tools are not a sandbox.`,
+    `## Automation boundary\nAfter approval the service works to completion without further confirmation. The owner runs tests and checks. ${p.parallel && local ? "Independent work may use parallel worktrees." : "One Engineer by default."} The Engineer reviews the change and updates relevant documents before completion. No acceptance item can be relaxed and no declared check may be waived. Acceptance is based on the fixed tests and executed repository gates. ${p.policy?.installs ? "Only agreed installation commands are authorized." : "No additional installation."} ${local ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. Related project knowledge is included; workflow process reports stay in private service records. Worktrees/tools are not a sandbox.`,
     `## Project documents\n${p.documents?.join("\n") || "No existing document is named for update; project knowledge is still read."}`,
   ];
   return sections.filter(Boolean).join("\n\n") + "\n";

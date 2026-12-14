@@ -8,6 +8,7 @@
 import { join } from "node:path";
 import { readBounded } from "../workspace.ts";
 import {
+  decodeTestFile,
   decodeWorkflowBuilds,
   decodeWorkflowCheck,
   type WorkflowBuild,
@@ -33,6 +34,7 @@ export function readDerived(checkoutRoot: string): WorkflowBuild[] {
 export function projectConfig(root: string): {
   checks: WorkflowCheck[];
   build?: WorkflowBuild[];
+  testFile?: string[];
 } {
   try {
     const bytes = readBounded(join(root, PROJECT_CONFIG), DERIVED_BYTES);
@@ -44,9 +46,11 @@ export function projectConfig(root: string): {
       !raw ||
       typeof raw !== "object" ||
       Array.isArray(raw) ||
-      Object.keys(raw).some((key) => key !== "checks" && key !== "build")
+      Object.keys(raw).some(
+        (key) => key !== "checks" && key !== "build" && key !== "testFile",
+      )
     )
-      throw new Error("expected checks and/or build");
+      throw new Error("expected checks, testFile and/or build");
     if (
       raw.checks !== undefined &&
       (!Array.isArray(raw.checks) || raw.checks.length > 16)
@@ -57,12 +61,16 @@ export function projectConfig(root: string): {
     );
     if (new Set(checks.map((c) => c.name)).size !== checks.length)
       throw new Error("duplicate check name");
-    if (raw.build === undefined) return { checks };
+    const options =
+      raw.testFile === undefined
+        ? { checks }
+        : { checks, testFile: decodeTestFile(raw.testFile) };
+    if (raw.build === undefined) return options;
     if (readBounded(join(root, DERIVED_FILE), DERIVED_BYTES))
       throw new Error(
         "declare build in only one file; move the existing derived.json declaration before replacing it",
       );
-    return { checks, build: decodeWorkflowBuilds(raw.build, "build") };
+    return { ...options, build: decodeWorkflowBuilds(raw.build, "build") };
   } catch (error) {
     throw new WorkflowRefusal(
       "invalid",

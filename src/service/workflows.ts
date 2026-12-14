@@ -5,6 +5,7 @@ import type { ChoiceVersion } from "./contracts/models.ts";
 import { workflowRoles } from "./contracts/models.ts";
 import type { WorkbenchResult } from "./contracts/workbench.ts";
 import {
+  deliveryOutcomes,
   type WorkflowProposal,
   type WorkflowRequest,
   type WorkflowRun,
@@ -16,7 +17,6 @@ import type { LandingLog, MergeQueue } from "./merge-queue.ts";
 import type { AcceptedWorkResult } from "./owner.ts";
 import type { FileSnapshot } from "./private-files.ts";
 import { RunEnvironment } from "./run-environment.ts";
-import { AcceptanceInputError } from "./workflow-acceptance.ts";
 import { AttemptFailure } from "./workflow-controller.ts";
 import {
   assertRepository,
@@ -26,13 +26,11 @@ import {
   contentsIdentityAsync,
   WorkflowRefusal,
 } from "./workflow-git.ts";
-import { assertBaseline, prepareAcceptance } from "./workflows/acceptance.ts";
 import { WorkflowCarryOver } from "./workflows/carryover.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
 import { WorkflowMerge } from "./workflows/merge.ts";
 import { WorkflowPlanner } from "./workflows/planner.ts";
-import { polish } from "./workflows/quality.ts";
 import {
   type WorkflowCommandOptions,
   WorkflowQueries,
@@ -80,10 +78,10 @@ export function assembleWorkflowCollaborators(
     options.queue,
     options.landings,
   );
-  const knowledge = new WorkflowKnowledge(store, runner);
+  const knowledge = new WorkflowKnowledge(store);
   const verifier = new WorkflowVerifier(store, runner, merge, knowledge);
-  const planner = new WorkflowPlanner(store, runner, research, verifier);
-  const carryOver = new WorkflowCarryOver(store, runner, merge, verifier);
+  const planner = new WorkflowPlanner(store, runner, verifier);
+  const carryOver = new WorkflowCarryOver(store, runner, merge);
   const lander = new WorkflowLander(store, runner, merge, verifier, carryOver);
   const queries = new WorkflowQueries(store, research, merge, onExecute);
   return {
@@ -219,11 +217,9 @@ export class Workflows {
     if (git && !delivery) throw new ContractError("stale");
     const base = delivery?.view.binding.target.head ?? "";
     const integration = delivery?.view.worktreeRoot ?? this.store.cwd;
-    const runGate = this.verifier.runGate.bind(this.verifier);
-
     if (plan.setup.some((c) => c.placement === "target")) {
       if (git || delivery) throw new ContractError("forbidden");
-      await this.runner.setup(live, this.store.cwd, p, runGate, "target");
+      await this.runner.setup(live, this.store.cwd, p, "target");
       await this.assertStartable(live, p, "after target setup");
     }
     if (delivery) {
@@ -238,13 +234,26 @@ export class Workflows {
       await this.store.provisionLinks(live, integration, p, "candidate");
       await this.store.provisionLinks(live, integration, p, "worktree");
     }
-    await this.runner.setup(live, integration, p, runGate, "candidate");
-    await this.runner.setup(live, integration, p, runGate);
+    await this.runner.setup(live, integration, p, "candidate");
+    await this.runner.setup(live, integration, p);
     const baseline = async () => {
       const checks: WorkflowStep[] = [];
+      const preserve = deliveryOutcomes(plan).some(
+        (row) => row.kind === "preserve",
+      );
+      const preconditions = preserve
+        ? [
+            ...plan.baselineChecks,
+            ...plan.checks.filter(
+              (check) =>
+                !plan.baselineChecks.some((c) => c.command === check.command),
+            ),
+          ]
+        : plan.baselineChecks;
       if (
-        (await this.runner.checks(live, integration, plan, true, checks)) !==
-        "passed"
+        (await this.runner.checks(live, integration, plan, true, checks, {
+          checks: preconditions,
+        })) !== "passed"
       ) {
         const failures = checks.filter(
           (s) => s.status !== "completed" && s.status !== "not-run",
@@ -264,37 +273,15 @@ export class Workflows {
         this.store.confirmedLinks(live, integration),
       );
     }
-    try {
+    live.knowledge.managed = await this.knowledge.storeDeliverable(
+      live,
+      integration,
+    );
+    if (git && (plan.parallel || live.run.roleModels?.planning))
       await this.planner.planRoute(live, integration, p);
-      await prepareAcceptance(this.store, this.verifier, live, integration, p);
-      if (delivery) {
-        await this.runner.commit(
-          live,
-          integration,
-          this.store.scope(live, p),
-          "Cadence: fixed acceptance baseline",
-          await delivery.assertTip(),
-          "acceptance-baseline",
-        );
-        assertBaseline(this.store, live, integration, p);
-        this.store.write(
-          this.store.path(live.run.id, "acceptance-checkpoint.json"),
-          {
-            candidate: await delivery.assertTip(),
-            baseline: live.routing.acceptance!.digest,
-          },
-        );
-      }
-      live.run.stage = "Implement";
-      await this.planner.assignments(live, integration, p);
-      live.run.stage = "Finish";
-      live.run.phase = "verifying";
-      this.store.save(live);
-      await this.verifier.verifyBehavior(live, integration, p);
-      await this.finishCandidate(live, integration, p);
-    } finally {
-      await this.runner.releaseEngineer(live);
-    }
+    live.run.stage = "Implement";
+    this.store.save(live);
+    await this.planner.assignments(live, integration, p);
     live.run.stage = "Deliver";
     this.store.save(live);
     if (!git) {
@@ -386,45 +373,6 @@ export class Workflows {
     this.store.writePrivateReport(live, plan, [...live.delivered].sort(), true);
   }
 
-  private async finishCandidate(live: Live, cwd: string, p: WorkflowProposal) {
-    const checkpoint = live.verification.c0Checks;
-    const restore = await polish(
-      this.store,
-      this.runner,
-      this.verifier,
-      live,
-      cwd,
-      p,
-    );
-    if (live.run.roleModels?.knowledge) await this.runner.releaseEngineer(live);
-    await this.knowledge.learn(live, cwd, p, this.verifier);
-    if (restore) {
-      try {
-        await this.verifier.verificationRound(live, cwd, p);
-        return;
-      } catch (error) {
-        if (
-          !(
-            error instanceof AttemptFailure ||
-            error instanceof AcceptanceInputError
-          ) ||
-          live.abort.signal.aborted
-        )
-          throw error;
-        const restored = await restore();
-        if (!restored && !(error instanceof AttemptFailure)) throw error;
-        await this.verifier.verifyAndRepair(
-          live,
-          cwd,
-          p,
-          undefined,
-          !restored && error instanceof AttemptFailure ? error : undefined,
-        );
-        return;
-      }
-    }
-    await this.verifier.verifyAndRepair(live, cwd, p, checkpoint);
-  }
   /** What still has to hold when admitted work starts. An isolated delivery
    * takes its target branch as it finds it; a working-copy delivery edits the
    * exact files the approval observed. */

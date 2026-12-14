@@ -214,7 +214,7 @@ it("the same line changed on both sides goes to a worker with both versions mark
   expect(r.queue.busy).toBe(false);
 });
 
-it("a marked line left in a file is not a reconciliation: nothing is staged, and recovery decides how to go on", async () => {
+it("unresolved markers stay out of the branch after one Engineer", async () => {
   const r = repository();
   const x = r.delivery("change two");
   await x.create();
@@ -232,88 +232,12 @@ it("a marked line left in a file is not a reconciliation: nothing is staged, and
         : "one\nTWO, my way\nthree\nfour\nfive\n",
     );
   };
-  let told = "";
-  x.hooks.diagnose = (prompt, failed) => {
-    told = prompt;
-    return {
-      action: "continue",
-      cause: "a marker was left behind",
-      evidence: [failed],
-      strategy: "finish the reconciliation",
-      work: [
-        {
-          title: "finish",
-          instructions: "remove the marker",
-          writes: ["a.txt"],
-        },
-      ],
-    };
-  };
-  await x.land();
-  expect(repairs).toBe(2);
-  expect(told).toContain(
-    "Lines Git marked as conflicting are still in: a.txt.",
-  );
-  expect(told).toContain('Level "repair" reconciles those paths in place');
-  expect(readFileSync(join(r.root, "a.txt"), "utf8")).toContain("TWO, my way");
+  await x.deliver();
+  expect(repairs).toBe(1);
+  expect(x.view.integration.status).toBe("branch");
+  expect(r.git("show", "HEAD:a.txt")).toContain("two, my way");
 });
-
-it("a replan gives the merge up: the worktree is the branch's head again, and the work is done once more there", async () => {
-  const r = repository();
-  const x = r.delivery("change two");
-  await x.create();
-  writeFileSync(join(x.cwd, "a.txt"), "one\nTWO\nthree\nfour\nfive\n");
-  writeFileSync(join(x.cwd, "b.txt"), "B by the delivery\n");
-  writeFileSync(join(x.cwd, "new.txt"), "added by the delivery\n");
-  x.live.run.scope?.push("new.txt");
-  await x.accept();
-  const sealed = x.head();
-  writeFileSync(join(r.root, "a.txt"), "one\ntwo, my way\nthree\nfour\nfive\n");
-  r.git("commit", "-qam", "the same line");
-  const mine = r.git("rev-parse", "HEAD");
-  let repairs = 0;
-  let found: string[] = [];
-  x.hooks.repair = ({ cwd }) => {
-    // The first worker gives up without touching anything.
-    if (++repairs === 1) return;
-    // By now the merge is gone: nothing of the delivery is left here.
-    found = [
-      r.gitAt(cwd, "status", "--porcelain"),
-      r.gitAt(cwd, "rev-parse", "HEAD"),
-      readFileSync(join(cwd, "b.txt"), "utf8"),
-      String(existsSync(join(cwd, "new.txt"))),
-    ];
-    writeFileSync(
-      join(cwd, "a.txt"),
-      "one\nTWO, done again\nthree\nfour\nfive\n",
-    );
-  };
-  x.hooks.diagnose = (_prompt, failed) => ({
-    action: "continue",
-    level: "replan",
-    cause: "the two changes cannot be combined line by line",
-    evidence: [failed],
-    strategy: "do the change again on the branch as it is now",
-    work: [
-      {
-        title: "redo",
-        instructions: "apply the goal again",
-        writes: ["a.txt"],
-      },
-    ],
-  });
-  await x.land();
-  expect(found).toEqual(["", mine, "b\n", "false"]);
-  expect(x.live.notes.join("\n")).toContain(
-    `The earlier result is commit ${sealed}.`,
-  );
-  expect(readFileSync(join(r.root, "a.txt"), "utf8")).toContain("done again");
-  // The earlier result is still there to read.
-  expect(r.git("cat-file", "-t", sealed)).toBe("commit");
-  expect(r.git("show", "-s", "--format=%P", "HEAD")).toBe(mine);
-});
-
-it("a file one side deleted and the other changed goes to a decision, said as what it is, and is staged as its work left it", async () => {
+it("a deletion conflict without marked text retains the verified branch instead of guessing", async () => {
   const r = repository();
   const x = r.delivery("change b");
   await x.create();
@@ -321,26 +245,9 @@ it("a file one side deleted and the other changed goes to a decision, said as wh
   await x.accept();
   r.git("rm", "-q", "b.txt");
   r.git("commit", "-qm", "b is gone");
-  let told = "";
-  x.hooks.diagnose = (prompt, failed) => {
-    told = prompt;
-    return {
-      action: "continue",
-      cause: "the branch removed the file on purpose",
-      evidence: [failed],
-      strategy: "keep it removed",
-      work: [
-        { title: "drop", instructions: "remove b.txt", writes: ["b.txt"] },
-      ],
-    };
-  };
-  x.hooks.repair = ({ cwd }) => rmSync(join(cwd, "b.txt"), { force: true });
-  await x.land();
-  expect(told).toContain(
-    "b.txt: deleted on the branch, changed by this delivery",
-  );
-  // No marked lines, so no worker was sent before the decision.
-  expect(x.asked.map((a) => a.kind)).toEqual(["diagnosis", "repair"]);
+  await x.deliver();
+  expect(x.view.integration.status).toBe("branch");
+  expect(x.asked).toEqual([]);
   expect(existsSync(join(r.root, "b.txt"))).toBe(false);
   expect(r.git("status", "--porcelain")).toBe("");
 });
@@ -573,14 +480,6 @@ it("when no merge with the branch can be verified, the last verified commit is d
   r.git("commit", "-qam", "the same line");
   const mine = r.git("rev-parse", "HEAD");
   x.hooks.repair = () => {};
-  x.hooks.diagnose = (_prompt, failed) => ({
-    action: "blocked",
-    blocker: "tool",
-    cause: "nothing here can decide between the two",
-    evidence: [failed],
-    strategy: "a person has to choose",
-    work: [],
-  });
   await x.deliver();
   // The branch and the user's checkout are where the user left them.
   expect(r.git("rev-parse", r.BRANCH)).toBe(mine);
@@ -589,7 +488,7 @@ it("when no merge with the branch can be verified, the last verified commit is d
   expect(r.git("show", `${accepted}:a.txt`)).toContain("TWO");
   expect(x.view.integration.status).toBe("branch");
   expect(x.view.integration.reason).toMatch(
-    /^Completed, not merged into main: Delivery blocked \(tool\): nothing here can decide between the two/u,
+    /^Completed, not merged into main:/u,
   );
   expect(x.view.cleanup.status).toBe("retained");
   expect(r.queue.busy).toBe(false);
@@ -1152,14 +1051,6 @@ it("a follower whose build or check leaves untracked or ignored files in the lea
   writeFileSync(join(y.cwd, "b.txt"), "B_BAD\n");
   await Promise.all([x.accept(), y.accept()]);
   y.hooks.repair = () => {};
-  y.hooks.diagnose = (_p, failed) => ({
-    action: "blocked",
-    blocker: "tool",
-    cause: "incompatible build",
-    evidence: [failed],
-    strategy: "deliver on branch",
-    work: [],
-  });
   await Promise.all([x.deliver(), y.deliver()]);
   expect(x.view.integration.status).toBe("applied");
   expect(r.gitAt(x.cwd, "status", "--porcelain", "--ignored")).toBe("");

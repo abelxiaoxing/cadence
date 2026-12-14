@@ -6,20 +6,22 @@
 
 `createWorkerToolkit` binds guards and stream accounting to tool definitions, never the transient agent state array.
 `openWorkerSession` uses the official loader and runtime for editable Pi sessions.
-Only implementation and ordinary conversation load external extensions; readonly preparation and shell-free phases keep restricted tools.
-The owner parks the Engineer through the original checkpoint call and supplies the next scope.
+Only editing and ordinary conversation load trusted extensions, Codemode, tool-search and MCP.
+The same tools stay active across reports: update only the protected paths, never reload or switch the session.
+Guard write and edit at tool call and file operations; shell and third-party host code still require owner-side delta and identity checks.
 Only an acknowledged final report can end an Engineer run without a separate prose answer.
 Runtime disposal sends session shutdown before invalidation.
 
 Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-toolkit.ts#createWorkerToolkit`, `src/sdk-worker-entry.ts`, `test/worker-toolkit.test.mjs`
 
-### Readonly structured roles submit through a tool, never final-prose JSON
+### A readonly planner submits only a DAG or blocker
 
-The SDK validates tool schemas in-session; `execute` checks consistency (cycles, duplicates, recovery scope) and returns the payload in `details`, not final prose.
-`cadence_route` bounds the whole input, then omits only the plan's top-level explanation from the route, preserving reading reasons; a blocked call requires a reason and cannot include tasks.
-Capture sanitizes leaf strings before JSON encoding; the owner rejects a plan without integrated and per-assignment acceptance.
+Pi validates the schema in-session and the owner validates graph and write boundaries.
+The route is the retained tool payload, not final prose or a source of acceptance commands.
+Validate the complete submission before discarding optional commentary: only a blocker needs a reason and only a baseline selects test paths.
+An echoed test list at completion cannot replace the owner's frozen inputs or change the acknowledged result.
 
-Anchors: `src/worker-toolkit.ts#createSubmissionTools`, `src/worker-toolkit.ts#createWorkerToolkit`, `test/worker-structure.test.mjs`, `test/worker-toolkit.test.mjs`
+Anchors: `src/worker-toolkit.ts#createRouteTool`, `src/service/workflow-controller.ts#decodeRoutePlan`, `src/service/workflow-report.ts#decodeAssignmentReport`, `test/worker-structure.test.mjs`, `test/worker-toolkit.test.mjs`
 
 ### Shell display output uses nonfatal UTF-8 replacement without bypassing bounds
 
@@ -33,13 +35,6 @@ Anchors: `src/worker-tools.ts#captureShell`, `test/worker-shell-encoding.test.mj
 `createResearchTools` preserves Pi's `read`/`grep`/`find`/`ls` schemas and `.gitignore` behavior, binds relative paths to the first investigation root via `executionDirectory`, refuses known nonregular read targets (sockets, devices, pipes), and requires `PI_OFFLINE=1` so missing `rg`/`fd` binaries error without automatic downloads or shell fallback.
 
 Anchors: `src/research-tools.ts#createResearchTools`, `src/worker-workspace.ts#executionDirectory`, `test/research-tools.test.mjs`, `test/research-tools-schema.test.mjs`
-
-### Fixed-revision quality cleanup streams Git under backpressure without arbitrary refs
-
-`src/change-tools.ts` (`changes`) accepts only owner-supplied immutable base/candidate OIDs, literal checkout-relative paths and one-use nullable cursors (`CHANGE_LIMITS`).
-It streams Git with replacements, external diff, textconv and pagers disabled, joins actual child closure on cancel/disposal, and never labels binary, invalid UTF-8 or unavailable objects as complete empty results.
-
-Anchors: `src/change-tools.ts#CHANGE_LIMITS`, `src/git-environment.ts`, `test/change-tools.test.mjs`
 
 ## Admission snapshots and original-operation settlement
 
@@ -55,14 +50,15 @@ Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, 
 ### Extensions follow the actual Pi lifecycle
 
 Use the chosen agent directory and Pi project trust.
-`bindExtensions` needs a binding such as `onError` for `session_start` on reload.
+Bind extensions once so `session_start` and `session_shutdown` bracket the entire Engineer loop.
+The `tool_result` hook covers dynamically registered tools as well as the initial definitions.
 The SDK gives custom tool definitions priority over extension display overrides; nested execution events arrive via extension hooks, not agent subscribers.
 
-Anchors: `src/worker-session.ts#selectImplementation`, `test/worker-inputs.test.mjs`
+Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-tools.ts#ToolIngress`, `test/worker-inputs.test.mjs`
 
 ### Standard file tools join actual async settlement on cancellation instead of early SDK abort
 
 Installed SDK `read`, `find` and `ls` can reject their abort observer before underlying I/O finishes (unlike `write` and `edit`), so the toolkit checks cancellation before admission, runs them without the early-reject signal, and reports cancellation only after actual settlement (explicitly allowing that an admitted write may have completed).
-Pi's `grep`, shell and `changes` keep native child stop-and-join paths.
+Pi's `grep` and shell keep native child stop-and-join paths.
 
 Anchors: `src/worker-toolkit.ts#createWorkerToolkit`, `test/research-tools-settlement.test.mjs`, `test/research-tools-process.test.mjs`

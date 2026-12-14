@@ -30,12 +30,13 @@ export const zh = {
     "直接编辑工作副本；失败时保留改动。不提交或合并。",
   "This plan requests local branch delivery but has no bound target.":
     "此计划要求本地分支交付，但尚未绑定目标。",
-  "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.":
-    "严格验收：服务可以修复或重新规划，但不能放宽验收条件或豁免任何已声明的检查。",
+  "The service can request repairs, but cannot relax acceptance or waive a declared check.":
+    "服务可要求修复，但不能放宽验收条件或豁免任何已声明的检查。",
+  "Test argv:": "逐文件测试参数：",
   "This saved agreement is read-only; its declared paths and commands are fixed.":
     "此已保存的协议只读，列出的路径和命令固定不变。",
-  "Revisions may add dependency installs with the project’s package manager.":
-    "修订时可用项目的包管理器安装依赖。",
+  "Dependency installation is authorized under this agreement.":
+    "可在本协议授权范围内安装依赖。",
   "Dependency installs are limited to the listed setup commands.":
     "仅限通过列出的准备命令安装依赖。",
   "{path} (candidate only, from {source} in your checkout)":
@@ -81,8 +82,8 @@ export const zh = {
   "Start with these choices": "按这些选择开始实施",
   "Use the design card to start this plan. Your draft was not sent.":
     "请在设计卡上确认并开始此方案。草稿未发送。",
-  "The service may revise the route and repository write scope and update project knowledge.":
-    "服务可调整路线和仓库写入范围，并更新项目知识。",
+  "The Engineer may edit repository files for this agreement, including relevant documentation and project knowledge.":
+    "工程师可在协议范围内修改仓库文件，包括相关文档和项目知识。",
   "Back to plan status": "返回方案",
   "Plan request not sent. Choose an answer to try again.":
     "方案请求未发送。请重新选择答案以重试。",
@@ -277,10 +278,8 @@ export const zh = {
     "托管依赖链接（{count} 项）：{paths}。每个选定的工作树使用独立副本，清理时先核验链接身份。",
   "Candidate commit": "候选提交",
   "Candidate acceptance": "候选验收",
-  "Before freezing newly authored tests only: {tools}. No installation.":
-    "冻结前仅对新编写的测试执行：{tools}。不安装依赖。",
-  "Biome formatting and checks": "Biome 格式化与检查",
-  "TypeScript diagnostics": "TypeScript 类型诊断",
+  "{count} frozen test file(s) and repository checks passed":
+    "{count} 个冻结测试文件和仓库门禁已通过",
   "{count} named case(s) and repository checks passed":
     "{count} 项具名用例和仓库门禁已通过",
   "Required commands and repository checks passed": "指定命令和仓库门禁已通过",

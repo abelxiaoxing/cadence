@@ -1,5 +1,6 @@
-/** Resource discovery belongs to the disposable SDK child. The same bound
- * model, settings and SessionManager survive Pi loadout refreshes. */
+/** One Pi loadout per editable worker. The owner can freeze additional paths,
+ * never reload a running session or hand a plugin approval authority. */
+import { resolve } from "node:path";
 import {
   type CreateAgentSessionOptions,
   createAgentSession,
@@ -8,7 +9,6 @@ import {
   createMcpExtension,
   createToolSearchExtension,
   DefaultResourceLoader,
-  type ResourceLoader,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { WorkerToolkit } from "./worker-toolkit.ts";
@@ -31,126 +31,103 @@ type Options = Required<
 export async function openWorkerSession(
   options: Options,
   conversation: boolean,
-  engineer: boolean,
   toolkit: WorkerToolkit,
-  implementing = false,
   ingress?: ToolIngress,
   nested?: (event: unknown) => Promise<void>,
 ) {
-  const { agentDir, cwd, settingsManager, modelRuntime, sessionManager } =
-    options;
-  // The official MCP factory also consults getAgentDir() for config/logs.
+  const {
+    agentDir,
+    cwd,
+    settingsManager,
+    modelRuntime,
+    sessionManager,
+    resourceLoader: base,
+  } = options;
   process.env.PI_CODING_AGENT_DIR = agentDir;
-  const base = options.resourceLoader;
-  const resources = SettingsManager.create(cwd, agentDir, {
-    projectTrusted: settingsManager.isProjectTrusted(),
-  });
   const builtin = (
     name: string,
     factory: ReturnType<typeof createToolSearchExtension>,
   ) => ({ name, factory, builtin: true as const, replaceable: true });
-  let enabled = !engineer || implementing;
-  const load = async () => {
-    const loader = new DefaultResourceLoader({
-      cwd,
-      agentDir,
-      settingsManager: resources,
-      noExtensions: !enabled,
-      noThemes: true,
-      noPromptTemplates: true,
-      ...(conversation
-        ? {
-            appendSystemPromptOverride: (current) => [
-              ...current,
-              ...base.getAppendSystemPrompt(),
-            ],
-          }
-        : {
-            systemPromptOverride: base.getSystemPrompt,
-            appendSystemPromptOverride: () => [],
-          }),
-      extensionsOverride: (result) => {
-        for (const ext of result.extensions) {
-          for (const [name, tool] of ext.tools) {
-            // Pi registers SDK custom tools last. A display override for read
-            // must not invalidate the session or replace its guarded executor.
-            if (options.customTools?.some((t) => t.name === name)) continue;
-            if (ingress) [tool.definition] = ingress.wrap([tool.definition]);
-          }
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir,
+    settingsManager: SettingsManager.create(cwd, agentDir, {
+      projectTrusted: settingsManager.isProjectTrusted(),
+    }),
+    noThemes: true,
+    noPromptTemplates: true,
+    ...(conversation
+      ? {
+          appendSystemPromptOverride: (current) => [
+            ...current,
+            ...base.getAppendSystemPrompt(),
+          ],
         }
-        return result;
-      },
-      extensionFactories: [
-        ...(enabled
-          ? [
-              builtin("codemode", createCodemodeExtension()),
-              builtin("tool_search", createToolSearchExtension()),
-              builtin(
-                "mcp",
-                createMcpExtension({
-                  openUrl() {
-                    throw new Error("Sign in from interactive Pi first");
-                  },
-                }),
-              ),
-            ]
-          : []),
-        {
-          name: "cadence-worker",
-          hidden: true,
-          factory: (pi) => {
-            // Pi emits ctx.executeTool events on the extension runner, not
-            // agent.subscribe. Await capture here, including update leases.
-            if (nested) {
-              pi.on("tool_execution_start", (e) =>
-                e.parentToolCallId ? nested(e) : undefined,
-              );
-              pi.on("tool_execution_update", (e) =>
-                e.parentToolCallId ? nested(e) : undefined,
-              );
-              pi.on("tool_execution_end", (e) =>
-                e.parentToolCallId ? nested(e) : undefined,
-              );
-            }
-            pi.on("tool_call", (event) => {
+      : {
+          systemPromptOverride: base.getSystemPrompt,
+          appendSystemPromptOverride: () => [],
+        }),
+    extensionsOverride: (result) => {
+      // Reserve static streaming results synchronously, before Pi enqueues
+      // updates. SDK custom tools take precedence over display overrides.
+      if (ingress)
+        for (const ext of result.extensions)
+          for (const [name, tool] of ext.tools) {
+            if (!options.customTools?.some((t) => t.name === name))
+              [tool.definition] = ingress.wrap([tool.definition]);
+          }
+      return result;
+    },
+    extensionFactories: [
+      builtin("codemode", createCodemodeExtension()),
+      builtin("tool-search", createToolSearchExtension()),
+      builtin(
+        "mcp",
+        createMcpExtension({
+          openUrl() {
+            throw new Error("Sign in from interactive Pi first");
+          },
+        }),
+      ),
+      {
+        name: "cadence-worker",
+        hidden: true,
+        factory: (pi) => {
+          pi.on("tool_call", (event) => {
+            if (event.parentToolCallId && event.toolName.startsWith("cadence_"))
+              return { block: true, reason: "Submit directly to the owner" };
+            if (toolkit.settled())
+              return { block: true, reason: "Engineer already closed" };
+            if (event.toolName === "edit" || event.toolName === "write") {
+              const path = event.input.path;
               if (
-                event.parentToolCallId &&
-                event.toolName.startsWith("cadence_")
-              )
-                return { block: true, reason: "Submit directly to the owner" };
-              if (
-                engineer &&
-                !enabled &&
-                !toolkit.active().includes(event.toolName)
+                typeof path !== "string" ||
+                !toolkit.allows(resolve(cwd, path))
               )
                 return {
                   block: true,
-                  reason: "Not available during this owner step",
+                  reason: "This path is protected or outside the assignment",
                 };
-            });
-          },
+            }
+          });
+          // This hook also covers tools registered after session_start (MCP).
+          if (ingress) pi.on("tool_result", (event) => ingress.result(event));
+          if (nested) {
+            pi.on("tool_execution_start", (e) =>
+              e.parentToolCallId ? nested(e) : undefined,
+            );
+            pi.on("tool_execution_update", (e) =>
+              e.parentToolCallId ? nested(e) : undefined,
+            );
+            pi.on("tool_execution_end", (e) =>
+              e.parentToolCallId ? nested(e) : undefined,
+            );
+          }
         },
-      ],
-    });
-    await loader.reload();
-    return loader;
-  };
-  let current = await load();
-  const resourceLoader: ResourceLoader = {
-    getExtensions: () => current.getExtensions(),
-    getSkills: () => current.getSkills(),
-    getPrompts: () => current.getPrompts(),
-    getThemes: () => current.getThemes(),
-    getAgentsFiles: () => current.getAgentsFiles(),
-    getSystemPrompt: () => current.getSystemPrompt(),
-    getSystemPromptSource: () => current.getSystemPromptSource(),
-    getAppendSystemPrompt: () => current.getAppendSystemPrompt(),
-    getAppendSystemPromptSources: () => current.getAppendSystemPromptSources(),
-    extendResources: (paths) => current.extendResources(paths),
-    async reload() {
-      current = await load();
-    },
-  };
+      },
+    ],
+  });
+  await resourceLoader.reload();
   const excluded = [
     "bash",
     "powershell",
@@ -162,7 +139,7 @@ export async function openWorkerSession(
     "ls",
   ].filter((name) => !options.tools.includes(name));
   settingsManager.applyOverrides({ defaultTools: options.tools });
-  const runtime = await createAgentSessionRuntime(
+  return createAgentSessionRuntime(
     async () => {
       const result = await createAgentSession({
         ...options,
@@ -185,30 +162,4 @@ export async function openWorkerSession(
     },
     { cwd, agentDir, sessionManager },
   );
-  return Object.assign(runtime, {
-    async selectImplementation(implementation: boolean) {
-      if (enabled !== implementation) {
-        enabled = implementation;
-        await runtime.session.reload();
-      }
-      const active = toolkit.active();
-      const available = runtime.session.getActiveToolNames();
-      runtime.session.setActiveToolsByName(
-        enabled
-          ? [
-              ...new Set([
-                ...active,
-                ...available.filter((name) => !options.tools.includes(name)),
-              ]),
-            ]
-          : active,
-      );
-      if (
-        active.some(
-          (name) => !runtime.session.getActiveToolNames().includes(name),
-        )
-      )
-        throw new Error("Configured Pi tool not available in this session");
-    },
-  });
 }

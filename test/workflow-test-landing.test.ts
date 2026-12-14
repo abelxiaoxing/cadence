@@ -3,7 +3,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { RunEnvironment } from "../src/service/run-environment.ts";
-import { prepareAcceptance } from "../src/service/workflows/acceptance.ts";
+import {
+  freezeInputs,
+  recordBaseline,
+  runnerInputs,
+} from "../src/service/workflow-acceptance.ts";
 import { repository } from "./helpers/delivery-engine.ts";
 
 async function member(
@@ -28,26 +32,13 @@ async function member(
     () => {},
     () => {},
   );
-  f.live.routing.planned = {
-    tasks: [],
-    documents: [],
-    supportingReads: [],
-    required: [
-      {
-        task: null,
-        expectation: "the output includes delivered",
-        inputs: [input],
-        check: command.name,
-      },
-    ],
-  };
   await f.create();
-  await prepareAcceptance(
-    f.engine.store,
-    f.engine.verifier,
-    f.live,
-    f.cwd,
-    f.proposal,
+  f.live.routing.acceptance = recordBaseline(
+    f.proposal.digest,
+    runnerInputs(f.cwd, "", f.proposal.plan),
+    [],
+    freezeInputs(f.cwd, [input]),
+    "",
   );
   writeFileSync(join(f.cwd, file), name + " delivered\n");
   if (extra) writeFileSync(join(f.cwd, extra), "new fixture\n");
@@ -76,7 +67,7 @@ it.each([false, true])(
     for (const f of [first, second]) {
       const record = f.view.acceptance!;
       expect(record).toMatchObject({
-        caseCount: 0,
+        testFileCount: 0,
         baseline: f.live.routing.acceptance?.digest,
         candidate: f.live.run.mergedCommit,
       });
@@ -89,18 +80,7 @@ it.each([false, true])(
       if (conflict) expect(record.group).toBeUndefined();
       else {
         expect(record.group).toEqual({ run: first.id, tip });
-        const receipts = [...first.records.entries()]
-          .filter(([path]) => path.includes("/acceptance/"))
-          .map(([, text]) => JSON.parse(text));
-        const matching = receipts.filter(
-          (r) =>
-            r.candidate === tip &&
-            r.member === f.id &&
-            r.baseline === record.baseline &&
-            r.observed === "command passed",
-        );
-        expect(matching).toHaveLength(1);
-        expect(record.checks).toContain(matching[0].step);
+        expect(record.checks.length).toBeGreaterThanOrEqual(2);
       }
     }
     expect(repo.git("show", "HEAD^:a.txt")).toBe("a delivered");

@@ -248,7 +248,6 @@ const provenance = readFileSync(
 );
 for (const role of [
   "design-explorer",
-  "diagnosis-worker",
   "implementation-worker",
   "route-planner",
 ]) {

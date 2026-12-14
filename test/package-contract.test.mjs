@@ -173,7 +173,7 @@ describe("@abelxiaoxing/cadence standalone package contract", () => {
     expect(implementation).toMatch(/smallest complete change/i);
     expect(implementation).toMatch(/owner-selected working copy/i);
     expect(implementation).toContain(
-      "The owner runs the fixed acceptance cases and repository gates",
+      "the owner runs the fixed acceptance tests and repository gates",
     );
     expect(implementation).toContain("cadence_report");
     expect(implementation).toContain("service owns delegation and recovery");
@@ -183,16 +183,10 @@ describe("@abelxiaoxing/cadence standalone package contract", () => {
     expect(implementation).not.toMatch(
       /parent.*seals the candidate|supplied disposable proposal root/i,
     );
-    const diagnosis = read(path.join(root, "agents/diagnosis-worker.md"));
-    expect(diagnosis).toContain("expand its write scope inside the repository");
-    expect(diagnosis).toContain("beyond the initial scope");
-    expect(diagnosis).toContain("combined candidate readonly");
-    expect(diagnosis).not.toContain("in-scope remaining assignments");
-    for (const role of [
-      "design-explorer",
-      "diagnosis-worker",
-      "route-planner",
-    ]) {
+    expect(existsSync(path.join(root, "agents/diagnosis-worker.md"))).toBe(
+      false,
+    );
+    for (const role of ["design-explorer", "route-planner"]) {
       const body = read(path.join(root, `agents/${role}.md`));
       expect(body).toMatch(/readonly/i);
       expect(body).toMatch(/Do not/i);

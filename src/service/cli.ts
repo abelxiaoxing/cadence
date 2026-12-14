@@ -163,6 +163,10 @@ export function nativeCall(
         },
       },
       (res) => {
+        // Bun can close the outgoing request before the response ends. Once
+        // headers arrive, only the response stream can prove a complete reply.
+        req.off("close", fail);
+        res.once("close", fail);
         let bytes = 0;
         const chunks: Buffer[] = [];
         res.on("error", fail);

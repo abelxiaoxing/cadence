@@ -210,11 +210,44 @@ export class ToolIngress {
     this.frames = 0;
     this.leases = new WeakMap();
   }
-  wrap(tools: ToolDefinition[]): ToolDefinition[] {
+  /** Final results pass here even when an extension registered its tool
+   * after the loader ran. Never forward an unbounded result to Pi or capture. */
+  result(event: {
+    content: unknown;
+    details?: unknown;
+    structuredContent?: unknown;
+  }) {
+    try {
+      const { content, details, structuredContent } = event;
+      const selected = {
+        content,
+        ...(details === undefined ? {} : { details }),
+        ...(structuredContent === undefined ? {} : { structuredContent }),
+      };
+      const limit = LIMITS.workerQueueBytes - LIMITS.ownerControlBytes;
+      measureData(selected, limit);
+      const text = sanitizeData(selected, this.secrets);
+      if (Buffer.byteLength(text) > limit) throw new ContractError("capacity");
+      return JSON.parse(text);
+    } catch {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Tool result exceeded capture capacity or was not serializable.",
+          },
+        ],
+        details: null,
+        structuredContent: null,
+      };
+    }
+  }
+  wrap(tools: ToolDefinition[], filterFinal = false): ToolDefinition[] {
     return (ownArray(tools) as ToolDefinition[]).map((tool) => ({
       ...tool,
-      execute: (id, args, signal, update, ctx) =>
-        tool.execute(
+      execute: (id, args, signal, update, ctx) => {
+        const original = tool.execute(
           id,
           args,
           signal,
@@ -262,7 +295,12 @@ export class ToolIngress {
             }
           },
           ctx,
-        ),
+        );
+        // Sessions without an extension runner have no tool_result hook.
+        return filterFinal
+          ? original.then((result) => ({ ...result, ...this.result(result) }))
+          : original;
+      },
     }));
   }
   release(event: unknown): void {

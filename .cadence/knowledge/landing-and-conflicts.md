@@ -38,13 +38,13 @@ That merge uses the file form of `git merge-file` on private copies, because `--
 
 Anchors: `src/service/workflows/merge.ts#twin`, `src/service/workflows/merge.ts#mergeRefreshed`, `src/service/workflow-derived.ts#classifyConflicts`, `test/workflow-derived.test.ts`
 
-### An unfinished replay stays in the worktree, and each recovery level means something for it
+### Reconcile marked text once
 
-`settleMerge` hands marked text files to a worker through `ConflictRepair`, whose first answer needs no diagnosis, and paths no marker settles (deleted on one side, links, submodules) to a decision; a file is staged only when every labelled line Git wrote is gone.
-Repair, scope-only promotion and workless retry keep the merge.
-New work at an unpromoted `replan` discards it before that work starts, returning to the replay frontier.
+`settleMerge` gives a fresh Engineer the actual conflicting paths, the branch history and Git markers.
+Do not stage unresolved markers or introduce another planning cycle.
+If the replay cannot be completed, preserve the last accepted candidate on the task branch.
 
-Anchors: `src/service/workflows/merge.ts#settleMerge`, `src/service/workflows/recovery.ts#merging.discard`, `src/service/workflows/merge.ts#discardMerge`, `src/service/workflow-derived.ts#conflictMarkers`
+Anchors: `src/service/workflows/merge.ts#settleMerge`, `src/service/workflows/recovery.ts#claimRepair`, `src/service/workflow-derived.ts#conflictMarkers`
 
 ### Verified work that cannot land is delivered on the task branch, and the run completes
 
@@ -75,7 +75,7 @@ Anchors: `src/service/workflows/carryover.ts#carryOver`, `src/service/workflow-l
 
 `carryOver` holds the checkout permit and repository lease, never waiting on a worker: it returns a request; `land` keeps its turn while `reconcileUncommitted` replays the uncommitted state onto the candidate in a child worktree, asking one worker once.
 The result serves only the exact state it was made for (a key over the trees); a changed state, or files written since the snapshot (`fingerprint`), is waited for.
-The worker runs without `editAttempt`, which would void the candidate's acceptance.
+Reconciliation edits an isolated copy and cannot grant or void acceptance of the delivery itself.
 Non-regular worker output (deleted, linked) lands as the marked text Git wrote; the child's untracked or ignored residue is pruned so its one-shot worktree is removed.
 
 Anchors: `src/service/workflows/carryover.ts#reconcileUncommitted`, `src/service/workflows/lander.ts#land`, `src/service/workflow-landing.ts#fingerprint`, `test/workflow-delivery-runtime.test.ts`

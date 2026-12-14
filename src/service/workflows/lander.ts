@@ -102,31 +102,19 @@ export class WorkflowLander {
           try {
             // Whoever waits behind this run and is ready too is landed with
             // it: one verification for all of them.
-            landing = await this.verifier.settleAttempt(
-              live,
-              "target absorption",
-              () => this.landTogether(live, integration, p),
-            );
+            landing = await this.landTogether(live, integration, p);
             head = landing ? head : await this.merge.branchHead(live);
             if (
               !landing &&
               (!delivery.view.acceptance ||
                 (head !== null && head !== delivery.candidateBase()))
             )
-              await this.verifier.settleAttempt(live, "target absorption", () =>
-                this.verifier.verificationRound(live, integration, p),
-              );
+              await this.verifier.verificationRound(live, integration, p);
           } catch (error) {
             if (!(error instanceof AttemptFailure)) throw error;
             // Nothing else on this branch waits for a repair.
             this.merge.leaveTurn(live);
-            await this.verifier.verifyAndRepair(
-              live,
-              integration,
-              p,
-              undefined,
-              error,
-            );
+            await this.verifier.verifyAndRepair(live, integration, p, error);
             continue;
           }
           if (head === null) throw new Unlandable(gone(branch));
@@ -756,7 +744,7 @@ export class WorkflowLander {
                 delivery.view.acceptance;
               if (
                 !record?.baseline ||
-                record.caseCount === undefined ||
+                record.testFileCount === undefined ||
                 record.baseline !== member.live.routing.acceptance?.digest
               )
                 throw new ContractError("stale");

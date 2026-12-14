@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -8,12 +7,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
-import { knowledgeEntries } from "../src/service/knowledge-store.ts";
 import {
-  type CurationBrief,
-  curationInstructions,
   projectKnowledge,
   routeTableBrief,
 } from "../src/service/project-knowledge.ts";
@@ -91,93 +87,6 @@ it("labels excerpts and omitted sources, redacts known secrets, and refuses syml
   expect(result.text).toContain("read the file for full context");
   const small = projectKnowledge(root, "search", [], [], 500);
   expect(small.omitted.some((s) => s.includes("load on demand"))).toBe(true);
-});
-it("the curator is told to keep a bounded store from evidence: what to admit, what to remove first, and what this delivery went through", () => {
-  const brief: CurationBrief = {
-    documents: ["engineering/search.md"],
-    managed: true,
-    usage: {
-      indexBytes: 900,
-      totalBytes: 5200,
-      topics: [
-        { path: ".cadence/knowledge/search.md", bytes: 4300, entries: 9 },
-      ],
-    },
-    revalidate: [
-      { topic: ".cadence/knowledge/search.md", title: "Tokens keep user data" },
-    ],
-    notes: [".cadence/project.md: docs/old.md does not resolve"],
-    history:
-      "- Revision 1 (assignment a, replan): tokenizer split CJK runs. Cause: wrong boundary. Then: reuse the shared segmenter",
-  };
-  const text = curationInstructions(brief);
-  for (const expected of [
-    "actual implemented files",
-    "not from the initial plan",
-    // A bounded cache with a budget that is enforced, not a growing document.
-    "new knowledge must displace or compress old knowledge",
-    "the whole store 204800 bytes",
-    "store 5200 bytes",
-    ".cadence/knowledge/search.md 4300 bytes/9 entries",
-    "Anchor to a symbol or test name that occurs in the file, never to a line number",
-    "Finding nothing reusable is a valid result",
-    "entries whose anchors no longer resolve",
-    "guaranteed by a test or a type",
-    'search.md "Tokens keep user data"',
-    "routes nothing has needed for a long time",
-    "docs/old.md does not resolve",
-    "tokenizer split CJK runs",
-    "Preserving human text".toLowerCase(),
-    "Do not modify implementation code",
-  ])
-    expect(text.toLowerCase()).toContain(expected.toLowerCase());
-  // With no route table yet, the first delivery creates one from existing owners.
-  expect(text).not.toContain("There is no route table yet");
-  expect(
-    curationInstructions({
-      ...brief,
-      usage: { indexBytes: 0, totalBytes: 0, topics: [] },
-    }),
-  ).toContain("do not initialize an unrelated knowledge store");
-  // A delivery that cannot carry the store still maintains named documents.
-  const unmanaged = curationInstructions({ ...brief, managed: false });
-  expect(unmanaged).toContain("not maintained in this delivery");
-  expect(unmanaged).toContain("engineering/search.md");
-  expect(unmanaged).not.toContain("Budget, enforced");
-});
-
-it("the curator's topic example parses its anchor and passes the real Markdown gate", () => {
-  const instructions = curationInstructions({
-    documents: [],
-    managed: true,
-    usage: { indexBytes: 0, totalBytes: 0, topics: [] },
-    revalidate: [],
-    notes: [],
-    history: "",
-  });
-  const examples = [...instructions.matchAll(/```markdown\n([\s\S]*?)\n```/gu)];
-  expect(examples).toHaveLength(1);
-  const body = `${examples[0][1]}\n`;
-  const entries = knowledgeEntries(".cadence/knowledge/topic.md", body);
-  expect(entries).toHaveLength(1);
-  expect(entries[0].anchors).toEqual([
-    { path: "src/area.ts", symbol: "symbol" },
-  ]);
-  const { root, put } = fixture();
-  put("topic.md", body);
-  const lint = spawnSync(
-    process.execPath,
-    [
-      resolve(import.meta.dirname, "../node_modules/rumdl/bin/rumdl"),
-      "check",
-      "--config",
-      resolve(import.meta.dirname, "../.rumdl.toml"),
-      join(root, "topic.md"),
-    ],
-    { cwd: root, encoding: "utf8" },
-  );
-  expect(lint.error).toBeUndefined();
-  expect(lint.status, lint.stdout + lint.stderr).toBe(0);
 });
 
 it("known secrets in document filenames do not leak through manifests or omission notices", () => {

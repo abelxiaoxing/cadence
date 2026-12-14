@@ -1090,12 +1090,7 @@ export function legacyWorkerEnvelope(request: WorkerRequest) {
         request.thinkingLevel ?? legacyDefaultThinkingLevel(request.model),
     },
     role: {
-      role:
-        purpose === "edit"
-          ? "implementation-worker"
-          : purpose === "diagnosis"
-            ? "diagnosis-worker"
-            : "design-explorer",
+      role: purpose === "edit" ? "implementation-worker" : "design-explorer",
       sha256: createHash("sha256").update(request.instructions).digest("hex"),
     },
     context: "",
@@ -1117,7 +1112,7 @@ class AmbientFileAuth extends Error {}
 function encodeEnvelope(
   material: Envelope & {
     ownerAuth?: true;
-    engineer?: true | EngineerTurn;
+    engineer?: EngineerTurn;
     agentDir?: string;
   },
   captured?: {
@@ -1505,8 +1500,8 @@ export function launchWorkflowWorker(
         {
           ...material,
           ownerAuth: true,
-          ...(options.onRouteCheck && material.request.purpose === "edit"
-            ? { engineer: options.initial ?? true }
+          ...(options.initial && material.request.purpose === "edit"
+            ? { engineer: options.initial }
             : {}),
           ...(options.agentDir ? { agentDir: options.agentDir } : {}),
           cwd,

@@ -160,7 +160,7 @@ export class WorkflowStore {
     this.write(path, value, existing ?? undefined);
   }
 
-  /** Compact continuable owner context summary for repair and diagnosis prompts. */
+  /** Source changes already integrated, for the fresh repair context. */
   ownerContextBrief(live: Live, maxBytes = 2048): string {
     const entries = live.routing.ownerContext;
     if (!entries?.length) return "";
@@ -816,7 +816,7 @@ export class WorkflowStore {
           }
         : null,
       changed,
-      quality: live.run.quality ?? null,
+
       verification: live.run.verification ?? null,
       baseline: live.routing.acceptance?.digest ?? null,
       outcomes: plan ? deliveryOutcomes(plan) : [],
@@ -830,7 +830,7 @@ export class WorkflowStore {
             : null,
       },
       // Enumerate archived pages and this tail once, by step id. Verification
-      // points to existing steps, including reused C0; never count a
+      // points to existing steps, including shared gate receipts; never count a
       // second launch. Missing process/native fields on old records are unknown.
       stepIndex: {
         total: (live.run.stepsBefore ?? 0) + live.run.steps.length,
@@ -870,7 +870,7 @@ export class WorkflowStore {
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification?.caseCount === undefined ? "Final acceptance not yet recorded" : readableCheckAcceptance(live.run.verification.caseCount)) + ".\nQuality pass: " + (live.run.quality ? JSON.stringify(live.run.quality) : "not recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nThe acceptance baseline binds each required case to the approved results, expected behavior and input bytes.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification ? readableCheckAcceptance(live.run.verification) : "Final acceptance not yet recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nThe baseline binds frozen test and fixture bytes and runner inputs to the agreement.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

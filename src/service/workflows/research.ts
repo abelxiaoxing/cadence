@@ -16,7 +16,6 @@ import {
 import type { ChoiceVersion } from "../contracts/models.ts";
 import {
   investigationId,
-  type WorkflowReading,
   type WorkflowRequest,
   type WorkflowStep,
 } from "../contracts/workflow.ts";
@@ -90,9 +89,6 @@ export class WorkflowResearch {
     private readonly maxParallel = MAX_PARALLEL_RESEARCH,
   ) {}
 
-  /** What one worker reads first: the agreement's list for its assignment (or
-   * for quality cleanup), any recorded investigation that list cites, and the write
-   * paths the route table is matched against. */
   async reader(
     live: Live,
     cwd: string,
@@ -103,72 +99,25 @@ export class WorkflowResearch {
     if (!p) return { writes: [], named: {} };
     const task =
       kind === "implementation"
-        ? (live.routing.route?.tasks ?? live.routing.planned?.tasks)?.find(
-            (t) => t.id === id,
-          )
+        ? live.routing.planned?.tasks.find((t) => t.id === id)
         : undefined;
-    const reads: WorkflowReading[] =
-      kind === "quality"
-        ? (live.routing.planned?.supportingReads ?? [])
-        : kind === "planning"
-          ? (p.plan.investigations ?? []).map((research) => ({
-              research,
-              reason: "Recorded investigation linked by the delivery agreement",
-            }))
-          : (task?.reads ?? []);
     const extra: NonNullable<KnowledgeNamed["extra"]>[number][] = [];
-    const loadedInvestigations = new Set<string>();
-    for (const reading of reads)
-      if ("research" in reading) {
-        loadedInvestigations.add(reading.research);
-        const found = await this.investigation(reading.research, cwd);
-        extra.push({
-          label: `investigation ${reading.research}`,
-          reason: `Recorded investigation, named by the agreement: ${reading.reason}`,
-          // Said, not skipped: the worker then knows to read the code itself.
-          body:
-            found ??
-            "No investigation is recorded under this identity, so there is no answer to give here. Read the code as it is now.",
-        });
-      }
-    // Repair and diagnosis workers (not matched to a specific assignment) still
-    // inherit freshness-checked agreement investigations so they never re-audit
-    // already-investigated modules from scratch.
-    if (
-      (kind === "diagnosis" ||
-        kind === "quality" ||
-        (kind === "implementation" && !task)) &&
-      p.plan.investigations?.length
-    ) {
-      for (const research of p.plan.investigations) {
-        if (loadedInvestigations.has(research)) continue;
-        loadedInvestigations.add(research);
-        const found = await this.investigation(research, cwd);
-        if (found)
-          extra.push({
-            label: `investigation ${research}`,
-            reason:
-              "Recorded investigation linked by the agreement (rechecked against current files)",
-            body: found,
-          });
-      }
+    for (const research of p.plan.investigations ?? []) {
+      const body = await this.investigation(research, cwd);
+      extra.push({
+        label: `investigation ${research}`,
+        reason: "Recorded investigation linked by the agreement",
+        body: body ?? "No current answer; read the source.",
+      });
     }
     return {
-      writes: task
-        ? (live.routing.owned?.get(cwd) ?? task.writes)
-        : kind === "planning"
-          ? [
-              ...new Set([
-                ...this.store.scope(live, p),
-                ...(p.plan.areas ?? []),
-              ]),
-            ]
-          : this.store.scope(live, p),
-      named: { reads, extra },
+      writes: task?.writes ?? [
+        ...new Set([...this.store.scope(live, p), ...(p.plan.areas ?? [])]),
+      ],
+      named: { extra },
     };
   }
 
-  /** Whether an answer is recorded under this investigation identity. */
   investigated(id: string): boolean {
     return this.recordedInvestigation(id) !== null;
   }

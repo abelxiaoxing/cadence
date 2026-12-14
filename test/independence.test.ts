@@ -38,8 +38,8 @@ describe("standalone independence", () => {
     for (const [file, card] of Object.entries({
       "contracts/workflow.ts": "workflow-delivery",
       "workflows/planner.ts": "workflow-delivery",
+      "workflows/engineer.ts": "checks-and-recovery",
       "workflows/acceptance.ts": "checks-and-recovery",
-      "workflows/test-draft.ts": "checks-and-recovery",
       "workflows/verifier.ts": "checks-and-recovery",
       "workflows/knowledge.ts": "project-knowledge-store",
       "workflows/lander.ts": "landing-and-conflicts",

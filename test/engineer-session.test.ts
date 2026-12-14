@@ -1,88 +1,141 @@
 import { expect, it, vi } from "vitest";
-import type { EngineerTurn, OwnerFeedback } from "../src/route-session.ts";
-import { InvalidRoute } from "../src/service/workflow-controller.ts";
-import { EngineerSession } from "../src/service/workflows/engineer.ts";
+import type { OwnerFeedback } from "../src/route-session.ts";
+import { AttemptFailure } from "../src/service/workflow-controller.ts";
+import {
+  EngineerSession,
+  MAX_WARM_FEEDBACK_ROUNDS,
+} from "../src/service/workflows/engineer.ts";
 import type { WorkflowRunner } from "../src/service/workflows/runner.ts";
+import type { WorkflowStore } from "../src/service/workflows/store.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 
-const step = { id: "native-step", kind: "implementation" };
-const turn: EngineerTurn = {
-  phase: "implement",
-  prompt: "implement",
-  writes: ["a"],
-  protected: ["a.test.js"],
-};
-const report = { status: "completed", summary: "Done" };
-function session(worker: unknown) {
-  const live = { execution: { version: {} }, routing: {} } as Live;
-  return new EngineerSession(
-    { worker, success: vi.fn() } as unknown as WorkflowRunner,
-    live,
-    "/fixture",
-  );
-}
-
-type Checkpoint = (text: string, secrets: string[]) => Promise<OwnerFeedback>;
-it("one native lifetime parks through plan correction, draft, failing check feedback and finish", async () => {
+const initial = { prompt: "Implement", protected: ["config"] };
+const completed = { status: "completed", summary: "done" };
+const baseline = { status: "baseline", summary: "red", tests: ["test_a.py"] };
+function fixture(reports: unknown[], retained: unknown = completed) {
   const turns: OwnerFeedback[] = [];
   const worker = vi.fn(async (...args: unknown[]) => {
-    const send = args[9] as Checkpoint;
-    (args[10] as (s: typeof step) => void)(step);
-    expect(await send("invalid", [])).toBe("required[0]");
-    let next = await send("route", []);
-    while (next) {
-      turns.push(next);
-      next = await send(JSON.stringify(report), []);
+    const checkpoint = args[9] as (
+      report: string,
+      secrets: string[],
+    ) => Promise<OwnerFeedback>;
+    for (const report of reports) {
+      const turn = await checkpoint(JSON.stringify(report), []);
+      turns.push(turn);
+      if (!turn) break;
     }
-    return { step, report };
+    return {
+      result: { closed: true },
+      step: { id: "worker" },
+      report: retained,
+    };
   });
-  const engineer = session(worker);
-  expect(
-    await engineer.plan("inspect", async (text) => {
-      if (text !== "route") throw new InvalidRoute("required[0]");
-    }),
-  ).toBe("route");
-  const draft = {
-    ...turn,
-    phase: "draft" as const,
-    writes: ["a.test.js"],
-    protected: [],
+  const runner = {
+    worker,
+    success: vi.fn(),
+    checkpoint: vi.fn(() => ({ id: "feedback" })),
+    evidence: () => "",
   };
-  await engineer.resume("tests", draft);
-  expect(await engineer.resume("a", turn)).toBe(step);
-  engineer.correct("owner observed an assertion");
-  await engineer.resume("a", turn);
-  const cleanup = { ...turn, phase: "cleanup" as const };
-  await engineer.resume("finish", cleanup);
-  await engineer.close();
-  expect(worker).toHaveBeenCalledTimes(1);
-  expect(turns).toEqual([
-    draft,
-    turn,
-    { ...turn, prompt: "owner observed an assertion" },
-    cleanup,
-  ]);
-  expect(engineer.available).toBe(false);
+  const live = {
+    abort: new AbortController(),
+    execution: { version: {} },
+  } as Live;
+  const store = {
+    assertRunning() {
+      live.abort.signal.throwIfAborted();
+    },
+    findStep: () => ({ status: "running" }),
+  } as unknown as WorkflowStore;
+  return {
+    session: new EngineerSession(
+      store,
+      runner as unknown as WorkflowRunner,
+      live,
+      "cwd",
+    ),
+    turns,
+    runner,
+    live,
+  };
+}
+it("keeps one original through baseline and two corrections, then joins it", async () => {
+  const f = fixture([baseline, completed, completed, completed]);
+  let checks = 0;
+  const result = await f.session.run(
+    "engineer",
+    initial,
+    () => ["config", "test_a.py"],
+    async (report) => {
+      if (report.status === "baseline") return;
+      if (++checks < 3) throw new AttemptFailure("wrong answer", []);
+      return "source";
+    },
+  );
+  expect(result.value).toBe("source");
+  expect(f.runner.worker).toHaveBeenCalledTimes(1);
+  expect(f.turns[0]).toMatchObject({ protected: ["config", "test_a.py"] });
+  expect(f.runner.checkpoint).toHaveBeenCalledTimes(2);
 });
-
-it("never acknowledges a report that did not survive original closure", async () => {
-  const engineer = session(async (...args: unknown[]) => {
-    (args[10] as (s: typeof step) => void)(step);
-    await (args[9] as Checkpoint)(JSON.stringify(report), []);
-    return { step, report: { ...report, summary: "changed after report" } };
-  });
-  await engineer.resume("child", turn);
-  await expect(engineer.close()).rejects.toThrow("acknowledged submission");
+it("bounds feedback and never cites a running launch as failed evidence", async () => {
+  const f = fixture(Array(12).fill(completed));
+  let round = 0;
+  await expect(
+    f.session.run(
+      "id",
+      initial,
+      () => [],
+      async () => {
+        throw new AttemptFailure(`failure ${++round}`, ["worker"]);
+      },
+    ),
+  ).rejects.toThrow("Feedback stopped");
+  expect(round).toBe(MAX_WARM_FEEDBACK_ROUNDS);
+  expect(f.turns.at(-1)).toBeNull();
 });
-
-it("a lost child settles once and cannot take a recovery turn", async () => {
-  const worker = vi.fn(async () => {
-    throw Error("native failed");
-  });
-  const engineer = session(worker);
-  await expect(engineer.resume("child", turn)).rejects.toThrow("native failed");
-  expect(engineer.available).toBe(false);
-  await engineer.close();
-  await expect(engineer.resume("child", turn)).rejects.toThrow("stale");
-  expect(worker).toHaveBeenCalledTimes(1);
+it("ends a repeated diagnostic early and refuses an altered final report", async () => {
+  const f = fixture(Array(8).fill(completed));
+  await expect(
+    f.session.run(
+      "id",
+      initial,
+      () => [],
+      async () => {
+        throw new AttemptFailure("same failure", []);
+      },
+    ),
+  ).rejects.toThrow("Feedback stopped");
+  expect(f.turns.length).toBeLessThan(MAX_WARM_FEEDBACK_ROUNDS);
+  const stale = fixture([completed], { ...completed, summary: "different" });
+  await expect(
+    stale.session.run(
+      "id",
+      initial,
+      () => [],
+      async () => true,
+    ),
+  ).rejects.toThrow("acknowledged");
+});
+it("does not recover a canceled checkpoint or treat a blocker as completion", async () => {
+  const f = fixture([completed]);
+  await expect(
+    f.session.run(
+      "id",
+      initial,
+      () => [],
+      async () => {
+        f.live.abort.abort(new Error("cancel"));
+        throw new AttemptFailure("failed", []);
+      },
+    ),
+  ).rejects.toThrow("cancel");
+  expect(f.runner.worker).toHaveBeenCalledTimes(1);
+  const stop = fixture([{ ...completed, status: "blocked" }]);
+  await expect(
+    stop.session.run(
+      "id",
+      initial,
+      () => [],
+      async () => true,
+    ),
+  ).rejects.toThrow("blocked");
 });

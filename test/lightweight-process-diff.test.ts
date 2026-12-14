@@ -1658,7 +1658,6 @@ it.each([
   "coordinator",
   "research",
   "implementation",
-  "diagnosis",
   "knowledge",
   "review",
 ])("%s has no 20-minute (or replacement) worker deadline", async (kind) => {

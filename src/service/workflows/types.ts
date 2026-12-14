@@ -16,7 +16,6 @@ import {
   type WorkflowProposal,
   type WorkflowRun,
   type WorkflowStep,
-  type WorkflowTask,
   workflowBuildPaths,
   workflowCovers,
 } from "../contracts/workflow.ts";
@@ -33,14 +32,8 @@ import {
   type RunEnvironment,
 } from "../run-environment.ts";
 import { UnacceptedWorkflowCommand } from "../workbench-send-refusal.ts";
-import type { RequiredProbe, runnerInputs } from "../workflow-acceptance.ts";
-import {
-  RECOVERY_BYTES,
-  type RecoveryRoute,
-  ROUTE_PLAN_BYTES,
-  type RoutePlan,
-  type VerificationGate,
-} from "../workflow-controller.ts";
+import type { RecordedBaseline } from "../workflow-acceptance.ts";
+import { ROUTE_PLAN_BYTES, type RoutePlan } from "../workflow-controller.ts";
 import type { WorkflowDelivery } from "../workflow-delivery.ts";
 import { gitText, WorkflowRefusal } from "../workflow-git.ts";
 import type { WorkflowTranscript } from "../workflow-report.ts";
@@ -84,8 +77,8 @@ export const SETTLE_DEBOUNCE_MS = 500;
 export const WIP_BACKUP_MS = 30 * 24 * 60 * 60 * 1000;
 /** A file larger than this is not read for the lines Git marked in it. */
 export const CONFLICT_BYTES = 8 * 1024 * 1024;
-export const IMPLEMENTATION_REPORT = `Call cadence_report alone with status completed and a concise summary, or describe the remaining work (partial) or concrete blocker (blocked). The owner verifies the result.`;
-
+export const IMPLEMENTATION_REPORT =
+  "Call cadence_report alone with status completed or blocked and a concise summary.";
 export const RESTARTED =
   "Interrupted: Cadence stopped before this run finished (machine restart, crash or automatic recovery). Nothing was replayed; its worktrees and any partial edits are kept for inspection. Start it again to continue.";
 export const FINAL_UNAVAILABLE =
@@ -96,11 +89,6 @@ export const literal = (path: string) => `:(literal)${path}`;
 export const pathList = (paths: readonly string[]) =>
   `${paths.slice(0, 32).join(", ")}${paths.length > 32 ? ` and ${paths.length - 32} more` : ""}`;
 
-export function outsideScopeGuidance(detachedChild: boolean): string {
-  return detachedChild
-    ? "Bring a needed path owned by no running or completed sibling into the write scope (level replan); to restore an unneeded or sibling-owned path back to HEAD (or delete it if untracked), list that exact path in scope (level replan) AND include a work item that restores it to HEAD without keeping edits."
-    : "Bring each needed path into the write scope (level replan): keep valid edits when the goal needs them (and if those edits already cover a queued downstream assignment, drop or update that queued assignment via route instead of discarding verified work); otherwise give a work item that restores unneeded edits.";
-}
 export const OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 /** The object a plumbing command printed, after whatever it warned about. */
@@ -139,11 +127,6 @@ export const sources = (
   builds: readonly WorkflowBuild[],
 ) => paths.filter((path) => !workflowCovers(workflowBuildPaths(builds), path));
 
-/** What each recovery level means while a replay is unfinished; said with the
- * failure, so that whoever decides knows what its choice does. */
-export const mergeLevels = (branch: string, sealed: string) =>
-  `Level "repair" reconciles those paths in place, in the worktree as it is. Level "replan" gives this merge up: the worktree is put back on ${branch}'s head without this delivery's change, and the work items do that change again there, with the earlier result readable as commit ${sealed}.`;
-
 export const gone = (branch: string) => `${branch} no longer exists`;
 
 /** Sentinel text returned when a structured tool submission exceeded its byte bound. */
@@ -154,14 +137,11 @@ export const SUBMISSION_OVERSIZE =
  * empty text when none arrived; the caller's objection names the missing call. */
 export function structuredSubmission(
   recorder: WorkflowTranscript,
-  kind: "planning" | "diagnosis",
   secrets: readonly string[],
 ): string {
-  const submitted = recorder.submission(
-    kind === "planning" ? "cadence_route" : "cadence_recovery",
-  );
+  const submitted = recorder.submission("cadence_route");
   if (submitted === undefined) return "";
-  const limit = kind === "planning" ? ROUTE_PLAN_BYTES : RECOVERY_BYTES;
+  const limit = ROUTE_PLAN_BYTES;
   try {
     // Decode before sanitizing values: escaped provider/owner literals must
     // not reappear when the submission is decoded again by its consumer.
@@ -226,7 +206,7 @@ export interface WorkflowOptions {
   secrets(): readonly string[];
 }
 
-/** Settled work summary carried forward to direct repairs and diagnosis so
+/** Settled work summary carried forward to dependent Engineers so
  * the implementation owner's context continues cleanly without reviving exited
  * processes or replaying commands. */
 export interface OwnerWorkEntry {
@@ -240,68 +220,23 @@ export interface OwnerWorkEntry {
 /** Route planning and parallel assignment ownership state. */
 
 export interface RoutingState {
-  /** Parked at an owner checkpoint, never a settled worker or a receipt. */
-  engineer?: import("./engineer.ts").EngineerSession;
-  draftCases?: { name: string; red?: string }[];
-  acceptance?: {
-    probes: RequiredProbe[];
-    runner: ReturnType<typeof runnerInputs>;
-    inputs: Record<string, string>;
-    digest: string;
-  };
-  /** Owner-validated route (persisted to route.json). */
-  planned?: Pick<
-    RoutePlan,
-    "tasks" | "required" | "supportingReads" | "documents"
-  >;
-  /** The active schedule, revised without replacing the fixed obligations. */
-  route?: {
-    tasks: WorkflowTask[];
-    revise(route: RecoveryRoute, revision: number): string;
-  };
-  /** Write paths each running assignment owns, by its working tree. */
-  owned?: Map<string, string[]>;
+  acceptance?: RecordedBaseline;
+  planned?: RoutePlan;
   /** Compact settled work summaries from implementation/repair steps (persisted
    * to owner-context.json) for continuable owner context across direct repairs. */
   ownerContext?: OwnerWorkEntry[];
-}
-
-/** Behavior evidence reusable only on the same unmodified candidate. */
-export interface C0CheckEvidence {
-  /** Missing provenance is never reusable. */
-  base?: string;
-  candidate: string;
-  tree: string;
-  source: string;
-  revision: number;
-  scope: string[];
-  steps: WorkflowStep[];
-  gates: ExecutableCheck[];
-  members: string[];
-  required: Map<string, WorkflowStep[]>;
-  observed: WorkflowStep[];
 }
 
 /** Private step joins. Check evidence and later findings are not launch reasons. */
 export interface StepProcess {
   /** Identifies the original member and exact frozen obligation, including on a group tip. */
   required?: string;
-  additional?: string[];
-  purpose:
-    | "shell"
-    | "test-draft"
-    | "baseline"
-    | "acceptance"
-    | "repair"
-    | "diagnosis";
+  purpose: "shell" | "baseline" | "acceptance";
   revision: number | null;
   candidate: string | null;
   tier?: "fast" | "heavy";
   /** Owner execution and fixed-input identity, independent of step labels. */
   binding?: string;
-  /** All evidence supplied with the failure, not necessarily failing or causal. */
-  failureEvidence?: string[];
-  floor?: string;
   skipped?: {
     reason: "fast-failure" | "check-failure";
     steps: string[];
@@ -310,27 +245,20 @@ export interface StepProcess {
 
 /** Verification, adaptive recovery, and acceptance state. */
 export interface VerificationState {
-  gates?: Map<string, VerificationGate>;
+  freshRepair?: boolean;
+  conflictRepair?: boolean;
   /** Keyed by the same object used during dispatch and verdict; paging releases it. */
   stepProcess?: WeakMap<WorkflowStep, StepProcess>;
-  c0Checks?: C0CheckEvidence;
-  /** In-process only; a later recovery revision may change obligations even on the same tree. */
-  verifiedRevision?: number;
-  /** POSIX process-group settlement confirmation for timed-out check steps. */
-  groupSettled?: Map<string, boolean>;
   /** The last candidate that passed its fixed checks, with the base it
    * was sealed on and that evidence: what the task branch gets when nothing
    * can be landed. */
   accepted?: { candidate: string; base: string; record: AcceptanceRecord };
 }
 
-/** Knowledge maintenance and checkpoint reuse. */
+/** Project knowledge eligibility. */
 export interface KnowledgeState {
   /** This delivery maintains the project's knowledge store. */
   managed?: boolean;
-  done?: boolean;
-  /** True if the shell-free knowledge worker started any non-readonly tool. */
-  wrote?: boolean;
 }
 
 /** An unfinished replay onto the target branch's head that Git could not finish. */
@@ -340,10 +268,6 @@ interface MergeState {
   frontier: string;
   paths: string[];
   markers: Map<string, string[]>;
-  /** Paths a decision, not a marker, settles: staged as they are found once
-   * its work is done. */
-  handed: string[];
-  discard?: boolean;
 }
 
 /** Branch replay, merge queue, conflict reconciliation and group landing. */

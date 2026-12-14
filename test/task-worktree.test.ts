@@ -24,7 +24,6 @@ import {
   WorkflowRefusal,
   worktreeResidue,
 } from "../src/service/workflow-git.ts";
-import { decodeWorkerPublicRequest } from "../src/worker-public.ts";
 import { repository } from "./helpers/delivery-engine.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 
@@ -56,7 +55,7 @@ async function candidate() {
     digest,
     f.execution,
     [step("check-1", "check")],
-    { baseline: "e".repeat(64), caseCount: 0 },
+    { baseline: "e".repeat(64), testFileCount: 0 },
   );
   return { ...f, cwd, oid };
 }
@@ -199,12 +198,12 @@ it("acceptance requires passing checks and a bound baseline", () => {
   for (const [checks, proof] of [
     [
       [step("c", "check", "failed")],
-      { baseline: "a".repeat(64), caseCount: 0 },
+      { baseline: "a".repeat(64), testFileCount: 0 },
     ],
-    [[step("c", "check")], { baseline: "", caseCount: 1 }],
+    [[step("c", "check")], { baseline: "", testFileCount: 1 }],
     [
       [step("c", "check"), step("c", "check")],
-      { baseline: "a".repeat(64), caseCount: 0 },
+      { baseline: "a".repeat(64), testFileCount: 0 },
     ],
   ] as const)
     expect(() =>
@@ -216,51 +215,6 @@ it("acceptance requires passing checks and a bound baseline", () => {
   const invalid = structuredClone(f.view);
   invalid.binding.target.branch = "refs/heads/../wrong";
   expect(() => decodeDeliveryObservation(invalid)).toThrow();
-});
-
-it("only quality cleanup can carry a fixed Git observation binding", () => {
-  const f = deliveryFixture();
-  const request = {
-    protocol: 2,
-    taskId: randomUUID(),
-    taskKind: "code",
-    runId: randomUUID(),
-    childRunId: randomUUID(),
-    assignmentId: "quality-cleanup",
-    purpose: "edit",
-    model: {
-      sourceSelectionId: randomUUID(),
-      provider: "fixture",
-      model: "fixed",
-      api: "openai-completions",
-      thinking: "off",
-    },
-    role: { role: "implementation-worker", sha256: "a".repeat(64) },
-    context: "fixture",
-    instructions: "Readonly",
-    prompt: "Review",
-    handoff: { graphRevision: 1, inputs: [] },
-    changes: { root: f.root, base: f.base, candidate: f.base },
-  };
-  expect(decodeWorkerPublicRequest(request).changes).toEqual(request.changes);
-  expect(() =>
-    decodeWorkerPublicRequest({ ...request, purpose: "review" }),
-  ).toThrow();
-  expect(() =>
-    decodeWorkerPublicRequest({ ...request, purpose: "research" }),
-  ).toThrow();
-  expect(() =>
-    decodeWorkerPublicRequest({
-      ...request,
-      changes: { ...request.changes, candidate: "HEAD" },
-    }),
-  ).toThrow();
-  expect(() =>
-    decodeWorkerPublicRequest({
-      ...request,
-      changes: { ...request.changes, root: "relative" },
-    }),
-  ).toThrow();
 });
 
 it("a clean substituted candidate cannot smuggle committed changes outside approved paths", async () => {
@@ -277,7 +231,7 @@ it("a clean substituted candidate cannot smuggle committed changes outside appro
     digest,
     f.execution,
     [step("c", "check")],
-    { baseline: "e".repeat(64), caseCount: 0 },
+    { baseline: "e".repeat(64), testFileCount: 0 },
   );
   await expect(
     f.delivery.assertAccepted(digest, f.execution, ["a.txt"]),
@@ -528,7 +482,7 @@ it("dev checkpoints stay pinned under private refs, the candidate is sealed on i
     digest,
     f.execution,
     [step("check-1", "check")],
-    { baseline: "e".repeat(64), caseCount: 0 },
+    { baseline: "e".repeat(64), testFileCount: 0 },
   );
   await expect(
     f.delivery.assertAccepted(digest, f.execution, ["a.txt"]),
@@ -584,7 +538,7 @@ it("a zero-change delivery is retained on its task branch at the base it sealed:
     digest,
     f.execution,
     [step("check-1", "check")],
-    { baseline: "e".repeat(64), caseCount: 0 },
+    { baseline: "e".repeat(64), testFileCount: 0 },
   );
   await f.delivery.retainOnBranch(
     f.base,

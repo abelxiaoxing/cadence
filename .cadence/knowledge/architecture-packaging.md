@@ -41,6 +41,6 @@ Anchors: `.github/workflows/publish.yml`, `scripts/npm-release.mjs`, `docs/reuse
 
 ### Four pinned agent profiles carry instructions, never execution authority
 
-`agents/{design-explorer,route-planner,implementation-worker,diagnosis-worker}.md` are private extension resources pinned by SHA-256 in `provenance/adapted-modules.yaml` and checked by `check-agents.mjs` and `package-audit.mjs`; the package ships no install hooks.
+`agents/{design-explorer,route-planner,implementation-worker}.md` are private extension resources pinned by SHA-256 in `provenance/adapted-modules.yaml` and checked by `check-agents.mjs` and `package-audit.mjs`; the package ships no install hooks.
 
 Anchors: `src/agent-registry.ts`, `provenance/adapted-modules.yaml`, `scripts/check-agents.mjs`, `agents/route-planner.md`

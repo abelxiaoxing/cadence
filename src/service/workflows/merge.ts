@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { readBounded, safeDirectory } from "../../workspace.ts";
 import { ContractError } from "../contracts/core.ts";
@@ -45,12 +45,12 @@ import {
   type Live,
   literal,
   type Member,
-  mergeLevels,
   type Offer,
   objectId,
   pathList,
   sources,
   type Taken,
+  Unlandable,
 } from "./types.ts";
 
 /** Declared build outputs, reduced to the top-level roots that own them: a
@@ -446,7 +446,7 @@ export class WorkflowMerge {
         paths: rules,
       };
     // Evidence taken on the old base cannot certify the replayed commit.
-    live.verification.c0Checks = undefined;
+
     if (!unmerged.length) return;
     live.landing.merging = {
       sealed,
@@ -454,7 +454,6 @@ export class WorkflowMerge {
       frontier,
       paths: unmerged.map((entry) => entry.path),
       markers: new Map(),
-      handed: [],
     };
     await this.settleMerge(live, cwd, p);
   }
@@ -474,7 +473,7 @@ export class WorkflowMerge {
     const merging = live.landing.merging;
     const delivery = live.delivery;
     if (!merging || !delivery) return;
-    if (merging.discard) return this.discardMerge(live, cwd);
+
     const { branch } = delivery.view.binding.target;
     const left = [...merging.markers].flatMap(([path, lines]) => {
       const now = new Set(conflictMarkers(this.conflictText(cwd, path)));
@@ -488,13 +487,9 @@ export class WorkflowMerge {
         "git",
         detail,
       );
-      throw new AttemptFailure(
-        `${detail} ${mergeLevels(branch, merging.sealed)}`,
-        [step.id],
-        `conflict-left:${left.join(",")}`,
-      );
+      throw new AttemptFailure(detail, [step.id]);
     }
-    const settled = [...merging.markers.keys(), ...merging.handed];
+    const settled = [...merging.markers.keys()];
     if (settled.length) {
       await this.runner.gitStep(live, cwd, "stage-reconciled", async (git) => {
         await git(["add", "-A", "--", ...settled.map(literal)]);
@@ -504,7 +499,6 @@ export class WorkflowMerge {
         live.landing.reconciled.add(path);
       }
       merging.markers = new Map();
-      merging.handed = [];
     }
     for (let before = ""; ; ) {
       const unmerged = parseUnmerged(
@@ -551,7 +545,6 @@ export class WorkflowMerge {
       }
       const other = [...conflicts.other, ...unmarked];
       if (other.length) {
-        merging.handed = other.map((entry) => entry.path);
         const detail = `Replaying this delivery onto ${branch} left paths that no edit of marked lines settles:\n${other.map((entry) => `- ${unmarked.includes(entry) ? `${entry.path}: both sides changed it and Git could not put the two versions into one file (binary, or too large)` : describeConflict(entry)}`).join("\n")}`;
         const step = this.runner.failedStep(
           live,
@@ -559,11 +552,7 @@ export class WorkflowMerge {
           "git",
           detail,
         );
-        throw new AttemptFailure(
-          `${detail}\nThe worktree holds the branch's version of each where it has one. ${mergeLevels(branch, merging.sealed)}`,
-          [step.id],
-          `conflict-paths:${merging.handed.join(",")}`,
-        );
+        throw new Unlandable(`${step.id}: ${detail}`);
       }
       const residual = await this.mergeRefreshed(
         live,
@@ -622,7 +611,7 @@ export class WorkflowMerge {
     const detail = `Git could not merge this delivery with what ${branch} gained in: ${pathList(paths)}.`;
     const step = this.runner.failedStep(live, "merge-conflicts", "git", detail);
     return new ConflictRepair(
-      `${detail} The candidate's worktree stands on the branch's head with both versions of each file between the markers Git wrote. ${mergeLevels(branch, merging.sealed)}`,
+      `${detail} The candidate's worktree stands on the branch's head with both versions of each file between the markers Git wrote.`,
       step.id,
       paths,
       diagnosticText(
@@ -753,34 +742,5 @@ Files those commits changed: ${pathList(changed)}`,
     for (const [path, bytes] of marked)
       writeFileSync(safeWorkflowFile(cwd, path), bytes);
     return residual;
-  }
-
-  /** Recovery chose to do the work again rather than reconcile the merge: the
-   * worktree goes back to the branch's head as it is, without this
-   * delivery's change. The sealed result stays where it was, pinned. */
-  async discardMerge(live: Live, cwd: string): Promise<void> {
-    const merging = live.landing.merging;
-    if (!merging) return;
-    await this.runner.gitStep(live, cwd, "discard-merge", async (git) => {
-      await git(["checkout", "--force", "--detach", merging.frontier]);
-    });
-    // Also remove untracked non-link files a failed conflict attempt may have
-    // left behind so the replan starts on a genuinely clean frontier.
-    const links = this.store.confirmedLinks(live, cwd);
-    const untracked = (
-      await gitText(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])
-    )
-      .split("\0")
-      .filter((path) => path && !workflowCovers(links, path));
-    for (const rel of untracked) {
-      const target = resolve(cwd, rel);
-      const within = relative(cwd, target);
-      if (!within || within.startsWith("..") || target === cwd) continue;
-      rmSync(target, { recursive: true, force: true });
-    }
-    live.landing.merging = undefined;
-    live.notes.push(
-      `The merge with ${live.delivery?.view.binding.target.branch ?? "the target branch"} was not reconciled; the work was done again on the branch's head. The earlier result is commit ${merging.sealed}.`,
-    );
   }
 }

@@ -24,10 +24,13 @@ export const workflowRoles = [
   "research",
   "planning",
   "implementation",
+] as const;
+export const recordedRoles = [
+  ...workflowRoles,
   "knowledge",
   "diagnosis",
+  "review",
 ] as const;
-export const recordedRoles = [...workflowRoles, "review"] as const;
 export type WorkflowRole = (typeof workflowRoles)[number];
 export type RoleMap<T> = Partial<Record<(typeof recordedRoles)[number], T>>;
 export function decodeRoleMap<T>(
@@ -59,7 +62,14 @@ export function readableRoleModels(
   inherited: string,
   archived = false,
 ): string {
-  return (archived && roles?.review ? recordedRoles : workflowRoles)
+  return (
+    archived
+      ? recordedRoles.filter(
+          (role) =>
+            workflowRoles.some((active) => active === role) || roles?.[role],
+        )
+      : workflowRoles
+  )
     .map((role) => `${role}: ${roleLabel(roles?.[role], inherited)}`)
     .join("\n");
 }

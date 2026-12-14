@@ -78,12 +78,7 @@ function sourceFixture() {
   roots.push(root);
   mkdirSync(path.join(root, "agents"));
   mkdirSync(path.join(root, "provenance"));
-  const roles = [
-    "design-explorer",
-    "implementation-worker",
-    "diagnosis-worker",
-    "route-planner",
-  ];
+  const roles = ["design-explorer", "implementation-worker", "route-planner"];
   let pins = "agents:\n";
   const entries = [];
   const expected = [];
@@ -110,7 +105,7 @@ function sourceFixture() {
 }
 it("rejects same-member changed bodies and missing members", () => {
   const f = sourceFixture();
-  expect(auditPackage(f.file, f.root, f.expected).members).toHaveLength(5);
+  expect(auditPackage(f.file, f.root, f.expected).members).toHaveLength(4);
   expect(() => auditPackage(f.file, f.root, f.expected.slice(1))).toThrow(
     "member-drift",
   );
@@ -128,7 +123,7 @@ it("rejects extracted extras and linked roots even when selected bodies match", 
     );
   expect(
     auditPackage(f.file, extracted, f.expected, f.root).members,
-  ).toHaveLength(5);
+  ).toHaveLength(4);
   writeFileSync(path.join(extracted, "extra"), "unreviewed");
   expect(() => auditPackage(f.file, extracted, f.expected, f.root)).toThrow(
     "extracted-extra",

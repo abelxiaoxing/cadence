@@ -139,12 +139,6 @@ it("scoped consent binds cwd/model; admitted Git worktrees, cleanup and checks k
     const proposal = await propose(),
       fresh = await prepare(proposal);
     f.mode("workflow");
-    f.implementationReply(
-      JSON.stringify({
-        status: "blocked",
-        summary: "Worker asks for a review despite the finished output",
-      }),
-    );
     const admitted = await command({
       action: "execute",
       proposalId: proposal.id,
@@ -202,7 +196,7 @@ it("scoped consent binds cwd/model; admitted Git worktrees, cleanup and checks k
     expect(run?.status, JSON.stringify(run)).toBe("completed");
     expect(
       run?.steps.some(
-        (s) => s.kind === "implementation" && s.status === "blocked",
+        (s) => s.kind === "implementation" && s.status === "completed",
       ),
     ).toBe(true);
     expect(run?.steps.some((s) => s.kind === "review")).toBe(false);

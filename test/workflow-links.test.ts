@@ -176,7 +176,7 @@ it("managed dependency symlinks work even under trailing-slash .gitignore, unlin
     "b".repeat(64),
     f2.execution,
     [step("check-1", "check")],
-    { baseline: "e".repeat(64), caseCount: 0 },
+    { baseline: "e".repeat(64), testFileCount: 0 },
   );
   await delivery.advanceTaskBranch(c0, async (args) => f2.git(...args));
   f2.git("merge", "--ff-only", c0);

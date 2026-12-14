@@ -3,7 +3,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
 Cadence turns [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) into a conversation-driven engineering workflow: enter `/cadence [goal]`, agree on the result once, and a persistent owner verifies and delivers the result.
-One Engineer normally keeps the same Pi session through planning, tests, implementation and corrections; independent assignments can run in parallel.
+One Engineer normally keeps the same Pi session through testing, implementation, review and corrections; independent assignments can run in parallel.
 Use it from the terminal or the optional WebUI.
 
 ## How it works
@@ -12,14 +12,12 @@ Use it from the terminal or the optional WebUI.
 flowchart TD
     A["/cadence goal"] --> B["Investigate (readonly)"]
     B --> C["Align, then approve once"]
-    C --> D["Plan and fix the acceptance tests"]
-    D --> E["Parallel implementation and assignment checks"]
-    E --> F["Combined behavior passes"]
-    F --> H["One cleanup and relevant documentation"]
-    H --> J["Verify final commit"]
-    J --> I["Local merge + WIP carry-over"]
-    F -->|"fail"| G["Self-revise"]
-    G --> F
+    C --> D["Engineer: add or extend regression tests"]
+    D --> E["Owner: observe failure and freeze inputs"]
+    E --> F["Engineer: implement, review and document"]
+    F --> G["Owner: verify tests and repository gates"]
+    G -->|"bounded feedback"| F
+    G -->|"passed, worker closed, candidate unchanged"| I["Deliver verified result"]
 ```
 
 ```mermaid
@@ -36,8 +34,8 @@ flowchart LR
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Work outlives the window**        | Clients only attach and detach; the owner keeps running.                                                                                               |
 | **Nothing changes before approval** | Readonly investigation, then one readable agreement you confirm.                                                                                       |
-| **Results you can trust**           | Fixed cases and repository gates run on the candidate.                                                                                                 |
-| **Finishes on its own**             | The owner diagnoses failures, repairs the change and retains the candidate if verification cannot finish.                                              |
+| **Results you can trust**           | Frozen tests and repository gates run on the candidate.                                                                                                |
+| **Finishes on its own**             | The Engineer corrects failures. The owner verifies the result and preserves unfinished work.                                                           |
 | **Faster by design**                | Independent assignments run side by side in their own worktrees.                                                                                       |
 | **Many tasks, one folder**          | Start as many tasks as you like in the same checkout; each lands on its starting branch, backing up and safely carrying over your uncommitted changes. |
 | **Knowledge compounds**             | Workers read routed knowledge and verify documentation changes in the final candidate.                                                                 |

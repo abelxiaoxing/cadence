@@ -15,7 +15,6 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type ChangeBinding, createChangeTools } from "./change-tools.ts";
 import {
   createCoordinatorTools,
   type WriterObservation,
@@ -25,40 +24,27 @@ import {
   RESEARCH_INSTRUCTIONS,
 } from "./research-tools.ts";
 import type { EngineerTurn } from "./route-session.ts";
-import {
-  ROUTE_ASSERTION_BYTES,
-  ROUTE_INPUT_BYTES,
-  routeAssertion,
-  routeConfig,
-} from "./route-session.ts";
+import { ROUTE_INPUT_BYTES } from "./route-session.ts";
 import {
   workflowBoundary,
   workflowCovers,
 } from "./service/contracts/workflow.ts";
+import { decodeRoutePlan } from "./service/workflow-controller.ts";
+import { decodeAssignmentReport } from "./service/workflow-report.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
 import type { Purpose } from "./worker-public.ts";
-import { sanitizeData, sanitizeText } from "./worker-redaction.ts";
+import { sanitizeData } from "./worker-redaction.ts";
 import { captureShell } from "./worker-tools.ts";
 import {
   scopedFileOperations,
   type WorkerWorkspace,
 } from "./worker-workspace.ts";
 
-/** The structured submission of each readonly role that has one; the role's
- * final prose then carries no JSON. */
-const SUBMISSION: Partial<Record<Purpose, string>> = Object.freeze({
-  plan: "cadence_route",
-  diagnosis: "cadence_recovery",
-});
-
 export interface WorkerToolkitOptions {
   runtime: WorkerRuntime;
   workspace: WorkerWorkspace;
   purpose: Purpose;
-  assignmentId?: string;
-  writeFiles?: string[];
-  changes?: ChangeBinding;
   coordinator?: boolean;
   writerDelivery?: WriterObservation;
   reporting?: boolean;
@@ -66,9 +52,7 @@ export interface WorkerToolkitOptions {
     text: string,
     signal?: AbortSignal,
   ) => Promise<EngineerTurn | undefined | void>;
-  engineer?: boolean;
   initial?: EngineerTurn;
-  activate?: (tools: string[], next?: EngineerTurn) => void;
   secrets?: string[];
   fail: () => void;
   createLocalBashOperations: typeof createLocalBashOperations;
@@ -86,6 +70,7 @@ export interface WorkerToolkit {
   wrap(tools: ToolDefinition[]): ToolDefinition[];
   definitions(): ToolDefinition[];
   active(): string[];
+  allows(absolute: string): boolean;
   settled(): boolean;
   close(): Promise<void>;
 }
@@ -95,76 +80,35 @@ export function createWorkerToolkit(
 ): WorkerToolkit {
   const { purpose, coordinator = false } = options;
   if (
-    !["edit", "research", "plan", "diagnosis"].includes(purpose) ||
+    !["edit", "research", "plan"].includes(purpose) ||
     (coordinator && purpose !== "research")
   )
     throw new Error("Invalid worker capability selection");
-  if (
-    options.changes &&
-    (!(purpose === "edit" && options.assignmentId === "quality-cleanup") ||
-      coordinator ||
-      options.changes.root !== options.workspace.roots[0])
-  )
-    throw new Error("Invalid quality cleanup capability binding");
   const runtime = options.runtime;
   if (!runtime) throw new Error("Worker runtime settings are required");
   const readonly = purpose !== "edit";
-  const names = runtime.tools[readonly ? "readonly" : "edit"].filter(
-    (name) => !options.writeFiles || !["bash", "powershell"].includes(name),
-  );
-
+  const names = [...runtime.tools[readonly ? "readonly" : "edit"]];
   const owned: { close?: () => void | Promise<void> }[] = [];
   const customTools: ToolDefinition[] = [];
-  let turn: EngineerTurn | undefined = options.initial;
+  let turn = options.initial;
   let settled = false;
-  const active = () =>
-    !options.engineer
-      ? names
-      : names.filter((name) => {
-          if (settled) return false;
-          if (runtime.tools.readonly.includes(name)) return true;
-          if (!turn) return name === "cadence_route";
-          if (name === "cadence_route") return false;
-          return (
-            ["cadence_report", "edit", "write"].includes(name) ||
-            turn.phase === "implement"
-          );
-        });
-  const checkpoint = async (text: string, signal?: AbortSignal) => {
-    const next = await options.checkRoute?.(text, signal);
-    if (options.engineer) {
-      turn = next || undefined;
-      settled = !next;
-      options.activate?.(active(), turn);
-    }
-    return next;
-  };
-  if (options.engineer) {
-    if (!options.checkRoute || readonly || coordinator || options.writeFiles)
-      throw new Error("Invalid engineer binding");
-    if (!options.initial) {
-      names.push("cadence_route");
-      customTools.push(createSubmissionTools(options.secrets, checkpoint)[0]);
-    }
-  }
-  if (options.writeFiles || options.engineer) {
-    if (readonly || coordinator)
-      throw new Error("Invalid restricted edit binding");
-    const ops = scopedFileOperations(
-      options.workspace,
-      options.writeFiles ??
-        ((absolute) => {
-          const path = relative(options.workspace.roots[0], absolute)
-            .split(sep)
-            .join("/");
-          return (
-            !!turn &&
-            workflowBoundary(path) &&
-            workflowCovers(turn.writes, path) &&
-            !workflowCovers(turn.protected, path)
-          );
-        }),
+  const active = () => names;
+  const allows = (absolute: string) => {
+    if (!turn) return true;
+    const path = relative(options.workspace.roots[0], absolute)
+      .split(sep)
+      .join("/");
+    return (
+      !settled &&
+      workflowBoundary(path) &&
+      (!turn.writes || workflowCovers(turn.writes, path)) &&
+      !workflowCovers(turn.protected, path)
     );
+  };
+  if (turn) {
+    if (!options.checkRoute || readonly || coordinator)
+      throw new Error("Invalid engineer binding");
+    const ops = scopedFileOperations(options.workspace, allows);
     if (names.includes("write"))
       customTools.push(
         createWriteToolDefinition(options.workspace.cwd, {
@@ -190,13 +134,9 @@ export function createWorkerToolkit(
       runtime.settings,
     );
     customTools.push(...observation.tools);
-    const submission = createSubmissionTools(
-      options.secrets ?? [],
-      options.checkRoute,
-    ).find((tool) => tool.name === SUBMISSION[purpose]);
-    if (submission) {
-      customTools.push(submission);
-      names.push(submission.name);
+    if (purpose === "plan") {
+      customTools.push(createRouteTool(options.secrets, options.checkRoute));
+      names.push("cadence_route");
     }
   } else {
     for (const name of names.filter((toolName) =>
@@ -225,101 +165,46 @@ export function createWorkerToolkit(
       );
     }
   }
-  if (options.changes) {
-    const changes = createChangeTools(options.changes);
-    owned.push(changes);
-    customTools.push(...changes.tools);
-    names.push(...changes.tools.map((tool) => tool.name));
-  }
-  if (options.reporting && !coordinator && purpose === "edit")
+  if (options.reporting && !coordinator && !readonly) {
+    names.push("cadence_report");
     customTools.push({
       name: "cadence_report",
-      label: "Report assignment outcome",
+      label: "Report to the owner",
       description:
-        "Submit this step alone. Follow the owner's next instruction or fix its diagnostic here. Only the owner can verify work.",
-      parameters: Type.Object({
-        status: Type.Union([
-          Type.Literal("completed"),
-          Type.Literal("partial"),
-          Type.Literal("blocked"),
-        ]),
-        summary: Type.String({ minLength: 1, maxLength: 8192 }),
-        cases: Type.Optional(
-          Type.Array(
-            Type.Object(
-              {
-                name: Type.String({ minLength: 1, maxLength: 512 }),
-                red: Type.Optional(
-                  Type.String({
-                    minLength: 1,
-                    maxLength: ROUTE_ASSERTION_BYTES,
-                  }),
-                ),
-              },
-              { additionalProperties: false },
-            ),
-            {
-              maxItems: 32,
-              description:
-                "Test draft only: actual full names and expected assertion substrings, in the requested order.",
-            },
-          ),
-        ),
-      }),
+        "Call alone. baseline lists changed test files before product edits. completed requests verification; follow any returned failures. blocked names an external obstacle.",
+      parameters: REPORT_PARAMETERS,
       prepareArguments: prepareReportArguments,
       async execute(_id, input, signal) {
-        const record = prepareReportArguments(input) as {
-          status?: unknown;
-          summary?: unknown;
-          cases?: unknown;
-        } | null;
-        if (
-          !record ||
-          typeof record.status !== "string" ||
-          !["completed", "partial", "blocked"].includes(record.status) ||
-          typeof record.summary !== "string" ||
-          !record.summary.trim() ||
-          Object.keys(record).some(
-            (key) => !["status", "summary", "cases"].includes(key),
-          ) ||
-          (record.cases !== undefined &&
-            (!Array.isArray(record.cases) ||
-              (!options.writeFiles && turn?.phase !== "draft")))
-        )
-          throw new Error("Invalid assignment report");
-        const report = {
-          status: record.status,
-          summary: sanitizeText(record.summary, options.secrets ?? []),
-          ...(record.cases?.length
-            ? {
-                cases: JSON.parse(
-                  sanitizeData(record.cases, options.secrets ?? []),
-                ),
-              }
-            : {}),
-        };
-        const text = JSON.stringify(report);
-        if (!report.summary.trim() || Buffer.byteLength(text) > 16384)
+        const raw = sanitizeData(
+          prepareReportArguments(input),
+          options.secrets ?? [],
+        );
+        if (Buffer.byteLength(raw) > 16384)
           throw new Error("Assignment report exceeds bound");
-        const next = options.engineer
-          ? await checkpoint(text, signal)
+        const report = decodeAssignmentReport(JSON.parse(raw));
+        if (report.status === "baseline" && !turn)
+          throw new Error(
+            "status: baseline requires an active Engineer checkpoint",
+          );
+        if (settled) throw new Error("Report already submitted");
+        const next = turn
+          ? await options.checkRoute!(JSON.stringify(report), signal)
           : undefined;
+        if (next) turn = next;
+        else settled = !!turn;
         return {
-          ...(options.engineer ? { terminate: true } : {}),
+          ...(settled ? { terminate: true } : {}),
           content: [
             {
               type: "text",
-              text: next
-                ? "Checkpoint received. Follow the next owner instruction."
-                : "Assignment report submitted.",
+              text: next ? next.prompt : "Assignment report submitted.",
             },
           ],
           details: report,
         };
       },
     } as ToolDefinition);
-  if (options.reporting && !coordinator && purpose === "edit")
-    names.push("cadence_report");
+  }
   if (new Set(names).size !== names.length)
     throw new Error("Duplicate worker tool");
   const originals = new Set<Promise<unknown>>();
@@ -335,6 +220,7 @@ export function createWorkerToolkit(
       customTools,
     },
     active,
+    allows,
     settled: () => settled,
     definitions() {
       // Pi rebuilds its loadout before every provider call. Bind the actual
@@ -374,8 +260,8 @@ export function createWorkerToolkit(
             const original = Promise.resolve().then(async () => {
               if (closed) throw new Error("Worker tools closed");
               if (signal?.aborted) throw new Error("Worker tool canceled");
-              if (!active().includes(tool.name))
-                throw new Error("Tool not available in the current assignment");
+              if (settled)
+                throw new Error("Engineer has submitted its final report");
               const fileTool = [
                 "read",
                 "grep",
@@ -387,8 +273,7 @@ export function createWorkerToolkit(
               // Stock file tools may reject an abort observer before their real
               // I/O finishes. Join this admitted call to its actual settlement,
               // then suppress its result if canceled. Pi grep already waits for
-              // child close on abort, so preserve its stop signal like shell and
-              // changes; no mutation is replayed.
+              // child close on abort, so preserve its stop signal like shell.
               const forwardedSignal =
                 fileTool && tool.name !== "grep" ? undefined : signal;
               const result = await tool.execute(
@@ -438,1011 +323,115 @@ export function createWorkerToolkit(
   };
 }
 
-/** Structured submissions a worker hands the owner through a tool instead of
- * its final prose, beside cadence_report: one per readonly structured role.
- * The parameters state the shape and the bounds a model can check itself; the
- * installed SDK validates a call before `execute` and returns field-named
- * errors into the same session, so a correction costs one turn, not a new
- * worker that reads the repository again. `execute` closes what the schema
- * leaves open and serializes the accepted call itself: a hand-escaped reply is
- * never parsed. Plan commentary stays out of the submitted route. Every gate
- * that needs owner knowledge (secrets, recorded investigations, Git-ignore
- * rules, managed links, run scope) stays with the owner on decode. */
-
-/** Bounds mirrored from the owner contract (`src/service/contracts/workflow.ts`,
- * `src/service/workflow-controller.ts`); `test/worker-structure.test.mjs` pins
- * them equal. Bytes are the owner's measure; the schema states characters. */
-export const SUBMISSION_LIMITS = Object.freeze({
-  tasks: 16,
-  readings: 16,
-  documents: 16,
-  writes: 128,
-  idLength: 48,
-  title: 256,
-  instructions: 8192,
-  section: 256,
-  readingReason: 512,
-  routeReason: 4096,
-  routeBytes: ROUTE_INPUT_BYTES,
-  scope: 64,
-  work: 16,
-  routeDrop: 48,
-  waive: 128,
-  cause: 2048,
-  strategy: 4096,
-  recoveryBytes: 32768,
-});
-
-const TASK_ID_PATTERN = /^[a-z][a-z0-9-]{0,47}$/u;
-const ID = Type.String({
-  pattern: TASK_ID_PATTERN.source,
-});
-const PATH = Type.String({
-  minLength: 1,
-});
-const text = (maximum: number, description: string) =>
-  Type.String({ minLength: 1, maxLength: maximum, description });
-const READING = Type.Union(
-  [
-    Type.Object(
-      {
-        path: PATH,
-        section: Type.Optional(
-          Type.String({
-            minLength: 1,
-            maxLength: SUBMISSION_LIMITS.section,
-          }),
-        ),
-        reason: text(
-          SUBMISSION_LIMITS.readingReason,
-          "Why this should be read before the work starts.",
-        ),
-      },
-      { additionalProperties: false },
+export const REPORT_PARAMETERS = Type.Object(
+  {
+    status: Type.Union([
+      Type.Literal("baseline"),
+      Type.Literal("completed"),
+      Type.Literal("blocked"),
+    ]),
+    tests: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
+        maxItems: 32,
+        description:
+          "Changed test paths for baseline only. Omit for completed or blocked.",
+      }),
     ),
-    Type.Object(
-      {
-        research: Type.String({
-          minLength: 1,
-        }),
-        reason: text(
-          SUBMISSION_LIMITS.readingReason,
-          "Why this investigation should be read before the work starts.",
-        ),
-      },
-      { additionalProperties: false },
-    ),
-  ],
-  {},
+    summary: Type.String({ minLength: 1, maxLength: 8192 }),
+  },
+  { additionalProperties: false },
 );
 
-const REQUIRED_CASE_FIELDS = {
-  outcomes: Type.Optional(
-    Type.Array(Type.String(), {
-      description: "Approved IDs (O1, O2, ...).",
-    }),
-  ),
-  task: Type.Union([ID, Type.Null()], {
-    description: "null for integrated checks.",
-  }),
-  expectation: Type.String({}),
-  inputs: Type.Array(PATH, {
-    description: "Immutable helpers and fixtures.",
-  }),
-};
-
+export function prepareReportArguments(input: unknown) {
+  if (
+    input &&
+    typeof input === "object" &&
+    "tests" in input &&
+    (input.tests == null || (Array.isArray(input.tests) && !input.tests.length))
+  ) {
+    const { tests, ...rest } = input;
+    return rest;
+  }
+  return input;
+}
+const id = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" });
 export const ROUTE_PLAN_PARAMETERS = Type.Object(
   {
     action: Type.Optional(
-      Type.Union([Type.Literal("plan"), Type.Literal("blocked")], {
-        description: "Only block on an external impediment.",
-      }),
+      Type.Union([Type.Literal("plan"), Type.Literal("blocked")]),
     ),
     reason: Type.Optional(
       Type.String({
-        maxLength: SUBMISSION_LIMITS.routeReason,
-        description: "Reason if blocked.",
+        maxLength: 4096,
+        description: "Required for blocked. Omit for a plan.",
       }),
     ),
     tasks: Type.Optional(
       Type.Array(
         Type.Object(
           {
-            id: ID,
-            title: Type.String({
-              minLength: 1,
-              maxLength: SUBMISSION_LIMITS.title,
-            }),
-            instructions: Type.String({
-              minLength: 1,
-              maxLength: SUBMISSION_LIMITS.instructions,
-            }),
-            writes: Type.Array(PATH, {
+            id,
+            title: Type.String({ minLength: 1, maxLength: 256 }),
+            instructions: Type.String({ minLength: 1, maxLength: 8192 }),
+            writes: Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
               minItems: 1,
-              maxItems: SUBMISSION_LIMITS.writes,
-              description: "Disjoint checkout-relative write paths.",
+              maxItems: 128,
             }),
-            after: Type.Optional(
-              Type.Array(ID, {
-                maxItems: SUBMISSION_LIMITS.tasks,
-                description: "Predecessor IDs.",
-              }),
-            ),
-            reads: Type.Optional(
-              Type.Array(READING, {
-                maxItems: SUBMISSION_LIMITS.readings,
-              }),
-            ),
+            after: Type.Optional(Type.Array(id, { maxItems: 16 })),
           },
           { additionalProperties: false },
         ),
-        {
-          minItems: 1,
-          maxItems: SUBMISSION_LIMITS.tasks,
-          description: "Prefer one cohesive task.",
-        },
+        { maxItems: 16 },
       ),
-    ),
-    required: Type.Optional(
-      Type.Array(
-        Type.Union([
-          Type.Object(
-            {
-              ...REQUIRED_CASE_FIELDS,
-              runner: Type.Optional(
-                Type.Union([Type.Literal("node"), Type.Literal("vitest")]),
-              ),
-              file: Type.String({
-                description: "Test or spec file.",
-              }),
-              name: Type.Optional(
-                Type.String({
-                  description: "Existing full name. Omit for missing files.",
-                }),
-              ),
-              config: Type.Optional(
-                Type.Union([PATH, Type.Null()], {
-                  description: "Vitest config only.",
-                }),
-              ),
-              red: Type.Optional(
-                Type.Union(
-                  [
-                    Type.String({
-                      minLength: 1,
-                      maxLength: ROUTE_ASSERTION_BYTES,
-                    }),
-                    Type.Null(),
-                  ],
-                  {
-                    description:
-                      "Expected assertion substring, not for preserve.",
-                  },
-                ),
-              ),
-            },
-            { additionalProperties: false },
-          ),
-          Type.Object(
-            {
-              ...REQUIRED_CASE_FIELDS,
-              runner: Type.Literal("project"),
-              check: Type.String({
-                description: "Approved fast check emitting case JSON.",
-              }),
-              file: PATH,
-              name: Type.Optional(Type.String()),
-              red: Type.Optional(
-                Type.Union([
-                  Type.String({ maxLength: ROUTE_ASSERTION_BYTES }),
-                  Type.Null(),
-                ]),
-              ),
-            },
-            { additionalProperties: false },
-          ),
-          Type.Object(
-            {
-              ...REQUIRED_CASE_FIELDS,
-              check: Type.String({
-                description: "Approved fast command name.",
-              }),
-            },
-            { additionalProperties: false },
-          ),
-        ]),
-        {
-          maxItems: 32,
-          description:
-            "One integrated row per result plus local probes for parallel tasks.",
-        },
-      ),
-    ),
-    supportingReads: Type.Optional(
-      Type.Array(READING, {
-        maxItems: SUBMISSION_LIMITS.readings,
-      }),
-    ),
-    documents: Type.Optional(
-      Type.Array(Type.String({ pattern: "\\.md$", minLength: 1 }), {
-        maxItems: SUBMISSION_LIMITS.documents,
-      }),
     ),
   },
   { additionalProperties: false },
 );
 
-export const RECOVERY_LEVELS = Object.freeze(["repair", "replan"] as const);
-export const RECOVERY_BLOCKERS = Object.freeze([
-  "model",
-  "authentication",
-  "storage",
-  "installation",
-  "tool",
-] as const);
-const ASSIGNMENT = (maxItems: number, description: string) =>
-  Type.Array(
-    Type.Object(
-      {
-        id: ID,
-        accepts: Type.Optional(Type.String({})),
-        title: Type.String({
-          minLength: 1,
-          maxLength: SUBMISSION_LIMITS.title,
-        }),
-        instructions: Type.String({
-          minLength: 1,
-          maxLength: SUBMISSION_LIMITS.instructions,
-        }),
-        writes: Type.Array(PATH, {
-          minItems: 1,
-          maxItems: SUBMISSION_LIMITS.writes,
-        }),
-        after: Type.Array(ID, { maxItems: SUBMISSION_LIMITS.tasks }),
-      },
-      { additionalProperties: false },
-    ),
-    { maxItems, description },
-  );
-
-export const RECOVERY_PARAMETERS = Type.Object(
-  {
-    action: Type.Union([Type.Literal("continue"), Type.Literal("blocked")], {}),
-    level: Type.Optional(
-      Type.Union(
-        RECOVERY_LEVELS.map((level) => Type.Literal(level)),
-        {},
-      ),
-    ),
-    cause: text(
-      SUBMISSION_LIMITS.cause,
-      "Evidence-based cause of the settled failure.",
-    ),
-    strategy: text(
-      SUBMISSION_LIMITS.strategy,
-      "The specific changed approach, or the concrete outside condition. Explanation only; executable repair actions go in work.",
-    ),
-    work: Type.Array(
-      Type.Object(
-        {
-          title: Type.String({
-            minLength: 1,
-            maxLength: SUBMISSION_LIMITS.title,
-          }),
-          instructions: Type.String({
-            minLength: 1,
-            maxLength: SUBMISSION_LIMITS.instructions,
-          }),
-          writes: Type.Array(PATH, {
-            minItems: 1,
-            maxItems: SUBMISSION_LIMITS.writes,
-          }),
-        },
-        { additionalProperties: false },
-      ),
-      {
-        maxItems: SUBMISSION_LIMITS.work,
-        description: "Sequential; default to ONE cohesive item.",
-      },
-    ),
-    scope: Type.Optional(
-      Type.Array(PATH, {
-        maxItems: SUBMISSION_LIMITS.scope,
-      }),
-    ),
-    route: Type.Optional(
-      Type.Union(
-        [
-          Type.Null(),
-          Type.Object(
-            {
-              drop: Type.Optional(
-                Type.Array(ID, {
-                  maxItems: SUBMISSION_LIMITS.routeDrop,
-                }),
-              ),
-              add: Type.Optional(
-                ASSIGNMENT(
-                  SUBMISSION_LIMITS.tasks,
-                  "New assignments, or a waiting one given again under its own ID to rewrite it.",
-                ),
-              ),
-            },
-            { additionalProperties: false },
-          ),
-        ],
-        {},
-      ),
-    ),
-    blocker: Type.Optional(
-      Type.Union(
-        [
-          Type.Null(),
-          ...RECOVERY_BLOCKERS.map((blocker) => Type.Literal(blocker)),
-        ],
-        {},
-      ),
-    ),
-    completesStage: Type.Optional(
-      Type.Boolean({
-        description: "Work completes the remaining assignment.",
-      }),
-    ),
-  },
-  { additionalProperties: false },
-);
-
-const only = (
-  input: Record<string, unknown>,
-  label: string,
-  keys: readonly string[],
-): void => {
-  for (const key of Object.keys(input))
-    if (!keys.includes(key))
-      throw new Error(
-        `${label}: unknown field ${JSON.stringify(key)}; omit it`,
-      );
-};
-const shapeError = (label: string, why: string): Error =>
-  new Error(`${label}: ${why}`);
-const serialize = (
-  input: unknown,
-  label: string,
-  maximum: number,
+export function prepareRouteArguments(input: unknown) {
+  if (!input || typeof input !== "object") return input;
+  const plan = { ...input } as Record<string, unknown>;
+  if (plan.reason == null || plan.reason === "") delete plan.reason;
+  if (plan.action == null) delete plan.action;
+  if (
+    plan.tasks == null ||
+    (plan.action === "blocked" &&
+      Array.isArray(plan.tasks) &&
+      !plan.tasks.length)
+  )
+    delete plan.tasks;
+  if (Array.isArray(plan.tasks))
+    plan.tasks = plan.tasks.map((t) =>
+      t?.after === null ? { ...t, after: [] } : t,
+    );
+  return plan;
+}
+export function createRouteTool(
   secrets: readonly string[] = [],
-): string => {
-  const text = JSON.stringify(input);
-  if (Buffer.byteLength(text) > maximum)
-    throw shapeError(
-      label,
-      `the submission exceeds ${maximum} bytes; shorten instructions and cite files instead of pasting them`,
-    );
-  if (secrets.length) {
-    let sanitized: string;
-    try {
-      sanitized = sanitizeData(input, secrets);
-    } catch {
-      throw shapeError(
-        label,
-        `the submission exceeds ${maximum} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
-      );
-    }
-    if (Buffer.byteLength(sanitized) > maximum)
-      throw shapeError(
-        label,
-        `the submission exceeds ${maximum} bytes after sanitization; shorten instructions and cite files instead of pasting them`,
-      );
-  }
-  return text;
-};
-
-const INVESTIGATION_PATTERN =
-  /^(?:research-[0-9]{1,4}-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-
-const noControl = (value: string, label: string): void => {
-  if (
-    [...value].some(
-      (c) =>
-        (c.charCodeAt(0) < 32 && c !== "\n" && c !== "\t") ||
-        c.charCodeAt(0) === 127 ||
-        /[\u202a-\u202e\u2066-\u2069]/u.test(c),
-    )
-  )
-    throw shapeError(
-      label,
-      "contains an invisible control character (only newline and tab are accepted)",
-    );
-};
-
-const checkTextBounds = (
-  value: string,
-  label: string,
-  maxBytes: number,
-): void => {
-  const bytes = Buffer.byteLength(value);
-  if (bytes > maxBytes)
-    throw shapeError(label, `is ${bytes} bytes; at most ${maxBytes}`);
-  noControl(value, label);
-};
-
-const boundedText = (
-  value: unknown,
-  label: string,
-  maxBytes: number,
-  why = "cannot be empty",
-): string => {
-  if (typeof value !== "string" || !value.trim()) throw shapeError(label, why);
-  checkTextBounds(value, label, maxBytes);
-  return value;
-};
-
-const checkTaskId = (value: unknown, label: string): string => {
-  if (typeof value !== "string" || !TASK_ID_PATTERN.test(value))
-    throw shapeError(
-      label,
-      "must be lowercase letters, digits and hyphens, starting with a letter, at most 48 characters",
-    );
-  return value;
-};
-
-const checkRepoPath = (
-  value: unknown,
-  label: string,
-  options: { forbidCadence?: boolean; markdownOnly?: boolean } = {},
-): string => {
-  if (typeof value !== "string" || !value.trim())
-    throw shapeError(label, "cannot be empty");
-  if (Buffer.byteLength(value) > 1024)
-    throw shapeError(label, "exceeds 1024 bytes");
-  if (
-    value.startsWith("/") ||
-    value.includes("\\") ||
-    [...value].some(
-      (c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 || c === ":",
-    ) ||
-    /[\p{Cf}\p{Zl}\p{Zp}]/u.test(value) ||
-    value
-      .split("/")
-      .some(
-        (s) => !s || s === "." || s === ".." || s.toLowerCase() === ".git",
-      ) ||
-    /(^|\/)\.env(?:\.|$)/iu.test(value)
-  )
-    throw shapeError(
-      label,
-      "must be a plain repository-relative path with forward slashes (no . or .. segment, no colon, not .git or .env)",
-    );
-  if (
-    value
-      .split("/")
-      .some(
-        (name) =>
-          /^\.(?:ssh|aws|azure|gnupg|kube|npmrc|pypirc|netrc|pi)$/iu.test(
-            name,
-          ) ||
-          /^(?:auth|models|credentials|service-account)\.json$/iu.test(name) ||
-          /^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)/iu.test(name) ||
-          /\.(?:pem|key|p12|pfx)$/iu.test(name),
-      )
-  )
-    throw shapeError(
-      label,
-      "cannot target credentials, keys, .env, .git or paths outside the repository",
-    );
-  if (
-    options.forbidCadence &&
-    (value === ".cadence" || value.startsWith(".cadence/"))
-  )
-    throw shapeError(
-      label,
-      "is managed automatically under .cadence/ and must not be listed here",
-    );
-  if (options.markdownOnly && !value.endsWith(".md"))
-    throw shapeError(label, "must be a Markdown file (.md)");
-  return value;
-};
-
-interface ReadingInput {
-  reason?: unknown;
-  path?: unknown;
-  section?: unknown;
-  research?: unknown;
-}
-
-const checkReadings = (
-  readings: readonly ReadingInput[] | undefined,
-  label: string,
-): void => {
-  if (readings === undefined) return;
-  for (const [i, entry] of readings.entries()) {
-    boundedText(
-      entry?.reason,
-      `${label}[${i}].reason`,
-      SUBMISSION_LIMITS.readingReason,
-    );
-    if (entry && "path" in entry) {
-      checkRepoPath(entry.path, `${label}[${i}].path`);
-      if (entry.section !== undefined)
-        boundedText(
-          entry.section,
-          `${label}[${i}].section`,
-          SUBMISSION_LIMITS.section,
-        );
-    } else if (entry && "research" in entry) {
-      if (
-        typeof entry.research !== "string" ||
-        !INVESTIGATION_PATTERN.test(entry.research)
-      )
-        throw shapeError(
-          `${label}[${i}].research`,
-          'must be the "investigation" UUID of a completed research step',
-        );
-    }
-  }
-};
-
-const hasCycle = (
-  tasks: readonly { id: string; after?: readonly string[] }[],
-): boolean => {
-  const remaining = new Map(tasks.map((t) => [t.id, new Set(t.after ?? [])]));
-  let progressed = true;
-  while (remaining.size && progressed) {
-    progressed = false;
-    for (const [id, deps] of remaining) {
-      if ([...deps].every((dep) => !remaining.has(dep))) {
-        remaining.delete(id);
-        progressed = true;
-      }
-    }
-  }
-  return remaining.size > 0;
-};
-
-interface RouteTaskInput {
-  id: string;
-  title?: unknown;
-  instructions?: unknown;
-  writes?: string[];
-  after?: string[];
-  reads?: ReadingInput[];
-}
-
-interface RouteSubmissionInput {
-  action?: unknown;
-  reason?: unknown;
-  tasks?: RouteTaskInput[];
-  supportingReads?: ReadingInput[];
-  documents?: unknown[];
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-const omitNullishKeys = (
-  source: Record<string, unknown>,
-  keys: readonly string[],
-): Record<string, unknown> => {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(source))
-    if (!keys.includes(key) || (value !== null && value !== undefined))
-      out[key] = value;
-  return out;
-};
-
-const prepareReading = (entry: unknown): unknown => {
-  if (!isRecord(entry)) return entry;
-  const out = omitNullishKeys(entry, ["section"]);
-  if (
-    "path" in out &&
-    out.path !== null &&
-    out.path !== undefined &&
-    (out.research === null || out.research === undefined)
-  )
-    delete out.research;
-  else if (
-    "research" in out &&
-    out.research !== null &&
-    out.research !== undefined &&
-    (out.path === null || out.path === undefined)
-  )
-    delete out.path;
-  return out;
-};
-
-/** Normalize optional null/undefined placeholders before Pi SDK schema coercion
- * so models that explicitly emit `null` for optional fields are not coerced
- * into `"null"` or `["null"]` inside TypeBox unions. */
-export function prepareReportArguments(input: unknown): unknown {
-  if (!isRecord(input)) return input;
-  const out = omitNullishKeys(input, ["cases"]);
-  if (Array.isArray(out.cases)) {
-    if (!out.cases.length) delete out.cases;
-    else
-      out.cases = out.cases.map((row) =>
-        isRecord(row)
-          ? omitNullishKeys({ ...row, red: row.red || null }, ["red"])
-          : row,
-      );
-  }
-  return out;
-}
-
-export function prepareRouteArguments(input: unknown): unknown {
-  if (!isRecord(input)) return input;
-  // Bound the entire input before removing commentary or optional placeholders.
-  if (Buffer.byteLength(JSON.stringify(input)) > SUBMISSION_LIMITS.routeBytes)
-    throw shapeError(
-      "route",
-      `the submission exceeds ${SUBMISSION_LIMITS.routeBytes} bytes; shorten instructions and cite files instead of pasting them`,
-    );
-  const out = omitNullishKeys(input, [
-    "action",
-    "reason",
-    "tasks",
-    "required",
-    "supportingReads",
-    "documents",
-  ]);
-  if (out.reason !== undefined) {
-    if (typeof out.reason !== "string")
-      throw shapeError("route.reason", "must be text");
-    if (out.action === undefined || out.action === "plan") {
-      checkTextBounds(
-        out.reason,
-        "route.reason",
-        SUBMISSION_LIMITS.routeReason,
-      );
-      delete out.reason; // Non-executing commentary, not a reading or blocker reason.
-    }
-  }
-  if (Array.isArray(out.required))
-    out.required = out.required.map((probe, index) => {
-      if (!isRecord(probe)) return probe;
-      const row = omitNullishKeys(probe, [
-        "check",
-        "file",
-        "name",
-        "runner",
-        "config",
-        "red",
-      ]);
-      if (row.check === "") delete row.check;
-      if (!Object.hasOwn(row, "check") || row.runner === "project") {
-        if (row.name === "") delete row.name;
-        if (routeAssertion(row.red, `required[${index}].red`) === undefined)
-          delete row.red;
-        if (routeConfig(row.config, `required[${index}].config`) === undefined)
-          delete row.config;
-      }
-      return row;
-    });
-  if (Array.isArray(out.tasks))
-    out.tasks = out.tasks.map((task) => {
-      if (!isRecord(task)) return task;
-      const clean = omitNullishKeys(task, ["after", "reads"]);
-      if (Array.isArray(clean.reads))
-        clean.reads = clean.reads.map(prepareReading);
-      return clean;
-    });
-  if (Array.isArray(out.supportingReads))
-    out.supportingReads = out.supportingReads.map(prepareReading);
-  return out;
-}
-
-export function prepareRecoveryArguments(input: unknown): unknown {
-  if (!isRecord(input)) return input;
-  const out = omitNullishKeys(input, [
-    "level",
-    "scope",
-    "route",
-    "deviation",
-    "blocker",
-    "completesStage",
-  ]);
-  if (isRecord(out.route)) {
-    const cleanRoute = omitNullishKeys(out.route, ["drop", "add"]);
-    if (Array.isArray(cleanRoute.add))
-      cleanRoute.add = cleanRoute.add.map((task) => {
-        if (!isRecord(task)) return task;
-        if (task.after === null || task.after === undefined)
-          return { ...task, after: [] };
-        return task;
-      });
-    out.route = cleanRoute;
-  }
-  return out;
-}
-
-export function routeSubmission(input: unknown): Record<string, unknown> {
-  const normalized = prepareRouteArguments(input);
-  if (!isRecord(normalized)) throw shapeError("route", "expected one object");
-  const record = normalized as RouteSubmissionInput & Record<string, unknown>;
-  const blocked = record.action === "blocked";
-  only(
-    record,
-    "route",
-    blocked
-      ? ["action", "reason"]
-      : ["tasks", "action", "supportingReads", "documents", "required"],
-  );
-  if (!blocked && record.action !== undefined && record.action !== "plan")
-    throw shapeError("route.action", 'give "plan", "blocked" or omit it');
-  if (blocked) {
-    boundedText(
-      record.reason,
-      "route.reason",
-      SUBMISSION_LIMITS.routeReason,
-      "a blocked plan names concrete source evidence",
-    );
-    return record;
-  }
-  const tasks = record.tasks;
-  if (!Array.isArray(tasks) || !tasks.length)
-    throw shapeError("route.tasks", "a plan needs at least one assignment");
-  const ids = tasks.map((task, i) => checkTaskId(task?.id, `tasks[${i}].id`));
-  const combinedWrites = new Set<string>();
-  for (const [i, task] of tasks.entries()) {
-    const label = `tasks[${i}]`;
-    boundedText(task.title, `${label}.title`, SUBMISSION_LIMITS.title);
-    boundedText(
-      task.instructions,
-      `${label}.instructions`,
-      SUBMISSION_LIMITS.instructions,
-    );
-    if (!task.writes?.length)
-      throw shapeError(
-        `${label}.writes`,
-        "needs at least one repository-relative path",
-      );
-    for (const [j, path] of task.writes.entries())
-      combinedWrites.add(
-        checkRepoPath(path, `${label}.writes[${j}]`, { forbidCadence: true }),
-      );
-    if (new Set(task.writes).size !== task.writes.length)
-      throw shapeError(`${label}.writes`, "lists a path twice");
-    if (ids.indexOf(task.id) !== i)
-      throw shapeError(
-        `${label}.id`,
-        `(${task.id}) is already used by tasks[${ids.indexOf(task.id)}]`,
-      );
-    const after = task.after ?? [];
-    for (const [j, dep] of after.entries())
-      checkTaskId(dep, `${label}.after[${j}]`);
-    if (new Set(after).size !== after.length)
-      throw shapeError(`${label}.after`, "lists an assignment twice");
-    const unknown = after.find((dep) => !ids.includes(dep));
-    if (unknown !== undefined)
-      throw shapeError(`${label}.after`, `"${unknown}" is not in tasks`);
-    checkReadings(task.reads, `${label}.reads`);
-  }
-  if (hasCycle(tasks))
-    throw shapeError("route.tasks", "after dependencies form a cycle");
-  checkReadings(record.supportingReads, "route.supportingReads");
-  if (record.documents !== undefined) {
-    for (const [i, doc] of record.documents.entries())
-      combinedWrites.add(
-        checkRepoPath(doc, `route.documents[${i}]`, {
-          forbidCadence: true,
-          markdownOnly: true,
-        }),
-      );
-    if (new Set(record.documents).size !== record.documents.length)
-      throw shapeError("route.documents", "lists a path twice");
-  }
-  const scopeBytes = Buffer.byteLength([...combinedWrites].join(", "));
-  if (scopeBytes > 16384)
-    throw shapeError(
-      "route.tasks",
-      `combined write paths (${scopeBytes} bytes) exceed the 16384-byte limit`,
-    );
-  return record;
-}
-
-interface RecoverySubmissionInput {
-  action?: unknown;
-  level?: unknown;
-  cause?: unknown;
-  strategy?: unknown;
-  work?: { title?: unknown; instructions?: unknown; writes?: unknown[] }[];
-  scope?: unknown[];
-  route?: {
-    drop?: unknown[];
-    add?: {
-      id?: unknown;
-      title?: unknown;
-      instructions?: unknown;
-      writes?: unknown[];
-      after?: unknown[];
-    }[];
-  } | null;
-  blocker?: unknown;
-  completesStage?: unknown;
-}
-
-/** The recovery decision as the owner will decode it, or a field-named error. */
-export function recoverySubmission(input: unknown): Record<string, unknown> {
-  const normalized = prepareRecoveryArguments(input);
-  if (!isRecord(normalized))
-    throw shapeError("recovery", "expected one object");
-  const record = normalized as RecoverySubmissionInput &
-    Record<string, unknown>;
-  if (
-    record.level !== undefined &&
-    !RECOVERY_LEVELS.includes(record.level as (typeof RECOVERY_LEVELS)[number])
-  )
-    throw shapeError("recovery.level", "choose repair or replan");
-  only(record, "recovery", [
-    "action",
-    "level",
-    "cause",
-    "strategy",
-    "work",
-    "scope",
-    "route",
-    "blocker",
-    "completesStage",
-  ]);
-  boundedText(record.cause, "recovery.cause", SUBMISSION_LIMITS.cause);
-  boundedText(record.strategy, "recovery.strategy", SUBMISSION_LIMITS.strategy);
-  if (record.scope !== undefined) {
-    for (const [i, path] of record.scope.entries())
-      checkRepoPath(path, `recovery.scope[${i}]`);
-  }
-  if (!Array.isArray(record.work))
-    throw shapeError(
-      "recovery.work",
-      "expected an array of remaining editing assignments",
-    );
-  for (const [i, item] of record.work.entries()) {
-    boundedText(
-      item?.title,
-      `recovery.work[${i}].title`,
-      SUBMISSION_LIMITS.title,
-    );
-    boundedText(
-      item?.instructions,
-      `recovery.work[${i}].instructions`,
-      SUBMISSION_LIMITS.instructions,
-    );
-    if (!item?.writes?.length)
-      throw shapeError(
-        `recovery.work[${i}].writes`,
-        "name at least one editing path; omit check-only work items",
-      );
-    for (const [j, path] of item.writes.entries())
-      checkRepoPath(path, `recovery.work[${i}].writes[${j}]`);
-  }
-  if (record.route) {
-    const drop = (record.route.drop ?? []).map((id, i) =>
-      checkTaskId(id, `recovery.route.drop[${i}]`),
-    );
-    const add = record.route.add ?? [];
-    if (!drop.length && !add.length)
-      throw shapeError(
-        "recovery.route",
-        "a route revision drops or adds at least one assignment",
-      );
-    if (new Set(drop).size !== drop.length)
-      throw shapeError("recovery.route.drop", "lists an assignment twice");
-    const addTasks: { id: string; after: string[] }[] = [];
-    for (const [i, task] of add.entries()) {
-      const label = `recovery.route.add[${i}]`;
-      const id = checkTaskId(task?.id, `${label}.id`);
-      if (drop.includes(id))
-        throw shapeError(
-          `${label}.id`,
-          `(${id}) cannot be both dropped and added`,
-        );
-      boundedText(task?.title, `${label}.title`, SUBMISSION_LIMITS.title);
-      boundedText(
-        task?.instructions,
-        `${label}.instructions`,
-        SUBMISSION_LIMITS.instructions,
-      );
-      if (!task?.writes?.length)
-        throw shapeError(
-          `${label}.writes`,
-          "needs at least one repository-relative path",
-        );
-      for (const [j, path] of task.writes.entries())
-        checkRepoPath(path, `${label}.writes[${j}]`);
-      if (new Set(task.writes).size !== task.writes.length)
-        throw shapeError(`${label}.writes`, "lists a path twice");
-      const after = (task.after ?? []).map((dep, j) =>
-        checkTaskId(dep, `${label}.after[${j}]`),
-      );
-      if (new Set(after).size !== after.length)
-        throw shapeError(`${label}.after`, "lists an assignment twice");
-      addTasks.push({ id, after });
-    }
-    const addIds = addTasks.map((t) => t.id);
-    if (new Set(addIds).size !== addIds.length)
-      throw shapeError("recovery.route.add", "lists an assignment ID twice");
-    if (hasCycle(addTasks))
-      throw shapeError("recovery.route.add", "after dependencies form a cycle");
-  }
-  if (record.action === "blocked") {
-    if (!record.blocker)
-      throw shapeError(
-        "recovery.blocker",
-        "a blocked decision names the outside condition",
-      );
-    if (record.work.length || record.scope?.length || record.route)
-      throw shapeError(
-        "recovery",
-        "a blocked decision cannot dispatch work; give blocker, cause and strategy only",
-      );
-  } else if (record.blocker)
-    throw shapeError(
-      "recovery.blocker",
-      "only a blocked decision names a blocker",
-    );
-  return record;
-}
-
-/** The submission tools, one per readonly structured role. */
-export function createSubmissionTools(
-  secrets: readonly string[] = [],
-  checkRoute?: WorkerToolkitOptions["checkRoute"],
-): ToolDefinition[] {
-  return [
-    {
-      name: "cadence_route",
-      label: "Submit the route plan",
-      description:
-        "Submit the complete route plan once, after inspecting the agreement and the repository. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
-      parameters: ROUTE_PLAN_PARAMETERS,
-      prepareArguments: prepareRouteArguments,
-      async execute(_id, input, signal) {
-        const text = serialize(
-          routeSubmission(input),
-          "route",
-          SUBMISSION_LIMITS.routeBytes,
-          secrets,
-        );
-        const next = await checkRoute?.(text, signal);
-        return {
-          ...(next ? { terminate: true } : {}),
-          content: [
-            {
-              type: "text",
-              text: next
-                ? "Route accepted. Follow the next owner instruction."
-                : "Route plan submitted.",
-            },
-          ],
-          details: JSON.parse(text),
-        };
-      },
-    } as ToolDefinition,
-    {
-      name: "cadence_recovery",
-      label: "Submit the recovery decision",
-      description:
-        "Submit the recovery decision once, after diagnosing the settled failure from actual files and the supplied native facts. The parameters state the required shape and bounds; a refused call names the field to fix, and you may call it again with the correction. Your final answer may then be a brief summary; no JSON formatting is required in it.",
-      parameters: RECOVERY_PARAMETERS,
-      prepareArguments: prepareRecoveryArguments,
-      async execute(_id, input) {
-        const prepared = prepareRecoveryArguments(input);
-        if (
-          Buffer.byteLength(JSON.stringify(prepared)) >
-          SUBMISSION_LIMITS.recoveryBytes
-        )
-          throw shapeError(
-            "recovery",
-            `the submission exceeds ${SUBMISSION_LIMITS.recoveryBytes} bytes; shorten instructions and cite files instead of pasting them`,
-          );
-        const text = serialize(
-          recoverySubmission(prepared),
-          "recovery",
-          SUBMISSION_LIMITS.recoveryBytes,
-          secrets,
-        );
-        return {
-          content: [{ type: "text", text: "Recovery decision submitted." }],
-          details: JSON.parse(text),
-        };
-      },
-    } as ToolDefinition,
-  ];
+  check?: WorkerToolkitOptions["checkRoute"],
+): ToolDefinition {
+  return {
+    name: "cadence_route",
+    label: "Plan independent assignments",
+    description:
+      "Submit tasks with dependencies or blocked with a reason. Correct refusals here.",
+    parameters: ROUTE_PLAN_PARAMETERS,
+    prepareArguments: prepareRouteArguments,
+    async execute(_id, input, signal) {
+      const text = JSON.stringify(prepareRouteArguments(input));
+      if (Buffer.byteLength(text) > ROUTE_INPUT_BYTES)
+        throw new Error("Route exceeds 64 KiB");
+      const route = decodeRoutePlan(text, { secrets });
+      const payload = JSON.parse(text);
+      if (route.action === "plan") delete payload.reason;
+      const clean = sanitizeData(payload, secrets);
+      if (Buffer.byteLength(clean) > ROUTE_INPUT_BYTES)
+        throw new Error("Sanitized route exceeds 64 KiB");
+      await check?.(clean, signal);
+      return {
+        content: [{ type: "text", text: "Route plan submitted." }],
+        details: JSON.parse(clean),
+      };
+    },
+  } as ToolDefinition;
 }

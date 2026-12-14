@@ -162,13 +162,7 @@ it("the agreement shows every purpose independently, including inherited and adj
   expect(historical).toContain(
     "pi/critic · openai-responses · high (Requested thinking: max)",
   );
-  for (const role of [
-    "research",
-    "planning",
-    "implementation",
-    "knowledge",
-    "diagnosis",
-  ])
+  for (const role of ["research", "planning", "implementation"])
     expect(html).toContain(
       `<dt>${role}</dt><dd>Conversation model: pi/chat · openai-responses · low</dd>`,
     );
@@ -243,7 +237,7 @@ it("only exact unquoted approval/exit inputs are action intents", () => {
 it("plan cards expose actual checks and local delivery, not old Save/Start/Review steps", () => {
   const s = state();
   if (!s.proposal) throw Error("fixture proposal");
-  s.proposal.plan.testTools = ["biome", "typescript"];
+  s.proposal.plan.testFile = ["python3", "{file}"];
   s.proposal.display = {
     model: "fixture/fixed",
     branch: "main",
@@ -262,9 +256,9 @@ it("plan cards expose actual checks and local delivery, not old Save/Start/Revie
   expect(html).toContain("Implement this plan");
   expect(html).toContain("<code>/fixture/subdir</code>");
   expect(html).toContain("Declared write paths use the checkout root:");
-  expect(html).toContain(
-    "Before freezing newly authored tests only: Biome formatting and checks, TypeScript diagnostics. No installation.",
-  );
+  expect(html).toContain("Test argv:");
+  expect(html).toContain("python3");
+  expect(html).toContain("{file}");
   expect(html).toContain("<code>/fixture</code>");
   expect(html).toContain("No push, publication or deployment");
   expect(html).toContain(

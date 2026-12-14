@@ -28,10 +28,7 @@ import {
   readKnowledgeStore,
 } from "../src/service/knowledge-store.ts";
 import { PrivateFiles } from "../src/service/private-files.ts";
-import {
-  curationInstructions,
-  projectKnowledge,
-} from "../src/service/project-knowledge.ts";
+import { projectKnowledge } from "../src/service/project-knowledge.ts";
 import { healWorkbench, RegistryHealer } from "../src/service/self-heal.ts";
 import { WorkflowTranscript } from "../src/service/workflow-report.ts";
 import {
@@ -53,11 +50,7 @@ import {
   DetailSanitizer,
   sanitizedJsonChunks,
 } from "../src/worker-redaction.ts";
-import {
-  createWorkerToolkit,
-  recoverySubmission,
-  routeSubmission,
-} from "../src/worker-toolkit.ts";
+import { createWorkerToolkit } from "../src/worker-toolkit.ts";
 import { captureShell } from "../src/worker-tools.ts";
 import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
 import { submission } from "./helpers/capture-frames.ts";
@@ -270,94 +263,6 @@ it("worker submission validators catch invalid route/recovery fields and oversiz
     ),
   ).rejects.toThrow("exceeds bound");
 
-  expect(() =>
-    routeSubmission({
-      tasks: [
-        {
-          id: "a",
-          title: "T",
-          instructions: "I",
-          writes: [".cadence/project.md"],
-        },
-      ],
-    }),
-  ).toThrow(".cadence/");
-  expect(() =>
-    routeSubmission({
-      tasks: [
-        {
-          id: "a",
-          title: "Bad\u202etitle",
-          instructions: "I",
-          writes: ["src/a.ts"],
-        },
-      ],
-    }),
-  ).toThrow("invisible control");
-  expect(() =>
-    routeSubmission({
-      tasks: [
-        {
-          id: "a",
-          title: "T",
-          instructions: "I",
-          writes: ["src/a.ts"],
-          reads: [{ research: "not-a-uuid", reason: "why" }],
-        },
-      ],
-    }),
-  ).toThrow("UUID");
-  expect(() =>
-    recoverySubmission({
-      action: "continue",
-      level: "replan",
-      cause: "c",
-      strategy: "s",
-      work: [],
-      route: {
-        drop: ["a"],
-        add: [
-          {
-            id: "a",
-            title: "T",
-            instructions: "I",
-            writes: ["src/a.ts"],
-            after: [],
-          },
-        ],
-      },
-    }),
-  ).toThrow("both dropped and added");
-  expect(() =>
-    recoverySubmission({
-      action: "continue",
-      level: "replan",
-      cause: "c",
-      strategy: "s",
-      work: [],
-      route: {
-        drop: [],
-        add: [
-          {
-            id: "a",
-            title: "A",
-            instructions: "I",
-            writes: ["src/a.ts"],
-            after: ["b"],
-          },
-          {
-            id: "b",
-            title: "B",
-            instructions: "I",
-            writes: ["src/b.ts"],
-            after: ["a"],
-          },
-        ],
-      },
-    }),
-  ).toThrow("cycle");
-
-  // structuredSubmission distinguishes oversize after redaction from missing submission.
   const recorder = new WorkflowTranscript(
     {
       id: randomUUID(),
@@ -374,12 +279,10 @@ it("worker submission validators catch invalid route/recovery fields and oversiz
     reason: "k".repeat(7000),
   }))
     recorder.accept(captureFrame);
-  expect(structuredSubmission(recorder, "planning", ["k"])).toBe(
-    SUBMISSION_OVERSIZE,
-  );
+  expect(structuredSubmission(recorder, ["k"])).toBe(SUBMISSION_OVERSIZE);
 });
 
-it("projectKnowledge injects named source files, curation avoids shell checks, and knowledge-store resolves directories, dot-md, fences, and CJK citations", () => {
+it("projectKnowledge injects named source files, and knowledge-store resolves directories, dot-md, fences, and CJK citations", () => {
   const root = tempDir("knowledge-audit-");
   mkdirSync(join(root, "src/service"), { recursive: true });
   mkdirSync(join(root, ".github"), { recursive: true });
@@ -448,20 +351,6 @@ it("projectKnowledge injects named source files, curation avoids shell checks, a
   expect(ctx.sources.map((s) => s.path)).toContain("src/service/demo.ts");
   expect(ctx.text).toContain("demoSymbol");
   expect(ctx.omitted.join("\n")).not.toContain("src/service/demo.ts");
-
-  // #8b: curationInstructions never asks the shell-free curator to run shell checks.
-  const curation = curationInstructions({
-    managed: true,
-    documents: [],
-    usage: { indexBytes: 100, totalBytes: 200, topics: [] },
-    revalidate: [],
-    notes: [],
-    history: "",
-  });
-  expect(curation).toContain("no shell tool");
-  expect(curation).not.toContain(
-    "validate the written documents with its applicable existing checks",
-  );
 
   // #9a/#9b/#9c: routes skip fences & normalize ./, entries skip fenced Anchors,
   // directory & .github/*.md anchors resolve, and child edits trigger revalidation.

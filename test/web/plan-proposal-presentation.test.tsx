@@ -93,7 +93,7 @@ it("shows binding assumptions alongside decisions and keeps technical details in
   );
   expect(summary).toContain("cannot relax acceptance");
   expect(summary).not.toContain("dependency copying");
-  expect(summary).toContain("route and repository write scope");
+  expect(summary).toContain("may edit repository files for this agreement");
   expect(summary).toContain("No dependency installation.");
   expect(summary).toContain(proposal.plan.assumptions);
   expect(details).toContain(proposal.plan.assumptions);
@@ -102,7 +102,7 @@ it("shows binding assumptions alongside decisions and keeps technical details in
     "Fixture runtime",
     "refs/heads/release/reader",
     "/git/common",
-    "Planned automatically in the isolated candidate",
+    "Work in the isolated candidate",
   ]) {
     expect(summary).not.toContain(term);
     expect(details).toContain(term);
@@ -229,7 +229,7 @@ it("shows repository write scope independently of strict acceptance on the desig
   for (const installs of [false, true]) {
     p.plan.policy = { installs };
     const { summary, details, actions } = card(p, { designResult: true }, "zh");
-    expect(summary).toContain("调整路线和仓库写入范围");
+    expect(summary).toContain("在协议范围内修改仓库文件");
     expect(summary.includes("不能放宽验收条件或豁免任何已声明的检查")).toBe(
       true,
     );
@@ -306,7 +306,9 @@ it("takes delivery and installation rights from this plan, including exact setup
   );
   expect(direct.details).toContain("install-approved-fixture");
   p.plan.policy = { installs: true };
-  expect(card(p).summary).toContain("Revisions may add dependency installs");
+  expect(card(p).summary).toContain(
+    "Dependency installation is authorized under this agreement.",
+  );
   Object.assign(p.plan, { version: 2 });
   delete p.plan.policy;
   const retained = card(p, { canApprove: false });

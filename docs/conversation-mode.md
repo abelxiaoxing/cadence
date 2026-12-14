@@ -27,7 +27,9 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Close it to keep discussing the proposal, or reopen it with **View current plan**.
    Open **Technical details** for paths, commands, managed links, the exact binding and agreement.
    Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
-   After approval the Engineer first inspects the candidate read-only and selects one assignment or a set of independent assignments and their write scopes, then finishes on its own: it repairs and re-plans, may bring further files of the repository into the write scope (never credentials, keys, `.env`, `.git` or anything outside the repository), and installs dependencies only if the agreement says revisions may.
+   After approval one Engineer normally implements the agreement directly.
+   For local-merge work an explicit parallel request or a planning model can first produce a readonly dependency plan.
+   Only the service starts workers; it never delegates approval.
    If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
    The agreement identifies new behavior, behavior to preserve, or executable document/build checks.
    Each required check must pass.
@@ -48,7 +50,7 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Native confirmation retains its raw-terminal guard.
    Quoted/generated text, an old session entry and vague agreement are not approval; browser authentication alone is not consent.
 5. The progress bar shows **Understand → Agree → Prepare → Implement → Finish → Deliver**.
-   The persistent owner fixes the tests, implements, tidies the integrated change, verifies and delivers.
+   The Engineer writes tests, implements and reviews the change, including documentation; the owner runs the checks and delivers.
    Nothing asks for more approval.
    It preserves the candidate and reports the reason if required evidence is missing, a process cannot be confirmed closed, or repair cannot proceed within the agreement.
 6. Completion returns the conversation to Cadence **ready**, not ordinary mode.
@@ -207,7 +209,8 @@ Pi's original model and authentication sources remain authoritative; Cadence doe
 In an attached WebUI, open **More → Workflow role defaults** (mobile: **Preferences**).
 Choose a purpose and an exact Pi catalog entry, then save.
 The editor reads and updates the service’s `.env` directly, including for named services.
-Hand edits use the five delivery keys shown in `config/.env.example`; each value is a one-line JSON object with `provider`, `model`, `api` and `thinking`.
+Hand edits use the three delivery keys shown in `config/.env.example`; each value is a one-line JSON object with `provider`, `model`, `api` and `thinking`.
+Older diagnosis and knowledge entries are left intact but no longer launch workers.
 Remove a key to inherit the conversation model.
 There are no new credential or endpoint settings.
 Services started without `--server-config` normally use `<agent-dir>/cadence/.env`; workbench-created project owners share the workbench’s file without sharing its port or token.
@@ -236,61 +239,43 @@ Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 
-After approval one Engineer normally keeps the same Pi session from readonly planning through implementation, correction and finishing.
-Planning maps every agreed result to integrated acceptance.
-Independent assignments can use separate sessions in parallel worktrees; a shared foundation is integrated before its consumers start.
-Explicit role model choices can also require separate workers.
-The owner reuses suitable tests and protects them, their fixtures and runner inputs before any product edits.
-During test preparation only missing test and fixture files are writable.
-For new tests the Engineer supplies actual case names and expected assertion text after writing the tests, not predictions during planning.
-The approval card lists any local tools the owner will use to prepare new tests.
-For projects declaring Biome with a root configuration, the owner formats and checks new test sources only, never reused tests or fixtures.
-For TypeScript projects it checks new typed tests included by a detected or declared project configuration, without emitting files.
-These steps use local dependencies and do not install packages.
-The author can correct problems before the owner freezes the files and runs the baseline.
-Neither draft checks nor a later repair can replace the required cases or the final repository checks.
-The owner records their inputs, runner, exact case names, expected results and baseline receipts in private storage.
-For a new behavior the initial run must reach its expected assertion failure.
-An expected red baseline is labeled separately from its real failing process status.
-Older receipts without this fact keep their original status.
-Optional agreement `baselineChecks` run earlier and must already exit zero on the starting checkout.
-A behavior-preserving result requires an integrated case that starts green.
-A delivery can combine both kinds of results.
-When several assignments contribute, integrated tests must exercise the combined behavior independently of the individual assignment tests.
-A document or build agreement can use named, approved fast commands.
-A command receipt attests the command only.
-It is not evidence of a named behavior change.
+### Test-first delivery
 
-Named cases work with Node's test runner, Vitest, or a project's own approved fast command (`runner: project`, `check` names the approved command).
-For the latter the owner supplies a fresh `CADENCE_CASE_REPORT` file path for each observation.
-The command writes Jest-style JSON there: `testResults` contains a suite with the absolute test file as `name` and `assertionResults` with each `fullName` and `status` (`passed` or `failed`).
-A failing baseline must exit 1 with `failureMessages` starting with `AssertionError:` and containing the agreed text; a pass exits 0.
-Infrastructure failures, missing reports, skipped cases and unrelated failures do not prove the requested behavior.
-The ordinary repository gate must also work without the report variable.
-The owner does not install an adapter or accept a new command during reporting.
-For a simple Node package script the owner can recognize the same entry with an explicit relative path or different argument spacing.
-It retains both script digests in the receipt and still checks the entry’s bytes.
+Normally one Engineer keeps the same Pi session, tools and working directory for the change.
+A working-copy agreement never needs a separate planner.
+For isolated work a `parallel` hint or a configured planning model requests a readonly dependency plan.
+A shared foundation lands in the integration worktree before its consumers start.
+Each independent Engineer sees the integrated code, a short summary and the actual diffstat of its prerequisites.
 
-Each assignment passes its own checks before integration.
-The owner runs all required cases and fast gates on the combined candidate.
-Cases in the same file can share a runner process, but the owner verifies each result separately.
-An absent, skipped or ambiguous case leaves the obligation open.
-Settled failures go to the assignment or integrated repair with their actual evidence.
+For new behavior, the Engineer adds or extends tests, then reports the changed test files before editing product code.
+Cadence checks that only tests and fixtures changed and rejects newly added focus or skip markers.
+It runs the approved test command, records the failure without committing it, then freezes test and fixture bytes.
+The baseline is labeled as expected while preserving the real exit status.
+The Engineer implements the change, reviews it and updates relevant documents before reporting completion.
+The owner checks the frozen files and runner inputs, runs the tests again and requires all repository checks, including heavy gates, to pass.
+The service checks existing managed project knowledge for blocking issues; no separate maintenance turn is required.
+After the original worker closes, Cadence checks that the result is still the candidate that passed.
+Replaying on a changed branch or combining deliveries requires fresh checks on the new tip.
+
+For example, a Python project can set `"testFile": ["python3", "-m", "pytest", "{file}"]` in `.cadence/config.json`.
+Use a fixed executable and separate arguments, not a shell string.
+`{file}` and `{dir}` are relative to the project execution directory; `{stem}` is the filename without its last extension.
+The service displays this template before approval and never discovers a different command during revalidation.
+Each reported test file must first fail and later pass with the same command.
+Without a template Cadence needs approved fast checks: at least one must fail before implementation and all must pass afterward.
+Choose commands that actually exercise the requested behavior and work in a fresh worktree.
+This witnesses command results and fixed file bytes, not individual assertions: Cadence does not interpret framework reports.
+Document or build work can instead rely on approved commands alone.
+If the agreement requires preserving existing behavior, its repository checks must also pass before editing.
+Optional `baselineChecks` must already pass on the starting checkout.
+
+Settled check failures go back to the same Engineer with actual evidence.
 For check failures, the service prioritizes blocking diagnostics over passing logs and unrelated suggestions when preparing the worker's excerpt.
 Warnings remain relevant when they are the only failure signal or the check treats them as errors.
 The recorded check result and exit status stay available in step details; filtering does not waive a check or rerun a command.
 
-Once behavior passes, the service retains the checkpoint and uses the implementation role for one cleanup of the complete change.
-A zero-edit pass succeeds.
-Cleanup edits and subsequent project knowledge edits enter final verification.
-All repository gates, including heavy checks, must pass for the final candidate.
-Earlier agreements, reviewer verdicts and ledgers remain available as historical records.
+Earlier agreements, named cases, reviewer verdicts and ledgers remain available as historical records.
 You can inspect a retired agreement but cannot revalidate or start it; a new delivery requires a new agreement and explicit approval.
-
-The Engineer updates named documents, affected knowledge anchors or blocking knowledge findings without a shell.
-Without such a signal there is no maintenance turn.
-A zero-edit pass can reuse checks only on the exact unchanged candidate; edits require fresh verification before the branch moves.
-No knowledge-maintenance or finish command is required.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.
 Markdown is not execution authority.
 Old task summaries and history are neither imported nor reset.
@@ -302,7 +287,7 @@ The plan chooses one delivery policy:
 - **Local merge:** requires an existing Git branch and configured commit identity.
   After approval, each delivery creates its own `cadence/<goal>-<run-id>` branch and one stable worktree; mode entry and research create neither.
   Assignments that neither depend on one another nor write the same file run side by side, each in a temporary worktree beside it (up to 4 concurrent assignments by default).
-  Assignments, diagnosis, recovery and knowledge updates reuse that candidate, preserving partial work.
+  Approved changes from independent worktrees are integrated into the stable candidate.
   The target is the current local branch displayed in the agreement, not necessarily `main`; the conversation stays in its original directory.
   The agreement binds that branch, not a commit of it: the run starts from the branch's head when it is admitted, and another delivery landing in the meantime does not make a plan you have not approved yet go stale.
   The owner commits only declared file changes, runs fixed tests and real repository checks, then moves the target branch to that exact commit.
@@ -351,10 +336,9 @@ So is a fast-forward Git itself refuses: nothing is touched, the reason Git gave
 Ordinary browser conversations do not wait for this access.
 Like separate Pi terminals, they can edit the same files as each other or as a workflow.
 Coordinate overlapping edits yourself: a delivery lands through Git and never overwrites uncommitted work, but ordinary conversations edit files directly and can overwrite one another.
-There is no fixed delivery-duration or repair-round quota.
+There is no fixed total delivery-duration quota.
 Agents have no fixed total runtime deadline.
 Setup/check commands default to no timeout; an explicitly approved per-command timeout still applies, including in older plans.
-A settled failure can trigger diagnosis and continuation, not automatic goal termination.
 Cancel/Stop never interrupt the moving of the target branch (a hung Git command therefore delays Stop until Git exits).
 Local-merge plans need nonignored code and knowledge targets; use working-copy delivery for ignored documentation.
 Generated workflow notes remain separate.
@@ -365,7 +349,7 @@ An isolated worktree does **not** inherit ignored build output, credentials or p
 For `local-merge` agreements without dependency installation (`policy.installs: false`), omitting `links` lets the owner auto-discover plain untracked Git-ignored `node_modules` directories at proposal time, display and bind them into the approval digest, and link each worktree to its own private copy of the authorized dependencies.
 External symbolic links are refused.
 Cleanup verifies each link’s identity before unlinking it (passing `links: []` disables auto-discovery).
-A repository may put `checks` and/or `build` in `.cadence/config.json`.
+A repository may put `checks`, `testFile` and/or `build` in `.cadence/config.json`.
 For example, `{"checks":[{"name":"verify","command":"bun run verify","tier":"heavy"}]}`.
 Project checks and any additional checks are combined before approval; conflicting definitions of the same name are refused.
 The card and digest bind the commands, and revalidation preserves that snapshot.
@@ -387,10 +371,10 @@ This permits no dependency installation, profile copying, service restart or unr
 Other command-local exports still do not persist into later processes.
 No dependency/browser download or source-profile copying is implicit.
 Baseline checks are separate from acceptance checks that need newly implemented files.
-Failed implementation, builds and checks enter source-backed diagnosis when their actual operations have settled.
-Unavailable preparation or baseline evidence stops implementation.
-Incomplete assignment reports show `partial` or `blocked`, not a process crash; their outputs remain available, but dependencies and final delivery still require completion and real verification.
-Cadence can preserve partial outputs, split remaining work and choose alternative implementations within the approval; it never expands permissions or weakens acceptance.
+The owner stops a feedback loop at four failed checkpoints, or sooner for repeated failure or unchanged work.
+A combined verification failure, exhausted single assignment or confirmed clean worker crash can receive one fresh Engineer to repair the preserved work.
+A textual merge conflict has a separate single reconciliation attempt.
+A blocker stops the assignment; there is no automatic re-planning, replay of canceled work or retry of an unknown operation.
 Transient model-request failures recover inside the original SDK worker, with visible, cancellable backoff; completed tool results stay with that worker, and a workflow stage that holds checkout access keeps it.
 A subagent keeps retrying far longer than an interactive session does (12 retries, about half an hour of backoff, unless you turned Pi's retries off), and the retry line shows what the provider said.
 An exhausted or nonretryable model request stops the delivery with partial work preserved and the provider's reason on the failed step, rather than rerunning the entire step or launching another model just to diagnose an unavailable provider.
@@ -435,7 +419,7 @@ System-service installation and remote access remain separate explicit operation
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
 Its main composer stays in the same conversation; the agreement card appears inline, and each workflow is one line after the turn it started in, showing what it is doing (with **Stop**) or how it ended: its merge commit, or the reason it did not complete.
 Select the line to open the workflow's steps, checks, delivery and diagnostics in the main area; while it runs, the conversation's status names its phase.
-Research, planning, implementation, diagnosis and knowledge subagents are listed in the lower-left **Subagents** dock, together with legacy task children; selecting one (or **Open subagent context** on a step) opens its full transcript and retained result in the main area, and **Back to conversation** returns.
+Research, planning and implementation subagents are listed in the lower-left **Subagents** dock, together with legacy task children; selecting one (or **Open subagent context** on a step) opens its full transcript and retained result in the main area, and **Back to conversation** returns.
 Active workflows are listed at the top of **Conversation history** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
 The old task creation/Save/Start/check/human-Review controls are retired on both clients and refused by the service.
 Existing task records remain readonly; they are not converted into workflows.
@@ -503,7 +487,7 @@ A parent session may record a whole batch of tool results together, so those tim
 Long workflows retain earlier steps in readonly pages rather than stopping at a step count.
 Open **Earlier workflow steps** in the WebUI, **Earlier steps** in native history, or use `cadence_status` with the returned `stepsBefore` as `before`.
 Route revisions and failed attempts remain visible; a later successful attempt never rewrites their original outcomes.
-A revision may also change the assignments that have not started yet (drop, rewrite or add one); the workflow view shows which revision did, and a dropped assignment stays listed as superseded.
+An admitted dependency plan does not change while workers are running.
 
 ## Discover active Pi work
 
@@ -526,7 +510,7 @@ This discovers neither idle terminals nor other accounts/hosts, and does not pro
 
 ## Investigating installed packages
 
-Research, route planning and diagnosis use readonly tools.
+Research and route planning use readonly tools.
 Their searches can inspect installed packages outside the checkout.
 Use Pi's standard `read`, `ls`, `grep` and `find` with an explicit host path to inspect an installed package; `~` refers to the service account's home.
 Searches follow Pi's `.gitignore` behavior; inspect ignored dependencies and backups with explicit file paths and directory listings rather than treating no matches as proof that they do not exist.
@@ -555,7 +539,7 @@ Ordinary Send and implementation use Pi's resource loader in the SDK worker, inc
 These are trusted host programs: an extension can execute code and Pi can connect to enabled MCP servers.
 The agreement pins execution preferences, not a copy of external programs.
 Configure only trusted tools and sign in interactively before running unattended.
-Restricted planning, test drafts, cleanup and knowledge turns do not load third-party extensions.
+Readonly roles do not load third-party extensions; the Engineer keeps one set of tools across the baseline and completion reports.
 Text tools remain usable without language servers.
 
 `cadence setup lsp` inspects known Pi user packages without activating a project or contacting language servers.

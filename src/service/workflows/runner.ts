@@ -9,10 +9,7 @@ import {
 } from "../../subagent-process.ts";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
-import {
-  describeWorkerRuntime,
-  type WorkerRuntime,
-} from "../../worker-model.ts";
+import { describeWorkerRuntime } from "../../worker-model.ts";
 import {
   type CheckNativeSettlement,
   decodeWorkerPublicRequest,
@@ -40,7 +37,6 @@ import {
   type WorkflowProposal,
   type WorkflowSetup,
   type WorkflowStep,
-  type WorkflowTask,
   workflowBoundary,
   workflowBuildPaths,
   workflowContext,
@@ -51,13 +47,9 @@ import { type FileSnapshot, hash } from "../private-files.ts";
 import { KNOWLEDGE_LIMITS, projectKnowledge } from "../project-knowledge.ts";
 import type { TemporaryEnvironment } from "../run-environment.ts";
 import {
-  type AssignmentContinuation,
   AttemptFailure,
-  DirectCheckRepair,
-  IncompleteAssignment,
   modelFailureText,
   modelRequestFailed,
-  PartialAssignment,
   routeFailureText,
   settledWorkerCleanup,
 } from "../workflow-controller.ts";
@@ -97,7 +89,6 @@ import {
   literal,
   MAX_STEPS,
   ModelRequestFailure,
-  outsideScopeGuidance,
   PROMPT_BYTES,
   RECORD_BYTES,
   STEP_UNITS,
@@ -204,6 +195,14 @@ export class WorkflowRunner {
     return s;
   }
 
+  checkpoint(live: Live, id: string, summary: string, failed = false) {
+    const step = this.step(live, id, "checkpoint");
+    step.text = diagnosticText(summary, 2048, this.store.secrets());
+    step.status = failed ? "failed" : "completed";
+    this.store.save(live);
+    return step;
+  }
+
   /** A step never stays `running` after its operation settled or failed. */
   closeStep(live: Live, s: WorkflowStep, text?: string): void {
     if (s.status !== "running") return;
@@ -306,13 +305,16 @@ export class WorkflowRunner {
       result.closed &&
       result.exitCode === 0
     ) {
-      s.status = report?.status ?? "failed";
+      s.status =
+        report?.status === "completed" || report?.status === "blocked"
+          ? report.status
+          : "failed";
       s.text = diagnosticText(
         report
           ? report.status !== "completed"
             ? `Assignment ${report.status}: ${report.summary}`
             : report.summary
-          : "Assignment did not submit a complete structured report; the owner will diagnose actual outputs.",
+          : "Assignment did not submit a complete structured report.",
         1024,
         this.store.secrets(),
       );
@@ -332,19 +334,18 @@ export class WorkflowRunner {
     kind: WorkflowStep["kind"],
     stepLabel?: string,
     checkRoute?: ProcessSpec["onRouteCheck"],
-    onStep?: (step: WorkflowStep) => void,
-    writeFiles?: string[],
     initial?: import("../../route-session.ts").EngineerTurn,
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
     report: ReturnType<typeof implementationReport>;
+    cleanCrash?: boolean;
   }> {
     this.store.assertRunning(live);
     if (
-      kind === "review" ||
-      kind === "check" ||
-      kind === "git" ||
+      (kind !== "implementation" &&
+        kind !== "planning" &&
+        kind !== "research") ||
       canonicalJson(version) !== canonicalJson(live.execution.version)
     )
       throw new ContractError("stale");
@@ -352,11 +353,9 @@ export class WorkflowRunner {
     const runCwd = this.store.executionCwd(live, cwd);
     const temporary = live.environment?.forWorkspace(cwd);
     const purpose = readonly
-      ? kind === "diagnosis"
-        ? "diagnosis"
-        : kind === "planning"
-          ? "plan"
-          : "research"
+      ? kind === "planning"
+        ? "plan"
+        : "research"
       : "edit";
     const role = loadAgentDefinitions().find(
       (r) => r.role === roleForPurpose(purpose),
@@ -400,40 +399,18 @@ export class WorkflowRunner {
     // The worker starts preparing here. No await separates model capture, its
     // step identity and auth preparation; an in-flight worker never changes.
     this.store.assertRunning(live);
-    const modelRole = kind === "quality" ? "implementation" : kind;
+    const modelRole = kind;
     const model = workerModel(this.store, live, modelRole);
     const explicitlyBound = !!live.run.roleModels?.[modelRole];
     const attribution = `${kind}: ${modelLabel(model)}`;
     const request = decodeWorkerPublicRequest({
       protocol: 2,
       taskId: live.run.id,
-      taskKind: readonly
-        ? kind === "diagnosis"
-          ? "diagnosis"
-          : "research"
-        : "code",
+      taskKind: readonly ? "research" : "code",
       runId: live.run.id,
       childRunId,
       assignmentId: id,
-      ...(writeFiles ? { writeFiles } : {}),
       purpose,
-      ...(kind === "quality" && live.run.delivery?.candidate
-        ? {
-            changes: {
-              root: cwd,
-              base:
-                live.delivery?.candidateBase() ??
-                live.run.delivery.binding.target.head,
-              candidate: live.run.delivery.candidate,
-              // What the target branch gained while this delivery worked.
-              ...(live.delivery &&
-              live.delivery.candidateBase() !==
-                live.run.delivery.binding.target.head
-                ? { frontierBase: live.run.delivery.binding.target.head }
-                : {}),
-            },
-          }
-        : {}),
       model,
       role: { role: role.role, sha256: role.sha256 },
       context: knowledge.text
@@ -451,7 +428,6 @@ export class WorkflowRunner {
       false,
       selector(model),
     );
-    onStep?.(step);
     const current = () => {
       try {
         this.store.assertRunning(live);
@@ -462,21 +438,7 @@ export class WorkflowRunner {
     };
     let native: NativeSettlement | undefined;
     let selectedMessageId: string | undefined;
-    // Shell-free knowledge maintenance: stripping shell tools physically
-    // prevents learn() from executing commands or mutating ignored files,
-    // allowing zero-edit learn() to safely reuse exact C0 Heavy check evidence.
-    const workerRuntime: WorkerRuntime =
-      kind === "knowledge" || kind === "quality" || writeFiles
-        ? {
-            ...live.runtime,
-            tools: {
-              ...live.runtime.tools,
-              edit: live.runtime.tools.edit.filter((tool) =>
-                ["read", "ls", "find", "grep", "write", "edit"].includes(tool),
-              ),
-            },
-          }
-        : live.runtime;
+    const workerRuntime = live.runtime;
     const auth = this.store.o.models.prepareTracked({
       runtime: workerRuntime,
       request,
@@ -555,7 +517,7 @@ export class WorkflowRunner {
           ownerSecrets: this.store.secrets(),
           initial,
           agentDir:
-            kind === "implementation" && !writeFiles
+            kind === "implementation"
               ? this.store.o.models.agentDirectory
               : undefined,
           onRouteCheck:
@@ -648,8 +610,6 @@ export class WorkflowRunner {
           }),
       );
       const completed = this.sanitizeResult(await running);
-      if (kind === "knowledge" && recorder.hasWriteToolCall)
-        live.knowledge.wrote = true;
       if (native)
         this.store.write(
           this.store.path(live.run.id, `native/${childRunId}.json`),
@@ -667,7 +627,7 @@ export class WorkflowRunner {
         completed.outcome = "unknown";
         this.store.o.owner.quarantine();
       }
-      let report: ReturnType<typeof implementationReport> = readonly
+      const report: ReturnType<typeof implementationReport> = readonly
         ? null
         : implementationReport(recorder.submission("cadence_report") ?? "", [
             ...this.store.secrets(),
@@ -677,9 +637,8 @@ export class WorkflowRunner {
       // that machine-serialized submission, sanitized, never its final prose.
       // Without one the text stays empty and the caller's objection says so.
       const structured =
-        completed.outcome === "completed" &&
-        (kind === "planning" || kind === "diagnosis")
-          ? structuredSubmission(recorder, kind, [
+        completed.outcome === "completed" && kind === "planning"
+          ? structuredSubmission(recorder, [
               ...this.store.secrets(),
               ...credentials,
             ])
@@ -715,9 +674,6 @@ export class WorkflowRunner {
           // This is the independently retained, complete selected message, not
           // runProcess's preview. Stderr/other diagnostic clipping says nothing
           // about its completeness. Never parse a display-truncated fallback.
-          // Older workers/results remain parseable; current workers submit via cadence_report.
-          if (!readonly && !report)
-            report = implementationReport(selected, secrets);
           const final = report
             ? canonicalJson(report, RECORD_BYTES)
             : sanitizeText(selected, secrets);
@@ -768,10 +724,7 @@ export class WorkflowRunner {
         step,
         completed,
         refused ?? planningFailure ?? retryNotice,
-        readonly ||
-          (checkRoute && !report && recorder.submission("cadence_route"))
-          ? undefined
-          : report,
+        readonly ? undefined : report,
       );
       if (refused && explicitlyBound)
         throw new Error(`${attribution}: ${refused}`);
@@ -787,6 +740,16 @@ export class WorkflowRunner {
         result: completed,
         step,
         report,
+        ...(initial &&
+        completed.outcome === "failed" &&
+        completed.closed &&
+        native?.closure === "direct-child-closed" &&
+        native.cleanup === "settled" &&
+        !native.stop &&
+        !refused &&
+        !routeCheckFailure
+          ? { cleanCrash: true }
+          : {}),
       };
     } finally {
       await auth.settled;
@@ -812,9 +775,7 @@ export class WorkflowRunner {
   async run(
     live: Live,
     cwd: string,
-    operation:
-      | { check: WorkflowCheck; nodeArgs?: string[]; caseReport?: string }
-      | { git: string[] },
+    operation: { check: WorkflowCheck; argv?: string[] } | { git: string[] },
     options: {
       uninterruptible?: boolean;
       temporary?: TemporaryEnvironment;
@@ -859,9 +820,6 @@ export class WorkflowRunner {
     const temporary = options.temporary ?? live.environment?.forWorkspace(cwd);
     const environment = {
       ...(this.store.o.checkEnvironment ?? {}),
-      ...(shell && operation.caseReport
-        ? { CADENCE_CASE_REPORT: operation.caseReport }
-        : {}),
       ...temporary,
       CADENCE_SUBAGENT_CHILD: "1",
     };
@@ -875,14 +833,14 @@ export class WorkflowRunner {
       if (!ok) return new Promise<RunResult>(() => {});
       return runProcess({
         command: shell
-          ? operation.nodeArgs
-            ? process.execPath
+          ? operation.argv
+            ? operation.argv[0]
             : process.platform === "win32"
               ? ((environment as NodeJS.ProcessEnv).COMSPEC ?? "cmd.exe")
               : "/bin/sh"
           : "git",
         args: shell
-          ? (operation.nodeArgs ??
+          ? (operation.argv?.slice(1) ??
             (process.platform === "win32"
               ? ["/d", "/s", "/c", `"${operation.check.command}"`]
               : ["-c", operation.check.command]))
@@ -902,7 +860,7 @@ export class WorkflowRunner {
               ...operation.git,
             ]),
         windowsVerbatimArguments:
-          shell && !operation.nodeArgs && process.platform === "win32"
+          shell && !operation.argv && process.platform === "win32"
             ? true
             : undefined,
         cwd: runCwd,
@@ -987,8 +945,7 @@ export class WorkflowRunner {
     c: ExecutableCheck,
     title: string,
     process?: StepProcess,
-    nodeArgs?: string[],
-    caseReport?: string,
+    argv?: string[],
   ): Promise<{ result: RunResult; step: WorkflowStep }> {
     const step = this.step(live, title, "check", undefined, true);
     this.store.recordProcess(live, step, {
@@ -1018,8 +975,7 @@ export class WorkflowRunner {
             cwd,
             {
               check: command,
-              ...(nodeArgs ? { nodeArgs } : {}),
-              ...(caseReport ? { caseReport } : {}),
+              ...(argv ? { argv } : {}),
             },
             {
               temporary,
@@ -1037,10 +993,12 @@ export class WorkflowRunner {
           this.store.save(live);
         },
       );
-      if (result.outcome === "timeout") {
-        live.verification.groupSettled ??= new Map();
-        live.verification.groupSettled.set(step.id, groupSettled);
-      }
+      if (result.outcome === "timeout" && !groupSettled)
+        throw new WorkflowFailure(
+          "unknown",
+          "Check process group closure is unconfirmed",
+          step.id,
+        );
       if (step.timing) step.timing.settledAt = Date.now();
       this.finishStep(
         live,
@@ -1215,17 +1173,8 @@ export class WorkflowRunner {
     live: Live,
     cwd: string,
     p: WorkflowProposal,
-    runGate: <T>(
-      live: Live,
-      cwd: string,
-      p: WorkflowProposal,
-      stage: string,
-      work: () => Promise<T>,
-    ) => Promise<T>,
     placement: WorkflowSetup["placement"] = "worktree",
   ): Promise<void> {
-    // A failed command may be diagnosed and retried; already successful setup
-    // commands are effects, not preconditions to replay on every continuation.
     for (const c of p.plan.setup) {
       if (c.placement !== placement) continue;
       // Target preflight is not an editing/recovery workspace. Never dispatch
@@ -1249,17 +1198,13 @@ export class WorkflowRunner {
         }
         continue;
       }
-      const prepare = async () => {
-        const { result, step } = await this.check(
-          live,
-          cwd,
-          c,
-          `setup: ${c.name}`,
-        );
-        this.success(result, step);
-      };
-      if (!live.routing.acceptance) await prepare();
-      else await runGate(live, cwd, p, `setup: ${c.name}`, prepare);
+      const { result, step } = await this.check(
+        live,
+        cwd,
+        c,
+        `setup: ${c.name}`,
+      );
+      this.success(result, step);
     }
   }
 
@@ -1351,20 +1296,11 @@ export class WorkflowRunner {
       }
       if (outside.length) {
         const detail = `Build "${b.name}" modified files outside its declared paths (${declared.join(", ")}): ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}. Build commands may update only what they declare, never upstream sources, licenses, history evidence or tests.`;
-        throw new AttemptFailure(detail, [step.id], `build-scope:${b.name}`);
+        throw new AttemptFailure(detail, [step.id]);
       }
       if (r.outcome !== "completed" || r.exitCode !== 0) {
         const msg = `Build "${b.name}" failed (exit ${r.exitCode ?? "unknown"}).`;
-        const direct = DirectCheckRepair.from(
-          `build ${b.name}`,
-          msg,
-          [step.id],
-          `build:${b.name}:${r.exitCode ?? "failed"}`,
-          this.store.scope(live, p),
-          this.store.secrets(),
-        );
-        if (direct) throw direct;
-        throw new AttemptFailure(msg, [step.id], `build:${b.name}`);
+        throw new AttemptFailure(msg, [step.id]);
       }
     }
   }
@@ -1396,9 +1332,8 @@ export class WorkflowRunner {
     };
     if (live.run.deviations?.length)
       throw new ContractError("corrupt-selected");
-    const raw: readonly ExecutableCheck[] = baseline
-      ? plan.baselineChecks
-      : (options.checks ?? plan.checks);
+    const raw: readonly ExecutableCheck[] =
+      options.checks ?? (baseline ? plan.baselineChecks : plan.checks);
     // Run fast checks before heavy checks (preserving declared order inside
     // each tier) so gating failures stop early before slow browser/integration runs.
     const ordered = baseline
@@ -1453,10 +1388,7 @@ export class WorkflowRunner {
     if ((await gitHead(cwd)) !== before) throw new ContractError("stale");
   }
 
-  /** Changes found outside the write scope when a candidate is about to be
-   * committed are a settled fact for recovery to decide about (adopt or
-   * restore), recorded as their own failed step. A protected path is left to
-   * the commit's own refusal. */
+  /** Preserve unauthorized changes and record the refusal before staging. */
   async leftOutside(live: Live, cwd: string, scope: string[]): Promise<void> {
     const outside = (
       await changedPaths(cwd, this.store.confirmedLinks(live, cwd))
@@ -1465,15 +1397,7 @@ export class WorkflowRunner {
       return;
     const detail = `Changes outside the write scope were preserved, not committed: ${outside.slice(0, 32).join(", ")}${outside.length > 32 ? ` and ${outside.length - 32} more` : ""}`;
     const step = this.failedStep(live, "write-scope", "check", detail);
-    const detachedChild = Boolean(
-      live.delivery &&
-        cwd !== this.store.cwd &&
-        cwd !== live.delivery.view?.worktreeRoot,
-    );
-    throw new AttemptFailure(
-      `${detail}. ${outsideScopeGuidance(detachedChild)}`,
-      [step.id],
-    );
+    throw new AttemptFailure(detail, [step.id]);
   }
 
   async commit(
@@ -1518,7 +1442,7 @@ export class WorkflowRunner {
 
   /** Native facts from this round, not worker prose or status previews. Private
    * records stay private; only redacted, explicitly bounded failure-first excerpts
-   * cross into diagnosis/repair prompts within the remaining prompt budget. */
+   * cross into repair prompts within the remaining prompt budget. */
   evidence(
     live: Live,
     steps: WorkflowStep[],
@@ -1623,72 +1547,13 @@ export class WorkflowRunner {
     return `${prefix}${safeEv}${safeSuffix}`;
   }
 
-  assignment(
-    task: WorkflowTask,
-    completed: string[],
-    isolated = false,
-    evidenceBrief = "",
-  ): string {
-    return `Implement ${task.id}: ${task.title}. Setup and baseline are complete. Preserve existing work and all fixed acceptance inputs.
-Predecessor assignments already applied here: ${completed.join(", ") || "none"}.${isolated ? " This is a detached snapshot: other assignments may not be present yet; do not run whole-repository test suites." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
-${task.instructions}
-Write only these exact files: ${task.writes.join(", ")} (a declared directory includes its contents)
-The owner runs the fixed tests and repository checks. Use focused local checks only if useful; don't duplicate the owner's gates.`;
-  }
-
-  /** Focused continuation prompt for an assignment whose prior attempt reported
-   * partial progress or completed a precondition repair. Closing this closes the task. */
-  assignmentContinuation(
-    live: Live,
-    task: WorkflowTask,
-    completed: string[],
-    isolated: boolean,
-    handoff: AssignmentContinuation,
-    allowed: readonly string[],
-    evidenceBrief = "",
-  ): string {
-    const lead = handoff.afterPrecondition
-      ? `A precondition repair completed for assignment ${task.id} (${task.title}). That repair resolved: ${handoff.reason}. Inspect existing files in this checkout and finish ONLY the remaining obligations of assignment ${task.id}; do not redo completed work.`
-      : `Continue assignment ${task.id} (${task.title}) directly from its preserved partial progress. Previous worker summary of completed work and remaining items:\n${handoff.summary}\nInspect actual existing files first, preserve completed outputs, finish the remaining obligations of this assignment, run focused checks, and report completed once done.`;
-    const base = `${lead}\nOriginal assignment instructions:\n${task.instructions}${evidenceBrief ? `\n${evidenceBrief}` : ""}\nPredecessor assignments already applied: ${completed.join(", ") || "none"}.${isolated ? " Detached assignment snapshot: judge only this assignment's obligations." : ""}\nWrite only: ${allowed.join(", ")}`;
-    const reserve = Buffer.byteLength(IMPLEMENTATION_REPORT) + 64;
-    const priorSteps = handoff.priorSteps
-      .map((id) => this.store.findStep(live.run, id))
-      .filter((s): s is WorkflowStep => !!s);
-    if (!priorSteps.length)
-      return this.boundedPrompt(base, "", "", PROMPT_BYTES - reserve);
-    const evPrefix = "\nPrior attempt evidence:\n";
-    const budget = this.evidenceBudget(
-      Buffer.byteLength(base) + Buffer.byteLength(evPrefix),
-      reserve,
-      8192,
-    );
-    const ev = budget > 0 ? this.evidence(live, priorSteps, false, budget) : "";
-    return this.boundedPrompt(
-      base,
-      ev ? `${evPrefix}${ev}` : "",
-      "",
-      PROMPT_BYTES - reserve,
-    );
-  }
-
-  async releaseEngineer(live: Live) {
-    const engineer = live.routing.engineer;
-    if (!engineer) return;
-    delete live.routing.engineer;
-    await engineer.close();
-  }
-
   async implementation(
     live: Live,
     cwd: string,
     id: string,
     prompt: string,
     version: ChoiceVersion,
-    kind: WorkflowStep["kind"] = "implementation",
-    stepLabel?: string,
-    onStep?: (step: WorkflowStep) => void,
-    writeFiles?: string[],
+    writes?: string[],
   ): Promise<WorkflowStep> {
     const fullPrompt = this.boundedPrompt(
       prompt,
@@ -1704,42 +1569,19 @@ The owner runs the fixed tests and repository checks. Use focused local checks o
       false,
       version,
       undefined,
-      kind,
-      stepLabel,
+      "implementation",
       undefined,
-      onStep,
-      writeFiles,
+      async () => null,
+      { prompt: fullPrompt, protected: [], writes },
     );
     this.attemptResult(live, result, step);
-    if (writeFiles) live.routing.draftCases = report?.cases;
-    if (report?.status !== "completed") {
-      step.status = report?.status ?? "failed";
-      step.text = diagnosticText(
+    if (report?.status !== "completed")
+      throw new AttemptFailure(
         report
           ? `Assignment ${report.status}: ${report.summary}`
-          : "Assignment did not return a complete structured completion report; native exit zero is not task completion.",
-        1024,
-        this.store.secrets(),
-      );
-      this.store.save(live);
-      if (kind === "quality") return step;
-      const canonicalId = id.replace(/^(?:repair|continue-.*)-\d+$/u, "repair");
-      const displayId = stepLabel ?? id;
-      if (report?.status === "partial" && report.summary.trim()) {
-        throw new PartialAssignment(
-          step.id,
-          report.summary,
-          `assignment:${canonicalId}:partial`,
-        );
-      }
-      const Failure =
-        report?.status === "blocked" ? IncompleteAssignment : AttemptFailure;
-      throw new Failure(
-        `${displayId}: ${step.text}`,
+          : "Missing structured completion report",
         [step.id],
-        `assignment:${canonicalId}:${report?.status ?? "invalid-report"}`,
       );
-    }
     step.text = diagnosticText(report.summary, 1024, this.store.secrets());
     step.truncated ||=
       Buffer.byteLength(report.summary) > Buffer.byteLength(step.text);

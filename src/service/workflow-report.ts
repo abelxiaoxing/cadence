@@ -16,69 +16,75 @@ const TRANSCRIPT_LIMIT =
   "Transcript bound reached: later worker activity was not retained here. The worker continued; its outcome and final result are recorded separately.";
 
 /** A task report is separate from native worker closure and from verification.
- * Accept one complete JSON object (optionally fenced), never infer completion
+ * Accept one complete JSON object, never infer completion
  * from prose, a partial reply, or a zero process exit. */
 export function implementationReport(
   reply: string,
   secrets: readonly string[] = [],
 ): {
-  status: "completed" | "partial" | "blocked";
+  status: "completed" | "blocked" | "baseline";
   summary: string;
-  cases?: { name: string; red?: string }[];
+  tests?: string[];
 } | null {
   try {
-    const body = reply
-      .trim()
-      .replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/u, "$1");
-    const raw = parseWireJson(body, 16384);
-    const o = closed(raw, [
-      "status",
-      "summary",
-      ...(Object.hasOwn((raw ?? {}) as object, "cases") ? ["cases"] : []),
-    ]);
-    if (
-      o.status !== "completed" &&
-      o.status !== "partial" &&
-      o.status !== "blocked"
-    )
-      return null;
-    if (typeof o.summary !== "string" || !o.summary.trim()) return null;
-    const cases =
-      o.cases === undefined
-        ? []
-        : list(o.cases, 32, (entry) => {
-            const row = closed(entry, [
-              "name",
-              ...(Object.hasOwn(entry ?? {}, "red") ? ["red"] : []),
-            ]);
-            const clean = (value: unknown) => {
-              const raw = text(value, 512, true);
-              if (raw !== sanitizeText(raw, secrets))
-                throw new Error("Protected test identifier");
-              return raw;
-            };
-            return {
-              name: clean(row.name),
-              ...(row.red === undefined ? {} : { red: clean(row.red) }),
-            };
-          });
-    // Decode structure before sanitizing field values: display regexes must
-    // never eat JSON delimiters, and escaped literals need decoding first.
-    const summary = sanitizeText(o.summary, secrets);
-    return summary.trim()
-      ? { status: o.status, summary, ...(cases.length ? { cases } : {}) }
-      : null;
+    return decodeAssignmentReport(parseWireJson(reply, 16384), secrets);
   } catch {
     return null;
   }
 }
+
+/** Use the same projection for Pi tool results, owner checkpoints and retained
+ * submissions. A completion cannot select or replace the owner's frozen tests. */
+export function decodeAssignmentReport(
+  raw: unknown,
+  secrets: readonly string[] = [],
+) {
+  let fields: Record<string, unknown>;
+  try {
+    fields = closed(raw, [
+      "status",
+      "summary",
+      ...(Object.hasOwn(raw ?? {}, "tests") ? ["tests"] : []),
+    ]);
+  } catch {
+    throw new Error(
+      "Invalid assignment report: provide status, summary and optional tests only",
+    );
+  }
+  const { status } = fields;
+  if (status !== "baseline" && status !== "completed" && status !== "blocked")
+    throw new Error("status: use baseline, completed or blocked");
+  let summary: string;
+  try {
+    summary = text(
+      sanitizeText(text(fields.summary, 8192, true), secrets),
+      8192,
+      true,
+    );
+  } catch {
+    throw new Error("summary: provide non-empty text of at most 8192 bytes");
+  }
+  let tests: string[] = [];
+  if (fields.tests !== undefined) {
+    try {
+      tests = list(fields.tests, 32, (entry) => text(entry, 1024, true));
+    } catch {
+      throw new Error(
+        "tests: list at most 32 non-empty test paths of at most 1024 bytes each",
+      );
+    }
+  }
+  if (status !== "baseline") return { status, summary } as const;
+  if (!tests.length || new Set(tests).size !== tests.length)
+    throw new Error("tests: list each changed test file once for baseline");
+  if (tests.some((path) => sanitizeText(path, secrets) !== path))
+    throw new Error("tests: cannot include protected text");
+  return { status, summary, tests } as const;
+}
+
 /** The tools through which a worker submits a structured result; its final
  * prose then carries none. One is active per worker; the latest call wins. */
-export const SUBMISSION_TOOLS = [
-  "cadence_report",
-  "cadence_route",
-  "cadence_recovery",
-] as const;
+export const SUBMISSION_TOOLS = ["cadence_report", "cadence_route"] as const;
 /** The retained result wraps the tool's serialized submission in a JSON
  * envelope: escaping quotes and backslashes can double its bytes, and the
  * largest submission is the route plan's 64KiB. The consumers re-bound the

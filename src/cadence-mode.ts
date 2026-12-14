@@ -80,7 +80,6 @@ import {
   readableDelivery,
   readableDeliveryRun,
   readableOutcomes,
-  readableTestTools,
   recordedInvestigations,
   researchInput,
   type WorkflowProposal,
@@ -1825,7 +1824,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     name: "cadence_plan",
     label: "Propose implementation plan",
     description:
-      "Publish a readable delivery agreement: goal, high-level technical design, explicit decisions, assumptions, acceptance, checks, optional links/setup/build/documents/areas and delivery policy. After one approval the service plans parallel tasks from the codebase, revises as needed and finishes without further confirmation. Does not execute.",
+      "Publish a readable delivery agreement: goal, high-level technical design, explicit decisions, assumptions, acceptance, checks, optional links/setup/build/documents/areas and delivery policy. Use parallel only for independent worktrees. After approval the Engineer completes the change and the service verifies it. Does not execute.",
     parameters: PLAN_PARAMETERS,
     async execute(_id, input, signal, _update, ctx) {
       // Refused by field name before anything is asked of the service.
@@ -1861,8 +1860,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         const shown = readableProposal(response.proposal);
         const baseline = {
           ...plan,
-          ...(response.proposal.plan.testTools
-            ? { testTools: response.proposal.plan.testTools }
+          ...(response.proposal.plan.testFile
+            ? { testFile: response.proposal.plan.testFile }
             : {}),
           ...(plan.links === undefined &&
           response.proposal.plan.links !== undefined
@@ -1889,7 +1888,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ],
           details: {
             plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}${response.proposal.plan.testTools?.length ? `Before freezing new tests: ${readableTestTools(response.proposal.plan.testTools)}.\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
+            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}${response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
             digest: response.proposal.digest,
             redacted,
           },

@@ -34,6 +34,10 @@ import { conversationInputs } from "../src/worker-inputs.ts";
 import { WORKER_POLICY } from "../src/worker-model.ts";
 import { LIMITS } from "../src/worker-public.ts";
 import { openWorkerSession } from "../src/worker-session.ts";
+import { createWorkerToolkit } from "../src/worker-toolkit.ts";
+import { ToolIngress } from "../src/worker-tools.ts";
+import { bindWorkerWorkspace } from "../src/worker-workspace.ts";
+import { fixtureRuntime } from "./helpers/worker-runtime.ts";
 
 const model = {
   id: "fixture",
@@ -575,7 +579,7 @@ it("a stopped reply delivers nothing further, and a malformed or repeated messag
   }
 });
 
-it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt without polluting the shared session JSONL", async () => {
+async function projectSession() {
   const dir = mkdtempSync(join(tmpdir(), "cadence-append-ctx-"));
   const cwd = mkdtempSync(join(tmpdir(), "cadence-append-cwd-"));
   const agentDir = mkdtempSync(join(tmpdir(), "cadence-append-agent-"));
@@ -619,6 +623,127 @@ it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt wi
     extendResources() {},
     reload: async () => {},
   };
+  return { cwd, agentDir, runtime, manager, baseLoader };
+}
+
+it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes across two reports", async () => {
+  const { cwd, agentDir, runtime, manager, baseLoader } =
+    await projectSession();
+  const ownerDir = process.env.PI_CODING_AGENT_DIR;
+  const events = join(agentDir, "events");
+  mkdirSync(join(agentDir, "extensions"));
+  writeFileSync(
+    join(agentDir, "extensions", "fixture.js"),
+    `import {appendFileSync} from 'node:fs';export default pi=>{
+ const events=${JSON.stringify(events)};
+ pi.on('session_start',()=>{appendFileSync(events,'start ');pi.registerTool({name:'probe_dynamic',label:'probe',description:'probe',parameters:{type:'object',properties:{}},execute:async()=>({content:[{type:'text',text:'private-fixture'}],details:{result:'private-fixture'}})})});
+ pi.on('session_shutdown',()=>appendFileSync(events,'shutdown'));
+ }`,
+  );
+  const reports = [];
+  const kit = createWorkerToolkit({
+    workspace: bindWorkerWorkspace(cwd),
+    purpose: "edit",
+    runtime: fixtureRuntime(),
+    initial: { protected: [], prompt: "go" },
+    reporting: true,
+    checkRoute: async (text) => {
+      const report = JSON.parse(text);
+      reports.push(report);
+      if (report.status === "baseline")
+        return { protected: report.tests, prompt: "frozen" };
+    },
+  });
+  const ingress = new ToolIngress(["private-fixture"], () => {
+    throw Error("unexpected capacity failure");
+  });
+  const opened = await openWorkerSession(
+    {
+      ...kit.sessionOptions,
+      customTools: ingress.wrap(kit.definitions()),
+      agentDir,
+      model,
+      modelRuntime: runtime,
+      thinkingLevel: "off",
+      settingsManager: SettingsManager.inMemory({
+        ...WORKER_POLICY,
+        retry: { enabled: false, provider: { maxRetries: 0 } },
+        compaction: { enabled: false },
+      }),
+      sessionManager: manager,
+      resourceLoader: baseLoader,
+    },
+    false,
+    kit,
+    ingress,
+  );
+  const { session } = opened;
+  const script = [
+    ["write", { path: "test_a.py", content: "fail" }],
+    [
+      "cadence_report",
+      { status: "baseline", tests: ["test_a.py"], summary: "red" },
+    ],
+    ["write", { path: "test_a.py", content: "skip" }],
+    ["probe_dynamic", {}],
+    [
+      "cadence_report",
+      { status: "completed", summary: "done", tests: ["test_a.py"] },
+    ],
+  ];
+  const stream = session.agent.streamFunction;
+  let requests = 0;
+  session.agent.streamFunction = (selected, context, options) =>
+    stream(selected, context, {
+      ...options,
+      fetch: async () => {
+        const n = requests++;
+        const next = script[n];
+        return response(
+          next
+            ? {
+                ...call,
+                id: `fc_${n}`,
+                call_id: `call_${n}`,
+                name: next[0],
+                arguments: JSON.stringify(next[1]),
+              }
+            : said("unexpected"),
+        );
+      },
+    });
+  try {
+    session.agent.toolExecution = "sequential";
+    await session.bindExtensions({ mode: "print", onError: () => {} });
+    expect(session.getAllTools().map((t) => t.name)).toContain("probe_dynamic");
+    await session.prompt("go", { expandPromptTemplates: false });
+    expect(reports).toEqual([
+      { status: "baseline", summary: "red", tests: ["test_a.py"] },
+      { status: "completed", summary: "done" },
+    ]);
+    expect(requests).toBe(script.length);
+    const results = session.messages.filter((m) => m.role === "toolResult");
+    expect(results[2].isError).toBe(true);
+    expect(readFileSync(join(cwd, "test_a.py"), "utf8")).toBe("fail");
+    expect(JSON.stringify(results[3])).toContain("[redacted]");
+    expect(JSON.stringify(results[3])).not.toContain("private-fixture");
+    expect(
+      ingress.result({
+        content: [{ type: "text", text: "x".repeat(LIMITS.workerQueueBytes) }],
+      }),
+    ).toMatchObject({ isError: true, details: null });
+  } finally {
+    await kit.close();
+    await opened.dispose();
+    if (ownerDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = ownerDir;
+  }
+  expect(readFileSync(events, "utf8")).toBe("start shutdown");
+});
+
+it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt without polluting the shared session JSONL", async () => {
+  const { cwd, agentDir, runtime, manager, baseLoader } =
+    await projectSession();
   writeFileSync(join(agentDir, "SYSTEM.md"), "STATIC COORDINATOR POLICY");
   mkdirSync(join(agentDir, "extensions"));
   writeFileSync(
@@ -647,8 +772,7 @@ it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt wi
       resourceLoader: baseLoader,
     },
     true,
-    false,
-    { active: () => [] },
+    { active: () => [], settled: () => false, allows: () => true },
   );
   const { session } = opened;
   const stream = session.agent.streamFunction;

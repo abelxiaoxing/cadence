@@ -5,18 +5,18 @@
 ### Test-based delivery
 
 The generated owner fixture exercises scoped approval and model binding through real SDK workers.
-The acceptance suite covers exact named results, protected inputs and mismatched receipts.
-Delivery and landing fixtures run real checks in Git worktrees against cleanup edits, integrated behavior, moving targets, user edits and grouped member receipts.
+The acceptance suite covers owner-observed red and green commands, protected inputs and mismatched receipts.
+Delivery and landing fixtures run real checks in Git worktrees against frozen inputs, integrated behavior, moving targets, user edits and grouped member receipts.
 
 Anchors: `test/service-workflow-context.test.ts`, `test/workflow-test-acceptance.test.ts`, `test/workflow-test-delivery.test.ts`, `test/workflow-test-landing.test.ts`
 
 ### Outcome coverage, landing and retained records
 
-Use fast obligation regressions to exercise absent outcomes, substituted gate receipts and existing-test reuse.
+Use the fast Engineer and delivery regressions for session lifetime, bounded corrections, changed inputs and substituted receipts.
 Delivery-runtime and merge-queue fixtures own moving-branch and exact candidate assertions.
 Use the contract and admission suites for the separation of saved records from executable agreements.
 
-Anchors: `test/workflow-obligations.test.ts`, `test/workflow-delivery-runtime.test.ts`, `test/workflow-runtime.test.ts`, `test/workflow-planning.test.ts`, `test/workflow-links.test.ts`, `test/merge-queue-delivery.test.ts`
+Anchors: `test/engineer-session.test.ts`, `test/workflow-delivery.test.ts`, `test/workflow-assignments.test.ts`, `test/workflow-delivery-runtime.test.ts`, `test/workflow-runtime.test.ts`, `test/workflow-planning.test.ts`, `test/workflow-links.test.ts`, `test/merge-queue-delivery.test.ts`
 
 ### Gateway, owner lifetimes, self-heal and maintenance
 

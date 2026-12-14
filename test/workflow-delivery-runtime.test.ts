@@ -27,7 +27,7 @@ import type {
   Taken,
 } from "../src/service/workflows/types.ts";
 import type { WorkerRuntime } from "../src/worker-model.ts";
-import { plan, sampleTasks } from "./helpers/workflow-plan.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
 const BRANCH = "refs/heads/main";
@@ -131,7 +131,9 @@ vi.mock("../src/service/workflow-git.ts", async (original) => ({
   workingSnapshot: async (cwd: string, scope: string[]) => ({
     git: true,
     paths: new Map(
-      scope.map((p) => [p, seam.trees.get(cwd)!.files.get(p) ?? null]),
+      [...new Set([...scope, ...seam.trees.get(cwd)!.files.keys()])].map(
+        (p) => [p, seam.trees.get(cwd)!.files.get(p) ?? null],
+      ),
     ),
   }),
   committedPaths: async (_cwd: string, _from: string, to: string) =>
@@ -175,7 +177,6 @@ function latch() {
 function fixture(
   mode = "pass",
   shared?: {
-    diagnoseAtFloor?: boolean;
     gate?: CheckoutGate;
     queue?: MergeQueue<Offer, Taken>;
     landings?: LandingLog<Landed>;
@@ -211,7 +212,6 @@ function fixture(
     "controlled",
   );
   const definition = plan();
-  const tasks = sampleTasks().slice(0, 1);
   definition.documents = ["knowledge.md"];
   if (mode === "baseline-scope")
     definition.baselineChecks = [{ name: "baseline", command: "verify" }];
@@ -294,14 +294,12 @@ function fixture(
     notes: [] as string[],
     delivery,
     ...livePhases({
-      knowledge: { wrote: false },
       landing: { landed: 0 },
     }),
   } as unknown as Live;
   let serial = 2,
     implementations = 0,
-    candidateChecks = 0,
-    reconciles = 0;
+    candidateChecks = 0;
   const prompts: string[] = [];
   const oid = () => (serial++).toString(16).padStart(40, "0");
   const ok = {
@@ -357,22 +355,10 @@ function fixture(
   });
   const { workflows: engine, store, runner, merge, lander } = stack;
   definition.acceptanceKind = "command";
-  engine.planner.planRoute = async () => {
-    live.routing.planned = {
-      tasks,
-      documents: [],
-      supportingReads: [],
-      required: [null, tasks[0].id].map((task) => ({
-        task,
-        check: definition.checks[0].name,
-        inputs: [],
-        expectation: "controlled output",
-      })),
-    };
-  };
+
   let rounds = 0;
-  const verify = engine.verifier.verificationRound.bind(engine.verifier);
-  engine.verifier.verificationRound = async (...args) => {
+  const verify = engine.verifier.finalize.bind(engine.verifier);
+  engine.verifier.finalize = async (...args) => {
     await verify(...args);
     rounds++;
     if (
@@ -407,9 +393,7 @@ function fixture(
       // Nothing is ever checked in the user's checkout.
       expect(cwd).not.toBe(root);
       if (!d.candidate) {
-        const fail =
-          mode === "baseline-scope" ||
-          (mode === "partial" && implementations > 0 && implementations <= 3);
+        const fail = mode === "baseline-scope";
         return {
           ...ok,
           outcome: fail ? "failed" : "completed",
@@ -546,137 +530,37 @@ function fixture(
     _roots,
     kind,
     _label,
-    _checkRoute,
-    onStep,
+    checkpoint,
   ) => {
     expect(cwd).toBe(d.worktreeRoot);
+    expect(readonly).toBe(false);
     prompts.push(prompt);
-    const step = runner.step(
-      live,
-      name,
-      kind ?? "implementation",
-      randomUUID(),
-    );
-    onStep?.(step);
+    const step = runner.step(live, name, kind, randomUUID());
     step.timing!.startedAt = Date.now();
-    let text = "",
-      report: {
-        status: "completed" | "partial" | "blocked";
-        summary: string;
-      } | null = null;
-    if (kind === "diagnosis") {
-      events.push("diagnosis");
-      const failed = [...run.steps]
-        .reverse()
-        .find((s) =>
-          ["failed", "rejected", "partial", "blocked"].includes(s.status),
-        )!;
-      // conflict-stray's first diagnosis answers a failed repair worker, not
-      // the merge itself; it brings the test the reconciliation needs.
-      const strayFix =
-        mode === "conflict-stray" && prompt.includes("Assignment blocked");
-      text = JSON.stringify({
-        action: mode === "conflict-stuck" ? "blocked" : "continue",
-        ...(mode === "conflict-stuck" ? { blocker: "tool" } : {}),
-        ...(mode === "conflict-replan" ||
-        mode === "conflict-paths" ||
-        (shared?.diagnoseAtFloor &&
-          prompt.includes("Least level for this decision: replan"))
-          ? { level: "replan" }
-          : {}),
-        cause: "controlled observed failure",
-        ...(mode === "baseline-scope"
-          ? { scope: ["test/fixture.ts"] }
-          : strayFix
-            ? { scope: ["test/stray.ts"] }
-            : {}),
-        evidence: [failed.id],
-        strategy: `Continue from preserved evidence, revision ${(run.revision ?? 0) + 1}`,
-        work:
-          mode === "partial" ||
-          mode === "conflict-stuck" ||
-          mode === "conflict-paths"
-            ? []
-            : [
-                {
-                  title: "Fix remaining behavior",
-                  instructions: "Use preserved output",
-                  writes: [
-                    failed.kind === "knowledge"
-                      ? "knowledge.md"
-                      : mode === "baseline-scope"
-                        ? "test/fixture.ts"
-                        : strayFix
-                          ? "test/stray.ts"
-                          : "a.txt",
-                  ],
-                },
-              ],
-      });
-    } else if (kind === "knowledge") {
-      events.push("knowledge");
-      if (
-        mode !== "zero-edit-learn" &&
-        mode !== "tiers" &&
-        mode !== "zero-change"
-      ) {
-        put(cwd, "knowledge.md", "Verified project fact with evidence");
-        live.knowledge.wrote = true;
+    const report = {
+      status: "completed" as const,
+      summary: "Implementation completed",
+    };
+    for (;;) {
+      if (seam.marked.size && name.startsWith("repair-")) {
+        events.push("reconcile");
+        if (mode === "conflict") seam.marked.clear();
+        put(cwd, "a.txt", "what both sides changed");
+      } else {
+        events.push("implementation");
+        implementations++;
+        if (mode !== "zero-change")
+          put(cwd, "a.txt", `outputs through attempt ${implementations}`);
+        if (!["code-only", "tiers", "zero-change"].includes(mode))
+          put(cwd, "knowledge.md", "Verified project fact with evidence");
       }
-      report = { status: "completed", summary: "Curated knowledge" };
-    } else if (readonly) {
-      throw new Error("unexpected readonly worker");
-    } else if (kind === "quality") {
-      events.push("quality");
-      report = { status: "completed", summary: "No edits" };
-    } else if (
-      mode === "conflict-stray" &&
-      name.startsWith("repair-") &&
-      prompt.includes("Write only: test/stray.ts")
-    ) {
-      events.push("stray-fix");
-      put(cwd, "test/stray.ts", "the reconciled test");
-      report = { status: "completed", summary: "Updated the test" };
-    } else if (seam.marked.size && name.startsWith("repair-")) {
-      events.push("reconcile");
-      // Only the worker that is told what both sides did takes the marks out.
-      if (mode === "conflict" || reconciles++ > 0) seam.marked.clear();
-      put(cwd, "a.txt", "what both sides changed");
-      report =
-        mode === "conflict-stray" && reconciles === 1
-          ? { status: "blocked", summary: "Shell tool unavailable" }
-          : { status: "completed", summary: "Reconciled both versions" };
-    } else if (mode === "baseline-scope" && name.startsWith("repair-")) {
-      events.push("baseline-repair");
-      put(cwd, "test/fixture.ts", "environment-independent fixture");
-      report = {
-        status: "completed",
-        summary: "Preserved the assertion, fixed its fixture",
-      };
-    } else {
-      events.push("implementation");
-      implementations++;
-      // A zero-change delivery writes nothing at all.
-      if (mode !== "zero-change") {
-        if (implementations > 1 && !mode.startsWith("conflict"))
-          expect(seam.trees.get(cwd)!.files.get("a.txt")).toContain("partial");
-        put(cwd, "a.txt", `partial outputs through attempt ${implementations}`);
-      }
-      report = {
-        status:
-          mode === "partial" && implementations <= 3 ? "blocked" : "completed",
-        summary: "Partial outputs retained, next work identified",
-      };
+      const response = await checkpoint!(JSON.stringify(report), []);
+      if (!response) break;
+      if (typeof response === "string") throw Error(response);
+      prompts.push(response.prompt);
     }
-    if (report) text = JSON.stringify(report);
-    const result = { ...ok, text };
-    runner.finishStep(
-      live,
-      step,
-      result,
-      undefined,
-      readonly ? undefined : report,
-    );
+    const result = { ...ok, text: JSON.stringify(report) };
+    runner.finishStep(live, step, result, undefined, report);
     return { result, step, report };
   };
   return {
@@ -706,20 +590,15 @@ function fixture(
   };
 }
 
-it("the single-commit flow runs C0 behavior checks before learn(), seals C1 when knowledge changes, writes private reports only, and moves the branch to the exact accepted OID", async () => {
+it("one Engineer reviews and documents before the only verification, landing the exact observed commit", async () => {
   const f = fixture();
   await f.execute();
   expect(f.workspaces).toEqual([f.d.worktreeRoot]);
   expect(f.d.taskBranch).toContain(f.run.id);
-  // C0 is checked before knowledge curation.
-  const firstCheck = f.events.findIndex((e) => e.startsWith("check:"));
-  const knowledgeIdx = f.events.indexOf("knowledge");
-  expect(firstCheck).toBeGreaterThan(-1);
-  expect(firstCheck).toBeLessThan(knowledgeIdx);
-  // Knowledge edited knowledge.md -> seals C1 and re-runs checks before landing.
-  expect(f.counts().candidateChecks).toBe(2);
-  expect(f.events.filter((e) => e === "quality")).toHaveLength(1);
-  // The landing is the last thing but the cleanup: nothing is checked after it.
+  expect(f.counts().candidateChecks).toBe(1);
+  expect(
+    f.run.steps.filter((s) => s.model || s.childRunId).map((s) => s.kind),
+  ).toEqual(["implementation"]);
   expect(f.events.slice(-2)).toEqual(["land:ff", "cleanup"]);
   expect(f.d.acceptance?.candidate).toBe(f.run.mergedCommit);
   expect(seam.refs.get(BRANCH)).toBe(f.run.mergedCommit);
@@ -757,8 +636,8 @@ it("the single-commit flow runs C0 behavior checks before learn(), seals C1 when
   });
 });
 
-it("zero-edit shell-free learn() reuses exact C0 check evidence without re-running checks or creating a second delivery OID", async () => {
-  const f = fixture("zero-edit-learn");
+it("Finalize reuses an unchanged observation without a second execution", async () => {
+  const f = fixture("code-only");
   await f.execute();
   // The unchanged candidate reuses the behavior checks.
   expect(f.counts().candidateChecks).toBe(1);
@@ -779,23 +658,6 @@ it("every declared check runs on the candidate, fast before heavy, and none in t
   expect(f.d.integration.status).toBe("applied");
   expect(f.d.cleanup.status).toBe("removed");
 });
-
-it.each([false, true])(
-  "reuses only an unchanged accepted verification in its original revision (revised=%s)",
-  async (revised) => {
-    const f = fixture();
-    const verify = f.engine.verifier.verifyAndRepair.bind(f.engine.verifier);
-    f.engine.verifier.verifyAndRepair = async (...args) => {
-      await verify(...args);
-      const exact = f.run.verification;
-      if (revised) f.run.revision = (f.run.revision ?? 0) + 1;
-      await verify(...args);
-      expect(f.run.verification === exact).toBe(!revised);
-    };
-    await f.execute();
-    expect(f.counts().candidateChecks).toBe(revised ? 3 : 2);
-  },
-);
 
 it("isolated implementations overlap and optimistic verification runs while holding neither the checkout nor a landing turn", async () => {
   const first = fixture();
@@ -1000,12 +862,12 @@ it("lines Git cannot merge go to a worker without a diagnosis; what it reconcile
   expect(f.events).not.toContain("discard");
   // The worker is told which files, what each side is, and what the branch gained.
   const brief = f.prompts.find((p) =>
-    p.startsWith("Reconcile merge conflicts"),
+    p.includes("could not merge these files"),
   );
   expect(brief).toContain("could not merge these files: a.txt");
   expect(brief).toContain("what BOTH sides changed it to do");
   expect(brief).toContain("abc1234 what the branch gained");
-  expect(brief).toContain("Write only: a.txt");
+  expect(brief).toContain("Edit only these files");
   // Recorded as a plan revision of its own, at the least level.
   expect(f.run.revision).toBe(1);
   expect(f.run.steps.some((s) => s.id.startsWith("merge-conflicts-"))).toBe(
@@ -1019,84 +881,6 @@ it("lines Git cannot merge go to a worker without a diagnosis; what it reconcile
     before: "f".repeat(40),
     after: f.run.mergedCommit,
   });
-});
-
-it("a marked line left behind is not a reconciled file: recovery is asked, and its repair works on the same merge", async () => {
-  const f = fixture("conflict-left");
-  await f.execute();
-  expect(f.events.filter((e) => e === "reconcile")).toHaveLength(2);
-  expect(f.events.filter((e) => e === "diagnosis")).toHaveLength(1);
-  // Nothing was staged while a marked line was still there.
-  expect(f.events.indexOf("stage")).toBeGreaterThan(
-    f.events.lastIndexOf("reconcile"),
-  );
-  expect(f.events).not.toContain("discard");
-  const diagnosis = f.prompts.find((p) => p.includes("Stage failure:"));
-  expect(diagnosis).toContain(
-    "Lines Git marked as conflicting are still in: a.txt.",
-  );
-  // Whoever decides is told what each level does to the unfinished merge.
-  expect(diagnosis).toContain('Level "replan" gives this merge up');
-  expect(f.d.integration.status).toBe("applied");
-});
-
-it("a replan gives the unfinished merge up and does the work again on the branch's head", async () => {
-  const f = fixture("conflict-replan");
-  await f.execute();
-  const at = (event: string) => f.events.lastIndexOf(event);
-  // The merge was discarded before the replanned work started.
-  expect(at("diagnosis")).toBeLessThan(at("discard"));
-  expect(at("discard")).toBeLessThan(at("implementation"));
-  expect(f.events).not.toContain("stage");
-  expect(f.live.landing.merging).toBeUndefined();
-  expect(f.live.notes.join("\n")).toContain(
-    "was not reconciled; the work was done again on the branch's head",
-  );
-  expect(seam.trees.get(f.d.worktreeRoot)!.parent).toBe("f".repeat(40));
-  expect(f.d.integration.status).toBe("applied");
-});
-
-it("the diagnosis is told the unfinished merge's levels and open paths even when the failure is not about it, and a scope-only promotion keeps the merge", async () => {
-  const f = fixture("conflict-stray");
-  await f.execute();
-  // The first diagnosis answers a failed repair worker, whose failure says
-  // nothing about the merge...
-  const diagnosis = f.prompts.find((p) =>
-    p.includes("Stage failure: repair-1: Assignment blocked"),
-  )!;
-  const failureLine = diagnosis
-    .split("\n")
-    .find((l) => l.startsWith("Stage failure:"))!;
-  expect(failureLine).not.toContain("gives this merge up");
-  // ...yet the prompt carries the merge levels and the open conflict paths.
-  expect(diagnosis).toContain("unresolved conflict paths a.txt");
-  expect(diagnosis).toContain('Level "repair" reconciles those paths in place');
-  expect(diagnosis).toContain('Level "replan" gives this merge up');
-  // The scope-only auto-promoted repair (new scope, no new level) did not
-  // give the merge up: no discard, and the merge was reconciled in place.
-  expect(f.events).not.toContain("discard");
-  expect(f.events).toContain("stray-fix");
-  expect(f.events.indexOf("stray-fix")).toBeLessThan(
-    f.events.lastIndexOf("stage"),
-  );
-  expect(f.live.landing.merging).toBeUndefined();
-  expect(f.d.integration.status).toBe("applied");
-});
-
-it("a workless replan keeps the unfinished merge: the handed paths are staged as the branch's version, not given up", async () => {
-  const f = fixture("conflict-paths");
-  await f.execute();
-  // The diagnosis was told the open paths and what each level does.
-  const diagnosis = f.prompts.find((p) => p.includes("Stage failure:"))!;
-  expect(diagnosis).toContain("unresolved conflict paths a.txt");
-  expect(diagnosis).toContain('Level "replan" gives this merge up');
-  // work: [] does no new work: the merge is preserved and the handed path is
-  // staged, not discarded and redone (implementation ran exactly once).
-  expect(f.events.filter((e) => e === "implementation")).toHaveLength(1);
-  expect(f.events).not.toContain("discard");
-  expect(f.events).toContain("stage");
-  expect(f.live.landing.merging).toBeUndefined();
-  expect(f.d.integration.status).toBe("applied");
 });
 
 it("when nothing that merges can be verified, the last accepted candidate is delivered on the task branch and the run completes", async () => {
@@ -1117,7 +901,7 @@ it("when nothing that merges can be verified, the last accepted candidate is del
     status: "branch",
     after: null,
     reason: expect.stringMatching(
-      /^Completed, not merged into main: Delivery blocked \(tool\)/u,
+      /^Completed, not merged into main: .*failed|^Completed, not merged into main: .*unchanged|^Completed, not merged into main: No source change/iu,
     ),
   });
   expect(f.d.integration.reason).toContain(
@@ -1129,7 +913,7 @@ it("when nothing that merges can be verified, the last accepted candidate is del
 });
 
 it("landing with build residue reports retention without recording a Git removal that never ran", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   f.live.delivered.add("restored-before-sealing.txt");
   seam.residue = ["dist/output"];
   try {
@@ -1150,7 +934,7 @@ it("landing with build residue reports retention without recording a Git removal
 });
 
 it("a branch nobody has checked out moves by reference alone; no checkout is touched", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   seam.holder = null;
   await f.execute();
   expect(f.events.filter((e) => e.startsWith("land"))).toEqual(["land:ref"]);
@@ -1180,12 +964,12 @@ it("a compare-and-swap that loses to another writer takes the new head in and la
 });
 
 it("uncommitted changes to other files do not stop a fast-forward; changes to the same files are carried over, with a worker asked in between where text has to be reconciled", async () => {
-  const other = fixture("zero-edit-learn");
+  const other = fixture("code-only");
   seam.trees.get(other.root)!.dirty.add("notes.txt");
   await other.execute();
   expect(other.d.integration.status).toBe("applied");
 
-  const same = fixture("zero-edit-learn");
+  const same = fixture("code-only");
   seam.trees.get(same.root)!.dirty.add("a.txt");
   const attempts: [string[], string | undefined][] = [];
   const during: unknown[] = [];
@@ -1245,12 +1029,12 @@ it("uncommitted changes to other files do not stop a fast-forward; changes to th
 });
 
 it("a group follower whose own commit carries none of the fused files is recorded as a plain fast-forward, without the leader's fused files or backup", async () => {
-  const first = fixture("zero-edit-learn");
-  const second = fixture("zero-edit-learn", {
+  const first = fixture("code-only");
+  const second = fixture("code-only", {
     queue: first.engine.merge.queue,
     landings: first.engine.merge.landings,
   });
-  const third = fixture("zero-edit-learn", {
+  const third = fixture("code-only", {
     queue: first.engine.merge.queue,
     landings: first.engine.merge.landings,
   });
@@ -1314,9 +1098,9 @@ it("a group follower whose own commit carries none of the fused files is recorde
 });
 
 it("a delivery waiting behind another that is ready too is landed with it: one commit each, one verification, and each run's own record", async () => {
-  const first = fixture("zero-edit-learn");
+  const first = fixture("code-only");
   const queue = first.engine.merge.queue;
-  const second = fixture("zero-edit-learn", {
+  const second = fixture("code-only", {
     queue,
     landings: first.engine.merge.landings,
   });
@@ -1342,7 +1126,8 @@ it("a delivery waiting behind another that is ready too is landed with it: one c
   // last of the two once, and moved the branch once.
   expect(first.events.filter((e) => e === "replay")).toHaveLength(1);
   expect(first.events.filter((e) => e.startsWith("land"))).toEqual(["land:ff"]);
-  expect(first.counts().candidateChecks - before.first.candidateChecks).toBe(2);
+  // Both members bind the same repository gate on the same tip.
+  expect(first.counts().candidateChecks - before.first.candidateChecks).toBe(1);
   // The one that was taken along verified nothing again and moved nothing.
   expect(second.counts()).toEqual(before.second);
   expect(second.events.filter((e) => e.startsWith("land"))).toEqual([]);
@@ -1365,13 +1150,13 @@ it("a delivery waiting behind another that is ready too is landed with it: one c
 });
 
 it("a follower locked onto another runtime or model is not landed with the leader, and the first incompatible offer truncates the group", async () => {
-  const first = fixture("zero-edit-learn");
+  const first = fixture("code-only");
   const queue = first.engine.merge.queue;
-  const second = fixture("zero-edit-learn", {
+  const second = fixture("code-only", {
     queue,
     landings: first.engine.merge.landings,
   });
-  const third = fixture("zero-edit-learn", {
+  const third = fixture("code-only", {
     queue,
     landings: first.engine.merge.landings,
   });
@@ -1419,9 +1204,9 @@ it("a follower locked onto another runtime or model is not landed with the leade
 });
 
 it("a group landing whose worktree cannot move back after the branch moved keeps the leader's landed record, not the pre-group one", async () => {
-  const first = fixture("zero-edit-learn");
+  const first = fixture("code-only");
   const queue = first.engine.merge.queue;
-  const second = fixture("zero-edit-learn", {
+  const second = fixture("code-only", {
     queue,
     landings: first.engine.merge.landings,
   });
@@ -1474,7 +1259,7 @@ it("a group landing whose worktree cannot move back after the branch moved keeps
 });
 
 it("a branch that cannot take a landing just now is waited for, without holding its turn, and then landed", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   seam.busy = `${BRANCH} is being rebased in ${f.root}`;
   const pause = f.engine.lander.pause.bind(f.engine.lander);
   let turnWhileWaiting: unknown = "unset";
@@ -1492,11 +1277,11 @@ it("a branch that cannot take a landing just now is waited for, without holding 
 });
 
 it("a deleted branch is never recreated: the verified result is delivered on the task branch", async () => {
-  const f = fixture("zero-edit-learn");
-  const learn = f.engine.knowledge.learn.bind(f.engine.knowledge);
-  vi.spyOn(f.engine.knowledge, "learn").mockImplementation(
-    async (live, cwd, p, port) => {
-      await learn(live, cwd, p, port);
+  const f = fixture("code-only");
+  const finalized = f.engine.verifier.finalize.bind(f.engine.verifier);
+  vi.spyOn(f.engine.verifier, "finalize").mockImplementation(
+    async (...args) => {
+      await finalized(...args);
       seam.refs.delete(BRANCH);
     },
   );
@@ -1516,7 +1301,7 @@ it("a deleted branch is never recreated: the verified result is delivered on the
 });
 
 it("a fast-forward Git refuses is waited on with Git's own words, and tried again once the checkout lets it through", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   // Something saved after the checkout was looked at: Git refuses over it.
   seam.trees.get(f.root)!.dirty.add("blocked.txt");
   const waits: string[] = [];
@@ -1551,7 +1336,7 @@ it("a cancellation or an unknown outcome is reported as what it is, never as a d
   expect(seam.refs.get(unknown.d.taskBranch)).not.toBe(unknown.base);
 
   seam.missing = false;
-  const canceled = fixture("zero-edit-learn");
+  const canceled = fixture("code-only");
   seam.trees.get(canceled.root)!.dirty.add("a.txt");
   const integrate = canceled.engine.lander.integrate.bind(
     canceled.engine.lander,
@@ -1573,21 +1358,6 @@ it("a failed starting precondition never dispatches edits", async () => {
   expect(f.counts().implementations).toBe(0);
   expect(f.run.mergedCommit).toBeNull();
 });
-it.each(["partial", "check-repair"])(
-  "adaptive %s recovery preserves one branch, with no fixed repair quota or new approval",
-  async (mode) => {
-    const f = fixture(mode);
-    await f.execute();
-    expect(f.run.revision).toBeGreaterThanOrEqual(
-      ["partial", "check-repair"].includes(mode) ? 3 : 1,
-    );
-    expect(f.workspaces).toHaveLength(1);
-    expect(f.events.filter((e) => e.startsWith("land"))).toHaveLength(1);
-    for (const id of f.d.acceptance!.checks)
-      expect(f.run.steps.find((s) => s.id === id)?.status).toBe("completed");
-    expect(f.d.acceptance?.review).toBeUndefined();
-  },
-);
 
 it.each(["cancel"])("%s does not land or clean", async (mode) => {
   const f = fixture(mode);
@@ -1716,18 +1486,6 @@ it("crash recovery settleInterrupted marks unknown, distinguishes confirmed chec
   );
 });
 
-it("zero-edit learn() STILL reuses exact C0 check evidence when managed knowledge store (live.managed) is enabled", async () => {
-  const f = fixture("zero-edit-learn");
-  vi.spyOn(f.engine.knowledge, "storeDeliverable").mockResolvedValue(true);
-  await f.execute();
-  expect(f.live.knowledge.managed).toBe(true);
-  // Even though scope expanded with KNOWLEDGE_SCOPE in learn(), zero-edit C0
-  // reuse succeeds and the review's source identity matches the full scope.
-  expect(f.counts().candidateChecks).toBe(1);
-  expect(f.events.filter((e) => e === "seal")).toHaveLength(1);
-  expect(f.d.integration.status).toBe("applied");
-});
-
 it("boundedPrompt guarantees worker prompts stay within 32 KiB even with huge prefix, evidence and suffix", () => {
   const f = fixture();
   const prefix = `Header\n${"P".repeat(28000)}`;
@@ -1736,56 +1494,6 @@ it("boundedPrompt guarantees worker prompts stay within 32 KiB even with huge pr
   const result = f.engine.runner.boundedPrompt(prefix, evidence, suffix);
   expect(Buffer.byteLength(result)).toBeLessThanOrEqual(32768);
   expect(f.engine.runner.evidenceBudget(32000, 1000)).toBe(0);
-});
-
-it("a replay clears the C0 evidence, so it never spans the commits the branch gained", async () => {
-  const f = fixture("zero-edit-learn");
-  const candidateCwd = f.d.worktreeRoot;
-  const sealed = "2".repeat(40);
-  seam.trees.set(candidateCwd, {
-    head: sealed,
-    branch: "",
-    detached: true,
-    parent: f.base,
-    message: `Cadence: ${f.live.proposal!.plan.goal}`,
-    files: new Map([["a.txt", "mine"]]),
-    dirty: new Set(),
-  });
-  f.d.workspace = { head: sealed, state: "ready", mode: "detached" };
-  f.d.candidate = sealed;
-  seam.refs.set(`refs/cadence/runs/${f.run.id}/checkpoints/1`, sealed);
-  await f.live.delivery!.pinCheckpoint(
-    sealed,
-    "delivery",
-    async () => ({}) as never,
-  );
-  f.live.verification.c0Checks = {
-    candidate: sealed,
-    tree: "a".repeat(40),
-    source: "old-source",
-    revision: 0,
-    scope: ["a.txt"],
-    steps: [],
-    gates: [],
-    members: [],
-    required: new Map(),
-    observed: [],
-  };
-  const frontier = "9".repeat(40);
-  seam.refs.set(BRANCH, frontier);
-  const head = await f.engine.merge.candidate(
-    f.live,
-    candidateCwd,
-    f.live.proposal!,
-    ["a.txt"],
-  );
-  expect(head).not.toBe(sealed);
-  expect(f.d.candidate).toBe(head);
-  expect(f.live.delivery!.candidateBase()).toBe(frontier);
-  expect(f.live.verification.c0Checks).toBeUndefined();
-  // What the replay staged on the branch's head is committed and sealed
-  // there like any other candidate.
-  expect(f.events).toEqual(["onto", "replay", "commit", "seal"]);
 });
 
 it("a check canceled before shell admission is scheduled, not a heavy launch", async () => {
@@ -1831,67 +1539,8 @@ it("persist throws on journal write failure instead of silently mutating without
   ).toThrow("disk full");
 });
 
-it("learn() recovery repairs preserve kind 'knowledge' (shell-free isolation)", async () => {
-  const f = fixture("zero-edit-learn");
-  const kinds: string[] = [];
-  let knowledgeAttempts = 0;
-  const origWorker = f.engine.runner.worker.bind(f.engine.runner);
-  f.engine.runner.worker = async (
-    live,
-    cwd,
-    name,
-    prompt,
-    readonly,
-    version,
-    roots,
-    kind,
-    stepLabel,
-  ) => {
-    if (name.startsWith("project-knowledge") || name.startsWith("repair-")) {
-      kinds.push(`${stepLabel ?? name}:${kind}`);
-      knowledgeAttempts++;
-      if (knowledgeAttempts === 1) {
-        const step = f.engine.runner.step(
-          live,
-          stepLabel ?? name,
-          kind ?? "knowledge",
-          randomUUID(),
-        );
-        const report = { status: "blocked" as const, summary: "Need retry" };
-        const result = {
-          outcome: "completed" as const,
-          closed: true,
-          exitCode: 0,
-          signal: null,
-          durationMs: 0,
-          text: JSON.stringify(report),
-          output: "",
-          truncated: false,
-        };
-        f.engine.runner.finishStep(live, step, result, undefined, report);
-        return { result, step, report };
-      }
-    }
-    return origWorker(
-      live,
-      cwd,
-      name,
-      prompt,
-      readonly,
-      version,
-      roots,
-      kind,
-      stepLabel,
-    );
-  };
-  await f.execute();
-  const repairEntries = kinds.filter((k) => k.startsWith("repair-"));
-  expect(repairEntries.length).toBeGreaterThan(0);
-  expect(repairEntries.every((k) => k.endsWith(":knowledge"))).toBe(true);
-});
-
 it("a held follower canceled during the leader's landing still records its carried commit and group acceptance consistently", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   const commit = "c".repeat(40);
   const parent = f.base;
   const acceptance = {
@@ -1920,7 +1569,7 @@ it("a held follower canceled during the leader's landing still records its carri
 });
 
 it("Workflows.run honors uninterruptible:true even when live.abort already fired, while normal runs still refuse", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   let currentChecks = 0;
   let runningChecks = 0;
   f.engine.store.current = () => {
@@ -1953,7 +1602,7 @@ it("Workflows.run honors uninterruptible:true even when live.abort already fired
 });
 
 it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outcome:'failed', closed:true, exitCode:N) as settled answers while rejecting timeout/unknown", async () => {
-  const f = fixture("zero-edit-learn");
+  const f = fixture("code-only");
   await f.engine.runner.gitStep(f.live, f.root, "worktree-integration", (run) =>
     f.live.delivery!.create(run),
   );

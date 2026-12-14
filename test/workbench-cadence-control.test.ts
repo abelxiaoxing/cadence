@@ -924,7 +924,7 @@ it("a research result has one entry per question: its last step, and the identit
   });
   const shown = await f.tool(turn, "cadence_status", { proposal: true });
   expect(shown.text).toContain(
-    `## Investigations passed to route planning\n${child}\n${original}\n`,
+    `## Prior investigations\n${child}\n${original}\n`,
   );
   expect([...f.runs.keys()]).toEqual([result.id]);
   await f.settle(turn);
@@ -2495,7 +2495,6 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
   )}\nTools run at cwdRelativeToCheckout under checkoutRoot; write paths are relative to checkoutRoot. Detached assignment snapshot: finish only this assignment; only inspect combinedCandidateRelativeToCheckout readonly if this assignment depends on a sibling output (do not inspect unrelated siblings).`;
   for (const file of [
     "design-explorer.md",
-    "diagnosis-worker.md",
     "implementation-worker.md",
     "route-planner.md",
   ]) {

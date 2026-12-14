@@ -1,5 +1,4 @@
-/** The delivery's knowledge step: one curating assignment per delivery, a store
- * that must pass its checks, and what each worker is given to read first.
+/** Deterministic project knowledge checks and readonly investigation reuse.
  * Control flow over real files; no Git, service or provider. */
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,9 +11,7 @@ import {
   workflowPlanInput,
 } from "../src/service/contracts/workflow.ts";
 import { INVESTIGATIONS, questionKey } from "../src/service/investigations.ts";
-import { KNOWLEDGE_STORE } from "../src/service/knowledge-store.ts";
 import { hash } from "../src/service/private-files.ts";
-import { AttemptFailure } from "../src/service/workflow-controller.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import {
   plan as agreement,
@@ -56,7 +53,7 @@ afterEach(() => {
 
 const TABLE = `# Project knowledge\n\n## Routes\n\n- \`a.txt\` -> \`.cadence/knowledge/outputs.md#Files\` — what the outputs hold\n`;
 const TOPIC = `# Outputs\n\n## Files\n\n### Each output names itself\nKind: contract\nWhy: the check reads it back.\nAnchors: \`a.txt\`\n`;
-function fixture(curate: (put: (path: string, text: string) => void) => void) {
+function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), "workflow-knowledge-"));
   const put = (path: string, text: string) => {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
@@ -69,18 +66,12 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
     model: {},
   } as unknown as WorkflowProposal;
   const records = new Map<string, unknown>();
-  const prompts: {
-    id: string;
-    prompt: string;
-    paths: string[];
-    kind: string;
-  }[] = [];
   const live = {
     proposal,
     abort: new AbortController(),
     delivered: new Set<string>(["a.txt"]),
     notes: [] as string[],
-    // An isolated delivery: its candidate is where knowledge is curated.
+    // An isolated delivery: its candidate is where knowledge is checked.
     delivery: { view: { worktreeRoot: cwd } } as
       | { view: { worktreeRoot: string } }
       | undefined,
@@ -125,271 +116,48 @@ function fixture(curate: (put: (path: string, text: string) => void) => void) {
     records.set(p, v);
     return {} as never;
   };
-  const assignmentPort = {
-    runAssignment: async (
-      _l: Live,
-      _c: string,
-      _p: WorkflowProposal,
-      _stage: string,
-      lifecycle: { initial(): Promise<void>; postCheck?(): Promise<void> },
-    ) => {
-      await lifecycle.initial();
-      await lifecycle.postCheck?.();
-    },
-    editAttempt: async (
-      _l: Live,
-      _c: string,
-      _p: WorkflowProposal,
-      id: string,
-      prompt: string,
-      paths: string[],
-      kind = "implementation",
-    ) => {
-      prompts.push({ id, prompt, paths: [...paths], kind });
-      curate((path, text) => {
-        put(path, text);
-        live.delivered.add(path);
-      });
-      const step = { id: `${id}-${randomUUID()}` };
-      live.run.steps.push(step);
-      return step as never;
-    },
-  };
-  const learn = () =>
-    knowledge.learn(live as unknown as Live, cwd, proposal, assignmentPort);
+
   return {
     store,
     research,
     runner,
     knowledge,
     verifier,
-    learn,
+
     live,
     proposal,
     records,
-    prompts,
     cwd,
     put,
   };
 }
 
-it("does not create an absent knowledge store on an unrelated delivery, even after revisions", async () => {
-  const f = fixture(() => {
-    throw new Error("unexpected maintenance");
-  });
-  f.live.run.revision = 8;
-  await f.learn();
-  expect(f.prompts).toEqual([]);
-  expect(f.live.knowledge.done).toBe(true);
-  expect([...f.records.keys()].some((k) => k.includes("knowledge-use"))).toBe(
-    false,
-  );
-});
-it("updates an affected existing knowledge store without expanding document scope", async () => {
-  const f = fixture((put) => {
-    put(KNOWLEDGE_STORE.index, TABLE);
-    put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  });
-  f.put(KNOWLEDGE_STORE.index, TABLE);
-  f.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  await f.learn();
-  expect(f.prompts).toHaveLength(1);
-  expect(f.prompts[0]).toMatchObject({
-    id: "project-knowledge",
-    kind: "knowledge",
-    // No document was named: the store alone is in scope.
-    paths: [".cadence/project.md", ".cadence/knowledge"],
-  });
-  expect(f.prompts[0].prompt).toContain("Each output names itself");
-  expect(f.prompts[0].prompt).toContain("Final candidate checks are pending");
-  expect(f.live.knowledge.done).toBe(true);
-  // The knowledge store joins the planned paths in final verification.
-  expect(f.store.scope(f.live as unknown as Live, f.proposal)).toEqual([
-    "a.txt",
-    "b.txt",
-    ".cadence/project.md",
-    ".cadence/knowledge",
-  ]);
-});
-
-it("a store the curator leaves over budget or with a broken reference fails its own step, so recovery corrects it before anything is verified", async () => {
-  const oversized = fixture((put) => {
-    put(KNOWLEDGE_STORE.index, TABLE);
-    put(
-      `${KNOWLEDGE_STORE.topics}/outputs.md`,
-      `${TOPIC}\n${"x".repeat(KNOWLEDGE_STORE.topicBytes)}\n`,
-    );
-  });
-  oversized.put(KNOWLEDGE_STORE.index, TABLE);
-  oversized.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  const failed = oversized.learn();
-  await expect(failed).rejects.toBeInstanceOf(AttemptFailure);
-  await failed.catch((error: AttemptFailure) => {
-    expect(error.steps).toEqual([oversized.live.run.steps[0].id]);
-    expect(error.message).toContain("does not pass its checks");
-    expect(error.message).toContain("budget");
-  });
-  expect(oversized.live.knowledge.done).toBeUndefined();
-
-  const dangling = fixture((put) => {
-    put(KNOWLEDGE_STORE.index, TABLE);
-    put(
-      `${KNOWLEDGE_STORE.topics}/outputs.md`,
-      TOPIC.replace("`a.txt`", "`a.txt#noSuchSymbol`"),
-    );
-  });
-  dangling.put(KNOWLEDGE_STORE.index, TABLE);
-  dangling.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  await expect(dangling.learn()).rejects.toThrow(
-    "a.txt#noSuchSymbol does not resolve",
-  );
-});
-
 it("distinguishes Git errors, deliverable paths, and ignored paths on the actual candidate", async () => {
   git.realIgnore = true;
-  const f = fixture(() => {});
-  f.proposal.plan.documents = ["docs/guide.md"];
-  await expect(f.learn()).rejects.toMatchObject({ code: "unavailable" });
-  expect(f.prompts).toEqual([]);
+  const f = fixture();
+  const deliverable = () =>
+    f.knowledge.storeDeliverable(f.live as unknown as Live, f.cwd);
+  f.put(".cadence/project.md", TABLE);
+  await expect(deliverable()).rejects.toMatchObject({ code: "unavailable" });
   execFileSync("git", ["init", "-q"], { cwd: f.cwd });
-  await f.learn();
-  expect(f.prompts[0].paths).toContain(".cadence/project.md");
+  expect(await deliverable()).toBe(true);
   f.put(".gitignore", ".cadence/\n");
-  await f.learn();
-  expect(f.prompts[1].paths).toEqual(["docs/guide.md"]);
+  expect(await deliverable()).toBe(false);
 });
-
-it("a delivery that cannot carry the store says so and maintains only the documents the agreement named", async () => {
-  // Nothing named and the store ignored by Git: no curating step at all.
-  git.ignored = true;
-  const silent = fixture(() => {});
-  await silent.learn();
-  expect(silent.prompts).toEqual([]);
-  expect(silent.live.knowledge.done).toBeUndefined();
-  expect(silent.live.notes.join(" ")).toContain(
-    "Project knowledge was not maintained in this delivery",
-  );
-  // An ignored store and a named document: the named document only.
-  const named = fixture(() => {});
-  named.proposal.plan.documents = ["docs/guide.md"];
-  await named.learn();
-  expect(named.prompts[0].paths).toEqual(["docs/guide.md"]);
-  expect(named.prompts[0].prompt).toContain("not maintained in this delivery");
-  expect(
-    named.store.scope(named.live as unknown as Live, named.proposal),
-  ).not.toContain(".cadence/project.md");
-  // A direct working-copy delivery edits in place: ignored or not, it can.
-  const direct = fixture((put) => put(KNOWLEDGE_STORE.index, TABLE));
-  direct.live.delivery = undefined;
-  direct.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  await direct.learn();
-  expect(direct.live.knowledge.managed).toBe(true);
-});
-
-it("the curator is given what failed along the way, and each worker what the agreement names for it", async () => {
-  const f = fixture((put) => put(KNOWLEDGE_STORE.index, TABLE));
-  f.put(KNOWLEDGE_STORE.index, TABLE);
-  f.put(`${KNOWLEDGE_STORE.topics}/outputs.md`, TOPIC);
-  f.live.run.revision = 1;
-  f.records.set(
-    join(f.store.root, "runs", f.live.run.id, "revisions", "1.json"),
-    {
-      revision: 1,
-      stage: "assignment a",
-      failure: "the output lacked its trailing newline",
-      decision: {
-        level: "repair",
-        cause: "the writer trimmed the text",
-        strategy: "write the text unchanged",
-      },
-    },
-  );
-  await f.learn();
-  const prompt = f.prompts[0].prompt;
-  expect(prompt).toContain("the output lacked its trailing newline");
-  expect(prompt).toContain("write the text unchanged");
-  // a.txt was changed by this delivery, so the entry about it is rechecked.
-  expect(prompt).toContain('outputs.md "Each output names itself"');
-  expect(prompt).not.toContain("There is no route table yet");
-
-  // A recorded investigation the agreement names is resolved from its record.
-  const investigation = randomUUID(),
-    researchRun = randomUUID(),
-    step = `research-1-${randomUUID()}`;
-  f.records.set(join(f.store.root, "investigations", `${investigation}.json`), {
-    run: researchRun,
-    step,
-    question: "Where are outputs written?",
-    commit: "2".repeat(40),
-    at: Date.now(),
-  });
-  f.records.set(
-    join(f.store.root, "runs", researchRun, "results", `${hash(step)}.json`),
-    { result: { text: "Outputs are written by write.ts." } },
-  );
-  const tasks = sampleTasks();
-  f.live.run.scope = tasks.flatMap((t) => t.writes);
-  tasks[0].reads = [
-    {
-      path: ".cadence/knowledge/outputs.md",
-      section: "Files",
-      reason: "Contract",
-    },
-    { research: investigation, reason: "Where to edit" },
-    { research: randomUUID(), reason: "Never recorded" },
-  ];
-  f.live.routing.planned = {
-    tasks,
-    required: [],
-    documents: [],
-    supportingReads: [{ path: "AGENTS.md", reason: "Rules" }],
-  };
-  const worker = await f.research.reader(
-    f.live as unknown as Live,
-    f.cwd,
-    "a",
-    "implementation",
-  );
-  expect(worker.writes).toEqual(["a.txt"]);
-  expect(worker.named.reads).toHaveLength(3);
-  expect(worker.named.extra).toHaveLength(2);
-  const extra = worker.named.extra!;
-  // Named but never recorded: the worker is told, not left guessing.
-  expect(extra[1]).toMatchObject({
-    reason: "Recorded investigation, named by the agreement: Never recorded",
-    body: expect.stringContaining("No investigation is recorded"),
-  });
-  expect(extra[0]).toMatchObject({
-    label: `investigation ${investigation}`,
-    reason: "Recorded investigation, named by the agreement: Where to edit",
-  });
-  expect(extra[0].body).toContain("Outputs are written by write.ts.");
-  expect(extra[0].body).toContain("Where are outputs written?");
-  // The checkout moved since it was recorded: it says so.
-  expect(extra[0].body).toContain("the checkout has changed since");
-  const quality = await f.research.reader(
-    f.live as unknown as Live,
-    f.cwd,
-    "quality-cleanup",
-    "quality",
-  );
-  expect(quality.named.reads).toEqual([{ path: "AGENTS.md", reason: "Rules" }]);
-  expect(quality.writes).toContain("b.txt");
-  // A repair or a diagnosis gets no assignment list, only routes and discovery.
-  expect(
-    (
-      await f.research.reader(
-        f.live as unknown as Live,
-        f.cwd,
-        "repair-1",
-        "implementation",
-      )
-    ).named.reads,
-  ).toEqual([]);
+it("the owner checks changed knowledge anchors without a curation worker", () => {
+  const f = fixture();
+  f.put(".cadence/project.md", TABLE);
+  f.put(".cadence/knowledge/outputs.md", TOPIC);
+  const check = () =>
+    f.knowledge.assertKnowledge(f.cwd, [".cadence/knowledge/outputs.md"]);
+  expect(check).not.toThrow();
+  f.put(".cadence/knowledge/outputs.md", TOPIC.replace("a.txt", "missing.txt"));
+  expect(check).toThrow(/Knowledge/);
+  expect(f.live.run.steps).toEqual([]);
 });
 
 it("a recorded investigation is given only while the files it cites read as they did, and the same question is answered from it without another worker", async () => {
-  const f = fixture(() => {});
+  const f = fixture();
   const digest = (text: string) =>
     createHash("sha256").update(text).digest("hex");
   const id = randomUUID(),
@@ -487,195 +255,4 @@ it("a recorded investigation is given only while the files it cites read as they
   expect(stale).not.toContain("write.ts");
   expect((await planning()).named.extra?.[0].body).toBe(stale);
   expect(f.research.answered(record.question, undefined)).toBeNull();
-});
-
-it("Knowledge curation checks worktree gitignore, escalates stalled continuations, locks scope, and cites latest knowledge step", async () => {
-  const f = fixture(() => {});
-  const worktreeCwd = mkdtempSync(join(tmpdir(), "workflow-knowledge-wt-"));
-  mkdirSync(join(worktreeCwd, ".cadence", "knowledge"), { recursive: true });
-  writeFileSync(join(worktreeCwd, "a.txt"), "implemented\n");
-  f.live.delivery = { view: { worktreeRoot: worktreeCwd } };
-  mkdirSync(join(worktreeCwd, KNOWLEDGE_STORE.topics), { recursive: true });
-  writeFileSync(join(worktreeCwd, KNOWLEDGE_STORE.index), TABLE);
-  writeFileSync(join(worktreeCwd, KNOWLEDGE_STORE.topics, "outputs.md"), TOPIC);
-  f.live.verification.c0Checks = {
-    candidate: "1".repeat(40),
-    tree: "2".repeat(40),
-    source: "src",
-    revision: 0,
-    scope: ["a.txt"],
-    steps: [
-      {
-        id: "check-1",
-        kind: "check",
-        status: "completed",
-        text: "",
-        exitCode: 0,
-        truncated: false,
-      },
-    ],
-    gates: [],
-    members: [],
-    required: new Map(),
-    observed: [],
-  };
-  // Use real verifier.runAssignment + AssignmentRunner, mocking only worker execution & scoped.
-  const seenWork: {
-    id: string;
-    stepLabel?: string;
-    prompt: string;
-    allowed: string[];
-  }[] = [];
-  const diagDecisions: string[] = [];
-  let attempt = 0;
-  let triedSrcWiden = false;
-  let diagCalls = 0;
-  f.verifier.editAttempt = async (
-    _l,
-    _c,
-    _p,
-    id,
-    prompt,
-    allowed,
-    kind = "knowledge",
-    _ro,
-    stepLabel,
-  ) => {
-    seenWork.push({ id, stepLabel, prompt, allowed: [...allowed] });
-    attempt++;
-    return await f.runner.implementation(
-      f.live as unknown as Live,
-      worktreeCwd,
-      id,
-      prompt,
-      {} as never,
-      kind,
-      stepLabel,
-    );
-  };
-  f.runner.attemptResult = () => {};
-  f.runner.worker = async (
-    _l,
-    _c,
-    id,
-    prompt,
-    _ro,
-    _v,
-    _r,
-    kind,
-    stepLabel,
-  ) => {
-    const step = {
-      id: `${stepLabel ?? id}-${randomUUID()}`,
-      kind,
-      status: "completed" as const,
-      text: "",
-      exitCode: 0,
-      truncated: false,
-    };
-    f.live.run.steps.push(step);
-    if (id === "diagnose") {
-      diagCalls++;
-      diagDecisions.push(prompt);
-      const lastKnowledgeId = f.live.run.steps
-        .filter((s) => (s as { kind?: string }).kind === "knowledge")
-        .at(-1)!.id;
-      if (!triedSrcWiden) {
-        triedSrcWiden = true;
-        return {
-          result: {
-            outcome: "completed",
-            closed: true,
-            exitCode: 0,
-            signal: null,
-            durationMs: 1,
-            truncated: false,
-            output: "",
-            text: JSON.stringify({
-              action: "continue",
-              level: "replan",
-              cause: "Try widening into src",
-              evidence: [lastKnowledgeId],
-              strategy: "Edit src/a.ts",
-              work: [
-                {
-                  title: "Edit src",
-                  instructions: "Edit src",
-                  writes: ["src/a.ts"],
-                },
-              ],
-              scope: ["src/a.ts"],
-            }),
-          },
-          step: step as never,
-          report: null,
-        };
-      }
-      const floorMatch = /Least level for this decision: (\w+)/u.exec(prompt);
-      const level = floorMatch?.[1] ?? "repair";
-      return {
-        result: {
-          outcome: "completed",
-          closed: true,
-          exitCode: 0,
-          signal: null,
-          durationMs: 1,
-          truncated: false,
-          output: "",
-          text: JSON.stringify({
-            action: "continue",
-            level,
-            cause: "Still stalled",
-            evidence: [lastKnowledgeId],
-            strategy: `Try ${level}`,
-            work: [],
-          }),
-        },
-        step: step as never,
-        report: null,
-      };
-    }
-    return {
-      result: {
-        outcome: "completed",
-        closed: true,
-        exitCode: 0,
-        signal: null,
-        durationMs: 1,
-        truncated: false,
-        output: "",
-        text: "",
-      },
-      step: step as never,
-      report: { status: "partial", summary: "x".repeat(6000) } as never,
-    };
-  };
-  await expect(
-    f.knowledge.learn(
-      f.live as unknown as Live,
-      worktreeCwd,
-      f.proposal,
-      f.verifier,
-    ),
-  ).rejects.toThrow(
-    /No new evidence or strategy for project knowledge at any level/u,
-  );
-  // storeDeliverable checked the isolated worktree cwd, not this.store.cwd.
-  expect(git.checkIgnoreCwds).toContain(worktreeCwd);
-  // Widening into src/ was refused by the locked knowledge scope.
-  expect(
-    diagDecisions.some((p) =>
-      p.includes("Knowledge curation cannot widen write scope"),
-    ),
-  ).toBe(true);
-  // Continuations stayed within PROMPT_BYTES, omitted the zero-edit hint, and escalated instead of looping.
-  expect(attempt).toBeLessThanOrEqual(8);
-  expect(diagCalls).toBeLessThanOrEqual(8);
-  const cont = seenWork.find((w) =>
-    w.stepLabel?.startsWith("project-knowledge-"),
-  );
-  expect(cont).toBeDefined();
-  expect(cont?.id).toBe("project-knowledge");
-  expect(Buffer.byteLength(cont!.prompt)).toBeLessThanOrEqual(32768);
-  expect(cont?.prompt).not.toContain("make zero edits");
 });

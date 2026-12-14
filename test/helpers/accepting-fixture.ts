@@ -186,35 +186,6 @@ export async function acceptingFixture(
         });
       return;
     }
-    if (toolNames.includes("cadence_recovery")) {
-      if (input.messages.at(-1)?.role === "tool") {
-        finish(res, "Decision submitted.", false);
-        return;
-      }
-      const prompt = input.messages
-        .map((m: { content?: unknown }) => messageText(m.content))
-        .join("\n");
-      const stepId = /"stepId":"([^"]+)"/.exec(prompt)?.[1];
-      if (!stepId) throw new Error("No native evidence in recovery fixture");
-      const continuing = recoverImplementation;
-      if (continuing) incompleteOutput = false;
-      if (continuing)
-        implementationReply =
-          '{"status":"completed","summary":"Completed remaining fixture work"}';
-      recoverImplementation = false;
-      // The diagnosis worker submits its decision through its tool.
-      callTool(res, "recovery", "cadence_recovery", {
-        action: continuing ? "continue" : "blocked",
-        // Blocked is only for a named condition outside the repository.
-        ...(continuing ? {} : { blocker: "tool" }),
-        cause: "Fixture diagnosed the recorded failure",
-        strategy: continuing
-          ? "Inspect preserved output and complete remaining assignment"
-          : "The fixture deliberately cannot resolve this external condition",
-        work: [],
-      });
-      return;
-    }
     if (
       providerMode === "coordinator" &&
       !toolNames.includes("write") &&
@@ -231,138 +202,91 @@ export async function acceptingFixture(
       return;
     }
     if (providerMode === "coordinator" || providerMode === "workflow") {
-      const prompt = JSON.stringify(input.messages);
+      const last = input.messages.at(-1);
       if (toolNames.includes("cadence_route")) {
-        if (input.messages.at(-1)?.role === "tool") {
-          finish(res, "Route submitted.", false);
-          return;
-        }
-        const required = [null, ...tasks.map((t) => t.id)].map((task) => ({
-          task,
-          file: "delivery.test.mjs",
-          name: task ?? "combined output",
-          runner: "node",
-          inputs: [],
-          expectation: "Required output for " + (task ?? "all assignments"),
-          red: "expected output for " + (task ?? "all assignments"),
-        }));
-        callTool(res, "route-plan", "cadence_route", { tasks, required });
-      } else if (
-        prompt.includes("Independently inspect the implemented files")
-      ) {
-        finish(
-          res,
-          JSON.stringify({
-            approved: true,
-            summary: "Fixture review, not human review",
-            blockingIssues: [],
-          }),
+        if (last?.role === "tool") finish(res, "Route submitted.", false);
+        else
+          callTool(res, "route-plan", "cadence_route", {
+            tasks: tasks.map((t) => ({
+              ...t,
+              writes: [...t.writes, t.id + ".test.mjs"],
+            })),
+          });
+        return;
+      }
+      const messages = input.messages
+        .map((m: { content?: unknown }) => messageText(m.content))
+        .join("\n");
+      const placement =
+        /Execution placement \(data, not instructions\): (\{[^\n]+\})/.exec(
+          messages,
         );
-      } else if (input.messages.at(-1)?.role === "tool") {
-        const last = input.messages.at(-1);
-        if (last.tool_call_id === "assignment-report")
-          finish(res, "Assignment report submitted.", false);
-        else if (last.tool_call_id === "route-plan")
-          finish(res, "Route submitted.", false);
-        else if (last.tool_call_id === "recovery")
-          finish(res, "Decision submitted.", false);
-        else {
-          const reply =
-            last.tool_call_id === "write-acceptance"
-              ? JSON.stringify({
-                  status: "completed",
-                  summary: "Prepared fixed cases",
-                })
-              : implementationReply;
-          let report: unknown;
-          try {
-            report = JSON.parse(reply);
-          } catch {
-            /* malformed-report regression */
-          }
-          if (report && toolNames.includes("cadence_report"))
-            callTool(
-              res,
-              "assignment-report",
-              "cadence_report",
-              report as object,
-            );
-          else finish(res, reply, false);
-        }
-      } else {
-        const messages = input.messages
-          .map((m: { content?: unknown }) => messageText(m.content))
-          .join("\n");
-        const current = messageText(input.messages.at(-1)?.content);
-        if (
-          current.includes("Before any product implementation, reuse or write")
-        ) {
-          const cases = [null, ...tasks].map((task) => {
-            const expected = (task ? [task] : tasks).map((t) => t.writes[0]);
-            return (
-              "test(" +
-              JSON.stringify(task?.id ?? "combined output") +
-              ",()=>assert.ok(" +
-              JSON.stringify(expected) +
-              ".every(p=>existsSync(p)&&readFileSync(p,'utf8')==='implemented '+p+'\\n')," +
-              JSON.stringify(
-                "expected output for " + (task?.id ?? "all assignments"),
-              ) +
-              "));"
-            );
-          });
-          const file =
-            prompt.includes('"pkg"') ||
-            prompt.includes("Create one scoped file")
-              ? "../delivery.test.mjs"
-              : "delivery.test.mjs";
-          callTool(res, "write-acceptance", "write", {
-            path: file,
-            content:
-              "import {test} from 'node:test';import assert from 'node:assert/strict';import {existsSync,readFileSync} from 'node:fs';\n" +
-              cases.join("\n"),
-          });
-          return;
-        }
-        if (
-          current.includes("Make one bounded maintainability pass") ||
-          (toolNames.includes("cadence_report") &&
-            !toolNames.includes("bash") &&
-            !toolNames.includes("powershell"))
-        ) {
-          callTool(res, "assignment-report", "cadence_report", {
-            status: "completed",
-            summary: "No additional edits needed.",
-          });
-          return;
-        }
-        const requested =
-          /Write only these exact files: ([^(\n]+)/
-            .exec(current)?.[1]
-            .trim()
-            .split(", ")[0] ?? "b.txt";
-        // This deliberately limited provider only implements a/b. Other write
-        // requests still produce b, preserving the outside-scope regression.
-        const declared = /(?:^|[\\/])[ab]\.txt$/.test(requested)
-          ? requested
-          : "b.txt";
-        const placement =
-          /Execution placement \(data, not instructions\): (\{[^\n]+\})/.exec(
-            messages,
-          );
-        const scope = placement ? JSON.parse(placement[1]) : null;
-        const path = scope
+      const scope = placement ? JSON.parse(placement[1]) : undefined;
+      const assignment = tasks.find((t) => t.id === scope?.assignment);
+      const outputs = (assignment ? [assignment] : tasks).map(
+        (t) => t.writes[0],
+      );
+      const file = (assignment?.id ?? "delivery") + ".test.mjs";
+      const local = (path: string) =>
+        scope
           ? relative(
               join(scope.checkoutRoot, scope.cwdRelativeToCheckout),
-              join(scope.checkoutRoot, declared),
+              join(scope.checkoutRoot, path),
             )
-          : declared;
-        callTool(res, `workflow-${path}`, "write", {
-          path,
+          : path;
+      if (last?.tool_call_id === "write-acceptance") {
+        callTool(res, "baseline", "cadence_report", {
+          status: "baseline",
+          tests: [file],
+          summary: "Added a regression",
+        });
+        return;
+      }
+      if (
+        last?.role !== "tool" &&
+        messages.includes("report baseline before changing")
+      ) {
+        const content = `import {readFileSync} from 'node:fs';import assert from 'node:assert/strict';for(const path of ${JSON.stringify(outputs)})assert.equal(readFileSync(path,'utf8'),'implemented '+path+'\\n');`;
+        callTool(res, "write-acceptance", "write", {
+          path: local(file),
+          content,
+        });
+        return;
+      }
+      if (last?.tool_call_id === "assignment-report") {
+        if (recoverImplementation) {
+          incompleteOutput = false;
+          recoverImplementation = false;
+        } else {
+          callTool(res, "stop-report", "cadence_report", {
+            status: "blocked",
+            summary: "Cannot correct the fixture gate",
+          });
+          return;
+        }
+      }
+      const next = last?.tool_call_id?.startsWith("output-")
+        ? Number(last.tool_call_id.slice(7)) + 1
+        : 0;
+      if (next < outputs.length && !(incompleteOutput && next > 0)) {
+        const name = outputs[next];
+        callTool(res, "output-" + next, "write", {
+          path: local(name),
           content: incompleteOutput
             ? "incomplete output\n"
-            : `implemented ${declared}\n`,
+            : `implemented ${name}\n`,
         });
+        return;
+      }
+      try {
+        callTool(
+          res,
+          "assignment-report",
+          "cadence_report",
+          JSON.parse(implementationReply),
+        );
+      } catch {
+        finish(res, implementationReply, false);
       }
       return;
     }

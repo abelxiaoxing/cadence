@@ -1,8 +1,7 @@
 /** The delivery engine against a real repository: several deliveries on one
  * repository, each with a real candidate worktree, a real repository lease
  * and the real landing queue. Every Git command and every declared build or
- * check command really runs; the model workers (implementation, review,
- * diagnosis) are stand-ins a test scripts. */
+ * check command really runs; only model replies are supplied by the tests. */
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -131,7 +130,6 @@ export function repository(branchName = "main") {
       ...plan(),
       acceptanceKind: "command" as const,
       goal,
-      tasks: [],
       build: options.build ?? [],
       checks: options.checks ?? [{ name: "present", command: "test -f a.txt" }],
     };
@@ -199,14 +197,12 @@ export function repository(branchName = "main") {
     /** Every shell command that really ran, with where. */
     const commands: { cwd: string; command: string }[] = [];
     const hooks: {
-      /** Stands in for the worker a recovery decision sends to edit files. */
+      /** Edit the isolated copy on a repair request. */
       repair?: (work: {
         prompt: string;
         writes: string[];
         cwd: string;
       }) => void;
-      /** Stands in for the diagnosis: returns a recovery decision. */
-      diagnose?: (prompt: string, failed: string) => Record<string, unknown>;
       verified?: () => void;
     } = {};
     const stack = createWorkflowStack({
@@ -271,8 +267,8 @@ export function repository(branchName = "main") {
       const done =
         "check" in operation
           ? spawnSync(
-              operation.nodeArgs ? process.execPath : "/bin/sh",
-              operation.nodeArgs ?? ["-c", operation.check.command],
+              operation.argv?.[0] ?? "/bin/sh",
+              operation.argv?.slice(1) ?? ["-c", operation.check.command],
               {
                 cwd: runCwd,
                 encoding: "utf8",
@@ -297,28 +293,26 @@ export function repository(branchName = "main") {
     };
     runner.worker = async (
       _live,
-      _cwd,
+      cwd,
       name,
       prompt,
-      _readonly,
+      _ro,
       _version,
       _roots,
-      kind = "implementation",
+      kind,
+      _label,
+      submit,
     ) => {
-      asked.push({ kind, prompt });
+      const writes = live.landing.merging?.paths ?? [];
+      asked.push({ kind: "repair", prompt, writes });
+      if (!hooks.repair || !submit) throw Error("unexpected repair");
       const step = runner.step(live, name, kind, randomUUID());
-      let text: string;
-      if (kind === "diagnosis") {
-        const failed = [...run.steps]
-          .reverse()
-          .find((s) => s.status === "failed");
-        if (!hooks.diagnose || !failed)
-          throw new Error(`unexpected diagnosis: ${prompt.slice(0, 400)}`);
-        text = JSON.stringify(hooks.diagnose(prompt, failed.id));
-      } else throw new Error(`unexpected ${kind} worker`);
-      const result = { ...OK, exitCode: 0, output: "", text };
-      runner.finishStep(live, step, result);
-      return { result, step, report: null };
+      hooks.repair({ prompt, writes, cwd });
+      const report = { status: "completed" as const, summary: "repaired" };
+      await submit(JSON.stringify(report), []);
+      const result = { ...OK, exitCode: 0, output: "", text: "" };
+      runner.finishStep(live, step, result, undefined, report);
+      return { result, step, report };
     };
     /** A worker sent to edit files of a worktree other than the candidate. */
     runner.implementation = async (_live, cwd, name, prompt) => {
@@ -330,14 +324,7 @@ export function repository(branchName = "main") {
       runner.finishStep(live, step, { ...OK, exitCode: 0, output: "" });
       return step;
     };
-    /** A recovery decision's work item: the test edits the files. */
-    verifier.editAttempt = async (_live, cwd, _p, _id, prompt, writes) => {
-      asked.push({ kind: "repair", prompt, writes });
-      if (!hooks.repair)
-        throw new Error(`unexpected repair: ${prompt.slice(0, 400)}`);
-      hooks.repair({ prompt, writes, cwd });
-      return { id: _id } as never;
-    };
+
     const cwd = view.worktreeRoot;
     return {
       id,
@@ -361,22 +348,12 @@ export function repository(branchName = "main") {
       },
       /** Isolated landing tests begin at a fixed command baseline. */
       accept: () => {
-        const checks = definition.checks;
-        const check = checks.find((c) => c.tier !== "heavy");
-        if (!check && !live.routing.acceptance)
-          throw new Error("landing fixture requires a focused check");
         live.routing.acceptance ??= {
-          probes: [
-            { task: null, check: check!.name, inputs: [], expectation: goal },
-          ],
-          inputs: {},
+          tests: [],
+          frozenFiles: {},
+          redExcerpt: "",
           digest: "b".repeat(64),
-          runner: runnerInputs(
-            cwd,
-            store.cwdRelative(live),
-            checks.map((c) => c.command),
-            [],
-          ),
+          runner: runnerInputs(cwd, store.cwdRelative(live), definition),
         };
         return verifier.verifyAndRepair(live, cwd, proposal);
       },

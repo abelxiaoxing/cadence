@@ -1,222 +1,244 @@
-/** Fast owner-loop regression: no service, SDK subprocess, provider or Git process. */
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { WorkflowProposal } from "../src/service/contracts/workflow.ts";
 import type { Live } from "../src/service/workflows/types.ts";
-import { plan, sampleTasks } from "./helpers/workflow-plan.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
-vi.mock("../src/service/workflow-git.ts", async (original) => {
-  const actual =
-    await original<typeof import("../src/service/workflow-git.ts")>();
-  return {
-    ...actual,
-    workingSnapshot: async (cwd: string, scope: string[]) => ({
-      git: false,
-      paths: new Map(
-        scope
-          .filter((p) => existsSync(join(cwd, p)))
-          .map((p) => [p, readFileSync(join(cwd, p), "utf8")]),
-      ),
-    }),
-    sourceIdentityAsync: async () => "known-source-state",
-  };
-});
-it("one admitted delivery recovers implement failure, preserves partial work, learns and verifies without user Send", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "cadence-delivery-"));
-  const definition = plan();
-  definition.delivery = "working-copy";
-  const tasks = sampleTasks().slice(0, 1);
-  definition.documents = ["knowledge.md"];
-  definition.acceptanceKind = "command";
-  const records = new Map<string, unknown>();
-  const phases: string[] = [];
-  let implementations = 0,
-    checks = 0,
-    cleanups = 0;
+function fixture() {
+  const cwd = mkdtempSync(join(tmpdir(), "two-beat-"));
   const proposal = {
-    plan: definition,
-    digest: "d".repeat(64),
-    model: {},
-  } as unknown as WorkflowProposal;
+    digest: "a".repeat(64),
+    plan: {
+      ...plan(),
+      parallel: true,
+      delivery: "working-copy",
+      acceptanceKind: "behavior",
+      testFile: ["python3", "{file}"],
+      checks: [{ name: "gate", command: "test -s manual.md", tier: "heavy" }],
+    },
+  } as WorkflowProposal;
   const live = {
-    execution: { cwd },
-    environment: { forWorkspace: () => ({ TMPDIR: tmpdir() }) },
-    abort: new AbortController(),
-    proposal,
-    delivered: new Set<string>(),
-    notes: [] as string[],
-    ...livePhases({
-      routing: {
-        planned: {
-          tasks,
-          documents: [],
-          supportingReads: [],
-          required: [null, "a"].map((task) => ({
-            task,
-            expectation: "output",
-            check: "outputs",
-            inputs: [],
-          })),
-        },
-      },
-    }),
+    execution: { cwd, checkoutRoot: cwd },
     run: {
       id: randomUUID(),
       epoch: randomUUID(),
-      goal: definition.goal,
       status: "running",
-      phase: "implementing",
-      scope: ["a.txt"],
       steps: [],
       revision: 0,
     },
+    abort: new AbortController(),
+    delivered: new Set<string>(),
+    notes: [],
+    proposal,
+    ...livePhases(),
   } as unknown as Live;
-  const { workflows, store, runner } = createWorkflowStack({
+  const { workflows, store, runner, planner } = createWorkflowStack({
     cwd,
     root: cwd,
-    o: {
-      owner: { state: "idle", lease: { assert() {} } },
-      secrets: () => [],
-      coordination: {
-        files: {
-          read: (path: string) =>
-            records.has(path)
-              ? { bytes: Buffer.from(JSON.stringify(records.get(path))) }
-              : undefined,
-          create: (path: string, body: string) => {
-            records.set(path, body.startsWith("{") ? JSON.parse(body) : body);
-          },
-          replace: (path: string, _expected: unknown, body: string) => {
-            records.set(path, body.startsWith("{") ? JSON.parse(body) : body);
-          },
-        },
-      },
-    },
+    o: { owner: { state: "idle" }, secrets: () => [] },
   });
-  store.assertRunning = () => {
-    if (live.abort.signal.aborted) throw new Error("canceled");
-  };
-  store.save = () => {
-    phases.push(live.run.phase);
-  };
-  store.write = (path: string, value: unknown) => {
-    records.set(path, value);
-    return { bytes: Buffer.from(JSON.stringify(value)) } as never;
-  };
-  // Start with the controlled post-planning route above.
-  workflows.planner.planRoute = vi.fn(async () => {});
-  const setup = vi.fn(async () => {});
-  runner.setup = setup;
-  runner.check = async (_live, _cwd, _check, title, process) => {
-    checks++;
-    const step = runner.step(live, title, "check");
-    if (process) store.recordProcess(live, step, process);
-    const failed = implementations === 1;
-    const result = {
-      outcome: failed ? ("failed" as const) : ("completed" as const),
+  store.save = () => {};
+  store.write = () => ({}) as never;
+  store.assertRunning = () => live.abort.signal.throwIfAborted();
+  store.writePrivateReport = vi.fn();
+  planner.planRoute = vi.fn();
+  runner.evidence = () => "";
+  const commands: string[] = [];
+  runner.run = async (_l, tree, operation) => {
+    if (!("check" in operation)) throw Error("unexpected git mutation");
+    const [exe, ...args] = operation.argv ?? [
+      "sh",
+      "-c",
+      operation.check.command,
+    ];
+    commands.push(exe);
+    const done = spawnSync(exe, args, {
+      cwd: tree,
+      encoding: "utf8",
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+    });
+    return {
+      outcome: done.status === 0 ? "completed" : "failed",
       closed: true,
-      exitCode: failed ? 1 : 0,
+      exitCode: done.status,
+      signal: done.signal,
       text: "",
-      output: "real fixture check evidence",
+      output: done.stderr || "",
       durationMs: 1,
       truncated: false,
-      signal: null,
     };
-    runner.finishStep(live, step, result);
-    return { result, step };
   };
-  runner.worker = async (
-    _live,
-    _cwd,
-    id,
-    prompt,
-    readonly,
-    _version,
-    _roots,
-    kind,
+  const put = (file: string, text: string) =>
+    writeFileSync(join(cwd, file), text);
+  const launch = (
+    answer: (
+      send: (status: "baseline" | "completed") => Promise<unknown>,
+    ) => Promise<void>,
   ) => {
-    const step = runner.step(live, id, kind ?? "implementation", randomUUID());
-    let text: string,
-      report: {
-        status: "completed" | "partial" | "blocked";
-        summary: string;
-      } | null = null;
-    if (kind === "diagnosis") {
-      const failed = live.run.steps.find((s: { status: string }) =>
-        ["failed", "partial", "blocked"].includes(s.status),
-      )! as { id: string };
-      expect(readFileSync(join(cwd, "a.txt"), "utf8")).toBe("preserved");
-      text = JSON.stringify({
-        action: "continue",
-        cause: "report after partial output",
-        evidence: [failed.id],
-        strategy: "finish the missing assignment using preserved output",
-        work: [],
-      });
-      expect(prompt).toContain("native facts");
-    } else if (kind === "knowledge") {
-      expect(prompt).toContain("Behavior check evidence");
-      writeFileSync(
-        join(cwd, "knowledge.md"),
-        "Verified fixture fact, with test reference.",
-      );
-      report = {
-        status: "completed",
-        summary: "Updated existing topic using evidence",
-      };
-      text = JSON.stringify(report);
-    } else if (kind === "quality") {
-      cleanups++;
-      report = { status: "completed", summary: "No cleanup edits" };
-      text = JSON.stringify(report);
-    } else {
+    runner.worker = async (
+      _live,
+      _cwd,
+      id,
+      _prompt,
+      readonly,
+      _model,
+      _roots,
+      kind,
+      _label,
+      check,
+      initial,
+    ) => {
+      expect(kind).toBe("implementation");
       expect(readonly).toBe(false);
-      implementations++;
-      writeFileSync(join(cwd, "a.txt"), "preserved");
-      report =
-        implementations === 1
-          ? {
-              status: "blocked",
-              summary: "Partial output retained; remaining behavior needed",
-            }
-          : {
-              status: "completed",
-              summary: "Remaining behavior implemented",
-            };
-      text = JSON.stringify(report);
-    }
-    const result = {
-      outcome: "completed" as const,
-      closed: true,
-      exitCode: 0,
-      text,
-      output: "",
-      durationMs: 1,
-      truncated: false,
-      signal: null,
+      expect(initial?.writes).toBeUndefined();
+      const step = runner.step(live, id, kind, randomUUID());
+      const report = { status: "completed" as const, summary: "done" };
+      await answer((status) =>
+        check!(
+          JSON.stringify(
+            status === "completed"
+              ? report
+              : { status, summary: "regression", tests: ["test_api.py"] },
+          ),
+          [],
+        ),
+      );
+      const result = {
+        outcome: "completed" as const,
+        closed: true,
+        exitCode: 0,
+        signal: null,
+        text: "",
+        output: "",
+        durationMs: 0,
+        truncated: false,
+      };
+      runner.finishStep(live, step, result, undefined, report);
+      return { step, result, report };
     };
-    runner.finishStep(live, step, result);
-    return { result, step, report };
+    return workflows.implement(live, proposal);
   };
-  await workflows.implement(live, proposal);
-  expect(implementations).toBe(2);
-  expect(live.run.revision).toBe(1);
-  expect(phases).toContain("recovering");
-  expect(phases).toContain("learning");
-  expect(checks).toBe(5);
-  expect(cleanups).toBe(1);
-  expect(live.run.steps.some((s) => s.kind === "review")).toBe(false);
-  expect(readFileSync(join(cwd, "knowledge.md"), "utf8")).toContain("Verified");
-  expect(setup).toHaveBeenCalledTimes(2); // candidate, then per-worktree preparation
-  expect([...records.keys()].some((p) => p.endsWith("report.json"))).toBe(true);
-  expect([...records.keys()].some((p) => p.includes("revisions/1.json"))).toBe(
-    true,
-  );
-  expect(
-    live.run.steps.some((s: { status: string }) => s.status === "blocked"),
-  ).toBe(true);
+  return { cwd, live, launch, commands, planner, put, proposal, runner };
+}
+it.skipIf(process.platform === "win32")(
+  "one working-copy Engineer witnesses a Python regression, fixes a repository gate and finalizes without rechecking",
+  async () => {
+    const f = fixture();
+    f.put("value", "1");
+    await f.launch(async (send) => {
+      f.put("test_api.py", `assert open('value').read() == '2'`);
+      const frozen = await send("baseline");
+      if (!frozen) return;
+      expect(frozen).toMatchObject({
+        protected: expect.arrayContaining(["test_api.py"]),
+      });
+      f.put("value", "2");
+      expect(await send("completed")).toMatchObject({
+        prompt: expect.stringContaining("Repository checks failed"),
+      });
+      f.put("manual.md", "updated");
+      expect(await send("completed")).toBeNull();
+    });
+    expect(f.commands).toEqual(["python3", "python3", "sh", "python3", "sh"]);
+    expect(f.planner.planRoute).not.toHaveBeenCalled();
+    expect(
+      f.live.run.steps.filter((s) => s.kind === "implementation"),
+    ).toHaveLength(1);
+    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(1);
+    expect(
+      f.live.run.steps
+        .filter((s) => s.kind === "checkpoint")
+        .every((s) => s.status !== "running"),
+    ).toBe(true);
+    expect(f.live.run.verification?.testFileCount).toBe(1);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "uses the approved fast gate as the witness when no file template exists",
+  async () => {
+    const f = fixture();
+    delete f.proposal.plan.testFile;
+    f.proposal.plan.checks = [{ name: "fast", command: "python3 test_api.py" }];
+    await f.launch(async (send) => {
+      f.put(
+        "test_api.py",
+        `from pathlib import Path\nassert Path('manual.md').is_file()`,
+      );
+      expect(await send("baseline")).toMatchObject({
+        prompt: expect.stringContaining("Baseline frozen"),
+        protected: expect.arrayContaining(["test_api.py"]),
+      });
+      f.put("manual.md", "ok");
+      expect(await send("completed")).toBeNull();
+    });
+    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(1);
+    expect(f.commands).toEqual(["sh", "sh"]);
+  },
+);
+it("refuses an unchanged retry without rerunning the failed check or launching unlimited workers", async () => {
+  const f = fixture();
+  f.proposal.plan.acceptanceKind = "command";
+  let launches = 0;
+  await expect(
+    f.launch(async (send) => {
+      launches++;
+      f.put("manual.md", "");
+      const reply = await send("completed");
+      if (reply) expect(await send("completed")).toBeNull();
+    }),
+  ).rejects.toThrow("No source change");
+  expect(f.commands).toHaveLength(1);
+  expect(launches).toBe(2);
+  expect(f.live.run.verification).toBeUndefined();
+});
+it("a post-check mutation prevents Finalize, without dispatching another Engineer", async () => {
+  const f = fixture();
+  f.proposal.plan.acceptanceKind = "command";
+  let launches = 0;
+  await expect(
+    f.launch(async (send) => {
+      launches++;
+      f.put("manual.md", "ok");
+      expect(await send("completed")).toBeNull();
+      f.put("manual.md", "changed");
+    }),
+  ).rejects.toThrow("stale");
+  expect(f.live.run.verification).toBeUndefined();
+  expect(launches).toBe(1);
+});
+it("starts one fresh context only for an explicitly settled crash, never replays uncertain work", async () => {
+  for (const cleanCrash of [true, false]) {
+    const f = fixture();
+    f.proposal.plan.acceptanceKind = "command";
+    let count = 0;
+    f.runner.worker = async (_l, _c, id) => {
+      count++;
+      const step = f.runner.step(f.live, id, "implementation");
+      step.status = cleanCrash ? "failed" : "unknown";
+      return {
+        result: {
+          outcome: cleanCrash ? "failed" : "unknown",
+          closed: cleanCrash,
+          exitCode: 1,
+          text: "",
+          output: "",
+          durationMs: 1,
+          signal: null,
+          truncated: false,
+        },
+        step,
+        report: null,
+        cleanCrash,
+      };
+    };
+    await expect(
+      f.planner.assignments(f.live, f.cwd, f.proposal),
+    ).rejects.toThrow();
+    expect(count).toBe(cleanCrash ? 2 : 1);
+  }
 });

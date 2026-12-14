@@ -1,81 +1,24 @@
-/** Maintain only affected knowledge and documents named in the agreement. */
+/** Knowledge is an input to the Engineer and a deterministic check, not a role. */
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
-import { parseWireJson } from "../contracts/core.ts";
-import type { WorkflowProposal, WorkflowStep } from "../contracts/workflow.ts";
-import {
-  KNOWLEDGE_SCOPE,
-  KNOWLEDGE_STORE,
-  type KnowledgeLint,
-  lintKnowledge,
-} from "../knowledge-store.ts";
-import { curationInstructions } from "../project-knowledge.ts";
-import {
-  type AssignmentContinuation,
-  AttemptFailure,
-  DirectCheckRepair,
-} from "../workflow-controller.ts";
+import { KNOWLEDGE_STORE, lintKnowledge } from "../knowledge-store.ts";
+import { AttemptFailure } from "../workflow-controller.ts";
 import { gitRun, WorkflowRefusal } from "../workflow-git.ts";
-import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import {
-  IMPLEMENTATION_REPORT,
-  type Live,
-  PROMPT_BYTES,
-  RECORD_BYTES,
-} from "./types.ts";
-
-import type { WorkflowVerifier } from "./verifier.ts";
-
-type KnowledgeAssignmentPort = Pick<
-  WorkflowVerifier,
-  "runAssignment" | "editAttempt"
->;
+import type { Live } from "./types.ts";
 
 export class WorkflowKnowledge {
-  constructor(
-    private readonly store: WorkflowStore,
-    private readonly runner: WorkflowRunner,
-  ) {}
-
-  /** Deterministic knowledge-store invariant check for combined candidates
-   * (after target absorption or multi-member batching). Parallel deliveries can
-   * each pass learn() in isolation yet exceed the store budget or break
-   * an anchor once combined. */
-  assertKnowledge(
-    cwd: string,
-    changed: readonly string[],
-    steps: readonly WorkflowStep[],
-    allowDirectRepair: boolean,
-  ): void {
-    const blocking = lintKnowledge(cwd, changed).findings.filter(
-      (f) => f.blocking,
-    );
-    if (!blocking.length) return;
-    const summary = diagnosticText(
-      blocking.map((f) => `${f.path}: ${f.detail}`).join("; "),
-      2048,
-      this.store.secrets(),
-    );
-    const message = `The knowledge store does not pass its checks on the combined candidate; correct it within the budget and fix dead anchors or routes: ${summary}`;
-    const stepIds = steps.map((s) => s.id);
-    if (allowDirectRepair && stepIds.length) {
-      const direct = DirectCheckRepair.from(
-        "knowledge store checks",
-        message,
-        stepIds,
-        "knowledge:lint",
-        KNOWLEDGE_SCOPE,
-        this.store.secrets(),
-      );
-      if (direct) throw direct;
-    }
-    throw new AttemptFailure(message, stepIds, "knowledge:lint");
+  private readonly store: WorkflowStore;
+  constructor(store: WorkflowStore) {
+    this.store = store;
   }
-
-  /** Whether this delivery can carry edits to the knowledge store: a commit
-   * cannot deliver ignored paths. Skipped maintenance is said, never silent. */
-  async storeDeliverable(live: Live, cwd = this.store.cwd): Promise<boolean> {
+  async storeDeliverable(live: Live, cwd = this.store.cwd) {
+    if (
+      !existsSync(join(cwd, KNOWLEDGE_STORE.index)) &&
+      !existsSync(join(cwd, KNOWLEDGE_STORE.topics))
+    )
+      return false;
     if (!live.delivery) return true;
     const ignored = await gitRun(cwd, [
       "check-ignore",
@@ -87,206 +30,24 @@ export class WorkflowKnowledge {
     if (ignored.code !== 0)
       throw new WorkflowRefusal(
         "unavailable",
-        `Could not determine knowledge store deliverability (git check-ignore: ${ignored.code ?? "no exit code"}).`,
+        "Could not determine knowledge store deliverability",
       );
-    live.notes.push(
-      "Project knowledge was not maintained in this delivery: .cadence/ is ignored by Git here.",
-    );
+    live.notes.push("The managed knowledge store is ignored by Git.");
     return false;
   }
-
-  /** What the run failed at and how it revised its route, oldest first. */
-  private revisionHistory(live: Live): string {
-    const lines: string[] = [];
-    for (let n = 1; n <= (live.run.revision ?? 0); n++) {
-      try {
-        const file = this.store.files.read(
-          this.store.path(live.run.id, `revisions/${n}.json`),
-          RECORD_BYTES,
-        );
-        if (!file) continue;
-        const record = parseWireJson(
-          file.bytes.toString("utf8"),
-          RECORD_BYTES,
-        ) as {
-          stage?: unknown;
-          failure?: unknown;
-          decision?: {
-            level?: unknown;
-            cause?: unknown;
-            strategy?: unknown;
-            route?: { drop?: unknown; add?: unknown } | null;
-          };
-        };
-        const ids = (value: unknown, key?: string) =>
-          Array.isArray(value)
-            ? value
-                .map((v) =>
-                  String(key ? (v as Record<string, unknown>)?.[key] : v),
-                )
-                .join(", ")
-            : "";
-        const dropped = ids(record.decision?.route?.drop),
-          given = ids(record.decision?.route?.add, "id");
-        lines.push(
-          `- Revision ${n} (${String(record.stage)}, ${String(record.decision?.level ?? "repair")}): ${String(record.failure).slice(0, 300)} Cause: ${String(record.decision?.cause).slice(0, 300)} Then: ${String(record.decision?.strategy).slice(0, 300)}${dropped ? ` Dropped assignments: ${dropped}.` : ""}${given ? ` Added or rewrote assignments: ${given}.` : ""}`,
-        );
-      } catch {
-        /* An unreadable revision is simply not part of the brief. */
-      }
-    }
-    return diagnosticText(lines.join("\n"), 6144, this.store.secrets());
-  }
-
-  /** Before final candidate verification, one assignment
-   * maintains project knowledge: the managed store, inside its budget, and
-   * any existing documents the agreement named. The store must pass its
-   * deterministic checks before the combined candidate is verified again. */
-  async learn(
-    live: Live,
-    cwd: string,
-    p: WorkflowProposal,
-    verifier: KnowledgeAssignmentPort,
-  ): Promise<void> {
-    live.knowledge.wrote = false;
-    const documents = [
-      ...new Set([
-        ...(p.plan.documents ?? []),
-        ...(live.routing.planned?.documents ?? []),
-      ]),
-    ];
-    const managed = await this.storeDeliverable(live, cwd);
-    if (!documents.length && !managed) return;
-    live.knowledge.managed = managed;
-    const paths = [...(managed ? KNOWLEDGE_SCOPE : []), ...documents];
-    const initialLint = managed
-      ? lintKnowledge(cwd, [...live.delivered])
-      : undefined;
-    if (
-      !documents.length &&
-      !initialLint?.revalidate.length &&
-      !initialLint?.findings.some((finding) => finding.blocking)
-    ) {
-      live.notes.push(
-        "Project knowledge: no affected anchors, blocking findings or named documents; left unchanged.",
-      );
-      live.knowledge.done = true;
-      return;
-    }
-    let lastKnowledgeStep = "";
-    const knowledgeBrief = (continuation?: AssignmentContinuation) => {
-      const before = lintKnowledge(cwd, [...live.delivered]);
-      const facts = live.verification.c0Checks?.steps.length
-        ? live.verification.c0Checks.steps
-        : (live.run.verification?.steps ?? [])
-            .map((id) => this.store.findStep(live.run, id))
-            .filter((s): s is WorkflowStep => !!s);
-      const lead = curationInstructions({
-        documents,
-        managed,
-        usage: before.usage,
-        revalidate: before.revalidate,
-        notes: before.findings.map((f) => `${f.path}: ${f.detail}`),
-        history: this.revisionHistory(live),
-      });
-      const continuationSuffix = continuation
-        ? `\nContinue remaining knowledge curation from prior progress:\n${diagnosticText(continuation.summary, 4096, this.store.secrets())}`
-        : "";
-      const reserve = Buffer.byteLength(IMPLEMENTATION_REPORT) + 256;
-      if (!facts.length)
-        return this.runner.boundedPrompt(
-          lead,
-          "",
-          `\nFinal candidate checks are pending. Base knowledge on the implemented files and their sources.${continuationSuffix}`,
-          PROMPT_BYTES - reserve,
-        );
-      const heading = `\n${live.verification.c0Checks?.steps.length ? (continuation ? "Behavior check evidence on exact C0:" : "Behavior check evidence on exact C0 (make zero edits if nothing worth curating was learned):") : "Prior verification evidence (historical):"}\n`;
-      const budget = this.runner.evidenceBudget(
-        Buffer.byteLength(lead) +
-          Buffer.byteLength(heading) +
-          Buffer.byteLength(continuationSuffix),
-        reserve,
-        8192,
-      );
-      const ev =
-        budget > 0 ? this.runner.evidence(live, facts, false, budget) : "";
-      return this.runner.boundedPrompt(
-        lead,
-        ev ? `${heading}${ev}` : "",
-        continuationSuffix,
-        PROMPT_BYTES - reserve,
-      );
-    };
-    await verifier.runAssignment(
-      live,
-      cwd,
-      p,
-      "project knowledge",
-      {
-        initial: async () => {
-          live.run.phase = "learning";
-          this.store.save(live);
-          const step = await verifier.editAttempt(
-            live,
-            cwd,
-            p,
-            "project-knowledge",
-            knowledgeBrief(),
-            paths,
-            "knowledge",
-          );
-          lastKnowledgeStep = step.id;
-        },
-        continueWork: async (handoff) => {
-          live.run.phase = "learning";
-          this.store.save(live);
-          const step = await verifier.editAttempt(
-            live,
-            cwd,
-            p,
-            "project-knowledge",
-            knowledgeBrief(handoff),
-            paths,
-            "knowledge",
-            undefined,
-            `project-knowledge-${handoff.revision}`,
-          );
-          lastKnowledgeStep = step.id;
-        },
-        postCheck: async () => {
-          if (!managed) return;
-          // What this delivery wrote must hold; the budget must hold regardless.
-          const blocking = lintKnowledge(cwd, [
-            ...live.delivered,
-          ]).findings.filter((f) => f.blocking);
-          if (blocking.length) {
-            const detail = diagnosticText(
-              blocking.map((f) => `${f.path}: ${f.detail}`).join("; "),
-              2048,
-              this.store.secrets(),
-            );
-            const latest =
-              [...live.run.steps].reverse().find((s) => s.kind === "knowledge")
-                ?.id ?? lastKnowledgeStep;
-            const stepId =
-              latest ||
-              this.runner.failedStep(
-                live,
-                "knowledge-lint",
-                "knowledge",
-                detail,
-              ).id;
-            throw new AttemptFailure(
-              `The knowledge store does not pass its checks; correct it within the budget: ${detail}`,
-              [stepId],
-              "knowledge:lint",
-            );
-          }
-        },
-        scope: () => paths,
-      },
-      "knowledge",
+  assertKnowledge(cwd: string, changed: readonly string[]) {
+    const blocking = lintKnowledge(cwd, changed).findings.filter(
+      (f) => f.blocking,
     );
-    live.knowledge.done = true;
+    if (blocking.length)
+      throw new AttemptFailure(
+        "Knowledge: " +
+          diagnosticText(
+            blocking.map((f) => `${f.path}: ${f.detail}`).join("; "),
+            2048,
+            this.store.secrets(),
+          ),
+        [],
+      );
   }
 }

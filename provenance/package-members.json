@@ -11,7 +11,6 @@
   "package/README.zh-CN.md",
   "package/THIRD_PARTY_NOTICES.md",
   "package/agents/design-explorer.md",
-  "package/agents/diagnosis-worker.md",
   "package/agents/implementation-worker.md",
   "package/agents/route-planner.md",
   "package/config/.env.example",

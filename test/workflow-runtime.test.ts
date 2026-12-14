@@ -44,24 +44,37 @@ it("implementation reports distinguish blocked work from a complete assignment w
   ).toEqual({ status: "completed", summary: "Built bundles" });
   expect(
     implementationReport(
-      '```json\n{"status":"blocked","summary":"Dependency missing"}\n```',
-    ),
-  ).toEqual({ status: "blocked", summary: "Dependency missing" });
+      JSON.stringify({ status: "blocked", summary: "Unavailable" }),
+    )?.status,
+  ).toBe("blocked");
   expect(
     implementationReport(
-      '{"status":"completed","summary":"Draft","cases":[{"name":"a","red":"expected 1"}]}',
+      JSON.stringify({
+        status: "baseline",
+        summary: "Draft",
+        tests: ["test.py"],
+      }),
     ),
-  ).toEqual({
-    status: "completed",
-    summary: "Draft",
-    cases: [{ name: "a", red: "expected 1" }],
-  });
+  ).toEqual({ status: "baseline", summary: "Draft", tests: ["test.py"] });
+  expect(
+    implementationReport(
+      JSON.stringify({ status: "partial", summary: "draft" }),
+    ),
+  ).toBeNull();
   expect(
     implementationReport(
       '{"status":"completed","summary":"Draft","cases":[{"name":"a","command":"true"}]}',
     ),
   ).toBeNull();
+  const done = { status: "completed", summary: "done" };
+  for (const tests of [[], ["names.test.mjs"], ["different.test.mjs"]])
+    expect(implementationReport(JSON.stringify({ ...done, tests }))).toEqual(
+      done,
+    );
   for (const reply of [
+    '{"status":"completed","summary":"ok","tests":[{"command":"true"}]}',
+    '{"status":"completed","summary":"ok","tests":["a"],"approved":true}',
+    '{"status":"baseline","summary":"red","tests":[]}',
     '{"status":"completed","summary":"ok","lessons":"one"}',
     '{"status":"completed","summary":"ok","lessons":[1]}',
     '{"status":"completed","summary":"ok","lessons":[""]}',
@@ -757,12 +770,6 @@ it("a near-maximum route submission survives the escaping of its retained JSON e
   // are escaped again by the retained envelope, pushing that wrapper's bytes
   // past 64KiB even though the submission itself is within its bound.
   const plan = JSON.stringify({
-    required: [null, "t0", "t1", "t2", "t3"].map((task) => ({
-      task,
-      check: "test",
-      inputs: [],
-      expectation: "passes",
-    })),
     tasks: Array.from({ length: 4 }, (_, i) => ({
       id: `t${i}`,
       title: `Task ${i}`,
@@ -782,7 +789,7 @@ it("a near-maximum route submission survives the escaping of its retained JSON e
   expect(decodeRoutePlan(retained!).tasks).toHaveLength(4);
 });
 
-it.each(["partial", "blocked"] as const)(
+it.each(["blocked"] as const)(
   "a settled %s report preserves progress but cannot satisfy an assignment",
   async (status) => {
     const report = implementationReport(
@@ -802,7 +809,7 @@ it.each(["partial", "blocked"] as const)(
     const step = {
       id: "repair-step",
       kind: "implementation",
-      status: "running",
+      status,
       text: "",
       truncated: false,
     };

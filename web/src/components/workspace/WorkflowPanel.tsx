@@ -569,6 +569,16 @@ function acceptanceLabel(
       { count: record.waived.length, total: record.checks.length },
     );
   if (record.review) return t("Checks and automatic Agent review passed");
+  return checkLabel(record, t);
+}
+function checkLabel(
+  record: { caseCount?: number; testFileCount?: number },
+  t: Translator["t"],
+) {
+  if (record.testFileCount)
+    return t("{count} frozen test file(s) and repository checks passed", {
+      count: record.testFileCount,
+    });
   return record.caseCount
     ? t("{count} named case(s) and repository checks passed", {
         count: record.caseCount,
@@ -759,32 +769,21 @@ function ApprovalScope({
         </li>
         <li>
           {t(
-            "The service may revise the route and repository write scope and update project knowledge.",
+            "The Engineer may edit repository files for this agreement, including relevant documentation and project knowledge.",
           )}{" "}
           {t(
-            "Strict acceptance: the service may repair and replan, but cannot relax acceptance or waive a declared check.",
+            "The service can request repairs, but cannot relax acceptance or waive a declared check.",
           )}
         </li>
-        {!!plan.testTools?.length && (
+        {plan.testFile && (
           <li>
-            {t(
-              "Before freezing newly authored tests only: {tools}. No installation.",
-              {
-                tools: plan.testTools
-                  .map((tool) =>
-                    tool === "biome"
-                      ? t("Biome formatting and checks")
-                      : t("TypeScript diagnostics"),
-                  )
-                  .join(", "),
-              },
-            )}
+            {t("Test argv:")} <code>{JSON.stringify(plan.testFile)}</code>
           </li>
         )}
         <li>
           {t(
             plan.policy?.installs
-              ? "Revisions may add dependency installs with the project’s package manager."
+              ? "Dependency installation is authorized under this agreement."
               : plan.setup.length
                 ? "Dependency installs are limited to the listed setup commands."
                 : "No dependency installation.",
@@ -1176,7 +1175,13 @@ function WorkflowCardView({
         <details>
           <summary>{t("Workflow role models")}</summary>
           <RoleSummary
-            archived={!!run.roleModels?.review}
+            archived={
+              !!(
+                run.roleModels?.review ||
+                run.roleModels?.diagnosis ||
+                run.roleModels?.knowledge
+              )
+            }
             roles={run.roleModels}
             inherited={modelLabel(run.execution.model)}
           />
@@ -1245,15 +1250,13 @@ function WorkflowCardView({
           {t("Actual local merge commit:")} <code>{run.mergedCommit}</code>
         </p>
       )}
-      {run && !run.delivery && run.verification?.caseCount !== undefined && (
-        <p>
-          {run.verification.caseCount
-            ? t("{count} named case(s) and repository checks passed", {
-                count: run.verification.caseCount,
-              })
-            : t("Required commands and repository checks passed")}
-        </p>
-      )}
+      {run &&
+        !run.delivery &&
+        run.verification &&
+        (run.verification.testFileCount !== undefined ||
+          run.verification.caseCount !== undefined) && (
+          <p>{checkLabel(run.verification, t)}</p>
+        )}
       {run?.quality && (
         <p>
           {t("Quality cleanup")} · {run.quality.changed} {t("changed files")}

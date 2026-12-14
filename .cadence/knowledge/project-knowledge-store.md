@@ -9,7 +9,7 @@ Each `###` entry gives one non-obvious condition and reason, then a plain `Ancho
 `KNOWLEDGE_STORE` owns the byte budgets; check them with `lintKnowledge` rather than counting characters.
 Skip change logs, dates and repeated source labels.
 
-Anchors: `src/service/knowledge-store.ts#KNOWLEDGE_STORE`, `src/service/knowledge-store.ts#lintKnowledge`, `src/service/project-knowledge.ts#curationInstructions`
+Anchors: `src/service/knowledge-store.ts#KNOWLEDGE_STORE`, `src/service/knowledge-store.ts#lintKnowledge`, `src/service/workflows/knowledge.ts#assertKnowledge`
 
 ### Worker reading order and knowledge allowance
 
@@ -40,14 +40,13 @@ Partial results report attempts per unanswered question.
 
 Anchors: `src/service/workflows/research.ts#investigate`, `src/service/contracts/workflow.ts#workflowPlanInput`, `src/service/workflows/queries.ts#publishProposal`, `src/service/investigations.ts#INVESTIGATIONS`
 
-### Shell-free curation follows behavior verification
+### The Engineer maintains knowledge before completion
 
-Isolated delivery checks C0 before cleanup and curation.
-Only affected anchors, blocking lint findings or named documents request a shell-free update in the stable worktree.
-Reuse the Engineer unless a distinct model was requested.
+The Engineer handles review, named documents and affected anchors in the same change.
+Deterministic knowledge lint can reject the combined candidate before repository gates.
 No maintenance timer or revision count triggers model work; a missing store is not a request to create one.
 Local delivery admits managed edits only if Git confirms the store is not ignored; edits must leave no blocking lint findings.
 Managed knowledge paths may join the scope without an edit; a write requires fresh verification.
 Existing private usage records are left untouched.
 
-Anchors: `src/service/workflows/knowledge.ts#storeDeliverable`, `src/service/workflows/verifier.ts#verifyCandidate`, `test/workflow-knowledge.test.ts`, `test/workflow-evidence-handoff.test.ts`
+Anchors: `src/service/workflows/knowledge.ts#storeDeliverable`, `src/service/workflows/verifier.ts#verifyCandidate`, `test/workflow-knowledge.test.ts`, `test/knowledge-store.test.ts`

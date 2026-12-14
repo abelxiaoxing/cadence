@@ -98,35 +98,11 @@ it.each([
     const replace = vi.spyOn(coordination.files, "replace");
     let observed = false;
     let temporaryDirectory: string | undefined;
-    // The planner submits its route through cadence_route; the final prose is
-    // not parsed for JSON anymore.
-    const selectedPlan = JSON.stringify({
-      required: [null, "a"].map((task) => ({
-        task,
-        runner: "node",
-        file: "a.test.ts",
-        name: "a works",
-        expectation: "a works",
-        red: "expected",
-        inputs: [],
-      })),
-      tasks: [
-        {
-          id: "a",
-          title: "A",
-          instructions: "Create a.txt",
-          writes: ["a.txt"],
-          after: [],
-          reads: [],
-        },
-      ],
-    });
     worker.mockImplementationOnce(async (_prepared, _cwd, _signal, options) => {
-      if (editing)
-        expect(await options.onRouteCheck(selectedPlan, [])).toMatchObject({
-          phase: "draft",
-          writes: ["a.test.ts"],
-        });
+      if (editing) {
+        expect(options.initial.protected).toContain(".cadence/config.json");
+        expect(options.initial.writes).toBeUndefined();
+      }
       temporaryDirectory = options.temporaryDirectory;
       expect(!!temporaryDirectory).toBe(editing);
       if (temporaryDirectory) expect(existsSync(temporaryDirectory)).toBe(true);
@@ -338,13 +314,13 @@ it("admission rolls back when the owner refuses to track the conversation", asyn
 
 it.each([
   ["implementation", false, "short"],
-  ["diagnosis", false, "short"],
+  ["planning", false, "short"],
   ["implementation", true, "short"],
-  ["diagnosis", true, "short"],
+  ["planning", true, "short"],
   ["implementation", true, "shared"],
-  ["diagnosis", true, "shared"],
+  ["planning", true, "shared"],
   ["implementation", true, "separate"],
-  ["diagnosis", true, "separate"],
+  ["planning", true, "separate"],
 ] as const)(
   "%s preserves completion boundaries independently of diagnostic truncation (full agreement: %s, temporary path: %s)",
   async (kind, fullAgreement, temporaryPath) => {
@@ -364,12 +340,9 @@ it.each([
       thinking: "off",
     };
     const report = { status: "completed", summary: "Completed assignment" };
-    const diagnosis = {
-      action: "continue",
-      cause: "Split remaining work",
-      evidence: ["failed-step"],
-      strategy: "Implement the remaining parts separately",
-      work: Array.from({ length: 3 }, (_, i) => ({
+    const route = {
+      tasks: Array.from({ length: 3 }, (_, i) => ({
+        id: `part-${i}`,
         title: `Part ${i}`,
         instructions: "x".repeat(8192),
         writes: ["src"],
@@ -378,7 +351,7 @@ it.each([
     const selected = vi
       .spyOn(WorkflowTranscript.prototype, "selected")
       .mockReturnValue(
-        kind === "diagnosis"
+        kind === "planning"
           ? "Decision submitted; nothing else to add."
           : undefined,
       );
@@ -388,8 +361,8 @@ it.each([
     const captured = vi
       .spyOn(WorkflowTranscript.prototype, "submission")
       .mockImplementation((tool) =>
-        tool === "cadence_recovery"
-          ? JSON.stringify(diagnosis)
+        tool === "cadence_route"
+          ? JSON.stringify(route)
           : JSON.stringify(report),
       );
     const live = {
@@ -569,7 +542,7 @@ it.each([
         );
       }
       expect(JSON.parse(result.text)).toEqual(
-        kind === "diagnosis" ? diagnosis : report,
+        kind === "planning" ? route : report,
       );
       expect(result.truncated).toBe(true);
     } finally {
@@ -593,18 +566,8 @@ it.each([
       ],
     }),
   ],
-  [
-    "diagnosis" as const,
-    JSON.stringify({
-      action: "continue",
-      cause: "Cause",
-      evidence: ["step-1"],
-      strategy: "Strategy",
-      work: [{ title: "Fix", instructions: "Edit a.txt", writes: ["a.txt"] }],
-    }),
-  ],
+
   ["planning" as const, "I inspected the repo and recommend two tasks."],
-  ["diagnosis" as const, undefined],
 ])(
   "a %s worker without a tool submission never falls back to final prose JSON or FINAL_UNAVAILABLE",
   async (kind, finalReply) => {

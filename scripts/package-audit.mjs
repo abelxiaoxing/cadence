@@ -206,7 +206,6 @@ export function auditPackage(
   for (const role of [
     "design-explorer",
     "implementation-worker",
-    "diagnosis-worker",
     "route-planner",
   ]) {
     const binding = provenance.match(

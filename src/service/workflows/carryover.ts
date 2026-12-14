@@ -38,7 +38,6 @@ import {
   Unlandable,
   WorkflowFailure,
 } from "./types.ts";
-import type { WorkflowVerifier } from "./verifier.ts";
 
 interface CarryOverLandingCallbacks {
   advanceOwn(
@@ -72,7 +71,6 @@ export class WorkflowCarryOver {
     private readonly store: WorkflowStore,
     private readonly runner: WorkflowRunner,
     private readonly merge: WorkflowMerge,
-    private readonly verifier: WorkflowVerifier,
   ) {}
 
   /** Lands the candidate in a worktree that has uncommitted changes to files
@@ -872,22 +870,15 @@ Edit only these files; do not run Git, builds or checks. The result goes back to
 Write only: ${request.paths.join(", ")}`;
         // The worker edits a worktree of its own: the candidate, and with
         // it the evidence it was accepted on, is not touched.
-        await this.verifier.scoped(
+        // Only safe, plain paths from `marked` are read back. Other artifacts
+        // in this disposable worktree are discarded, not added to the delivery.
+        await this.runner.implementation(
           live,
-          request.paths,
-          () =>
-            this.runner.implementation(
-              live,
-              child,
-              id,
-              prompt,
-              p.model,
-              "implementation",
-            ),
           child,
-          (step) => [step.id],
-          undefined,
-          false,
+          id,
+          prompt,
+          p.model,
+          request.paths,
         );
       } catch (error) {
         // What the worker did not settle goes back marked; a stop is a stop.

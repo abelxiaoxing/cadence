@@ -1,4 +1,5 @@
 {
+  "testFile": ["node_modules/.bin/vitest", "run", "{file}"],
   "checks": [
     { "name": "verify", "command": "bun run verify", "tier": "heavy" }
   ],

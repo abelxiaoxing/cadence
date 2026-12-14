@@ -580,16 +580,14 @@ describe.each([
         }),
       ).toThrow();
     });
-    it("only an editing request may bind exact checkout-relative files", () => {
+    it("public worker requests cannot supply owner file guards", () => {
       const request = {
         ...worker(),
         purpose: "edit",
         role: { role: "implementation-worker", sha256: hash },
         writeFiles: ["test/api.test.mjs", "fixtures/new"],
       };
-      expect(decodeWorkerPublicRequest(request).writeFiles).toEqual(
-        request.writeFiles,
-      );
+      expect(() => decodeWorkerPublicRequest(request)).toThrow();
       expect(() =>
         decodeWorkerPublicRequest({
           ...worker(),

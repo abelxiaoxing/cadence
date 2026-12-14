@@ -262,6 +262,12 @@ export const PLAN_PARAMETERS = Type.Object({
   }),
   decisions: Type.Optional(Type.String({})),
   acceptance: Type.String(),
+  parallel: Type.Optional(
+    Type.Boolean({
+      description:
+        "Only for worthwhile parallel worktrees: independent streams or shared foundation with parallel consumers. Otherwise omit.",
+    }),
+  ),
   acceptanceKind: Type.Optional(
     Type.Union(
       [
@@ -512,7 +518,7 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     {
       name: "cadence_plan",
       description:
-        "Publish a complete delivery agreement after decisions are aligned. This never authorizes execution. The user sees an exact plan card; after approval the owner plans file-level parallel tasks automatically. goal, design, decisions, assumptions and acceptance together fit 32KiB, because every worker is given them.",
+        "Publish a complete delivery agreement after decisions are aligned. This never authorizes execution. The user sees an exact plan card; the owner schedules work after approval. goal, design, decisions, assumptions and acceptance together fit 32KiB, because every worker is given them.",
       parameters: PLAN_PARAMETERS,
     },
     {
