@@ -21,6 +21,7 @@ export function recordedTurn(turn: ChatTurn): TurnSource {
       status: turn.status,
       notice: turn.notice,
       ...(turn.retry ? { retry: turn.retry } : {}),
+      ...(turn.request ? { request: turn.request } : {}),
       omitted: turn.omitted,
       steps: steps.length,
       stable: steps.length,

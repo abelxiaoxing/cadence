@@ -61,10 +61,12 @@ export async function acceptingFixture(
   let incompleteOutput = false;
   let finalReply: string | undefined;
   let recoverImplementation = false;
-  let implementationReply = JSON.stringify({
+  let replyAssignment: string | undefined;
+  const defaultReport = JSON.stringify({
     status: "completed",
     summary: "Implemented the declared file.",
   });
+  let implementationReply = defaultReport;
   let contacts = 0,
     active = 0,
     maxActive = 0;
@@ -283,7 +285,11 @@ export async function acceptingFixture(
           res,
           "assignment-report",
           "cadence_report",
-          JSON.parse(implementationReply),
+          JSON.parse(
+            replyAssignment && replyAssignment !== assignment?.id
+              ? defaultReport
+              : implementationReply,
+          ),
         );
       } catch {
         finish(res, implementationReply, false);
@@ -505,8 +511,9 @@ export async function acceptingFixture(
     recoverImplementation() {
       recoverImplementation = true;
     },
-    implementationReply(text: string) {
+    implementationReply(text: string, assignment?: string) {
       implementationReply = text;
+      replyAssignment = assignment;
     },
     fail() {
       for (const r of held.splice(0)) {

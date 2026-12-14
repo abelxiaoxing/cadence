@@ -48,6 +48,17 @@ Resource discovery is separate: extensions and MCP are trusted host programs, no
 
 Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, `src/worker-model.ts#unattendedRuntime`, `test/worker-settings.test.ts`
 
+### Observe a normal model request, not an Agent deadline
+
+`turn_start` and Pi's session routing ID associate the next stream with a normal turn.
+Only that request counts parsed provider events; only core `message_update` feeds public text and tool arguments into a bounded UTF-8 suffix window.
+Thinking contributes phase and timing only.
+Summary calls that just await `result()` do not own the window.
+Exact repetition also occurs in legitimate fixtures: it is evidence for display, never grounds for abort, retry or fresh repair.
+Pi owns network defaults and response retries; HTTP status or a retry-end event cannot establish tool or task success.
+
+Anchors: `src/sdk-worker-entry.ts`, `src/worker-model.ts#WorkerModelState`, `src/worker-generation.ts#GenerationWindow`, `test/worker-model.test.mjs`, `test/worker-transports.test.mjs`
+
 ### Extensions follow the actual Pi lifecycle
 
 Use the chosen agent directory and Pi project trust.

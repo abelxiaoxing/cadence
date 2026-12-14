@@ -213,6 +213,10 @@ export class WorkflowTranscript {
     this.track(frame);
     if (this.overflowed) {
       // Progress is bounded metadata, independent of retained transcript text.
+      if (frame.event.kind === "model-activity") {
+        this.turn.request = frame.event.request;
+        return true;
+      }
       if (frame.event.kind === "model-retry") {
         if (frame.event.progress)
           this.turn.retry = {

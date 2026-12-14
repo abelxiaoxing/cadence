@@ -1168,6 +1168,7 @@ export interface BuiltTurn {
   /** Internal identities, including empty assistant and tool-result messages. */
   captureMessages?: string[];
   retry?: ChatTurn["retry"];
+  request?: ChatTurn["request"];
   id: string;
   entry: string | null;
   /** The entry the turn's first message continues, as recorded. */

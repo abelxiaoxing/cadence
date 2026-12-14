@@ -221,6 +221,7 @@ export class CaptureState {
     };
     switch (e.kind) {
       case "ready":
+      case "model-activity": // observation only; never changes protocol authority
         break;
       case "message-start":
         requireFact(!this.messages.has(e.messageId));

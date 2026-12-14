@@ -1,11 +1,13 @@
 import { IMAGE_LIMITS, IMAGE_TYPES } from "../../image-content.ts";
 import {
   decodeMessageRef,
+  decodeModelActivity,
   decodeModelRetry,
   knowledgeFields,
   MAX_USER_INPUT_TEXT_CHARS,
   MESSAGE_PART_UNITS,
   type MessageRef,
+  type ModelActivity,
   type ModelRetry,
   messageText,
 } from "../../worker-public.ts";
@@ -609,6 +611,7 @@ export interface ChatItem extends ChatPresentation {
 }
 export interface ChatTurn {
   execution?: ExecutionContext;
+  request?: ModelActivity;
   /** Active model-request recovery only; never a persisted resumption command. */
   retry?: ModelRetry;
   id: string;
@@ -647,6 +650,7 @@ export interface ChatStep extends ChatPresentation {
 /** One turn of a conversation branch: a user message and what followed it. */
 export interface ChatTurnHeader {
   activity?: ChatActivity;
+  request?: ModelActivity;
   execution?: ExecutionContext;
   retry?: ModelRetry;
   /** The user message's session entry id; a browser command id while Pi has not
@@ -1534,6 +1538,7 @@ export function decodeChatTurn(v: unknown): ChatTurn {
     ...keys,
     ...(current ? ["omitted"] : []),
     ...(paged ? ["transcript"] : []),
+    ...(Object.hasOwn(v ?? {}, "request") ? ["request"] : []),
     ...(Object.hasOwn(v ?? {}, "execution") ? ["execution"] : []),
     ...(Object.hasOwn(v ?? {}, "retry") ? ["retry"] : []),
   ]);
@@ -1546,6 +1551,9 @@ export function decodeChatTurn(v: unknown): ChatTurn {
       ? {}
       : { execution: decodeExecutionContext(o.execution) }),
     ...(o.retry === undefined ? {} : { retry: decodeModelRetry(o.retry) }),
+    ...(o.request === undefined
+      ? {}
+      : { request: decodeModelActivity(o.request) }),
     id: decodeId(o.id),
     epoch: decodeId(o.epoch),
     status: oneOf(o.status, workflowTurnStatuses),
@@ -1704,6 +1712,7 @@ function decodeChatStep(v: unknown): ChatStep {
 function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
   const o = closed(v, [
     ...(Object.hasOwn(v ?? {}, "activity") ? ["activity"] : []),
+    ...(Object.hasOwn(v ?? {}, "request") ? ["request"] : []),
     "id",
     "status",
     "notice",
@@ -1726,6 +1735,9 @@ function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
       ? {}
       : { execution: decodeExecutionContext(o.execution) }),
     ...(o.retry === undefined ? {} : { retry: decodeModelRetry(o.retry) }),
+    ...(o.request === undefined
+      ? {}
+      : { request: decodeModelActivity(o.request) }),
     id: decodeEntryId(o.id),
     entry: nullable(o.entry, decodeEntryId),
     ...(o.parent === undefined

@@ -1889,7 +1889,11 @@ const observedHooks = (stream: (...args: any[]) => any) => {
   );
 };
 
-for (const hook of ["onPayload", "onResponse"] as const) {
+for (const hook of [
+  "onPayload",
+  "onResponse",
+  "onProviderStreamEvent",
+] as const) {
   for (const mode of [
     "undefined",
     "replacement",
@@ -1972,6 +1976,10 @@ for (const hook of ["onPayload", "onResponse"] as const) {
             },
           },
         });
+        if (hook === "onProviderStreamEvent" && mode !== "absent")
+          Object.assign(incoming, {
+            [hook]: mode === "null" ? null : callback,
+          });
         let result: unknown;
         let caught: unknown;
         const streamResult = {};

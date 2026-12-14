@@ -248,6 +248,12 @@ it("real generated owner: independent assignments run in their own worktrees bes
         id: i === 0 ? "integration" : "tasks",
       })),
     );
+    // A repetitive but valid tool argument on one branch must not cancel it,
+    // affect the sibling, or turn its observation into a retry or Git decision.
+    f.implementationReply(
+      JSON.stringify({ status: "completed", summary: "done ".repeat(1100) }),
+      "integration",
+    );
     definition.design += " Add a token: string field.";
     const p = await propose(definition);
     // The approved plan is the displayed, redacted one; nothing was refused.
@@ -269,6 +275,30 @@ it("real generated owner: independent assignments run in their own worktrees bes
       );
     expect(worker("integration")).toBeGreaterThan(-1);
     expect(worker("tasks")).toBeGreaterThan(-1);
+    for (const step of run.steps.filter(
+      (s) => s.kind === "implementation" || s.kind === "planning",
+    )) {
+      const transcript = await f.client.workbenchRead({
+        kind: "workflow-transcript",
+        id: run.id,
+        stepId: step.id,
+      });
+      expect(transcript).toMatchObject({
+        kind: "ok",
+        value: {
+          turn: {
+            request: {
+              phase: "ended",
+              providerEvents: expect.any(Number),
+              repetition:
+                label(step.id) === "integration"
+                  ? { block: "tool-input", periodBytes: 5 }
+                  : null,
+            },
+          },
+        },
+      });
+    }
     for (const id of ["integration", "tasks"]) {
       // Both workers had started before either's work was committed.
       expect(order.indexOf(`commit-${id}`)).toBeGreaterThan(
@@ -298,7 +328,7 @@ it("real generated owner: independent assignments run in their own worktrees bes
       "worktree-integration",
       "worktree-tasks",
       "seal-delivery-commit",
-      "merge",
+      "land",
       "remove-merged-worktree",
     ])
       expect(
@@ -978,50 +1008,61 @@ it("workspace labels redact owner access material without selecting a model or c
   }
 }, 20000);
 
-it("generated research reports real queue, spawn, closure and runtime observations independently of client batching", async () => {
+it("independent research reports waiting, spawn, closure and runtime observations without taking the checkout", async () => {
   const { f, command, wait, model } = await setup(false);
   try {
     f.mode("pending");
     const first = await command({
       action: "research",
-      goal: "Hold checkout",
+      goal: "Hold two readonly requests",
       questions: ["a", "b"],
       model,
     });
     if (first.type !== "run") throw Error("run");
     await vi.waitFor(() => expect(f.held()).toBe(2), { timeout: 5000 });
+    const active = await f.client.workbenchRead({
+      kind: "workflow",
+      id: first.run.id,
+    });
+    if (
+      active.kind !== "ok" ||
+      active.value.kind !== "workflow" ||
+      active.value.response.type !== "run"
+    )
+      throw Error("active run");
+    for (const step of active.value.response.run.steps) {
+      expect(
+        await f.client.workbenchRead({
+          kind: "workflow-transcript",
+          id: first.run.id,
+          stepId: step.id,
+        }),
+      ).toMatchObject({
+        kind: "ok",
+        value: {
+          turn: {
+            request: { phase: "waiting", providerEvents: 0, sequence: 1 },
+          },
+        },
+      });
+    }
+    // Readonly research does not hold the checkout. A second run can finish
+    // without releasing the held requests or consuming their cancellation.
+    f.mode("single");
     const second = await command({
       action: "research",
-      goal: "Queued",
+      goal: "Independent",
       questions: ["c"],
       model,
       roots: [f.root],
     });
     if (second.type !== "run") throw Error("run");
-    const queued = await f.client.workbenchRead({
-      kind: "workflow",
-      id: second.run.id,
-    });
-    expect(queued).toMatchObject({
-      kind: "ok",
-      value: {
-        response: {
-          run: {
-            status: "queued",
-            steps: [],
-            diagnostics: { acquiredAt: null },
-          },
-        },
-      },
-    });
-    // Releasing the first original is necessary before the second may contact its provider.
-    f.mode("single");
-    await command({ action: "cancel", runId: first.run.id });
-    const a = await wait(first.run.id),
-      b = await wait(second.run.id);
-    expect(a.status).toBe("canceled");
+    const b = await wait(second.run.id);
     expect(b.status).toBe("completed");
-    expect(b.diagnostics!.acquiredAt!).toBeGreaterThanOrEqual(
+    await command({ action: "cancel", runId: first.run.id });
+    const a = await wait(first.run.id);
+    expect(a.status).toBe("canceled");
+    expect(b.diagnostics!.settledAt!).toBeLessThanOrEqual(
       a.diagnostics!.settledAt!,
     );
     expect(b.diagnostics!.owner).toMatchObject({
@@ -1051,9 +1092,8 @@ it("generated research reports real queue, spawn, closure and runtime observatio
             .digest("hex"),
         );
       }
-    expect(a.steps.every((s) => s.timing!.stopReason === "canceled")).toBe(
-      true,
-    );
+    for (const step of a.steps)
+      expect(step.timing!.stopReason).toBe(`user: cancel (${a.id})`);
     expect(b.steps[0].timing!.stopRequestedAt).toBeNull();
   } finally {
     await f.close();

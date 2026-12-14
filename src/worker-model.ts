@@ -1,4 +1,5 @@
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { GenerationWindow } from "./worker-generation.ts";
 import {
   bool,
   type CaptureEvent,
@@ -7,6 +8,7 @@ import {
   decodeModelRetry,
   integer,
   list,
+  type ModelActivity,
   type ModelRetry,
   oneOf,
   text,
@@ -18,7 +20,6 @@ import { own } from "./worker-redaction.ts";
 export const WORKER_POLICY = Object.freeze({
   retry: { provider: { maxRetries: 0 as const } },
   cacheWarming: "off" as const,
-  httpIdleTimeoutMs: 0 as const,
 });
 export const WORKER_SETTINGS_BYTES = 32768 as const;
 
@@ -144,7 +145,6 @@ export function resolveWorkerRuntime(
 ): WorkerRuntime {
   if (manager.drainErrors().length)
     throw new Error("Pi settings could not be read");
-  const effective = manager.getSettings();
   const selected = manager.getDefaultTools();
   const tools = selected ?? defaults.edit;
   if (
@@ -180,11 +180,7 @@ export function resolveWorkerRuntime(
             : { timeoutMs: provider.timeoutMs }),
         },
       },
-      // A product default, not a replacement for an explicit Pi request policy.
-      httpIdleTimeoutMs:
-        effective.httpIdleTimeoutMs === undefined
-          ? WORKER_POLICY.httpIdleTimeoutMs
-          : manager.getHttpIdleTimeoutMs(),
+      httpIdleTimeoutMs: manager.getHttpIdleTimeoutMs(),
       ...(manager.getWebSocketConnectTimeoutMs() === undefined
         ? {}
         : {
@@ -356,6 +352,104 @@ export class WorkerModelState {
     this.fail = fail;
     this.describe = describe;
   }
+  private turn = false;
+  private sequence = 0;
+  private activity?: ModelActivity;
+  private window?: GenerationWindow;
+  private readonly shown = new Set<ModelActivity["phase"]>();
+  private lastPublished = 0;
+
+  /** The core opens one normal model request per turn. Summaries just await
+   * result(); never give them a detector or inherit a previous request. */
+  startActivity(): (() => void) | undefined {
+    if (!this.turn) return;
+    this.turn = false;
+    this.shown.clear();
+    const request: ModelActivity = {
+      sequence: ++this.sequence,
+      phase: "waiting",
+      startedAt: Date.now(),
+      lastEventAt: null,
+      lastDeltaAt: null,
+      providerEvents: 0,
+      textBytes: 0,
+      toolInputBytes: 0,
+      repetition: null,
+    };
+    this.activity = request;
+    this.snapshot(request);
+    return () => {
+      if (this.activity !== request) return;
+      request.providerEvents++;
+      request.lastEventAt = Date.now();
+      // The first parsed event may also be the last, with no Agent delta.
+      this.snapshot(request, request.providerEvents === 1);
+    };
+  }
+
+  /** Bound chatter to first observations plus an occasional fresh snapshot.
+   * No timer, heartbeat, progress deadline or raw payload. */
+  private snapshot(request: ModelActivity, first = false): void {
+    const now = performance.now();
+    if (
+      !first &&
+      this.shown.has(request.phase) &&
+      now - this.lastPublished < 15000
+    )
+      return;
+    this.shown.add(request.phase);
+    this.lastPublished = now;
+    try {
+      Promise.resolve(
+        this.emit({ kind: "model-activity", request: { ...request } }),
+      ).catch(() => this.fail());
+    } catch {
+      this.fail();
+    }
+  }
+
+  observe(event: unknown): void {
+    const type = own(event, "type");
+    if (type === "turn_start") this.turn = true;
+    if (type === "turn_end" || type === "agent_end") this.turn = false;
+    const request = this.activity;
+    if (!request) return;
+    if (
+      type === "message_end" &&
+      own(own(event, "message"), "role") === "assistant"
+    ) {
+      request.phase = "ended";
+      this.snapshot(request);
+      this.activity = undefined;
+      this.window = undefined;
+      return;
+    }
+    if (type !== "message_update") return;
+    const update = own(event, "assistantMessageEvent");
+    const kind = own(update, "type");
+    if (kind === "thinking_start" || kind === "thinking_delta") {
+      this.window?.reset();
+      request.phase = "thinking";
+      if (kind === "thinking_delta") request.lastDeltaAt = Date.now();
+      this.snapshot(request);
+      return;
+    }
+    if (kind !== "text_delta" && kind !== "toolcall_delta") {
+      this.window?.reset();
+      return;
+    }
+    const delta = own(update, "delta"),
+      index = own(update, "contentIndex");
+    if (typeof delta !== "string" || !delta || typeof index !== "number")
+      return;
+    request.lastDeltaAt = Date.now();
+    request.phase = kind === "text_delta" ? "text" : "tool-input";
+    const previous = request.repetition;
+    this.window ??= new GenerationWindow();
+    this.window.append(request, request.phase, index, delta);
+    this.snapshot(request, previous !== request.repetition);
+  }
+
   private publish(progress: ModelRetry | null): Promise<unknown> {
     this.progress = progress;
     try {

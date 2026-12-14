@@ -793,7 +793,17 @@ try {
       ...restOptions,
       maxRetries: 0,
     } as NonNullable<typeof options>;
-    const { onPayload, onResponse } = snapshot;
+    const { onPayload, onResponse, onProviderStreamEvent } = snapshot;
+    const observe =
+      snapshot.sessionId === current.sessionId
+        ? state.startActivity()
+        : undefined;
+    snapshot.onProviderStreamEvent = function (this: unknown, ...args) {
+      observe?.();
+      return onProviderStreamEvent == null
+        ? undefined
+        : Reflect.apply(onProviderStreamEvent, this, args);
+    };
     snapshot.onPayload = function (this: unknown, ...args) {
       // Preparation is not proof of sending, an HTTP response or inference.
       state.requestPrepared = true;
@@ -948,6 +958,7 @@ try {
         }
       }
       if (failure) return;
+      activeModelState.observe(event);
       await activeCapture.event(event);
       planning?.observe(event);
       if (planning?.stop) {

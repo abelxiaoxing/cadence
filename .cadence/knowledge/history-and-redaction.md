@@ -20,7 +20,9 @@ Anchors: `src/service/conversation-records.ts#readSecrets`, `src/worker-capture.
 
 ### Workflow transcripts publish on tool-update snapshots and preserve unknown parent settlement
 
-`TurnCapture` triggers expected-byte transcript publication on `tool-start`, `tool-update` (replacement snapshot), `tool-end`, message-end, model-retry and worker-failure.
+`TurnCapture` publishes on tool start/update/end, message end, model retry/activity and worker failure.
+Only the latest request snapshot is projected; no raw provider events or repeated bytes are added.
+A request ending is not tool execution or a completed turn.
 At delivery settlement, changed paths come from the delivered base/commit pair, not the running edit history (which includes reverted repairs).
 If a parent step settles without `tool-end`, the reader projects the still-running transcript as `unknown` without rewriting retained bytes or fabricating tool results.
 

@@ -265,6 +265,33 @@ describe("Cadence owner feed", () => {
     expect(h.published(E.start).length).toBeGreaterThan(0);
   });
 
+  it("shows a model drafting tool arguments without claiming the tool ran", async () => {
+    const { client, w, turn } = workflowOwner();
+    w.turns["impl-a"] = {
+      ...turn("running", []),
+      request: {
+        phase: "tool-input",
+        sequence: 1,
+        startedAt: T0,
+        providerEvents: 1,
+        lastEventAt: T0,
+        lastDeltaAt: T0,
+        textBytes: 0,
+        toolInputBytes: 10,
+        repetition: null,
+      },
+    };
+    const h = host(connection(client));
+    await h.emit("session_start");
+    await advance(FEED_TIMING.firstMs);
+    expect(h.published(E.activity)).toContainEqual({
+      id: W2,
+      activity: "impl-a · Generating tool arguments",
+    });
+    expect(h.published(E.message)).toEqual([]);
+    expect(h.published(E.end)).toEqual([]);
+    await h.emit("session_shutdown");
+  });
   it("announces workflow subagents with kinds, activity, a viewed transcript and outcomes", async () => {
     const { client, w, turn } = workflowOwner();
     w.turns["impl-a"] = turn("running", [

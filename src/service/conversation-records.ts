@@ -1446,6 +1446,7 @@ export class ConversationRecords {
       at: parts.length > 1 ? written.at : live.accepted.at,
       status: live.state.status,
       notice: sanitizeText(live.capture?.notice ?? "", secrets),
+      ...(live.capture?.request ? { request: live.capture.request } : {}),
       ...(live.capture?.retry
         ? {
             retry: {
@@ -1512,6 +1513,7 @@ export class ConversationRecords {
       turn: {
         ...(turn.execution ? { execution: turn.execution } : {}),
         ...(turn.retry ? { retry: { ...turn.retry } } : {}),
+        ...(turn.request ? { request: turn.request } : {}),
         ...(turn.activity ? { activity: turn.activity } : {}),
         id: turn.id,
         status: turn.status,

@@ -86,6 +86,11 @@ it("real owner/SDK receives image-only ordinary and Cadence turns, retains image
         before: null,
       });
       if (runningTurn.kind !== "conversation-turn") throw Error("running turn");
+      expect(runningTurn.turn.request).toMatchObject({
+        phase: "waiting",
+        sequence: 1,
+        providerEvents: 0,
+      });
       const runningImage = runningTurn.steps[0].images?.[0];
       if (!runningImage) throw Error("running image");
       const liveBlob = await readImage(runningImage, (offset) =>

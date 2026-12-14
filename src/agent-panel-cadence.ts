@@ -11,6 +11,7 @@ import type {
 } from "./service/contracts/workflow.ts";
 import type { ServiceClient } from "./service-client.ts";
 import { LIMITS } from "./service-contract.ts";
+import { modelActivityLabel } from "./worker-public.ts";
 
 /** The NativeConnection surface the feed uses; tests substitute it. */
 export interface FeedConnection {
@@ -169,6 +170,12 @@ export function turnMessages(
   return { messages, partial: group.assistant };
 }
 function turnWorking(turn: ChatTurn, finished: boolean): string {
+  if (!finished) {
+    if (turn.retry?.phase === "waiting")
+      return `Waiting to retry model request (${turn.retry.attempt}/${turn.retry.maxAttempts})`;
+    const label = modelActivityLabel(turn.request);
+    if (label) return label;
+  }
   const tools = turn.items.filter((i) => i.role === "tool");
   const last = tools.at(-1);
   if (!last) return "Working";

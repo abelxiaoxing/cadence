@@ -12,6 +12,7 @@ import {
   FiEdit2,
   FiLayers,
 } from "react-icons/fi";
+import { modelActivityLabel } from "../../../../src/worker-public.ts";
 import { type TurnSource, unsettled } from "../../client/conversation-reader";
 import { useT } from "../../i18n/locale";
 import { StreamMarkdown } from "../StreamMarkdown";
@@ -129,7 +130,12 @@ export const ChatTurnView = memo(function ChatTurnView({
     .filter((line) => line && line !== LEGACY_OMITTED_NOTICE);
   const { execution } = header;
   // Stable is a read-cache boundary, never evidence of model/tool activity.
-  const waiting = live && !replies.some(({ step }) => stepActive(step));
+  const requestLabel =
+    header.status === "running" &&
+    !header.retry &&
+    modelActivityLabel(header.request);
+  const waiting =
+    live && !requestLabel && !replies.some(({ step }) => stepActive(step));
   const time = header.at > 0 && (
     <time className="msg-time" dateTime={new Date(header.at).toISOString()}>
       {clock(header.at, locale)}
@@ -406,6 +412,11 @@ export const ChatTurnView = memo(function ChatTurnView({
             ))}
           </div>
         </article>
+      )}
+      {requestLabel && (
+        <p className="inspector-note chat-turn-retry" role="status">
+          {tx(requestLabel)}
+        </p>
       )}
       {header.status === "running" && header.retry && (
         <p className="inspector-note chat-turn-retry" role="status">

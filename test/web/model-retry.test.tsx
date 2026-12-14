@@ -50,6 +50,38 @@ it("restored owner progress is visible in both locales without a client retry ac
   expect(said("en")).toContain("The provider said: 429 Too Many Requests");
   expect(said("zh")).toContain("供应商返回：429 Too Many Requests");
 });
+it("shows observed generation, not a failure or retry, only while running", () => {
+  const value = fixture();
+  delete value.retry;
+  value.request = {
+    sequence: 3,
+    phase: "tool-input",
+    startedAt: 10,
+    lastEventAt: 20,
+    lastDeltaAt: 20,
+    providerEvents: 4,
+    textBytes: 0,
+    toolInputBytes: 12,
+    repetition: null,
+  };
+  const render = (locale: "en" | "zh") =>
+    renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <ChatTurnView turn={recordedTurn(value)} />
+      </LocaleProvider>,
+    );
+  expect(render("en")).toContain("Generating tool arguments");
+  expect(render("zh")).toContain("正在生成工具参数");
+  value.request.repetition = {
+    block: "tool-input",
+    periodBytes: 5,
+    spanBytes: 5120,
+  };
+  expect(render("en")).toContain("Repeated output observed");
+  value.status = "completed";
+  expect(render("en")).not.toContain("Repeated output observed");
+});
+
 it("partial failed replies are labeled as their own message, never concatenated into the final answer", () => {
   const value = fixture();
   value.status = "completed";

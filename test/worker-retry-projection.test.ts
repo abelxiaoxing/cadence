@@ -72,6 +72,43 @@ it("retry progress is closed and typed; its only provider text is a bounded reas
     progress,
   );
 });
+it("the last model request is bounded metadata, never a payload or execution result", () => {
+  const request = {
+    sequence: 2,
+    phase: "tool-input" as const,
+    startedAt: 100,
+    lastEventAt: 125,
+    lastDeltaAt: 125,
+    providerEvents: 20,
+    textBytes: 0,
+    toolInputBytes: 5120,
+    repetition: {
+      block: "tool-input" as const,
+      periodBytes: 5,
+      spanBytes: 5120,
+    },
+  };
+  const event = decodeCaptureEvent({ kind: "model-activity", request });
+  for (const bad of [
+    { payload: "secret" },
+    { phase: "success" },
+    { textBytes: -1 },
+    { repetition: { ...request.repetition, periodBytes: 0 } },
+  ])
+    expect(() =>
+      decodeCaptureEvent({ ...event, request: { ...request, ...bad } }),
+    ).toThrow();
+  const live = new LiveCapture(() => []);
+  live.accept(frame(event));
+  expect(live.request).toEqual(request);
+  const value = turn();
+  const recorder = new WorkflowTranscript(value, () => []);
+  expect(recorder.accept(frame(event))).toBe(true);
+  expect(decodeChatTurn(value).request).toEqual(request);
+  expect(value.status).toBe("running");
+  expect(value.items).toEqual([]);
+});
+
 it("live recovery is separate from failure notices and clears without declaring task success", () => {
   const live = new LiveCapture(() => []);
   live.notice = "retained warning";

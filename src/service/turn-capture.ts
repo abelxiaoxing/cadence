@@ -197,6 +197,8 @@ export class TurnCapture {
       );
       if (item)
         item.error = ["error", "aborted", "length"].includes(e.stopReason);
+    } else if (e.kind === "model-activity") {
+      this.turn.request = e.request;
     } else if (e.kind === "model-retry") {
       if (e.progress)
         this.turn.retry = sanitizeRetry(e.progress, this.secrets());
@@ -226,6 +228,7 @@ export class TurnCapture {
       "tool-start",
       "tool-update",
       "tool-end",
+      "model-activity",
       "model-retry",
       "worker-failure",
     ].includes(e.kind);

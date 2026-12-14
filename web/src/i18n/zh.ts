@@ -112,6 +112,12 @@ export const zh = {
   "Thinking content is not streamed. Readable recorded thinking can be opened after it is saved.":
     "不传输思考正文；可读取的思考内容落盘后可展开查看。",
   "Incomplete model response": "未完成的模型响应",
+  "Waiting for model output": "正在等待模型输出",
+  "Model is thinking": "模型正在思考",
+  "Generating reply": "正在生成回复",
+  "Generating tool arguments": "正在生成工具参数",
+  "Repeated output observed; generation continues":
+    "检测到重复输出，模型仍在生成",
   "Upstream interrupted; retry {attempt}/{maxAttempts} in {seconds}s. Completed tool results are kept.":
     "上游响应中断，{seconds} 秒后进行第 {attempt}/{maxAttempts} 次重试。已完成的工具结果已保留。",
   "Retrying the model request ({attempt}/{maxAttempts}); completed tool results are kept.":

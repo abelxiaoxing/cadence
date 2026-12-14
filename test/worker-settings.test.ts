@@ -56,7 +56,9 @@ it("uses Pi defaults, not Cadence's former seven tools or six-request retry poli
   expect(runtime.tools.readonly).toEqual(
     pi.createReadOnlyTools(f.cwd).map((tool) => tool.name),
   );
-  expect(runtime.settings.httpIdleTimeoutMs).toBe(0);
+  expect(runtime.settings.httpIdleTimeoutMs).toBe(
+    defaults.getHttpIdleTimeoutMs(),
+  );
   expect(runtime.settings.retry.provider.maxRetries).toBe(0);
   expect(runtime.settings.cacheWarming).toBe("off");
 });

@@ -566,6 +566,9 @@ This is separate from approval of a delivery.
 Configure server downloads in the extension and verify tools in a fresh session.
 It does not certify compatibility or install language servers itself.
 
-Service differences remain explicit: cache warming and provider-internal retries are off; HTTP idle timeout defaults to disabled unless configured in Pi.
+Service differences remain explicit: cache warming and provider-internal retries are off; HTTP idle timeout follows Pi, including an explicit `httpIdleTimeoutMs: "disabled"`.
+Network inactivity is not an Agent deadline or a limit on thinking time.
+The status line distinguishes waiting for model output, thinking, writing a reply, generating tool arguments and retrying a request.
+Repeated output is an observation, not a failure: valid code or fixtures can repeat, so Cadence does not interrupt or resend that request.
 This does not add an Agent lifetime deadline.
 Shell output is bounded/redacted rather than written to raw spill files; per-command timeout and explicit Cancel/Stop still apply.

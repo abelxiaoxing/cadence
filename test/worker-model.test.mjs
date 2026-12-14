@@ -206,6 +206,10 @@ async function fixture(reply, options = {}) {
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = async (selected, context, options) => {
     await state.beginRequest();
+    const observe =
+      options.sessionId === session.sessionId
+        ? state.startActivity()
+        : undefined;
     expect(selected).toMatchObject({
       id: model.id,
       provider: model.provider,
@@ -214,6 +218,10 @@ async function fixture(reply, options = {}) {
     return stream(selected, context, {
       ...options,
       maxRetries: 0,
+      onProviderStreamEvent(...args) {
+        observe?.();
+        return options.onProviderStreamEvent?.(...args);
+      },
       fetch: async (_url, init) => {
         requests.push(JSON.parse(init.body));
         return reply(requests.length);
@@ -239,6 +247,7 @@ async function fixture(reply, options = {}) {
       });
     }
     try {
+      state.observe(event);
       await capture.event(event);
     } catch (error) {
       failures.push({
@@ -315,6 +324,16 @@ it("real Responses EOF retries only the failed response, retaining one user and 
         .filter((f) => f.event.kind === "model-retry")
         .map((f) => f.event.progress?.phase ?? "finished"),
     ).toEqual(["waiting", "requesting", "finished"]);
+    const ended = f.frames.filter(
+      ({ event }) =>
+        event.kind === "model-activity" && event.request.phase === "ended",
+    );
+    expect(ended.map(({ event }) => event.request.sequence)).toEqual([1, 2, 3]);
+    expect(ended[2].event.request).toMatchObject({
+      providerEvents: 5,
+      textBytes: 4,
+      toolInputBytes: 0,
+    });
     const entries = f.manager.getEntries();
     expect(
       entries.filter((e) => e.type === "message" && e.message.role === "user"),
@@ -562,12 +581,50 @@ it("SDK automatic compaction preserves history and capture selects the actual fi
     ).toHaveLength(1);
     expect(f.effects).toEqual([1]);
     expect(f.frames.at(-1).event.kind).toBe("final");
+    // Summaries call the same streamFunction but are not Agent turns.
+    expect(f.requests.length).toBeGreaterThan(2);
+    const ended = f.frames.filter(
+      ({ event }) =>
+        event.kind === "model-activity" && event.request.phase === "ended",
+    );
+    expect(ended).toHaveLength(2);
+    expect(ended[1].event.request).toMatchObject({
+      sequence: 2,
+      providerEvents: 5,
+      textBytes: 4,
+    });
     expect(f.session.getLastAssistantText()).toBe("Done");
     expect(f.authRequests()).toBeGreaterThanOrEqual(f.requests.length);
   } finally {
     await f.close();
   }
 });
+it("manual compaction uses the provider without publishing a new Agent turn", async () => {
+  const f = await fixture(() => response(item), {
+    settings: {
+      compaction: { enabled: true, reserveTokens: 1024, keepRecentTokens: 0 },
+    },
+  });
+  try {
+    const running = f.start("initial prompt ".repeat(120));
+    await vi.advanceTimersByTimeAsync(0);
+    await running;
+    const before = f.frames.filter((f) => f.event.kind === "model-activity");
+    expect(before.at(-1).event.request).toMatchObject({
+      sequence: 1,
+      phase: "ended",
+    });
+    await f.session.compact();
+    expect(f.requests.length).toBeGreaterThan(1);
+    expect(f.frames.filter((f) => f.event.kind === "model-activity")).toEqual(
+      before,
+    );
+    expect(f.failures).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
 it("the installed SDK accepts disabled HTTP idle timing and native compaction defaults", () => {
   const settings = SettingsManager.inMemory({
     ...WORKER_POLICY,

@@ -1838,6 +1838,76 @@ export function decodeOmittedBlock(v: unknown): OmittedBlock {
 /** Bytes of a provider's own words about a failed request that are kept. */
 export const MODEL_FAILURE_BYTES = 256 as const;
 
+const MODEL_PHASES = [
+  "waiting",
+  "thinking",
+  "text",
+  "tool-input",
+  "ended",
+] as const;
+
+/** Latest normal Agent request only. No payloads, model text or thinking. */
+export interface ModelActivity {
+  sequence: number;
+  phase: (typeof MODEL_PHASES)[number];
+  startedAt: number;
+  lastEventAt: number | null;
+  lastDeltaAt: number | null;
+  providerEvents: number;
+  textBytes: number;
+  toolInputBytes: number;
+  repetition: {
+    block: "text" | "tool-input";
+    periodBytes: number;
+    spanBytes: number;
+  } | null;
+}
+
+export function modelActivityLabel(request?: ModelActivity): string {
+  if (!request || request.phase === "ended") return "";
+  if (request.repetition)
+    return "Repeated output observed; generation continues";
+  return {
+    waiting: "Waiting for model output",
+    thinking: "Model is thinking",
+    text: "Generating reply",
+    "tool-input": "Generating tool arguments",
+  }[request.phase];
+}
+
+export function decodeModelActivity(value: unknown): ModelActivity {
+  const o = closed(value, [
+    "sequence",
+    "phase",
+    "startedAt",
+    "lastEventAt",
+    "lastDeltaAt",
+    "providerEvents",
+    "textBytes",
+    "toolInputBytes",
+    "repetition",
+  ]);
+  return {
+    sequence: integer(o.sequence, 1),
+    phase: oneOf(o.phase, MODEL_PHASES),
+    startedAt: integer(o.startedAt),
+    lastEventAt: nullable(o.lastEventAt, (v) => integer(v)),
+    lastDeltaAt: nullable(o.lastDeltaAt, (v) => integer(v)),
+    providerEvents: integer(o.providerEvents),
+    textBytes: integer(o.textBytes),
+    toolInputBytes: integer(o.toolInputBytes),
+    repetition: nullable(o.repetition, (value) => {
+      const r = closed(value, ["block", "periodBytes", "spanBytes"]);
+      const spanBytes = integer(r.spanBytes, 1);
+      return {
+        block: oneOf(r.block, ["text", "tool-input"]),
+        periodBytes: integer(r.periodBytes, 1, spanBytes),
+        spanBytes,
+      };
+    }),
+  };
+}
+
 export interface ModelRetry {
   phase: "waiting" | "requesting";
   attempt: number;
@@ -1974,6 +2044,7 @@ export type CaptureEvent =
       sha256: string;
       coverage: CaptureCoverage;
     }
+  | { kind: "model-activity"; request: ModelActivity }
   | {
       kind: "model-retry";
       progress: ModelRetry | null;
@@ -2209,6 +2280,10 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
         sha256: decodeHash(o.sha256),
         coverage: decodeCoverage(o.coverage),
       };
+    }
+    case "model-activity": {
+      const o = closed(v, ["kind", "request"]);
+      return { kind, request: decodeModelActivity(o.request) };
     }
     case "model-retry": {
       const o = closed(v, ["kind", "progress"]);

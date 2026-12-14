@@ -269,6 +269,7 @@ export interface LiveTurn {
 /** What a browser turn's worker streams that Pi has not written yet: the
  * message being generated and the tool running, as bounded previews. */
 export class LiveCapture {
+  request: ChatTurn["request"];
   retry: ChatTurn["retry"];
   notice = "";
   activity: ChatActivity = { kind: "waiting", sequence: 0 };
@@ -510,6 +511,8 @@ export class LiveCapture {
         }
         activity("waiting");
       }
+    } else if (e.kind === "model-activity") {
+      this.request = e.request;
     } else if (e.kind === "model-retry") {
       this.retry = e.progress
         ? {
@@ -522,6 +525,7 @@ export class LiveCapture {
       activity("waiting");
     } else if (e.kind === "worker-failure") {
       this.retry = undefined;
+      this.request = undefined;
       this.notice = `worker-failure: ${e.code}`;
       for (const message of this.messages.values())
         for (const item of message.blocks.values())
