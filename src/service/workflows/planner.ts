@@ -1,11 +1,13 @@
 /** Readonly route planning, parallel child worktrees and integration. */
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError } from "../contracts/core.ts";
 import {
   deliveryOutcomes,
   WORKFLOW_LIMITS,
   type WorkflowProposal,
+  type WorkflowStep,
   type WorkflowTask,
   type WorkflowTaskState,
   workflowBuildPaths,
@@ -25,7 +27,6 @@ import {
   ROUTE_PLAN_BYTES,
   revisedRoute,
 } from "../workflow-controller.ts";
-import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
   assertWorkflowCommit,
   assertWorkflowScope,
@@ -36,6 +37,9 @@ import {
   WorkflowRefusal,
 } from "../workflow-git.ts";
 import { assertBaseline } from "./acceptance.ts";
+/** Default cap on concurrent assignment workers so local and
+ * rate-limited inference backends stay responsive instead of saturating. */
+import { EngineerSession } from "./engineer.ts";
 import type { WorkflowResearch } from "./research.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -46,9 +50,6 @@ import {
   WorkflowFailure,
 } from "./types.ts";
 import type { WorkflowVerifier } from "./verifier.ts";
-
-/** Default cap on concurrent assignment workers so local and
- * rate-limited inference backends stay responsive instead of saturating. */
 export const MAX_PARALLEL_ASSIGNMENTS = 4;
 
 const FULL_TEST_SUITES = new Map([
@@ -68,9 +69,8 @@ export class WorkflowPlanner {
     private readonly maxParallel = MAX_PARALLEL_ASSIGNMENTS,
   ) {}
 
-  /** Post-approval route planning: a dedicated
-   * readonly `route-planner` worker inspects the isolated candidate and produces
-   * a validated RoutePlan (`tasks`, `supportingReads`, `documents`) before any edit. */
+  /** Readonly first, even for one engineer. Only split the context for an
+   * explicit role binding or when the validated work needs separate trees. */
   async planRoute(
     live: Live,
     integration: string,
@@ -107,9 +107,8 @@ export class WorkflowPlanner {
       )
         .map((o) => o.id + ": " + o.kind)
         .join(", ")}.`,
-      `Submit one complete required list: at least one row per task plus integrated rows (task:null) covering every outcome. With multiple tasks, use independent integrated cases through the combined entry point: never repeat an assignment's file + name pair. One case can cover several outcomes.`,
-      `config is only a Vitest runner configuration. For node:test or default Vitest discovery, omit config or set it to null. List any required tsconfig.json in inputs, not config.`,
-      `For behavior, supply a named integrated test with red set to a nonempty substring of its expected assertion failure. For preserve, use a named integrated test that already passes: omit red or set it to null. For command, name the approved fast check. Existing files are read-only; use new test files for missing cases. Keep every fixed input outside task writes.`,
+      `Start readonly. Submit cadence_route once. Prefer one task unless independent work merits parallel trees. Single task: task:null covers both assignment and integration. For multiple tasks add independent integrated cases, distinct from per-task file + name pairs.`,
+      `Use an approved fast check by name for command outcomes. For behavior or preserve use a file and runner (node or vitest; for any language use runner:project plus check only if an approved fast command already writes Jest-style JSON to CADENCE_CASE_REPORT). Reuse existing cases by full name, with red (assertion substring) only for behavior; for preserve omit red or set null. For a missing file omit name and red; actual case identities are supplied after writing. Inputs are immutable. Keep tests, fixtures and runner files out of task writes.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -133,7 +132,7 @@ export class WorkflowPlanner {
       });
       if (route.action === "blocked") return { route, scope: [] };
       try {
-        route.required = bindOutcomes(plan, route.required);
+        route.required = bindOutcomes(plan, route.required, true);
       } catch (error) {
         throw new InvalidRoute((error as Error).message);
       }
@@ -149,6 +148,14 @@ export class WorkflowPlanner {
           `required.inputs: ${conflict} is a planned output. Fixed tests, immutable fixtures and runner helpers must not overlap writes.`,
         );
       for (const [index, probe] of route.required.entries()) {
+        if (
+          probe.file &&
+          !probe.name &&
+          existsSync(join(integration, probe.file))
+        )
+          throw new InvalidRoute(
+            `required[${index}].name: select a real existing test by its full name. Only missing files can defer naming.`,
+          );
         for (const path of probe.inputs.filter(isTypeScriptConfig)) {
           try {
             if (existsSync(safeWorkflowFile(integration, path))) continue;
@@ -268,32 +275,54 @@ export class WorkflowPlanner {
         );
       return { route, scope: nextScope };
     };
-    const { result, step } = await this.runner.worker(
-      live,
-      integration,
-      "route-plan",
-      this.runner.boundedPrompt(baseSections, "", "", PROMPT_BYTES),
-      true,
-      p.model,
-      undefined,
-      "planning",
-      undefined,
-      async (reply, secrets) => {
-        try {
-          await validate(reply, secrets);
-          return null;
-        } catch (error) {
-          if (error instanceof InvalidRoute) return error.message;
-          throw error;
-        }
-      },
+    const prompt = this.runner.boundedPrompt(
+      baseSections,
+      "",
+      "",
+      PROMPT_BYTES,
     );
-    this.runner.success(result, step);
-    try {
-      const { route, scope } = await validate(
-        result.text,
-        this.store.secrets(),
+    const warm =
+      live.runtime?.tools?.edit.includes("write") &&
+      !live.run.roleModels?.planning;
+    let reply: string;
+    let step: WorkflowStep;
+    if (warm) {
+      const engineer = new EngineerSession(this.runner, live, integration);
+      live.routing.engineer = engineer;
+      reply = await engineer.plan(prompt, validate);
+      step = engineer.launchStep();
+    } else {
+      const planned = await this.runner.worker(
+        live,
+        integration,
+        "route-plan",
+        prompt,
+        true,
+        p.model,
+        undefined,
+        "planning",
+        undefined,
+        async (text, secrets) => {
+          try {
+            await validate(text, secrets);
+            return null;
+          } catch (error) {
+            if (error instanceof InvalidRoute) return error.message;
+            throw error;
+          }
+        },
       );
+      this.runner.success(planned.result, planned.step);
+      reply = planned.result.text;
+      step = planned.step;
+    }
+    try {
+      const { route, scope } = await validate(reply, this.store.secrets());
+      if (route.action === "blocked" && live.routing.engineer) {
+        const engineer = live.routing.engineer;
+        delete live.routing.engineer;
+        await engineer.close();
+      }
       this.store.assertRunning(live);
       if (route.action === "blocked") {
         step.status = "blocked";
@@ -306,28 +335,6 @@ export class WorkflowPlanner {
         );
       }
       this.store.write(this.store.path(live.run.id, "route.json"), route);
-      if (route.evidence?.length) {
-        let head: string | null = null;
-        try {
-          head = await gitHead(integration);
-        } catch {
-          head = null;
-        }
-        live.verification.evidenceLedger ??= new EvidenceLedger();
-        live.verification.evidenceLedger.recordClaims({
-          cwd: integration,
-          sourceStep: step.id,
-          sourceRole: "planning",
-          candidate: head,
-          targetBase: live.delivery?.candidateBase() ?? null,
-          claims: route.evidence,
-          secrets: this.store.secrets(),
-        });
-        this.store.keep(
-          this.store.path(live.run.id, "evidence.json"),
-          live.verification.evidenceLedger.snapshot(),
-        );
-      }
       live.routing.planned = route;
       live.run.scope = scope;
       live.run.tasks = workflowOrder(route.tasks).map((t) => ({
@@ -464,12 +471,6 @@ export class WorkflowPlanner {
           assertBaseline(this.store, live, cwd, p);
           live.run.phase = "implementing";
           this.store.save(live);
-          const handoffEvidence = await this.verifier.evidenceBrief(
-            live,
-            cwd,
-            "implementation",
-            3072,
-          );
           await this.verifier.editAttempt(
             live,
             cwd,
@@ -479,7 +480,7 @@ export class WorkflowPlanner {
               task,
               before,
               cwd !== integration,
-              handoffEvidence,
+              this.store.ownerContextBrief(live, 2048),
             ),
             owned.get(cwd) ?? task.writes,
           );
@@ -488,12 +489,6 @@ export class WorkflowPlanner {
           live.run.phase = "implementing";
           this.store.save(live);
           const allowed = owned.get(cwd) ?? task.writes;
-          const handoffEvidence = await this.verifier.evidenceBrief(
-            live,
-            cwd,
-            "implementation",
-            3072,
-          );
           await this.verifier.editAttempt(
             live,
             cwd,
@@ -506,7 +501,7 @@ export class WorkflowPlanner {
               cwd !== integration,
               handoff,
               allowed,
-              handoffEvidence,
+              this.store.ownerContextBrief(live, 2048),
             ),
             allowed,
             "implementation",

@@ -42,7 +42,6 @@ import {
   type VerificationGate,
 } from "../workflow-controller.ts";
 import type { WorkflowDelivery } from "../workflow-delivery.ts";
-import type { EvidenceLedger } from "../workflow-evidence.ts";
 import { gitText, WorkflowRefusal } from "../workflow-git.ts";
 import type { WorkflowTranscript } from "../workflow-report.ts";
 
@@ -85,9 +84,7 @@ export const SETTLE_DEBOUNCE_MS = 500;
 export const WIP_BACKUP_MS = 30 * 24 * 60 * 60 * 1000;
 /** A file larger than this is not read for the lines Git marked in it. */
 export const CONFLICT_BYTES = 8 * 1024 * 1024;
-/** Proposed lessons one delivery keeps for its curator. */
-export const LESSONS = 32;
-export const IMPLEMENTATION_REPORT = `After the assigned work, call cadence_report with status completed, partial (useful outputs with remaining work), or blocked (a concrete unmet prerequisite) and a concrete summary of actual work and remaining gaps. Optionally include observations (factual pointers mapping each acceptance item to exact code/test refs and callers/inputs that would invalidate them; never approval conclusions). Its optional lessons are for what this work taught that the code does not show and a later worker here would have to rediscover; usually there is none. Then give a short final answer. The report is not passing check evidence; the owner verifies the candidate with real checks. Never claim completion just because a tool exited zero.`;
+export const IMPLEMENTATION_REPORT = `Call cadence_report alone with status completed and a concise summary, or describe the remaining work (partial) or concrete blocker (blocked). The owner verifies the result.`;
 
 export const RESTARTED =
   "Interrupted: Cadence stopped before this run finished (machine restart, crash or automatic recovery). Nothing was replayed; its worktrees and any partial edits are kept for inspection. Start it again to continue.";
@@ -243,6 +240,9 @@ export interface OwnerWorkEntry {
 /** Route planning and parallel assignment ownership state. */
 
 export interface RoutingState {
+  /** Parked at an owner checkpoint, never a settled worker or a receipt. */
+  engineer?: import("./engineer.ts").EngineerSession;
+  draftCases?: { name: string; red?: string }[];
   acceptance?: {
     probes: RequiredProbe[];
     runner: ReturnType<typeof runnerInputs>;
@@ -261,8 +261,6 @@ export interface RoutingState {
   };
   /** Write paths each running assignment owns, by its working tree. */
   owned?: Map<string, string[]>;
-  /** Route targets this delivery's workers were given, for the usage record. */
-  routed?: Set<string>;
   /** Compact settled work summaries from implementation/repair steps (persisted
    * to owner-context.json) for continuable owner context across direct repairs. */
   ownerContext?: OwnerWorkEntry[];
@@ -318,8 +316,6 @@ export interface VerificationState {
   c0Checks?: C0CheckEvidence;
   /** In-process only; a later recovery revision may change obligations even on the same tree. */
   verifiedRevision?: number;
-  /** Structured evidence handoff ledger, persisted privately in evidence.json. */
-  evidenceLedger?: EvidenceLedger;
   /** POSIX process-group settlement confirmation for timed-out check steps. */
   groupSettled?: Map<string, boolean>;
   /** The last candidate that passed its fixed checks, with the base it
@@ -328,15 +324,13 @@ export interface VerificationState {
   accepted?: { candidate: string; base: string; record: AcceptanceRecord };
 }
 
-/** Knowledge maintenance state and collected worker lessons. */
+/** Knowledge maintenance and checkpoint reuse. */
 export interface KnowledgeState {
   /** This delivery maintains the project's knowledge store. */
   managed?: boolean;
   done?: boolean;
   /** True if the shell-free knowledge worker started any non-readonly tool. */
   wrote?: boolean;
-  /** What workers proposed as worth knowing next time; unverified. */
-  lessons?: { from: string; text: string }[];
 }
 
 /** An unfinished replay onto the target branch's head that Git could not finish. */

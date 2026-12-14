@@ -72,6 +72,7 @@ export function reportStep(step: WorkflowStep) {
     kind: step.kind,
     ...(step.model ? { model: step.model } : {}),
     status: step.status,
+    ...(step.expectedRed ? { expectedRed: true } : {}),
     exitCode: step.exitCode ?? null,
     started:
       step.status === "not-run"

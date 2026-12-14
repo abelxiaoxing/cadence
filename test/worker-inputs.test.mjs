@@ -4,7 +4,7 @@
 // few lines repeated; the real child and owner are `service-conversation-inputs`.
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -23,7 +23,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { expect, it } from "vitest";
-import { conversationResources } from "../src/conversation-resources.ts";
 import { BROWSER_COMMAND_ENTRY } from "../src/session-entries.ts";
 import { inputFrames } from "../src/subagent-process.ts";
 import {
@@ -34,6 +33,7 @@ import {
 import { conversationInputs } from "../src/worker-inputs.ts";
 import { WORKER_POLICY } from "../src/worker-model.ts";
 import { LIMITS } from "../src/worker-public.ts";
+import { openWorkerSession } from "../src/worker-session.ts";
 
 const model = {
   id: "fixture",
@@ -619,27 +619,38 @@ it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt wi
     extendResources() {},
     reload: async () => {},
   };
-  // Ordinary conversationResources also preserves base appendSystemPrompt entries.
-  expect(
-    conversationResources(baseLoader, cwd, agentDir).getAppendSystemPrompt(),
-  ).toEqual([dynamicContext]);
-
-  const { session } = await createAgentSession({
-    cwd,
-    agentDir: cwd,
-    model,
-    modelRuntime: runtime,
-    thinkingLevel: "off",
-    tools: [],
-    customTools: [],
-    settingsManager: SettingsManager.inMemory({
-      ...WORKER_POLICY,
-      retry: { enabled: false, provider: { maxRetries: 0 } },
-      compaction: { enabled: false },
-    }),
-    sessionManager: manager,
-    resourceLoader: baseLoader,
-  });
+  writeFileSync(join(agentDir, "SYSTEM.md"), "STATIC COORDINATOR POLICY");
+  mkdirSync(join(agentDir, "extensions"));
+  writeFileSync(
+    join(agentDir, "extensions", "test.js"),
+    `import {writeFileSync} from 'node:fs';export default function(pi){
+    pi.on('session_start',()=>{pi.registerTool({name:'fixture_dynamic', label:'demo', description:'test',parameters:{type:'object',properties:{}},execute:async()=>({content:[],details:{}})})});
+    pi.on('session_shutdown',()=>writeFileSync(${JSON.stringify(join(agentDir, "closed"))},'closed'));
+  }`,
+  );
+  const ownerDir = process.env.PI_CODING_AGENT_DIR;
+  const opened = await openWorkerSession(
+    {
+      cwd,
+      agentDir,
+      model,
+      modelRuntime: runtime,
+      thinkingLevel: "off",
+      tools: [],
+      customTools: [],
+      settingsManager: SettingsManager.inMemory({
+        ...WORKER_POLICY,
+        retry: { enabled: false, provider: { maxRetries: 0 } },
+        compaction: { enabled: false },
+      }),
+      sessionManager: manager,
+      resourceLoader: baseLoader,
+    },
+    true,
+    false,
+    { active: () => [] },
+  );
+  const { session } = opened;
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (selected, context, options) =>
     stream(selected, context, {
@@ -648,6 +659,11 @@ it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt wi
       fetch: async () => response(said("Done")),
     });
   try {
+    await session.bindExtensions({ mode: "print" });
+    expect(session.getAllTools().map((t) => t.name)).toContain(
+      "fixture_dynamic",
+    );
+    expect(session.getAllTools().map((t) => t.name)).not.toContain("bash");
     expect(session.systemPrompt).toContain("STATIC COORDINATOR POLICY");
     expect(session.systemPrompt).toContain("route-marker-only-in-system");
     await session.prompt("User raw question", { expandPromptTemplates: false });
@@ -683,6 +699,9 @@ it("Pi appends conversation context to systemPrompt via getAppendSystemPrompt wi
       "CONVERSATION CONTEXT (data)",
     );
   } finally {
-    await session.dispose();
+    await opened.dispose();
+    if (ownerDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = ownerDir;
   }
+  expect(readFileSync(join(agentDir, "closed"), "utf8")).toBe("closed");
 });

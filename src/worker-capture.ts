@@ -45,7 +45,13 @@ export const completeCoverage = (): CaptureCoverage => ({
 });
 
 export const controlEvent = (kind: CaptureEvent["kind"] | string): boolean =>
-  ["ready", "capture-status", "worker-failure", "final"].includes(kind);
+  [
+    "ready",
+    "capture-status",
+    "worker-failure",
+    "final",
+    "submission-end",
+  ].includes(kind);
 
 export function* chunks(text: string): Generator<string> {
   // At most 8KiB decoded, including four-byte Unicode; never split surrogates.
@@ -131,6 +137,7 @@ export class CaptureState {
   retry: ModelRetry | null;
   failed: boolean;
   request: WorkerPublicRequest | undefined;
+  lastReport?: string;
   contexts: Set<string>;
   handoffs: Set<number>;
 
@@ -161,6 +168,11 @@ export class CaptureState {
   accept(input: unknown, encodedBytes?: number): CaptureFrame {
     const { frame, position } = advanceCapture(this.position, input);
     const e = frame.event;
+    if (
+      e.kind === "tool-start" ||
+      (e.kind === "message-start" && e.role !== "tool-result")
+    )
+      this.lastReport = undefined;
     const control = controlEvent(e.kind);
     this.bytes += encodedBytes ?? utf8Bytes(canonicalJson(frame)) + 1;
     // Counters are diagnostics, not a lifetime quota. Only unresolved state
@@ -458,6 +470,10 @@ export class CaptureState {
         requireFact(
           resultOwner.kind === "tool" && resultOwner.stage === "result",
         );
+        this.lastReport =
+          e.name === "cadence_report" && e.startObserved && !e.isError
+            ? e.callId
+            : undefined;
         this.releaseDetail(e.resultDetailId);
         this.releaseCallDetails(e.callId);
         this.calls.set(e.callId, {
@@ -546,6 +562,7 @@ export class CaptureState {
       case "worker-failure":
         this.failed = true;
         break;
+      case "submission-end":
       case "final": {
         if (this.request)
           requireFact(
@@ -558,20 +575,28 @@ export class CaptureState {
             ].every((name) => this.contexts.has(name)) &&
               this.handoffs.size === this.request.handoff.inputs.length,
           );
-        const m = message(e.messageId);
         requireFact(
           !this.failed &&
             this.retry === null &&
-            m.ended &&
-            m.role === "assistant" &&
-            m.stopReason === "stop" &&
-            m.final === e.detailId &&
             this.coverage.observed === "complete",
         );
         requireFact(
           [...this.details.values()].every((d) => d.ended) &&
             [...this.messages.values()].every((v) => v.ended) &&
             [...this.calls.values()].every((c) => !c.started || c.ended),
+        );
+        if (e.kind === "submission-end") {
+          requireFact(
+            this.request?.purpose === "edit" && this.lastReport === e.callId,
+          );
+          break;
+        }
+        const m = message(e.messageId);
+        requireFact(
+          m.ended &&
+            m.role === "assistant" &&
+            m.stopReason === "stop" &&
+            m.final === e.detailId,
         );
         detail(e.detailId, "final-text", e.messageId);
         this.selected = { messageId: e.messageId, detailId: e.detailId };
@@ -1747,8 +1772,15 @@ export class SdkCapture {
     }
   }
 
-  async final(): Promise<void> {
-    requireFact(this.selected && !this.current);
+  async final(submitted = false): Promise<void> {
+    requireFact(!this.current);
+    if (submitted) {
+      const callId = this.emitter.state.lastReport;
+      requireFact(callId);
+      await this.emit({ kind: "submission-end", callId });
+      return;
+    }
+    requireFact(this.selected);
     await this.emit({
       kind: "capture-status",
       coverage: this.emitter.state.coverage,

@@ -54,6 +54,7 @@ import {
   receiptBinding,
   runRequired,
 } from "./acceptance.ts";
+import { EngineerSession } from "./engineer.ts";
 import type { WorkflowKnowledge } from "./knowledge.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import { recoveryPorts } from "./recovery.ts";
@@ -71,6 +72,13 @@ import {
   WorkflowFailure,
 } from "./types.ts";
 export class WorkflowVerifier {
+  private readonly children = new Map<string, EngineerSession>();
+  private session(live: Live, cwd: string) {
+    const engineer = live.routing.engineer;
+    if (engineer?.cwd === cwd && engineer.available) return engineer;
+    const child = this.children.get(cwd);
+    return child?.available ? child : undefined;
+  }
   constructor(
     private readonly store: WorkflowStore,
     private readonly runner: WorkflowRunner,
@@ -201,69 +209,6 @@ export class WorkflowVerifier {
     return { source, scope };
   }
 
-  /** Deterministically evaluate the run's structured evidence handoff ledger
-   * against the current checkout/candidate and render a compact bounded brief. */
-  async evidenceBrief(
-    live: Live,
-    cwd: string,
-    audience: "implementation" | "repair" | "diagnosis",
-    maxBytes = 3584,
-  ): Promise<string> {
-    const ledger = live.verification.evidenceLedger;
-    if (!ledger?.size) return "";
-    let currentCandidate: string | null = live.delivery?.view.candidate ?? null;
-    if (!currentCandidate) {
-      try {
-        currentCandidate = await gitHead(cwd);
-      } catch {
-        currentCandidate = null;
-      }
-    }
-    const targetBase = live.delivery?.candidateBase() ?? null;
-    let dirty: string[] | null = null;
-    try {
-      dirty = await changedPaths(cwd, this.store.confirmedLinks(live, cwd));
-    } catch {
-      dirty = null;
-    }
-    const deltas = new Map<string | null, readonly string[] | "unknown">();
-    const sources = new Set(
-      ledger.snapshot().entries.map((entry) => entry.candidate),
-    );
-    for (const from of sources) {
-      if (dirty === null) {
-        deltas.set(from, "unknown");
-        continue;
-      }
-      if (from === currentCandidate) {
-        deltas.set(from, dirty);
-        continue;
-      }
-      if (from && currentCandidate) {
-        try {
-          const committed = await committedPaths(cwd, from, currentCandidate);
-          deltas.set(from, [...new Set([...committed, ...dirty])]);
-        } catch {
-          deltas.set(from, "unknown");
-        }
-      } else {
-        deltas.set(from, "unknown");
-      }
-    }
-    return ledger.briefFor(
-      audience,
-      {
-        cwd,
-        candidate: currentCandidate,
-        targetBase,
-        changedSince: (from) => deltas.get(from) ?? "unknown",
-        rulesChanged: Boolean(live.landing.rules),
-      },
-      this.store.secrets(),
-      maxBytes,
-    );
-  }
-
   /** Working-copy edits are attributed per worker. Actual edits are preserved,
    * never reverted. Paths outside the write scope but inside the repository
    * boundary are a settled fact recovery decides about (adopt or restore);
@@ -277,6 +222,7 @@ export class WorkflowVerifier {
     restoreOnly?: ReadonlySet<string>,
     trackDelivered = true,
     strictScope = false,
+    observed?: (value: T, paths: string[]) => void,
   ): Promise<T> {
     const before = await workingSnapshot(cwd, allowed);
     let outcome: { ok: true; value: T } | { ok: false; error: unknown };
@@ -340,6 +286,10 @@ export class WorkflowVerifier {
       );
     }
     if (!outcome.ok) throw outcome.error;
+    observed?.(
+      outcome.value,
+      changed.filter((path) => !restoreOnly?.has(path)),
+    );
     return outcome.value;
   }
 
@@ -462,18 +412,93 @@ export class WorkflowVerifier {
       ),
     );
     const postCheck = lifecycle.postCheck;
-    await runner.run(stage, {
-      checkIncomplete: lifecycle.checkIncomplete,
-      initial: () => this.settleAttempt(live, stage, lifecycle.initial),
-      continueWork: (handoff) =>
-        this.settleAttempt(live, stage, () => lifecycle.continueWork(handoff)),
-      ...(postCheck
-        ? {
-            postCheck: () => this.settleAttempt(live, stage, postCheck),
-          }
-        : {}),
-      scope: lifecycle.scope,
-    });
+    const child =
+      kind === "implementation" &&
+      postCheck &&
+      !this.session(live, cwd) &&
+      live.runtime?.tools?.edit.includes("write")
+        ? new EngineerSession(this.runner, live, cwd)
+        : undefined;
+    if (child) this.children.set(cwd, child);
+    const engineer = this.session(live, cwd);
+    const warm = engineer && postCheck;
+    let checked = false;
+    const initial = async () => {
+      if (!warm) return lifecycle.initial();
+      // An outstanding report suspends the worker. Only a settled, local
+      // failure can request another edit. Never replay a check unchanged.
+      const attempted = new Set<string>();
+      for (;;) {
+        this.store.assertRunning(live);
+        await lifecycle.initial();
+        const identity = canonicalJson([
+          await sourceIdentityAsync(
+            cwd,
+            [...lifecycle.scope()],
+            live.abort.signal,
+          ),
+          live.routing.draftCases ?? null,
+        ]);
+        if (attempted.has(identity))
+          throw new AttemptFailure(
+            "No changed input for this failed check; not running it again",
+            [engineer.launchStep().id],
+          );
+        attempted.add(identity);
+        try {
+          await this.settleAttempt(live, stage, warm);
+          checked = true;
+          return;
+        } catch (error) {
+          if (
+            !(error instanceof AttemptFailure) ||
+            error.escalateTo ||
+            live.abort.signal.aborted
+          )
+            throw error;
+          const steps = error.steps
+            .map((id) => this.store.findStep(live.run, id))
+            .filter((s): s is WorkflowStep => !!s);
+          const local =
+            error.identity === "draft-cases" ||
+            error.identity === "knowledge:lint";
+          if (
+            !local &&
+            (!steps.length ||
+              steps.some((s) => s.kind !== "check" || s.status !== "failed"))
+          )
+            throw error;
+          engineer.correct(
+            `${error.message}\n${local ? "" : this.runner.evidence(live, steps, true, 6144)}\nCorrect this failure in your current scope, then call cadence_report again.`,
+          );
+        }
+      }
+    };
+    try {
+      await runner.run(stage, {
+        checkIncomplete: lifecycle.checkIncomplete,
+        initial: () => this.settleAttempt(live, stage, initial),
+        continueWork: (handoff) =>
+          this.settleAttempt(live, stage, () =>
+            lifecycle.continueWork(handoff),
+          ),
+        ...(postCheck
+          ? {
+              postCheck: () =>
+                checked
+                  ? Promise.resolve()
+                  : this.settleAttempt(live, stage, postCheck),
+            }
+          : {}),
+        scope: lifecycle.scope,
+      });
+    } finally {
+      if (child) {
+        this.children.delete(cwd);
+        await child.close();
+        if (checked) assertBaseline(this.store, live, cwd, p);
+      }
+    }
   }
 
   async editAttempt(
@@ -506,26 +531,59 @@ export class WorkflowVerifier {
       this.store.save(live);
     }
     try {
+      const engineer = this.session(live, cwd);
+      const shared = engineer && !live.landing.merging;
       return await this.scoped(
         live,
         allowed,
         () =>
-          this.runner.implementation(
-            live,
-            cwd,
-            id,
-            prompt,
-            p.model,
-            kind,
-            stepLabel,
-            onStep,
-            options?.writeFiles,
-          ),
+          shared
+            ? engineer.resume(id, {
+                prompt: `${prompt}\nCall cadence_report with status completed and a summary when done.`,
+                phase: options?.writeFiles
+                  ? "draft"
+                  : kind === "quality"
+                    ? "cleanup"
+                    : kind === "knowledge"
+                      ? "knowledge"
+                      : "implement",
+                writes: options?.writeFiles ?? allowed,
+                protected: [
+                  ...Object.keys(fixed?.inputs ?? {}),
+                  ...Object.keys(fixed?.runner.files ?? {}),
+                  ...(p.plan.links ?? []).map((link) => link.path),
+                ],
+              })
+            : this.runner.implementation(
+                live,
+                cwd,
+                id,
+                prompt,
+                p.model,
+                kind,
+                stepLabel,
+                onStep,
+                options?.writeFiles,
+              ),
         cwd,
         (step) => [step.id],
         options?.restoreOnly,
         true,
         kind === "quality" || !live.routing.acceptance,
+        (step, files) => {
+          if (kind === "knowledge" && files.length) live.knowledge.wrote = true;
+          if (kind !== "implementation" || options?.writeFiles) return;
+          const task = (
+            live.routing.route?.tasks ?? live.routing.planned?.tasks
+          )?.find((item) => item.id === id);
+          this.store.recordOwnerWork(live, {
+            taskId: id,
+            title: task?.title ?? stepLabel ?? id,
+            summary: shared ? engineer.summary : step.text,
+            files,
+            stepId: step.id,
+          });
+        },
       );
     } finally {
       if (head) await this.runner.unchangedHead(cwd, head);
@@ -582,7 +640,7 @@ export class WorkflowVerifier {
       const cwdRelative = this.store.cwdRelative(owner);
       for (const c of proposal.plan.checks) {
         const gate = { ...c, cwdRelative };
-        if (fixed.probes.some((probe) => probe.check === c.name))
+        if (fixed.probes.some((probe) => !probe.file && probe.check === c.name))
           commands.add(gateKey(gate));
         addGate(gate);
       }
@@ -754,19 +812,18 @@ export class WorkflowVerifier {
       if (!head) throw new ContractError("stale");
       await assertCandidate(cwd, head, links);
       await assertCommittedScope(cwd, delivery.candidateBase(), head, scope);
-      if (live.verification.evidenceLedger) {
-        live.verification.evidenceLedger.bindCandidate(before, head, cwd);
-        this.store.keep(
-          this.store.path(live.run.id, "evidence.json"),
-          live.verification.evidenceLedger.snapshot(),
-        );
-      }
     } else if (!reuse) await this.runner.syncBuild(live, cwd, p);
     const base = delivery?.candidateBase();
     const evidence = await this.verifyCandidate(live, cwd, p, head, scope, {
       behavior,
       reuse,
     });
+    // Keep the engineer parked for gate feedback. A passing observation is
+    // provisional until native shutdown and the post-close identity checks.
+    if (!behavior && live.routing.engineer) {
+      await this.runner.releaseEngineer(live);
+      assertBaseline(this.store, live, cwd, p);
+    }
     const { steps, source, proofs, ...checkpoint } = evidence;
     if (
       revision !== (live.run.revision ?? 0) ||
@@ -930,7 +987,15 @@ export class WorkflowVerifier {
       candidateScope,
       cwd,
     });
-    if (triage.route === "direct-repair" && failedSteps.length) {
+    // A stack frame in a frozen test or external gate is not a request to
+    // edit that file. Give a parked Engineer the actual failure first, with
+    // only the candidate write scope. Expansion still needs a real revision.
+    if (
+      (triage.route === "direct-repair" ||
+        (this.session(live, cwd) &&
+          failedSteps.every((step) => step.status === "failed"))) &&
+      failedSteps.length
+    ) {
       const direct = DirectCheckRepair.from(
         "acceptance checks",
         message,

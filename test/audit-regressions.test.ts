@@ -235,7 +235,7 @@ it("captureShell strips multiple leading replacement bytes and releases queue le
   expect(queue.frames).toBe(0);
 });
 
-it("worker submission validators catch lessons expansion, invalid route/recovery fields, and oversize sanitized submissions", async () => {
+it("worker submission validators catch invalid route/recovery fields and oversize sanitized submissions", async () => {
   const dir = tempDir("toolkit-validation-");
   const kit = createWorkerToolkit({
     purpose: "edit",
@@ -256,14 +256,13 @@ it("worker submission validators catch lessons expansion, invalid route/recovery
     (t) => t.name === "cadence_report",
   );
   expect(report).toBeDefined();
-  // "x" (1 char) expands to "[redacted]" (10 chars), exceeding the 400-char lesson bound.
+  // Expansion is bounded after sanitization, including the report envelope.
   await expect(
     report!.execute(
       "r1",
       {
         status: "completed",
-        summary: "Done",
-        lessons: ["x".repeat(45)],
+        summary: "x".repeat(2000),
       },
       undefined,
       undefined,
@@ -313,7 +312,6 @@ it("worker submission validators catch lessons expansion, invalid route/recovery
       action: "continue",
       level: "replan",
       cause: "c",
-      evidence: ["step-1"],
       strategy: "s",
       work: [],
       route: {
@@ -335,7 +333,6 @@ it("worker submission validators catch lessons expansion, invalid route/recovery
       action: "continue",
       level: "replan",
       cause: "c",
-      evidence: ["step-1"],
       strategy: "s",
       work: [],
       route: {
@@ -459,9 +456,6 @@ it("projectKnowledge injects named source files, curation avoids shell checks, a
     usage: { indexBytes: 100, totalBytes: 200, topics: [] },
     revalidate: [],
     notes: [],
-    rotation: null,
-    idle: [],
-    lessons: "",
     history: "",
   });
   expect(curation).toContain("no shell tool");

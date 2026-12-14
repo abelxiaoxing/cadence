@@ -30,6 +30,7 @@ it("reviewed package ships no terminal executor, bundled SDK or TypeScript impor
     "model-preview",
     "sdk-worker",
     "session-rename",
+    "setup-lsp",
   ]) {
     const body = readFileSync(join(root, `src/${executable}.mjs`), "utf8");
     expect(body, executable).not.toMatch(
@@ -89,6 +90,7 @@ it("keeps production sources typed without hand-written .d.mts shims or dead web
     "src/service-cli.mjs",
     "src/service-host.mjs",
     "src/session-rename.mjs",
+    "src/setup-lsp.mjs",
   ]);
   const reachable = new Set<string>();
   const visitWeb = (file: string) => {

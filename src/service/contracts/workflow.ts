@@ -291,6 +291,8 @@ export interface WorkflowDiagnostics {
   };
 }
 export interface WorkflowStep {
+  /** The owner observed the fixed assertion failure; native status remains failed. */
+  expectedRed?: true;
   model?: ModelSelector;
   timing?: WorkflowTiming;
   runtime?: { sdkVersion: string; workerHash: string };
@@ -616,7 +618,7 @@ const taskId = (v: unknown, strict = false) => {
 };
 /** The identity a new assignment may take. */
 export const workflowTaskId = (v: unknown) => taskId(v, true);
-function decodeWorkflowCheck(
+export function decodeWorkflowCheck(
   v: unknown,
   path: string,
   tier = false,
@@ -1161,6 +1163,7 @@ export function workflowPlanInput(
     design?: readonly string[];
     current?: readonly string[];
     answers?: ReadonlyMap<string, string>;
+    projectChecks?: (extra: WorkflowCheck[]) => WorkflowCheck[];
   } = {},
 ): WorkflowPlan {
   if (v === null || typeof v !== "object" || Array.isArray(v))
@@ -1311,6 +1314,15 @@ export function workflowPlanInput(
           ? completed(row, {})
           : row,
       );
+  }
+  if (
+    handoff.projectChecks &&
+    (plan.checks === undefined || Array.isArray(plan.checks))
+  ) {
+    const extra = (plan.checks ?? []).map((check, i) =>
+      decodeWorkflowCheck(check, `checks[${i}]`, true),
+    );
+    plan.checks = handoff.projectChecks(extra);
   }
   return decodeWorkflowPlan(plan);
 }
@@ -2098,14 +2110,24 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         ...(Object.hasOwn(v ?? {}, "runtime") ? ["runtime"] : []),
         ...(linked ? ["childRunId"] : []),
         ...(Object.hasOwn(v ?? {}, "investigation") ? ["investigation"] : []),
+        ...(Object.hasOwn(v ?? {}, "expectedRed") ? ["expectedRed"] : []),
         ...(Object.hasOwn(v ?? {}, "model") ? ["model"] : []),
       ]);
+      if (
+        Object.hasOwn(s, "expectedRed") &&
+        (s.expectedRed !== true ||
+          s.kind !== "check" ||
+          s.status !== "failed" ||
+          s.exitCode !== 1)
+      )
+        throw new ContractError("invalid");
       if (
         s.investigation !== undefined &&
         (s.kind !== "research" || s.status !== "completed")
       )
         throw new ContractError("invalid");
       return {
+        ...(s.expectedRed ? { expectedRed: true as const } : {}),
         ...(s.model === undefined
           ? {}
           : { model: decodeModelSelector(s.model) }),

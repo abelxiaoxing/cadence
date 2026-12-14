@@ -107,9 +107,6 @@ it("the curator is told to keep a bounded store from evidence: what to admit, wh
       { topic: ".cadence/knowledge/search.md", title: "Tokens keep user data" },
     ],
     notes: [".cadence/project.md: docs/old.md does not resolve"],
-    rotation: ".cadence/knowledge/search.md",
-    idle: [".cadence/knowledge/legacy.md#Import"],
-    lessons: "- (a) The segmenter caches by locale; reset it in tests",
     history:
       "- Revision 1 (assignment a, replan): tokenizer split CJK runs. Cause: wrong boundary. Then: reuse the shared segmenter",
   };
@@ -127,13 +124,7 @@ it("the curator is told to keep a bounded store from evidence: what to admit, wh
     "entries whose anchors no longer resolve",
     "guaranteed by a test or a type",
     'search.md "Tokens keep user data"',
-    "which has gone longest without a check",
-    // Usage decides what is looked at, never what is kept: nothing is pinned.
-    "No worker of the last 8 deliveries was routed to these",
-    ".cadence/knowledge/legacy.md#Import",
     "routes nothing has needed for a long time",
-    "unverified proposals",
-    "The segmenter caches by locale",
     "docs/old.md does not resolve",
     "tokenizer split CJK runs",
     "Preserving human text".toLowerCase(),
@@ -147,7 +138,7 @@ it("the curator is told to keep a bounded store from evidence: what to admit, wh
       ...brief,
       usage: { indexBytes: 0, totalBytes: 0, topics: [] },
     }),
-  ).toContain("There is no route table yet: create .cadence/project.md");
+  ).toContain("do not initialize an unrelated knowledge store");
   // A delivery that cannot carry the store still maintains named documents.
   const unmanaged = curationInstructions({ ...brief, managed: false });
   expect(unmanaged).toContain("not maintained in this delivery");
@@ -162,9 +153,6 @@ it("the curator's topic example parses its anchor and passes the real Markdown g
     usage: { indexBytes: 0, totalBytes: 0, topics: [] },
     revalidate: [],
     notes: [],
-    rotation: null,
-    idle: [],
-    lessons: "",
     history: "",
   });
   const examples = [...instructions.matchAll(/```markdown\n([\s\S]*?)\n```/gu)];

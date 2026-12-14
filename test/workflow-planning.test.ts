@@ -200,6 +200,47 @@ it("publishProposal auto-discovers ignored node_modules when links is omitted, d
   }
 });
 
+it("pins project checks with the agreement, never discovers new commands on revalidation", () => {
+  const f = planningFixture();
+  try {
+    const file = join(f.root, ".cadence", "config.json");
+    mkdirSync(join(f.root, ".cadence"), { recursive: true });
+    const check = {
+      name: "project-gate",
+      command: "node --version",
+      tier: "heavy",
+    };
+    writeFileSync(file, JSON.stringify({ checks: [check] }));
+    const propose = () =>
+      f.workflows.command(randomUUID(), f.epoch, {
+        action: "propose",
+        model: f.version,
+        plan: { ...plan(), delivery: "working-copy" },
+      });
+    const r = propose();
+    if (r.kind !== "workflow" || r.response.type !== "proposal")
+      throw Error("proposal");
+    const original = r.response.proposal;
+    expect(original.plan.checks[0]).toMatchObject(check);
+    expect(original.plan.checks.length).toBe(plan().checks.length + 1);
+    writeFileSync(
+      file,
+      JSON.stringify({ checks: [{ ...check, command: "false" }] }),
+    );
+    expect(
+      f.workflows.revalidate(randomUUID(), original, f.version).plan,
+    ).toEqual(original.plan);
+    writeFileSync(file, "{bad");
+    expect(() => propose()).toThrow(
+      expect.objectContaining({
+        detail: expect.stringContaining(".cadence/config.json"),
+      }),
+    );
+  } finally {
+    f.close();
+  }
+});
+
 it("binds configured test draft tools at publication, never adds them during revalidation", () => {
   const f = planningFixture();
   try {

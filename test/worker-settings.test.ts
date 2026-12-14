@@ -164,9 +164,15 @@ it("invalid selected settings fail without exposing values or rewriting files", 
   }
 });
 
-it("configured unavailable extension tools refuse, never install a profile or silently replace the tool set", () => {
+it("defers configured extension selection to the SDK child, never grants it to readonly roles or registers packages", () => {
   const f = fixture({ defaultTools: ["read", "terminal_only"] });
-  expect(() => f.read()).toThrow("unsupported-context");
+  expect(f.read().tools).toEqual({
+    edit: ["read", "terminal_only"],
+    readonly: ["read"],
+  });
+  expect(() => fixture({ defaultTools: ["cadence_report"] }).read()).toThrow(
+    "unsupported-context",
+  );
   expect(readdirSync(f.agent)).toEqual(["settings.json"]);
 });
 

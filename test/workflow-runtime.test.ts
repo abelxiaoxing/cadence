@@ -47,19 +47,20 @@ it("implementation reports distinguish blocked work from a complete assignment w
       '```json\n{"status":"blocked","summary":"Dependency missing"}\n```',
     ),
   ).toEqual({ status: "blocked", summary: "Dependency missing" });
-  // Proposed lessons ride along; none is the usual case and is not a field.
   expect(
     implementationReport(
-      '{"status":"completed","summary":"Built","lessons":["The bundler reads .ts first"]}',
+      '{"status":"completed","summary":"Draft","cases":[{"name":"a","red":"expected 1"}]}',
     ),
   ).toEqual({
     status: "completed",
-    summary: "Built",
-    lessons: ["The bundler reads .ts first"],
+    summary: "Draft",
+    cases: [{ name: "a", red: "expected 1" }],
   });
   expect(
-    implementationReport('{"status":"blocked","summary":"Stuck","lessons":[]}'),
-  ).toEqual({ status: "blocked", summary: "Stuck" });
+    implementationReport(
+      '{"status":"completed","summary":"Draft","cases":[{"name":"a","command":"true"}]}',
+    ),
+  ).toBeNull();
   for (const reply of [
     '{"status":"completed","summary":"ok","lessons":"one"}',
     '{"status":"completed","summary":"ok","lessons":[1]}',

@@ -2049,6 +2049,7 @@ export type CaptureEvent =
         | "cleanup"
         | "prompt";
     }
+  | { kind: "submission-end"; callId: string }
   | {
       kind: "final";
       messageId: string;
@@ -2288,6 +2289,10 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
         ]),
       };
     }
+    case "submission-end": {
+      const o = closed(v, ["kind", "callId"]);
+      return { kind, callId: decodeId(o.callId) };
+    }
     case "final": {
       const o = closed(v, ["kind", "messageId", "detailId", "stopReason"]);
       return {
@@ -2351,7 +2356,8 @@ export function advanceCapture(
       childRunId: frame.childRunId,
       workerSeq: frame.workerSeq,
       observedMs: frame.observedMs,
-      final: frame.event.kind === "final",
+      final:
+        frame.event.kind === "final" || frame.event.kind === "submission-end",
     },
   };
 }

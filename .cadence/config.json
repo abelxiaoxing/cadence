@@ -1,4 +1,7 @@
 {
+  "checks": [
+    { "name": "verify", "command": "bun run verify", "tier": "heavy" }
+  ],
   "build": [
     {
       "name": "provenance pins",

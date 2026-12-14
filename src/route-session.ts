@@ -122,14 +122,25 @@ export class RouteSession {
   }
 }
 
-/** Private read-only preflight, not an approval or a delivery channel. The
- * structured tool result in the capture is still the only deliverable. */
+/** The owner can keep a submission pending while checking the files, then
+ * return the next authorized assignment to this same Pi session. No command,
+ * authority or check verdict is supplied by the worker. */
+export interface EngineerTurn {
+  phase: "draft" | "implement" | "cleanup" | "knowledge";
+  prompt: string;
+  writes: string[];
+  protected: string[];
+}
+export type OwnerFeedback = string | null | EngineerTurn;
 export function routeCheckClient(
   channel: NodeJS.Process,
   unavailable: () => void,
 ) {
   let sequence = 0;
-  return (text: string, signal?: AbortSignal): Promise<void> =>
+  return (
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<EngineerTurn | undefined> =>
     new Promise((resolve, reject) => {
       const id = ++sequence;
       let settled = false;
@@ -154,6 +165,7 @@ export function routeCheckClient(
           kind?: unknown;
           id?: unknown;
           objection?: unknown;
+          next?: EngineerTurn;
         } | null;
         if (reply?.kind !== "route-check") return;
         if (
@@ -162,7 +174,7 @@ export function routeCheckClient(
         )
           return lost();
         cleanup();
-        if (reply.objection === null) resolve();
+        if (reply.objection === null) resolve(reply.next);
         else reject(new Error(reply.objection));
       };
       if (signal?.aborted) return canceled();

@@ -2,7 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
-Cadence turns [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) into a conversation-driven engineering workflow: enter `/cadence [goal]`, agree on the result once, and a persistent owner builds, recovers and verifies it.
+Cadence turns [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) into a conversation-driven engineering workflow: enter `/cadence [goal]`, agree on the result once, and a persistent owner verifies and delivers the result.
+One Engineer normally keeps the same Pi session through planning, tests, implementation and corrections; independent assignments can run in parallel.
 Use it from the terminal or the optional WebUI.
 
 ## How it works
@@ -14,7 +15,7 @@ flowchart TD
     C --> D["Plan and fix the acceptance tests"]
     D --> E["Parallel implementation and assignment checks"]
     E --> F["Combined behavior passes"]
-    F --> H["One quality pass and knowledge update"]
+    F --> H["One cleanup and relevant documentation"]
     H --> J["Verify final commit"]
     J --> I["Local merge + WIP carry-over"]
     F -->|"fail"| G["Self-revise"]

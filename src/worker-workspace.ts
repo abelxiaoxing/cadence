@@ -65,13 +65,20 @@ export function executionDirectory(
 /** Applied to the path resolved by Pi, immediately before an SDK file operation. */
 export function scopedFileOperations(
   workspace: WorkerWorkspace,
-  files: readonly string[],
+  files: readonly string[] | ((path: string) => boolean),
 ) {
   const root = workspace.roots[0];
-  const allowed = new Set(files.map((file) => resolve(root, file)));
+  const allowed =
+    typeof files === "function"
+      ? files
+      : (path: string) => files.some((file) => resolve(root, file) === path);
   const verifyParent = (path: string, create: boolean) => {
-    if (!allowed.has(path) || !withinRoot(root, path) || path === root)
-      throw new Error("This assignment may write only: " + files.join(", "));
+    if (!withinRoot(root, path) || path === root || !allowed(path))
+      throw new Error(
+        typeof files === "function"
+          ? "This file is outside the current assignment or frozen by the owner."
+          : "This assignment may write only: " + files.join(", "),
+      );
     if (!safeDirectory(dirname(path), create))
       throw new Error("Missing test directory");
   };

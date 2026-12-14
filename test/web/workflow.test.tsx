@@ -1270,6 +1270,20 @@ it("shows unknown from the run and the step independently of phase and task stat
     'check · probe · <span class="workflow-status unknown">unknown</span>',
   );
 });
+it("keeps native failure visible and labels only owner-observed baseline failures", () => {
+  const check = {
+    ...step("case", "check", "failed"),
+    exitCode: 1,
+    text: "Baseline: red",
+  };
+  const summary = (s: WorkflowStep) =>
+    renderToStaticMarkup(<WorkflowStepSummary run={run()} step={s} />);
+  expect(summary(check)).not.toContain("Expected baseline");
+  expect(summary({ ...check, expectedRed: true })).toContain(
+    "Expected baseline failure observed · failed (exit 1)",
+  );
+});
+
 it("a check a deviation set aside reads as set aside and failed, never as passed", () => {
   const perf = step("perf-budget", "check", "failed");
   const unit = step("unit", "check", "completed");

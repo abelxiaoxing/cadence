@@ -251,6 +251,10 @@ export class OwnerModelContext {
     this.#options = options;
     this.#launch = captureEnvironment(options.environment);
   }
+  /** The owner's selected Pi directory, never inferred from a worker checkout. */
+  get agentDirectory(): string | undefined {
+    return this.#source?.directory;
+  }
   workerSettings(cwd: string, selection: ModelSelection): WorkerRuntime {
     this.assertCurrent(selection);
     if (!this.#readSettings) throw new ContractError("unavailable");

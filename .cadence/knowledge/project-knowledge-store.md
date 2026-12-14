@@ -43,10 +43,11 @@ Anchors: `src/service/workflows/research.ts#investigate`, `src/service/contracts
 ### Shell-free curation follows behavior verification
 
 Isolated delivery checks C0 before cleanup and curation.
-A new store, affected anchors, lint findings, named documents, lessons, revisions, idle routes or due rotation can trigger shell-free curation in the stable worktree.
-With no signal, `learn` skips the worker.
+Only affected anchors, blocking lint findings or named documents request a shell-free update in the stable worktree.
+Reuse the Engineer unless a distinct model was requested.
+No maintenance timer or revision count triggers model work; a missing store is not a request to create one.
 Local delivery admits managed edits only if Git confirms the store is not ignored; edits must leave no blocking lint findings.
 Managed knowledge paths may join the scope without an edit; a write requires fresh verification.
-Do not mark a curator's proposed lesson as verified without checking the referenced code.
+Existing private usage records are left untouched.
 
 Anchors: `src/service/workflows/knowledge.ts#storeDeliverable`, `src/service/workflows/verifier.ts#verifyCandidate`, `test/workflow-knowledge.test.ts`, `test/workflow-evidence-handoff.test.ts`

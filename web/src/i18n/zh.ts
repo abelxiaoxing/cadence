@@ -1039,6 +1039,7 @@ export const zh = {
   running: "运行中",
   closing: "收尾中",
   settled: "已结束",
+  "Expected baseline failure observed": "基线符合预期（已复现失败）",
   completed: "已完成",
   failed: "失败",
   superseded: "已被取代",

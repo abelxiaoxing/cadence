@@ -72,6 +72,7 @@
     "licenses",
     "src/session-entries.ts",
     "src/session-rename.mjs",
+    "src/setup-lsp.mjs",
     "src/image-content.ts",
     "src/session-sharing.ts",
     "src/service/contracts/workbench.ts",
@@ -91,7 +92,8 @@
     "src/service/activity-files.ts",
     "src/service/project-knowledge.ts",
     "src/service/knowledge-store.ts",
-    "src/service/workflow-git.ts"
+    "src/service/workflow-git.ts",
+    "src/service/workflow-derived.ts"
   ],
   "pi": {
     "extensions": [

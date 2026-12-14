@@ -43,7 +43,12 @@ import { RepositoryCoordination } from "../repository-coordination.ts";
 import { RUN_ENVIRONMENT_POLICY } from "../run-environment.ts";
 import { UnacceptedConversationCommand } from "../workbench-send-refusal.ts";
 import { deliveryObservation, WorkflowDelivery } from "../workflow-delivery.ts";
-import { DERIVED_FILE, readDerived } from "../workflow-derived.ts";
+import {
+  DERIVED_FILE,
+  PROJECT_CONFIG,
+  projectChecks,
+  readDerived,
+} from "../workflow-derived.ts";
 import {
   contentsIdentity,
   deliveryTarget,
@@ -248,7 +253,16 @@ export class WorkflowQueries {
     // agreement with a redaction marker and then certify those changed bytes.
     if (input.outcomes && safe !== canonicalJson(input))
       throw new ContractError("forbidden");
-    const sanitized = decodeWorkflowPlan(JSON.parse(safe));
+    const inputPlan = decodeWorkflowPlan(JSON.parse(safe));
+    const checks = revalidatedFrom
+      ? inputPlan.checks
+      : projectChecks(this.store.cwd, inputPlan.checks);
+    if (sanitizeData(checks, secrets) !== canonicalJson(checks))
+      throw new WorkflowRefusal(
+        "forbidden",
+        `${PROJECT_CONFIG}: checks contain protected text`,
+      );
+    const sanitized = decodeWorkflowPlan({ ...inputPlan, checks });
     if (!revalidatedFrom) {
       if (sanitized.testTools !== undefined)
         throw new WorkflowRefusal(
@@ -277,7 +291,7 @@ export class WorkflowQueries {
       if (declared.length)
         throw new WorkflowRefusal(
           "invalid",
-          `build: ${DERIVED_FILE} declares ${declared.map((b) => b.name).join(", ")}; omit build (or pass null) to bind repository-declared derived builds automatically instead of overriding them to empty [], or declare explicit replacement build steps`,
+          `build: ${PROJECT_CONFIG} or ${DERIVED_FILE} declares ${declared.map((b) => b.name).join(", ")}; omit build (or pass null) to bind repository-declared derived builds automatically instead of overriding them to empty [], or declare explicit replacement build steps`,
         );
     }
     const built =

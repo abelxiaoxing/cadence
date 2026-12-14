@@ -20,6 +20,7 @@ const DERIVED_PACKAGE_FILES = new Set([
   "package/src/model-preview.mjs",
   "package/src/sdk-worker.mjs",
   "package/src/session-rename.mjs",
+  "package/src/setup-lsp.mjs",
 ]);
 export const isDerivedPackageMember = (name) =>
   DERIVED_PACKAGE_FILES.has(name) || name.startsWith("package/web/dist/");

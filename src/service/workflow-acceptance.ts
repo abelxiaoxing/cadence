@@ -27,7 +27,7 @@ export interface RequiredProbe {
   inputs: string[];
   /** An approved fast command, or a named suite/case run by the installed Vitest. */
   check?: string;
-  runner?: "node" | "vitest";
+  runner?: "node" | "vitest" | "project";
   file?: string;
   name?: string;
   config?: string;
@@ -55,7 +55,8 @@ export function decodeRequired(
   tasks: readonly string[],
 ): RequiredProbe[] {
   const probes = entries<RequiredProbe>("required", value, 32, (raw, path) => {
-    const command = Object.hasOwn(raw ?? {}, "check");
+    const project = record(raw) && raw.runner === "project";
+    const command = !project && Object.hasOwn(raw ?? {}, "check");
     const row = fields(
       path,
       raw,
@@ -63,9 +64,9 @@ export function decodeRequired(
         "task",
         "expectation",
         "inputs",
-        ...(command ? ["check"] : ["file", "name"]),
+        ...(command ? ["check"] : project ? ["file", "check"] : ["file"]),
       ],
-      command ? ["outcomes"] : ["config", "red", "runner", "outcomes"],
+      command ? ["outcomes"] : ["name", "config", "red", "runner", "outcomes"],
     );
     const task =
       row.task === null ? null : words(path + ".task", row.task, 48, true);
@@ -76,16 +77,19 @@ export function decodeRequired(
       );
     if (
       row.runner !== undefined &&
+      !project &&
       row.runner !== "node" &&
       row.runner !== "vitest"
     )
       issue(
         path + ".runner",
-        "choose the installed Vitest or node:test runner",
+        "choose node, vitest, or project with a report-producing approved check",
       );
     const inputs = entries(path + ".inputs", row.inputs, 32, requiredPath);
     const configured = routeConfig(row.config, path + ".config");
     let config = configured && requiredPath(configured, path + ".config");
+    if (project && config)
+      issue(path + ".config", "list project runner inputs in inputs");
     if (row.runner === "node" && config) {
       // Node's native TS stripping does not consume a project config. A
       // declared tsconfig is still an immutable input, not a CLI flag.
@@ -106,11 +110,15 @@ export function decodeRequired(
     }
     if (
       !command &&
+      !project &&
       !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(
         requiredPath(row.file, path + ".file"),
       )
     )
-      issue(path + ".file", "name a Vitest test or spec file");
+      issue(
+        path + ".file",
+        "node and vitest require a JS/TS test or spec file. For another language keep the test path, set runner to project and check to the approved fast command that writes CADENCE_CASE_REPORT.",
+      );
     if (
       !command &&
       requiredPath(row.file, path + ".file").startsWith(".cadence/")
@@ -136,16 +144,30 @@ export function decodeRequired(
       ...(command
         ? { check: words(path + ".check", row.check, 128, true) }
         : {
+            ...(project
+              ? { check: words(path + ".check", row.check, 128, true) }
+              : {}),
             ...(row.runner === undefined
               ? {}
-              : { runner: row.runner as "node" | "vitest" }),
+              : { runner: row.runner as RequiredProbe["runner"] }),
             file: requiredPath(row.file, path + ".file"),
-            name: words(path + ".name", row.name, 512, true),
+            ...(row.name === undefined
+              ? {}
+              : { name: words(path + ".name", row.name, 512, true) }),
             ...(config ? { config } : {}),
             ...(red === undefined ? {} : { red }),
           }),
     };
   });
+  // A single task can use the integrated probes without asking the model
+  // to repeat them. Both obligations are still fixed before implementation.
+  if (
+    tasks.length === 1 &&
+    probes.length &&
+    probes.every((p) => p.task === null) &&
+    probes.length <= 16
+  )
+    probes.push(...probes.map((p) => ({ ...p, task: tasks[0] })));
   const covered = new Set(probes.map((p) => p.task));
   if (!covered.has(null))
     issue(
@@ -165,7 +187,10 @@ export function decodeRequired(
       probes.filter((p) => p.task !== null && p.file).map(caseKey),
     );
     const reused = probes.flatMap((probe, i) =>
-      probe.task === null && probe.file && assignmentCases.has(caseKey(probe))
+      probe.task === null &&
+      probe.file &&
+      probe.name &&
+      assignmentCases.has(caseKey(probe))
         ? [`required[${i}]`]
         : [],
     );
@@ -182,6 +207,7 @@ export function decodeRequired(
 export function bindOutcomes(
   plan: WorkflowPlan,
   probes: RequiredProbe[],
+  drafting = false,
 ): RequiredProbe[] {
   const approved = deliveryOutcomes(plan);
   const bound = probes.map((probe, i) => {
@@ -197,6 +223,11 @@ export function bindOutcomes(
     return { ...probe, outcomes };
   });
   const claimed = new Set<string>();
+  if (!drafting && bound.some((p) => p.file && !p.name))
+    issue(
+      "required.name",
+      "supply the actual registered name before freezing acceptance",
+    );
   for (const [i, row] of bound.entries()) {
     const key = JSON.stringify([
       row.task,
@@ -204,7 +235,7 @@ export function bindOutcomes(
       row.runner ?? "vitest",
       row.file,
       row.config,
-      row.name,
+      row.name ?? (drafting ? i : null),
     ]);
     if (claimed.has(key))
       issue(
@@ -225,12 +256,13 @@ export function bindOutcomes(
     if (
       !overall.some((p) =>
         kind === "command"
-          ? !!p.check
-          : !!p.file && (kind === "preserve" ? !p.red : !!p.red),
+          ? !!p.check && !p.file
+          : !!p.file &&
+            ((drafting && !p.name) || (kind === "preserve" ? !p.red : !!p.red)),
       )
     )
       missing[kind].push(id);
-    if (kind !== "command" && overall.some((p) => p.check))
+    if (kind !== "command" && overall.some((p) => p.check && !p.file))
       issue(
         "required.outcomes",
         `${id}: use named cases for the integrated behavior. The owner runs the authorized repository gates after implementation.`,
@@ -392,7 +424,7 @@ export function runnerInputs(
     }
   }
   const nativeEntries: Record<string, string> = {};
-  if (probes.some((p) => p.file && p.runner !== "node")) {
+  if (probes.some((p) => p.file && (p.runner ?? "vitest") === "vitest")) {
     for (const name of [
       "vitest/vitest.mjs",
       "vitest/dist/cli.js",
@@ -409,7 +441,7 @@ export function runnerInputs(
     }
   }
   for (const probe of probes) {
-    if (!probe.file || probe.runner === "node") continue;
+    if (!probe.file || (probe.runner ?? "vitest") !== "vitest") continue;
     if (!probe.config)
       for (const base of ["vite", "vitest"])
         for (const ext of ["ts", "mts", "cts", "mjs", "js", "cjs"])

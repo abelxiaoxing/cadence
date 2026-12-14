@@ -169,7 +169,7 @@ it("this repository's own record has the layout the refresher edits, and its dec
   expect(result.total).toBe(Object.keys(JSON.parse(text).destinations).length);
   expect(result.missing).toEqual([]);
   const declared = JSON.parse(
-    readFileSync(join(root, ".cadence/derived.json"), "utf8"),
+    readFileSync(join(root, ".cadence/config.json"), "utf8"),
   ).build;
   expect(declared.map((b) => b.command)).toEqual([
     "node scripts/sync-provenance.mjs",

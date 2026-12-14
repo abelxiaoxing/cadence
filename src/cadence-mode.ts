@@ -93,6 +93,7 @@ import {
 import { ServiceCoordination } from "./service/coordination.ts";
 import { hash, PrivateFiles } from "./service/private-files.ts";
 import { routeTableBrief } from "./service/project-knowledge.ts";
+import { projectChecks } from "./service/workflow-derived.ts";
 import {
   ContractError,
   canonicalJson,
@@ -635,7 +636,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     context = ctx;
   };
   const summarize = (run: WorkflowRun) =>
-    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${!hasReviewHistory(run) ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
+    `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${s.expectedRed ? "Expected baseline failure observed · " : ""}${s.status}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${!hasReviewHistory(run) ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
   const agentDir = () => getAgentDir();
   /** The project's route table for this turn's system prompt. A turn never
    * fails because the table, or the workspace it is in, cannot be read. */
@@ -1699,6 +1700,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           state.design,
           Date.now(),
           [...(boundSend(ctx)?.investigations ?? [])],
+          (extra) => projectChecks(resolveWorkspace(ctx.cwd).root, extra),
         );
         designReply = undefined;
         state.proposal = null;
@@ -1836,6 +1838,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         origin?.confirmed === state.design ? origin?.confirmed : undefined;
       const design = state.design;
       const plan = workflowPlanInput(input, {
+        projectChecks: (extra) =>
+          projectChecks(resolveWorkspace(ctx.cwd).root, extra),
         answers: design?.submitted ? submittedChoices(design) : undefined,
         design: confirmed?.investigations,
         current: [...(origin?.investigations ?? [])],

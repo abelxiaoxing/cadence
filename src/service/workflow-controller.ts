@@ -6,10 +6,6 @@
  *   the exact gate passes or escalates cleanly.
  * Unknown closure, cancellation, authority and storage failures never enter recovery. */
 import { createHash } from "node:crypto";
-import {
-  decodeEvidenceClaims,
-  type EvidenceClaimInput,
-} from "../evidence-handoff.ts";
 import { ROUTE_INPUT_BYTES } from "../route-session.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import { sanitizeText } from "../worker-redaction.ts";
@@ -55,7 +51,6 @@ export interface RoutePlan {
   supportingReads: WorkflowReading[];
   documents: string[];
   reason: string;
-  evidence?: EvidenceClaimInput[];
 }
 
 export function decodeRoutePlan(
@@ -140,13 +135,7 @@ export function decodeRoutePlan(
     }
     const o = closed(raw, [
       "tasks",
-      ...[
-        "action",
-        "supportingReads",
-        "documents",
-        "evidence",
-        "required",
-      ].filter(has),
+      ...["action", "supportingReads", "documents", "required"].filter(has),
     ]);
     const tasks = list(o.tasks, WORKFLOW_LIMITS.tasks, (entry) => entry).map(
       (entry, index) => {
@@ -290,20 +279,6 @@ export function decodeRoutePlan(
     const serialized = JSON.stringify(required);
     if (sanitizeText(serialized, secrets) !== serialized)
       refuse("required contains protected text");
-    const evidence = has("evidence")
-      ? (() => {
-          try {
-            return decodeEvidenceClaims(o.evidence, {
-              label: "route.evidence",
-              secrets,
-            });
-          } catch (error) {
-            return refuse(
-              error instanceof Error ? error.message : "invalid route.evidence",
-            );
-          }
-        })()
-      : undefined;
     return {
       action: "plan",
       tasks,
@@ -311,7 +286,6 @@ export function decodeRoutePlan(
       documents,
       reason: "",
       required,
-      ...(evidence?.length ? { evidence } : {}),
     };
   } catch (error) {
     if (error instanceof InvalidRoute) throw error;
@@ -597,7 +571,7 @@ export function decodeRecoveryDecision(
     const o = closed(raw, [
       "action",
       "cause",
-      "evidence",
+      ...(has("evidence") ? ["evidence"] : []),
       "strategy",
       "work",
       ...["level", "scope", "route", "blocker", "completesStage"].filter(has),
@@ -608,7 +582,15 @@ export function decodeRecoveryDecision(
       "evidence must be a nonempty array of at most 32 exact failed step IDs from the supplied current evidence (at most 160 UTF-8 bytes each), not diagnostic prose; put explanations in cause or strategy";
     let cited: string[];
     try {
-      cited = list(o.evidence, 32, (v) => text(v, 160, true));
+      // The worker never has to copy opaque identifiers. Direct, owner-built
+      // decisions may select a subset, still checked against the real failure.
+      cited = list(
+        has("evidence")
+          ? o.evidence
+          : [...new Set(bounds.evidence)].slice(0, 32),
+        32,
+        (v) => text(v, 160, true),
+      );
     } catch {
       return refuse(evidenceError);
     }
@@ -1255,8 +1237,8 @@ For assignment recovery, set "completesStage": true ONLY when finishing the list
 Choose the least departure that can work:
 - level "repair": retry or repair inside the current write scope. Use work=[] for a safe retry of the original operation (for example report formatting); never to declare success.
 Each work item is an editing assignment and needs at least one write path. Omit check-only work items: the owner reruns the declared checks after repairs.
-All items in work run sequentially one worker after another in the same checkout (never in parallel). Default to ONE cohesive work item covering directly coupled source edits, regression tests and any affected doc/knowledge updates together so one repair worker finishes and verifies the fix in a single pass; split into multiple work items only when genuinely required (for example separating an out-of-scope sibling restore from new edits, or partitioning a large multi-subsystem repair) and never split one focused fix into a serial source -> test -> doc chain.
-- level "replan": a genuinely different implementation or split of the remaining work (name the shared false assumption, the distinct alternative design, obsolete branches to delete, and the minimal discriminating test); list in "scope" any further repository files it must write, including tests, fixtures, build scripts and project guidance needed to make the approved checks work. The initial write scope is not a permission boundary: the owner checks and records repository-local additions under the original approval. A decision that supplies scope or route changes is recorded as replan even if its level was omitted or labelled repair. Files edited outside the scope so far are either adopted this way, when the goal needs them, or restored by a work item. While assignments are still waiting to start you may also revise them in "route": drop one that the new approach makes wrong or unnecessary, add one, or give one again under its own ID to rewrite it. An assignment that already started cannot change; what remains of the failed one is your work items. Every assignment that waits for a dropped one must be dropped or rewritten too.
+All items in work run sequentially. Default to ONE cohesive work item. The owner binds it to this failure.
+- level "replan": change approach. Put additional repository paths in scope for adoption or restoration. Only queued assignments can change in route; keep dependencies valid. The owner validates scope and records revisions.
 Preserve every fixed test, expectation and repository gate. Replacements must name the original assignment they accept.
 Use action "blocked" only for a condition outside the repository that no route can remove, and name it in "blocker": an unavailable model, failed authentication, actual storage or permission limits, an installation this agreement does not allow, or a missing tool with no repository-local alternative. A target branch that moved is never a blocker: the owner takes its new head in and verifies again. Before blocking, consider changes beyond the initial scope. A failing baseline, test fixture incompatible with a long temporary path or inherited service environment, or an unsuitable original approach is a repository repair, not proof of an external blocker. Repair the fixture or implementation while preserving the tested behavior and production protections; do not demand relocation of owner resources, execution outside the service, or another user confirmation when a repository-local route can work. A hard problem is not a blocker.
 The execution context supplied with evidence is authoritative about what ran and where. Project guidance that applies only when a resource was declared does not create a missing resource requirement: do not demand an original temporary directory or marker unless the approved commands actually declared one. Never ask a repair worker to obtain undisclosed owner records, inspect private state or reconstruct the owner environment. Keep every scratch file in the inherited owner temporary root; a socket pathname limit calls for changing the fixture's addressing (such as a relative name in a child process), never a /tmp fallback or another temporary root. Strategy text is explanation only; executable repair actions must be in work. A repair that reports partial progress does not resolve the original failure. Rewording a strategy or work instructions is not progress: the same failed operation with unchanged observed state escalates. Every continuation needs new evidence or an actionable changed approach, not another copy of a failed attempt. Model-request recovery belongs to the SDK and is never permission to replay a workflow step. The owner verifies the repaired candidate.

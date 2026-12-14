@@ -1,11 +1,9 @@
-/** shell-free knowledge maintenance, usage rotation, and knowledge-store invariant checks. */
+/** Maintain only affected knowledge and documents named in the agreement. */
 import { join } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { parseWireJson } from "../contracts/core.ts";
 import type { WorkflowProposal, WorkflowStep } from "../contracts/workflow.ts";
 import {
-  advanceKnowledgeUse,
-  decodeKnowledgeUse,
   KNOWLEDGE_SCOPE,
   KNOWLEDGE_STORE,
   type KnowledgeLint,
@@ -140,56 +138,6 @@ export class WorkflowKnowledge {
     return diagnosticText(lines.join("\n"), 6144, this.store.secrets());
   }
 
-  /** Advances the store's usage record by this delivery and says what the
-   * curator should look at because of it: the topic that has gone longest
-   * without a look and the routes no worker has needed for a long time. The
-   * record is advisory: when it cannot be read or kept its bytes are left as
-   * they are and this delivery picks a topic without it. */
-  /** Periodic maintenance rotation cadence (in deliveries) when a delivery has
-   * no direct curation signals (no affected anchors, findings, revisions,
-   * lessons, idle routes or named documents). */
-  private static readonly ROTATION_CADENCE = 8;
-
-  private knowledgeTurn(
-    live: Live,
-    lint: KnowledgeLint,
-  ): { rotation: string | null; rotationDue: boolean; idle: string[] } {
-    const topics = lint.usage.topics.map((t) => t.path);
-    const path = join(this.store.root, "knowledge-use.json");
-    try {
-      const file = this.store.files.read(path, RECORD_BYTES);
-      const next = advanceKnowledgeUse(
-        file
-          ? decodeKnowledgeUse(
-              parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
-            )
-          : null,
-        { routes: lint.routes, topics },
-        live.routing.routed ?? [],
-      );
-      if (this.store.keep(path, next.use))
-        return {
-          rotation: next.rotation,
-          rotationDue:
-            next.rotation !== null &&
-            next.use.deliveries % WorkflowKnowledge.ROTATION_CADENCE === 0,
-          idle: next.idle,
-        };
-    } catch {
-      /* Unreadable: handled below, bytes untouched. */
-    }
-    live.notes.push(
-      "The knowledge store's usage record could not be read or kept; it was left as it is, and this delivery chose the topic to look over without it.",
-    );
-    return {
-      rotation: topics.length
-        ? topics[Number.parseInt(live.run.id.slice(0, 8), 16) % topics.length]
-        : null,
-      rotationDue: topics.length > 0,
-      idle: [],
-    };
-  }
-
   /** Before final candidate verification, one assignment
    * maintains project knowledge: the managed store, inside its budget, and
    * any existing documents the agreement named. The store must pass its
@@ -214,29 +162,13 @@ export class WorkflowKnowledge {
     const initialLint = managed
       ? lintKnowledge(cwd, [...live.delivered])
       : undefined;
-    // Counted once per delivery, however often the step below is repeated.
-    const turn =
-      managed && initialLint
-        ? this.knowledgeTurn(live, initialLint)
-        : { rotation: null, rotationDue: false, idle: [] };
-    // Allow zero modifications without spawning an LLM curator when the store
-    // already exists, passes lint cleanly, no anchored code changed, and this
-    // delivery produced no lessons, revisions, idle routes, named
-    // documents, or due periodic rotation.
-    const needsCurator =
-      documents.length > 0 ||
-      !managed ||
-      (initialLint !== undefined &&
-        (initialLint.usage.indexBytes === 0 ||
-          initialLint.revalidate.length > 0 ||
-          initialLint.findings.length > 0)) ||
-      (live.knowledge.lessons?.length ?? 0) > 0 ||
-      (live.run.revision ?? 0) > 0 ||
-      turn.idle.length > 0 ||
-      turn.rotationDue;
-    if (!needsCurator) {
+    if (
+      !documents.length &&
+      !initialLint?.revalidate.length &&
+      !initialLint?.findings.some((finding) => finding.blocking)
+    ) {
       live.notes.push(
-        "Project knowledge: no affected anchors, store findings, revisions, worker lessons, or documents to update; left unchanged.",
+        "Project knowledge: no affected anchors, blocking findings or named documents; left unchanged.",
       );
       live.knowledge.done = true;
       return;
@@ -255,15 +187,6 @@ export class WorkflowKnowledge {
         usage: before.usage,
         revalidate: before.revalidate,
         notes: before.findings.map((f) => `${f.path}: ${f.detail}`),
-        rotation: turn.rotation,
-        idle: turn.idle,
-        lessons: diagnosticText(
-          (live.knowledge.lessons ?? [])
-            .map((lesson) => `- (${lesson.from}) ${lesson.text}`)
-            .join("\n"),
-          6144,
-          this.store.secrets(),
-        ),
         history: this.revisionHistory(live),
       });
       const continuationSuffix = continuation

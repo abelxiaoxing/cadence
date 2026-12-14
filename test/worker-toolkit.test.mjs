@@ -264,6 +264,62 @@ it("existing execution context maps subdirectories into the owner-selected tree 
     ),
   ).toThrow("escaped");
 });
+it("guards registered Pi definitions across warm turns, including strict-provider placeholder arrays", async () => {
+  const root = await mkdtemp(join(tmpdir(), "engineer-tools-"));
+  const draft = {
+    phase: "draft",
+    prompt: "write tests",
+    writes: ["a.test.js"],
+    protected: [],
+  };
+  const implement = {
+    phase: "implement",
+    prompt: "fix",
+    writes: ["a.js"],
+    protected: ["a.test.js"],
+  };
+  const checkRoute = vi
+    .fn()
+    .mockResolvedValueOnce(draft)
+    .mockResolvedValueOnce(implement)
+    .mockResolvedValueOnce(null);
+  const kit = toolkit("edit", root, {
+    engineer: true,
+    reporting: true,
+    checkRoute,
+  });
+  const definitions = kit.definitions();
+  const call = (name, args) =>
+    definitions.find((d) => d.name === name).execute("call", args);
+  const write = (path) => call("write", { path, content: "fixture" });
+  const completed = { status: "completed", summary: "done" };
+  expect(kit.active()).not.toContain("write");
+  await expect(write("a.js")).rejects.toThrow();
+  await call("cadence_route", {
+    tasks: [{ id: "a", title: "A", instructions: "Fix", writes: ["a.js"] }],
+    required: [{ task: null, file: "a.test.js", expectation: "A", inputs: [] }],
+  });
+  expect(kit.active()).not.toContain("bash");
+  await expect(write("a.js")).rejects.toThrow(/outside/);
+  await write("a.test.js");
+  await call("cadence_report", {
+    ...completed,
+    cases: [{ name: "real case", red: "wrong value" }],
+  });
+  expect(kit.active()).toContain("bash");
+  await expect(write("a.test.js")).rejects.toThrow(/frozen/);
+  await write("a.js");
+  await expect(
+    call("cadence_report", { ...completed, cases: [{ name: "late" }] }),
+  ).rejects.toThrow("Invalid assignment report");
+  expect(
+    await call("cadence_report", { ...completed, cases: [] }),
+  ).toMatchObject({ terminate: true, details: completed });
+  expect(kit.active()).toEqual([]);
+  expect(checkRoute).toHaveBeenCalledTimes(3);
+  await expect(write("a.js")).rejects.toThrow();
+});
+
 it("only admitted editing workers get structured reporting; it grants no execution authority", async () => {
   const kit = toolkit("edit", resolve("."), {
     reporting: true,
@@ -284,26 +340,18 @@ it("only admitted editing workers get structured reporting; it grants no executi
     status: "blocked",
     summary: "Partial work; [redacted] was withheld",
   });
-  // Proposed lessons are optional, bounded and sanitized like the summary.
-  const taught = await report.execute("report", {
-    status: "completed",
-    summary: "Done",
-    lessons: ["The fixture-secret header is read by auth.ts before routing"],
-  });
-  expect(taught.details).toEqual({
-    status: "completed",
-    summary: "Done",
-    lessons: ["The [redacted] header is read by auth.ts before routing"],
-  });
-  expect(
-    (
-      await report.execute("report", {
-        status: "completed",
-        summary: "Done",
-        lessons: [],
-      })
-    ).details,
-  ).toEqual({ status: "completed", summary: "Done" });
+  expect(Object.keys(report.parameters.properties)).toEqual([
+    "status",
+    "summary",
+    "cases",
+  ]);
+  await expect(
+    report.execute("report", {
+      status: "completed",
+      summary: "Done",
+      observations: [],
+    }),
+  ).rejects.toThrow("Invalid assignment report");
   for (const lessons of [
     "one",
     [1],
@@ -412,7 +460,6 @@ it("route planners and diagnosis workers submit through their tool: closed, self
   const decision = {
     action: "continue",
     cause: "c",
-    evidence: ["s"],
     strategy: "s",
     work: [{ title: "t", instructions: "i", writes: ["a.ts"] }],
   };
@@ -434,7 +481,7 @@ it("route planners and diagnosis workers submit through their tool: closed, self
   for (const [input, field] of [
     [{ ...decision, action: "blocked" }, "recovery.blocker"],
     [{ ...decision, blocker: "model" }, "recovery.blocker"],
-    [{ ...decision, evidence: [] }, "recovery.evidence"],
+    [{ ...decision, evidence: ["invented"] }, "evidence"],
     [{ ...decision, work: null }, "recovery.work"],
     [{ ...decision, route: { drop: [], add: [] } }, "recovery.route"],
     [{ ...decision, level: "deviate" }, "recovery.level"],

@@ -61,7 +61,7 @@ function derivedBuildBrief(
   return `\nDeclared builds (owner runs automatically after edits; workers must not hand-revert derived paths that the owner's build will regenerate: ${commands}; ${paths})`;
 }
 export function recoveryPorts(
-  verifier: Pick<WorkflowVerifier, "evidenceBrief" | "editAttempt">,
+  verifier: Pick<WorkflowVerifier, "editAttempt">,
   store: WorkflowStore,
   runner: WorkflowRunner,
   merge: WorkflowMerge,
@@ -222,13 +222,7 @@ export function recoveryPorts(
           ? `\nAn unfinished replay of this delivery stands in the worktree: unresolved conflict paths ${pathList(merging.paths)}. ${mergeLevels(live.delivery.view.binding.target.branch, merging.sealed)}`
           : "";
       const ownerCtx = store.ownerContextBrief(live, 1536);
-      const handoffEvidence = await verifier.evidenceBrief(
-        live,
-        cwd,
-        "diagnosis",
-        2560,
-      );
-      const instructions = `${recoveryInstructions()}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${ownerCtx ? `\n${ownerCtx}` : ""}${handoffEvidence ? `\n${handoffEvidence}` : ""}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
+      const instructions = `${recoveryInstructions()}\nStage failure: ${failure.message}\nCurrent write scope: ${scope().join(", ")}${derivedBuildBrief(p, initialChild ? "diagnose-child" : "diagnose")}${siblingDirtyBrief}${mergeBrief}\nLeast level for this decision: ${floor}\nDeclared acceptance checks: ${checks.join(", ")}\nDependency installation by revision: ${p.plan.policy?.installs ? "allowed with the project's own package manager" : "not allowed"}${routed()}${ownerCtx ? `\n${ownerCtx}` : ""}${objection ? `\nYour previous decision for this failure could not be used; fix this exact issue and submit it again through cadence_recovery: ${objection}` : ""}\nCurrent evidence:\n`;
       const suffix = `\nPrevious recovery (historical, not current check evidence): ${previous ? diagnosticText(canonicalJson(previous), 2048, store.secrets()) : "none"}`;
       const prefix = instructions;
       const evBudget = runner.evidenceBudget(
@@ -529,11 +523,7 @@ export function recoveryPorts(
             : "Verify the closing conditions with focused local checks before reporting completion; if still open, continue the repair or report partial with the remaining evidence. Do not duplicate the owner's full acceptance pipeline.";
       const ownerCtx =
         kind === "knowledge" ? "" : store.ownerContextBrief(live, 1536);
-      const handoffEvidence =
-        kind === "knowledge"
-          ? ""
-          : await verifier.evidenceBrief(live, cwd, "repair", 2560);
-      const instructions = `${work.title}\n${work.instructions}\n${checkGuidance}${ownerCtx ? `\n${ownerCtx}` : ""}${handoffEvidence ? `\n${handoffEvidence}` : ""}\nOriginal failure to resolve (not an instruction to repeat completed edits): ${failure.message}\n`;
+      const instructions = `${work.title}\n${work.instructions}\n${checkGuidance}${ownerCtx ? `\n${ownerCtx}` : ""}\nOriginal failure to resolve (not an instruction to repeat completed edits): ${failure.message}\n`;
       const suffix = `\nPreserve prior outputs. Write only: ${work.writes.join(", ")}`;
       const reserve = Buffer.byteLength(IMPLEMENTATION_REPORT) + 64;
       const prefix = instructions;

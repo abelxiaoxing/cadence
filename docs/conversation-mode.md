@@ -27,7 +27,7 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Close it to keep discussing the proposal, or reopen it with **View current plan**.
    Open **Technical details** for paths, commands, managed links, the exact binding and agreement.
    Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
-   After approval the service first runs a readonly route planner against the isolated candidate to split parallel tasks and write scopes, then finishes on its own: it repairs and re-plans, may bring further files of the repository into the write scope (never credentials, keys, `.env`, `.git` or anything outside the repository), and installs dependencies only if the agreement says revisions may.
+   After approval the Engineer first inspects the candidate read-only and selects one assignment or a set of independent assignments and their write scopes, then finishes on its own: it repairs and re-plans, may bring further files of the repository into the write scope (never credentials, keys, `.env`, `.git` or anything outside the repository), and installs dependencies only if the agreement says revisions may.
    If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
    The agreement identifies new behavior, behavior to preserve, or executable document/build checks.
    Each required check must pass.
@@ -236,9 +236,13 @@ Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 
-After approval the readonly planner maps every approved result to integrated acceptance and identifies independently verifiable assignments.
+After approval one Engineer normally keeps the same Pi session from readonly planning through implementation, correction and finishing.
+Planning maps every agreed result to integrated acceptance.
+Independent assignments can use separate sessions in parallel worktrees; a shared foundation is integrated before its consumers start.
+Explicit role model choices can also require separate workers.
 The owner reuses suitable tests and protects them, their fixtures and runner inputs before any product edits.
-Only missing test and fixture files go to a test author.
+During test preparation only missing test and fixture files are writable.
+For new tests the Engineer supplies actual case names and expected assertion text after writing the tests, not predictions during planning.
 The approval card lists any local tools the owner will use to prepare new tests.
 For projects declaring Biome with a root configuration, the owner formats and checks new test sources only, never reused tests or fixtures.
 For TypeScript projects it checks new typed tests included by a detected or declared project configuration, without emitting files.
@@ -247,12 +251,23 @@ The author can correct problems before the owner freezes the files and runs the 
 Neither draft checks nor a later repair can replace the required cases or the final repository checks.
 The owner records their inputs, runner, exact case names, expected results and baseline receipts in private storage.
 For a new behavior the initial run must reach its expected assertion failure.
+An expected red baseline is labeled separately from its real failing process status.
+Older receipts without this fact keep their original status.
 Optional agreement `baselineChecks` run earlier and must already exit zero on the starting checkout.
 A behavior-preserving result requires an integrated case that starts green.
 A delivery can combine both kinds of results.
 When several assignments contribute, integrated tests must exercise the combined behavior independently of the individual assignment tests.
 A document or build agreement can use named, approved fast commands.
 A command receipt attests the command only.
+It is not evidence of a named behavior change.
+
+Named cases work with Node's test runner, Vitest, or a project's own approved fast command (`runner: project`, `check` names the approved command).
+For the latter the owner supplies a fresh `CADENCE_CASE_REPORT` file path for each observation.
+The command writes Jest-style JSON there: `testResults` contains a suite with the absolute test file as `name` and `assertionResults` with each `fullName` and `status` (`passed` or `failed`).
+A failing baseline must exit 1 with `failureMessages` starting with `AssertionError:` and containing the agreed text; a pass exits 0.
+Infrastructure failures, missing reports, skipped cases and unrelated failures do not prove the requested behavior.
+The ordinary repository gate must also work without the report variable.
+The owner does not install an adapter or accept a new command during reporting.
 For a simple Node package script the owner can recognize the same entry with an explicit relative path or different argument spacing.
 It retains both script digests in the receipt and still checks the entry’s bytes.
 
@@ -272,7 +287,9 @@ All repository gates, including heavy checks, must pass for the final candidate.
 Earlier agreements, reviewer verdicts and ledgers remain available as historical records.
 You can inspect a retired agreement but cannot revalidate or start it; a new delivery requires a new agreement and explicit approval.
 
-Before landing, a shell-free curator extracts useful source-backed lessons and updates approved documentation automatically; zero-edit curation reuses the exact sealed check evidence, while edits re-seal and re-verify before the branch moves.
+The Engineer updates named documents, affected knowledge anchors or blocking knowledge findings without a shell.
+Without such a signal there is no maintenance turn.
+A zero-edit pass can reuse checks only on the exact unchanged candidate; edits require fresh verification before the branch moves.
 No knowledge-maintenance or finish command is required.
 Private proposals, grants, native/auth outcomes and transcripts stay outside the checkout.
 Markdown is not execution authority.
@@ -348,7 +365,13 @@ An isolated worktree does **not** inherit ignored build output, credentials or p
 For `local-merge` agreements without dependency installation (`policy.installs: false`), omitting `links` lets the owner auto-discover plain untracked Git-ignored `node_modules` directories at proposal time, display and bind them into the approval digest, and link each worktree to its own private copy of the authorized dependencies.
 External symbolic links are refused.
 Cleanup verifies each link’s identity before unlinking it (passing `links: []` disables auto-discovery).
-A repository declares what its builds derive in `.cadence/derived.json`: `{"build": [{"name", "command", "outputs"?, "refreshes"?, "timeoutMs"?}]}`, at most eight steps, run in order.
+A repository may put `checks` and/or `build` in `.cadence/config.json`.
+For example, `{"checks":[{"name":"verify","command":"bun run verify","tier":"heavy"}]}`.
+Project checks and any additional checks are combined before approval; conflicting definitions of the same name are refused.
+The card and digest bind the commands, and revalidation preserves that snapshot.
+An existing `.cadence/derived.json` build is still read when `build` is absent from the new file.
+Move the declaration rather than defining it twice.
+The build declaration has this shape: `{"build": [{"name", "command", "outputs"?, "refreshes"?, "timeoutMs"?}]}`, at most eight steps, run in order.
 `outputs` are paths the command writes as a whole from the sources (bundles, generated code); `refreshes` are files whose entries people maintain and whose values the command only recomputes in place; a step names at least one path, and a path is one or the other.
 An agreement that leaves `build` out is bound to that declaration when it is published, and the plan card shows the commands for approval with the rest; `build: []` declares none, and an explicit list replaces it.
 The owner runs the steps after edits and again after every merge with the target branch; a step that changes anything it did not declare fails the round.
@@ -528,7 +551,19 @@ A delivery agreement shows the runtime summary.
 Changing settings/tools requires a fresh agreement before execution; accepted work keeps its snapshot through implementation and final verification.
 Workers do not copy profiles into worktrees or write settings back.
 Persisted Pi project trust controls project **settings**, not execution consent.
-Terminal-only overrides and extension/MCP closures are not silently loaded; unavailable configured tools refuse instead of silently falling back.
+Ordinary Send and implementation use Pi's resource loader in the SDK worker, including skills, extensions, Codemode, Tool Search and configured MCP servers.
+These are trusted host programs: an extension can execute code and Pi can connect to enabled MCP servers.
+The agreement pins execution preferences, not a copy of external programs.
+Configure only trusted tools and sign in interactively before running unattended.
+Restricted planning, test drafts, cleanup and knowledge turns do not load third-party extensions.
+Text tools remain usable without language servers.
+
+`cadence setup lsp` inspects known Pi user packages without activating a project or contacting language servers.
+Prefer working tools already supplied by Pi extensions or MCP.
+If absent, review the package it names; `cadence setup lsp --install` explicitly authorizes a one-time install through Pi's package manager (including possible npm scripts).
+This is separate from approval of a delivery.
+Configure server downloads in the extension and verify tools in a fresh session.
+It does not certify compatibility or install language servers itself.
 
 Service differences remain explicit: cache warming and provider-internal retries are off; HTTP idle timeout defaults to disabled unless configured in Pi.
 This does not add an Agent lifetime deadline.

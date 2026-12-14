@@ -366,6 +366,7 @@ export function newDesign(
   previous?: DesignDraft,
   at?: number,
   investigations?: readonly string[],
+  projectChecks?: (extra: WorkflowPlan["checks"]) => WorkflowPlan["checks"],
 ): DesignDraft {
   const batch = fields("design", input, ["questions"], ["agreement"]);
   const questions = designQuestions({ questions: batch.questions }, "tool");
@@ -373,6 +374,7 @@ export function newDesign(
     batch.agreement == null
       ? undefined
       : workflowPlanInput(batch.agreement, {
+          projectChecks,
           current: [...(investigations ?? [])],
         });
   if (agreement && questions.some((q) => q.options.some((o) => !o.outcome)))

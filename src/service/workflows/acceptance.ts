@@ -19,8 +19,10 @@ import type { RequiredProbe } from "../workflow-acceptance.ts";
 import {
   AcceptanceInputError,
   assertInputs,
+  bindOutcomes,
   caseOutcome,
   conflictingInput,
+  decodeRequired,
   freezeInputs,
   immutablePaths,
   runnerInputs,
@@ -72,7 +74,7 @@ export function requiredCaseArguments(
   report: string,
   batch = [probe],
 ) {
-  if (!probe.file || !probe.name) return;
+  if (!probe.file || !probe.name || probe.runner === "project") return;
   const names = [
     ...new Set(
       batch.map((p) => p.name!.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")),
@@ -136,9 +138,14 @@ export function probeBatches(probes: RequiredProbe[], baseline = false) {
   const batches = new Map<string, RequiredProbe[]>();
   for (const p of probes) {
     const key = canonicalJson(
-      p.check
+      p.check && !p.file
         ? ["command", p.check]
-        : [p.runner ?? "vitest", p.config ?? null, p.file, baseline && !!p.red],
+        : [
+            p.runner ?? "vitest",
+            p.check ?? p.config ?? null,
+            p.file,
+            baseline && !!p.red,
+          ],
     );
     const batch = batches.get(key) ?? [];
     batch.push(p);
@@ -301,8 +308,9 @@ export async function prepareAcceptance(
   cwd: string,
   p: WorkflowProposal,
 ) {
-  const probes = live.routing.planned?.required;
-  if (!probes?.length || live.routing.acceptance)
+  const planned = live.routing.planned;
+  const probes = planned?.required;
+  if (!planned || !probes?.length || live.routing.acceptance)
     throw new ContractError("stale");
   const files = [
     ...new Set(
@@ -336,15 +344,58 @@ export async function prepareAcceptance(
   const tests = files.filter((file) =>
     probes.some((probe) => probe.file === file),
   );
+  const pending = probes.filter((probe) => probe.file && !probe.name);
+  const key = (probe: RequiredProbe) =>
+    canonicalJson({
+      ...probe,
+      task: planned.tasks.length === 1 ? null : probe.task,
+    });
+  const requested = [
+    ...new Map(pending.map((probe) => [key(probe), probe])).values(),
+  ];
   const attempted = new Set<string>();
   const baseline = async () => {
     assertInputs(cwd, original);
+    let bound = probes;
+    if (pending.length) {
+      const cases = live.routing.draftCases ?? [];
+      try {
+        if (cases.length !== requested.length)
+          throw new Error(
+            `Report ${requested.length} actual cases in the requested order.`,
+          );
+        const names = new Map(
+          requested.map((probe, i) => [key(probe), cases[i]]),
+        );
+        const rows = probes.map((probe) =>
+          probe.file && !probe.name
+            ? { ...probe, ...names.get(key(probe)) }
+            : probe,
+        );
+        bound = bindOutcomes(
+          p.plan,
+          decodeRequired(
+            rows,
+            planned.tasks.map((task) => task.id),
+          ),
+        );
+      } catch (error) {
+        throw new AttemptFailure(
+          `cases: ${error instanceof Error ? error.message : "Invalid test names"}`,
+          [],
+          "draft-cases",
+        );
+      }
+    }
     let preparation: string[] = [];
-    if (tests.length && p.plan.testTools?.length) {
+    const jsTests = tests.filter((file) =>
+      probes.some((probe) => probe.file === file && probe.runner !== "project"),
+    );
+    if (jsTests.length && p.plan.testTools?.length) {
       preparation = await verifier.prepareDraft(
         live,
         cwd,
-        tests,
+        jsTests,
         probes,
         p.plan.testTools,
       );
@@ -357,7 +408,7 @@ export async function prepareAcceptance(
         "Runner changed during acceptance preparation",
       );
     const digest = hash(
-      canonicalJson({ agreement: p.digest, probes, inputs, runner }),
+      canonicalJson({ agreement: p.digest, probes: bound, inputs, runner }),
     );
     if (attempted.has(digest))
       throw new AcceptanceInputError(
@@ -366,7 +417,7 @@ export async function prepareAcceptance(
     attempted.add(digest);
     const draft = {
       agreement: p.digest,
-      probes,
+      probes: bound,
       inputs,
       runner,
       digest,
@@ -375,7 +426,7 @@ export async function prepareAcceptance(
       store.path(live.run.id, "acceptance-drafts/" + digest + ".json"),
       draft,
     );
-    live.routing.acceptance = { probes, inputs, runner, digest };
+    live.routing.acceptance = { probes: bound, inputs, runner, digest };
     try {
       const steps = await verifier.requiredChecks(live, cwd, p, "baseline");
       store.write(store.path(live.run.id, "acceptance-baseline.json"), {
@@ -399,8 +450,12 @@ export async function prepareAcceptance(
         "acceptance-tests",
         "Before any product implementation, reuse or write the specified acceptance cases. Edit only these test files: " +
           JSON.stringify(files) +
-          ". Exercise the integrated behavior through its real entry point, and each task independently. Retain all existing assertions. If red is specified, use its exact text as the assertion message for the expected failure. Cases without red must already pass on the unchanged product. You have no shell. Keep tests type-correct against the starting code, annotate recursive getters and helpers, and do not add ambient declarations, type suppressions or gate workarounds. The owner prepares new tests and runs their baselines before freezing them. Reuse an existing suitable test without editing it. Required behavior: " +
-          JSON.stringify(probes) +
+          ". No shell or product edits. Exercise actual entry points. Reuse existing cases unchanged. The owner runs the checks. " +
+          (requested.length
+            ? `After writing, include cases in cadence_report: one {name,red} per following row in order. Use the full registered name and an expected assertion message substring (red) for behavior; omit red for preserve. ${JSON.stringify(requested)}\n`
+            : "") +
+          "Named obligations (honor each name and expected assertion exactly): " +
+          JSON.stringify(probes.filter((probe) => probe.name)) +
           remaining,
         files,
         "implementation",
@@ -491,6 +546,7 @@ export async function runRequired(
         revision: owner.run.revision ?? null,
       },
       nodeArgs,
+      probe.runner === "project" ? join(temp.TMPDIR, report) : undefined,
     );
     if (
       !result.closed ||
@@ -578,6 +634,7 @@ export async function runRequired(
     if (
       baseline &&
       probe.check &&
+      !probe.file &&
       batch.every((item) =>
         (item.outcomes ?? ["O1"]).every((id) => commandOutcomes.has(id)),
       ) &&
@@ -617,6 +674,7 @@ export async function runRequired(
         step: step.id,
       },
     );
+    if (expectedRed && observed === "red") step.expectedRed = true;
     step.text = store.notice(
       (baseline ? "Baseline: " : "") + observed,
       batch.map((item) => item.expectation).join("; "),

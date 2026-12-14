@@ -9,7 +9,9 @@ import { join } from "node:path";
 import { readBounded } from "../workspace.ts";
 import {
   decodeWorkflowBuilds,
+  decodeWorkflowCheck,
   type WorkflowBuild,
+  type WorkflowCheck,
   WorkflowInputError,
   workflowCovers,
 } from "./contracts/workflow.ts";
@@ -18,11 +20,82 @@ import { WorkflowRefusal } from "./workflow-git.ts";
 /** The repository's own declaration of its build steps. An agreement that
  * leaves `build` out is bound to it when the proposal is published. */
 export const DERIVED_FILE = ".cadence/derived.json";
+export const PROJECT_CONFIG = ".cadence/config.json";
 const DERIVED_BYTES = 64 * 1024;
 
 /** The declared build steps; none when the repository declares nothing. A
  * declaration that cannot be used is refused by naming what is wrong in it. */
 export function readDerived(checkoutRoot: string): WorkflowBuild[] {
+  return projectConfig(checkoutRoot).build ?? legacyBuild(checkoutRoot);
+}
+
+/** Read data only. No commands, scripts, package resolution or writes during discovery. */
+export function projectConfig(root: string): {
+  checks: WorkflowCheck[];
+  build?: WorkflowBuild[];
+} {
+  try {
+    const bytes = readBounded(join(root, PROJECT_CONFIG), DERIVED_BYTES);
+    if (!bytes) return { checks: [] };
+    const raw = JSON.parse(
+      new TextDecoder("utf8", { fatal: true }).decode(bytes),
+    );
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      Array.isArray(raw) ||
+      Object.keys(raw).some((key) => key !== "checks" && key !== "build")
+    )
+      throw new Error("expected checks and/or build");
+    if (
+      raw.checks !== undefined &&
+      (!Array.isArray(raw.checks) || raw.checks.length > 16)
+    )
+      throw new Error("checks must be an array of at most 16 commands");
+    const checks: WorkflowCheck[] = (raw.checks ?? []).map(
+      (c: unknown, i: number) => decodeWorkflowCheck(c, `checks[${i}]`, true),
+    );
+    if (new Set(checks.map((c) => c.name)).size !== checks.length)
+      throw new Error("duplicate check name");
+    if (raw.build === undefined) return { checks };
+    if (readBounded(join(root, DERIVED_FILE), DERIVED_BYTES))
+      throw new Error(
+        "declare build in only one file; move the existing derived.json declaration before replacing it",
+      );
+    return { checks, build: decodeWorkflowBuilds(raw.build, "build") };
+  } catch (error) {
+    throw new WorkflowRefusal(
+      "invalid",
+      `${PROJECT_CONFIG}: ${error instanceof SyntaxError ? "invalid JSON" : error instanceof Error ? error.message : "unreadable"}`,
+    );
+  }
+}
+
+export function projectChecks(
+  root: string,
+  extra: readonly WorkflowCheck[] = [],
+): WorkflowCheck[] {
+  const { checks } = projectConfig(root);
+  const all = [...checks];
+  for (const check of extra) {
+    const same = checks.find((c) => c.name === check.name);
+    if (
+      same &&
+      (same.command !== check.command ||
+        (same.tier ?? "fast") !== (check.tier ?? "fast") ||
+        same.timeoutMs !== check.timeoutMs)
+    )
+      throw new WorkflowRefusal(
+        "invalid",
+        `${PROJECT_CONFIG}: checks conflict with ${check.name}; add a distinct check instead`,
+      );
+    if (!same) all.push(check);
+  }
+  return all;
+}
+
+/** Existing repositories may still declare build here. Do not rewrite their files. */
+function legacyBuild(checkoutRoot: string): WorkflowBuild[] {
   const refuse = (detail: string): never => {
     throw new WorkflowRefusal("invalid", `${DERIVED_FILE}: ${detail}`);
   };

@@ -5,9 +5,11 @@
 ### Gateway and service management stay strictly SDK-free
 
 `build-service.mjs` bundles the gateway separately and refuses any Pi SDK import in its transitive closure.
+The explicit `setup lsp` command runs its Pi package manager in a separate CLI child, outside Send, resource discovery and delivery.
+No language server installer in the owner.
 Model preview runs in the isolated `src/model-preview.mjs` child over a fixed private pipe returning credential-free `ModelPreview` only, without creating owners, sessions or project state.
 
-Anchors: `scripts/build-service.mjs#gateway`, `src/service/gateway.ts`, `src/service/model-preview-process.ts`, `src/service/maintenance.ts#insideUnit`
+Anchors: `scripts/build-service.mjs#gateway`, `src/service/gateway.ts`, `src/service/model-preview-process.ts`, `src/setup-lsp-entry.ts#prepareLsp`, `src/service/maintenance.ts#insideUnit`
 
 ### Ordinary conversations never acquire the workflow checkout gate
 

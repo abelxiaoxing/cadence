@@ -100,65 +100,33 @@ it.each([
     let temporaryDirectory: string | undefined;
     // The planner submits its route through cadence_route; the final prose is
     // not parsed for JSON anymore.
-    const selectedPlan = editing
-      ? vi
-          .spyOn(WorkflowTranscript.prototype, "submission")
-          .mockReturnValueOnce(
-            JSON.stringify({
-              required: [null, "a"].map((task) => ({
-                task,
-                runner: "node",
-                file: "a.test.ts",
-                name: "a works",
-                expectation: "a works",
-                red: "expected",
-                inputs: [],
-              })),
-              tasks: [
-                {
-                  id: "a",
-                  title: "A",
-                  instructions: "Create a.txt",
-                  writes: ["a.txt"],
-                  after: [],
-                  reads: [],
-                },
-              ],
-            }),
-          )
-      : undefined;
-    if (editing)
-      worker.mockImplementationOnce(
-        async (_prepared, _cwd, _signal, options) => {
-          options.onNative({
-            outcome: "completed",
-            closure: "direct-child-closed",
-            exitCode: 0,
-            signal: null,
-            durationMs: 10,
-            stdin: "delivered",
-            final: "valid",
-            cleanup: "settled",
-            capture: {
-              observed: "complete",
-              source: "available",
-              redacted: false,
-              omissions: [],
-            },
-          });
-          return {
-            outcome: "completed",
-            closed: true,
-            exitCode: 0,
-            signal: null,
-            durationMs: 10,
-            text: "",
-            output: "",
-            truncated: false,
-          };
+    const selectedPlan = JSON.stringify({
+      required: [null, "a"].map((task) => ({
+        task,
+        runner: "node",
+        file: "a.test.ts",
+        name: "a works",
+        expectation: "a works",
+        red: "expected",
+        inputs: [],
+      })),
+      tasks: [
+        {
+          id: "a",
+          title: "A",
+          instructions: "Create a.txt",
+          writes: ["a.txt"],
+          after: [],
+          reads: [],
         },
-      );
+      ],
+    });
     worker.mockImplementationOnce(async (_prepared, _cwd, _signal, options) => {
+      if (editing)
+        expect(await options.onRouteCheck(selectedPlan, [])).toMatchObject({
+          phase: "draft",
+          writes: ["a.test.ts"],
+        });
       temporaryDirectory = options.temporaryDirectory;
       expect(!!temporaryDirectory).toBe(editing);
       if (temporaryDirectory) expect(existsSync(temporaryDirectory)).toBe(true);
@@ -270,7 +238,6 @@ it.each([
         owner.state = "quarantined";
       } else gate.assertQuiescent();
     } finally {
-      selectedPlan?.mockRestore();
       replace.mockRestore();
       workflows.closeHistory();
     }

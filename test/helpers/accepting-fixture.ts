@@ -186,11 +186,7 @@ export async function acceptingFixture(
         });
       return;
     }
-    if (
-      JSON.stringify(input.messages).includes(
-        "Diagnose this settled attempt using actual files",
-      )
-    ) {
+    if (toolNames.includes("cadence_recovery")) {
       if (input.messages.at(-1)?.role === "tool") {
         finish(res, "Decision submitted.", false);
         return;
@@ -212,7 +208,6 @@ export async function acceptingFixture(
         // Blocked is only for a named condition outside the repository.
         ...(continuing ? {} : { blocker: "tool" }),
         cause: "Fixture diagnosed the recorded failure",
-        evidence: [stepId],
         strategy: continuing
           ? "Inspect preserved output and complete remaining assignment"
           : "The fixture deliberately cannot resolve this external condition",
@@ -237,11 +232,7 @@ export async function acceptingFixture(
     }
     if (providerMode === "coordinator" || providerMode === "workflow") {
       const prompt = JSON.stringify(input.messages);
-      if (
-        prompt.includes(
-          "Plan the execution route for this approved delivery agreement",
-        )
-      ) {
+      if (toolNames.includes("cadence_route")) {
         if (input.messages.at(-1)?.role === "tool") {
           finish(res, "Route submitted.", false);
           return;
@@ -302,8 +293,9 @@ export async function acceptingFixture(
         const messages = input.messages
           .map((m: { content?: unknown }) => messageText(m.content))
           .join("\n");
+        const current = messageText(input.messages.at(-1)?.content);
         if (
-          messages.includes("Before any product implementation, reuse or write")
+          current.includes("Before any product implementation, reuse or write")
         ) {
           const cases = [null, ...tasks].map((task) => {
             const expected = (task ? [task] : tasks).map((t) => t.writes[0]);
@@ -333,7 +325,7 @@ export async function acceptingFixture(
           return;
         }
         if (
-          messages.includes("Make one bounded maintainability pass") ||
+          current.includes("Make one bounded maintainability pass") ||
           (toolNames.includes("cadence_report") &&
             !toolNames.includes("bash") &&
             !toolNames.includes("powershell"))
@@ -346,7 +338,7 @@ export async function acceptingFixture(
         }
         const requested =
           /Write only these exact files: ([^(\n]+)/
-            .exec(messages)?.[1]
+            .exec(current)?.[1]
             .trim()
             .split(", ")[0] ?? "b.txt";
         // This deliberately limited provider only implements a/b. Other write

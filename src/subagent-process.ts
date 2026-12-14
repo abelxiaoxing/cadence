@@ -6,7 +6,11 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { WriterDelivery } from "./coordinator-tools.ts";
 import type { InputImage } from "./image-content.ts";
-import { ROUTE_INPUT_BYTES } from "./route-session.ts";
+import {
+  type EngineerTurn,
+  type OwnerFeedback,
+  ROUTE_INPUT_BYTES,
+} from "./route-session.ts";
 import {
   networkSnapshot,
   safeChildEnv,
@@ -150,11 +154,11 @@ export interface ProcessSpec {
   /** Ordinary-chat capture, a live preview only; never a task recording receipt. */
   onFrame?: (frame: CaptureFrame) => void;
   onAuth?: () => Promise<RequestAuth>;
-  /** Pure, run-bound validation. No route is recorded or work admitted over IPC. */
+  /** One outstanding owner checkpoint per child; join the original on close. */
   onRouteCheck?: (
     text: string,
     secrets: readonly string[],
-  ) => Promise<string | null>;
+  ) => Promise<OwnerFeedback>;
   onCoordinator?: (
     name: string,
     args: unknown,
@@ -230,7 +234,8 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
     return Promise.resolve(early("failed", "Worker input exceeds bound"));
   if (
     spec.onRouteCheck &&
-    (spec.expectedRequest?.purpose !== "plan" ||
+    ((spec.expectedRequest?.purpose !== "plan" &&
+      spec.expectedRequest?.purpose !== "edit") ||
       spec.onCoordinator ||
       spec.inputs)
   )
@@ -386,7 +391,16 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
             signal: launched ? signal : null,
             durationMs: Date.now() - started,
             stdin,
-            final: capture?.selected ? "valid" : "missing",
+            // A terminal engineer tool result is a real protocol final, but
+            // not a fabricated text message or an acceptance receipt.
+            final:
+              capture?.selected ||
+              (spec.onRouteCheck &&
+                spec.expectedRequest?.purpose === "edit" &&
+                capture?.position.final &&
+                capture.lastReport)
+                ? "valid"
+                : "missing",
             // A nonzero close may be a provider/protocol failure despite clean
             // SDK teardown. Do not invent a particular cleanup failure from it.
             cleanup: closed && exitCode === 0 ? "settled" : "unconfirmed",
@@ -573,9 +587,12 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
                   kind: "route-check",
                   id: row.id,
                   objection:
-                    objection === null
-                      ? null
-                      : diagnosticText(objection, 512, secrets),
+                    typeof objection === "string"
+                      ? diagnosticText(objection, 2048, secrets)
+                      : null,
+                  ...(objection && typeof objection === "object"
+                    ? { next: objection }
+                    : {}),
                 },
                 (error) => {
                   if (error && !nativeClosed) stop("failed");
@@ -838,6 +855,15 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         if (decoded.event.kind === "tool-start")
           spec.onProgress?.(clean(`Tool: ${decoded.event.name}`, 128));
         if (decoded.event.kind === "final") final = capture.preview;
+        if (decoded.event.kind === "submission-end") {
+          if (
+            !spec.onRouteCheck ||
+            spec.recording ||
+            spec.expectedRequest?.purpose !== "edit"
+          )
+            throw new Error("Unexpected structured end");
+          final = ""; // no assistant text; the report stays in the captured tool result
+        }
         if (lease) {
           spec.recording?.accept(decoded, lease);
           lease = undefined;
@@ -1089,7 +1115,11 @@ export function legacyWorkerEnvelope(request: WorkerRequest) {
 type Envelope = ReturnType<typeof legacyWorkerEnvelope>;
 class AmbientFileAuth extends Error {}
 function encodeEnvelope(
-  material: Envelope & { ownerAuth?: true },
+  material: Envelope & {
+    ownerAuth?: true;
+    engineer?: true | EngineerTurn;
+    agentDir?: string;
+  },
   captured?: {
     ambient: ReturnType<typeof networkSnapshot>;
     scoped: ReturnType<typeof scopedNetwork>;
@@ -1452,6 +1482,8 @@ export function launchWorkflowWorker(
     temporaryDirectory?: string;
     roots?: string[];
     onRouteCheck?: ProcessSpec["onRouteCheck"];
+    agentDir?: string;
+    initial?: EngineerTurn;
     onLifecycle?: ProcessSpec["onLifecycle"];
     ownerSecrets: readonly string[];
     maySignal(): boolean;
@@ -1463,8 +1495,8 @@ export function launchWorkflowWorker(
   return prepared.consume(
     (material) => {
       if (
-        (material.request.purpose === "plan") !==
-        Boolean(options.onRouteCheck)
+        material.request.purpose !== "edit" &&
+        (material.request.purpose === "plan") !== Boolean(options.onRouteCheck)
       )
         throw new Error(
           "Route preflight must be bound exactly to the planning worker",
@@ -1473,6 +1505,10 @@ export function launchWorkflowWorker(
         {
           ...material,
           ownerAuth: true,
+          ...(options.onRouteCheck && material.request.purpose === "edit"
+            ? { engineer: options.initial ?? true }
+            : {}),
+          ...(options.agentDir ? { agentDir: options.agentDir } : {}),
           cwd,
           model: { ...material.model },
         },

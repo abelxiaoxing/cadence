@@ -32,6 +32,7 @@ const source = digest(
           "src/operator-cli.mjs",
           "src/sdk-worker.mjs",
           "src/session-rename.mjs",
+          "src/setup-lsp.mjs",
           "src/native-build.ts",
         ].includes(name),
     ),
@@ -55,6 +56,7 @@ const bundleNames = [
   "model-preview",
   "sdk-worker",
   "session-rename",
+  "setup-lsp",
 ];
 const [built, gateway] = await Promise.all([
   Promise.all(
@@ -114,7 +116,7 @@ for (const { name, bytes } of built) {
     writeFileSync(join(temporary, `${name}.mjs`), bytes);
     if (!existsSync(target) || readFileSync(target, "utf8") !== bytes)
       throw new Error("service-bundle-stale: run bun run build");
-  } else if (name === "sdk-worker" || name === "session-rename")
+  } else if (["sdk-worker", "session-rename", "setup-lsp"].includes(name))
     writeFileSync(target, bytes);
   else writeFileSync(target, bytes, { mode: 0o755 });
 }

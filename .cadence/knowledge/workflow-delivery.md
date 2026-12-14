@@ -35,11 +35,15 @@ Anchors: `src/service/contracts/models.ts#workflowRoles`, `src/service/workflows
 ### Preparation separates the route from the baseline
 
 Setup and starting preconditions precede readonly planning.
-The same planner corrects structured submission errors within its worker lifetime.
-Recheck the retained result after closure; a blocked route dispatches no edits.
+One Engineer stays parked at sequential owner checkpoints through draft, implementation, cleanup and required documentation.
+Explicit role bindings and independent worktrees can require separate workers.
+The same worker corrects refused fields and settled local errors.
+No product writes before overall and assignment baselines.
+A blocked route dispatches no edits.
+Join the native original and recheck candidate identity before accepting or integrating its result.
 The route owns tasks, write paths, dependencies and supporting reads; fixed cases and runner inputs belong to the owner, not the implementation scope.
 
-Anchors: `src/route-session.ts#RouteSession`, `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`, `src/service/workflows/acceptance.ts#prepareAcceptance`
+Anchors: `src/service/workflows/engineer.ts#EngineerSession`, `src/route-session.ts#RouteSession`, `src/service/workflows/planner.ts#planRoute`, `src/service/workflow-controller.ts#decodeRoutePlan`, `src/service/workflows/acceptance.ts#prepareAcceptance`
 
 ### Integration requires an observed assignment result
 

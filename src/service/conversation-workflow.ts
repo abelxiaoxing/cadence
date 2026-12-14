@@ -70,6 +70,7 @@ import { type FileSnapshot, hash } from "./private-files.ts";
 import { coordinatorKnowledge } from "./project-knowledge.ts";
 import type { WorkbenchFiles } from "./workbench-files.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
+import { projectChecks } from "./workflow-derived.ts";
 import { gitRun, WorkflowRefusal } from "./workflow-git.ts";
 import type { Workflows } from "./workflows.ts";
 
@@ -942,6 +943,8 @@ export class ConversationWorkflow {
                 current.state.design,
                 Date.now(),
                 investigations,
+                (extra) =>
+                  projectRoot ? projectChecks(projectRoot, extra) : extra,
               );
             } catch (error) {
               return refusal(
@@ -1204,6 +1207,8 @@ export class ConversationWorkflow {
     let plan: WorkflowPlan;
     try {
       plan = workflowPlanInput(args, {
+        projectChecks: (extra) =>
+          this.o.cwd ? projectChecks(this.o.cwd, extra) : extra,
         current: investigations,
         design: inherited,
         answers: stage?.answers,

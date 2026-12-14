@@ -2,11 +2,16 @@
 
 ## Tool composition and capability boundaries
 
-### Worker toolkits compose Pi standard tools directly with exact active-name verification
+### Register guarded definitions before Pi builds each tool loadout
 
-`createWorkerToolkit` composes Pi's editing or readonly tools directly without a second schema or batch/cursor engine, adding `cadence_report` only for nonconversation editing, `changes` only for fixed-candidate quality cleanup, and the private owner bridge only for coordinators. `sdk-worker-entry.ts` (bundled into `src/sdk-worker.mjs`) passes explicit allowlists (omitting them enables SDK defaults) and verifies active tool names match exactly before capture ingress.
+`createWorkerToolkit` binds guards and stream accounting to tool definitions, never the transient agent state array.
+`openWorkerSession` uses the official loader and runtime for editable Pi sessions.
+Only implementation and ordinary conversation load external extensions; readonly preparation and shell-free phases keep restricted tools.
+The owner parks the Engineer through the original checkpoint call and supplies the next scope.
+Only an acknowledged final report can end an Engineer run without a separate prose answer.
+Runtime disposal sends session shutdown before invalidation.
 
-Anchors: `src/worker-toolkit.ts#createWorkerToolkit`, `src/sdk-worker-entry.ts`, `test/worker-toolkit.test.mjs`
+Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-toolkit.ts#createWorkerToolkit`, `src/sdk-worker-entry.ts`, `test/worker-toolkit.test.mjs`
 
 ### Readonly structured roles submit through a tool, never final-prose JSON
 
@@ -42,13 +47,22 @@ Anchors: `src/change-tools.ts#CHANGE_LIMITS`, `src/git-environment.ts`, `test/ch
 
 Proposal/admission observes persisted Pi settings and project trust readonly via `SettingsManager.fromStorage` and projects them into an inert snapshot (`WORKER_POLICY` disables cache warming and provider-internal retries).
 `unattendedRuntime` adapts workflow snapshots by raising the retry floor (when enabled) and merging `runtime.tools.readonly` (`grep`, `find`, `ls`) into `runtime.tools.edit` while preserving explicit Pi `defaultTools` restrictions and leaving ordinary conversations on Pi defaults.
-Later edits to `.pi/settings.json` invalidate pending proposals but never reconfigure admitted work, and child `SettingsManager.inMemory` never writes back to disk.
+A changed execution snapshot invalidates pending proposals; the in-memory preferences of admitted work never write back to disk.
+Resource discovery is separate: extensions and MCP are trusted host programs, not immutable copies.
 
 Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, `src/worker-model.ts#unattendedRuntime`, `test/worker-settings.test.ts`
 
+### Extensions follow the actual Pi lifecycle
+
+Use the chosen agent directory and Pi project trust.
+`bindExtensions` needs a binding such as `onError` for `session_start` on reload.
+The SDK gives custom tool definitions priority over extension display overrides; nested execution events arrive via extension hooks, not agent subscribers.
+
+Anchors: `src/worker-session.ts#selectImplementation`, `test/worker-inputs.test.mjs`
+
 ### Standard file tools join actual async settlement on cancellation instead of early SDK abort
 
-Installed SDK `read`, `find`, `ls`, `write` and `edit` tools can reject their abort observer before underlying I/O finishes, so the toolkit checks cancellation before admission, runs them without the early-reject signal, and reports cancellation only after actual settlement (explicitly allowing that an admitted write may have completed).
+Installed SDK `read`, `find` and `ls` can reject their abort observer before underlying I/O finishes (unlike `write` and `edit`), so the toolkit checks cancellation before admission, runs them without the early-reject signal, and reports cancellation only after actual settlement (explicitly allowing that an admitted write may have completed).
 Pi's `grep`, shell and `changes` keep native child stop-and-join paths.
 
 Anchors: `src/worker-toolkit.ts#createWorkerToolkit`, `test/research-tools-settlement.test.mjs`, `test/research-tools-process.test.mjs`

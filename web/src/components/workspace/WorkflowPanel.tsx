@@ -529,7 +529,9 @@ function RecentActivity({ run, now }: { run: WorkflowRun; now: number }) {
               {
                 at: settled,
                 rank: 1,
-                verb: tx(step.status),
+                verb: step.expectedRed
+                  ? tx("Expected baseline failure observed")
+                  : tx(step.status),
                 label,
                 id: `${step.id}:settle`,
               },
@@ -1417,8 +1419,12 @@ export function WorkflowStepSummary({
   return (
     <>
       {`${tx(step.kind)} · ${workflowAgentLabel(step.id)} · ${step.model ? `${modelLabel(step.model)} · ` : ""}`}
-      <span className={`workflow-status ${step.status}`}>
-        {tx(step.status)}
+      <span
+        className={`workflow-status ${step.expectedRed ? "baseline" : step.status}`}
+      >
+        {step.expectedRed
+          ? `${tx("Expected baseline failure observed")} · ${tx(step.status)} (exit ${step.exitCode})`
+          : tx(step.status)}
       </span>
       {checkSetAside(run, step) && (
         <span className="workflow-set-aside">

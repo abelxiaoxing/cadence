@@ -1,5 +1,4 @@
-// Isolated SDK child, not Pi CLI startup. Task discovery stays disabled;
-// ordinary conversations explicitly load only context/skills, never extensions.
+// Isolated Pi worker. Resolve authorized resources in this child, never in the gateway.
 import { createHash } from "node:crypto";
 import { createReadStream, type PathLike, readFileSync } from "node:fs";
 import {
@@ -29,10 +28,13 @@ import {
   type SessionFileProof,
   witnessFirstAppend,
 } from "./conversation-identity.ts";
-import { conversationResources } from "./conversation-resources.ts";
 import type { WriterDelivery } from "./coordinator-tools.ts";
 import { decodeImageBase64, validateImageBytes } from "./image-content.ts";
-import { RouteSession, routeCheckClient } from "./route-session.ts";
+import {
+  type EngineerTurn,
+  RouteSession,
+  routeCheckClient,
+} from "./route-session.ts";
 import {
   BROWSER_COMMAND_ENTRY,
   WEBUI_SESSION_ENTRY,
@@ -62,6 +64,7 @@ import {
   parseWireJson,
 } from "./worker-public.ts";
 import { own, sanitizeText } from "./worker-redaction.ts";
+import { openWorkerSession } from "./worker-session.ts";
 import { createWorkerToolkit, type WorkerToolkit } from "./worker-toolkit.ts";
 import { ToolIngress } from "./worker-tools.ts";
 import { bindWorkerWorkspace } from "./worker-workspace.ts";
@@ -98,6 +101,7 @@ const adapters: Record<ModelSelection["api"], () => Promise<unknown>> = {
     import("@earendil-works/pi-ai/api/azure-openai-responses"),
 };
 let session: AgentSession | undefined;
+let sessionRuntime: Awaited<ReturnType<typeof openWorkerSession>> | undefined;
 let toolkit: WorkerToolkit | undefined;
 let authChannel: ReturnType<typeof ownerAuth> | undefined;
 let ownsChannel = false;
@@ -323,7 +327,9 @@ try {
     "model",
     "auth",
     ...(Object.hasOwn(parsedObj, "runtime") ? ["runtime"] : []),
-    ...(Object.hasOwn(parsedObj, "ownerAuth") ? ["ownerAuth"] : []),
+    ...["ownerAuth", "engineer", "agentDir"].filter((key) =>
+      Object.hasOwn(parsedObj, key),
+    ),
     ...(Object.hasOwn(parsedObj, "conversation") ? ["conversation"] : []),
     ...(Object.hasOwn(parsedObj, "investigation") ? ["investigation"] : []),
   ]);
@@ -600,19 +606,47 @@ try {
     conversation && target
       ? openConversation(target, workspace.cwd, model, requestedThinkingLevel)
       : SessionManager.inMemory(workspace.cwd);
-  if (publicRequest.purpose === "plan") {
+  const engineer = envelope.engineer !== undefined;
+  const initial =
+    engineer && envelope.engineer !== true
+      ? (envelope.engineer as EngineerTurn)
+      : undefined;
+  if (
+    engineer &&
+    (publicRequest.purpose !== "edit" || !ownsChannel || conversation)
+  )
+    refuse("session", "invalid-engineer");
+  if (publicRequest.purpose === "plan" || engineer) {
     if (conversation || !ownsChannel || !process.send)
       refuse("session", "route-check-unavailable");
-    planning = new RouteSession(secrets);
+    if (!initial) planning = new RouteSession(secrets);
   }
   let firstUser: string | undefined;
   let delivery: Omit<WriterDelivery, "source"> | undefined;
-  toolkit = createWorkerToolkit({
-    checkRoute: planning
+  const handoff: { next?: EngineerTurn } = {};
+  let multipleCalls = false;
+  const routeClient =
+    planning || engineer
       ? routeCheckClient(process, () => {
           fail("prompt", "route-check-unavailable");
           abortForFailure();
         })
+      : undefined;
+  toolkit = createWorkerToolkit({
+    engineer,
+    initial,
+    activate: (_names, next) => {
+      handoff.next = next;
+      if (!next) session?.setActiveToolsByName([]);
+    },
+    checkRoute: routeClient
+      ? (text, signal) => {
+          if (multipleCalls)
+            throw new Error(
+              "Call the checkpoint alone, without other tool calls",
+            );
+          return routeClient(text, signal);
+        }
       : undefined,
     runtime: workerRuntime,
     workspace,
@@ -638,23 +672,45 @@ try {
     createLocalPowerShellOperations,
     queue: emitter.queue,
   });
-  const created = await createAgentSession({
+  const agentDir = conversation?.agentDir ?? envelope.agentDir;
+  const rich =
+    typeof agentDir === "string" &&
+    !coordinator &&
+    publicRequest.purpose === "edit" &&
+    !publicRequest.writeFiles &&
+    !publicRequest.changes;
+  const options = {
     ...toolkit.sessionOptions,
-    agentDir: workspace.cwd,
+    customTools: ingress.wrap(toolkit.definitions()),
+    agentDir: typeof agentDir === "string" ? agentDir : workspace.cwd,
     model,
     modelRuntime: runtime,
     thinkingLevel: requestedThinkingLevel,
-    resourceLoader:
-      conversation && !coordinator
-        ? conversationResources(
-            resourceLoader,
-            workspace.cwd,
-            conversation.agentDir as string,
-          )
-        : resourceLoader,
+    resourceLoader,
     sessionManager: manager,
-    settingsManager: SettingsManager.inMemory(workerRuntime.settings),
-  });
+    settingsManager: SettingsManager.inMemory(workerRuntime.settings, {
+      projectTrusted: workerRuntime.projectTrusted,
+    }),
+  };
+  if (rich)
+    sessionRuntime = await openWorkerSession(
+      options,
+      !!conversation,
+      engineer,
+      toolkit,
+      initial?.phase === "implement",
+      ingress,
+      async (event) => {
+        try {
+          await capture!.event(event);
+        } catch {
+          captureFailure();
+        } finally {
+          ingress!.release(event);
+        }
+      },
+    );
+  const created = sessionRuntime ?? (await createAgentSession(options));
   session = created.session;
   const activeSession = session;
   let effectiveThinkingLevel: unknown;
@@ -671,12 +727,14 @@ try {
     effectiveThinkingLevel !== requestedThinkingLevel
   )
     refuse("session", "model-substitution");
-  // A selected tool must really be active. SDK/extension defaults cannot
-  // silently substitute, add, or discard the owner's inherited tool set.
+  if (sessionRuntime)
+    await activeSession.bindExtensions({ mode: "print", onError: () => {} });
+  if (engineer && initial?.phase !== "implement")
+    activeSession.setActiveToolsByName(toolkit.active());
   const activeTools = activeSession.getActiveToolNames();
   if (
-    activeTools.length !== toolkit.sessionOptions.tools.length ||
-    toolkit.sessionOptions.tools.some((name) => !activeTools.includes(name))
+    (!rich && activeTools.length !== toolkit.active().length) ||
+    toolkit.active().some((name) => !activeTools.includes(name))
   )
     refuse("session", "tool-substitution");
   // What a provider said about a failed request, as it may leave this worker:
@@ -794,9 +852,6 @@ try {
   activeSession.agent.toolExecution = "sequential";
   if (activeSession.agent.toolExecution !== "sequential")
     refuse("session", "capture-unsupported");
-  activeSession.agent.state.tools = ingress.wrap(
-    toolkit.wrap(activeSession.agent.state.tools),
-  );
   if (conversation && process.send) {
     const activeInputs = conversationInputs(
       process as unknown as ConversationInputChannel,
@@ -887,6 +942,11 @@ try {
           }
         }
         if (messageRole === "assistant") {
+          const content = own(message, "content");
+          multipleCalls =
+            Array.isArray(content) &&
+            content.filter((item) => own(item, "type") === "toolCall").length >
+              1;
           const reason = own(message, "stopReason");
           providerReason =
             reason === "error"
@@ -1036,9 +1096,26 @@ try {
     if (!failure && terminalStopReason === "error")
       refuse("assistant-final", "model-request-failed");
     if (
+      handoff.next &&
+      !failure &&
+      !pendingAbort &&
+      ["toolUse", "stop"].includes(terminalStopReason)
+    ) {
+      const next = handoff.next;
+      delete handoff.next;
+      stage = "prompt";
+      if (sessionRuntime)
+        await sessionRuntime.selectImplementation(next.phase === "implement");
+      else activeSession.setActiveToolsByName(toolkit.active());
+      terminalStopReason = "UNKNOWN";
+      await activeSession.prompt(next.prompt, { expandPromptTemplates: false });
+      continue;
+    }
+    if (
       failure ||
       pendingAbort ||
-      terminalStopReason !== "stop" ||
+      (terminalStopReason !== "stop" &&
+        !(terminalStopReason === "toolUse" && toolkit.settled())) ||
       activeIngress.frames !== 0
     )
       refuse("assistant-final", "terminal-incomplete");
@@ -1061,7 +1138,9 @@ try {
     terminalStopReason = "UNKNOWN";
     await activeSession.prompt(next.text, { expandPromptTemplates: false });
   }
-  await activeCapture.final();
+  await activeCapture.final(
+    terminalStopReason === "toolUse" && toolkit.settled(),
+  );
   await activeEmitter.drain();
 } catch {
   // The stage is a location, not a complete diagnosis of an SDK/provider cause.
@@ -1102,7 +1181,8 @@ try {
   const disposing = (async () => {
     if (!session) return;
     try {
-      await session.dispose();
+      if (sessionRuntime) await sessionRuntime.dispose();
+      else await session.dispose();
     } catch {
       cleanupFailures |= 4;
       fail("cleanup", "cleanup-failure");

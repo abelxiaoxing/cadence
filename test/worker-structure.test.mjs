@@ -100,7 +100,13 @@ it("the SDK distinguishes a named acceptance case from an approved command", () 
     red: "unexpected output",
   };
   const command = { ...probe, check: "CLI output" };
-  for (const row of [named, command]) {
+  const project = {
+    ...named,
+    file: "test_cli.py",
+    runner: "project",
+    check: "CLI cases",
+  };
+  for (const row of [named, project, command]) {
     const input = { tasks: [task("core")], required: [row] };
     expect(call(route, input)).toEqual(input);
   }
@@ -298,8 +304,7 @@ it("the route schema states the bounds the owner contract enforces", () => {
 
 it("the recovery schema states the bounds the owner contract enforces", () => {
   const props = RECOVERY_PARAMETERS.properties;
-  expect(props.evidence.maxItems).toBe(SUBMISSION_LIMITS.evidence);
-  expect(props.evidence.items.maxLength).toBe(SUBMISSION_LIMITS.evidenceId);
+  expect(props).not.toHaveProperty("evidence");
   expect(props.scope.maxItems).toBe(SUBMISSION_LIMITS.scope);
   expect(props.work.maxItems).toBe(SUBMISSION_LIMITS.work);
   expect(props.cause.maxLength).toBe(SUBMISSION_LIMITS.cause);
@@ -321,7 +326,6 @@ it("the recovery schema states the bounds the owner contract enforces", () => {
   const decision = {
     action: "continue",
     cause: "Cause",
-    evidence: [step],
     strategy: "Strategy",
     work: [{ title: "Repair", instructions: "Fix", writes: ["src/a.ts"] }],
   };
@@ -340,7 +344,7 @@ it("the recovery schema states the bounds the owner contract enforces", () => {
       ...decision,
       evidence: Array.from({ length: 33 }, () => step),
     }),
-  ).toThrow(/evidence.*at most 32/);
+  ).toThrow(/evidence/);
   expect(() => call(recovery, { ...decision, blocker: "model" })).not.toThrow();
   expect(() => call(recovery, { ...decision, level: "retry" })).toThrow(
     /level/,
@@ -412,7 +416,6 @@ it("structured tool details survive capture sanitization when instructions quote
   const recResult = await recovery.execute("c2", {
     action: "continue",
     cause: 'Parser failed on token="abc"',
-    evidence: ["step-1"],
     strategy: 'Handle Authorization: "Bearer xyz"',
     work: [
       {
@@ -493,7 +496,6 @@ it("prepareArguments strips optional null placeholders before SDK coercion on ro
     action: "continue",
     level: "replan",
     cause: "Missing dep",
-    evidence: [step],
     strategy: "Deliver closest alternative",
     work: [{ title: "Adjust", instructions: "Update a", writes: ["src/a.ts"] }],
     scope: null,

@@ -1,4 +1,3 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type {
   createBashToolDefinition,
   createLocalBashOperations,
@@ -211,10 +210,10 @@ export class ToolIngress {
     this.frames = 0;
     this.leases = new WeakMap();
   }
-  wrap(tools: AgentTool[]): AgentTool[] {
-    return (ownArray(tools) as AgentTool[]).map((tool) => ({
+  wrap(tools: ToolDefinition[]): ToolDefinition[] {
+    return (ownArray(tools) as ToolDefinition[]).map((tool) => ({
       ...tool,
-      execute: (id, args, signal, update, ...rest) =>
+      execute: (id, args, signal, update, ctx) =>
         tool.execute(
           id,
           args,
@@ -262,7 +261,7 @@ export class ToolIngress {
               this.fail();
             }
           },
-          ...(rest as []),
+          ctx,
         ),
     }));
   }

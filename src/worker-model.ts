@@ -149,9 +149,14 @@ export function resolveWorkerRuntime(
   const tools = selected ?? defaults.edit;
   if (
     !Array.isArray(tools) ||
-    tools.some((name) => !defaults.available.includes(name))
+    tools.some(
+      (name) =>
+        typeof name !== "string" ||
+        (!defaults.available.includes(name) &&
+          (!/^[\w.-]+$/.test(name) || name.startsWith("cadence_"))),
+    )
   )
-    throw new Error("Configured Pi tools are unavailable in service workers");
+    throw new Error("Invalid configured Pi tool name");
   const provider = manager.getProviderRetrySettings();
   const thinkingBudgets = projectThinkingBudgets(manager.getThinkingBudgets());
   return decodeWorkerRuntime({

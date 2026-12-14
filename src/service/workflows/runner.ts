@@ -62,7 +62,6 @@ import {
   settledWorkerCleanup,
 } from "../workflow-controller.ts";
 import { recordedCommand } from "../workflow-diagnostics.ts";
-import { EvidenceLedger } from "../workflow-evidence.ts";
 import {
   assertWorkflowCommit,
   assertWorkflowScope,
@@ -94,7 +93,6 @@ import {
   FINAL_UNAVAILABLE,
   type GitStepBody,
   IMPLEMENTATION_REPORT,
-  LESSONS,
   type Live,
   literal,
   MAX_STEPS,
@@ -336,6 +334,7 @@ export class WorkflowRunner {
     checkRoute?: ProcessSpec["onRouteCheck"],
     onStep?: (step: WorkflowStep) => void,
     writeFiles?: string[],
+    initial?: import("../../route-session.ts").EngineerTurn,
   ): Promise<{
     result: RunResult;
     step: WorkflowStep;
@@ -391,19 +390,13 @@ export class WorkflowRunner {
       `${live.run.goal} ${id} ${prompt.slice(0, 1024)}`,
       reader.writes,
       this.store.secrets(),
-      // Research has no approved plan or write routes, so keep discovery
-      // bounded to KNOWLEDGE_LIMITS.contextBytes (12 KiB) instead of stuffing
-      // unrelated docs into every research worker; plan-backed workers
-      // receive the full remaining 32 KiB headroom for routed cards & investigations.
-      kind === "research"
-        ? Math.min(KNOWLEDGE_LIMITS.contextBytes, remainingContext)
-        : remainingContext,
+      // The agreement is never truncated to make room for advisory context.
+      Math.min(
+        kind === "research" ? KNOWLEDGE_LIMITS.contextBytes : 8192,
+        remainingContext,
+      ),
       reader.named,
     );
-    if (live.proposal) {
-      live.routing.routed ??= new Set();
-      for (const label of knowledge.routed) live.routing.routed.add(label);
-    }
     // The worker starts preparing here. No await separates model capture, its
     // step identity and auth preparation; an in-flight worker never changes.
     this.store.assertRunning(live);
@@ -478,8 +471,8 @@ export class WorkflowRunner {
             ...live.runtime,
             tools: {
               ...live.runtime.tools,
-              edit: live.runtime.tools.edit.filter(
-                (tool) => tool !== "bash" && tool !== "powershell",
+              edit: live.runtime.tools.edit.filter((tool) =>
+                ["read", "ls", "find", "grep", "write", "edit"].includes(tool),
               ),
             },
           }
@@ -560,15 +553,20 @@ export class WorkflowRunner {
       const running = Promise.resolve().then(() =>
         launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
           ownerSecrets: this.store.secrets(),
+          initial,
+          agentDir:
+            kind === "implementation" && !writeFiles
+              ? this.store.o.models.agentDirectory
+              : undefined,
           onRouteCheck:
             checkRoute &&
             (async (text, secrets) => {
               const literals = [...this.store.secrets(), ...secrets];
               try {
                 const objection = await checkRoute(text, literals);
-                return objection === null
-                  ? null
-                  : diagnosticText(objection, 512, literals);
+                return typeof objection === "string"
+                  ? diagnosticText(objection, 2048, literals)
+                  : objection;
               } catch (error) {
                 // An owner/checkout failure is not correctable by editing a tool call.
                 routeCheckFailure = diagnosticText(
@@ -690,7 +688,15 @@ export class WorkflowRunner {
         // The runner's preview may cut through an owner literal before it is
         // sanitized: use the sanitized complete message, then bound it.
         const selected = recorder.selected(selectedMessageId);
-        if (selected === undefined && recorder.complete)
+        if (
+          selected === undefined &&
+          recorder.complete &&
+          !(
+            checkRoute &&
+            !readonly &&
+            (report || recorder.submission("cadence_route"))
+          )
+        )
           throw new ContractError("corrupt-selected");
         if (structured !== undefined) {
           // Structured roles never fall back to final prose (or FINAL_UNAVAILABLE):
@@ -762,7 +768,10 @@ export class WorkflowRunner {
         step,
         completed,
         refused ?? planningFailure ?? retryNotice,
-        readonly ? undefined : report,
+        readonly ||
+          (checkRoute && !report && recorder.submission("cadence_route"))
+          ? undefined
+          : report,
       );
       if (refused && explicitlyBound)
         throw new Error(`${attribution}: ${refused}`);
@@ -804,7 +813,7 @@ export class WorkflowRunner {
     live: Live,
     cwd: string,
     operation:
-      | { check: WorkflowCheck; nodeArgs?: string[] }
+      | { check: WorkflowCheck; nodeArgs?: string[]; caseReport?: string }
       | { git: string[] },
     options: {
       uninterruptible?: boolean;
@@ -850,6 +859,9 @@ export class WorkflowRunner {
     const temporary = options.temporary ?? live.environment?.forWorkspace(cwd);
     const environment = {
       ...(this.store.o.checkEnvironment ?? {}),
+      ...(shell && operation.caseReport
+        ? { CADENCE_CASE_REPORT: operation.caseReport }
+        : {}),
       ...temporary,
       CADENCE_SUBAGENT_CHILD: "1",
     };
@@ -976,6 +988,7 @@ export class WorkflowRunner {
     title: string,
     process?: StepProcess,
     nodeArgs?: string[],
+    caseReport?: string,
   ): Promise<{ result: RunResult; step: WorkflowStep }> {
     const step = this.step(live, title, "check", undefined, true);
     this.store.recordProcess(live, step, {
@@ -1003,7 +1016,11 @@ export class WorkflowRunner {
           return this.run(
             live,
             cwd,
-            { check: command, ...(nodeArgs ? { nodeArgs } : {}) },
+            {
+              check: command,
+              ...(nodeArgs ? { nodeArgs } : {}),
+              ...(caseReport ? { caseReport } : {}),
+            },
             {
               temporary,
               cwdRelative,
@@ -1612,13 +1629,11 @@ export class WorkflowRunner {
     isolated = false,
     evidenceBrief = "",
   ): string {
-    return `Execute the remaining work for assignment ${task.id}: ${task.title} in the admitted delivery. Inspect actual existing outputs first; an earlier failed attempt or recovery may already have completed part or all of it. Do not redo completed work. The initial implementation instructions are a route; equivalent in-scope implementations are allowed. Preserve the goal, explicit decisions and acceptance.
-Setup has completed for this checkout. The run's baseline checks passed before implementation (on the integration candidate for local-merge). Do not rerun initial cleanliness preconditions against predecessor outputs or restart the whole plan.
-Predecessor assignments already applied here: ${completed.join(", ") || "none"}. Preserve their outputs; their presence is not an authorization conflict. Unexpected edits still require reporting, not overwriting.
-The full plan is context, not an instruction to implement other assignments. Stay focused strictly on this assignment's writes, direct callers and direct tests — trust paths, line ranges and contracts already confirmed in the injected investigation(s) and VALID LOCATOR evidence handoff rather than auditing unrelated files outside writes. Batch generous 150–300 line read slices and grep calls in parallel across 1–3 turns instead of dozens of tiny sequential peeks, then implement the assigned behavior. The owner has fixed the required tests, fixtures and runner inputs. Do not edit, replace or bypass them.${isolated ? " This is a detached snapshot: later sibling results are only in the combined candidate, not in this checkout. Do not report this assignment partial or blocked just because another assignment's outputs, unbuilt derived files or full-project checks are not ready here." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
+    return `Implement ${task.id}: ${task.title}. Setup and baseline are complete. Preserve existing work and all fixed acceptance inputs.
+Predecessor assignments already applied here: ${completed.join(", ") || "none"}.${isolated ? " This is a detached snapshot: other assignments may not be present yet; do not run whole-repository test suites." : ""}${evidenceBrief ? `\n${evidenceBrief}` : ""}
 ${task.instructions}
 Write only these exact files: ${task.writes.join(", ")} (a declared directory includes its contents)
-Verification for this assignment: run ONLY the test file(s) listed in your writes above (if any, using the project's fast-test filter such as --tags-filter=!slow when applicable) plus the local linter/formatter on your edited files; do not run whole-repository test suites, test files outside your writes, @module-tag slow suites, whole-repository typechecks requiring unbuilt generated files, full verify/build gates, or git checkout/backup-restore baseline experiments — the owner runs the combined acceptance checks after all assignments. Run commands directly without piping through head/tail so diagnostics are never clipped, and submit cadence_report immediately in the very next turn once your assigned test files and lint pass (no post-green file re-reads, unrelated test suites or git diff victory laps).`;
+The owner runs the fixed tests and repository checks. Use focused local checks only if useful; don't duplicate the owner's gates.`;
   }
 
   /** Focused continuation prompt for an assignment whose prior attempt reported
@@ -1657,6 +1672,13 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     );
   }
 
+  async releaseEngineer(live: Live) {
+    const engineer = live.routing.engineer;
+    if (!engineer) return;
+    delete live.routing.engineer;
+    await engineer.close();
+  }
+
   async implementation(
     live: Live,
     cwd: string,
@@ -1689,36 +1711,7 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
       writeFiles,
     );
     this.attemptResult(live, result, step);
-    // A blocked attempt may have learned as much as a completed one.
-    for (const lesson of report?.lessons ?? []) {
-      live.knowledge.lessons ??= [];
-      if (live.knowledge.lessons.length < LESSONS)
-        live.knowledge.lessons.push({ from: id, text: lesson });
-    }
-    // Capture implementer observations (factual pointers only, never approvals)
-    // with owner-computed digests on the current worktree bytes.
-    if (kind === "implementation" && report?.observations?.length) {
-      let currentHead: string | null = null;
-      try {
-        currentHead = await gitHead(cwd);
-      } catch {
-        currentHead = null;
-      }
-      live.verification.evidenceLedger ??= new EvidenceLedger();
-      live.verification.evidenceLedger.recordClaims({
-        cwd,
-        sourceStep: step.id,
-        sourceRole: "implementation",
-        candidate: currentHead,
-        targetBase: live.delivery?.candidateBase() ?? null,
-        claims: report.observations,
-        secrets: this.store.secrets(),
-      });
-      this.store.keep(
-        this.store.path(live.run.id, "evidence.json"),
-        live.verification.evidenceLedger.snapshot(),
-      );
-    }
+    if (writeFiles) live.routing.draftCases = report?.cases;
     if (report?.status !== "completed") {
       step.status = report?.status ?? "failed";
       step.text = diagnosticText(
@@ -1751,18 +1744,6 @@ Verification for this assignment: run ONLY the test file(s) listed in your write
     step.truncated ||=
       Buffer.byteLength(report.summary) > Buffer.byteLength(step.text);
     this.store.save(live);
-    if (kind === "implementation") {
-      const task = (
-        live.routing.route?.tasks ?? live.routing.planned?.tasks
-      )?.find((t) => t.id === id);
-      this.store.recordOwnerWork(live, {
-        taskId: id,
-        title: task?.title ?? stepLabel ?? id,
-        summary: report.summary,
-        files: live.delivered ? [...live.delivered] : [],
-        stepId: step.id,
-      });
-    }
     return step;
   }
 

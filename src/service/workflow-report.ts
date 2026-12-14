@@ -1,13 +1,13 @@
-/** Complete structured worker reports and bounded capture projection, independent of orchestration. */
-
-import {
-  decodeEvidenceClaims,
-  type EvidenceClaimInput,
-} from "../evidence-handoff.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
 import type { CaptureFrame } from "../worker-public.ts";
 import { sanitizeText } from "../worker-redaction.ts";
-import { canonicalJson, closed, parseWireJson } from "./contracts/core.ts";
+import {
+  canonicalJson,
+  closed,
+  list,
+  parseWireJson,
+  text,
+} from "./contracts/core.ts";
 import type { ChatTurn } from "./contracts/workbench.ts";
 import { TurnCapture } from "./turn-capture.ts";
 
@@ -24,10 +24,7 @@ export function implementationReport(
 ): {
   status: "completed" | "partial" | "blocked";
   summary: string;
-  /** What the worker proposes as worth knowing next time; unverified. */
-  lessons?: string[];
-  /** Factual code/test observations handed off to downstream workers (never approval verdicts). */
-  observations?: EvidenceClaimInput[];
+  cases?: { name: string; red?: string }[];
 } | null {
   try {
     const body = reply
@@ -37,10 +34,7 @@ export function implementationReport(
     const o = closed(raw, [
       "status",
       "summary",
-      ...(Object.hasOwn((raw ?? {}) as object, "lessons") ? ["lessons"] : []),
-      ...(Object.hasOwn((raw ?? {}) as object, "observations")
-        ? ["observations"]
-        : []),
+      ...(Object.hasOwn((raw ?? {}) as object, "cases") ? ["cases"] : []),
     ]);
     if (
       o.status !== "completed" &&
@@ -49,37 +43,30 @@ export function implementationReport(
     )
       return null;
     if (typeof o.summary !== "string" || !o.summary.trim()) return null;
-    if (
-      o.lessons !== undefined &&
-      (!Array.isArray(o.lessons) ||
-        o.lessons.length > 5 ||
-        o.lessons.some(
-          (lesson) =>
-            typeof lesson !== "string" || !lesson.trim() || lesson.length > 400,
-        ))
-    )
-      return null;
-    const observations =
-      o.observations !== undefined
-        ? decodeEvidenceClaims(o.observations, {
-            label: "report.observations",
-            implementerOnly: true,
-            secrets,
-          })
-        : undefined;
+    const cases =
+      o.cases === undefined
+        ? []
+        : list(o.cases, 32, (entry) => {
+            const row = closed(entry, [
+              "name",
+              ...(Object.hasOwn(entry ?? {}, "red") ? ["red"] : []),
+            ]);
+            const clean = (value: unknown) => {
+              const raw = text(value, 512, true);
+              if (raw !== sanitizeText(raw, secrets))
+                throw new Error("Protected test identifier");
+              return raw;
+            };
+            return {
+              name: clean(row.name),
+              ...(row.red === undefined ? {} : { red: clean(row.red) }),
+            };
+          });
     // Decode structure before sanitizing field values: display regexes must
     // never eat JSON delimiters, and escaped literals need decoding first.
     const summary = sanitizeText(o.summary, secrets);
-    const lessons = ((o.lessons as string[] | undefined) ?? [])
-      .map((lesson) => sanitizeText(lesson, secrets).trim())
-      .filter(Boolean);
     return summary.trim()
-      ? {
-          status: o.status,
-          summary,
-          ...(lessons.length ? { lessons } : {}),
-          ...(observations?.length ? { observations } : {}),
-        }
+      ? { status: o.status, summary, ...(cases.length ? { cases } : {}) }
       : null;
   } catch {
     return null;

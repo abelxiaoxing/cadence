@@ -14,6 +14,15 @@ Hash literal CLI entries even in private copies, using the executing worktree's 
 
 Anchors: `src/service/workflow-acceptance.ts#bindOutcomes`, `src/service/workflow-acceptance.ts#dependencyEntry`, `src/service/workflows/acceptance.ts#prepareAcceptance`, `test/workflow-test-acceptance.test.ts`, `test/workflow-obligations.test.ts`
 
+### Project commands can supply real named case evidence
+
+`runner: project` requires an approved fast command and a fixed test file.
+A fresh report path is private to each invocation, not a reusable workspace artifact.
+The owner observes exact suite, name, assertion and process exit just as for the native adapters.
+A plain command receipt is never a behavioral proof, and a report-producing observation cannot substitute for the same gate run without reporting enabled.
+
+Anchors: `src/service/workflows/acceptance.ts#runRequired`, `src/service/workflow-acceptance.ts#caseOutcome`, `test/workflow-obligations.test.ts`
+
 ### Run draft checks before committing to the bytes
 
 A valid red or green test can still fail formatting or strict typing, and a frozen test cannot be repaired later.
@@ -72,8 +81,8 @@ Anchors: `src/service/workflow-triage.ts#triageCheckFailure`, `src/service/workf
 
 ### Handoff is not approval
 
-`EvidenceLedger` hashes cited refs and dependencies: unchanged blobs can reuse locating facts, but behavioral facts need rechecking after relevant changes or unknown dependencies.
-Implementation observations are unverified; only those entries can be rebound at sealing.
-`owner-context.json` keeps settled work summaries for subsequent recovery without repeating discovery.
+`owner-context.json` pairs concise worker summaries with each assignment's observed file delta, never the run-wide union of delivered paths.
+Actual upstream commits and owner checks remain authoritative.
+Old model observations are not revived as proof.
 
-Anchors: `src/evidence-handoff.ts#decodeEvidenceClaims`, `src/service/workflow-evidence.ts#EvidenceLedger`, `src/service/workflows/store.ts#recordOwnerWork`, `test/workflow-evidence-handoff.test.ts`
+Anchors: `src/service/workflows/verifier.ts#scoped`, `src/service/workflows/store.ts#recordOwnerWork`, `test/workflow-evidence-handoff.test.ts`

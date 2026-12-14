@@ -21,7 +21,7 @@ const CHECK = Type.Object({
   command: Type.String(),
   timeoutMs: Type.Optional(
     Type.Integer({
-      description: "Milliseconds, from 100. Leave out for no timeout.",
+      description: "Milliseconds; omit for no timeout.",
     }),
   ),
 });
@@ -29,8 +29,7 @@ const PLAN_CHECK = Type.Object({
   ...CHECK.properties,
   tier: Type.Optional(
     Type.Union([Type.Literal("fast"), Type.Literal("heavy")], {
-      description:
-        "Cost tier: fast (default) runs before heavy and stops early on failure; heavy marks a slow whole-project, build, browser or integration suite, which the service also treats as needing a larger share of the machine when it decides how many shell steps run at once. Never put a check into fast if it requires Git-ignored build outputs or generated source files created only by a heavy check (including bundle --check scripts, root tsc importing generated .ts modules, or whole-repo test scripts whose suites import/spawn built bundles or dist/); in that case either run only genuinely build-independent targeted tests as fast, build in candidate setup, or declare the self-contained build+test verify gate alone.",
+      description: "Fast checks must not need heavy build output.",
     }),
   ),
 });
@@ -38,33 +37,26 @@ const BUILD = Type.Object({
   ...CHECK.properties,
   outputs: Type.Optional(
     Type.Array(Type.String(), {
-      description:
-        "Repository-relative paths this build derives as a whole from the sources (bundles, generated code); never tests, licenses or upstream provenance. They are rebuilt, never merged, when the delivery meets other changes.",
+      description: "Derived paths, rebuilt rather than merged.",
     }),
   ),
   refreshes: Type.Optional(
     Type.Array(Type.String(), {
-      description:
-        "Repository-relative files whose entries are maintained by hand and whose values this build only recomputes in place (a table of content hashes). A build names at least one path in outputs or refreshes.",
+      description: "Files with derived values, e.g. hashes.",
     }),
   ),
 });
 const SETUP_LINK = Type.Object({
   path: Type.String({
-    description:
-      "Checkout-relative path inside the worktree where the owner creates a managed symlink (e.g. node_modules or web/node_modules).",
+    description: "Dependency path relative to checkout.",
   }),
   source: Type.Optional(
     Type.String({
-      description:
-        "Checkout-relative ignored dependency directory to copy privately into each workspace. Defaults to path.",
+      description: "Ignored source; defaults to path.",
     }),
   ),
   placement: Type.Optional(
-    Type.Union([Type.Literal("candidate"), Type.Literal("worktree")], {
-      description:
-        "candidate: link only in the stable candidate; worktree (default): link in the candidate and every detached child.",
-    }),
+    Type.Union([Type.Literal("candidate"), Type.Literal("worktree")], {}),
   ),
 });
 export const RESEARCH_PARAMETERS: TSchema = Type.Object({
@@ -262,16 +254,13 @@ export const PLAN_PARAMETERS = Type.Object({
   outcomes: Type.Optional(
     Type.Array(PLAN_OUTCOME_INPUT, {
       description:
-        "List every independent observable result separately, including for ordinary plans. Required for a submitted design. These are the actual selected deliverables, each with all and only its applicable permissions, schedule, scope and limits as single lines of plain text in the user's language. Use [] for a result without conditions. These terms bind implementation; do not put alternatives or internal steps here.",
+        "One binding result per deliverable, with selected choices and conditions.",
     }),
   ),
   design: Type.String({
-    description:
-      "High-level technical approach, architectural boundaries and key mechanisms. For a submitted browser design the selected results and their execution conditions belong in outcomes, not solely in this route.",
+    description: "Approach and boundaries; conditions belong in outcomes.",
   }),
-  decisions: Type.Optional(
-    Type.String({ description: "Explicit decisions and non-goals." }),
-  ),
+  decisions: Type.Optional(Type.String({})),
   acceptance: Type.String(),
   acceptanceKind: Type.Optional(
     Type.Union(
@@ -282,33 +271,23 @@ export const PLAN_PARAMETERS = Type.Object({
       ],
       {
         description:
-          "New or corrected behavior requires an expected failing assertion before implementation. Use preserve for behavior-preserving changes with green baselines. Use command only for agreed document or build checks; include targeted fast commands in checks.",
+          "Behavior: red to green. Preserve: green to green. Command: approved focused check only.",
       },
     ),
   ),
-  assumptions: Type.Optional(
-    Type.String({
-      description:
-        "What you decided on the user's behalf without asking; approval confirms it. Leave out when there is none.",
-    }),
-  ),
+  assumptions: Type.Optional(Type.String({})),
   areas: Type.Optional(
     Type.Array(
       Type.String({
-        description:
-          "Advisory checkout-relative code directories or files (at most 32, plain relative paths without leading/trailing slashes; prefer directories over enumerating every file) to point the post-approval route planner toward (not a hard write fence).",
+        description: "Advisory repository-relative path.",
       }),
-      {
-        description:
-          "At most 32 advisory checkout-relative directories or files; prefer directories when many files belong to the same area.",
-      },
+      {},
     ),
   ),
   documents: Type.Optional(
     Type.Array(
       Type.String({
-        description:
-          "Existing project Markdown (.md) this delivery may update (never list .cadence/ files; the owner maintains project knowledge automatically).",
+        description: "Existing .md files outside .cadence/.",
       }),
     ),
   ),
@@ -316,26 +295,26 @@ export const PLAN_PARAMETERS = Type.Object({
     Type.Object({
       installs: Type.Optional(
         Type.Boolean({
-          description:
-            "Whether a later revision may add dependency-installation commands. False unless the user agreed.",
+          description: "Only if agreed.",
         }),
       ),
     }),
   ),
-  checks: Type.Array(PLAN_CHECK, {
-    description:
-      "The real acceptance commands: at least one, at most 16. Bind any authorized independent regression probe as an actual check on the candidate, not a baseline prerequisite or just design prose. Preserve the failing input, producer boundary and expected observable result; a smaller input exercising a different display limit is not equivalent. Inspect the actual script definitions in package.json (or equivalent manifest/verify script) before naming a script so fast checks never invoke unbuilt-bundle freshness checks (--check) or whole-repo test/typecheck suites that require bundles/dist built only by a heavy verify gate. Prefer declared local scripts (e.g. bun run ..., npm run ...) or installed binaries (node_modules/.bin/...) over package-downloading runners (bunx/npx/pnpm dlx) when policy.installs is false, and verify any explicit file path exists. The owner already injects a private TMPDIR/TEMP/TMP outside the repository; use $TMPDIR directly instead of creating ad-hoc mktemp directories under $HOME.",
-  }),
+  checks: Type.Optional(
+    Type.Array(PLAN_CHECK, {
+      description:
+        "Add to project checks. Inspect package.json; avoid bunx/npx downloads. At least one final check.",
+    }),
+  ),
   build: Type.Optional(
     Type.Union([Type.Array(BUILD), Type.Null()], {
-      description:
-        "Omit or use null (not []) to bind the builds declared in .cadence/derived.json, none when absent. To specify builds explicitly, list up to eight owner-run commands and the exact repository-relative paths they may write after edits before combined verification.",
+      description: "Omit to use declared builds.",
     }),
   ),
   links: Type.Optional(
     Type.Union([Type.Array(SETUP_LINK), Type.Null()], {
       description:
-        "Owner-managed links to private per-worktree copies of ignored dependencies, at most eight. For local-merge without installs, omit or use null to auto-discover ignored node_modules. Use [] only to disable discovery, or supply an explicit list.",
+        "Omit to discover ignored node_modules for isolated work without installs; [] disables.",
     }),
   ),
   setup: Type.Optional(
@@ -350,20 +329,17 @@ export const PLAN_PARAMETERS = Type.Object({
           ],
           {
             description:
-              "candidate: once in the stable candidate; worktree: prepare the candidate and every detached child. Only direct working-copy delivery permits target placement. Commands do not export environment into later processes.",
+              "Target only for direct edits; worktree includes every isolated child.",
           },
         ),
       }),
-      {
-        description:
-          "Explicit preparation commands with their execution placement, at most four. Run in target, candidate, then worktree stages, preserving order within each stage.",
-      },
+      {},
     ),
   ),
   baselineChecks: Type.Optional(
     Type.Array(CHECK, {
       description:
-        "Optional green preconditions before planning (at most 16). Every command here must exit zero on the unchanged starting checkout. Omit (or pass []) unless the user needs a separate, already-passing precondition. Put the expected behavior in acceptance. After approval the owner fixes named tests and observes expected assertion failures before implementation. Never put that red test or a probe for the unfixed bug here. In local-merge delivery, fresh isolated worktrees do not contain Git-ignored derived build outputs (e.g. compiled bundles or dist/); never put unbuilt-bundle freshness checks (such as build:*:check or check scripts running --check on generated bundles) here unless a setup command generates them first.",
+        "Omit (or pass []) unless a precondition must already pass before planning.",
     }),
   ),
   delivery: Type.Union([

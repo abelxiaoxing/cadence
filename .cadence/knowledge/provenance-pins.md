@@ -12,10 +12,10 @@ Anchors: `test/service-package.test.ts#reuse provenance pins every current adapt
 ### The repository declares its pin refresher; bundles stay gitignored
 
 The operator, service and Web bundles (`src/{operator-cli,service-cli,service-host,model-preview}.mjs`, `src/native-build.ts`, `web/dist/`) are gitignored and rebuilt by `bun run build` / `bun run verify`, never committed to Git.
-`.cadence/derived.json` declares `node scripts/sync-provenance.mjs` refreshing `provenance/webui-reuse.json`; an agreement omitting `build` binds to it so pin values recompute on all three sides before merge.
+`.cadence/config.json` declares `node scripts/sync-provenance.mjs` refreshing `provenance/webui-reuse.json`; an agreement omitting `build` binds to it so pin values recompute on all three sides before merge.
 The refresher leaves an absent file's pin as is (exit 0) for older tables; a missing pinned file is the package test's failure.
 
-Anchors: `.cadence/derived.json#build`, `scripts/sync-provenance.mjs#repositoryHash`, `src/service/workflow-derived.ts#readDerived`, `test/sync-provenance.test.mjs`
+Anchors: `.cadence/config.json#build`, `scripts/sync-provenance.mjs#repositoryHash`, `src/service/workflow-derived.ts#readDerived`, `test/sync-provenance.test.mjs`
 
 ### A shared contract change affects both service and Web builds
 

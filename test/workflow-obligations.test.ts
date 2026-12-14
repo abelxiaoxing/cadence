@@ -265,6 +265,45 @@ it("does not accept all the right IDs attached to the wrong runner and gate", ()
   ).toBe(1);
 });
 
+it("a named project case uses only an approved reporting command, not Node discovery or a bare exit code", () => {
+  const project = {
+    ...selected,
+    task: null,
+    runner: "project",
+    check: "pytest",
+    file: "test_export.py",
+    outcomes: ["O1", "O2"],
+  };
+  const bound = bindOutcomes(agreement, decodeRequired([project], ["csv"]));
+  expect(bound).toHaveLength(2);
+  expect(probeBatches(bound)).toHaveLength(1);
+  expect(requiredCaseArguments(bound[0], "report.json")).toBeUndefined();
+  expect(() =>
+    decodeRequired([{ ...project, check: undefined }], ["csv"]),
+  ).toThrow();
+  expect(() =>
+    bindOutcomes(
+      agreement,
+      bound.map(({ file, ...row }) => row),
+    ),
+  ).toThrow();
+  expect(() => caseOutcome({ exitCode: 1 }, "/fixture", project)).toThrow();
+  expect(() =>
+    caseOutcome(
+      {
+        testResults: [
+          {
+            name: join("/fixture", project.file),
+            assertionResults: [{ fullName: project.name, status: "skipped" }],
+          },
+        ],
+      },
+      "/fixture",
+      project,
+    ),
+  ).toThrow();
+});
+
 it("observes distinct assertion errors in one real node:test batch without accepting a missing case", () => {
   const cwd = mkdtempSync(join(tmpdir(), "case-batch-"));
   const report = join(cwd, "observed.json");

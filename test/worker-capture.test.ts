@@ -26,6 +26,7 @@ import {
   type CaptureFrame,
   LIMITS,
   type NativeSettlement,
+  type WorkerPublicRequest,
 } from "../src/worker-public.ts";
 import {
   DetailSanitizer,
@@ -34,6 +35,49 @@ import {
 } from "../src/worker-redaction.ts";
 import { captureShell, ToolIngress } from "../src/worker-tools.ts";
 import { v2Frames } from "./helpers/worker-v2.ts";
+
+it("a structured end needs a successful current edit report and never fabricates a selected assistant message", () => {
+  const child = randomUUID();
+  function replay(
+    purpose: string,
+    tool: string,
+    failed = false,
+    wrong = false,
+  ) {
+    const state = new CaptureState(child, {
+      purpose,
+      handoff: { inputs: [] },
+    } as unknown as WorkerPublicRequest);
+    const frames: CaptureFrame[] = v2Frames("", child, tool)
+      .trim()
+      .split("\n")
+      .map((row) => JSON.parse(row));
+    for (const frame of frames) {
+      if (frame.event.kind === "tool-end") {
+        frame.event.isError = failed;
+        state.accept(frame);
+        state.accept({
+          ...frame,
+          workerSeq: frame.workerSeq + 1,
+          event: {
+            kind: "submission-end",
+            callId: wrong ? randomUUID() : frame.event.callId,
+          },
+        });
+        return state;
+      }
+      state.accept(frame);
+    }
+    throw Error("fixture lacks tool result");
+  }
+  const ready = replay("edit", "cadence_report");
+  expect(ready.position.final).toBe(true);
+  expect(ready.selected).toBeNull();
+  expect(() => replay("research", "cadence_report")).toThrow();
+  expect(() => replay("edit", "write")).toThrow();
+  expect(() => replay("edit", "cadence_report", true)).toThrow();
+  expect(() => replay("edit", "cadence_report", false, true)).toThrow();
+});
 
 it("incremental text redacts split literals, heuristic values and terminal sequences", () => {
   const input =
@@ -707,6 +751,7 @@ for (const callback of ["pending", "throws", "rejects"] as const)
         if (callback === "rejects")
           return Promise.reject(new Error("opaque-secret-error"));
       },
+      {} as Parameters<(typeof tools)[0]["execute"]>[4],
     );
     // No subscriber yield yet: accounting already excludes further source copies.
     expect(copies.length).toBeGreaterThan(0);

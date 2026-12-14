@@ -264,33 +264,37 @@ export class Workflows {
         this.store.confirmedLinks(live, integration),
       );
     }
-    await this.planner.planRoute(live, integration, p);
-    await prepareAcceptance(this.store, this.verifier, live, integration, p);
-    if (delivery) {
-      await this.runner.commit(
-        live,
-        integration,
-        this.store.scope(live, p),
-        "Cadence: fixed acceptance baseline",
-        await delivery.assertTip(),
-        "acceptance-baseline",
-      );
-      assertBaseline(this.store, live, integration, p);
-      this.store.write(
-        this.store.path(live.run.id, "acceptance-checkpoint.json"),
-        {
-          candidate: await delivery.assertTip(),
-          baseline: live.routing.acceptance!.digest,
-        },
-      );
+    try {
+      await this.planner.planRoute(live, integration, p);
+      await prepareAcceptance(this.store, this.verifier, live, integration, p);
+      if (delivery) {
+        await this.runner.commit(
+          live,
+          integration,
+          this.store.scope(live, p),
+          "Cadence: fixed acceptance baseline",
+          await delivery.assertTip(),
+          "acceptance-baseline",
+        );
+        assertBaseline(this.store, live, integration, p);
+        this.store.write(
+          this.store.path(live.run.id, "acceptance-checkpoint.json"),
+          {
+            candidate: await delivery.assertTip(),
+            baseline: live.routing.acceptance!.digest,
+          },
+        );
+      }
+      live.run.stage = "Implement";
+      await this.planner.assignments(live, integration, p);
+      live.run.stage = "Finish";
+      live.run.phase = "verifying";
+      this.store.save(live);
+      await this.verifier.verifyBehavior(live, integration, p);
+      await this.finishCandidate(live, integration, p);
+    } finally {
+      await this.runner.releaseEngineer(live);
     }
-    live.run.stage = "Implement";
-    await this.planner.assignments(live, integration, p);
-    live.run.stage = "Finish";
-    live.run.phase = "verifying";
-    this.store.save(live);
-    await this.verifier.verifyBehavior(live, integration, p);
-    await this.finishCandidate(live, integration, p);
     live.run.stage = "Deliver";
     this.store.save(live);
     if (!git) {
@@ -392,6 +396,7 @@ export class Workflows {
       cwd,
       p,
     );
+    if (live.run.roleModels?.knowledge) await this.runner.releaseEngineer(live);
     await this.knowledge.learn(live, cwd, p, this.verifier);
     if (restore) {
       try {
