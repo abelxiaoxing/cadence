@@ -125,6 +125,8 @@ export interface WorkflowPlan {
   parallel?: boolean;
   /** Owner-bound argv, not supplied by a model. */
   testFile?: string[];
+  /** Extra checkout-relative files pinned by the project, never by the model. */
+  runnerInputs?: string[];
   /** Omission binds the repository declaration; an explicit list replaces it. */
   build?: WorkflowBuild[];
   /** Omission permits discovery; an empty list disables managed links. */
@@ -794,6 +796,20 @@ export function decodeTestFile(value: unknown): string[] {
   return argv;
 }
 
+export function decodeRunnerInputs(value: unknown): string[] {
+  const paths = entries("runnerInputs", value, 64, (entry, path) =>
+    at(path, () => {
+      const file = workflowPath(entry, true);
+      if (!workflowBoundary(file))
+        throw new Error("is outside the delivery boundary");
+      return file;
+    }),
+  );
+  if (new Set(paths).size !== paths.length)
+    issue("runnerInputs", "each path must be unique");
+  return paths;
+}
+
 export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
   try {
     canonicalJson(v, WORKFLOW_LIMITS.bytes);
@@ -823,7 +839,15 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       "baselineChecks",
       "delivery",
     ],
-    ["outcomes", "acceptanceKind", "build", "links", "testFile", "parallel"],
+    [
+      "outcomes",
+      "acceptanceKind",
+      "build",
+      "links",
+      "testFile",
+      "runnerInputs",
+      "parallel",
+    ],
   );
   const documents = entries("documents", o.documents, 16, (value, path) =>
     at(path, () => {
@@ -995,6 +1019,9 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     ...(o.testFile === undefined
       ? {}
       : { testFile: decodeTestFile(o.testFile) }),
+    ...(o.runnerInputs === undefined
+      ? {}
+      : { runnerInputs: decodeRunnerInputs(o.runnerInputs) }),
     ...(build === undefined ? {} : { build }),
     ...(links === undefined ? {} : { links }),
     checks,
@@ -1021,7 +1048,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       "baselineChecks",
       o.baselineChecks,
       WORKFLOW_LIMITS.checks,
-      (entry, path) => decodeWorkflowCheck(entry, path),
+      (entry, path) => decodeWorkflowCheck(entry, path, true),
     ),
     delivery: at("delivery", () => {
       try {
@@ -1217,6 +1244,11 @@ export function workflowPlanInput(
       if (value !== null && value !== undefined) result[key] = value;
     return result;
   };
+  if (Object.hasOwn(v, "runnerInputs"))
+    issue(
+      "runnerInputs",
+      "omit this field; the owner binds the project inputs before approval",
+    );
   if (Object.hasOwn(v, "testFile"))
     issue(
       "testFile",
@@ -2254,9 +2286,12 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
       `## Managed dependency links (private dependency copies in each selected worktree, owner-created, identity-verified unlink on cleanup)\n${p.links.map(readableLink).join("\n")}`,
     p.build?.length &&
       `## Build (owner-synced derived outputs)\n${p.build.map(readableBuild).join("\n")}`,
-    `## Baseline verification\n${p.baselineChecks.map((c) => readableCheck(c)).join("\n") || "No separate baseline checks declared."}`,
+    `## Baseline verification\n${p.baselineChecks.map((c) => readableCheck(c, !!c.tier)).join("\n") || "No separate baseline checks declared."}`,
     p.testFile &&
       `Test command (argv, per test file): ${JSON.stringify(p.testFile)}`,
+    p.runnerInputs?.length
+      ? `Fixed runner inputs (checkout-relative): ${JSON.stringify(p.runnerInputs)}`
+      : "",
     `## Verification\n${p.checks.map((c) => readableCheck(c, true)).join("\n")}`,
     `## Automation boundary\nAfter approval the service works to completion without further confirmation. The owner runs tests and checks. ${p.parallel && local ? "Independent work may use parallel worktrees." : "One Engineer by default."} The Engineer reviews the change and updates relevant documents before completion. No acceptance item can be relaxed and no declared check may be waived. Acceptance is based on the fixed tests and executed repository gates. ${p.policy?.installs ? "Only agreed installation commands are authorized." : "No additional installation."} ${local ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. Related project knowledge is included; workflow process reports stay in private service records. Worktrees/tools are not a sandbox.`,
     `## Project documents\n${p.documents?.join("\n") || "No existing document is named for update; project knowledge is still read."}`,

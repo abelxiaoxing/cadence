@@ -8,6 +8,7 @@
 import { join } from "node:path";
 import { readBounded } from "../workspace.ts";
 import {
+  decodeRunnerInputs,
   decodeTestFile,
   decodeWorkflowBuilds,
   decodeWorkflowCheck,
@@ -35,6 +36,7 @@ export function projectConfig(root: string): {
   checks: WorkflowCheck[];
   build?: WorkflowBuild[];
   testFile?: string[];
+  runnerInputs?: string[];
 } {
   try {
     const bytes = readBounded(join(root, PROJECT_CONFIG), DERIVED_BYTES);
@@ -47,10 +49,10 @@ export function projectConfig(root: string): {
       typeof raw !== "object" ||
       Array.isArray(raw) ||
       Object.keys(raw).some(
-        (key) => key !== "checks" && key !== "build" && key !== "testFile",
+        (key) => !["checks", "build", "testFile", "runnerInputs"].includes(key),
       )
     )
-      throw new Error("expected checks, testFile and/or build");
+      throw new Error("expected checks, testFile, runnerInputs and/or build");
     if (
       raw.checks !== undefined &&
       (!Array.isArray(raw.checks) || raw.checks.length > 16)
@@ -61,10 +63,15 @@ export function projectConfig(root: string): {
     );
     if (new Set(checks.map((c) => c.name)).size !== checks.length)
       throw new Error("duplicate check name");
-    const options =
-      raw.testFile === undefined
-        ? { checks }
-        : { checks, testFile: decodeTestFile(raw.testFile) };
+    const options = {
+      checks,
+      ...(raw.testFile === undefined
+        ? {}
+        : { testFile: decodeTestFile(raw.testFile) }),
+      ...(raw.runnerInputs === undefined
+        ? {}
+        : { runnerInputs: decodeRunnerInputs(raw.runnerInputs) }),
+    };
     if (raw.build === undefined) return options;
     if (readBounded(join(root, DERIVED_FILE), DERIVED_BYTES))
       throw new Error(

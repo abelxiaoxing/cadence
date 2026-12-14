@@ -1860,6 +1860,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         const shown = readableProposal(response.proposal);
         const baseline = {
           ...plan,
+          ...(response.proposal.plan.runnerInputs
+            ? { runnerInputs: response.proposal.plan.runnerInputs }
+            : {}),
           ...(response.proposal.plan.testFile
             ? { testFile: response.proposal.plan.testFile }
             : {}),
@@ -1888,7 +1891,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ],
           details: {
             plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}${response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
+            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}${response.proposal.plan.runnerInputs?.length ? `Fixed runner inputs: ${JSON.stringify(response.proposal.plan.runnerInputs)}\n` : ""}${response.proposal.plan.baselineChecks.length ? `Before editing: ${response.proposal.plan.baselineChecks.map((c) => c.name).join(", ")}\n` : ""}${response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
             digest: response.proposal.digest,
             redacted,
           },

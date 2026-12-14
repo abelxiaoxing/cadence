@@ -775,6 +775,18 @@ function ApprovalScope({
             "The service can request repairs, but cannot relax acceptance or waive a declared check.",
           )}
         </li>
+        {!!plan.baselineChecks.length && (
+          <li>
+            {t("Before editing:")}{" "}
+            <code>{plan.baselineChecks.map((c) => c.command).join(" · ")}</code>
+          </li>
+        )}
+        {!!plan.runnerInputs?.length && (
+          <li>
+            {t("Fixed runner inputs:")}{" "}
+            <code>{JSON.stringify(plan.runnerInputs)}</code>
+          </li>
+        )}
         {plan.testFile && (
           <li>
             {t("Test argv:")} <code>{JSON.stringify(plan.testFile)}</code>

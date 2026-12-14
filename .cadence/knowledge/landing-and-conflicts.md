@@ -42,6 +42,10 @@ Anchors: `src/service/workflows/merge.ts#twin`, `src/service/workflows/merge.ts#
 
 `settleMerge` gives a fresh Engineer the actual conflicting paths, the branch history and Git markers.
 Do not stage unresolved markers or introduce another planning cycle.
+Only while markers are outstanding, authorize the conflict paths and compare against the immediate replay snapshot, not against the initial task delta.
+Ordinary repair retains that original delta even before the red witness.
+A conflict or automatic merge that changes fixed inputs is not editable.
+Before the first acceptance only, the owner may restore the exact private seal and verify it through normal Finalize for branch-only delivery.
 If the replay cannot be completed, preserve the last accepted candidate on the task branch.
 
 Anchors: `src/service/workflows/merge.ts#settleMerge`, `src/service/workflows/recovery.ts#claimRepair`, `src/service/workflow-derived.ts#conflictMarkers`
@@ -65,7 +69,8 @@ Anchors: `src/service/workflows/carryover.ts#snapshotUncommitted`, `test/task-wo
 ### The fused write-back keeps the user's bytes and staged deletions
 
 `planFusion` decides per file: merged, delivered version, kept as the user's, or text for a worker; `carryOver` rewrites only those paths, restored to HEAD, fast-forwarded, then written from the fused tree, staged content separately.
-A reconcile candidate missing a side, with a non-text blob, declared `binary` or `-merge`, or unmarked in the merged tree is kept.
+A reconcile candidate missing either current side, with a non-text blob, declared `binary` or `-merge`, or unmarked in the merged tree is kept.
+Marked add/add pairs have both sides even though they have no base.
 A staged deletion the worktree did not change keeps its disk bytes in the fused tree and is re-staged after the fast-forward, which runs over the path restored by plumbing.
 A fast-forward Git refuses is undone with `git stash apply --index` and waited on; `landing.json` says `carrying` until the write-back is done.
 

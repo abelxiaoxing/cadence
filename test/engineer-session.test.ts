@@ -9,7 +9,8 @@ import type { WorkflowRunner } from "../src/service/workflows/runner.ts";
 import type { WorkflowStore } from "../src/service/workflows/store.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 
-const initial = { prompt: "Implement", protected: ["config"] };
+const initial = "Implement";
+const unrestricted = () => ({ protected: [] });
 const completed = { status: "completed", summary: "done" };
 const baseline = { status: "baseline", summary: "red", tests: ["test_a.py"] };
 function fixture(reports: unknown[], retained: unknown = completed) {
@@ -64,7 +65,7 @@ it("keeps one original through baseline and two corrections, then joins it", asy
   const result = await f.session.run(
     "engineer",
     initial,
-    () => ["config", "test_a.py"],
+    () => ({ protected: ["config", "test_a.py"] }),
     async (report) => {
       if (report.status === "baseline") return;
       if (++checks < 3) throw new AttemptFailure("wrong answer", []);
@@ -80,14 +81,9 @@ it("bounds feedback and never cites a running launch as failed evidence", async 
   const f = fixture(Array(12).fill(completed));
   let round = 0;
   await expect(
-    f.session.run(
-      "id",
-      initial,
-      () => [],
-      async () => {
-        throw new AttemptFailure(`failure ${++round}`, ["worker"]);
-      },
-    ),
+    f.session.run("id", initial, unrestricted, async () => {
+      throw new AttemptFailure(`failure ${++round}`, ["worker"]);
+    }),
   ).rejects.toThrow("Feedback stopped");
   expect(round).toBe(MAX_WARM_FEEDBACK_ROUNDS);
   expect(f.turns.at(-1)).toBeNull();
@@ -95,47 +91,27 @@ it("bounds feedback and never cites a running launch as failed evidence", async 
 it("ends a repeated diagnostic early and refuses an altered final report", async () => {
   const f = fixture(Array(8).fill(completed));
   await expect(
-    f.session.run(
-      "id",
-      initial,
-      () => [],
-      async () => {
-        throw new AttemptFailure("same failure", []);
-      },
-    ),
+    f.session.run("id", initial, unrestricted, async () => {
+      throw new AttemptFailure("same failure", []);
+    }),
   ).rejects.toThrow("Feedback stopped");
   expect(f.turns.length).toBeLessThan(MAX_WARM_FEEDBACK_ROUNDS);
   const stale = fixture([completed], { ...completed, summary: "different" });
   await expect(
-    stale.session.run(
-      "id",
-      initial,
-      () => [],
-      async () => true,
-    ),
+    stale.session.run("id", initial, unrestricted, async () => true),
   ).rejects.toThrow("acknowledged");
 });
 it("does not recover a canceled checkpoint or treat a blocker as completion", async () => {
   const f = fixture([completed]);
   await expect(
-    f.session.run(
-      "id",
-      initial,
-      () => [],
-      async () => {
-        f.live.abort.abort(new Error("cancel"));
-        throw new AttemptFailure("failed", []);
-      },
-    ),
+    f.session.run("id", initial, unrestricted, async () => {
+      f.live.abort.abort(new Error("cancel"));
+      throw new AttemptFailure("failed", []);
+    }),
   ).rejects.toThrow("cancel");
   expect(f.runner.worker).toHaveBeenCalledTimes(1);
   const stop = fixture([{ ...completed, status: "blocked" }]);
   await expect(
-    stop.session.run(
-      "id",
-      initial,
-      () => [],
-      async () => true,
-    ),
+    stop.session.run("id", initial, unrestricted, async () => true),
   ).rejects.toThrow("blocked");
 });

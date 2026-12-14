@@ -90,14 +90,13 @@ export const SUBMISSION_TOOLS = ["cadence_report", "cadence_route"] as const;
  * largest submission is the route plan's 64KiB. The consumers re-bound the
  * extracted submission itself; this bound only covers the envelope. */
 const SUBMISSION_ENVELOPE_BYTES = 2 * 65536 + 256;
+const INSPECTION_TOOLS = ["read", "grep", "find", "ls"];
 /** Workflow worker transcript. Its bound limits what is retained, never the
  * worker: past the bound a labelled prefix is kept and the worker continues.
  * The latest assistant message is tracked separately so the final result is
  * selected from sanitized complete text, never a raw clipped preview. */
 export class WorkflowTranscript {
   overflowed = false;
-  /** True if any non-readonly tool (other than read/grep/find/ls/changes and the submission tools) started. */
-  hasWriteToolCall = false;
   private pending = false;
   private overflowTools = 0;
   private readonly capture: TurnCapture;
@@ -146,9 +145,7 @@ export class WorkflowTranscript {
     if (e.kind === "tool-start") {
       // Inspection cannot change the submitted candidate. Unknown tools, shell,
       // writes and a replacement submission still invalidate it before admission.
-      if (["read", "grep", "find", "ls", "changes"].includes(e.name)) return;
-      if (!(SUBMISSION_TOOLS as readonly string[]).includes(e.name))
-        this.hasWriteToolCall = true;
+      if (INSPECTION_TOOLS.includes(e.name)) return;
       this.reportText = undefined;
       this.reportTool = undefined;
       this.reportDetails.clear();
@@ -249,12 +246,12 @@ export class WorkflowTranscript {
     }
     try {
       this.capture.accept(frame);
-      // Compact large completed readonly inspection tool outputs (read/grep/find/ls/changes)
+      // Compact large completed readonly inspection tool outputs
       // in the display transcript so multi-file inspection workers do not exhaust the 384 KiB
       // budget in a few reads and blind observers for the rest of the run.
       if (
         frame.event.kind === "tool-end" &&
-        ["read", "grep", "find", "ls", "changes"].includes(frame.event.name)
+        INSPECTION_TOOLS.includes(frame.event.name)
       ) {
         const callId = frame.event.callId;
         const item = this.turn.items.find(

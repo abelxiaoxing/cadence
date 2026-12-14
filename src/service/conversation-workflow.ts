@@ -1300,6 +1300,9 @@ export class ConversationWorkflow {
     }
     const baseline = {
       ...plan,
+      ...(proposal.plan.runnerInputs
+        ? { runnerInputs: proposal.plan.runnerInputs }
+        : {}),
       ...(proposal.plan.testFile ? { testFile: proposal.plan.testFile } : {}),
       ...(plan.links === undefined && proposal.plan.links !== undefined
         ? { links: proposal.plan.links }

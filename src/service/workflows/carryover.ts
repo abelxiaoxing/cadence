@@ -226,10 +226,11 @@ export class WorkflowCarryOver {
         const textReconcile: string[] = [];
         for (const path of plan.reconcile) {
           const entry = worktreeConflicts.get(path);
+          // An add/add conflict has no base, but both regular text blobs and
+          // Git's actual markers are enough to reconcile in the isolated copy.
           if (
-            !entry?.base ||
             !entry?.ours ||
-            !entry?.theirs ||
+            !entry.theirs ||
             (await blobNotTextReconcilable(entry.ours.oid)) ||
             (await blobNotTextReconcilable(entry.theirs.oid)) ||
             (await attrRefused(path)) ||

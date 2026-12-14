@@ -234,6 +234,76 @@ it("pins project checks with the agreement, never discovers new commands on reva
   }
 });
 
+it("checks acceptance feasibility after project binding, before issuing the proposal", () => {
+  const f = planningFixture();
+  try {
+    const publish = (p: WorkflowPlan) =>
+      f.workflows.command(randomUUID(), f.epoch, {
+        action: "propose",
+        model: f.version,
+        plan: p,
+      });
+    const heavy = {
+      name: "suite",
+      command: "node --test",
+      tier: "heavy" as const,
+    };
+    const behavior = { ...plan(), checks: [heavy] };
+    expect(() => publish(behavior)).toThrow(
+      expect.objectContaining({ detail: expect.stringContaining("checks:") }),
+    );
+    const mixed = {
+      ...plan(),
+      outcomes: (["behavior", "preserve"] as const).map((kind) => ({
+        kind,
+        result: kind,
+        conditions: [],
+      })),
+    };
+    expect(() => publish(mixed)).toThrow(
+      expect.objectContaining({
+        detail: expect.stringContaining("baselineChecks:"),
+      }),
+    );
+    expect(() => publish({ ...mixed, baselineChecks: [heavy] })).not.toThrow();
+    expect(() =>
+      publish({ ...behavior, acceptanceKind: "command" }),
+    ).not.toThrow();
+    mkdirSync(join(f.root, ".cadence"), { recursive: true });
+    const path = join(f.root, ".cadence", "config.json");
+    const config = {
+      testFile: ["node", "--test", "{file}"],
+      runnerInputs: ["tools/fixture.ini"],
+    };
+    writeFileSync(path, JSON.stringify(config));
+    const r = publish(behavior);
+    if (r.kind !== "workflow" || r.response.type !== "proposal")
+      throw Error("missing proposal");
+    const p = r.response.proposal;
+    expect(p.plan.runnerInputs).toEqual(config.runnerInputs);
+    expect(readableWorkflowPlan(p.plan)).toContain("tools/fixture.ini");
+    expect(() => publish({ ...behavior, runnerInputs: [] })).toThrow(
+      expect.objectContaining({
+        detail: expect.stringContaining("runnerInputs"),
+      }),
+    );
+    writeFileSync(
+      path,
+      JSON.stringify({ ...config, runnerInputs: ["other.ini"] }),
+    );
+    expect(f.workflows.revalidate(randomUUID(), p, f.version).plan).toEqual(
+      p.plan,
+    );
+    writeFileSync(
+      path,
+      JSON.stringify({ ...config, runnerInputs: ["../bad"] }),
+    );
+    expect(() => publish(behavior)).toThrow();
+  } finally {
+    f.close();
+  }
+});
+
 it("binds owner-only test argv before approval and preserves it when the declaration changes", () => {
   const f = planningFixture();
   try {

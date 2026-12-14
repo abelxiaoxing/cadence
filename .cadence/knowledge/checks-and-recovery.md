@@ -7,6 +7,9 @@
 Project `testFile` is an argv array, not model input or a shell command.
 Resolve it on publication only; replace `{file}`, `{dir}` and `{stem}` relative to the executing project directory without splitting arguments.
 Pin local entries, referenced package scripts and runner configuration before the Engineer starts.
+`runnerInputs` binds additional project-declared checkout paths including absence; do not infer whole mixed-purpose manifests from their names.
+Validate effective commands after project binding and at admission: each behavior needs a template or fast check, each preserve needs an explicit precondition.
+Never promote final gates to preconditions.
 Use only confirmed links for private dependency copies and refuse paths that escape their roots.
 
 Anchors: `src/service/contracts/workflow.ts#decodeTestFile`, `src/service/workflows/queries.ts#publishProposal`, `src/service/workflow-acceptance.ts#runnerInputs`, `test/workflow-planning.test.ts`
@@ -38,10 +41,13 @@ Anchors: `src/service/workflows/verifier.ts#verifyCandidate`, `src/service/workf
 
 ### Bounded feedback uses one original launch
 
-A checkpoint is a separately settled step while the original worker is waiting at its report tool.
-Send only settled failed-step evidence back to that session, prioritizing blocking diagnostics before clipping.
-Stop unchanged inputs, repeated failure or exhausted feedback without scheduling another unchanged check.
-A fresh Engineer can repair a combined failure, exhausted single assignment or confirmed clean crash once; marked textual replay conflicts have their own one-shot reconciliation.
+Checkpoints settle while the worker waits at its report tool.
+Return only settled diagnostics, blockers first.
+Stop on unchanged inputs, repeated failure or exhausted feedback.
+An implementation has one local replacement on confirmed clean crash or exhausted single-assignment feedback.
+A child crash never advances sibling receipt revisions.
+Combination and replay share one integration repair; marked textual conflicts have their own one-shot reconciliation.
+A recovery launch earns no further local replacement.
 Never replay setup, cancellation, uncertain closure, authentication loss or a model retry failure as a fresh attempt.
 
 Anchors: `src/service/workflows/engineer.ts#MAX_WARM_FEEDBACK_ROUNDS`, `src/service/workflows/recovery.ts#claimRepair`, `src/service/workflows/runner.ts#checkpoint`, `src/service/workflow-result.ts#formatStepEvidence`, `test/engineer-session.test.ts`, `test/workflow-recovery-regressions.test.ts`

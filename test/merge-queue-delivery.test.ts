@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { lintKnowledge } from "../src/service/knowledge-store.ts";
+import { gateKey } from "../src/service/workflows/acceptance.ts";
 import { repository } from "./helpers/delivery-engine.ts";
 
 const lines = (text: string) => text.trimEnd().split("\n");
@@ -400,15 +401,20 @@ it("what a sibling's own agreement checks is checked again on the delivery that 
     "grep -q FIVE a.txt",
     "grep -q TWO a.txt",
   ]);
-  const inherited = [...y.records.entries()]
-    .filter(([path]) => path.includes("/acceptance/"))
-    .map(([, body]) => JSON.parse(body))
-    .find((r) => r.member === x.id && r.candidate === y.view.candidate);
-  expect(inherited).toMatchObject({
-    probe: { check: "two" },
-    observed: "command passed",
+  const inherited = y.live.run.steps.find((step) => {
+    const receipt = y.live.verification.stepProcess?.get(step);
+    return (
+      receipt?.purpose === "acceptance" &&
+      receipt.candidate === y.view.candidate &&
+      receipt.required === gateKey(x.proposal.plan.checks[0])
+    );
   });
-  expect(y.view.acceptance?.checks).toContain(inherited.step);
+  expect(inherited).toMatchObject({
+    kind: "check",
+    status: "completed",
+    exitCode: 0,
+  });
+  expect(y.view.acceptance?.checks).toContain(inherited!.id);
   // z shares no source file with either: only its own check ran again.
   expect(ran(z)).toEqual(["grep -q B b.txt", "grep -q B b.txt"]);
   expect(readFileSync(join(r.root, "a.txt"), "utf8")).toBe(
@@ -1078,8 +1084,10 @@ it("when both delivery and user delete the same file, carry-over settles cleanly
   expect(existsSync(join(r.root, "gone.txt"))).toBe(false);
   expect(read("b.txt")).toBe("b1, mine\nb2\nb3\nb4\nb5\n");
   expect(status()).toEqual([" M b.txt"]);
-  // Now test a group of two landing together over overlapping WIP.
+  // Both commits need their own overlapping edits to report WIP.
   const r2 = repository();
+  writeFileSync(join(r2.root, "b.txt"), "b\nb2\nb3\nb4\nb5\n");
+  r2.git("commit", "-qam", "multiline follower base");
   const g1 = r2.delivery("g1", {
     scope: ["a.txt"],
     checks: [{ name: "g1", command: "grep -q TWO a.txt" }],
@@ -1093,13 +1101,14 @@ it("when both delivery and user delete the same file, carry-over settles cleanly
   writeFileSync(join(g2.cwd, "b.txt"), "B2\nb2\nb3\nb4\nb5\n");
   await Promise.all([g1.accept(), g2.accept()]);
   writeFileSync(join(r2.root, "b.txt"), "b\nb2\nb3\nb4\nUSER\n");
-  r2.git("commit", "-q", "--allow-empty", "-m", "noop");
-  // Reset r2 to base so g1/g2 batch cleanly with WIP on b.txt:
-  r2.git("reset", "--hard", g1.base);
   writeFileSync(join(r2.root, "a.txt"), "one\ntwo\nthree\nfour\nFIVE_WIP\n");
   await Promise.all([g1.land(), g2.land()]);
   expect(g1.view.integration.sync?.mode).toBe("wip");
   expect(g2.view.integration.sync?.mode).toBe("wip");
+  expect(g2.view.integration.sync?.fused).toEqual(["b.txt"]);
+  expect(readFileSync(join(r2.root, "b.txt"), "utf8")).toBe(
+    "B2\nb2\nb3\nb4\nUSER\n",
+  );
   expect(g2.view.integration.sync?.backup).toEqual(
     g1.view.integration.sync?.backup,
   );
@@ -1258,8 +1267,8 @@ it("concurrent managed deliveries that exceed knowledge topic budget or create a
   const k2 = r.delivery("k2", {
     scope: ["b.txt", ".cadence/knowledge/core.md"],
   });
-  (k1.live as { managed?: boolean }).managed = true;
-  (k2.live as { managed?: boolean }).managed = true;
+  k1.live.knowledge.managed = true;
+  k2.live.knowledge.managed = true;
   await Promise.all([k1.create(), k2.create()]);
   writeFileSync(join(k1.cwd, "a.txt"), "one\nK1\nthree\nfour\nfive\n");
   writeFileSync(
@@ -1316,8 +1325,8 @@ it("concurrent managed deliveries that exceed knowledge topic budget or create a
   const k4 = r2.delivery("k4 anchor legacyFn", {
     scope: ["b.txt", ".cadence/knowledge/helper.md"],
   });
-  (k3.live as { managed?: boolean }).managed = true;
-  (k4.live as { managed?: boolean }).managed = true;
+  k3.live.knowledge.managed = true;
+  k4.live.knowledge.managed = true;
   await Promise.all([k3.create(), k4.create()]);
   writeFileSync(join(k3.cwd, "helper.ts"), "export function keepFn() {}\n");
   writeFileSync(join(k4.cwd, "b.txt"), "K4\n");

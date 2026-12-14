@@ -10,6 +10,7 @@ import {
   workflowOrder,
 } from "../contracts/workflow.ts";
 import {
+  assertInputs,
   type RecordedBaseline,
   recordBaseline,
 } from "../workflow-acceptance.ts";
@@ -148,6 +149,9 @@ export class WorkflowPlanner {
       string,
       { summary: string; stat: string; fixed: RecordedBaseline }
     >();
+    // Advance alongside HEAD inside the same Git lease. `done` is for scheduling:
+    // child cleanup may still be pending after its commit has been integrated.
+    const integrated = { frozen: {} as Record<string, string> };
     const pending = new Set(tasks);
     const running = new Map<WorkflowTask, Promise<void>>();
     let failure: { error: unknown } | undefined;
@@ -159,11 +163,14 @@ export class WorkflowPlanner {
           return `Upstream ${id} (already integrated): ${entry.summary}\n${entry.stat}`;
         })
         .join("\n");
-      await this.runner.gitStep(
+      const inheritedFrozen = await this.runner.gitStep(
         live,
         this.store.cwd,
         `worktree-${task.id}`,
-        (git) => delivery.createChild(task.id, git),
+        async (git) => {
+          await delivery.createChild(task.id, git);
+          return integrated.frozen;
+        },
       );
       await this.store.provisionLinks(live, child, p, "worktree");
       await this.runner.setup(live, child, p);
@@ -174,13 +181,23 @@ export class WorkflowPlanner {
         live,
         child,
         p,
-        { task, upstream },
+        { task, upstream, inheritedFrozen },
       );
       if (failure) {
         mark(task.id, "queued");
         return;
       }
-      const stat = await this.integrateChild(live, cwd, child, task, receipt);
+      if (canonicalJson(receipt.fixed.runner) !== canonicalJson(runner))
+        throw new Error("Assignment runner differs from integration");
+      const stat = await this.integrateChild(
+        live,
+        cwd,
+        child,
+        task,
+        receipt,
+        inheritedFrozen,
+        integrated,
+      );
       done.set(task.id, {
         stat,
         fixed: receipt.fixed,
@@ -220,18 +237,10 @@ export class WorkflowPlanner {
       await Promise.allSettled([...running.values()]);
     }
     if (failure) throw failure.error;
-    const frozen: Record<string, string> = {},
-      tests = new Set<string>(),
+    const tests = new Set<string>(),
       red: string[] = [];
     for (const { id } of tasks) {
       const { fixed } = done.get(id)!;
-      if (canonicalJson(fixed.runner) !== canonicalJson(runner))
-        throw new Error("Assignment runner differs from integration");
-      for (const [path, digest] of Object.entries(fixed.frozenFiles)) {
-        if (Object.hasOwn(frozen, path) && frozen[path] !== digest)
-          throw new Error(`Conflicting frozen input: ${path}`);
-        frozen[path] = digest;
-      }
       for (const file of fixed.tests) tests.add(file);
       if (fixed.redExcerpt) red.push(fixed.redExcerpt);
     }
@@ -239,7 +248,7 @@ export class WorkflowPlanner {
       p.digest,
       runner,
       [...tests],
-      frozen,
+      integrated.frozen,
       diagnosticText(red.join("\n"), 4096, this.store.secrets()),
     );
     assertBaseline(this.store, live, cwd, p);
@@ -257,6 +266,8 @@ export class WorkflowPlanner {
     child: string,
     task: WorkflowTask,
     receipt: AssignmentReceipt,
+    inheritedFrozen: Record<string, string>,
+    integrated: { frozen: Record<string, string> },
   ) {
     const delivery = live.delivery!;
     const base = await delivery.assertTip(child);
@@ -273,6 +284,7 @@ export class WorkflowPlanner {
       (await sourceIdentityAsync(child, receipt.scope, live.abort.signal))
     )
       throw new ContractError("stale");
+    assertInputs(child, inheritedFrozen);
     assertBaseline(
       this.store,
       live,
@@ -294,6 +306,15 @@ export class WorkflowPlanner {
       `integrate-${task.id}`,
       async (git) => {
         const before = await delivery.assertTip();
+        for (const [file, digest] of Object.entries(
+          receipt.fixed.frozenFiles,
+        )) {
+          if (
+            Object.hasOwn(integrated.frozen, file) &&
+            integrated.frozen[file] !== digest
+          )
+            throw new Error(`Conflicting frozen input: ${file}`);
+        }
         await assertWorkflowScope(
           cwd,
           [],
@@ -307,6 +328,11 @@ export class WorkflowPlanner {
           delivery.applied(child, picked);
           await delivery.pinCheckpoint(picked, "dev", git, cwd);
         } else delivery.applied(child, before);
+        integrated.frozen = {
+          ...integrated.frozen,
+          ...receipt.fixed.frozenFiles,
+        };
+        assertInputs(cwd, integrated.frozen);
       },
     );
     await delivery.removeChild(

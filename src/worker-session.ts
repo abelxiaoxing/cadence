@@ -1,6 +1,5 @@
 /** One Pi loadout per editable worker. The owner can freeze additional paths,
  * never reload a running session or hand a plugin approval authority. */
-import { resolve } from "node:path";
 import {
   type CreateAgentSessionOptions,
   createAgentSession,
@@ -98,17 +97,8 @@ export async function openWorkerSession(
               return { block: true, reason: "Submit directly to the owner" };
             if (toolkit.settled())
               return { block: true, reason: "Engineer already closed" };
-            if (event.toolName === "edit" || event.toolName === "write") {
-              const path = event.input.path;
-              if (
-                typeof path !== "string" ||
-                !toolkit.allows(resolve(cwd, path))
-              )
-                return {
-                  block: true,
-                  reason: "This path is protected or outside the assignment",
-                };
-            }
+            // Pi resolves file arguments (including @ and Unicode spaces).
+            // scopedFileOperations authorizes the actual absolute path.
           });
           // This hook also covers tools registered after session_start (MCP).
           if (ingress) pi.on("tool_result", (event) => ingress.result(event));

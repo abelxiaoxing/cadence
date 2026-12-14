@@ -7,8 +7,9 @@
 `createWorkerToolkit` binds guards and stream accounting to tool definitions, never the transient agent state array.
 `openWorkerSession` uses the official loader and runtime for editable Pi sessions.
 Only editing and ordinary conversation load trusted extensions, Codemode, tool-search and MCP.
-The same tools stay active across reports: update only the protected paths, never reload or switch the session.
-Guard write and edit at tool call and file operations; shell and third-party host code still require owner-side delta and identity checks.
+Across reports only protected paths and conflict scope change, never the session or tools.
+`scopedFileOperations` authorizes Pi's resolved file path, including `@` and Unicode spaces.
+Shell and third-party code still require owner-side delta and identity checks.
 Only an acknowledged final report can end an Engineer run without a separate prose answer.
 Runtime disposal sends session shutdown before invalidation.
 

@@ -28,6 +28,7 @@ import {
   decodeDeliveryObservation,
   decodeWorkflowPlan,
   decodeWorkflowRun,
+  deliveryOutcomes,
   isArchivedPlan,
   WORKFLOW_LIMITS,
   WorkflowInputError,
@@ -81,10 +82,36 @@ function proposalDigest(
   delivery: WorkflowProposal["delivery"],
   roles: WorkflowProposal["roleModels"],
 ) {
-  const agreement = delivery ? { plan, delivery } : plan;
+  // Bind what actually runs before editing. Older grants implicitly ran all
+  // gates for preserve and must not silently acquire the new semantics.
   return hash(
-    canonicalJson(roles ? { agreement, roleModels: roles } : agreement),
+    canonicalJson({
+      plan,
+      beforeEditing: plan.baselineChecks,
+      ...(delivery ? { delivery } : {}),
+      ...(roles ? { roleModels: roles } : {}),
+    }),
   );
+}
+function assertExecutableAcceptance(plan: WorkflowPlan) {
+  const outcomes = deliveryOutcomes(plan);
+  if (
+    outcomes.some((row) => row.kind === "behavior") &&
+    !plan.testFile &&
+    !plan.checks.some((c) => c.tier !== "heavy")
+  )
+    throw new WorkflowRefusal(
+      "invalid",
+      "checks: behavior requires an approved fast check or a project testFile command.",
+    );
+  if (
+    outcomes.some((row) => row.kind === "preserve") &&
+    !plan.baselineChecks.length
+  )
+    throw new WorkflowRefusal(
+      "invalid",
+      "baselineChecks: preserve requires an explicit check of existing behavior that passes before editing.",
+    );
 }
 export interface WorkflowCommandOptions {
   definite?: boolean;
@@ -202,6 +229,7 @@ export class WorkflowQueries {
         "invalid",
         "This retained agreement is read-only. Publish a new delivery agreement; nothing was started.",
       );
+    assertExecutableAcceptance(proposal.plan);
     return proposal;
   }
 
@@ -269,16 +297,23 @@ export class WorkflowQueries {
           "invalid",
           "testFile: only the owner can bind the project command",
         );
-      const { testFile } = projectConfig(this.store.cwd);
-      if (testFile) {
-        if (sanitizeData(testFile, secrets) !== canonicalJson(testFile))
+      if (sanitized.runnerInputs !== undefined)
+        throw new WorkflowRefusal(
+          "invalid",
+          "runnerInputs: only the owner can bind project inputs",
+        );
+      const config = projectConfig(this.store.cwd);
+      for (const field of ["testFile", "runnerInputs"] as const) {
+        const value = config[field];
+        if (!value) continue;
+        if (sanitizeData(value, secrets) !== canonicalJson(value))
           throw new WorkflowRefusal(
             "forbidden",
-            "testFile contains protected text",
+            `${field} contains protected text`,
           );
-        sanitized.testFile = testFile;
-        decodeWorkflowPlan(sanitized);
+        sanitized[field] = value;
       }
+      decodeWorkflowPlan(sanitized);
       for (const [i, id] of (sanitized.investigations ?? []).entries()) {
         if (!this.research.investigated(id))
           throw new WorkflowRefusal(
@@ -287,6 +322,7 @@ export class WorkflowQueries {
           );
       }
     }
+    assertExecutableAcceptance(sanitized);
     if (
       !revalidatedFrom &&
       Array.isArray(sanitized.build) &&

@@ -5,7 +5,6 @@ import type { ChoiceVersion } from "./contracts/models.ts";
 import { workflowRoles } from "./contracts/models.ts";
 import type { WorkbenchResult } from "./contracts/workbench.ts";
 import {
-  deliveryOutcomes,
   type WorkflowProposal,
   type WorkflowRequest,
   type WorkflowRun,
@@ -238,22 +237,9 @@ export class Workflows {
     await this.runner.setup(live, integration, p);
     const baseline = async () => {
       const checks: WorkflowStep[] = [];
-      const preserve = deliveryOutcomes(plan).some(
-        (row) => row.kind === "preserve",
-      );
-      const preconditions = preserve
-        ? [
-            ...plan.baselineChecks,
-            ...plan.checks.filter(
-              (check) =>
-                !plan.baselineChecks.some((c) => c.command === check.command),
-            ),
-          ]
-        : plan.baselineChecks;
       if (
-        (await this.runner.checks(live, integration, plan, true, checks, {
-          checks: preconditions,
-        })) !== "passed"
+        (await this.runner.checks(live, integration, plan, true, checks)) !==
+        "passed"
       ) {
         const failures = checks.filter(
           (s) => s.status !== "completed" && s.status !== "not-run",

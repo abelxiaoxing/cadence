@@ -180,6 +180,33 @@ it.skipIf(process.platform === "win32")(
     expect(f.commands).toEqual(["sh", "sh"]);
   },
 );
+it.skipIf(process.platform === "win32")(
+  "only explicit preconditions run before a mixed preserve/behavior assignment",
+  async () => {
+    const f = fixture();
+    f.proposal.plan.outcomes = (["behavior", "preserve"] as const).map(
+      (kind) => ({ kind, result: kind, conditions: [] }),
+    );
+    f.proposal.plan.baselineChecks = [
+      { name: "existing", command: "test -s value" },
+    ];
+    f.put("value", "keep");
+    await f.launch(async (send) => {
+      expect(f.commands).toEqual(["sh"]);
+      f.put(
+        "test_api.py",
+        `from pathlib import Path\nassert Path('manual.md').is_file()`,
+      );
+      expect(await send("baseline")).toMatchObject({
+        prompt: expect.stringContaining("Baseline frozen"),
+      });
+      f.put("manual.md", "created");
+      expect(await send("completed")).toBeNull();
+    });
+    expect(f.commands).toEqual(["sh", "python3", "python3", "sh"]);
+  },
+);
+
 it("refuses an unchanged retry without rerunning the failed check or launching unlimited workers", async () => {
   const f = fixture();
   f.proposal.plan.acceptanceKind = "command";

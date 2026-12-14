@@ -70,7 +70,6 @@ export interface WorkerToolkit {
   wrap(tools: ToolDefinition[]): ToolDefinition[];
   definitions(): ToolDefinition[];
   active(): string[];
-  allows(absolute: string): boolean;
   settled(): boolean;
   close(): Promise<void>;
 }
@@ -220,7 +219,6 @@ export function createWorkerToolkit(
       customTools,
     },
     active,
-    allows,
     settled: () => settled,
     definitions() {
       // Pi rebuilds its loadout before every provider call. Bind the actual

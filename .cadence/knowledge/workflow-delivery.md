@@ -9,6 +9,7 @@ It takes outcomes, limits, checks and delivery terms, never a version selector, 
 `readStoredPlan` applies that decoder to current records and keeps historical snapshots intact for display.
 `currentProposal` gates revalidation, grant issuance and admission: never strip retired fields to obtain an executable plan.
 Revalidation changes the binding, not the plan or consent.
+Approval binds explicit pre-edit checks separately from final gates; a prior digest with implicit preconditions cannot be rebound.
 
 Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/workflows/queries.ts#currentProposal`, `test/workflow-contract.test.ts`, `test/workflow-admission.test.ts`
 
@@ -47,6 +48,8 @@ Anchors: `src/service/workflows.ts#implement`, `src/service/workflows/engineer.t
 Only ready, disjoint assignments can run together, in detached worktrees based on the integration checkpoint.
 Compare a child's checked source again after committing and before picking it onto the candidate.
 Dependents receive the upstream summary and the actual commit diffstat after integration.
+Advance the immutable frozen file set with the integration tip inside the Git lease.
+Capture its reference inside the child creation lease, not from scheduling completion: cleanup can outlast the integration and siblings can finish later.
 After any failure join outstanding children, preserving their real outcomes.
 
 Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/workflows/recovery.ts#runEngineer`, `test/workflow-assignments.test.ts`

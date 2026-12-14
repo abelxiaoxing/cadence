@@ -45,14 +45,15 @@ export class EngineerSession {
 
   async run<T>(
     id: string,
-    initial: EngineerTurn,
-    protection: () => string[],
+    prompt: string,
+    boundaries: () => Omit<EngineerTurn, "prompt">,
     check: (report: Report) => Promise<T | undefined>,
   ) {
     const live = this.live,
       runner = this.runner,
       store = this.store,
       cwd = this.cwd;
+    const initial = { prompt, ...boundaries() };
     const seen = new Map<string, number>();
     let rounds = 0;
     let done: { report: Report; value: T } | undefined;
@@ -126,11 +127,11 @@ export class EngineerSession {
         }
         feedback = `Owner feedback ${rounds}/${MAX_WARM_FEEDBACK_ROUNDS}: ${diagnostic}\nCorrect the problem in this checkout and report again. Do not repeat unchanged work.`;
       }
-      return {
-        prompt: feedback,
-        protected: protection(),
-        ...(initial.writes ? { writes: initial.writes } : {}),
-      };
+      const scope = boundaries();
+      if (initial.writes && !scope.writes)
+        feedback +=
+          " Git conflicts are resolved. The temporary conflict-only restriction has ended. Fix remaining checks within the agreement; frozen inputs still apply.";
+      return { prompt: feedback, ...scope };
     };
     // Await the original launch, including stream draining, shutdown and native
     // closure. Never turn a canceled/unknown result into another editing attempt.

@@ -284,6 +284,49 @@ it("different conversations admit independent workflows while the same conversat
   }
 });
 
+it("preserves a prior implicit preserve agreement without granting its changed execution semantics", () => {
+  const { workflows, epoch, version, coordination } = owner();
+  const p = {
+    ...plan(),
+    delivery: "working-copy" as const,
+    acceptanceKind: "preserve" as const,
+    baselineChecks: [{ name: "old", command: "true" }],
+  };
+  const r = workflows.command(randomUUID(), epoch, {
+    action: "propose",
+    plan: p,
+    model: version,
+  });
+  if (r.kind !== "workflow" || r.response.type !== "proposal")
+    throw Error("proposal");
+  const current = r.response.proposal;
+  const saved = {
+    ...current,
+    id: randomUUID(),
+    digest: hash(canonicalJson(current.plan)),
+  };
+  coordination.files.create(
+    join(
+      coordination.directory,
+      "workflows-v1",
+      "proposals",
+      `${saved.id}.json`,
+    ),
+    canonicalJson(saved, 384 * 1024),
+    384 * 1024,
+  );
+  expect(workflows.proposal(saved.id)).toEqual(saved);
+  expect(() => workflows.revalidate(randomUUID(), saved, version)).toThrow();
+  expect(() =>
+    workflows.command(randomUUID(), epoch, {
+      action: "prepare",
+      proposalId: saved.id,
+      digest: saved.digest,
+    }),
+  ).toThrow();
+  expect(workflows.activeRuns().runs).toEqual([]);
+});
+
 it("even a matching archived digest cannot be rebound, prepared or executed", () => {
   const { workflows, epoch, version, coordination } = owner();
   const original = { ...plan(), delivery: "working-copy" as const };

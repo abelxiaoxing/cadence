@@ -17,6 +17,7 @@ import {
   workflowCovers,
 } from "../contracts/workflow.ts";
 import { LandingLog, laneKey, MergeQueue } from "../merge-queue.ts";
+import { AcceptanceInputError } from "../workflow-acceptance.ts";
 import { AttemptFailure, ConflictRepair } from "../workflow-controller.ts";
 import {
   classifyConflicts,
@@ -36,6 +37,7 @@ import {
   overlapping,
   safeWorkflowFile,
 } from "../workflow-git.ts";
+import { assertBaseline } from "./acceptance.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
@@ -276,7 +278,10 @@ export class WorkflowMerge {
     const links = this.store.confirmedLinks(live, cwd);
     for (let first = true; ; first = false) {
       // A replay left unfinished by the round before is finished first.
-      if (live.landing.merging) await this.settleMerge(live, cwd, p);
+      if (live.landing.merging) {
+        await this.settleMerge(live, cwd, p);
+        assertBaseline(this.store, live, cwd, p);
+      }
       const tip = await delivery.assertTip();
       // An already-sealed clean candidate needs no redundant rebuild on its
       // old base before checking whether it stands or replaying onto a moved
@@ -309,7 +314,9 @@ export class WorkflowMerge {
       // A branch that is gone has nothing to take in; the landing says so.
       if (frontier === null || frontier === delivery.candidateBase())
         return sealed;
+      assertBaseline(this.store, live, cwd, p);
       await this.absorb(live, cwd, p, frontier, sealed);
+      if (live.landing.branchOnly) return sealed;
     }
   }
 
@@ -395,6 +402,38 @@ export class WorkflowMerge {
     }
   }
 
+  /** Even a clean Git merge can change frozen bytes. Inspect the replay before
+   * asking a worker to edit it; never give a worker an immutable conflict. */
+  private replayObstacle(
+    live: Live,
+    cwd: string,
+    p: WorkflowProposal,
+    unmerged: Unmerged[],
+  ) {
+    const fixed = live.routing.acceptance;
+    if (!fixed) throw new ContractError("stale");
+    const locked = unmerged.find(
+      ({ path }) =>
+        Object.hasOwn(fixed.frozenFiles, path) ||
+        workflowCovers(fixed.runner.protected, path),
+    );
+    if (locked) return `Conflict in fixed acceptance input: ${locked.path}`;
+    try {
+      assertBaseline(this.store, live, cwd, p);
+    } catch (error) {
+      if (error instanceof AcceptanceInputError) return error.message;
+      // A partially pinned package manifest may have conflict markers in
+      // unrelated fields. Check its selected scripts after reconciliation.
+      if (
+        !(
+          error instanceof SyntaxError &&
+          unmerged.some((e) => e.path.split("/").at(-1) === "package.json")
+        )
+      )
+        throw error;
+    }
+  }
+
   /** Brings the sealed candidate onto the target branch's current head, in
    * the candidate's worktree and without committing: afterwards the worktree
    * stands on that head with this delivery's change on top. The merge base is
@@ -425,20 +464,42 @@ export class WorkflowMerge {
         delivery.moved(frontier);
         // A zero-change delivery is sealed at its own base: `base^..base`
         // has nothing to replay, so the frontier's tree is the candidate's.
-        if (sealed === base) return;
-        const twin = await this.twin(live, cwd, p, sealed, base, git);
-        // Exit 1 with unmerged paths is an answer, not a failure of Git.
-        const picked = await attempt(["cherry-pick", "--no-commit", twin]);
-        unmerged = parseUnmerged(
-          await gitText(cwd, ["ls-files", "--unmerged", "-z"]),
-        );
-        if (unmerged.length || picked.exitCode === 0) return;
-        // Git refused for another reason: back to the sealed commit, as it was.
+        const picked =
+          sealed === base
+            ? undefined
+            : await attempt([
+                "cherry-pick",
+                "--no-commit",
+                await this.twin(live, cwd, p, sealed, base, git),
+              ]);
+        if (picked) {
+          unmerged = parseUnmerged(
+            await gitText(cwd, ["ls-files", "--unmerged", "-z"]),
+          );
+          if (
+            unmerged.length &&
+            (!picked.closed || picked.signal || picked.exitCode !== 1)
+          )
+            this.runner.success(picked);
+        }
+        if (!picked || unmerged.length || picked.exitCode === 0) {
+          const obstacle = this.replayObstacle(live, cwd, p, unmerged);
+          if (!obstacle) return;
+          const reason = `Cannot replay onto ${frontier}: ${obstacle}`;
+          if (live.verification.accepted) throw new Unlandable(reason);
+          if (sealed !== base && !delivery.isSealedDelivery(sealed))
+            throw new ContractError("stale");
+          live.landing.branchOnly = reason;
+        }
+        // Only the isolated, owner-sealed tree can be restored. It still has
+        // to pass normal verification and Finalize before branch delivery.
+        await delivery.assertTip();
         await git(["checkout", "--force", "--detach", sealed]);
         delivery.restored(sealed, base);
-        this.runner.success(picked);
+        if (picked && !live.landing.branchOnly) this.runner.success(picked);
       },
     );
+    if (live.landing.branchOnly) return;
     if (rules.length)
       live.landing.rules = {
         from: live.landing.rules?.from ?? base,

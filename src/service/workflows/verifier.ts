@@ -25,7 +25,13 @@ import type { WorkflowMerge } from "./merge.ts";
 import { runEngineer } from "./recovery.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
-import type { ExecutableCheck, Live, Member, Offer } from "./types.ts";
+import {
+  type ExecutableCheck,
+  type Live,
+  type Member,
+  type Offer,
+  Unlandable,
+} from "./types.ts";
 
 export class WorkflowVerifier {
   private readonly store: WorkflowStore;
@@ -170,8 +176,16 @@ export class WorkflowVerifier {
       await assertCommittedScope(cwd, delivery.candidateBase(), head, scope);
     } else await this.runner.syncBuild(live, cwd, p);
     const base = delivery?.candidateBase();
-    const evidence = await this.verifyCandidate(live, cwd, p, head, scope);
-    return { head, base, scope, revision, ...evidence };
+    try {
+      const evidence = await this.verifyCandidate(live, cwd, p, head, scope);
+      return { head, base, scope, revision, ...evidence };
+    } catch (error) {
+      if (live.landing.branchOnly && error instanceof AttemptFailure)
+        throw new Unlandable(
+          `${live.landing.branchOnly}. The original candidate also failed verification: ${error.message}`,
+        );
+      throw error;
+    }
   }
 
   async finalize(

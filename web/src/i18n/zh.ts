@@ -32,6 +32,8 @@ export const zh = {
     "此计划要求本地分支交付，但尚未绑定目标。",
   "The service can request repairs, but cannot relax acceptance or waive a declared check.":
     "服务可要求修复，但不能放宽验收条件或豁免任何已声明的检查。",
+  "Before editing:": "修改前检查：",
+  "Fixed runner inputs:": "固定验证输入：",
   "Test argv:": "逐文件测试参数：",
   "This saved agreement is read-only; its declared paths and commands are fixed.":
     "此已保存的协议只读，列出的路径和命令固定不变。",

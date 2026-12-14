@@ -81,6 +81,7 @@ export class WorkflowLander {
   ): Promise<void> {
     const delivery = live.delivery;
     if (!delivery) throw new ContractError("stale");
+    if (live.landing.branchOnly) throw new Unlandable(live.landing.branchOnly);
     const { branch } = delivery.view.binding.target;
     for (let wait: number = LANDING_WAIT.first; ; ) {
       const carried = await this.merge.landingTurn(live, p);

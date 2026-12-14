@@ -35,6 +35,7 @@ it("keeps DAG internals and the test runner out of model input; historical snaps
     "writes",
     "after",
     "testFile",
+    "runnerInputs",
   ])
     expect(() => workflowPlanInput({ ...p, [field]: [] })).toThrow();
   const parallel = workflowPlanInput({ ...p, parallel: true });
@@ -45,6 +46,24 @@ it("keeps DAG internals and the test runner out of model input; historical snaps
   expect(isArchivedPlan(archived)).toBe(true);
   expect(() => decodeWorkflowPlan(archived)).toThrow();
 });
+it("pins declared inputs including absent files, not unrelated project manifests", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "manifest-"));
+  const p = { ...plan(), runnerInputs: ["test.setup.ini"] };
+  const original = runnerInputs(cwd, "", p);
+  for (const name of ["Cargo.toml", "go.mod", "pom.xml", "pyproject.toml"]) {
+    expect(original.protected).not.toContain(name);
+    writeFileSync(join(cwd, name), "version = 1");
+    expect(runnerInputs(cwd, "", p)).toEqual(original);
+    const pinned = { ...p, runnerInputs: [name] };
+    const before = runnerInputs(cwd, "", pinned);
+    writeFileSync(join(cwd, name), "version = 2");
+    expect(runnerInputs(cwd, "", pinned)).not.toEqual(before);
+  }
+  expect(original.protected).toContain("test.setup.ini");
+  writeFileSync(join(cwd, "test.setup.ini"), "new");
+  expect(runnerInputs(cwd, "", p)).not.toEqual(original);
+});
+
 it("substitutes a single argv entry without shell expansion, rejecting unknown placeholders and option paths", () => {
   const file = "pkg/tests/odd name;echo x.test.py";
   expect(
@@ -157,6 +176,14 @@ it("pins the approved local runner, follows confirmed private dependency roots b
   const before = runnerInputs(cwd, "", gate);
   writeFileSync(join(cwd, "gate.js"), "waived");
   expect(runnerInputs(cwd, "", gate)).not.toEqual(before);
+  const preflight = {
+    ...plan(),
+    baselineChecks: [{ name: "existing", command: "./verify" }],
+  };
+  const absent = runnerInputs(cwd, "", preflight);
+  expect(absent.protected).toContain("verify");
+  writeFileSync(join(cwd, "verify"), "#!/bin/sh\nexit 0");
+  expect(runnerInputs(cwd, "", preflight)).not.toEqual(absent);
 });
 it("refuses a duplicate, unexecuted, wrong command, wrong revision or wrong tip receipt", () => {
   const cwd = mkdtempSync(join(tmpdir(), "receipts-"));

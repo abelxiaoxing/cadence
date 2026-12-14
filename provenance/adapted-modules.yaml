@@ -10,7 +10,7 @@ agents:
     sha256: c031fe4c9482fc4e25da8f80b1e3c8511740824dab636a00e07dbb60037d9aaa
   - path: agents/route-planner.md
     role: route-planner
-    sha256: bc29534abc5ced70d368737f1543f01101eed90e2297d1bfbea97a57e41a0cc4
+    sha256: 7281d8cb1f07b83c890f184c0c8dd236d747f320f3b5ed5c1a45c27705bbc20a
 reference:
   attribution: THIRD_PARTY_NOTICES.md
   license: licenses/pi-subagents-MIT.txt

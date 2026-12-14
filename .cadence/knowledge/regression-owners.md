@@ -8,7 +8,7 @@ The generated owner fixture exercises scoped approval and model binding through 
 The acceptance suite covers owner-observed red and green commands, protected inputs and mismatched receipts.
 Delivery and landing fixtures run real checks in Git worktrees against frozen inputs, integrated behavior, moving targets, user edits and grouped member receipts.
 
-Anchors: `test/service-workflow-context.test.ts`, `test/workflow-test-acceptance.test.ts`, `test/workflow-test-delivery.test.ts`, `test/workflow-test-landing.test.ts`
+Anchors: `test/service-workflow-context.test.ts`, `test/workflow-test-acceptance.test.ts`, `test/workflow-test-delivery.test.ts`, `test/workflow-test-landing.test.ts`, `test/workflow-replay-boundaries.test.ts`
 
 ### Outcome coverage, landing and retained records
 

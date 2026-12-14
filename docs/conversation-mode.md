@@ -246,6 +246,8 @@ A working-copy agreement never needs a separate planner.
 For isolated work a `parallel` hint or a configured planning model requests a readonly dependency plan.
 A shared foundation lands in the integration worktree before its consumers start.
 Each independent Engineer sees the integrated code, a short summary and the actual diffstat of its prerequisites.
+Tests and fixtures already fixed in that checkout cannot be changed again.
+Use separate test files for independent tasks; keep work that needs the same test file together.
 
 For new behavior, the Engineer adds or extends tests, then reports the changed test files before editing product code.
 Cadence checks that only tests and fixtures changed and rejects newly added focus or skip markers.
@@ -266,8 +268,12 @@ Without a template Cadence needs approved fast checks: at least one must fail be
 Choose commands that actually exercise the requested behavior and work in a fresh worktree.
 This witnesses command results and fixed file bytes, not individual assertions: Cadence does not interpret framework reports.
 Document or build work can instead rely on approved commands alone.
-If the agreement requires preserving existing behavior, its repository checks must also pass before editing.
-Optional `baselineChecks` must already pass on the starting checkout.
+Only the explicit `baselineChecks` run as preconditions after setup.
+These must pass before editing.
+Any `preserve` outcome, even alongside new behavior, requires a precondition that checks existing behavior.
+List a gate in both places if it must pass both before and after the work.
+The owner refuses a missing precondition or a behavior plan with neither a test template nor a fast check before publication.
+Older proposals with different execution terms remain readable; publish a new agreement rather than reusing their approval.
 
 Settled check failures go back to the same Engineer with actual evidence.
 For check failures, the service prioritizes blocking diagnostics over passing logs and unrelated suggestions when preparing the worker's excerpt.
@@ -349,8 +355,14 @@ An isolated worktree does **not** inherit ignored build output, credentials or p
 For `local-merge` agreements without dependency installation (`policy.installs: false`), omitting `links` lets the owner auto-discover plain untracked Git-ignored `node_modules` directories at proposal time, display and bind them into the approval digest, and link each worktree to its own private copy of the authorized dependencies.
 External symbolic links are refused.
 Cleanup verifies each link’s identity before unlinking it (passing `links: []` disables auto-discovery).
-A repository may put `checks`, `testFile` and/or `build` in `.cadence/config.json`.
-For example, `{"checks":[{"name":"verify","command":"bun run verify","tier":"heavy"}]}`.
+A repository may put `checks`, `testFile`, `runnerInputs` and/or `build` in `.cadence/config.json`.
+For example, `{"testFile":["node","--test","{file}"],"checks":[{"name":"verify","command":"bun run verify","tier":"heavy"}],"runnerInputs":["scripts/test-bootstrap.mjs"]}`.
+Use `runnerInputs` for additional fixed files, relative to the checkout root, such as indirect test configuration or helpers loaded by a wrapper.
+The list is displayed before approval; after setup the owner pins the files' contents or absence.
+Cadence protects its own declarations, recognized direct local command entries, invoked package scripts and common dedicated test configuration.
+It does not infer all indirect configuration from a shell command or freeze every project manifest.
+If a mixed-purpose file such as `pyproject.toml`, `Cargo.toml`, `go.mod` or `pom.xml` controls your tests, list it explicitly or use a separate fixed test configuration when the manifest itself must change.
+Installation still needs approval.
 Project checks and any additional checks are combined before approval; conflicting definitions of the same name are refused.
 The card and digest bind the commands, and revalidation preserves that snapshot.
 An existing `.cadence/derived.json` build is still read when `build` is absent from the new file.
@@ -372,8 +384,13 @@ Other command-local exports still do not persist into later processes.
 No dependency/browser download or source-profile copying is implicit.
 Baseline checks are separate from acceptance checks that need newly implemented files.
 The owner stops a feedback loop at four failed checkpoints, or sooner for repeated failure or unchanged work.
-A combined verification failure, exhausted single assignment or confirmed clean worker crash can receive one fresh Engineer to repair the preserved work.
-A textual merge conflict has a separate single reconciliation attempt.
+An implementation can receive one fresh Engineer after a confirmed clean worker crash or, for a single assignment, exhausted feedback.
+Each parallel assignment can recover once from a confirmed clean crash without restarting its siblings.
+Combined verification and replay share one separate fresh repair.
+Textual merge conflicts have one reconciliation attempt; after Git settles the conflict the same Engineer can fix compatibility checks within the agreement.
+If replay would change fixed inputs, Cadence keeps the last accepted result on the task branch.
+If there is none yet, it can restore and verify the original sealed commit for task-branch delivery only.
+An unverified commit is never reported as accepted.
 A blocker stops the assignment; there is no automatic re-planning, replay of canceled work or retry of an unknown operation.
 Transient model-request failures recover inside the original SDK worker, with visible, cancellable backoff; completed tool results stay with that worker, and a workflow stage that holds checkout access keeps it.
 A subagent keeps retrying far longer than an interactive session does (12 retries, about half an hour of backoff, unless you turned Pi's retries off), and the retry line shows what the provider said.

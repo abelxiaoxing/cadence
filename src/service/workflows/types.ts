@@ -245,7 +245,7 @@ export interface StepProcess {
 
 /** Verification, adaptive recovery, and acceptance state. */
 export interface VerificationState {
-  freshRepair?: boolean;
+  integrationRepair?: boolean;
   conflictRepair?: boolean;
   /** Keyed by the same object used during dispatch and verdict; paging releases it. */
   stepProcess?: WeakMap<WorkflowStep, StepProcess>;
@@ -279,6 +279,8 @@ export interface LandingState {
   /** Rule changes invalidate handoff evidence and constrain grouped landings. */
   rules?: { from: string; to: string; paths: string[] };
   merging?: MergeState;
+  /** Replay invalidated fixed inputs. Verify the restored seal only, never land it. */
+  branchOnly?: string;
   /** Files Git could not merge that a worker reconciled. */
   reconciled?: Set<string>;
   /** This run's place in its target branch's landing order. */

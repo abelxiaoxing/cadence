@@ -92,12 +92,16 @@ export function runnerInputs(
   plan: WorkflowPlan,
   confirmed: readonly string[] = [],
 ) {
-  const paths = new Set([".cadence/config.json", ".cadence/derived.json"]);
+  const paths = new Set([
+    ".cadence/config.json",
+    ".cadence/derived.json",
+    ...(plan.runnerInputs ?? []),
+  ]);
   const behavior = deliveryOutcomes(plan).some(
     (row) => row.kind === "behavior",
   );
   const queue = [
-    ...plan.checks.map((c) => c.command),
+    ...[...plan.baselineChecks, ...plan.checks].map((c) => c.command),
     ...(plan.testFile ? [plan.testFile.join(" ")] : []),
   ];
   const seen = new Set<string>();
@@ -118,16 +122,14 @@ export function runnerInputs(
     )
       enqueue(arg);
   }
+  // Keep the existing dedicated runner configs pinned, including absence.
+  // Mixed-purpose manifests are project inputs only when explicitly bound.
   for (const name of [
     "pytest.ini",
-    "pyproject.toml",
     "jest.config.js",
     "vitest.config.ts",
     "vite.config.ts",
     "phpunit.xml",
-    "go.mod",
-    "Cargo.toml",
-    "pom.xml",
     "tox.ini",
   ])
     enqueue(name);
@@ -139,11 +141,15 @@ export function runnerInputs(
       const invocation = part
         .trim()
         .match(
-          /^(?:(?:node|sh|bash|bun|python3?|ruby|deno)\s+)?(?:-\S+\s+)*((?:\.\/)?[\w./-]+\.[\w]+)(?:\s|$)/u,
+          /^(?:(?:node|sh|bash|bun|python3?|ruby|deno)\s+)?(?:-\S+\s+)*([\w./-]+\/[\w.-]+|[\w.-]+\.\w+)(?:\s|$)/u,
         );
       // A direct test invocation (e.g. python3 test_api.py) names the
       // regression itself. Its bytes freeze at baseline, not before authoring.
-      if (invocation && !(behavior && testPath(invocation[1])))
+      if (
+        invocation &&
+        !isAbsolute(invocation[1]) &&
+        !(behavior && testPath(invocation[1]))
+      )
         enqueue(invocation[1]);
       const run = part
         .trim()

@@ -343,9 +343,9 @@ export const PLAN_PARAMETERS = Type.Object({
     ),
   ),
   baselineChecks: Type.Optional(
-    Type.Array(CHECK, {
+    Type.Array(PLAN_CHECK, {
       description:
-        "Omit (or pass []) unless a precondition must already pass before planning.",
+        "Omit (or pass []) unless preserving behavior or requiring other passing preconditions. Required for preserve.",
     }),
   ),
   delivery: Type.Union([
