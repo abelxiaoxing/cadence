@@ -20,6 +20,19 @@ it("terminal model failure requires its fixed diagnostic and settled cleanup, no
     cleanupFailures: 0,
   };
   expect(modelRequestFailed(JSON.stringify(observed))).toBe(true);
+  const repetition = { ...observed, class: "model-generation-stopped" };
+  expect(modelRequestFailed(JSON.stringify(repetition))).toBe(true);
+  expect(modelFailureText(JSON.stringify(repetition))).toContain(
+    "repetitive tool input",
+  );
+  expect(modelFailureText(JSON.stringify(repetition))).not.toContain(
+    "Provider:",
+  );
+  expect(
+    modelRequestFailed(
+      JSON.stringify({ ...repetition, cleanupSettled: false }),
+    ),
+  ).toBe(false);
   for (const invalid of [
     { ...observed, outcome: "completed" },
     { ...observed, terminalStopReason: "aborted" },

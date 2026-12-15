@@ -241,7 +241,8 @@ export function modelRequestFailed(output: string): boolean {
         value.cleanupSettled === true &&
         value.cleanupFailures === 0 &&
         ((value.stage === "assistant-final" &&
-          value.class === "model-request-failed" &&
+          (value.class === "model-request-failed" ||
+            value.class === "model-generation-stopped") &&
           value.terminalStopReason === "error") ||
           (value.stage === "auth-model" &&
             ["owner-auth-refused", "owner-auth-lost"].includes(value.class)))
@@ -271,6 +272,14 @@ export function modelFailureText(output: string): string {
       const value = JSON.parse(line);
       if (value?.outcome !== "failed" || typeof value.class !== "string")
         continue;
+      if (
+        value.class === "model-generation-stopped" &&
+        value.stage === "assistant-final" &&
+        value.terminalStopReason === "error" &&
+        value.cleanupSettled === true &&
+        value.cleanupFailures === 0
+      )
+        return "Cadence stopped sustained repetitive tool input before execution. No further automatic generation recovery is available.";
       if (Number.isSafeInteger(value.retryAttempts))
         attempts = value.retryAttempts;
       status = value.actualResponseStatus;

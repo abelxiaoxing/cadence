@@ -70,6 +70,66 @@ it("isolates normal turns and stale provider callbacks; no updates per token or 
   expect(fail).not.toHaveBeenCalled();
 });
 
+it("publishes returns to earlier phases immediately; the refresh interval is only for unchanged phases", () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  try {
+    const { start, delta, frames } = observe();
+    start();
+    delta("thinking_delta", "", 0);
+    delta("text_delta", "one", 1);
+    delta("thinking_delta", "", 2);
+    delta("toolcall_delta", "{}", 3);
+    delta("text_delta", "two", 4);
+    expect(frames.map((f) => f.phase)).toEqual([
+      "waiting",
+      "thinking",
+      "text",
+      "thinking",
+      "tool-input",
+      "text",
+    ]);
+    now.mockReturnValue(14999);
+    delta("text_delta", "three", 4);
+    expect(frames).toHaveLength(6);
+    now.mockReturnValue(15000);
+    delta("text_delta", "four", 4);
+    expect(frames).toHaveLength(7);
+    expect(frames.at(-1)?.textBytes).toBe(15);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it.each(["turn_end", "agent_end"])(
+  "%s closes a missing assistant end exactly once and retires its stream and window",
+  (type) => {
+    const { state, start, delta, end, frames, fail } = observe();
+    const stale = start();
+    delta("text_delta", "abc".repeat(1000));
+    state.observe({ type });
+    const count = frames.length;
+    stale?.();
+    delta("toolcall_delta", "late");
+    state.observe({ type: "agent_end" });
+    expect(frames).toHaveLength(count);
+    expect(frames.at(-1)).toMatchObject({
+      phase: "ended",
+      sequence: 1,
+      providerEvents: 0,
+    });
+    start();
+    delta("text_delta", "abc".repeat(1000));
+    end();
+    state.observe({ type: "turn_end" });
+    state.observe({ type: "agent_end" });
+    expect(
+      frames.filter((f) => f.phase === "ended").map((f) => f.sequence),
+    ).toEqual([1, 2]);
+    expect(frames.at(-1)).toMatchObject({ textBytes: 3000, repetition: null });
+    expect(fail).not.toHaveBeenCalled();
+  },
+);
+
 it("detects an exact UTF-8 suffix independent of chunking, including very short periods", () => {
   for (const unit of ["true;", "grep 文件🐘; ", "a".repeat(510) + "b"]) {
     const { start, delta, end, frames } = observe();
@@ -85,6 +145,56 @@ it("detects an exact UTF-8 suffix independent of chunking, including very short 
     expect(frames.at(-1)?.repetition?.spanBytes).toBeGreaterThanOrEqual(4096);
     expect(frames.length).toBeLessThanOrEqual(4);
   }
+});
+
+it("validates all bytes after lock, including the remainder of a single delta, a break and a new period", () => {
+  const { start, delta, frames, end } = observe();
+  start();
+  delta("toolcall_delta", "ABCD".repeat(10000));
+  expect(frames.at(-1)?.repetition).toMatchObject({
+    periodBytes: 4,
+    spanBytes: 40000,
+    continuing: true,
+    detectedAt: expect.any(Number),
+  });
+  delta("toolcall_delta", "ABCD!normal JSON");
+  expect(frames.at(-1)?.repetition).toMatchObject({
+    spanBytes: 40004,
+    continuing: false,
+  });
+  delta("toolcall_delta", "xyz".repeat(4000));
+  expect(frames.at(-1)?.repetition).toMatchObject({
+    periodBytes: 3,
+    continuing: true,
+  });
+  delta("toolcall_end", "");
+  expect(frames.at(-1)?.repetition?.continuing).toBe(false);
+  end();
+  expect(frames.at(-1)?.repetition).toMatchObject({
+    periodBytes: 3,
+    spanBytes: expect.any(Number),
+    continuing: false,
+  });
+});
+
+it("ends repetition on a block change and does not reuse the old phase or span", () => {
+  const { start, delta, frames, end } = observe();
+  start();
+  delta("text_delta", "A".repeat(8000));
+  delta("text_delta", "A".repeat(3000), 1);
+  expect(frames.at(-1)?.repetition).toMatchObject({
+    spanBytes: 8000,
+    continuing: false,
+  });
+  delta("toolcall_delta", '{"x":"' + "猫".repeat(20000) + '"}', 2);
+  end();
+  const repeat = frames.at(-1)?.repetition;
+  expect(repeat).toMatchObject({
+    block: "tool-input",
+    periodBytes: 3,
+    continuing: false,
+  });
+  expect(repeat?.spanBytes).toBeGreaterThan(59000);
 });
 
 it("does not join blocks, inspect hidden reasoning or classify separators and long varied source as loops", () => {

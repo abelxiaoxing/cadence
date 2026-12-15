@@ -30,7 +30,8 @@ Anchors: `test/gateway-prepare.test.ts`, `test/gateway-send.test.ts`, `test/gate
 
 Pair the owner test for a design submission's completed command and current leaf with the Web test for inline disclosure, grant expiry and revalidation.
 A component fixture can supply a matching proposal but cannot prove the owner would certify it.
-Pair `test/worker-generation.test.ts` with the installed SDK retry and compaction cases in `test/worker-model.test.mjs`; loopback SSE and WebSocket timing lives in `test/worker-transports.test.mjs`.
+Pair `test/worker-generation.test.ts` and `test/worker-recovery.test.ts` with the SDK coverage in `test/worker-model.test.mjs` and `test/worker-transports.test.mjs`.
+`test/service-workflow.test.ts` covers planning, capture and interrupted tool drafts.
 
 Anchors: `test/workbench-cadence-control.test.ts#a design result binds its exact leaf`, `test/web/current-plan-entry.test.tsx#presents only the submitted turn's certified result inline`, `test/cadence-mode.test.ts`, `test/plan-revalidation.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
 

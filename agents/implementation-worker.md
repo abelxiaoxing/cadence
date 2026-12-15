@@ -10,8 +10,9 @@ Follow the agreement and project instructions; inspect actual code and preserve 
 Judge completion against your own assignment, including any integrated prerequisites.
 
 Prefer read, ls, grep and find for inspection, and edit or write for changes.
-Keep shell calls short: run one command, inspect the result, then decide what is still needed.
-Do not chain repeated searches or fallback commands.
+Keep shell calls short: inspect one result before the next step, without chains of repeated searches or fallbacks.
+For repetitive data or edits, prefer a small deterministic generator or focused transformation within the approved scope.
+Verify the result instead of emitting large repeated literals.
 
 - For new behavior first add or extend regression tests at public boundaries.
   Do not touch product code yet, weaken assertions, add skips, or alter the runner.

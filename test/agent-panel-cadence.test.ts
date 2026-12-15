@@ -5,6 +5,7 @@ import {
   FEED_TIMING,
   type FeedConnection,
   registerCadenceAgentFeed,
+  turnMessages,
 } from "../src/agent-panel-cadence.ts";
 import {
   SUBAGENT_EVENTS as E,
@@ -265,6 +266,28 @@ describe("Cadence owner feed", () => {
     expect(h.published(E.start).length).toBeGreaterThan(0);
   });
 
+  it("does not invent a successful result for a discarded tool draft", () => {
+    const { turn } = workflowOwner();
+    const built = turnMessages(
+      {
+        ...turn("failed", []),
+        status: "failed",
+        items: [
+          {
+            ...item("draft", "tool", "", "read", ""),
+            role: "tool",
+            state: "unavailable",
+          },
+        ],
+      },
+      true,
+    );
+    expect(built.messages).toHaveLength(1);
+    expect(built.messages[0]).toMatchObject({
+      role: "assistant",
+      content: [{ type: "toolCall", name: "read" }],
+    });
+  });
   it("shows a model drafting tool arguments without claiming the tool ran", async () => {
     const { client, w, turn } = workflowOwner();
     w.turns["impl-a"] = {

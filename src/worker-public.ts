@@ -1860,19 +1860,27 @@ export interface ModelActivity {
     block: "text" | "tool-input";
     periodBytes: number;
     spanBytes: number;
+    /** Older snapshots recorded only a first hit, never live continuation. */
+    detectedAt?: number;
+    continuing?: boolean;
   } | null;
 }
 
-export function modelActivityLabel(request?: ModelActivity): string {
+export function modelActivityLabel(
+  request?: ModelActivity,
+  translate: (label: string) => string = (label) => label,
+): string {
   if (!request || request.phase === "ended") return "";
-  if (request.repetition)
-    return "Repeated output observed; generation continues";
-  return {
+  const phase = {
     waiting: "Waiting for model output",
     thinking: "Model is thinking",
     text: "Generating reply",
     "tool-input": "Generating tool arguments",
   }[request.phase];
+  return request.repetition?.continuing &&
+    request.repetition.block === request.phase
+    ? `${translate(phase)} · ${translate("Repeating output")}`
+    : translate(phase);
 }
 
 export function decodeModelActivity(value: unknown): ModelActivity {
@@ -1897,12 +1905,24 @@ export function decodeModelActivity(value: unknown): ModelActivity {
     textBytes: integer(o.textBytes),
     toolInputBytes: integer(o.toolInputBytes),
     repetition: nullable(o.repetition, (value) => {
-      const r = closed(value, ["block", "periodBytes", "spanBytes"]);
+      const tracked = hasOwnKey(value, "continuing");
+      const r = closed(value, [
+        "block",
+        "periodBytes",
+        "spanBytes",
+        ...(tracked ? ["continuing", "detectedAt"] : []),
+      ]);
       const spanBytes = integer(r.spanBytes, 1);
       return {
         block: oneOf(r.block, ["text", "tool-input"]),
         periodBytes: integer(r.periodBytes, 1, spanBytes),
         spanBytes,
+        ...(tracked
+          ? {
+              continuing: bool(r.continuing),
+              detectedAt: integer(r.detectedAt),
+            }
+          : {}),
       };
     }),
   };

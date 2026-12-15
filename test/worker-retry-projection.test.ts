@@ -89,6 +89,28 @@ it("the last model request is bounded metadata, never a payload or execution res
     },
   };
   const event = decodeCaptureEvent({ kind: "model-activity", request });
+  const tracking = {
+    ...request,
+    repetition: { ...request.repetition, detectedAt: 121, continuing: true },
+  };
+  expect(decodeChatTurn({ ...turn(), request: tracking }).request).toEqual(
+    tracking,
+  );
+  for (const patch of [
+    { continuing: true },
+    { detectedAt: 121 },
+    { detectedAt: -1, continuing: false },
+    { detectedAt: 121, continuing: "yes" },
+  ])
+    expect(() =>
+      decodeChatTurn({
+        ...turn(),
+        request: {
+          ...request,
+          repetition: { ...request.repetition, ...patch },
+        },
+      }),
+    ).toThrow();
   for (const bad of [
     { payload: "secret" },
     { phase: "success" },
@@ -221,6 +243,35 @@ it("failed response text remains explicitly incomplete in live and retained proj
   expect(built.items.map((i) => i.text)).toEqual(["Partial", "Complete"]);
   expect(built.items.map((i) => i.state)).toEqual(["failed", "completed"]);
   expect(built.status).toBe("completed");
+});
+
+it("an interrupted partial tool declaration has a name but no execution or result", async () => {
+  const value = turn();
+  const recorder = new WorkflowTranscript(value, () => []);
+  const sdk = await captureFixture((f) => recorder.accept(f));
+  const partial = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "draft", name: "bash", arguments: {} }],
+  };
+  await sdk.event({ type: "message_start", message: partial });
+  for (const type of ["toolcall_start", "toolcall_delta"])
+    await sdk.event({
+      type: "message_update",
+      assistantMessageEvent: {
+        type,
+        contentIndex: 0,
+        partial,
+        delta: '{"command":"unfinished',
+      },
+    });
+  await sdk.event({
+    type: "message_end",
+    message: { role: "assistant", content: [], stopReason: "error" },
+  });
+  expect(value.items.filter((i) => i.role === "tool")).toMatchObject([
+    { name: "bash", state: "unavailable", args: "", text: "" },
+  ]);
+  expect(JSON.stringify(value)).not.toContain("unfinished");
 });
 
 it("an empty assistant adds no body and preserves adjacent legitimate repeated text", async () => {

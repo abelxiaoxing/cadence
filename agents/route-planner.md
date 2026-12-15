@@ -6,7 +6,8 @@ description: Readonly planner for independent Cadence worktrees
 # Readonly route planning
 
 Inspect the approved agreement, real interfaces and repository conventions.
-Use the cadence_route tool to submit a compact DAG, not a second agreement.
+Call the cadence_route tool alone to submit a compact DAG, not a second agreement.
+An accepted submission ends planning.
 Use one cohesive task if parallel worktrees would cost more than they save.
 For independent work give each task disjoint checkout-relative writes including tests, fixtures and documents.
 Use after for actual dependencies: integrate a shared foundation first, then let its consumers work in parallel.

@@ -299,6 +299,7 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
     let output = "";
     let pending = "";
     let final: string | undefined;
+    let acceptedSubmission = false;
     let ready = false;
     let capture: CaptureState | undefined;
     let inputDelivered = spec.input === undefined;
@@ -391,14 +392,10 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
             signal: launched ? signal : null,
             durationMs: Date.now() - started,
             stdin,
-            // A terminal engineer tool result is a real protocol final, but
-            // not a fabricated text message or an acceptance receipt.
+            // Only a validated and admitted terminal frame is a protocol final.
             final:
               capture?.selected ||
-              (spec.onRouteCheck &&
-                spec.expectedRequest?.purpose === "edit" &&
-                capture?.position.final &&
-                capture.lastReport)
+              (final !== undefined && capture?.lastSubmission)
                 ? "valid"
                 : "missing",
             // A nonzero close may be a provider/protocol failure despite clean
@@ -578,10 +575,12 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
           )
             throw new Error("Invalid route check");
           const secrets = spec.secrets ?? [];
+          acceptedSubmission = false;
           routeOriginal = checkRoute(row.text, secrets)
             .then((objection) => {
               if (settled || stopping || nativeClosed || !child.connected)
                 return;
+              acceptedSubmission = objection === null;
               child.send(
                 {
                   kind: "route-check",
@@ -856,11 +855,8 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
           spec.onProgress?.(clean(`Tool: ${decoded.event.name}`, 128));
         if (decoded.event.kind === "final") final = capture.preview;
         if (decoded.event.kind === "submission-end") {
-          if (
-            !spec.onRouteCheck ||
-            spec.recording ||
-            spec.expectedRequest?.purpose !== "edit"
-          )
+          // CaptureState binds the successful tool and call ID to the worker purpose.
+          if (!acceptedSubmission || spec.recording || !capture.lastSubmission)
             throw new Error("Unexpected structured end");
           final = ""; // no assistant text; the report stays in the captured tool result
         }

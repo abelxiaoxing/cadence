@@ -652,8 +652,7 @@ export class WorkflowRunner {
           recorder.complete &&
           !(
             checkRoute &&
-            !readonly &&
-            (report || recorder.submission("cadence_route"))
+            (kind === "planning" ? structured : !readonly && report)
           )
         )
           throw new ContractError("corrupt-selected");

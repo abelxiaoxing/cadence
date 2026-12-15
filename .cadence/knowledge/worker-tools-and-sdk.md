@@ -18,7 +18,8 @@ Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-toolkit.ts#creat
 ### A readonly planner submits only a DAG or blocker
 
 Pi validates the schema in-session and the owner validates graph and write boundaries.
-The route is the retained tool payload, not final prose or a source of acceptance commands.
+An owner-accepted route or blocker ends the session without prose.
+`submission-end` must identify the current successful call for its purpose and follow a terminal owner acknowledgement, never a refusal or next assignment.
 Validate the complete submission before discarding optional commentary: only a blocker needs a reason and only a baseline selects test paths.
 An echoed test list at completion cannot replace the owner's frozen inputs or change the acknowledged result.
 
@@ -53,11 +54,22 @@ Anchors: `src/service/worker-settings.ts`, `src/worker-model.ts#WORKER_POLICY`, 
 `turn_start` and Pi's session routing ID associate the next stream with a normal turn.
 Only that request counts parsed provider events; only core `message_update` feeds public text and tool arguments into a bounded UTF-8 suffix window.
 Thinking contributes phase and timing only.
+Publish phase transitions immediately; retire the observer once at assistant end or the enclosing turn/run end, without inferring success.
 Summary calls that just await `result()` do not own the window.
-Exact repetition also occurs in legitimate fixtures: it is evidence for display, never grounds for abort, retry or fresh repair.
+A first hit proves no fault: compare each subsequent byte with the same period until mismatch or block end.
 Pi owns network defaults and response retries; HTTP status or a retry-end event cannot establish tool or task success.
 
 Anchors: `src/sdk-worker-entry.ts`, `src/worker-model.ts#WorkerModelState`, `src/worker-generation.ts#GenerationWindow`, `test/worker-model.test.mjs`, `test/worker-transports.test.mjs`
+
+### Only an in-memory Engineer can change generation strategy
+
+With retries enabled, `GenerationWindow.sustained` may interrupt one ongoing repetitive tool draft, never text, tool execution or a summary.
+Apply the policy only after consuming the entire delta; thresholds and the monotonic clock live beside the window.
+The original stream must actually abort locally; a completed response, provider fault or parent cancellation wins.
+Pi continues at most once via `agent_before_settle`, omitting only the exact failed message and adding a fixed runtime notice.
+Exhaustion is an explicit generation stop, not provider blame or a fresh worker budget.
+
+Anchors: `src/worker-recovery.ts#EngineerRecovery`, `src/worker-generation.ts#GenerationWindow`, `test/worker-recovery.test.ts`, `test/service-workflow.test.ts`
 
 ### Extensions follow the actual Pi lifecycle
 

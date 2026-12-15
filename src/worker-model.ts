@@ -13,6 +13,7 @@ import {
   oneOf,
   text,
 } from "./worker-public.ts";
+import type { EngineerRecovery } from "./worker-recovery.ts";
 import { own } from "./worker-redaction.ts";
 
 /** Service exceptions only. Pi owns defaults and user/project setting merges.
@@ -352,11 +353,12 @@ export class WorkerModelState {
     this.fail = fail;
     this.describe = describe;
   }
+  recovery?: EngineerRecovery;
   private turn = false;
   private sequence = 0;
   private activity?: ModelActivity;
   private window?: GenerationWindow;
-  private readonly shown = new Set<ModelActivity["phase"]>();
+  private lastPhase?: ModelActivity["phase"];
   private lastPublished = 0;
 
   /** The core opens one normal model request per turn. Summaries just await
@@ -364,7 +366,7 @@ export class WorkerModelState {
   startActivity(): (() => void) | undefined {
     if (!this.turn) return;
     this.turn = false;
-    this.shown.clear();
+    this.lastPhase = undefined;
     const request: ModelActivity = {
       sequence: ++this.sequence,
       phase: "waiting",
@@ -387,21 +389,27 @@ export class WorkerModelState {
     };
   }
 
-  /** Bound chatter to first observations plus an occasional fresh snapshot.
-   * No timer, heartbeat, progress deadline or raw payload. */
-  private snapshot(request: ModelActivity, first = false): void {
+  /** Throttle only unchanged phases. Transitions, the first provider event
+   * and the first repetition publish immediately, without a timer. */
+  private snapshot(request: ModelActivity, force = false): void {
     const now = performance.now();
     if (
-      !first &&
-      this.shown.has(request.phase) &&
+      !force &&
+      this.lastPhase === request.phase &&
       now - this.lastPublished < 15000
     )
       return;
-    this.shown.add(request.phase);
+    this.lastPhase = request.phase;
     this.lastPublished = now;
     try {
       Promise.resolve(
-        this.emit({ kind: "model-activity", request: { ...request } }),
+        this.emit({
+          kind: "model-activity",
+          request: {
+            ...request,
+            repetition: request.repetition && { ...request.repetition },
+          },
+        }),
       ).catch(() => this.fail());
     } catch {
       this.fail();
@@ -411,31 +419,36 @@ export class WorkerModelState {
   observe(event: unknown): void {
     const type = own(event, "type");
     if (type === "turn_start") this.turn = true;
-    if (type === "turn_end" || type === "agent_end") this.turn = false;
+    const boundary = type === "turn_end" || type === "agent_end";
+    if (boundary) this.turn = false;
     const request = this.activity;
     if (!request) return;
     if (
-      type === "message_end" &&
-      own(own(event, "message"), "role") === "assistant"
+      boundary ||
+      (type === "message_end" &&
+        own(own(event, "message"), "role") === "assistant")
     ) {
+      // Retire the observer once, even when the assistant end was missing.
+      // This is not evidence of a successful response or process closure.
+      this.activity = undefined;
+      this.window?.reset(request);
+      this.window = undefined;
       request.phase = "ended";
       this.snapshot(request);
-      this.activity = undefined;
-      this.window = undefined;
       return;
     }
     if (type !== "message_update") return;
     const update = own(event, "assistantMessageEvent");
     const kind = own(update, "type");
-    if (kind === "thinking_start" || kind === "thinking_delta") {
-      this.window?.reset();
-      request.phase = "thinking";
-      if (kind === "thinking_delta") request.lastDeltaAt = Date.now();
-      this.snapshot(request);
-      return;
-    }
+    const previous = request.repetition;
+    const continuing = previous?.continuing;
     if (kind !== "text_delta" && kind !== "toolcall_delta") {
-      this.window?.reset();
+      this.window?.reset(request);
+      if (kind === "thinking_start" || kind === "thinking_delta") {
+        request.phase = "thinking";
+        if (kind === "thinking_delta") request.lastDeltaAt = Date.now();
+        this.snapshot(request);
+      } else if (continuing) this.snapshot(request, true);
       return;
     }
     const delta = own(update, "delta"),
@@ -444,10 +457,15 @@ export class WorkerModelState {
       return;
     request.lastDeltaAt = Date.now();
     request.phase = kind === "text_delta" ? "text" : "tool-input";
-    const previous = request.repetition;
     this.window ??= new GenerationWindow();
     this.window.append(request, request.phase, index, delta);
-    this.snapshot(request, previous !== request.repetition);
+    if (this.recovery && this.window.sustained(request))
+      this.recovery.interrupt();
+    this.snapshot(
+      request,
+      previous !== request.repetition ||
+        continuing !== request.repetition?.continuing,
+    );
   }
 
   private publish(progress: ModelRetry | null): Promise<unknown> {

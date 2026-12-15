@@ -1,0 +1,165 @@
+import {
+  type AssistantMessage,
+  createAssistantMessageEventStream,
+} from "@earendil-works/pi-ai";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
+import type { AgentBeforeSettleEvent } from "@earendil-works/pi-coding-agent";
+import { expect, it, vi } from "vitest";
+import { WorkerModelState } from "../src/worker-model.ts";
+import { EngineerRecovery } from "../src/worker-recovery.ts";
+
+function setup() {
+  const recovery = new EngineerRecovery(() => false);
+  const state = new WorkerModelState(
+    () => {},
+    () => {
+      throw Error("capture");
+    },
+  );
+  state.recovery = recovery;
+  state.observe({ type: "turn_start" });
+  state.startActivity();
+  const feed = (delta: string, type = "toolcall_delta", contentIndex = 0) =>
+    state.observe({
+      type: "message_update",
+      assistantMessageEvent: { type, delta, contentIndex },
+    });
+  return { recovery, state, feed };
+}
+
+it("redirects only continuing tool input, with either enough bytes or continued matching after 90 seconds", () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(120000);
+  try {
+    const { recovery, feed } = setup();
+    const interrupt = vi.spyOn(recovery, "interrupt");
+    feed("x".repeat(50000), "text_delta");
+    feed("x".repeat(50000) + "break");
+    feed("x".repeat(17000));
+    clock.mockReturnValue(209999);
+    feed("x");
+    expect(interrupt).not.toHaveBeenCalled();
+    clock.mockReturnValue(210000);
+    feed("x");
+    expect(interrupt).toHaveBeenCalledOnce();
+    feed("z".repeat(33000), "toolcall_delta", 1);
+    expect(interrupt).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+it("requires 64 complete copies and never combines blocks or a broken period", () => {
+  const { recovery, feed } = setup();
+  const interrupt = vi.spyOn(recovery, "interrupt");
+  const unit = "a".repeat(999) + "b";
+  feed(unit.repeat(40));
+  feed(unit.repeat(40), "toolcall_delta", 1);
+  feed("stop" + unit.repeat(40), "toolcall_delta", 1);
+  expect(interrupt).not.toHaveBeenCalled();
+  feed(unit.repeat(26), "toolcall_delta", 1);
+  expect(interrupt).toHaveBeenCalledOnce();
+});
+
+it.each(["cancel", "pending", "other", "competing", "owner", "continue"])(
+  "the exact failed assistant is required at the %s boundary",
+  async (lane) => {
+    let stopping = false;
+    const recovery = new EngineerRecovery(() => stopping);
+    const parent = new AbortController();
+    const inner = createAssistantMessageEventStream();
+    const stream = await recovery.request(parent.signal, () => inner);
+    recovery.interrupt();
+    const message = {
+      role: "assistant",
+      content: [],
+      stopReason: "aborted",
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    inner.push({ type: "error", reason: "aborted", error: message });
+    inner.end();
+    const failure = await stream.result();
+    if (lane === "cancel") parent.abort();
+    stopping = lane === "owner";
+    const event = {
+      type: "agent_before_settle",
+      outcome: "error",
+      continue: lane === "competing",
+      entries: [],
+      context: {
+        pendingMessages: lane === "pending" ? [{}] : [],
+        contextEntries: [
+          {
+            sourceEntry: {
+              type: "message",
+              id: "exact",
+              message: lane === "other" ? { ...failure } : failure,
+            },
+          },
+        ],
+      },
+    } as unknown as AgentBeforeSettleEvent;
+    const decision = recovery.beforeSettle(event);
+    if (lane !== "continue") expect(decision).toBeUndefined();
+    else {
+      expect(decision).toMatchObject({
+        continue: true,
+        entries: [
+          { type: "context_edit", targetId: "exact", replacement: null },
+          { type: "custom_message", display: false },
+        ],
+      });
+      expect(recovery.beforeSettle(event)).toBeUndefined();
+    }
+  },
+);
+
+it.each(["done", "cancel", "error", "local"] as const)(
+  "passes through %s without preempting the original stream result",
+  async (lane) => {
+    const { recovery, feed } = setup();
+    const parent = new AbortController();
+    const inner = createAssistantMessageEventStream();
+    let signal: AbortSignal | undefined;
+    const stream = await recovery.request(parent.signal, (s) => {
+      signal = s;
+      return inner;
+    });
+    let returned = false;
+    const final = stream.result().then((m) => {
+      returned = true;
+      return m;
+    });
+    feed("repeat".repeat(6000));
+    expect(signal?.aborted).toBe(true);
+    expect(parent.signal.aborted).toBe(false);
+    await Promise.resolve();
+    expect(returned).toBe(false);
+    if (lane === "cancel") parent.abort();
+    const stopReason =
+      lane === "done" ? "stop" : lane === "error" ? "error" : "aborted";
+    const message = {
+      role: "assistant",
+      content: [],
+      timestamp: Date.now(),
+      stopReason,
+      errorMessage: "original",
+    } as unknown as AssistantMessage;
+    inner.push(
+      stopReason === "stop"
+        ? { type: "done", reason: "stop", message }
+        : { type: "error", reason: stopReason, error: message },
+    );
+    inner.end();
+    const events = [];
+    for await (const e of stream) events.push(e);
+    const result = await final;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ reason: result.stopReason });
+    if (events[0].type === "error") expect(events[0].error).toBe(result);
+    if (lane === "local") {
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain("repetitive tool input");
+      expect(message.stopReason).toBe("aborted");
+      expect(isRetryableAssistantError(result)).toBe(false);
+    } else expect(result).toBe(message);
+  },
+);

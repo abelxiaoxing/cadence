@@ -77,9 +77,18 @@ it("shows observed generation, not a failure or retry, only while running", () =
     periodBytes: 5,
     spanBytes: 5120,
   };
-  expect(render("en")).toContain("Repeated output observed");
+  // A saved hit from before continuation tracking is not current activity.
+  expect(render("en")).not.toContain("Repeating output");
+  Object.assign(value.request.repetition, { detectedAt: 18, continuing: true });
+  expect(render("en")).toContain("Repeating output");
+  expect(render("en")).toContain("Generating tool arguments");
+  expect(render("zh")).toContain("重复输出");
+  value.request.repetition.continuing = false;
+  value.request.phase = "thinking";
+  expect(render("zh")).toContain("模型正在思考");
+  expect(render("zh")).not.toContain("重复输出");
   value.status = "completed";
-  expect(render("en")).not.toContain("Repeated output observed");
+  expect(render("en")).not.toContain("Repeating output");
 });
 
 it("partial failed replies are labeled as their own message, never concatenated into the final answer", () => {

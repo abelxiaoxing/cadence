@@ -154,6 +154,7 @@ export function turnMessages(
         name,
         arguments: parseArgs(item.args),
       });
+      if (item.state === "unavailable") continue;
       group.results.push({
         role: "toolResult",
         toolCallId: item.id,
@@ -176,7 +177,9 @@ function turnWorking(turn: ChatTurn, finished: boolean): string {
     const label = modelActivityLabel(turn.request);
     if (label) return label;
   }
-  const tools = turn.items.filter((i) => i.role === "tool");
+  const tools = turn.items.filter(
+    (i) => i.role === "tool" && i.state !== "unavailable",
+  );
   const last = tools.at(-1);
   if (!last) return "Working";
   if (!finished && turn.items.at(-1) === last && !last.text && !last.error)

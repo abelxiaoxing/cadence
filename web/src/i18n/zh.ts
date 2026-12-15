@@ -116,8 +116,7 @@ export const zh = {
   "Model is thinking": "模型正在思考",
   "Generating reply": "正在生成回复",
   "Generating tool arguments": "正在生成工具参数",
-  "Repeated output observed; generation continues":
-    "检测到重复输出，模型仍在生成",
+  "Repeating output": "持续重复输出",
   "Upstream interrupted; retry {attempt}/{maxAttempts} in {seconds}s. Completed tool results are kept.":
     "上游响应中断，{seconds} 秒后进行第 {attempt}/{maxAttempts} 次重试。已完成的工具结果已保留。",
   "Retrying the model request ({attempt}/{maxAttempts}); completed tool results are kept.":

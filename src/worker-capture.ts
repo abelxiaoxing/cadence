@@ -137,7 +137,7 @@ export class CaptureState {
   retry: ModelRetry | null;
   failed: boolean;
   request: WorkerPublicRequest | undefined;
-  lastReport?: string;
+  lastSubmission?: string;
   contexts: Set<string>;
   handoffs: Set<number>;
 
@@ -172,7 +172,7 @@ export class CaptureState {
       e.kind === "tool-start" ||
       (e.kind === "message-start" && e.role !== "tool-result")
     )
-      this.lastReport = undefined;
+      this.lastSubmission = undefined;
     const control = controlEvent(e.kind);
     this.bytes += encodedBytes ?? utf8Bytes(canonicalJson(frame)) + 1;
     // Counters are diagnostics, not a lifetime quota. Only unresolved state
@@ -471,8 +471,12 @@ export class CaptureState {
         requireFact(
           resultOwner.kind === "tool" && resultOwner.stage === "result",
         );
-        this.lastReport =
-          e.name === "cadence_report" && e.startObserved && !e.isError
+        const purpose = this.request?.purpose;
+        this.lastSubmission =
+          e.startObserved &&
+          !e.isError &&
+          ((purpose === "edit" && e.name === "cadence_report") ||
+            (purpose === "plan" && e.name === "cadence_route"))
             ? e.callId
             : undefined;
         this.releaseDetail(e.resultDetailId);
@@ -587,9 +591,7 @@ export class CaptureState {
             [...this.calls.values()].every((c) => !c.started || c.ended),
         );
         if (e.kind === "submission-end") {
-          requireFact(
-            this.request?.purpose === "edit" && this.lastReport === e.callId,
-          );
+          requireFact(this.lastSubmission === e.callId);
           break;
         }
         const m = message(e.messageId);
@@ -1776,7 +1778,7 @@ export class SdkCapture {
   async final(submitted = false): Promise<void> {
     requireFact(!this.current);
     if (submitted) {
-      const callId = this.emitter.state.lastReport;
+      const callId = this.emitter.state.lastSubmission;
       requireFact(callId);
       await this.emit({ kind: "submission-end", callId });
       return;

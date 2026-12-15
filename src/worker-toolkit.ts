@@ -259,7 +259,7 @@ export function createWorkerToolkit(
               if (closed) throw new Error("Worker tools closed");
               if (signal?.aborted) throw new Error("Worker tool canceled");
               if (settled)
-                throw new Error("Engineer has submitted its final report");
+                throw new Error("Worker already submitted its final result");
               const fileTool = [
                 "read",
                 "grep",
@@ -281,6 +281,12 @@ export function createWorkerToolkit(
                 onUpdate,
                 ctx,
               );
+              if (
+                purpose === "plan" &&
+                tool.name === "cadence_route" &&
+                result.terminate
+              )
+                settled = true;
               if (fileTool && signal?.aborted)
                 throw new Error(
                   "Worker tool canceled; its original operation settled and may have completed",
@@ -412,7 +418,7 @@ export function createRouteTool(
     name: "cadence_route",
     label: "Plan independent assignments",
     description:
-      "Submit tasks with dependencies or blocked with a reason. Correct refusals here.",
+      "Call alone. Submit tasks with dependencies or blocked with a reason. Correct refusals here.",
     parameters: ROUTE_PLAN_PARAMETERS,
     prepareArguments: prepareRouteArguments,
     async execute(_id, input, signal) {
@@ -425,8 +431,10 @@ export function createRouteTool(
       const clean = sanitizeData(payload, secrets);
       if (Buffer.byteLength(clean) > ROUTE_INPUT_BYTES)
         throw new Error("Sanitized route exceeds 64 KiB");
-      await check?.(clean, signal);
+      if (await check?.(clean, signal))
+        throw new Error("Unexpected assignment for planner");
       return {
+        ...(check ? { terminate: true } : {}),
         content: [{ type: "text", text: "Route plan submitted." }],
         details: JSON.parse(clean),
       };

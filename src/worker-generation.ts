@@ -5,6 +5,12 @@ const STRIDE = 512;
 const MIN_SPAN = 4096;
 const MIN_COPIES = 8;
 
+// Only a new matching byte can cross these efficiency limits. Never a timer.
+const REDIRECT_COPIES = 64;
+const FAST_BYTES = 32 * 1024;
+const SLOW_BYTES = 16 * 1024;
+const SLOW_MS = 90_000;
+
 /** Exact periodic suffixes, not an inference about intent. One window per
  * request, reset on block changes. No retained slices of provider strings. */
 export class GenerationWindow {
@@ -12,11 +18,13 @@ export class GenerationWindow {
   private readonly prefix = new Uint16Array(WINDOW);
   private used = 0;
   private previousPeriod = 0;
+  private lockedAt = 0;
   private high = "";
   private index = -1;
   private block?: "text" | "tool-input";
 
-  reset(): void {
+  reset(request: ModelActivity): void {
+    if (request.repetition?.continuing) request.repetition.continuing = false;
     this.used = this.previousPeriod = 0;
     this.high = "";
     this.index = -1;
@@ -51,6 +59,18 @@ export class GenerationWindow {
       return { periodBytes: period, spanBytes: span };
   }
 
+  sustained(request: ModelActivity): boolean {
+    const r = request.repetition;
+    return (
+      !!r?.continuing &&
+      r.block === "tool-input" &&
+      r.spanBytes >= REDIRECT_COPIES * r.periodBytes &&
+      (r.spanBytes >= FAST_BYTES ||
+        (r.spanBytes >= SLOW_BYTES &&
+          performance.now() - this.lockedAt >= SLOW_MS))
+    );
+  }
+
   append(
     request: ModelActivity,
     block: "text" | "tool-input",
@@ -58,7 +78,7 @@ export class GenerationWindow {
     delta: string,
   ): void {
     if (index !== this.index || this.block !== block) {
-      this.reset();
+      this.reset(request);
       this.index = index;
       this.block = block;
     }
@@ -70,29 +90,42 @@ export class GenerationWindow {
     const limit = delta.length - trailing;
     const carry = this.high;
     this.high = trailing ? delta.charAt(limit) : "";
-    for (let i = 0; (i < limit || (!i && carry)) && !request.repetition; ) {
+    for (let i = 0; i < limit || (!i && carry); ) {
       // Bound UTF-8 scratch even if a provider delivers a whole file at once.
       let end = Math.min(limit, i + STRIDE);
       if (end < limit && /[\uD800-\uDBFF]/.test(delta[end - 1])) end--;
       const chunk = Buffer.from((i ? "" : carry) + delta.slice(i, end));
-      for (let offset = 0; offset < chunk.length; ) {
+      for (const byte of chunk) {
         if (this.used === WINDOW) {
           this.bytes.copyWithin(0, STRIDE);
           this.used -= STRIDE;
         }
-        const n = chunk.copy(
-          this.bytes,
-          this.used,
-          offset,
-          offset + STRIDE - (this.used % STRIDE),
-        );
-        this.used += n;
-        offset += n;
-        if (this.used >= MIN_SPAN && this.used % STRIDE === 0) {
+        // A period fits at least MIN_COPIES times, so the preceding copy
+        // stays in the window even when we shift it. Keep consuming this delta.
+        const current = request.repetition;
+        if (current?.continuing) {
+          if (byte === this.bytes[this.used - current.periodBytes])
+            current.spanBytes++;
+          else {
+            current.continuing = false;
+            this.previousPeriod = 0;
+          }
+        }
+        this.bytes[this.used++] = byte;
+        if (
+          !current?.continuing &&
+          this.used >= MIN_SPAN &&
+          this.used % STRIDE === 0
+        ) {
           const pattern = this.scan();
           if (pattern) {
-            request.repetition = { block, ...pattern };
-            return;
+            this.lockedAt = performance.now();
+            request.repetition = {
+              block,
+              ...pattern,
+              detectedAt: Date.now(),
+              continuing: true,
+            };
           }
         }
       }

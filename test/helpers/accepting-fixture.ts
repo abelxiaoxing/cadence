@@ -61,6 +61,7 @@ export async function acceptingFixture(
   let incompleteOutput = false;
   let finalReply: string | undefined;
   let recoverImplementation = false;
+  let repeatedDrafts = 0;
   let replyAssignment: string | undefined;
   const defaultReport = JSON.stringify({
     status: "completed",
@@ -204,7 +205,12 @@ export async function acceptingFixture(
       return;
     }
     if (providerMode === "coordinator" || providerMode === "workflow") {
-      const last = input.messages.at(-1);
+      const tail = input.messages.at(-1);
+      const last =
+        tail?.role === "user" &&
+        messageText(tail.content).includes("Cadence runtime notice:")
+          ? input.messages.at(-2)
+          : tail;
       if (toolNames.includes("cadence_route")) {
         if (last?.role === "tool") finish(res, "Route submitted.", false);
         else
@@ -236,6 +242,59 @@ export async function acceptingFixture(
               join(scope.checkoutRoot, path),
             )
           : path;
+      if (
+        last?.tool_call_id === "output-0" &&
+        outputs[0] === "a.txt" &&
+        repeatedDrafts > 0
+      ) {
+        repeatedDrafts--;
+        // A full first declaration and a live, incomplete second one. Neither
+        // may execute. End a missed interruption as a truncated reply.
+        res.writeHead(200, {
+          "content-type": "text/event-stream",
+          connection: "close",
+        });
+        const send = (delta: object, finish_reason: string | null = null) =>
+          res.write(
+            `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixed", choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+          );
+        send({
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "discard-first",
+              type: "function",
+              function: {
+                name: "write",
+                arguments: JSON.stringify({
+                  path: "a.txt",
+                  content: "discarded bytes",
+                }),
+              },
+            },
+          ],
+        });
+        send({
+          tool_calls: [
+            {
+              index: 1,
+              id: "discard-second",
+              type: "function",
+              function: {
+                name: "read",
+                arguments: '{"path":"' + "repeat-".repeat(5000),
+              },
+            },
+          ],
+        });
+        const timer = setTimeout(() => {
+          send({}, "length");
+          res.end("data: [DONE]\n\n");
+        }, 3000);
+        res.once("close", () => clearTimeout(timer));
+        return;
+      }
       if (last?.tool_call_id === "write-acceptance") {
         callTool(res, "baseline", "cadence_report", {
           status: "baseline",
@@ -496,6 +555,9 @@ export async function acceptingFixture(
     tokenLink: link.link,
     longText,
     legacyId,
+    repeatDrafts(count: number) {
+      repeatedDrafts = count;
+    },
     leaveIncomplete() {
       incompleteOutput = true;
     },

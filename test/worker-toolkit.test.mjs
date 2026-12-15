@@ -267,6 +267,33 @@ it("existing execution context maps subdirectories into the owner-selected tree 
     ),
   ).toThrow("escaped");
 });
+it.each([
+  {
+    tasks: [
+      { id: "core", title: "Core", instructions: "Implement", writes: ["src"] },
+    ],
+  },
+  { action: "blocked", reason: "Need a decision" },
+])(
+  "terminates only after the owner accepts an isolated route %o",
+  async (args) => {
+    const checkRoute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("invalid route"))
+      .mockResolvedValueOnce(undefined);
+    const kit = toolkit("plan", resolve("."), { checkRoute });
+    const tool = kit.definitions().find((t) => t.name === "cadence_route");
+    await expect(tool.execute("first", args)).rejects.toThrow("invalid route");
+    expect(kit.settled()).toBe(false);
+    await expect(tool.execute("second", args)).resolves.toMatchObject({
+      terminate: true,
+      details: args,
+    });
+    expect(kit.settled()).toBe(true);
+    await expect(tool.execute("third", args)).rejects.toThrow();
+    expect(checkRoute).toHaveBeenCalledTimes(2);
+  },
+);
 it("has one stable set of tools and freezes reported paths only on owner feedback", async () => {
   const root = await mkdtemp(join(tmpdir(), "engineer-"));
   const checkRoute = vi

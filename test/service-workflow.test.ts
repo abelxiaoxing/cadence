@@ -226,6 +226,74 @@ it("workflow output redacts owner and provider literals before retention and def
   }
 }, 30000);
 
+it.each([1, 2])(
+  "real Engineer redirects a streaming draft only once without replaying a completed write (%i interruptions)",
+  async (n) => {
+    const { f, git, propose, start, wait } = await setup();
+    try {
+      const before = git("rev-parse", "HEAD");
+      f.mode("workflow");
+      f.repeatDrafts(n);
+      const run = await wait(
+        await start(await propose({ ...plan(), parallel: true })),
+      );
+      const workers = run.steps.filter((s) => s.kind === "implementation");
+      expect(workers).toHaveLength(2);
+      const resumed = f.observations.filter((o) =>
+        JSON.stringify(o.messages).includes("Cadence runtime notice:"),
+      );
+      expect(resumed, run.notice).toHaveLength(1);
+      expect(JSON.stringify(resumed[0].messages)).toContain("output-0");
+      expect(JSON.stringify(resumed[0].messages)).not.toContain(
+        "discard-first",
+      );
+      expect(JSON.stringify(resumed[0].messages)).not.toContain(
+        "discard-second",
+      );
+      const a = workers.find((s) => s.id.startsWith("a-"))!;
+      const view = await f.client.workbenchRead({
+        kind: "workflow-transcript",
+        id: run.id,
+        stepId: a.id,
+      });
+      if (
+        view.kind !== "ok" ||
+        view.value.kind !== "workflow-transcript" ||
+        !view.value.turn
+      )
+        throw Error("transcript");
+      const abandoned = view.value.turn.items.filter(
+        (i) => i.role === "tool" && i.state === "unavailable",
+      );
+      expect(abandoned.map((i) => i.name)).toEqual(
+        Array(n).fill(["write", "read"]).flat(),
+      );
+      const tools = view.value.turn.items.filter(
+        (i) => i.role === "tool" && i.state === "completed",
+      );
+      expect(tools.filter((i) => i.name === "write")).toHaveLength(2); // baseline + implementation
+      expect(tools.filter((i) => i.name === "read")).toHaveLength(0);
+      if (n === 1) {
+        expect(run.status, run.notice).toBe("completed");
+        expect(readFileSync(join(f.root, "a.txt"), "utf8")).toBe(
+          "implemented a.txt\n",
+        );
+        expect(readFileSync(join(f.root, "b.txt"), "utf8")).toBe(
+          "implemented b.txt\n",
+        );
+      } else {
+        expect(run.status).toBe("failed");
+        expect(run.notice).toContain("repetitive tool input");
+        expect(run.notice).not.toContain("Provider:");
+        expect(git("rev-parse", "HEAD")).toBe(before);
+      }
+    } finally {
+      await f.close();
+    }
+  },
+  20000,
+);
+
 it("real generated owner: independent assignments run in their own worktrees beside the stable candidate, whatever their IDs, and merge while preserving dirt", async () => {
   const { f, git, propose, start, wait, worktrees } = await setup();
   try {
@@ -264,6 +332,10 @@ it("real generated owner: independent assignments run in their own worktrees bes
       status: "completed",
       humanReviewed: false,
     });
+    // The checked route itself is the final: no follow-up request for prose.
+    expect(
+      f.observations.filter((o) => o.tools.includes("cadence_route")),
+    ).toHaveLength(1);
     // Two assignments that share no write path ran side by side: each in a
     // worktree of its own, committed there and picked onto the candidate. An
     // assignment called "integration" or "tasks" is still beside the candidate.

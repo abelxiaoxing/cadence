@@ -416,6 +416,12 @@ Automatic recovery resends only the failed model request: it does not repeat com
 A failed partial answer stays in history and is not presented as a complete reply.
 Waiting, requests and tool work stay in the same SDK session without a total runtime deadline.
 
+An Engineer with retries enabled can also stop a draft that keeps generating the same tool input and try a different approach once in that session.
+This can happen even for legitimate repetitive data; prefer a short authorized generator or focused edit for bulk changes.
+No tools from the interrupted draft run, and earlier tool results stay available.
+If it happens again the Engineer stops and reports why, without restarting the task.
+This intervention does not apply to ordinary conversations, planning, research, thinking or tool execution.
+
 `OpenAI Responses stream ended before a terminal response event` means the stream ended without a protocol completion event, not necessarily that the local timeout was too short.
 An already closed stream cannot be repaired by waiting on that connection.
 If every attempt fails the same way, check the upstream provider/proxy's streaming support and timeout policy; automatic recovery is not a fix for a consistently malformed stream.
@@ -569,6 +575,6 @@ It does not certify compatibility or install language servers itself.
 Service differences remain explicit: cache warming and provider-internal retries are off; HTTP idle timeout follows Pi, including an explicit `httpIdleTimeoutMs: "disabled"`.
 Network inactivity is not an Agent deadline or a limit on thinking time.
 The status line distinguishes waiting for model output, thinking, writing a reply, generating tool arguments and retrying a request.
-Repeated output is an observation, not a failure: valid code or fixtures can repeat, so Cadence does not interrupt or resend that request.
+The repetition hint clears when the pattern breaks or the block ends; seeing it does not mean that a request was interrupted.
 This does not add an Agent lifetime deadline.
 Shell output is bounded/redacted rather than written to raw spill files; per-command timeout and explicit Cancel/Stop still apply.

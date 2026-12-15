@@ -133,7 +133,7 @@ export const ChatTurnView = memo(function ChatTurnView({
   const requestLabel =
     header.status === "running" &&
     !header.retry &&
-    modelActivityLabel(header.request);
+    modelActivityLabel(header.request, tx);
   const waiting =
     live && !requestLabel && !replies.some(({ step }) => stepActive(step));
   const time = header.at > 0 && (
@@ -415,7 +415,7 @@ export const ChatTurnView = memo(function ChatTurnView({
       )}
       {requestLabel && (
         <p className="inspector-note chat-turn-retry" role="status">
-          {tx(requestLabel)}
+          {requestLabel}
         </p>
       )}
       {header.status === "running" && header.retry && (

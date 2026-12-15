@@ -183,10 +183,17 @@ export class TurnCapture {
       if (e.kind === "detail-end") this.details.delete(e.detailId);
     } else if (e.kind === "message-start" && e.role === "assistant") {
       this.item(e.messageId, "assistant");
-    } else if (e.kind === "tool-start" || e.kind === "tool-end") {
+    } else if (
+      e.kind === "call-declaration" ||
+      e.kind === "tool-start" ||
+      e.kind === "tool-end"
+    ) {
       const item = this.item(e.callId, "tool");
       this.update(item, "name", sanitizeText(e.name, this.secrets()), 128);
-      if (e.kind === "tool-start") item.state = "running";
+      // A draft can end without executing anything. Only the matching SDK
+      // execution events can replace this neutral state with a real outcome.
+      if (e.kind === "call-declaration") item.state = "unavailable";
+      else if (e.kind === "tool-start") item.state = "running";
       else {
         item.state = e.isError ? "failed" : "completed";
         item.error = e.isError;

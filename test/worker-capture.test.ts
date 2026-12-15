@@ -70,6 +70,14 @@ it("a structured end needs a successful current edit report and never fabricates
     }
     throw Error("fixture lacks tool result");
   }
+  const planned = replay("plan", "cadence_route");
+  expect(planned.position.final).toBe(true);
+  expect(planned.selected).toBeNull();
+  expect(() => replay("plan", "cadence_report")).toThrow();
+  expect(() => replay("edit", "cadence_route")).toThrow();
+  expect(() => replay("research", "cadence_route")).toThrow();
+  expect(() => replay("plan", "cadence_route", true)).toThrow();
+  expect(() => replay("plan", "cadence_route", false, true)).toThrow();
   const ready = replay("edit", "cadence_report");
   expect(ready.position.final).toBe(true);
   expect(ready.selected).toBeNull();

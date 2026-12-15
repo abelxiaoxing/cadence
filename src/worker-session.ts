@@ -10,6 +10,7 @@ import {
   DefaultResourceLoader,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { EngineerRecovery } from "./worker-recovery.ts";
 import type { WorkerToolkit } from "./worker-toolkit.ts";
 import type { ToolIngress } from "./worker-tools.ts";
 
@@ -33,6 +34,7 @@ export async function openWorkerSession(
   toolkit: WorkerToolkit,
   ingress?: ToolIngress,
   nested?: (event: unknown) => Promise<void>,
+  recovery?: EngineerRecovery,
 ) {
   const {
     agentDir,
@@ -92,6 +94,10 @@ export async function openWorkerSession(
         name: "cadence-worker",
         hidden: true,
         factory: (pi) => {
+          if (recovery)
+            pi.on("agent_before_settle", (event) =>
+              recovery.beforeSettle(event),
+            );
           pi.on("tool_call", (event) => {
             if (event.parentToolCallId && event.toolName.startsWith("cadence_"))
               return { block: true, reason: "Submit directly to the owner" };

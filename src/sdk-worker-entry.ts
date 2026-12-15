@@ -63,6 +63,7 @@ import {
   type ModelSelection,
   parseWireJson,
 } from "./worker-public.ts";
+import { EngineerRecovery } from "./worker-recovery.ts";
 import { own, sanitizeText } from "./worker-redaction.ts";
 import { openWorkerSession } from "./worker-session.ts";
 import { createWorkerToolkit, type WorkerToolkit } from "./worker-toolkit.ts";
@@ -676,6 +677,21 @@ try {
       projectTrusted: workerRuntime.projectTrusted,
     }),
   };
+  const recovery =
+    rich &&
+    engineer &&
+    !manager.isPersisted() &&
+    workerRuntime.settings.retry.enabled
+      ? new EngineerRecovery(
+          () =>
+            !!(
+              failure ||
+              pendingAbort ||
+              toolkit?.settled() ||
+              ingress?.frames
+            ),
+        )
+      : undefined;
   if (rich)
     sessionRuntime = await openWorkerSession(
       options,
@@ -691,6 +707,7 @@ try {
           ingress!.release(event);
         }
       },
+      recovery,
     );
   const created = sessionRuntime ?? (await createAgentSession(options));
   session = created.session;
@@ -741,6 +758,7 @@ try {
     captureFailure,
     providerWords,
   );
+  activeModelState.recovery = recovery;
   modelState = activeModelState;
   unsubscribeRetry = activeSession.subscribe((event) => {
     // AgentSession forwards message_end immediately before its synchronous
@@ -831,6 +849,10 @@ try {
         ? undefined
         : Reflect.apply(onResponse, this, args);
     };
+    if (observe && state.recovery && snapshot.signal && !current.isCompacting)
+      return state.recovery.request(snapshot.signal, (signal) =>
+        stream(selected, context, { ...snapshot, signal }),
+      );
     return stream(selected, context, snapshot);
   };
   // Public awaited core subscription, not synchronous AgentSession forwarding.
@@ -1085,7 +1107,12 @@ try {
   for (;;) {
     stage = "assistant-final";
     if (!failure && terminalStopReason === "error")
-      refuse("assistant-final", "model-request-failed");
+      refuse(
+        "assistant-final",
+        recovery?.generationStopped
+          ? "model-generation-stopped"
+          : "model-request-failed",
+      );
     if (
       failure ||
       pendingAbort ||
