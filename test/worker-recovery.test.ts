@@ -163,3 +163,43 @@ it.each(["done", "cancel", "error", "local"] as const)(
     } else expect(result).toBe(message);
   },
 );
+
+it("clears active child state and avoids unhandled rejection when a stream fails without awaiting result()", async () => {
+  const recovery = new EngineerRecovery(() => false);
+  const parent = new AbortController();
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  try {
+    let signal: AbortSignal | undefined;
+    let rejectResult!: (error: Error) => void;
+    const resultPromise = new Promise<AssistantMessage>((_resolve, reject) => {
+      rejectResult = reject;
+    });
+    const inner = {
+      async *[Symbol.asyncIterator]() {
+        yield* [];
+        rejectResult(new Error("broken result"));
+        throw new Error("broken stream");
+      },
+      result: () => resultPromise,
+    } as unknown as ReturnType<typeof createAssistantMessageEventStream>;
+    const stream = await recovery.request(parent.signal, (s) => {
+      signal = s;
+      return inner;
+    });
+    await expect(
+      (async () => {
+        for await (const _ of stream) {
+          /* throws before yielding */
+        }
+      })(),
+    ).rejects.toThrow("broken stream");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(unhandled).not.toHaveBeenCalled();
+    recovery.interrupt();
+    expect(signal?.aborted).toBe(false);
+    await expect(stream.result()).rejects.toThrow("broken result");
+  } finally {
+    process.off("unhandledRejection", unhandled);
+  }
+});

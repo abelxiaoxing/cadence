@@ -48,23 +48,34 @@ export class EngineerRecovery {
     this.current = child;
     // Do not synthesize an early terminal event on abort. A queued success,
     // an actual provider failure and a parent cancellation all take precedence.
-    const final = inner.result().then((message) => {
+    const clear = () => {
       if (this.current === child) this.current = undefined;
-      if (
-        message.stopReason !== "aborted" ||
-        !child.signal.aborted ||
-        parent.aborted ||
-        this.canceled()
-      )
-        return message;
-      const failure: AssistantMessage = {
-        ...message,
-        stopReason: "error",
-        errorMessage: STOPPED,
-      };
-      this.stopped = { message: failure, parent };
-      return failure;
-    });
+    };
+    const final = inner.result().then(
+      (message) => {
+        clear();
+        if (
+          message.stopReason !== "aborted" ||
+          !child.signal.aborted ||
+          parent.aborted ||
+          this.canceled()
+        )
+          return message;
+        const failure: AssistantMessage = {
+          ...message,
+          stopReason: "error",
+          errorMessage: STOPPED,
+        };
+        this.stopped = { message: failure, parent };
+        return failure;
+      },
+      (error) => {
+        clear();
+        throw error;
+      },
+    );
+    // A stream that throws while iterating may leave result() unawaited.
+    void final.catch(() => {});
     async function* events(): AsyncGenerator<AssistantMessageEvent> {
       for await (const event of inner) {
         if (event.type === "error" && event.reason === "aborted") {
