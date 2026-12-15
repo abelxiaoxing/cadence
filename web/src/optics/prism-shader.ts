@@ -422,56 +422,70 @@ vec3 evalOpticalStage(vec2 px, float dark, float focusDim, float cadence, float 
   );
 
   float stageEnergy = reveal * (1.0 - focusDim * 0.18) * (1.0 + uHover * 0.08);
+  float nearRamp = smoothstep(0.35, 1.25, rCenter);
+  float curtainWidth = mix(1.95, 1.48, dark);
+  float dispersionScale = 0.94 + 0.22 * cadence;
+  bool fullDark = dark == 1.0;
 
   vec3 spectralSum = vec3(0.0);
   float coreLumSum = 0.0;
   float curtainSum = 0.0;
 
-  for (int i = 0; i < 10; i++) {
-    vec4 b = uBeams[i];
-    float weight = b.z;
-    if (weight < 0.015) continue;
+  // Skip only exact zeros of the original envelope, never faint Gaussian tails.
+  if (nearRamp > 0.0 && stageEnergy > 0.0) {
+    for (int i = 0; i < 10; i++) {
+      vec4 b = uBeams[i];
+      float weight = b.z;
+      if (weight < 0.015) continue;
 
-    vec2 bDir = b.xy;
-    vec2 perp = vec2(-bDir.y, bDir.x);
-    float facetSide = float((i % 3) - 1) * 0.34;
-    vec2 bRel = rel - (bDir * 0.32 + perp * facetSide);
-    float r = length(bRel);
-    vec2 dirN = r > 1e-4 ? bRel / r : bDir;
+      vec2 bDir = b.xy;
+      vec2 perp = vec2(-bDir.y, bDir.x);
+      float facetSide = float((i % 3) - 1) * 0.34;
+      vec2 bRel = rel - (bDir * 0.32 + perp * facetSide);
+      float r = length(bRel);
+      vec2 dirN = r > 1e-4 ? bRel / r : bDir;
 
-    float fwd = dot(dirN, bDir);
-    if (fwd <= -0.18) continue;
+      float fwd = dot(dirN, bDir);
+      if (fwd <= -0.08) continue;
 
-    float fwdMask = smoothstep(-0.08, 0.32, fwd);
-    float nearRamp = smoothstep(0.35, 1.25, rCenter);
-    float farFade = exp(-0.056 * max(r - 0.8, 0.0));
-    float env = weight * fwdMask * nearRamp * farFade;
+      float fwdMask = smoothstep(-0.08, 0.32, fwd);
+      float farFade = exp(-0.056 * max(r - 0.8, 0.0));
+      float env = weight * fwdMask * nearRamp * farFade;
 
-    float crossVal = dirN.x * bDir.y - dirN.y * bDir.x;
-    float ang = atan(crossVal, max(fwd, 1e-4));
+      float crossVal = dirN.x * bDir.y - dirN.y * bDir.x;
+      float ang = atan(crossVal, max(fwd, 1e-4));
 
-    float effSpread = b.w * (0.78 + 0.075 * min(r, 11.0));
-    float dispSign = (i % 2 == 0) ? 1.0 : -1.0;
-    float disp = (0.044 + 0.012 * min(r, 8.0)) * dispSign * (0.85 + 0.32 * weight) * (0.94 + 0.22 * cadence);
+      float effSpread = b.w * (0.78 + 0.075 * min(r, 11.0));
+      float dispSign = (i % 2 == 0) ? 1.0 : -1.0;
+      float disp = (0.044 + 0.012 * min(r, 8.0)) * dispSign * (0.85 + 0.32 * weight) * dispersionScale;
 
-    // Wide architectural volumetric light curtain (tighter on dark so Obsidian stays velvety).
-    float wideCurtain = exp(-sq(ang / (effSpread * mix(1.95, 1.48, dark))));
-    curtainSum += wideCurtain * env;
+      // 5-band real optical prism chromatic dispersion along shaft & ribbon flanks.
+      float mainWidth = effSpread * 0.66;
+      float wingWidth = effSpread * 1.48;
+      float ribWidth = effSpread * 0.19;
+      float ribOffset = dispSign * effSpread * 0.44;
+      float centerWing = 0.0;
+      for (int s = 0; s < 5; s++) {
+        float a = ang - SHIFTS[s] * disp;
+        float bandMain = exp(-sq(a / mainWidth));
+        float wing = exp(-sq(a / wingWidth));
+        centerWing = s == 2 ? wing : centerWing;
+        float bandWing = 0.50 * wing;
+        float bandRib  = 0.32 * exp(-sq((a - ribOffset) / ribWidth));
+        spectralSum += SPECTRA[s] * ((bandMain + bandWing + bandRib) * 0.19 * env);
+      }
 
-    // Layered pure-white optical caustic shafts & silky internal sub-filaments.
-    float shaftMain = exp(-sq(ang / (effSpread * 0.58)));
-    float ribA = 0.42 * exp(-sq((ang - effSpread * 0.46) / (effSpread * 0.20)));
-    float ribB = 0.36 * exp(-sq((ang + effSpread * 0.40) / (effSpread * 0.18)));
-    float ribC = 0.22 * exp(-sq((ang - dispSign * effSpread * 0.88) / (effSpread * 0.22)));
-    coreLumSum += (shaftMain * 0.84 + wideCurtain * 0.34 + ribA + ribB + ribC) * env;
+      // Only at the dark endpoint does the curtain have the exact width
+      // (1.48) and angle (SHIFTS[2] == 0) of the unshifted wing.
+      float wideCurtain = fullDark ? centerWing : exp(-sq(ang / (effSpread * curtainWidth)));
+      curtainSum += wideCurtain * env;
 
-    // 5-band real optical prism chromatic dispersion along shaft & ribbon flanks.
-    for (int s = 0; s < 5; s++) {
-      float a = ang - SHIFTS[s] * disp;
-      float bandMain = exp(-sq(a / (effSpread * 0.66)));
-      float bandWing = 0.50 * exp(-sq(a / (effSpread * 1.48)));
-      float bandRib  = 0.32 * exp(-sq((a - dispSign * effSpread * 0.44) / (effSpread * 0.19)));
-      spectralSum += SPECTRA[s] * ((bandMain + bandWing + bandRib) * 0.19 * env);
+      // Layered pure-white optical caustic shafts & silky internal sub-filaments.
+      float shaftMain = exp(-sq(ang / (effSpread * 0.58)));
+      float ribA = 0.42 * exp(-sq((ang - effSpread * 0.46) / (effSpread * 0.20)));
+      float ribB = 0.36 * exp(-sq((ang + effSpread * 0.40) / (effSpread * 0.18)));
+      float ribC = 0.22 * exp(-sq((ang - dispSign * effSpread * 0.88) / (effSpread * 0.22)));
+      coreLumSum += (shaftMain * 0.84 + wideCurtain * 0.34 + ribA + ribB + ribC) * env;
     }
   }
 
@@ -502,6 +516,10 @@ vec3 evalOpticalStage(vec2 px, float dark, float focusDim, float cadence, float 
   float nearHaloL = exp(-sq(max(rCenter - 1.02, 0.0)) * 2.0) * 0.14 * stageEnergy;
   lightCanvas = mix(lightCanvas, vec3(1.0), nearHaloL);
   lightCanvas = clamp(lightCanvas, 0.0, 1.0);
+
+  // Keep the final mix at the dark endpoint: replacing it with darkCanvas
+  // can change 8-bit rounding when a backend lowers mix to x + (y - x) * t.
+  if (dark == 0.0) return lightCanvas;
 
   // --- DARK MODE (Obsidian Optical · calm, low-glare volumetric beams) ---
   vec3 obsidian = vec3(0.0314, 0.0392, 0.0588); // #080a0f

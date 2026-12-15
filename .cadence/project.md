@@ -17,7 +17,7 @@
 - `src/service/run-environment.ts`, `scripts/`, `test/no-fsync.mjs` -> `.cadence/knowledge/verification-and-builds.md` - verify, temp
 - `test/` -> `.cadence/knowledge/regression-owners.md` - coverage
 - `test/research-tools.test.mjs`, `test/service-autostart.test.ts` -> `.cadence/knowledge/controlled-fixtures.md` - OS fixtures
-- `test/web/` -> `.cadence/knowledge/web-test-fixtures.md` - web fixtures
+- `test/web/`, `web/src/optics/prism-shader.ts` -> `.cadence/knowledge/web-test-fixtures.md` - web fixtures and prism shader replay
 - `provenance/`, `scripts/sync-provenance.mjs`, `.cadence/config.json` -> `.cadence/knowledge/provenance-pins.md` - digests
 - `src/index.ts`, `src/service/`, `package.json`, `agents/` -> `.cadence/knowledge/architecture-packaging.md` - SDK, packaging
 - `src/service/http.ts`, `src/service/auth.ts`, `src/service/auth-form.ts` -> `docs/remote-access.md#Explicit Personal HTTPS Access` - login

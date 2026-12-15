@@ -52,3 +52,15 @@ Anchors: `test/web/chat-interaction-work.test.tsx#body-only live reads`, `test/w
 react-dom's commit and `root.unmount()` need a `window` stub (`location`, `HTMLIFrameElement`), and a `LocaleProvider` needs `document` (`documentElement`, `title`) for the effect that writes `document.title`; `project-route.ts` reads the bare `location` global as well as `window.location`, so one URL stub must sit under both names, carrying the `reload` spy a refused sign-in calls.
 
 Anchors: `test/web/statusbar.test.tsx#commitConnection`, `test/web/entry-recovery.test.tsx`
+
+## Prism shader replay
+
+### Count the beam loop separately from WebGL draw time
+
+Run `node_modules/.bin/vitest run --config web/vitest.config.ts --reporter=verbose --silent=false test/web/prism-` for source counts, not GPU instructions or FPS.
+`replay` runs the shipped GLSL and a frozen reference with JS math; adapt vector syntax in the test, not the reference.
+On six 1/60 s steps (32 × 18 samples, 1280 × 720), dark rotation went from 16,858 to 15,765 `atan` calls and from 337,160 to 299,535 beam Gaussians.
+Keep faint tails in order and the dark mix for rounding parity.
+Compare WebGL pixels immediately after drawing identical frames; time warmed, alternating draws without readback.
+
+Anchors: `web/src/optics/prism-shader.ts#evalOpticalStage`, `web/src/optics/prism-math.ts#projectRefractedBeams`, `test/web/prism-beams.test.tsx#replay`, `test/web/prism-stage.test.tsx`
