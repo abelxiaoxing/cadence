@@ -1,6 +1,7 @@
 /** Owner observations for test-first delivery. No parser for test-framework output. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import {
@@ -196,6 +197,36 @@ export async function freezeDraft(
   return frozenFiles;
 }
 
+/** A missing runner is neither a red baseline nor a repairable product failure. */
+function requireTestCommand(
+  store: WorkflowStore,
+  runner: WorkflowRunner,
+  name: string,
+  step: WorkflowStep,
+  result: RunResult,
+) {
+  if (!settledExit(result) || result.signal || result.exitCode === null) {
+    runner.success(result, step);
+    throw new WorkflowFailure(
+      "unknown",
+      "Test command did not close normally",
+      step.id,
+    );
+  }
+  if ([126, 127, 9009].includes(result.exitCode)) {
+    const detail = diagnosticText(
+      result.output || result.text,
+      1024,
+      store.secrets(),
+    );
+    throw new WorkflowFailure(
+      "failed",
+      `Test command unavailable: ${name} (exit ${result.exitCode})${detail ? `\n${detail}` : ""}`,
+      step.id,
+    );
+  }
+}
+
 /** No user-supplied command, only a bound argv or the approved fast gates. */
 export async function observeRed(
   store: WorkflowStore,
@@ -241,18 +272,7 @@ export async function observeRed(
       argv,
     );
     steps.push(step);
-    if (!settledExit(result) || result.signal || result.exitCode === null) {
-      runner.success(result, step);
-      throw new WorkflowFailure(
-        "unknown",
-        "Baseline did not close normally",
-        step.id,
-      );
-    }
-    if ([126, 127, 9009].includes(result.exitCode))
-      throw new Error(
-        `Test command unavailable: ${command.name} (exit ${result.exitCode})`,
-      );
+    requireTestCommand(store, runner, command.name, step, result);
     if (result.outcome === "failed" && result.exitCode !== 0) {
       red.push(
         diagnosticText(
@@ -322,7 +342,7 @@ export async function greenTests(
       },
       argv,
     );
-    if (!settledExit(result) || result.signal) runner.success(result, step);
+    requireTestCommand(store, runner, file, step, result);
     if (result.outcome !== "completed" || result.exitCode !== 0)
       throw new AttemptFailure(`Frozen test failed: ${file}`, [step.id]);
     steps.push(step);

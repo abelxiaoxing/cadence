@@ -207,6 +207,59 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.each(
+  [126, 127, 9009].flatMap((code) =>
+    [true, false].map((atBaseline) => ({ code, atBaseline })),
+  ),
+)(
+  "an unavailable test command ($code, baseline: $atBaseline) stops without repair or false red",
+  async ({ code, atBaseline }) => {
+    const f = fixture();
+    let checks = 0;
+    f.runner.run = async () => {
+      const red = ++checks === 1 && !atBaseline;
+      return {
+        outcome: "failed",
+        closed: true,
+        exitCode: red ? 1 : code,
+        signal: null,
+        text: "",
+        output: red
+          ? "AssertionError: No test files found"
+          : "no match in test.config token=private-value",
+        durationMs: 1,
+        truncated: false,
+      };
+    };
+    const run = f.launch(async (send) => {
+      f.put("test_api.py", "assert value == 2");
+      const next = await send("baseline");
+      if (atBaseline) expect(next).toBeNull();
+      else {
+        expect(next).toMatchObject({
+          prompt: expect.stringContaining("Baseline frozen"),
+        });
+        f.put("value", "2");
+        expect(await send("completed")).toBeNull();
+      }
+    });
+    await expect(run).rejects.toThrow(
+      `Test command unavailable: test_api.py (exit ${code})`,
+    );
+    await expect(run).rejects.toThrow(
+      "no match in test.config token=[redacted]",
+    );
+    expect(checks).toBe(atBaseline ? 1 : 2);
+    expect(f.live.run.steps.filter((s) => s.expectedRed)).toHaveLength(
+      atBaseline ? 0 : 1,
+    );
+    expect(
+      f.live.run.steps.filter((s) => s.kind === "implementation"),
+    ).toHaveLength(1);
+    expect(f.live.run.verification).toBeUndefined();
+  },
+);
+
 it("refuses an unchanged retry without rerunning the failed check or launching unlimited workers", async () => {
   const f = fixture();
   f.proposal.plan.acceptanceKind = "command";

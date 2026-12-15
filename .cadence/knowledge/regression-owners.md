@@ -60,9 +60,10 @@ Anchors: `test/web/statusbar.test.tsx`, `test/web/entry-recovery.test.tsx`, `tes
 ### Web suites run only through web/vitest.config.ts, which declares no tags
 
 The root config includes `test/**/*.test.{ts,mjs}` only, so `vitest run test/web/<file>.tsx` finds no test file; the Web config lists no `slow` tag, so adding `--tags-filter` there is rejected.
-Run one file with `bun run test:web <file>` or `node_modules/.bin/vitest run --config web/vitest.config.ts <file>`.
+For an exact file use `node scripts/test-file.mjs <file>`: the launcher initializes one Vitest configuration, looks up its absolute module ID rather than a substring filter and runs just that specification.
+A failed import can be red even before any case executes; no matching file or an entirely skipped module cannot supply a witness.
 
-Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.json#test:web`
+Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.json#test:web`, `scripts/test-file.mjs`, `test/test-file.test.mjs`
 
 ### Web copy tests pin the Chinese value as often as the English key
 

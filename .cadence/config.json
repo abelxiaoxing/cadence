@@ -1,5 +1,11 @@
 {
-  "testFile": ["node_modules/.bin/vitest", "run", "{file}"],
+  "testFile": ["node", "scripts/test-file.mjs", "{file}"],
+  "runnerInputs": [
+    "web/vitest.config.ts",
+    "test/cleanup-temp.ts",
+    "test/no-fsync.mjs",
+    "node_modules/vitest/dist/node.js"
+  ],
   "checks": [
     { "name": "verify", "command": "bun run verify", "tier": "heavy" }
   ],

@@ -17,6 +17,7 @@ import {
   runnerInputs,
   testArguments,
 } from "../src/service/workflow-acceptance.ts";
+import { projectConfig } from "../src/service/workflow-derived.ts";
 import {
   assertAcceptanceSteps,
   freezeDraft,
@@ -46,6 +47,21 @@ it("keeps DAG internals and the test runner out of model input; historical snaps
   expect(isArchivedPlan(archived)).toBe(true);
   expect(() => decodeWorkflowPlan(archived)).toThrow();
 });
+it("binds the same per-file entry, both Vitest configs and setup for this repository", () => {
+  const root = process.cwd();
+  const project = projectConfig(root);
+  expect(project.testFile).toEqual(["node", "scripts/test-file.mjs", "{file}"]);
+  const inputs = runnerInputs(root, "", { ...plan(), ...project });
+  expect(Object.keys(inputs.files)).toEqual(
+    expect.arrayContaining([
+      "scripts/test-file.mjs",
+      "vitest.config.ts",
+      "web/vitest.config.ts",
+      "test/cleanup-temp.ts",
+    ]),
+  );
+});
+
 it("pins declared inputs including absent files, not unrelated project manifests", () => {
   const cwd = mkdtempSync(join(tmpdir(), "manifest-"));
   const p = { ...plan(), runnerInputs: ["test.setup.ini"] };

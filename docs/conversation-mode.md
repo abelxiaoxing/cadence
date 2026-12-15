@@ -264,6 +264,9 @@ Use a fixed executable and separate arguments, not a shell string.
 `{file}` and `{dir}` are relative to the project execution directory; `{stem}` is the filename without its last extension.
 The service displays this template before approval and never discovers a different command during revalidation.
 Each reported test file must first fail and later pass with the same command.
+If your repository uses multiple test configurations, use a project-owned entry such as `["node", "scripts/test-file.mjs", "{file}"]` and list any indirectly loaded configuration in `runnerInputs`.
+Have the entry select the exact file and exit 126 with a diagnostic if it cannot run that file.
+For per-file tests, exits 126, 127 and 9009 stop the workflow as an unavailable command, not an expected failure or a request to repair the product.
 Without a template Cadence needs approved fast checks: at least one must fail before implementation and all must pass afterward.
 Choose commands that actually exercise the requested behavior and work in a fresh worktree.
 This witnesses command results and fixed file bytes, not individual assertions: Cadence does not interpret framework reports.

@@ -21,6 +21,7 @@ Check newly added lines for focus and skip markers, including extensions to exis
 Observe red without committing, then keep SHA-256 identities through implementation, replay and landing.
 Use the approved fast checks when there is no per-file command; the final gate must include them.
 This is a process witness, not a framework parser or proof of individual assertion semantics.
+`requireTestCommand` stops on runner unavailability before marking red or requesting repair.
 Expected red never changes the native failure status.
 Historical named-case receipts retain their original meaning.
 
