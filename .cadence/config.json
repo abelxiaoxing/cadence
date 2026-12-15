@@ -3,8 +3,7 @@
   "runnerInputs": [
     "web/vitest.config.ts",
     "test/cleanup-temp.ts",
-    "test/no-fsync.mjs",
-    "node_modules/vitest/dist/node.js"
+    "test/no-fsync.mjs"
   ],
   "checks": [
     { "name": "verify", "command": "bun run verify", "tier": "heavy" }

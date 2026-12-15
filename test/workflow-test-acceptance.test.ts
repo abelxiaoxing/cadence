@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import type { WorkflowStep } from "../src/service/contracts/workflow.ts";
 import {
@@ -51,6 +58,11 @@ it("binds the same per-file entry, both Vitest configs and setup for this reposi
   const root = process.cwd();
   const project = projectConfig(root);
   expect(project.testFile).toEqual(["node", "scripts/test-file.mjs", "{file}"]);
+  expect(project.runnerInputs).toEqual([
+    "web/vitest.config.ts",
+    "test/cleanup-temp.ts",
+    "test/no-fsync.mjs",
+  ]);
   const inputs = runnerInputs(root, "", { ...plan(), ...project });
   expect(Object.keys(inputs.files)).toEqual(
     expect.arrayContaining([
@@ -60,6 +72,57 @@ it("binds the same per-file entry, both Vitest configs and setup for this reposi
       "test/cleanup-temp.ts",
     ]),
   );
+  expect(inputs.protected).not.toContain("node_modules/vitest/dist/node.js");
+});
+
+it("this repository's own test command stays valid in an isolated worktree whose node_modules is a managed link", () => {
+  // Isolated delivery links node_modules to a private copy outside the tree.
+  // The real project configuration must not depend on a real directory there.
+  const root = process.cwd();
+  const home = mkdtempSync(join(tmpdir(), "linked-runner-"));
+  const worktree = join(home, "worktree"),
+    dependencies = join(home, "dependencies");
+  mkdirSync(worktree);
+  mkdirSync(join(dependencies, "vitest", "dist"), { recursive: true });
+  for (const path of [
+    ".cadence/config.json",
+    "scripts/test-file.mjs",
+    "vitest.config.ts",
+    "web/vitest.config.ts",
+    "test/cleanup-temp.ts",
+    "test/no-fsync.mjs",
+  ]) {
+    mkdirSync(dirname(join(worktree, path)), { recursive: true });
+    writeFileSync(join(worktree, path), readFileSync(join(root, path)));
+  }
+  writeFileSync(
+    join(dependencies, "vitest", "dist", "node.js"),
+    "// installed\n",
+  );
+  symlinkSync(dependencies, join(worktree, "node_modules"), "dir");
+  const project = projectConfig(worktree);
+  const plan_ = { ...plan(), ...project };
+  // The owner confirms the link it provisioned; a pin then names its bytes.
+  const inputs = runnerInputs(worktree, "", plan_, ["node_modules"]);
+  expect(Object.keys(inputs.files)).toEqual(
+    expect.arrayContaining([
+      "scripts/test-file.mjs",
+      "vitest.config.ts",
+      "web/vitest.config.ts",
+      "test/cleanup-temp.ts",
+    ]),
+  );
+  expect(
+    Object.keys(inputs.files).filter((p) => p.startsWith("node_modules/")),
+  ).toEqual(
+    project.runnerInputs?.filter((p) => p.startsWith("node_modules/")) ?? [],
+  );
+  // An installed entry behind a link is refused without that confirmation.
+  for (const path of project.runnerInputs ?? [])
+    if (path.startsWith("node_modules/"))
+      expect(() => runnerInputs(worktree, "", plan_)).toThrow(
+        "Invalid installed runner entry: " + path,
+      );
 });
 
 it("pins declared inputs including absent files, not unrelated project manifests", () => {

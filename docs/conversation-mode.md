@@ -266,6 +266,7 @@ The service displays this template before approval and never discovers a differe
 Each reported test file must first fail and later pass with the same command.
 If your repository uses multiple test configurations, use a project-owned entry such as `["node", "scripts/test-file.mjs", "{file}"]` and list any indirectly loaded configuration in `runnerInputs`.
 Have the entry select the exact file and exit 126 with a diagnostic if it cannot run that file.
+List repository files it loads in `runnerInputs`; installed entries under a linked `node_modules` are accepted only through the owner's confirmed link.
 For per-file tests, exits 126, 127 and 9009 stop the workflow as an unavailable command, not an expected failure or a request to repair the product.
 Without a template Cadence needs approved fast checks: at least one must fail before implementation and all must pass afterward.
 Choose commands that actually exercise the requested behavior and work in a fresh worktree.

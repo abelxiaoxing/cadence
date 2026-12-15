@@ -8,9 +8,9 @@ Project `testFile` is an argv array, not model input or a shell command.
 Resolve it on publication only; replace `{file}`, `{dir}` and `{stem}` relative to the executing project directory without splitting arguments.
 Pin local entries, referenced package scripts and runner configuration before the Engineer starts.
 `runnerInputs` binds additional project-declared checkout paths including absence; do not infer whole mixed-purpose manifests from their names.
+An installed entry needs a real dependency directory or the owner's confirmed link.
 Validate effective commands after project binding and at admission: each behavior needs a template or fast check, each preserve needs an explicit precondition.
 Never promote final gates to preconditions.
-Use only confirmed links for private dependency copies and refuse paths that escape their roots.
 
 Anchors: `src/service/contracts/workflow.ts#decodeTestFile`, `src/service/workflows/queries.ts#publishProposal`, `src/service/workflow-acceptance.ts#runnerInputs`, `test/workflow-planning.test.ts`
 
