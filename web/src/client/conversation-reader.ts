@@ -417,7 +417,13 @@ export class ConversationReader {
     if (reset) this.forget();
     this.leaf = head.leaf;
     this.branches = head.branches;
-    this.runs = head.runs;
+    // Run discovery drives the workflow watch and the shell's agent dock.
+    // A fresh head during streaming need not invalidate either projection.
+    if (
+      head.runs.length !== this.runs.length ||
+      head.runs.some((id, index) => id !== this.runs[index])
+    )
+      this.runs = head.runs;
     this.attempt = head.attempt;
     this.pending = head.pending ?? [];
     this.undelivered = head.undelivered ?? [];

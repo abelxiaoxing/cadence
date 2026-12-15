@@ -199,10 +199,12 @@ export function useChatReaders({
 
   // The address names the branch shown (`rememberBranch` keeps it current),
   // so a remount or a refresh opens on it again.
-  const [entryLeaf] = useState(() =>
-    typeof window !== "undefined" && chatFromLocation() === id
-      ? activityRoute(window.location.hash, id).leaf
-      : initialLeaf,
+  const entryLeaf = useMemo(
+    () =>
+      typeof window !== "undefined" && chatFromLocation() === id
+        ? activityRoute(window.location.hash, id).leaf
+        : initialLeaf,
+    [id, initialLeaf],
   );
   const conversation = useConversation(
     reader,
@@ -293,6 +295,7 @@ export function useChatReaders({
   return {
     replacedHeads,
     reader,
+    readSelected,
     setIdlePoll,
     contextRead,
     context,
@@ -514,9 +517,23 @@ export function useChatPresence({
   const onActivityRef = useRef(onActivity);
   onActivityRef.current = onActivity;
   const summaryTitle = summary?.title;
+  // The branch may have changed in place since the workspace was mounted.
+  // Report its actual selection, not a moving tip or the initial URL alone.
+  const selectedLeaf = conversation.pinned ? conversation.leaf : null;
+  const current =
+    available &&
+    summary?.id === id &&
+    summary.status !== "unknown" &&
+    !headError &&
+    !contextError &&
+    !workflowError &&
+    !runsError
+      ? readers.readSelected
+      : undefined;
   useLayoutEffect(() => {
     onActivityRef.current?.({
       id,
+      ...(current ? { selection: { leaf: selectedLeaf, current } } : {}),
       ...(summaryTitle ? { title: summaryTitle } : {}),
       turns: conversation.count,
       replyClock,
@@ -529,6 +546,8 @@ export function useChatPresence({
   }, [
     id,
     summaryTitle,
+    selectedLeaf,
+    current,
     conversation.count,
     replyClock,
     replyReading,

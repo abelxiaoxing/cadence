@@ -74,6 +74,8 @@ export function observedReplyClock(
 /** What the open conversation tells the statusbar: observations only. */
 export interface ConversationActivity {
   id: string;
+  /** A healthy displayed target; null leaf follows latest, not a pinned tip. */
+  selection?: { leaf: string | null; current(): boolean };
   /** Observed conversation title, when recorded. */
   title?: string;
   /** Turns on the branch shown. */

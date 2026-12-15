@@ -144,8 +144,30 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       setFocusRequest((count) => count + 1);
       return;
     }
-    setActivityHash("");
     const id = selected ?? crypto.randomUUID();
+    const route = activityRoute(location.hash, id);
+    // Reopening the visible, healthy history row is only a drawer action.
+    // Keep the exact reader ticket (including project and access), draft,
+    // scroll and in-flight reads. Activity and agent views still navigate.
+    if (
+      selected &&
+      id === chatId &&
+      !taskId &&
+      !scope &&
+      !agent &&
+      !detached &&
+      !activitySelection.selected &&
+      !route.selected &&
+      chatFromLocation() === id &&
+      reported?.id === id &&
+      reported.selection?.leaf === route.leaf &&
+      reported.selection.current()
+    ) {
+      closeDrawer();
+      return;
+    }
+    const hash = branchHash(`#chat=${id}`, id === chatId ? route.leaf : null);
+    setActivityHash(hash);
     setFreshChatId(selected ? null : id);
     if (!selected) {
       setNewConversationCwd(nextCwd);
@@ -171,12 +193,10 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
         : current,
     );
     closeDrawer();
-    // Selecting the conversation already open keeps the branch it shows.
-    const leaf = id === chatId ? activityRoute(location.hash, id).leaf : null;
     history.replaceState(
       { cadenceCwd: nextCwd, cadenceConversationId: id },
       "",
-      `${location.pathname}${location.search}${branchHash(`#chat=${id}`, leaf)}`,
+      `${location.pathname}${location.search}${hash}`,
     );
   };
 

@@ -388,13 +388,14 @@ export function useChatBranching({
         : undefined,
     [anchored, turns],
   );
-  const activeQuestion = useMemo(
-    () =>
-      activeTurn === null
-        ? questions.length - 1
-        : questions.findIndex((question) => question.id === activeTurn),
-    [activeTurn, questions],
+  const questionPositions = useMemo(
+    () => new Map(questions.map(({ id }, index) => [id, index])),
+    [questions],
   );
+  const activeQuestion =
+    activeTurn === null
+      ? questions.length - 1
+      : (questionPositions.get(activeTurn) ?? -1);
 
   return {
     expandedTraces,

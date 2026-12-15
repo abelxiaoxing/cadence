@@ -46,19 +46,95 @@ export function observeQuestionTrack(
   return () => observer.disconnect();
 }
 
-export const QuestionRail = memo(function QuestionRail({
-  questions,
-  active,
-  reading,
-  onJump,
-}: {
+interface RailProps {
   questions: readonly RailQuestion[];
   /** The question the transcript is at, -1 when none. */
   active: number;
   /** The question whose turn is being read for a jump. */
   reading: string | null;
   onJump(id: string): void;
-}) {
+}
+
+// A pointer's click must not leave the rail open behind it; the keyboard
+// (a click with no pointer detail) keeps its place.
+function jump(
+  event: MouseEvent<HTMLButtonElement>,
+  id: string,
+  onJump: RailProps["onJump"],
+) {
+  if (event.detail > 0) event.currentTarget.blur();
+  onJump(id);
+}
+
+function QuestionList({ questions, active, reading, onJump }: RailProps) {
+  const list = useRef<HTMLDivElement>(null);
+  // Seed the static markup for server rendering. Once mounted, only the
+  // markers move; neither scrolling nor a pending jump rebuilds the list.
+  const [initial] = useState(() => ({
+    active,
+    busy: reading === null ? -1 : questions.findIndex((q) => q.id === reading),
+  }));
+  const content = useMemo(
+    () => (
+      <div className="qn-list" ref={list}>
+        {questions.map((question, index) => (
+          <button
+            type="button"
+            key={question.id}
+            className={`qn-list-item${index === initial.active ? " active" : ""}`}
+            aria-label={`${index + 1}. ${question.text}`}
+            aria-current={index === initial.active ? "true" : undefined}
+            aria-busy={index === initial.busy || undefined}
+            data-question={index}
+            tabIndex={-1}
+            onClick={(event) => jump(event, question.id, onJump)}
+          >
+            <span className="qn-list-idx">{index + 1}</span>
+            <span className="qn-list-text">{question.text || "…"}</span>
+          </button>
+        ))}
+      </div>
+    ),
+    [questions, onJump, initial],
+  );
+  useLayoutEffect(() => {
+    // A prepend or replacement can put a new button at a seeded index.
+    if (questions[initial.active]) {
+      const seed = list.current?.children[initial.active];
+      seed?.classList.remove("active");
+      seed?.removeAttribute("aria-current");
+    }
+    if (questions[initial.busy])
+      list.current?.children[initial.busy]?.removeAttribute("aria-busy");
+  }, [initial, questions]);
+  useLayoutEffect(() => {
+    if (!questions[active]) return;
+    const button = list.current?.children[active];
+    if (!button) return;
+    button.classList.add("active");
+    button.setAttribute("aria-current", "true");
+    return () => {
+      button.classList.remove("active");
+      button.removeAttribute("aria-current");
+    };
+  }, [active, questions]);
+  useLayoutEffect(() => {
+    if (!reading) return;
+    const index = questions.findIndex((q) => q.id === reading);
+    const button = list.current?.children[index];
+    if (!button) return;
+    button.setAttribute("aria-busy", "true");
+    return () => button.removeAttribute("aria-busy");
+  }, [reading, questions]);
+  return content;
+}
+
+export const QuestionRail = memo(function QuestionRail({
+  questions,
+  active,
+  reading,
+  onJump,
+}: RailProps) {
   const { t } = useT();
   const rail = useRef<HTMLElement>(null);
   const [height, setHeight] = useState(0);
@@ -128,12 +204,6 @@ export const QuestionRail = memo(function QuestionRail({
     rail.current
       ?.querySelector(".qn-list-item.active")
       ?.scrollIntoView({ block: "nearest" });
-  // A pointer's click must not leave the rail open behind it; the keyboard
-  // (a click with no pointer detail) keeps its place.
-  const jump = (event: MouseEvent<HTMLButtonElement>, id: string) => {
-    if (event.detail > 0) event.currentTarget.blur();
-    onJump(id);
-  };
   const label = (index: number) => `${index + 1}. ${questions[index].text}`;
   return (
     <nav
@@ -160,31 +230,19 @@ export const QuestionRail = memo(function QuestionRail({
             aria-busy={reading === question.id || undefined}
             data-question={index}
             tabIndex={index === tabbable ? 0 : -1}
-            onClick={(event) => jump(event, question.id)}
+            onClick={(event) => jump(event, question.id, onJump)}
           >
             <span className="qn-bar-text">{label(index)}</span>
           </button>
         );
       })}
       {many && (
-        <div className="qn-list">
-          {questions.map((question, index) => (
-            <button
-              type="button"
-              key={question.id}
-              className={`qn-list-item${index === active ? " active" : ""}`}
-              aria-label={label(index)}
-              aria-current={index === active ? "true" : undefined}
-              aria-busy={reading === question.id || undefined}
-              data-question={index}
-              tabIndex={-1}
-              onClick={(event) => jump(event, question.id)}
-            >
-              <span className="qn-list-idx">{index + 1}</span>
-              <span className="qn-list-text">{question.text || "…"}</span>
-            </button>
-          ))}
-        </div>
+        <QuestionList
+          questions={questions}
+          active={active}
+          reading={reading}
+          onJump={onJump}
+        />
       )}
     </nav>
   );

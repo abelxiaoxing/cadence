@@ -24,12 +24,12 @@ const sameCursor = (a?: ChatCursor | null, b?: ChatCursor | null) =>
  * Send lifts a session up to it and leaves its last one behind, between the
  * first page and the page appended behind the first page's old end. The
  * session left behind shows nowhere unless the pages behind are read again. */
-function movedOn(older: Loaded[], head?: Page): number {
+function movedOn(older: Loaded[], firstCursor?: ChatCursor): number {
   return older.findIndex(
     (loaded, index) =>
       !sameCursor(
         loaded.after,
-        index ? older[index - 1].page.next : head?.next,
+        index ? older[index - 1].page.next : firstCursor,
       ),
   );
 }
@@ -62,9 +62,25 @@ export function useConversationHistory(
   );
   const head: Page | undefined =
     first.value?.kind === "conversations" ? first.value : undefined;
+  // A title change is not a new paging boundary, even when every object in
+  // the poll was decoded afresh. Only the two cursor fields drive the walk.
+  const id = head?.next?.id;
+  const updatedAt = head?.next?.updatedAt;
+  const [list, setList] = useState({ client, enabled, archived });
   const [older, setOlder] = useState<Loaded[]>([]);
   const [walk, setWalk] = useState<Walk | null>(null);
   const [olderError, setOlderError] = useState<string>();
+  // Never combine a new first page with another list's rows or failure.
+  if (
+    list.client !== client ||
+    list.enabled !== enabled ||
+    list.archived !== archived
+  ) {
+    setList({ client, enabled, archived });
+    setOlder([]);
+    setWalk(null);
+    setOlderError(undefined);
+  }
   const reading = useRef<AbortController | undefined>(undefined);
   const firstRefresh = first.refresh;
   const latest = useRef({
@@ -84,22 +100,24 @@ export function useConversationHistory(
     firstRefresh,
   };
   useEffect(() => {
-    if (!enabled) {
-      // Nothing appended outlives a scope that is read again from its first page.
-      setOlder((pages) => (pages.length ? [] : pages));
-      setWalk((active) => (active ? null : active));
-      setOlderError(undefined);
-      return;
-    }
+    if (!enabled || olderError || first.loading) return;
+    const cursor =
+      id !== undefined && updatedAt !== undefined
+        ? { id, updatedAt }
+        : undefined;
     if (!walk) {
-      const at = movedOn(older, head);
+      const at = movedOn(older, cursor);
       if (at >= 0) setWalk({ index: at, until: older.length });
       return;
     }
-    // The first page anchors every page behind it: its own read lands first.
-    if (walk.index === 0 && first.loading) return;
     const index = walk.index;
-    const after = index ? older[index - 1]?.page.next : head?.next;
+    // Only the polling head can move under an active walk. Fix its prefix
+    // first, without losing an append still owed at the end.
+    if (index && !sameCursor(older[0]?.after, cursor)) {
+      setWalk({ index: 0, until: walk.until });
+      return;
+    }
+    const after = index ? older[index - 1]?.page.next : cursor;
     if (!after) {
       // The page before is the last one now; what followed it is gone.
       setOlder((pages) =>
@@ -117,7 +135,14 @@ export function useConversationHistory(
       ...(archived ? { archived: true } : {}),
     };
     void client.workbenchRead(request, abort.signal).then((reply) => {
-      if (abort.signal.aborted) return;
+      // Fence a replacement even before the previous effect's cleanup.
+      if (
+        abort.signal.aborted ||
+        latest.current.walk !== walk ||
+        !sameCursor(latest.current.head?.next, cursor)
+      )
+        return;
+      reading.current = undefined;
       const page =
         reply.kind === "ok" && reply.value.kind === "conversations"
           ? reply.value
@@ -140,8 +165,20 @@ export function useConversationHistory(
         index + 1 < walk.until ? { index: index + 1, until: walk.until } : null,
       );
     });
-    return () => abort.abort();
-  }, [client, enabled, archived, head, older, walk, first.loading]);
+    return () => {
+      if (reading.current === abort) abort.abort();
+    };
+  }, [
+    client,
+    enabled,
+    archived,
+    id,
+    updatedAt,
+    older,
+    walk,
+    olderError,
+    first.loading,
+  ]);
   const loadMore = useCallback(() => {
     const { enabled, head, older, walk, olderError } = latest.current;
     const next = (older.at(-1)?.page ?? head)?.next;

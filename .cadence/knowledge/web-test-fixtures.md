@@ -27,6 +27,26 @@ These tests measure work and behavior, not browser latency or frame rate.
 
 Anchors: `test/web/chat-interaction-work.test.tsx#workspace`, `test/web/chat-interaction-work.test.tsx#projections`, `web/src/components/workspace/ChatComposer.tsx#onKeyDown`
 
+### Reproducing the interaction work comparison
+
+Run `node_modules/.bin/vitest run --config web/vitest.config.ts --reporter=verbose --silent=false test/web/chat-interaction-work.test.tsx test/web/stale-banner.test.tsx test/web/conversation-history.test.tsx` for the counters.
+Compare identical tests before and after; JSX counts construction, not DOM mutations.
+For 20 edits, scrollHeight reads/height writes fell from 20/40 to 0/0 at fixed height and 20/0 at the automatic minimum.
+Recounts of a folded 100,000-character body fell from 40 to 0.
+Ten crossings of 330 questions rebuilt 0 lists and 0 buttons instead of 10 and 3,300.
+
+Anchors: `test/web/chat-interaction-work.test.tsx#workspace`, `test/web/chat-interaction-work.test.tsx#projections`
+
+### Stream and navigation counters
+
+Five body updates with real readers, sidebar and files panel (with or without a workflow) took agent reports/history groupings/file row JSX from 5/5/15 to 0/0/0.
+Without advancing polls, three repeated history clicks (latest or pinned) took head reads/turn reads/content gaps from 3/3/3 to 0/0/0.
+A duplicate click during refresh took head reads/cancellations from 2/1 to 1/0.
+Across three title changes a slow append took older reads/cancellations from 4/3 to 1/0.
+After a cursor move and persistent failure, older requests fell from 4 to 1 while all three head polls remained.
+
+Anchors: `test/web/chat-interaction-work.test.tsx#body-only live reads`, `test/web/stale-banner.test.tsx#openedChat`, `test/web/conversation-history.test.tsx#history`
+
 ### A headless Web test stubs `window` and `document`, with one URL under both `location` names
 
 react-dom's commit and `root.unmount()` need a `window` stub (`location`, `HTMLIFrameElement`), and a `LocaleProvider` needs `document` (`documentElement`, `title`) for the effect that writes `document.title`; `project-route.ts` reads the bare `location` global as well as `window.location`, so one URL stub must sit under both names, carrying the `reload` spy a refused sign-in calls.

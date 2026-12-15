@@ -1,3 +1,5 @@
+import { messageCharacters } from "../../../src/worker-public.ts";
+
 /** Positional display spans, never a substitution language. A typed or
  * restored circled number is literal. Only full text reaches draft storage,
  * history, command detection and Send. */
@@ -5,13 +7,19 @@ export interface Paste {
   at: number;
   label: string;
   body: string;
+  characters: number;
 }
 export interface PasteDraft {
   value: string;
   full: string;
   pastes: Paste[];
 }
-export const FOLD_AFTER = 1000;
+const FOLD_AFTER = 1000;
+
+/** Moving a marker copies its count. Only replacing its body recounts it. */
+export function pasteBody(body: string) {
+  return { body, characters: messageCharacters(body) };
+}
 
 export function expandRange(
   value: string,
@@ -40,6 +48,8 @@ export function foldPaste(
   end: number,
   body: string,
 ): PasteDraft | undefined {
+  const paste = pasteBody(body);
+  if (paste.characters <= FOLD_AFTER) return;
   const kept = pastes.filter((p) => p.at < start || p.at >= end);
   const label = [...labels].find(
     (mark) => !kept.some((p) => p.label === mark) && !value.includes(mark),
@@ -49,7 +59,7 @@ export function foldPaste(
   const spans = kept.map((p) =>
     p.at < start ? p : { ...p, at: p.at + start + 1 - end },
   );
-  spans.push({ at: start, label, body });
+  spans.push({ at: start, label, ...paste });
   spans.sort((a, b) => a.at - b.at);
   return { value: next, pastes: spans, full: expandRange(next, spans) };
 }

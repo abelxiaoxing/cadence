@@ -32,7 +32,6 @@ import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
-import { messageCharacters } from "../../../../src/worker-public.ts";
 import { useWorkbench } from "../../client/use-workbench";
 import {
   applyMention,
@@ -45,9 +44,9 @@ import { caretVisualLineFlags } from "../../composer/caret-visual-line";
 import {
   editPastes,
   expandRange,
-  FOLD_AFTER,
   foldPaste,
   type PasteDraft,
+  pasteBody,
 } from "../../composer/pasted-text";
 import {
   HISTORY_IDLE,
@@ -228,15 +227,26 @@ export function ChatComposer({
     const cap = compact
       ? composerMobileHeightCap(viewportHeight())
       : heightCap();
-    ta.style.height = "auto";
-    const natural = ta.scrollHeight;
-    const next =
-      !compact && manual !== null
-        ? Math.min(manual, cap)
-        : Math.min(Math.max(natural, minHeight), cap);
-    ta.style.height = `${next}px`;
-    ta.style.overflowY = natural > next ? "auto" : "hidden";
-    setHeight(next);
+    const { style } = ta;
+    let next: number;
+    let overflow = "auto";
+    if (!compact && manual !== null) {
+      // Native overflow shows a scrollbar only when the fixed box needs it.
+      next = Math.min(manual, cap);
+    } else {
+      // scrollHeight includes the box itself. At the floor that is exactly
+      // what we want; only a taller box can mask a shrink after a deletion.
+      if (style.height && style.height !== `${minHeight}px`)
+        style.height = "auto";
+      const natural = ta.scrollHeight;
+      next = Math.min(Math.max(natural, minHeight), cap);
+      if (natural <= next) overflow = "hidden";
+    }
+    if (style.height !== `${next}px`) {
+      style.height = `${next}px`;
+      setHeight(next);
+    }
+    if (style.overflowY !== overflow) style.overflowY = overflow;
   }, [value, manual, frame, inputRef]);
   const resized = useRef(onResized);
   resized.current = onResized;
@@ -529,7 +539,7 @@ export function ChatComposer({
           {folded.pastes.map((p) => {
             const label = t("Pasted text {index} · {count} characters", {
               index: p.label,
-              count: messageCharacters(p.body),
+              count: p.characters,
             });
             return (
               <div key={p.label}>
@@ -572,10 +582,9 @@ export function ChatComposer({
                     rows={6}
                     value={p.body}
                     onInput={(event) => {
+                      const body = event.currentTarget.value;
                       const pastes = folded.pastes.map((item) =>
-                        item === p
-                          ? { ...item, body: event.currentTarget.value }
-                          : item,
+                        item === p ? { ...item, ...pasteBody(body) } : item,
                       );
                       commit({
                         value,
@@ -738,7 +747,7 @@ export function ChatComposer({
           const body = event.clipboardData
             .getData?.("text/plain")
             ?.replace(/\r\n?/g, "\n");
-          if (!body || messageCharacters(body) <= FOLD_AFTER) return;
+          if (!body) return;
           const { selectionStart: start, selectionEnd: end } =
             event.currentTarget;
           const next = foldPaste(value, folded?.pastes ?? [], start, end, body);

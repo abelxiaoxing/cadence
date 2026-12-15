@@ -1,14 +1,24 @@
 // Real React reconciliation, controlled observation inputs and a small host
 // like current-plan-entry.test.tsx. No browser timing or native editing claims.
-import { act, isValidElement } from "react";
+import { act, isValidElement, useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatTreeNode } from "../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
-import type { LoadedTurn } from "../../web/src/client/conversation-reader";
-import type { useConversation } from "../../web/src/client/use-conversation";
+import * as messages from "../../src/worker-public.ts";
+import {
+  LIVE_MS,
+  type LoadedTurn,
+} from "../../web/src/client/conversation-reader";
+import * as conversations from "../../web/src/client/use-conversation";
+import * as workflows from "../../web/src/client/use-workflow-runs";
+import { createUserFilesClient } from "../../web/src/client/user-files";
+import type { ConversationAgents } from "../../web/src/components/workspace/AgentDock";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
+import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
+import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
+import * as calendar from "../../web/src/navigation/time-groups";
 import {
   independentFixtureIds,
   timelineResults,
@@ -16,7 +26,6 @@ import {
 import { transport } from "./fixtures";
 
 const source = vi.hoisted(() => ({
-  conversation: undefined as ReturnType<typeof useConversation> | undefined,
   tree: {
     kind: "conversation-tree",
     nodes: [] as ChatTreeNode[],
@@ -40,9 +49,25 @@ const source = vi.hoisted(() => ({
   },
   no() {},
 }));
-vi.mock("../../web/src/client/use-conversation", () => ({
-  useConversation: () => source.conversation,
-}));
+// Count actual JSX construction, including work React later discards.
+const built = vi.hoisted(() => ({ questions: 0, files: 0 }));
+vi.mock("react/jsx-dev-runtime", async (load) => {
+  const real = await load<typeof import("react/jsx-dev-runtime")>();
+  const jsxDEV: typeof real.jsxDEV = (...args) => {
+    const el = real.jsxDEV(...args);
+    if (isValidElement<{ className?: string }>(el)) {
+      if (
+        el.type === "button" &&
+        el.props.className?.startsWith("qn-list-item")
+      )
+        built.questions++;
+      if (el.type === "div" && el.props.className?.startsWith("file-item "))
+        built.files++;
+    }
+    return el;
+  };
+  return { ...real, jsxDEV };
+});
 vi.mock("../../web/src/client/use-workbench", async (load) => ({
   ...(await load<typeof import("../../web/src/client/use-workbench")>()),
   useWorkbench: (_client: unknown, read: { kind: string } | null) => ({
@@ -60,15 +85,12 @@ vi.mock("../../web/src/client/use-model-catalog", () => ({
     isCurrent: () => true,
   }),
 }));
-vi.mock("../../web/src/client/use-workflow-runs", () => ({
-  useWorkflowRuns: () => ({
-    runs: source.runs,
-    unreadable: new Set(),
-    refresh: source.no,
-  }),
-}));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const sample = timelineResults(independentFixtureIds(), {
   action: "text",
@@ -149,7 +171,7 @@ class HostNode extends EventTarget {
   get nodeName() {
     return this.tagName;
   }
-  readonly style = { setProperty: source.no, height: "" };
+  readonly style = { setProperty: source.no, height: "", overflowY: "" };
   readonly attrs = new Map<string, string>();
   readonly children: HostNode[] = [];
   nodeValue = "";
@@ -284,6 +306,8 @@ class HostNode extends EventTarget {
   readonly offsetWidth = 800;
   natural = 64;
   get scrollHeight() {
+    if (this.tagName === "TEXTAREA")
+      return Math.max(this.natural, parseInt(this.style.height, 10) || 0);
     return this.matches(".chat-messages")
       ? this.ownerDocument.extent
       : this.natural;
@@ -317,7 +341,7 @@ class HostNode extends EventTarget {
   }
 }
 
-function workspace(count: number, first = 0) {
+function workspace(count: number, first = 0, live = false) {
   const doc = new HostDocument();
   const container = doc.createElement("div");
   doc.documentElement.appendChild(container);
@@ -364,6 +388,7 @@ function workspace(count: number, first = 0) {
       HTMLIFrameElement: class {},
       location,
       matchMedia: () => ({ matches: false }),
+      getSelection: () => ({ anchorNode: null, focusNode: null }),
       innerWidth: 1280,
       innerHeight: 800,
     }),
@@ -374,7 +399,7 @@ function workspace(count: number, first = 0) {
     loaded(i, i === count - 1 ? "Initial reply" : undefined),
   );
   const showFrom = vi.fn();
-  const conversation: ReturnType<typeof useConversation> = {
+  const conversation: ReturnType<typeof conversations.useConversation> = {
     observation: { epoch: "epoch", attachmentVersion: 1 },
     summary: {
       id: "chat",
@@ -402,8 +427,17 @@ function workspace(count: number, first = 0) {
     loadEarlier: vi.fn(),
     showFrom,
   };
-  source.conversation = conversation;
   source.runs = new Map();
+  if (!live) {
+    vi.spyOn(conversations, "useConversation").mockReturnValue(conversation);
+    vi.spyOn(workflows, "useWorkflowRuns").mockImplementation(() => ({
+      runs: source.runs,
+      unreadable: new Set(),
+      incomplete: false,
+      error: undefined,
+      refresh: source.no,
+    }));
+  }
   source.tree = {
     ...source.tree,
     nodes: all.map((turn, i) => ({
@@ -511,6 +545,9 @@ function workspace(count: number, first = 0) {
     expect(storage.get("cadence:draft:workspace:chat")).toBe(text);
   }
   return {
+    root,
+    client,
+    ready,
     doc,
     container,
     command,
@@ -685,6 +722,133 @@ it("twenty independent draft edits leave ten and five hundred loaded chat projec
   ]);
 });
 
+it("twenty edits at fixed and minimum height avoid resets without delaying fit, shrink or viewport changes", () => {
+  vi.stubGlobal("localStorage", { getItem: () => "240", removeItem: vi.fn() });
+  const f = workspace(2);
+  try {
+    f.draw();
+    const field = f.textarea();
+    f.resize(f.container.one(".chat-composer"));
+    let height = field.style.height;
+    let writes = 0;
+    Object.defineProperty(field.style, "height", {
+      get: () => height,
+      set(next: string) {
+        writes++;
+        height = next;
+      },
+    });
+    const reads = vi.spyOn(field, "scrollHeight", "get");
+    const burst = (letter: string, expected: string) => {
+      writes = 0;
+      reads.mockClear();
+      for (let i = 1; i <= 20; i++) {
+        f.edit(letter.repeat(i));
+        expect(height).toBe(expected);
+      }
+      return { reads: reads.mock.calls.length, writes };
+    };
+    const viewport = (width: number, height: number) =>
+      act(() => {
+        Object.assign(window, { innerWidth: width, innerHeight: height });
+        window.dispatchEvent(new Event("resize"));
+      });
+    expect(height).toBe("240px");
+    const fixed = burst("a", "240px");
+    field.natural = 400;
+    f.edit("long paste", "insertFromPaste");
+    expect(field.style.overflowY).toBe("auto");
+    viewport(1200, 400);
+    expect(height).toBe("168px");
+    viewport(360, 400);
+    expect(height).toBe("112px");
+    field.natural = 32;
+    f.edit("b", "deleteContentBackward");
+    expect(height).toBe("34px");
+    expect(field.style.overflowY).toBe("hidden");
+    viewport(1280, 800);
+    expect(height).toBe("240px");
+    const handle = f.container.one(".composer-resize");
+    handle.focus();
+    f.fire(handle, "focusin");
+    f.fire(handle, "keydown", { key: "Home" });
+    handle.blur();
+    f.fire(handle, "focusout");
+    expect(height).toBe("64px");
+    const automatic = burst("c", "64px");
+    field.natural = 93;
+    f.edit("c".repeat(21));
+    expect(height).toBe("93px");
+    field.natural = 440;
+    f.edit("pasted\ntext", "insertFromPaste");
+    expect(height).toBe("320px");
+    expect(field.style.overflowY).toBe("auto");
+    field.natural = 64;
+    f.edit("c", "deleteContentBackward");
+    expect(height).toBe("64px");
+    expect(field.style.overflowY).toBe("hidden");
+    console.info("textarea layout per twenty edits", { fixed, automatic });
+    expect({ fixed, automatic }).toMatchObject({
+      fixed: { reads: 0, writes: 0 },
+      automatic: { writes: 0 },
+    });
+  } finally {
+    f.close();
+  }
+});
+
+it("folded character counts follow their bodies across twenty outside edits, moves and revisions", () => {
+  const f = workspace(2);
+  const count = vi.spyOn(messages, "messageCharacters");
+  const body = "文🙂".repeat(50000);
+  const scans = () => count.mock.calls.filter(([text]) => text === body).length;
+  try {
+    f.draw();
+    const field = f.textarea();
+    const paste = (text: string) =>
+      f.fire(field, "paste", {
+        clipboardData: { files: [], getData: () => text },
+      });
+    const labels = () =>
+      f.container
+        .one(".composer-pastes")
+        .all("button")
+        .filter((_, i) => i % 2 === 0);
+    expect(paste(body).defaultPrevented).toBe(true);
+    expect(field.value).toBe("①");
+    expect(labels()[0].textContent).toContain("100000");
+    expect(scans()).toBeGreaterThan(0);
+    count.mockClear();
+    for (let i = 0; i < 20; i++) {
+      field.value = `a${field.value}`;
+      field.setSelectionRange(1, 1);
+      f.fire(field, "input", { inputType: "insertText", data: "a" });
+      expect(sessionStorage.getItem("cadence:draft:workspace:chat")).toBe(
+        "a".repeat(i + 1) + body,
+      );
+    }
+    const extra = scans();
+    field.setSelectionRange(0, 0);
+    paste("中".repeat(1002));
+    expect(labels()[0].textContent).toContain("1002");
+    expect(labels()[1].textContent).toContain("100000");
+    f.fire(labels()[1], "click");
+    const editor = f.container.one(".composer-pastes").one("textarea");
+    editor.value = "文🙂🙂";
+    f.fire(editor, "input", { inputType: "insertText", data: "🙂" });
+    f.fire(labels()[1], "click");
+    expect(labels()[1].textContent).toContain("3");
+    expect(labels()[0].textContent).toContain("1002");
+    expect(sessionStorage.getItem("cadence:draft:workspace:chat")).toBe(
+      "中".repeat(1002) + "a".repeat(20) + "文🙂🙂",
+    );
+    console.info("unchanged folded body counts", extra);
+    expect(extra).toBe(0);
+  } finally {
+    f.close();
+  }
+});
+
 it("long pastes fold at the caret, preserve typed labels, expand, copy, remove and restore as plain text", () => {
   const f = workspace(10);
   try {
@@ -856,6 +1020,65 @@ it("workspace scroll samples each row once and tracks questions in displayed ord
   }
 });
 
+it("crossing questions updates only the changed full-list items and the sampled track", () => {
+  const f = workspace(330);
+  const probe = projections(f.conversation.turns);
+  try {
+    built.questions = 0;
+    f.draw();
+    f.frame();
+    const list = f.container.one(".qn-list");
+    const buttons = list.all(".qn-list-item");
+    expect(buttons).toHaveLength(330);
+    expect(built.questions).toBeGreaterThanOrEqual(330);
+    expect(probe.take().questions).toBeGreaterThan(0);
+    buttons[7].focus();
+    built.questions = 0;
+    const path = [300, 285, 250, 240, 220, 202, 180, 132, 99, 80];
+    for (const index of path) {
+      f.scroll(index * 200);
+      f.frame();
+      expect(list.one(".qn-list-item.active").dataset.question).toBe(
+        String(index),
+      );
+      expect(
+        list
+          .all(".qn-list-item")
+          .filter((b) => b.getAttribute("aria-current") === "true")
+          .map((b) => b.dataset.question),
+      ).toEqual([String(index)]);
+      expect(f.container.one(".qn-bar.active").dataset.question).toBe(
+        String(index),
+      );
+    }
+    const work = { lists: probe.take().questions, buttons: built.questions };
+    console.info("330 questions, ten crossings", work);
+    expect(
+      list.all(".qn-list-item").every((button, i) => button === buttons[i]),
+    ).toBe(true);
+    expect(f.doc.activeElement === buttons[7]).toBe(true);
+    f.fire(buttons[7], "keydown", { key: "ArrowDown" });
+    expect(f.doc.activeElement === buttons[8]).toBe(true);
+    const last = source.tree.nodes[329];
+    source.tree = {
+      ...source.tree,
+      nodes: [
+        ...source.tree.nodes,
+        { ...last, id: readId(330), parent: last.id, text: "Added" },
+      ],
+    };
+    f.draw();
+    expect(list.all(".qn-list-item")[330].getAttribute("aria-label")).toBe(
+      "331. Added",
+    );
+    expect(work.lists).toBe(0);
+    expect(work.buttons).toBeLessThanOrEqual(2 * path.length);
+  } finally {
+    probe.stop();
+    f.close();
+  }
+});
+
 it("question clicks reach the pinned live row without a transcript query or a stale session jump", () => {
   const f = workspace(100, 20);
   const { container, doc } = f;
@@ -903,6 +1126,207 @@ it("question clicks reach the pinned live row without a transcript query or a st
     f.close();
   }
 });
+
+it.each([false, true])(
+  "body-only live reads leave the mounted history, agent report and file rows alone (workflow=%s)",
+  async (withRun) => {
+    vi.useFakeTimers();
+    // Use the real conversation and workflow readers here. Each read gets new
+    // objects, including the head's run ids and the polled workflow detail.
+    const f = workspace(1, 0, true);
+    const run: WorkflowRun = {
+      id: "run",
+      epoch: "epoch",
+      goal: "Progress",
+      phase: "implementing",
+      status: "running",
+      steps: [
+        {
+          id: "step",
+          childRunId: "child",
+          kind: "research",
+          status: "running",
+          text: "",
+          exitCode: null,
+          truncated: false,
+        },
+      ],
+      notice: "",
+      mergedCommit: null,
+      humanReviewed: false,
+      execution: {
+        cwd: "/project",
+        checkoutRoot: "/project",
+        model: null,
+        version: {
+          epoch: "epoch",
+          accessGeneration: 1,
+          configRev: 1,
+          catalogId: "catalog",
+          conversation: { id: "chat", cwd: "/project" },
+        },
+      },
+    };
+    const chat = {
+      ...f.conversation.summary!,
+      status: "running" as const,
+      updatedAt: Date.now(),
+    };
+    let body = "Streaming";
+    let heads = 0;
+    vi.spyOn(f.client, "workbenchRead").mockImplementation(async (request) => {
+      if (request.kind === "conversation") {
+        heads++;
+        return {
+          kind: "ok",
+          value: {
+            kind: request.kind,
+            summary: { ...chat },
+            leaf: chat.leaf,
+            continues: true,
+            turns: 1,
+            branches: 1,
+            runs: withRun ? [run.id] : [],
+            attempt: null,
+          },
+        };
+      }
+      if (request.kind === "conversation-turn") {
+        const tail = loaded(0, body);
+        return {
+          kind: "ok",
+          value: {
+            kind: request.kind,
+            conversationId: chat.id,
+            leaf: chat.leaf,
+            ordinal: 0,
+            start: 0,
+            turn: { ...tail.header, status: "running", stable: 1 },
+            steps: [tail.steps[0], { ...tail.steps[1], state: "streaming" }],
+          },
+        };
+      }
+      if (request.kind === "workflow")
+        return {
+          kind: "ok",
+          value: {
+            kind: request.kind,
+            commandId: null,
+            response: { type: "run", run: structuredClone(run) },
+          },
+        };
+      throw Error(request.kind);
+    });
+    const files = createUserFilesClient(() => undefined);
+    let names = ["alpha", "beta", "gamma"];
+    vi.spyOn(files, "list").mockImplementation(async () => ({
+      path: "",
+      absPath: "/project",
+      parent: null,
+      limited: false,
+      entries: names.map((name) => ({ path: name, name, directory: false })),
+    }));
+    const grouped = vi.spyOn(calendar, "groupByTime");
+    const reports = vi.fn<(report: ConversationAgents) => void>();
+    // As in App, child publications update parent state. The test never
+    // renders the parent itself during the measured interval.
+    function Shell() {
+      const [, setAgents] = useState<ConversationAgents>();
+      const [, setActivity] = useState<unknown>();
+      const [, setBranches] = useState<unknown>();
+      const onAgents = useCallback((report: ConversationAgents) => {
+        reports(report);
+        setAgents(report);
+      }, []);
+      return (
+        <>
+          <TaskSidebar
+            client={f.client}
+            taskId={null}
+            scope={null}
+            runs={[]}
+            canCancel={false}
+            canceling={new Set()}
+            onCancel={source.no}
+            onTask={source.no}
+            onScope={source.no}
+            chats={[chat]}
+          />
+          <ChatWorkspace
+            client={f.client}
+            id={chat.id}
+            enabled
+            workspaceId="workspace"
+            initialCwd="/project"
+            modelAvailability={f.ready}
+            onModelChanged={source.no}
+            onChanged={source.no}
+            onReferenceUsed={source.no}
+            onAgents={onAgents}
+            onActivity={setActivity}
+            onBranches={setBranches}
+          />
+          <FilesPanel
+            cwd="/project"
+            home="/project"
+            filesClient={files}
+            onReference={source.no}
+          />
+        </>
+      );
+    }
+    const tick = async () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(LIVE_MS);
+      });
+    try {
+      built.files = 0;
+      await act(async () => f.root.render(<Shell />));
+      f.frame();
+      expect(f.pane().textContent).toContain(body);
+      expect(reports.mock.lastCall?.[0].groups).toHaveLength(Number(withRun));
+      expect(grouped).toHaveBeenCalled();
+      expect(built.files).toBeGreaterThanOrEqual(names.length);
+      expect(f.container.all(".file-main")).toHaveLength(names.length);
+      grouped.mockClear();
+      reports.mockClear();
+      built.files = 0;
+      const initial = heads;
+      for (let i = 0; i < 5; i++) {
+        body += String(i);
+        await tick();
+        expect(f.pane().textContent).toContain(body);
+      }
+      const work = {
+        reports: reports.mock.calls.length,
+        groupings: grouped.mock.calls.length,
+        fileRows: built.files,
+      };
+      console.info("five body updates", { withRun, ...work });
+      expect(heads - initial).toBe(5);
+      if (withRun) {
+        run.steps[0].status = "completed";
+        await tick();
+        expect(reports.mock.lastCall?.[0].groups[0].steps[0].status).toBe(
+          "completed",
+        );
+      }
+      names = ["delta"];
+      const refresh = f.container
+        .one(".files-panel")
+        .all("button")
+        .find((button) => button.getAttribute("title")?.includes("Refresh"));
+      if (!refresh) throw Error("missing files refresh");
+      await act(async () => {
+        f.fire(refresh, "click");
+      });
+      expect(f.container.one(".file-main").textContent).toContain("delta");
+      expect(work).toEqual({ reports: 0, groupings: 0, fileRows: 0 });
+    } finally {
+      f.close();
+    }
+  },
+);
 
 it("a pending receipt only scans history on new observations, never on a draft edit", () => {
   const f = workspace(10);

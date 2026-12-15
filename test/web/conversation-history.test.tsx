@@ -206,6 +206,121 @@ it("the first page polls every two seconds, paused while the page is hidden, and
   await view.close();
 });
 
+it("a slow append survives title-only polls but a new cursor retires the old chain in order", async () => {
+  vi.useFakeTimers();
+  const a = chat("First"),
+    b = chat("Second"),
+    c = chat("Third"),
+    d = chat("Fourth");
+  let head = cut([a], true);
+  let slow!: (reply: unknown) => void;
+  let late!: (reply: unknown) => void;
+  const pages: Raw = {
+    "": () => head,
+    [a.id]: new Promise((resolve) => {
+      slow = resolve;
+    }),
+    [b.id]: new Promise((resolve) => {
+      late = resolve;
+    }),
+  };
+  const source = history(pages);
+  const read = vi.spyOn(source.client, "workbenchRead");
+  const view = mounted();
+  try {
+    await view.render({ client: source.client, on: true });
+    act(() => view.get().loadMore());
+    for (const title of ["Renamed", "Again", "Once more"]) {
+      head = cut([{ ...a, title }], true);
+      await view.tick(2000);
+      expect(titles(view.get().entries)).toEqual([title]);
+      expect(view.get().loadingMore).toBe(true);
+    }
+    const signals = read.mock.calls
+      .filter(([r]) => r.kind === "conversations" && r.after)
+      .map(([, signal]) => signal);
+    const work = {
+      requests: signals.length,
+      cancelled: signals.filter((signal) => signal?.aborted).length,
+    };
+    console.info("slow older page across three title-only polls", work);
+    slow(cut([b], true));
+    await view.tick(0);
+    expect(titles(view.get().entries)).toEqual(["Once more", "Second"]);
+    act(() => view.get().loadMore());
+    const stale = read.mock.lastCall?.[1];
+    expect(stale?.aborted).toBe(false);
+    const boundary = { ...a, updatedAt: a.updatedAt + 1 };
+    head = cut([boundary], true);
+    pages[a.id] = cut([c], true);
+    pages[c.id] = cut([d]);
+    const before = source.older().length;
+    await view.tick(2000);
+    expect(stale?.aborted).toBe(true);
+    late(cut([chat("Stale")]));
+    await view.tick(0);
+    expect(behind(source.older().slice(before))).toEqual([a.id, c.id]);
+    expect(source.older()[before]).toMatchObject({
+      after: { updatedAt: boundary.updatedAt },
+    });
+    expect(titles(view.get().entries)).toEqual(["First", "Third", "Fourth"]);
+    expect(view.get().hasMore).toBe(false);
+    expect(work).toEqual({ requests: 1, cancelled: 0 });
+  } finally {
+    await view.close();
+  }
+});
+
+it("a failed rebase stays failed through three head polls until explicit refresh", async () => {
+  vi.useFakeTimers();
+  const a = chat("First"),
+    b = chat("Second"),
+    c = chat("Third");
+  let head = cut([a, b], true);
+  // Settle at most one failure at a time: a broken tight retry loop must be
+  // observable without hanging the test or spawning unbounded requests.
+  const pending: ((reply: unknown) => void)[] = [];
+  const pages: Raw = {
+    "": () => head,
+    [b.id]: cut([c]),
+    [a.id]: () => new Promise((resolve) => pending.push(resolve)),
+  };
+  const source = history(pages);
+  const view = mounted();
+  try {
+    await view.render({ client: source.client, on: true });
+    act(() => view.get().loadMore());
+    await view.tick(0);
+    const before = source.older().length;
+    head = cut([a], true);
+    await view.tick(2000);
+    expect(pending).toHaveLength(1);
+    const pollStart = source.requests.length;
+    for (let i = 0; i < 3; i++) {
+      pending.shift()?.({ kind: "error", error: publicError("unavailable") });
+      await view.tick(0);
+      await view.tick(2000);
+      expect(titles(view.get().entries)).toEqual(["First", "Third"]);
+      expect(view.get().error).toBe("unavailable");
+    }
+    const work = {
+      older: source.older().length - before,
+      heads: behind(source.requests.slice(pollStart)).filter((id) => !id)
+        .length,
+      loading: view.get().loadingMore,
+    };
+    console.info("persistent older-page failure", work);
+    pages[a.id] = cut([b, c]);
+    act(() => view.get().refresh());
+    await view.tick(0);
+    expect(titles(view.get().entries)).toEqual(["First", "Second", "Third"]);
+    expect(view.get().error).toBeUndefined();
+    expect(work).toEqual({ older: 1, heads: 3, loading: false });
+  } finally {
+    await view.close();
+  }
+});
+
 it("appends dedupe by session, show one read at a time and do nothing while one is pending or none is left", async () => {
   vi.useFakeTimers();
   const a = chat("First"),

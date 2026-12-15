@@ -2803,6 +2803,92 @@ for (const locale of ["en", "zh"] as const) {
     },
   );
 }
+it.each([false, true])(
+  "repeat history selection retains the settled reader, branch and draft (pinned=%s)",
+  async (pinned) => {
+    const leaf = pinned ? id() : undefined;
+    const f = openedChat(true, { leaf });
+    f.stageMessage(id(), "Latest message");
+    const text = pinned ? "Pinned message" : "Latest message";
+    expect((await f.settle()).html).toContain(text);
+    typeDraft?.("still editing");
+    await f.settle();
+    const reader = refreshConversation;
+    const selected = chatProps.readSelected;
+    const start = f.calls.length;
+    let gaps = 0;
+    for (let i = 0; i < 3; i++) {
+      sidebar.onConversation?.(chat);
+      if (!f.draw().html.includes(text)) gaps++;
+      const visible = await f.settle();
+      expect(visible.html).toContain("still editing");
+      expect(visible.html).toContain(text);
+    }
+    const extra = f.calls.slice(start);
+    const work = {
+      heads: extra.filter((kind) => kind === "conversation").length,
+      bodies: extra.filter((kind) => kind === "conversation-turn").length,
+      gaps,
+      sameReader: reader === refreshConversation,
+      current: selected?.(),
+    };
+    console.info("three repeated history selections", {
+      pinned,
+      ...work,
+      extra,
+    });
+    expect(chatProps.initialLeaf).toBe(leaf ?? null);
+    expect(f.headReads.at(-1)).toBe(leaf ?? null);
+    // Refresh still reads; a failed head is not a healthy duplicate selection.
+    f.failures.add("conversation");
+    refreshConversation?.();
+    await flush();
+    expect((await f.settle()).details).toContain("Conversation read:");
+    f.failures.clear();
+    const before = f.headReads.length;
+    sidebar.onConversation?.(chat);
+    expect((await f.settle()).details).toBeUndefined();
+    expect(f.headReads.length).toBeGreaterThan(before);
+    const current = chatProps.readSelected;
+    sidebar.onConversation?.(id());
+    expect(current?.()).toBe(false);
+    await f.settle();
+    expect(f.headReads.at(-1)).toBeNull();
+    expect(work).toEqual({
+      heads: 0,
+      bodies: 0,
+      gaps: 0,
+      sameReader: true,
+      current: true,
+    });
+    expect(extra).toEqual([]);
+  },
+);
+
+it("a duplicate history click does not retire a valid in-flight refresh", async () => {
+  const f = openedChat(false);
+  f.stageMessage(id(), "Still visible");
+  await f.settle();
+  const read = vi.spyOn(f.api.client, "workbenchRead");
+  const release = f.holdHead(null);
+  refreshConversation?.();
+  await flush();
+  const heads = () =>
+    read.mock.calls.filter(([r]) => r.kind === "conversation");
+  expect(heads()).toHaveLength(1);
+  sidebar.onConversation?.(chat);
+  await f.settle();
+  const work = {
+    heads: heads().length,
+    cancellations: heads().filter(([, signal]) => signal?.aborted).length,
+  };
+  console.info("refresh with duplicate selection", work);
+  release();
+  await flush();
+  expect((await f.settle()).html).toContain("Still visible");
+  expect(work).toEqual({ heads: 1, cancellations: 0 });
+});
+
 it("the project roster stays global but the dock follows only the open Pi session, including after a late poll", async () => {
   const f = openedChat(true);
   vi.stubGlobal("location", window.location);

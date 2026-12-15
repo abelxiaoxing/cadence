@@ -4,52 +4,61 @@
 
 ### Directory selection, owner preparation and Send are separate operations
 
-Switching directories does not send the draft.
-`captureSend` freezes the command ID, conversation head and message before startup or model selection; continuing after a model choice must not capture them again.
-`SEND_PREPARATION_MS` bounds waiting for the owner, not its lifetime: a lost preparation reply can leave startup unknown while the message is definitely unsent.
-Only a current agreement can be approved or revalidated; a read-only snapshot never disables ordinary Send.
+Directory switches never send drafts.
+`captureSend` pins command ID, head and message once, before startup or model choice.
+`SEND_PREPARATION_MS` bounds waiting, not owner lifetime: a lost preparation reply leaves startup unknown but the message unsent.
+Only current agreements allow approval or revalidation; snapshots never disable ordinary Send.
 
 Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conversation-send.ts#waitForPreparation`, `web/src/components/workspace/chat/use-chat-workflow.ts#planApprovable`, `test/web/project-entry.test.tsx#a handed-off POST without a matching confirmation`
 
 ### Streaming renderId vs readId and semantic Markdown
 
-Streaming ordinary conversations decouple stable rendering identity (`renderId`) from backend capture/Pi correlation (`readId`) so turns do not remount or jump when capture hands off to the settled Pi session JSONL.
-`segmentStream` splits streaming Markdown with the real syntax parser so container blocks, code fences and reference links keep stable keys and exact source slices across streaming and settlement.
-Scroll behavior follows explicit user intent rather than yanking readers back to the bottom.
+Keep `renderId` stable across capture to Pi JSONL handoff; `readId` tracks the backend.
+`segmentStream` parses Markdown to preserve keys and source slices for containers, fences and references through settlement.
+Follow user scroll intent.
 
 Anchors: `web/src/rich/stream-markdown.ts#segmentStream`, `web/src/client/conversation-reader.ts`, `test/web/chat-timeline.test.tsx`
 
-### Draft edits leave history alone
+### Draft edits and streamed text leave history alone
 
-Folded pastes are display spans only: storage, approval and Send see the expanded text.
+Fold for display only; store, approve and send full text.
+Count Unicode characters once per paste body, not per marker move.
+Fixed height uses native overflow; only an auto-sized textarea above its minimum resets to measure shrinkage.
+Keep ordered run IDs stable across body updates so workflow watches, agent reports, history and file rows react only to relevant changes.
+
+Anchors: `web/src/composer/pasted-text.ts#pasteBody`, `web/src/components/workspace/ChatComposer.tsx`, `web/src/client/conversation-reader.ts`, `test/web/chat-interaction-work.test.tsx`
+
+### Transcript and rail identity
 
 Reuse `turns` only for identical objects in order; a row version hints at height, not content.
 Prepended rows register last: sample visibility and active question together in display order, but resolve jumps by current read ID.
+Keep the dense rail mounted by question ID; move only current and busy markers in layout effects, independently of sampled bars.
 
-Anchors: `web/src/components/workspace/chat/ChatTranscript.tsx#useTranscriptRows`, `web/src/transcript/use-lazy-window.ts#sweep`, `test/web/chat-interaction-work.test.tsx`
+Anchors: `web/src/components/workspace/chat/ChatTranscript.tsx#useTranscriptRows`, `web/src/transcript/use-lazy-window.ts#sweep`, `web/src/components/workspace/QuestionRail.tsx#QuestionList`, `test/web/chat-interaction-work.test.tsx`
 
 ### Sending and displaying a send are separate lifetimes
 
-A Send's own message stands in the transcript from its first frame with only a spinning reply slot; its text is tab-local, never stored, so a recovered Send never echoes.
-Ordinary and Cadence Sends are equally quiet: the composer status row is only for what the user must do; routine progress and the receipt are visually hidden status text.
-The echo yields in the frame the reader shows that command's own row; a Send that delivered nothing becomes the undelivered row; nothing is re-sent.
-A branch switch can retire the right to follow a message without settling its request.
+Show a tab-local echo with a spinning reply slot immediately; never persist or recover the echo.
+For ordinary and Cadence Sends, reserve visible composer status for required actions.
+Replace the echo in the same frame as its command's own row, or show an undelivered row without resending.
+Branch switches can end following without settling the request.
 
 Anchors: `web/src/components/workspace/chat/send-lifecycle.ts#SendEcho`, `web/src/components/workspace/chat/send-lifecycle.ts#viewOwns`, `test/web/stale-banner.test.tsx`, `test/web/conversation-entry-presentation.test.tsx`
 
 ### An undelivered echo hides its draft until Put back
 
-A refusal settling after unmount records only command id and code under the draft key, so the draft stays in session storage.
-The echo and undelivered row hide the draft by identity (`SendOperation.entry`) until the receipt, not the echo, clears it.
-Only a composer capture carries `entry`: the design card's `send(text, undefined, true)` override hides nothing, so its draft and images stay shown through the Send, and Put back there appends only the design text.
-A hidden draft is inert: `shownDraft`/`shownImages` feed `useChatSend` (Send, steer, queue), Send control, mode button and image lock; the text leaves only via "Put back in the message box"; typing replaces it but keeps the row.
+After unmount, save only refusal code and command ID under the draft key; session storage keeps the draft.
+Echo and undelivered rows hide a composer's `SendOperation.entry` by identity until the receipt clears it.
+Design overrides have no entry, leave drafts and images visible and put back only the design text.
+Use `shownDraft`/`shownImages` for Send, steer, queue, mode and image lock: only Put back restores hidden text; typing replaces it but keeps the row.
 
 Anchors: `web/src/components/workspace/ChatWorkspace.tsx#draftHidden`, `web/src/components/workspace/chat/use-chat-send.ts#send`, `web/src/components/workspace/chat/send-lifecycle.ts#saveDetachedRefusal`
 
 ### Routine progress shows a ring; its word is visually hidden status text
 
-Reply start, header badge, earlier-page and jump reads show an `aria-hidden` `working-spin` ring; the shell's frame before the transcript mounts and a slow transcript read show silhouettes only, the word just `.visually-hidden` in their `role="status"` element (the picker: `aria-label`/`title`); Send preparation and receipt are only a visually hidden announcement; the live workflow line shows phase · ring · age alone.
-Nothing the user must act on or any server notice is hidden; assert with `words` (`seen`/`hidden`).
+Use `aria-hidden` `working-spin` for reply start, header, earlier-page and jump reads; silhouettes before mount and during slow transcript reads.
+Keep progress, Send preparation and receipt in `.visually-hidden` status text (picker: `aria-label`/`title`); live workflow shows phase · ring · age.
+Never hide actions or server notices; assert with `words` (`seen`/`hidden`).
 
 Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.tsx#WorkingRow`, `web/src/components/workspace/WorkflowPanel.tsx#WorkflowLine`, `web/src/components/workspace/ChatWelcome.tsx#OrdinarySendFeedback`, `test/web/chat-timeline.test.tsx#words`
 

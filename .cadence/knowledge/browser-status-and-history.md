@@ -30,6 +30,14 @@ Access refusal clears retained activity and stops the subscription.
 
 Anchors: `web/src/client/activity.ts#observeActivity`, `web/src/client/activity.ts#staleActivity`, `test/web/activity-publication.test.tsx`
 
+### A healthy repeat selection closes the drawer without retiring the reader
+
+Compare the displayed conversation and its actual pin (null follows latest) with the history target and URL, not just the original entry leaf.
+The report must still belong to the current project, access and navigation ticket.
+Returning from activity or an agent, changing branches, recovering a failed read and explicit refresh are not duplicate selections.
+
+Anchors: `web/src/app/use-app-navigation.ts#selectChat`, `web/src/components/workspace/chat/use-chat-observation.ts#useChatPresence`, `web/src/app/use-app-connection.ts#readSelected`, `test/web/stale-banner.test.tsx#repeat history selection`
+
 ### The sidebar's conversation history appends older pages as a chain behind the polling first page
 
 `useConversationHistory` keeps each older page as `{ after, page }`, read behind the cursor the page before it ended with (the first page's `next` for the first of them).
@@ -43,7 +51,9 @@ Anchors: `web/src/client/use-conversation-history.ts#useConversationHistory`, `t
 A page whose `after` no longer matches the cursor before it (`movedOn`) is re-read in turn by itself.
 A Send lifts a session into the first page and leaves the first page's last session behind, between the head and the page appended behind the head's old end; only a re-read from the new end shows it.
 A chain that ends early (`next` null) drops the pages after it.
-The `!enabled` reset returns the previous arrays once empty, because a fresh `[]` for a state the effect lists re-runs it forever.
+Only the head cursor's `id` and `updatedAt` drive an older read, not the head object.
+A changed boundary retires a pending append and repairs its prefix before continuing; an older-page failure blocks even cursor repair until refresh.
+Client, enabled or archive changes start a new list without the previous rows or error.
 
 Anchors: `web/src/client/use-conversation-history.ts#movedOn`, `test/web/conversation-history.test.tsx`
 
