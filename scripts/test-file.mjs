@@ -4,7 +4,7 @@ import { resolve, sep } from "node:path";
 import cleanupTempRun, { runDir } from "../test/cleanup-temp.ts";
 
 const file = process.argv[2] ?? "";
-const config = file.startsWith("test/web/")
+const config = file.replace(/^(?:\.\/)+/u, "").startsWith("test/web/")
   ? "web/vitest.config.ts"
   : "vitest.config.ts";
 

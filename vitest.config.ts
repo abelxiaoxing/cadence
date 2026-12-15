@@ -5,12 +5,13 @@ import { pathToFileURL } from "node:url";
 import { defineConfig } from "vitest/config";
 import { runDir } from "./test/cleanup-temp.ts";
 
-// The run owns one temp subtree: fixtures, the isolated HOME and any strays
-// live under it, and the globalSetup teardown removes it. The caller's
-// verification temp root is never touched.
+// The run owns one temp subtree: fixtures, Vite cache, the isolated HOME and
+// any strays live under it, and the globalSetup teardown removes it. The
+// caller's verification temp root is never touched.
 const tempRoot = runDir();
 const isolatedHome = path.join(tempRoot, "home");
 mkdirSync(isolatedHome, { recursive: true });
+export const cacheDir = path.join(tempRoot, "vite-cache");
 
 /** Options every unit run shares, including `test/service.config.ts`. */
 export const shared = {
@@ -36,6 +37,7 @@ export const shared = {
 };
 
 export default defineConfig({
+  cacheDir,
   test: {
     ...shared,
     include: ["test/**/*.test.{ts,mjs}"],

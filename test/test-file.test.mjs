@@ -1,7 +1,13 @@
 // @module-tag slow
 /** Real single-file launcher using this checkout's Root and Web configs. */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { expect, it } from "vitest";
@@ -39,6 +45,7 @@ function run(file, source, broken = false) {
   expect(
     readdirSync(temp).filter((s) => s.startsWith("cadence-test-run-")),
   ).toEqual([]);
+  expect(existsSync(join(cwd, "node_modules"))).toBe(false);
   const output = result.stdout + result.stderr;
   expect(output).not.toContain("unrelated suite ran");
   return { code: result.status, output };
@@ -48,6 +55,7 @@ it.each([
   "test/a.test.ts",
   "test/name with spaces.test.mjs",
   "test/web/card.test.tsx",
+  "./test/web/card.test.tsx",
 ])("runs only the exact module %s", (file) => {
   const { code, output } = run(file, `test('target', () => expect(1).toBe(1))`);
   expect(code, output).toBe(0);

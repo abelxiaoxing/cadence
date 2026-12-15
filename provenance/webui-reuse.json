@@ -731,7 +731,7 @@
     "web/src/client/conversation-anchor.ts": "2281a7cc34db603b95903b1a1b6d2d211410e3c9a06ddf7eeac649309b53ebe8",
     "web/src/components/workspace/BranchesPanel.tsx": "ec3766b0d04aabea1bd06ac635df098907212eecbe5fc737e4b3f15040f4bf78",
     "web/src/components/workspace/ChatComposer.tsx": "b6a9aeb168018fd7531d7b0967cde0305c6707fd78e84b21cb15f94720db24c2",
-    "web/src/components/workspace/QuestionRail.tsx": "f3de179a3c21f4763b858652ce2c7f0989e2a29433fbdd84688044a26e89cd90",
+    "web/src/components/workspace/QuestionRail.tsx": "13c543dbce2848c30a05dc943ef6498559c191d7f251bd32e000da03ec45f41b",
     "web/src/transcript/question-nav.ts": "c281ff666fd3472620a9e068c7e2085f2f774ac363e078775ebd7e31a794e855",
     "web/src/composer/prompt-history.ts": "5664d8568adf80eeca1a9d389e77c215acc1b633b87a5ad067677d8f1e0d22ce",
     "web/src/composer/caret-visual-line.ts": "0f96762fba13604739e65adc6602ba7ef3e793ae70b87348a42a51b4c0ad4fd8",

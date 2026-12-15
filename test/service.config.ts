@@ -1,7 +1,8 @@
 import { defineConfig } from "vitest/config";
-import { shared } from "../vitest.config.ts";
+import { cacheDir, shared } from "../vitest.config.ts";
 
 export default defineConfig({
+  cacheDir,
   test: {
     ...shared,
     include: [

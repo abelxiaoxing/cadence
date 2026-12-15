@@ -17,6 +17,7 @@ import { createUserFilesClient } from "../../web/src/client/user-files";
 import type { ConversationAgents } from "../../web/src/components/workspace/AgentDock";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
+import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import * as calendar from "../../web/src/navigation/time-groups";
 import {
@@ -1356,6 +1357,70 @@ it("a pending receipt only scans history on new observations, never on a draft e
     expect(sessionStorage.getItem(`${key}:pending`)).toBeNull();
     expect(f.textarea().value).toBe("another thought");
     expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
+it("changing QuestionRail onJump keeps current active/busy markers and uses the new handler", () => {
+  const f = workspace(1);
+  const questions = Array.from({ length: 30 }, (_, index) => ({
+    id: `q-${index}`,
+    text: `Question ${index + 1}`,
+  }));
+  const firstJump = vi.fn();
+  const secondJump = vi.fn();
+  try {
+    act(() => {
+      f.root.render(
+        <QuestionRail
+          questions={questions}
+          active={2}
+          reading="q-1"
+          onJump={firstJump}
+        />,
+      );
+    });
+    act(() => {
+      f.root.render(
+        <QuestionRail
+          questions={questions}
+          active={10}
+          reading="q-8"
+          onJump={firstJump}
+        />,
+      );
+    });
+    built.questions = 0;
+    act(() => {
+      f.root.render(
+        <QuestionRail
+          questions={questions}
+          active={10}
+          reading="q-8"
+          onJump={secondJump}
+        />,
+      );
+    });
+    const list = f.container.one(".qn-list");
+    const items = list.all(".qn-list-item");
+    expect(built.questions).toBe(0);
+    expect(
+      list.all(".qn-list-item.active").map((b) => b.dataset.question),
+    ).toEqual(["10"]);
+    expect(
+      items
+        .filter((b) => b.getAttribute("aria-current") === "true")
+        .map((b) => b.dataset.question),
+    ).toEqual(["10"]);
+    expect(
+      items
+        .filter((b) => b.getAttribute("aria-busy") === "true")
+        .map((b) => b.dataset.question),
+    ).toEqual(["8"]);
+    f.fire(items[4], "click", { detail: 1 });
+    expect(firstJump).not.toHaveBeenCalled();
+    expect(secondJump).toHaveBeenCalledWith("q-4");
   } finally {
     f.close();
   }

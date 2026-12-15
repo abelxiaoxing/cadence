@@ -68,6 +68,8 @@ function jump(
 
 function QuestionList({ questions, active, reading, onJump }: RailProps) {
   const list = useRef<HTMLDivElement>(null);
+  const jumpRef = useRef(onJump);
+  jumpRef.current = onJump;
   // Seed the static markup for server rendering. Once mounted, only the
   // markers move; neither scrolling nor a pending jump rebuilds the list.
   const [initial] = useState(() => ({
@@ -87,7 +89,7 @@ function QuestionList({ questions, active, reading, onJump }: RailProps) {
             aria-busy={index === initial.busy || undefined}
             data-question={index}
             tabIndex={-1}
-            onClick={(event) => jump(event, question.id, onJump)}
+            onClick={(event) => jump(event, question.id, jumpRef.current)}
           >
             <span className="qn-list-idx">{index + 1}</span>
             <span className="qn-list-text">{question.text || "…"}</span>
@@ -95,7 +97,7 @@ function QuestionList({ questions, active, reading, onJump }: RailProps) {
         ))}
       </div>
     ),
-    [questions, onJump, initial],
+    [questions, initial],
   );
   useLayoutEffect(() => {
     // A prepend or replacement can put a new button at a seeded index.
