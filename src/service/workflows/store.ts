@@ -31,6 +31,7 @@ import {
   deliveryOutcomes,
   readableCheckAcceptance,
   readableWorkflowPlan,
+  stepDisplayState,
   type WorkflowPlan,
   type WorkflowProposal,
   type WorkflowRun,
@@ -139,15 +140,23 @@ export class WorkflowStore {
     value: unknown,
     expected?: FileSnapshot,
     max = RECORD_BYTES,
+    mode: "required" | "preview" = "required",
   ): FileSnapshot {
-    this.o.owner.lease.assert();
+    try {
+      this.o.owner.lease.assert();
+    } catch (error) {
+      if (mode === "preview") throw new ContractError("quarantine");
+      throw error;
+    }
     const body = canonicalJson(value, max);
     try {
       return expected
         ? this.files.replace(path, expected, body, max)
         : this.files.create(path, body, max);
     } catch (e) {
-      this.o.owner.quarantine();
+      // Only TranscriptWriter distinguishes a dropped display snapshot from
+      // a private identity or lease failure. Required evidence fails closed.
+      if (mode === "required") this.o.owner.quarantine();
       throw e;
     }
   }
@@ -609,6 +618,30 @@ export class WorkflowStore {
   }
 
   save(live: Live): void {
+    // Count wall time once per observed run stage, not per concurrent worker.
+    const now = live.run.diagnostics?.settledAt ?? Date.now();
+    const stage =
+      live.run.phase === "finished"
+        ? "finished"
+        : (live.run.stage ?? live.run.phase);
+    live.metrics ??= {
+      since: live.run.diagnostics?.acquiredAt ?? now,
+      stage,
+      stageMs: {},
+      tools: 0,
+      requests: 0,
+      compactions: 0,
+      checkMs: { baseline: 0, acceptance: 0, shell: 0 },
+      retries: 0,
+      transcriptWrites: 0,
+    };
+    const m = live.metrics;
+    if (m.stage !== stage) {
+      m.stageMs[m.stage] =
+        (m.stageMs[m.stage] ?? 0) + Math.max(0, now - m.since);
+      m.stage = stage;
+      m.since = now;
+    }
     if (!live.file) throw new ContractError("corrupt-selected");
     live.file = this.write(
       this.path(live.run.id, "state.json"),
@@ -820,6 +853,19 @@ export class WorkflowStore {
       verification: live.run.verification ?? null,
       baseline: live.routing.acceptance?.digest ?? null,
       outcomes: plan ? deliveryOutcomes(plan) : [],
+      ...(live.metrics
+        ? {
+            activity: {
+              stageMs: live.metrics.stageMs,
+              toolStarts: live.metrics.tools,
+              modelRequests: live.metrics.requests,
+              compactionStarts: live.metrics.compactions,
+              checkProcessMs: live.metrics.checkMs,
+              retries: live.metrics.retries,
+              transcriptWrites: live.metrics.transcriptWrites,
+            },
+          }
+        : {}),
       timing: {
         acceptedAt: timing?.acceptedAt ?? null,
         acquiredAt: timing?.acquiredAt ?? null,
@@ -870,7 +916,7 @@ export class WorkflowStore {
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification ? readableCheckAcceptance(live.run.verification) : "Final acceptance not yet recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nThe baseline binds frozen test and fixture bytes and runner inputs to the agreement.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${s.status}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification ? readableCheckAcceptance(live.run.verification) : "Final acceptance not yet recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nThe baseline binds frozen test and fixture bytes and runner inputs to the agreement.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${stepDisplayState(s)}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

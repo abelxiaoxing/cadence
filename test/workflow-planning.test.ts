@@ -331,6 +331,18 @@ it("binds owner-only test argv before approval and preserves it when the declara
     expect(f.workflows.revalidate(randomUUID(), prior, f.version).plan).toEqual(
       prior.plan,
     );
+    const testFiles = ["node", "adapter.mjs", "{report}", "--", "{files}"];
+    writeFileSync(file, JSON.stringify({ testFile, testFiles }));
+    const batch = propose();
+    expect(batch.digest).not.toBe(prior.digest);
+    expect(batch.plan.testFiles).toEqual(testFiles);
+    expect(batch.plan.testFile).toBeUndefined();
+    expect(readableWorkflowPlan(batch.plan)).toContain(
+      JSON.stringify(testFiles),
+    );
+    expect(f.workflows.revalidate(randomUUID(), prior, f.version).plan).toEqual(
+      prior.plan,
+    );
     writeFileSync(file, JSON.stringify({ testFile: ["node", "{arbitrary}"] }));
     expect(propose).toThrow();
   } finally {

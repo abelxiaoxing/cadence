@@ -11,6 +11,11 @@ import fs, {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Agent } from "@earendil-works/pi-agent-core";
+import {
+  type AssistantMessage,
+  createAssistantMessageEventStream,
+} from "@earendil-works/pi-ai";
 import {
   SessionManager,
   type SessionShutdownEvent,
@@ -552,6 +557,24 @@ it("one raw /cadence enables all subsequent turns, completion does not exit, and
     expect(r.message.content).not.toContain("CADENCE CONVERSATION MODE");
   }
   expect(h.active()).toContain("cadence_plan");
+  const status = h.tools.get("cadence_status");
+  const empty = {
+    runId: "",
+    stepId: "",
+    before: 0,
+    design: false,
+    proposal: false,
+    transcript: false,
+  };
+  expect(status.prepareArguments(empty)).toEqual({});
+  expect(
+    status.prepareArguments({ ...empty, stepId: "s", transcript: true }),
+  ).toEqual({ stepId: "s", transcript: true });
+  expect(() => status.prepareArguments({ transcript: true })).toThrow(/stepId/);
+  expect(() =>
+    status.prepareArguments({ proposal: true, design: true }),
+  ).toThrow();
+  expect(() => status.prepareArguments({ before: -1 })).toThrow(/before/);
   expect(h.active()).not.toContain("write");
   expect((await h.emit("tool_call", { toolName: "write" }))[0].block).toBe(
     true,
@@ -562,6 +585,62 @@ it("one raw /cadence enables all subsequent turns, completion does not exit, and
   expect(h.effects).not.toContain("cancel");
   await h.emit("session_shutdown");
 });
+it("a native Pi loop withdraws tools after pre-hook refusals, then restores only the coordinated loadout", async () => {
+  const h = host();
+  await h.start();
+  const active = () => h.active().map((name) => h.tools.get(name));
+  const before = vi.fn(async () => undefined);
+  let requests = 0;
+  // Mirror AgentSession's extension boundary and its next-turn tool refresh;
+  // model, credentials, service and user terminal are not involved.
+  const agent = new Agent({
+    initialState: { tools: active() },
+    beforeToolCall: before,
+    async finishTurn(turn) {
+      await h.emit("turn_end", turn);
+      return undefined;
+    },
+    prepareNextTurnWithContext: ({ context }) => ({
+      context: { ...context, tools: active() },
+    }),
+    streamFn: () => {
+      const stream = createAssistantMessageEventStream();
+      const stop = ++requests > 5 || !h.active().includes("cadence_status");
+      const reason = stop ? "stop" : "toolUse";
+      const message = {
+        role: "assistant",
+        timestamp: Date.now(),
+        stopReason: reason,
+        content: stop
+          ? [{ type: "text", text: "Stopped" }]
+          : [
+              {
+                type: "toolCall",
+                name: "cadence_status",
+                id: `bad-${requests}`,
+                arguments: { transcript: true },
+              },
+            ],
+      } as AssistantMessage;
+      stream.push({ type: "done", message, reason });
+      stream.end();
+      return stream;
+    },
+  });
+  await agent.prompt("observe");
+  expect(requests).toBe(4);
+  expect(before).not.toHaveBeenCalled();
+  expect(h.active()).toEqual([]);
+  expect(
+    (await h.emit("tool_call", { toolName: "cadence_status" }))[0],
+  ).toMatchObject({ block: true, terminate: true });
+  await h.emit("agent_settled", { aborted: false });
+  expect(h.active()).toContain("cadence_status");
+  expect(h.active()).not.toContain("write");
+  expect(h.effects).not.toContain("cancel");
+  await h.emit("session_shutdown");
+});
+
 it("exit is honored while busy and from RPC or /cadence exit, never from extension text", async () => {
   expect(exiting(" exit cadence. ")).toBe(true);
   expect(exiting("please exit cadence")).toBe(false);

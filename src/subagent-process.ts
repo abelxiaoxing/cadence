@@ -359,9 +359,13 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
               ? "coordinator"
               : "worker"
             : "unknown",
-          reason: closed
-            ? "native-or-protocol-failure"
-            : "unconfirmed-settlement",
+          reason: !closed
+            ? "unconfirmed-settlement"
+            : spec.onCoordinator &&
+                exitCode === 1 &&
+                capture?.failure === "coordinator-tool-loop"
+              ? "coordinator-tool-loop"
+              : "native-or-protocol-failure",
           target: spec.stopTarget ?? spec.childRunId ?? "process",
         };
       spec.onCheckNative?.({

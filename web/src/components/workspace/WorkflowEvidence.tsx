@@ -11,6 +11,7 @@ import {
   type DeliveryArtifact,
   type DeliveryObservation,
   deliveryLabels,
+  stepDisplayState,
   type WorkflowRun,
   type WorkflowStep,
 } from "../../../../src/service/contracts/workflow.ts";
@@ -211,11 +212,11 @@ export function AssignmentBoard({
                         title={t("Open subagent context")}
                         onClick={() => onOpen(step)}
                       >
-                        {`${tx(step.kind)} · ${tx(step.status)}`}
+                        {`${tx(step.kind)} · ${tx(stepDisplayState(step))}`}
                       </button>
                     ) : (
                       <span key={step.id}>
-                        {`${tx(step.kind)} · ${tx(step.status)}`}
+                        {`${tx(step.kind)} · ${tx(stepDisplayState(step))}`}
                       </span>
                     ),
                   )}

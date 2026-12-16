@@ -82,6 +82,7 @@
     "src/service/contracts/workflow.ts",
     "src/cadence-instructions.ts",
     "src/coordinator-context.ts",
+    "src/coordinator-status.ts",
     "src/coordinator-tools.ts",
     "src/workspace.ts",
     "src/data-shapes.ts",

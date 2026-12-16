@@ -17,6 +17,7 @@ Queueing and canceled navigation leave the delivered message intact; a refused p
 An ordinary browser plan parks unused research in `retainedDesign`, separate from the actionable plan.
 A recommendation resumes it only on its publication branch; elsewhere the admitted turn discusses the ordinary proposal.
 Both surfaces use static-first prompts and 32 KiB of coordinator memory for display.
+A run summary never acknowledges an unknown outcome.
 Neither retained runs nor status bind evidence; status stays compact unless asked for the proposal.
 
 Anchors: `src/service/conversation-workflow.ts#const { investigations: _consumed, ...card }`, `src/service/conversations.ts#control.offPublicationBranch`, `src/cadence-mode.ts#clearDesignInvestigations(confirmed)`, `test/workbench-cadence-control.test.ts`, `test/cadence-mode.test.ts`

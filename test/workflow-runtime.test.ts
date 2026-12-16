@@ -385,16 +385,13 @@ it("workflow tool-update publishes complete replacement snapshots with equal par
       error: false,
     });
     const detail = await source.detail(0, 1, new AbortController().signal);
-    expect(JSON.parse(detail.text)).toEqual(partialResult);
-    expect(observed!.items[0].text).toBe(canonicalJson(partialResult));
+    expect(detail.text).toBe(observed!.items[0].text);
+    expect(Buffer.byteLength(detail.text)).toBeLessThanOrEqual(2048);
+    expect(detail.text).toContain("truncated");
   }
   expect(observations[0].items[0].id).toBe(observations[1].items[0].id);
-  expect(JSON.parse(observations[0].items[0].text).content[0].text).toMatch(
-    /^first /,
-  );
-  expect(JSON.parse(observations[1].items[0].text).content[0].text).toMatch(
-    /^later /,
-  );
+  expect(observations[0].items[0].text).toMatch(/^first /);
+  expect(observations[1].items[0].text).toMatch(/^later /);
   expect(JSON.parse(f.saved[0].body).items[0].text).toBe("");
   expect(f.saved.map((snapshot) => snapshot.event)).toEqual([
     "tool-start",
@@ -520,6 +517,64 @@ it("legacy workflow tools stay readable without inferred state or association an
   expect(canonicalJson(retained)).toBe(bytes);
 });
 
+it("pages hundreds of large tool snapshots without losing the latest activity", () => {
+  const current = turn();
+  const pages: ChatTurn[] = [];
+  const recorder = new WorkflowTranscript(
+    current,
+    () => ["SECRET-LITERAL"],
+    (page) => {
+      pages.push(structuredClone(page));
+    },
+  );
+  const ids: string[] = [];
+  for (let i = 0; i < 300; i++) {
+    const callId = randomUUID(),
+      detailId = randomUUID();
+    ids.push(callId);
+    for (const ev of [
+      { kind: "tool-start", callId, name: "bash" },
+      {
+        kind: "detail-begin",
+        detailId,
+        descriptor: {
+          owner: { kind: "tool", callId, stage: "result" },
+          field: "tool-result",
+          encoding: "canonical-json",
+        },
+      },
+      {
+        kind: "detail-chunk",
+        detailId,
+        text: canonicalJson({
+          content: [
+            {
+              type: "text",
+              text: `line ${i} SECRET-LITERAL ${"文".repeat(i % 40 === 0 ? 2100 : 4)}`,
+            },
+          ],
+        }),
+      },
+      { kind: "detail-end", detailId },
+      { kind: "tool-end", name: "bash", callId, isError: false },
+    ])
+      recorder.accept(frame(ev));
+  }
+  expect(pages.length).toBeGreaterThan(0);
+  expect(current.transcript?.pages).toBe(pages.length);
+  expect([...pages, current].flatMap((p) => p.items.map((x) => x.id))).toEqual(
+    ids,
+  );
+  for (const p of [...pages, current]) {
+    expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(
+      192 * 1024,
+    );
+    expect(JSON.stringify(p)).not.toContain("SECRET-LITERAL");
+    expect(p.items.every((x) => x.state === "completed")).toBe(true);
+  }
+  expect(current.items.at(-1)?.text).toMatch(/^line 299/);
+});
+
 it("transcript overflow keeps a labelled prefix and still selects the sanitized final message", () => {
   const retained = turn();
   const recorder = new WorkflowTranscript(retained, () => ["SECRET-LITERAL"]);
@@ -554,16 +609,16 @@ it("transcript overflow keeps a labelled prefix and still selects the sanitized 
     ).not.toThrow();
   accept(frame({ kind: "detail-end", detailId }));
   accept(frame({ kind: "tool-end", callId, name: "read", isError: false }));
-  expect(recorder.overflowed).toBe(true);
+  expect(retained.items.at(-1)?.text).toContain("truncated");
   expect(retained.items.length).toBeLessThanOrEqual(256);
   expect(retained.omitted.other).toBe(true);
-  expect(retained.notice).toContain("not retained");
+  expect(retained.items.at(-1)?.state).toBe("completed");
   const finalId = randomUUID();
   for (const f of message(finalId, ["Final answer SECRET-", "LITERAL done."]))
     accept(f);
   expect(recorder.selected(finalId)).toBe("Final answer [redacted] done.");
-  expect(retained.items.some((i) => i.id === finalId)).toBe(false);
-  expect(recorder.complete).toBe(false);
+  expect(retained.items.some((i) => i.id === finalId)).toBe(true);
+  expect(recorder.complete).toBe(true);
   expect(saves.length).toBeGreaterThan(0);
 });
 
@@ -721,7 +776,7 @@ it("structured assignment reports survive transcript overflow and inspection, bu
       role: "assistant",
     }),
   );
-  expect(recorder.overflowed).toBe(true);
+  expect(retained.transcript?.pages).toBeGreaterThan(0);
   const callId = randomUUID(),
     detailId = randomUUID();
   const report = { status: "completed", summary: "Implemented actual work" };

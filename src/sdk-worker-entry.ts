@@ -28,6 +28,7 @@ import {
   type SessionFileProof,
   witnessFirstAppend,
 } from "./conversation-identity.ts";
+import { CoordinatorGuard } from "./coordinator-status.ts";
 import type { WriterDelivery } from "./coordinator-tools.ts";
 import { decodeImageBase64, validateImageBytes } from "./image-content.ts";
 import {
@@ -151,18 +152,20 @@ const fail = (where: string, category: string): void => {
           .emit({
             kind: "worker-failure",
             code:
-              where === "cleanup"
-                ? "cleanup"
-                : where === "network"
-                  ? "network"
-                  : [
-                        "prompt",
-                        "preflight",
-                        "assistant-final",
-                        "auth-model",
-                      ].includes(where)
-                    ? "prompt"
-                    : "capture",
+              category === "coordinator-tool-loop"
+                ? "coordinator-tool-loop"
+                : where === "cleanup"
+                  ? "cleanup"
+                  : where === "network"
+                    ? "network"
+                    : [
+                          "prompt",
+                          "preflight",
+                          "assistant-final",
+                          "auth-model",
+                        ].includes(where)
+                      ? "prompt"
+                      : "capture",
           })
           .catch(() => {});
       } catch {
@@ -624,8 +627,10 @@ try {
           abortForFailure();
         })
       : undefined;
+  const guard = coordinator ? new CoordinatorGuard() : undefined;
   toolkit = createWorkerToolkit({
     initial,
+    guard,
     checkRoute: routeClient
       ? (text, signal) => {
           if (multipleCalls)
@@ -779,6 +784,10 @@ try {
         },
       );
     }
+    if (!conversation && event.type === "compaction_start")
+      return activeEmitter
+        .emit({ kind: "compaction-start" })
+        .catch(captureFailure);
     return activeModelState.event(event);
   });
   // AgentSession alone retries a failed model response. No provider retries,
@@ -878,6 +887,9 @@ try {
       activeInputs.event(event),
     );
   }
+  guard?.bind(activeSession.agent, () =>
+    fail("prompt", "coordinator-tool-loop"),
+  );
   const activeCapture = capture;
   const activeIngress = ingress;
   // The browser message whose entries Pi is writing: this run's own, then
@@ -927,6 +939,7 @@ try {
               if (!steered) refuse("events", "event-projection-failed");
               command = steered.id;
             }
+            guard?.reset();
             recordedUser = entry.id;
           }
           if (recordedUser === null)

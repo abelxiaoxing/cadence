@@ -92,9 +92,34 @@ function AgentView({
     transcript.value?.kind === "workflow-transcript"
       ? transcript.value.turn
       : null;
+  // An archive selection never retires the live observation. Page numbers
+  // are immutable, not relative offsets into the current rolling window.
+  const [selected, setSelected] = useState<number>();
+  const pages = recorded?.transcript?.pages ?? 0;
+  const omitted = recorded?.transcript?.omitted ?? 0;
+  const current =
+    selected && selected > omitted && selected <= pages ? selected : undefined;
+  const history = useWorkbench(
+    reader,
+    current && agent.stepId
+      ? {
+          kind: "workflow-transcript",
+          id: agent.runId,
+          stepId: agent.stepId,
+          page: current,
+        }
+      : null,
+  );
+  const visible =
+    current === undefined
+      ? recorded
+      : history.value?.kind === "workflow-transcript" &&
+          history.value.turn?.transcript?.page === current
+        ? history.value.turn
+        : null;
   const turn = useMemo(
-    () => (recorded ? recordedTurn(recorded) : null),
-    [recorded],
+    () => (visible ? recordedTurn(visible) : null),
+    [visible],
   );
   const [detail, setDetail] = useState(false);
   const result = useWorkbench(
@@ -222,9 +247,60 @@ function AgentView({
           {agent.stepId && transcript.error && (
             <p role="alert">{transcript.error}</p>
           )}
+          {pages > 0 && (
+            <nav aria-label={t("Earlier agent activity")}>
+              <button
+                type="button"
+                className="ghost"
+                disabled={(current ?? pages + 1) <= omitted + 1}
+                onClick={() => {
+                  stick.current = false;
+                  setSelected((current ?? pages + 1) - 1);
+                }}
+              >
+                {t("Earlier agent activity")}
+              </button>
+              {current !== undefined && (
+                <>
+                  <span>
+                    {current} / {pages}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() =>
+                      setSelected(current === pages ? undefined : current + 1)
+                    }
+                  >
+                    {t("Next page")}
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      setSelected(undefined);
+                      stick.current = live;
+                    }}
+                  >
+                    {t("Latest messages")}
+                  </button>
+                </>
+              )}
+              {omitted > 0 && (
+                <p className="inspector-note">
+                  {t("Older activity is no longer retained.")}
+                </p>
+              )}
+              {current && history.error && <p role="alert">{history.error}</p>}
+            </nav>
+          )}
           {agent.stepId &&
             (turn ? (
-              <ChatTurnView turn={turn} reading={away} />
+              <ChatTurnView
+                key={current ?? "latest"}
+                turn={turn}
+                reading={away || !!current}
+              />
             ) : (
               <p className="inspector-note">
                 {t(
@@ -267,7 +343,7 @@ function AgentView({
           )}
         </div>
       </div>
-      {away && (
+      {away && !current && (
         <button
           type="button"
           className="scroll-bottom"

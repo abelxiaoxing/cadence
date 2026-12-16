@@ -312,6 +312,47 @@ Private proposals, grants, native/auth outcomes and transcripts stay outside the
 Markdown is not execution authority.
 Old task summaries and history are neither imported nor reset.
 
+### Batch test adapters
+
+After the running owner supports `testFiles`, a project can opt in with an entry like this (the project supplies the adapter):
+
+```json
+{
+  "testFiles": ["node", "scripts/test-files.mjs", "--report", "{report}", "--", "{files}"]
+}
+```
+
+`{files}` expands to one argument per exact project-relative test path.
+`{report}` is a new private path named `<nonce>.json`.
+Each placeholder must appear exactly once as a standalone argument.
+No shell is involved.
+When both templates are declared, the owner binds and displays only `testFiles`, even for one file.
+It never falls back on failure.
+Existing approvals keep their original commands.
+Change the repository's runner configuration outside a workflow that freezes it.
+
+The adapter must exclusively create a private UTF-8 report (mode `0600` on Unix) at that path.
+For example, for a successful run:
+
+```json
+{
+  "schema": "cadence-test-witness/1",
+  "nonce": "<nonce>",
+  "files": [
+    {"file":"test/a.test.ts","status":"passed","executed":2,"passed":2,"failed":0,"durationMs":41}
+  ]
+}
+```
+
+Include every requested file exactly once and no others.
+Counts and `durationMs` are nonnegative safe integers; `executed` is `passed + failed`.
+Exit 0 requires a nonempty pass for every file.
+A baseline requires exit 1 and `failed` status with at least one failed test in **each** file.
+The sole zero-test exception is an identified, not-yet-implemented local import (`failureKind: "missing-local-module"` with all three counts zero).
+An unavailable adapter should exit 126.
+Missing reports, contradictory counts, filters that leave a module empty and configuration errors do not establish an expected failure.
+The adapter is trusted project code, not a sandbox; the nonce identifies the invocation, not the author.
+
 ## Execution and delivery
 
 The plan chooses one delivery policy:
@@ -381,7 +422,8 @@ An isolated worktree does **not** inherit ignored build output, credentials or p
 For `local-merge` agreements without dependency installation (`policy.installs: false`), omitting `links` lets the owner auto-discover plain untracked Git-ignored `node_modules` directories at proposal time, display and bind them into the approval digest, and link each worktree to its own private copy of the authorized dependencies.
 External symbolic links are refused.
 Cleanup verifies each link’s identity before unlinking it (passing `links: []` disables auto-discovery).
-A repository may put `checks`, `testFile`, `runnerInputs` and/or `build` in `.cadence/config.json`.
+A repository may put `checks`, `testFile`, `testFiles`, `runnerInputs` and/or `build` in `.cadence/config.json`.
+See [Batch test adapters](#batch-test-adapters) for the opt-in alternative to serial per-file checks.
 For example, `{"testFile":["node","--test","{file}"],"checks":[{"name":"verify","command":"bun run verify","tier":"heavy"}],"runnerInputs":["scripts/test-bootstrap.mjs"]}`.
 Use `runnerInputs` for additional fixed files, relative to the checkout root, such as indirect test configuration or helpers loaded by a wrapper.
 The list is displayed before approval; after setup the owner pins the files' contents or absence.
@@ -472,6 +514,10 @@ Expand a step to see its preview and request its recorded result separately.
 Models, execution context, Git delivery and runtime diagnostics have their own disclosures.
 Choose **Open subagent context** on a step, or select a child directly in **Subagents**.
 A live transcript follows new activity until you scroll up; a settled one opens at the top.
+Use **Earlier agent activity** to inspect an archived page while the latest page continues to refresh, and **Latest messages** to return.
+Tool arguments and output are bounded, redacted previews, not a complete command log.
+Older pages can expire; the separate step result remains available.
+A crash can leave the most recent previews unsaved.
 Go back to the execution and then the conversation, or directly back to your starting view.
 On mobile use the top bar.
 Active workflows are listed at the top of **Conversation history** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
@@ -534,6 +580,7 @@ A timeout that confirms direct-child close does not prove all descendants stoppe
 
 Research replies include `runId` and step identities.
 Ask for `cadence_status` with the exact `runId`, `stepId`, and optionally `transcript: true` to inspect an earlier result after another run.
+Native transcripts list the retained range; use `page` with `transcript: true` for one numbered page.
 Selecting a retained run is readonly and does not replace the current run or restart work.
 Native status/history and the browser's **Timing and runtime** details show the actual owner build/epoch and recorded queue/worker timestamps; the worker SDK version can differ from the terminal Pi host.
 A parent session may record a whole batch of tool results together, so those timestamps are not the service's completion times.

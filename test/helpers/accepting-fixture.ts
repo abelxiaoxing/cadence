@@ -48,6 +48,7 @@ export async function acceptingFixture(
   const root = join(dir, rootName),
     agentDir = join(dir, "agent");
   let providerMode:
+    | "invalid-status"
     | "coordinator"
     | "workflow"
     | "single"
@@ -148,6 +149,16 @@ export async function acceptingFixture(
     const toolNames = (input.tools ?? []).map(
       (t: { function: { name: string } }) => t.function.name,
     );
+    if (providerMode === "invalid-status") {
+      // Bound the fixture too: a missing coordinator guard must fail the
+      // test, not leave an unbounded model loop.
+      if (contacts > 3) finish(res, "Unexpected fourth request");
+      else
+        callTool(res, `invalid-${contacts}`, "cadence_status", {
+          stepId: "missing-run",
+        });
+      return;
+    }
     if (providerMode === "research-scan") {
       if (input.messages.at(-1)?.role === "tool")
         finish(

@@ -25,6 +25,7 @@ import {
 } from "../workflow-acceptance.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
 import { gitRun, gitText, sourceIdentityAsync } from "../workflow-git.ts";
+import { prepareBatch } from "./batch.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
 import {
@@ -108,6 +109,7 @@ export function assertAcceptanceSteps(
   const expected = new Map<string, number | null>();
   for (const file of testFiles)
     expected.set(obligation(owner, fixed, file), owner.run.revision ?? null);
+  const testsOnly = new Set(expected.keys());
   for (const gate of gates)
     expected.set(gateKey(gate), live.run.revision ?? null);
   const binding = receiptBinding(
@@ -123,9 +125,28 @@ export function assertAcceptanceSteps(
       receipt?.purpose !== "acceptance" ||
       receipt.candidate !== candidate ||
       receipt.binding !== binding ||
-      !receipt.required ||
-      expected.get(receipt.required) !== receipt.revision ||
-      !expected.delete(receipt.required)
+      (receipt.obligations
+        ? receipt.required !== undefined ||
+          !receipt.obligations.length ||
+          receipt.obligations.length !== receipt.batchFiles?.length ||
+          receipt.obligations.length !== receipt.witness?.length ||
+          receipt.witness.some(
+            (row) =>
+              row.status !== "passed" ||
+              !row.executed ||
+              row.failed ||
+              !receipt.batchFiles?.includes(row.file),
+          ) ||
+          receipt.obligations.some(
+            (key) =>
+              !testsOnly.has(key) ||
+              expected.get(key) !== receipt.revision ||
+              !expected.delete(key),
+          )
+        : !receipt.required ||
+          receipt.batchFiles !== undefined ||
+          expected.get(receipt.required) !== receipt.revision ||
+          !expected.delete(receipt.required))
     )
       throw new AcceptanceInputError(
         "Receipt differs from the verified command, member, revision or candidate",
@@ -239,17 +260,35 @@ export async function observeRed(
 ) {
   const project = store.cwdRelative(live);
   const template = p.plan.testFile;
-  const commands = template
-    ? draft.tests.map((file) => {
-        const argv = testArguments(template, file, project);
-        return { command: { name: file, command: JSON.stringify(argv) }, argv };
-      })
-    : p.plan.checks
-        .filter((c) => c.tier !== "heavy")
-        .map((command) => ({ command, argv: undefined }));
+  const batch = p.plan.testFiles
+    ? prepareBatch(
+        p.plan.testFiles,
+        draft.tests,
+        project,
+        live.environment?.forWorkspace(cwd).TMPDIR,
+      )
+    : undefined;
+  const commands = batch
+    ? [
+        {
+          command: { name: "Batch tests", command: JSON.stringify(batch.argv) },
+          argv: batch.argv,
+        },
+      ]
+    : template
+      ? draft.tests.map((file) => {
+          const argv = testArguments(template, file, project);
+          return {
+            command: { name: file, command: JSON.stringify(argv) },
+            argv,
+          };
+        })
+      : p.plan.checks
+          .filter((c) => c.tier !== "heavy")
+          .map((command) => ({ command, argv: undefined }));
   if (!commands.length)
     throw new Error(
-      "Behavior requires an approved testFile command or a fast check",
+      "Behavior requires an approved testFile or testFiles command or a fast check",
     );
   const source = await sourceIdentityAsync(
     cwd,
@@ -270,6 +309,7 @@ export async function observeRed(
         revision: live.run.revision ?? null,
       },
       argv,
+      batch,
     );
     steps.push(step);
     requireTestCommand(store, runner, command.name, step, result);
@@ -281,7 +321,6 @@ export async function observeRed(
           store.secrets(),
         ),
       );
-      step.expectedRed = true;
     } else if (argv || result.exitCode !== 0 || result.outcome !== "completed")
       throw new AttemptFailure(
         `Expected a failing baseline for ${command.name}, got exit ${result.exitCode}`,
@@ -321,8 +360,40 @@ export async function greenTests(
 ) {
   if (!fixed) throw new ContractError("stale");
   const steps: WorkflowStep[] = [];
-  if (!p.plan.testFile) return steps;
   const project = store.cwdRelative(owner);
+  if (p.plan.testFiles && fixed.tests.length) {
+    const batch = prepareBatch(
+      p.plan.testFiles,
+      fixed.tests,
+      project,
+      live.environment?.forWorkspace(cwd).TMPDIR,
+      fixed.tests.map((file) => obligation(owner, fixed, file)),
+    );
+    const name = "Batch tests";
+    const { step, result } = await runner.check(
+      live,
+      cwd,
+      { name, command: JSON.stringify(batch.argv), cwdRelative: project },
+      "Test: " + name,
+      {
+        purpose: "acceptance",
+        binding: receiptBinding(
+          live,
+          live === owner ? fixed : live.routing.acceptance,
+        ),
+        candidate,
+        revision: owner.run.revision ?? null,
+      },
+      batch.argv,
+      batch,
+    );
+    requireTestCommand(store, runner, name, step, result);
+    if (result.outcome !== "completed" || result.exitCode !== 0)
+      throw new AttemptFailure("Frozen batch tests failed", [step.id]);
+    assertBaseline(store, owner, cwd, p, live, fixed);
+    return [step];
+  }
+  if (!p.plan.testFile) return steps;
   for (const file of fixed.tests) {
     const argv = testArguments(p.plan.testFile, file, project);
     const { result, step } = await runner.check(

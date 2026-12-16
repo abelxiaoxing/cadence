@@ -184,8 +184,8 @@ export class Workflows {
     return this.queries.view(id, before);
   }
 
-  transcript(id: string, stepId: string): WorkbenchResult {
-    return this.queries.transcript(id, stepId);
+  transcript(id: string, stepId: string, page?: number): WorkbenchResult {
+    return this.queries.transcript(id, stepId, page);
   }
 
   detail(id: string, stepId: string): WorkbenchResult {

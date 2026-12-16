@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { opendirSync, statfsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { conversationContextLine } from "../coordinator-context.ts";
+import { LOOP_NOTICE } from "../coordinator-status.ts";
 import { WRITER_PIN } from "../coordinator-tools.ts";
 import { object } from "../data-shapes.ts";
 import type { InputImage } from "../image-content.ts";
@@ -73,6 +74,7 @@ import type { OwnerModelContext } from "./model-context.ts";
 import type { AcceptedWorkResult, ServiceOwner } from "./owner.ts";
 import { replyStatus, type SessionEntry, summaryTitle } from "./pi-sessions.ts";
 import { type FileSnapshot, hash } from "./private-files.ts";
+import { toolText } from "./turn-capture.ts";
 
 const META_BYTES = 64 * 1024;
 
@@ -457,24 +459,11 @@ export class LiveCapture {
           tool.args = this.bounded(d.text);
         if (o.stage === "result" || o.stage === "update-snapshot") {
           // Each update is a complete replacement, not another output fragment.
-          let text = d.text;
-          if (d.descriptor.encoding === "canonical-json") {
-            try {
-              const value = JSON.parse(d.text);
-              text = Array.isArray(value.content)
-                ? value.content
-                    .filter(
-                      (b: { type?: string; text?: unknown }) =>
-                        b.type === "text" && typeof b.text === "string",
-                    )
-                    .map((b: { text: string }) => b.text)
-                    .join("\n\n")
-                : "";
-            } catch {
-              /* A clipped snapshot remains an explicitly bounded preview. */
-            }
-          }
-          tool.text = this.bounded(text);
+          tool.text = this.bounded(
+            d.descriptor.encoding === "canonical-json"
+              ? toolText(d.text)
+              : d.text,
+          );
         }
       }
       if (e.kind === "detail-end") this.details.delete(e.detailId);
@@ -526,7 +515,10 @@ export class LiveCapture {
     } else if (e.kind === "worker-failure") {
       this.retry = undefined;
       this.request = undefined;
-      this.notice = `worker-failure: ${e.code}`;
+      this.notice =
+        e.code === "coordinator-tool-loop"
+          ? LOOP_NOTICE
+          : `worker-failure: ${e.code}`;
       for (const message of this.messages.values())
         for (const item of message.blocks.values())
           if (["streaming", "running", "pending"].includes(item.state ?? ""))
@@ -1513,7 +1505,11 @@ export class Conversations {
       uncertain = !result.closed;
       state.status = result.outcome;
       if (result.stop)
-        state.notice = `${result.stop.source}: ${result.stop.reason} (${result.stop.target})`;
+        state.notice =
+          result.stop.source === "coordinator" &&
+          result.stop.reason === "coordinator-tool-loop"
+            ? LOOP_NOTICE
+            : `${result.stop.source}: ${result.stop.reason} (${result.stop.target})`;
     } catch (error) {
       uncertain ||= this.o.owner.state === "quarantined";
       state.status = uncertain

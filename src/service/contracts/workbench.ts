@@ -301,7 +301,7 @@ export type WorkbenchRead =
   | { kind: "workflow-role-settings" }
   | { kind: "workflow-history"; after: string | null; scan?: string }
   | { kind: "workflow-detail"; id: string; stepId: string }
-  | { kind: "workflow-transcript"; id: string; stepId: string }
+  | { kind: "workflow-transcript"; id: string; stepId: string; page?: number }
   | { kind: "workflow"; id: string; before?: number }
   | { kind: "conversation-active" }
   | {
@@ -620,7 +620,7 @@ export interface ChatTurn {
   items: ChatItem[];
   notice: string;
   /** Immutable full-transcript pages; items above are only the latest preview. */
-  transcript?: { pages: number };
+  transcript?: { pages: number; omitted?: number; page?: number };
   /** Content kinds observed and not shown; never written into `notice`.
    * `thinking` in a conversation turn is thinking Pi stored unreadable
    * (redacted or without text), since readable thinking is an item; in a
@@ -1060,7 +1060,16 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
     case "workflow-active":
       closed(v, ["kind"]);
       return { kind };
-    case "workflow-transcript":
+    case "workflow-transcript": {
+      const paged = Object.hasOwn(v as object, "page");
+      const o = closed(v, ["kind", "id", "stepId", ...(paged ? ["page"] : [])]);
+      return {
+        kind,
+        id: decodeId(o.id),
+        stepId: text(o.stepId, 160, true),
+        ...(paged ? { page: integer(o.page, 1) } : {}),
+      };
+    }
     case "workflow-detail": {
       const o = closed(v, ["kind", "id", "stepId"]);
       return { kind, id: decodeId(o.id), stepId: text(o.stepId, 160, true) };
@@ -1542,7 +1551,19 @@ export function decodeChatTurn(v: unknown): ChatTurn {
     ...(Object.hasOwn(v ?? {}, "execution") ? ["execution"] : []),
     ...(Object.hasOwn(v ?? {}, "retry") ? ["retry"] : []),
   ]);
-  const transcript = paged ? closed(o.transcript, ["pages"]) : null;
+  const transcript = paged
+    ? closed(o.transcript, [
+        "pages",
+        ...["page", "omitted"].filter((key) =>
+          Object.hasOwn(o.transcript ?? {}, key),
+        ),
+      ])
+    : null;
+  const pages = transcript ? integer(transcript.pages, 0) : 0;
+  const dropped =
+    transcript?.omitted === undefined
+      ? 0
+      : integer(transcript.omitted, 0, pages);
   const omitted = current
     ? closed(o.omitted, ["thinking", "media", "other"])
     : null;
@@ -1559,7 +1580,15 @@ export function decodeChatTurn(v: unknown): ChatTurn {
     status: oneOf(o.status, workflowTurnStatuses),
     notice: text(o.notice, 1024),
     ...(transcript
-      ? { transcript: { pages: integer(transcript.pages, 0) } }
+      ? {
+          transcript: {
+            pages,
+            ...(dropped ? { omitted: dropped } : {}),
+            ...(transcript.page === undefined
+              ? {}
+              : { page: integer(transcript.page, dropped + 1, pages) }),
+          },
+        }
       : {}),
     omitted: {
       thinking: omitted ? bool(omitted.thinking) : false,

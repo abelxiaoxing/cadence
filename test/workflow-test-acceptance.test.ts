@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import {
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -31,6 +30,10 @@ import {
   gateKey,
   receiptBinding,
 } from "../src/service/workflows/acceptance.ts";
+import {
+  prepareBatch,
+  validateWitness,
+} from "../src/service/workflows/batch.ts";
 import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 
@@ -43,6 +46,7 @@ it("keeps DAG internals and the test runner out of model input; historical snaps
     "writes",
     "after",
     "testFile",
+    "testFiles",
     "runnerInputs",
   ])
     expect(() => workflowPlanInput({ ...p, [field]: [] })).toThrow();
@@ -123,6 +127,125 @@ it("this repository's own test command stays valid in an isolated worktree whose
       expect(() => runnerInputs(worktree, "", plan_)).toThrow(
         "Invalid installed runner entry: " + path,
       );
+});
+
+it("binds the project batch entry, never a model override or a shell", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "batch-"));
+  mkdirSync(join(cwd, ".cadence"));
+  const testFiles = [
+    "node",
+    "adapter.mjs",
+    "--report",
+    "{report}",
+    "--",
+    "{files}",
+  ];
+  writeFileSync(
+    join(cwd, ".cadence/config.json"),
+    JSON.stringify({ testFiles }),
+  );
+  writeFileSync(join(cwd, "adapter.mjs"), "// runner");
+  const p = decodeWorkflowPlan({
+    ...plan(),
+    testFiles: projectConfig(cwd).testFiles,
+  });
+  expect(p.testFiles).toEqual(testFiles);
+  expect(readableWorkflowPlan(p)).toContain("adapter.mjs");
+  expect(runnerInputs(cwd, "", p).files["adapter.mjs"]).toBeTruthy();
+  expect(() => workflowPlanInput({ ...plan(), testFiles })).toThrow(
+    /testFiles/,
+  );
+  for (const bad of [
+    ["sh", "{files}", "{report}"],
+    ["node", "{files}"],
+    [...testFiles, "{files}"],
+    [...testFiles, "{report}"],
+    ["node", "--arg={files}", "{report}"],
+    ["node", "{file}", "{report}"],
+  ])
+    expect(() => decodeWorkflowPlan({ ...p, testFiles: bad })).toThrow();
+});
+
+it("rejects contradictory, incomplete, stale or mixed batch witnesses", () => {
+  const expected = ["test/a.js", "test/b.js"];
+  const passed = {
+    file: expected[0],
+    status: "passed",
+    executed: 2,
+    passed: 2,
+    failed: 0,
+    durationMs: 1,
+  };
+  const failed = { ...passed, status: "failed", passed: 1, failed: 1 };
+  const missing = {
+    ...failed,
+    file: expected[1],
+    executed: 0,
+    passed: 0,
+    failed: 0,
+    failureKind: "missing-local-module",
+  };
+  const report = (...files: unknown[]) => ({
+    schema: "cadence-test-witness/1",
+    nonce: "unique",
+    files,
+  });
+  const read = (input: unknown, red = false) =>
+    validateWitness(input, "unique", expected, red);
+  const green = { ...passed, file: expected[1] };
+  expect(read(report(passed, green))).toHaveLength(2);
+  expect(read(report(failed, missing), true)).toHaveLength(2);
+  for (const invalid of [
+    report(passed),
+    report(passed, passed),
+    report(green, passed, passed),
+    report(passed, missing),
+    report(passed, failed),
+    { ...report(passed, green), nonce: "old" },
+  ])
+    expect(() => read(invalid)).toThrow();
+  for (const changes of [
+    { file: "test/./a.js" },
+    { executed: 0, passed: 0 },
+    { status: "skipped" },
+    { durationMs: Infinity },
+    { durationMs: 0.5 },
+    { passed: 1 },
+    { failed: -1 },
+    { executed: 2.2 },
+    { failureKind: "runtime" },
+  ])
+    expect(() => read(report({ ...passed, ...changes }, green))).toThrow();
+  for (const changes of [
+    { failureKind: "syntax-or-config" },
+    { status: "error" },
+    { failureKind: undefined },
+    { failureKind: "runtime" },
+  ])
+    expect(() =>
+      read(report(failed, { ...missing, ...changes }), true),
+    ).toThrow();
+  expect(() => read(report(passed, missing), true)).toThrow();
+});
+
+it("requires a fresh private report, exact argv and the current nonce", () => {
+  const temp = mkdtempSync(join(tmpdir(), "witness-"));
+  const entry = ["node", "runner.mjs", "{report}", "--", "{files}"];
+  const batch = prepareBatch(entry, ["sub/a b.test.js"], "sub", temp);
+  expect(batch.argv.slice(3)).toEqual(["--", "a b.test.js"]);
+  expect(() => batch.read(false)).toThrow();
+  writeFileSync(
+    batch.argv[2],
+    JSON.stringify({
+      schema: "cadence-test-witness/1",
+      nonce: "wrong",
+      files: [],
+    }),
+    { mode: 0o600 },
+  );
+  expect(() => batch.read(false)).toThrow();
+  expect(() => prepareBatch(entry, ["sub/-opt"], "sub", temp)).toThrow();
+  expect(() => prepareBatch(entry, ["outside.test.js"], "sub", temp)).toThrow();
 });
 
 it("pins declared inputs including absent files, not unrelated project manifests", () => {

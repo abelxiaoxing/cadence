@@ -47,6 +47,7 @@
   "package/src/cadence-service.mjs",
   "package/src/conversation-identity.ts",
   "package/src/coordinator-context.ts",
+  "package/src/coordinator-status.ts",
   "package/src/coordinator-tools.ts",
   "package/src/data-shapes.ts",
   "package/src/git-environment.ts",

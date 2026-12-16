@@ -323,7 +323,7 @@ it("transcript overflow does not hide active recovery or displace the truncation
   const value = turn();
   value.notice = "retained truncated prefix";
   const recorder = new WorkflowTranscript(value, () => []);
-  recorder.overflowed = true;
+  value.transcript = { pages: 9, omitted: 1 };
   expect(recorder.accept(frame({ kind: "model-retry", progress }))).toBe(true);
   expect(value.retry).toEqual(progress);
   expect(value.notice).toBe("retained truncated prefix");
@@ -359,7 +359,7 @@ it("compacts completed readonly tool outputs in WorkflowTranscript, updates live
       isError: false,
     });
   }
-  expect(recorder.overflowed).toBe(false);
+  expect(value.transcript).toBeUndefined();
   expect(value.items).toHaveLength(16);
   expect(value.items[0]?.text.length).toBeLessThan(4300);
   recorder.accept(
@@ -370,12 +370,12 @@ it("compacts completed readonly tool outputs in WorkflowTranscript, updates live
   );
   expect(value.retry?.reason).not.toContain("tok-secret-99");
   expect(value.retry?.reason).toContain("[redacted]");
-  recorder.overflowed = true;
+  value.transcript = { pages: 9, omitted: 1 };
   await sdk.event({
     type: "tool_execution_start",
     toolCallId: "live-call",
     toolName: "grep",
     args: {},
   });
-  expect(value.notice).toContain("grep");
+  expect(value.items.at(-1)).toMatchObject({ name: "grep", state: "running" });
 });

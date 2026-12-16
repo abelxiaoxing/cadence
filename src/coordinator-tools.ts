@@ -1,9 +1,12 @@
 /** Serialized private child/owner bridge. Never a browser API or shell executor. */
-import { createHash } from "node:crypto";
+
 import { type TSchema, Type } from "typebox";
+import {
+  browserStatusToolInput,
+  CoordinatorGuard,
+} from "./coordinator-status.ts";
 import type { KnowledgeLookup } from "./service/contracts/workbench.ts";
 import {
-  canonicalJson,
   closed,
   decodeId,
   knowledgeFields,
@@ -377,7 +380,7 @@ export interface CoordinatorTool {
   label: string;
   description: string;
   parameters: TSchema;
-  prepareArguments?: typeof knowledgeToolInput;
+  prepareArguments?: (args: unknown) => unknown;
   execute(
     callId: string,
     args: unknown,
@@ -400,7 +403,10 @@ export type WriterObservation = () =>
   | { writer: WriterDelivery; pinned: boolean }
   | undefined;
 
-export function createCoordinatorTools(writerDelivery?: WriterObservation): {
+export function createCoordinatorTools(
+  writerDelivery?: WriterObservation,
+  guard = new CoordinatorGuard(),
+): {
   tools: CoordinatorTool[];
   close(): Promise<void>;
 } {
@@ -410,15 +416,11 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     {
       resolve: (value: CoordinatorToolResult) => void;
       reject: (error: Error) => void;
-      design: string | undefined;
-      plan: boolean;
+      tool: string;
     }
   >();
   let counter = 0;
   let chain: Promise<unknown> = Promise.resolve();
-  // Design validation refusals describe the arguments, not mutable project
-  // state. Remember only the last one for this coordinator's lifetime.
-  let invalidDesign: { key: string; notice: string } | undefined;
   let disconnected = false;
   let retiring = false;
   let retirement: Promise<void> | undefined;
@@ -456,14 +458,14 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     pending.delete(reply.id);
     if (reply.ok === true && typeof reply.text === "string") {
       let details: CoordinatorToolResult["details"];
-      if (p.design || p.plan) {
+      if (p.tool !== WRITER_PIN) {
         let value:
           | { refused?: unknown; notice?: unknown; designId?: unknown }
           | undefined;
         try {
           value = JSON.parse(reply.text);
           if (
-            p.design &&
+            p.tool === "cadence_design" &&
             value &&
             !("refused" in value) &&
             value.designId !== undefined
@@ -476,10 +478,10 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
           (value?.refused === "invalid" || value?.refused === "invalid-plan") &&
           typeof value.notice === "string"
         ) {
-          if (p.design) invalidDesign = { key: p.design, notice: value.notice };
-          return p.reject(new Error(value.notice));
+          return p.reject(
+            new Error(`Invalid coordinator input: ${value.notice}`),
+          );
         }
-        if (p.design) invalidDesign = undefined;
       }
       p.resolve({
         content: [{ type: "text", text: reply.text }],
@@ -501,7 +503,8 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
       description:
         "Read current checkout preparation facts, a project heading, a literal in one source file, or a retained investigation with its citations rechecked.",
       parameters: KNOWLEDGE_PARAMETERS,
-      prepareArguments: knowledgeToolInput,
+      prepareArguments: (raw) =>
+        guard.prepare("cadence_knowledge", raw, knowledgeToolInput),
     },
     {
       name: "cadence_design",
@@ -523,6 +526,8 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     },
     {
       name: "cadence_status",
+      prepareArguments: (raw) =>
+        guard.prepare("cadence_status", raw, browserStatusToolInput),
       description:
         "Read actual workflow progress, active design, a paginated retained step result (runId + stepId), or the full current pending proposal (proposal: true). Pass next unchanged for later pages. Never starts work.",
       parameters: Type.Object({
@@ -540,21 +545,17 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
     },
   ];
   let pinnedCommand: string | undefined;
-  const exchange = (
-    request: {
-      id: number;
-      name: string;
-      args: unknown;
-      writer?: WriterDelivery;
-    },
-    design?: string,
-  ) =>
+  const exchange = (request: {
+    id: number;
+    name: string;
+    args: unknown;
+    writer?: WriterDelivery;
+  }) =>
     new Promise<CoordinatorToolResult>((resolve, reject) => {
       pending.set(request.id, {
         resolve,
         reject,
-        design,
-        plan: request.name === "cadence_plan",
+        tool: request.name,
       });
       const unavailable = () => {
         pending.delete(request.id);
@@ -579,8 +580,7 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
       const request = {
         id: ++counter,
         name: tool.name,
-        args:
-          tool.name === "cadence_knowledge" ? knowledgeToolInput(args) : args,
+        args: tool.prepareArguments ? tool.prepareArguments(args) : args,
       };
       if (Buffer.byteLength(JSON.stringify(request)) > LIMITS.coordinatorBytes)
         throw new Error(
@@ -593,16 +593,6 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
           if (retiring) throw new Error("Coordinator closed");
         };
         check();
-        const design =
-          tool.name === "cadence_design"
-            ? createHash("sha256")
-                .update(canonicalJson(args, LIMITS.coordinatorBytes))
-                .digest("hex")
-            : undefined;
-        if (design && invalidDesign?.key === design)
-          throw new Error(
-            `Unchanged invalid design was not sent. ${invalidDesign.notice}`,
-          );
         // The real request is sent only after the owner has taken (or
         // declined) the pin. A queued IPC frame from a dead worker alone
         // can therefore never certify an inode that has since been reused.
@@ -621,7 +611,7 @@ export function createCoordinatorTools(writerDelivery?: WriterObservation): {
             pinnedCommand = observation.writer.command;
           check();
         }
-        return exchange({ ...request, writer: observation?.writer }, design);
+        return exchange({ ...request, writer: observation?.writer });
       });
       chain = original.catch(() => {});
       return original;

@@ -7,6 +7,7 @@ import {
   COORDINATOR_CONTEXT_BYTES,
   readableProposal,
 } from "../coordinator-context.ts";
+import { browserStatusToolInput } from "../coordinator-status.ts";
 import { knowledgeToolInput } from "../coordinator-tools.ts";
 import type { InputImage } from "../image-content.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
@@ -773,6 +774,7 @@ export class ConversationWorkflow {
     const shownProposal = next.proposal;
     const projectRoot = this.o.cwd;
     let invalidCursor: string | undefined;
+    let rejectedDesign: { key: string; notice: string } | undefined;
     const control: ConversationControl = {
       instructions: submission
         ? DESIGN_COORDINATOR_INSTRUCTIONS
@@ -783,6 +785,13 @@ export class ConversationWorkflow {
               buildCoordinatorContext({
                 execution,
                 runs: state.runs,
+                recent: state.runs.slice(-3).map((id) => {
+                  try {
+                    return this.run(id);
+                  } catch {
+                    return { id };
+                  }
+                }),
                 proposal: shownProposal,
                 design,
                 projectRoot,
@@ -820,31 +829,23 @@ export class ConversationWorkflow {
           if (!current.state.enabled || current.state.head !== c.commandId)
             throw new ContractError("stale");
           if (name === "cadence_status") {
-            const rawArgs =
-              args && typeof args === "object" && !Array.isArray(args)
-                ? (args as Record<string, unknown>)
-                : undefined;
-            const definedEntries = rawArgs
-              ? Object.entries(rawArgs).filter(([, v]) => v !== undefined)
-              : [];
-            const hasProposal = definedEntries.some(([k]) => k === "proposal");
-            const proposalValue = rawArgs?.proposal;
-            const readingProposal = hasProposal && proposalValue !== false;
-            const effectiveArgs =
-              hasProposal && proposalValue === false
-                ? Object.fromEntries(
-                    definedEntries.filter(([k]) => k !== "proposal"),
-                  )
-                : rawArgs &&
-                    definedEntries.length !== Object.keys(rawArgs).length
-                  ? Object.fromEntries(definedEntries)
-                  : args;
-            const hasEffectiveArgs =
-              effectiveArgs &&
-              typeof effectiveArgs === "object" &&
-              !Array.isArray(effectiveArgs) &&
-              Object.keys(effectiveArgs).length > 0;
-            if (readingProposal || hasEffectiveArgs) {
+            let effectiveArgs: Record<string, unknown>;
+            try {
+              effectiveArgs = browserStatusToolInput(args);
+            } catch (error) {
+              return refusal(
+                "invalid",
+                diagnosticText(
+                  error instanceof Error
+                    ? error.message
+                    : "cadence_status: invalid input",
+                  512,
+                  this.o.secrets(),
+                ),
+              );
+            }
+            const readingProposal = effectiveArgs.proposal === true;
+            if (Object.keys(effectiveArgs).length) {
               const proposal = candidate ?? current.state.proposal;
               const page = readingProposal
                 ? this.proposalPage(proposal, effectiveArgs)
@@ -934,6 +935,19 @@ export class ConversationWorkflow {
             ? [...origin.batches.values()].flat()
             : [];
           if (name === "cadence_design") {
+            // A replacement must retire the staged plan even for an unchanged refusal.
+            // Embedded agreements depend on current project checks. Do not
+            // cache a refusal for mutable inputs, even within the same Send.
+            const key = Object.hasOwn(args ?? {}, "agreement")
+              ? undefined
+              : hash(
+                  canonicalJson([current.state.revision, investigations, args]),
+                );
+            if (key && rejectedDesign?.key === key)
+              return refusal(
+                "invalid",
+                `Unchanged invalid design. ${rejectedDesign.notice}`,
+              );
             let design: DesignDraft;
             try {
               design = newDesign(
@@ -946,17 +960,17 @@ export class ConversationWorkflow {
                   projectRoot ? projectChecks(projectRoot, extra) : extra,
               );
             } catch (error) {
-              return refusal(
-                "invalid",
-                diagnosticText(
-                  error instanceof Error
-                    ? error.message
-                    : "questions: invalid design",
-                  512,
-                  this.o.secrets(),
-                ),
+              const notice = diagnosticText(
+                error instanceof Error
+                  ? error.message
+                  : "questions: invalid design",
+                512,
+                this.o.secrets(),
               );
+              rejectedDesign = key ? { key, notice } : undefined;
+              return refusal("invalid", notice);
             }
+            rejectedDesign = undefined;
             const encoded = canonicalJson(design);
             if (sanitizeData(design, this.o.secrets()) !== encoded)
               return refusal("forbidden", "Design contains protected text.");
@@ -1303,6 +1317,9 @@ export class ConversationWorkflow {
         ? { runnerInputs: proposal.plan.runnerInputs }
         : {}),
       ...(proposal.plan.testFile ? { testFile: proposal.plan.testFile } : {}),
+      ...(proposal.plan.testFiles
+        ? { testFiles: proposal.plan.testFiles }
+        : {}),
       ...(plan.links === undefined && proposal.plan.links !== undefined
         ? { links: proposal.plan.links }
         : {}),
@@ -1319,6 +1336,8 @@ export class ConversationWorkflow {
       proposalId: proposal.id,
       digest: proposal.digest,
       redacted,
+      checks: proposal.plan.checks.map((c) => c.name),
+      build: (proposal.plan.build ?? []).map((c) => c.name),
       ...(proposal.plan.links?.length ? { links: proposal.plan.links } : {}),
       notice: [
         stage

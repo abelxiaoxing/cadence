@@ -231,6 +231,10 @@ export interface RoutingState {
 export interface StepProcess {
   /** Identifies the original member and exact frozen obligation, including on a group tip. */
   required?: string;
+  /** Dispatch records intent. Only a validated adapter result earns obligations. */
+  batchFiles?: readonly string[];
+  obligations?: readonly string[];
+  witness?: ReturnType<typeof import("./batch.ts").validateWitness>;
   purpose: "shell" | "baseline" | "acceptance";
   revision: number | null;
   candidate: string | null;
@@ -295,6 +299,18 @@ export interface LandingState {
 /** In-memory live run state partitioned by lifecycle stage. */
 export interface Live {
   finishing?: boolean;
+  transcripts?: Map<string, import("../contracts/workbench.ts").ChatTurn>;
+  metrics?: {
+    since: number;
+    stage: string;
+    stageMs: Record<string, number>;
+    tools: number;
+    requests: number;
+    compactions: number;
+    checkMs: Record<StepProcess["purpose"], number>;
+    retries: number;
+    transcriptWrites: number;
+  };
   readonly runtime: WorkerRuntime;
   readonly execution: ExecutionContext;
   readonly run: WorkflowRun;

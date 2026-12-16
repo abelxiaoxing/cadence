@@ -135,7 +135,8 @@ export class CaptureState {
   coverage: CaptureCoverage;
   selected: FinalSelection | null;
   retry: ModelRetry | null;
-  failed: boolean;
+  /** First validated failure, never inferred from model text or stderr. */
+  failure?: Extract<CaptureEvent, { kind: "worker-failure" }>["code"];
   request: WorkerPublicRequest | undefined;
   lastSubmission?: string;
   contexts: Set<string>;
@@ -159,7 +160,6 @@ export class CaptureState {
     this.coverage = completeCoverage();
     this.selected = null;
     this.retry = null;
-    this.failed = false;
     this.request = request;
     this.contexts = new Set();
     this.handoffs = new Set();
@@ -221,6 +221,7 @@ export class CaptureState {
     };
     switch (e.kind) {
       case "ready":
+      case "compaction-start":
       case "model-activity": // observation only; never changes protocol authority
         break;
       case "message-start":
@@ -565,7 +566,7 @@ export class CaptureState {
         this.mergeCoverage(e.coverage);
         break;
       case "worker-failure":
-        this.failed = true;
+        this.failure ??= e.code;
         break;
       case "submission-end":
       case "final": {
@@ -581,7 +582,7 @@ export class CaptureState {
               this.handoffs.size === this.request.handoff.inputs.length,
           );
         requireFact(
-          !this.failed &&
+          !this.failure &&
             this.retry === null &&
             this.coverage.observed === "complete",
         );

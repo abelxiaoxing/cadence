@@ -125,6 +125,8 @@ export interface WorkflowPlan {
   parallel?: boolean;
   /** Owner-bound argv, not supplied by a model. */
   testFile?: string[];
+  /** Approved project batch adapter. Always takes precedence over testFile. */
+  testFiles?: string[];
   /** Extra checkout-relative files pinned by the project, never by the model. */
   runnerInputs?: string[];
   /** Omission binds the repository declaration; an explicit list replaces it. */
@@ -770,9 +772,18 @@ export function workflowOrder(tasks: WorkflowTask[]): WorkflowTask[] {
 }
 /** The only executable contract. Publication, revalidation and admission all
  * apply the same closed decoder; history never relaxes these checks. */
-export function decodeTestFile(value: unknown): string[] {
-  const argv = entries("testFile", value, 64, (entry, path) => {
+export function decodeTestFile(
+  value: unknown,
+  field: "testFile" | "testFiles" = "testFile",
+): string[] {
+  const batch = field === "testFiles";
+  const argv = entries(field, value, 64, (entry, path) => {
     const arg = words(path, entry, 4096, true);
+    if (batch) {
+      if (arg !== "{report}" && arg !== "{files}" && /[{}\0\r\n]/u.test(arg))
+        issue(path, "use separate {files} and {report} arguments");
+      return arg;
+    }
     if (/[{}\0\r\n]/u.test(arg.replace(/\{(?:file|dir|stem)\}/gu, "")))
       issue(path, "only {file}, {dir} and {stem} substitutions are allowed");
     return arg;
@@ -780,19 +791,23 @@ export function decodeTestFile(value: unknown): string[] {
   if (
     !argv.length ||
     argv[0].includes("{") ||
-    !argv.slice(1).some((a) => /\{(?:file|dir|stem)\}/u.test(a))
+    (!batch && !argv.slice(1).some((a) => /\{(?:file|dir|stem)\}/u.test(a)))
   )
-    issue("testFile", "use a fixed executable and at least one file argument");
+    issue(field, "use a fixed executable and at least one file argument");
+  if (
+    batch &&
+    ["{files}", "{report}"].some(
+      (arg) => argv.filter((a) => a === arg).length !== 1,
+    )
+  )
+    issue(field, "use exactly one {files} and one {report} argument");
   if (
     /(?:^|[\\/])(?:sh|bash|zsh|fish|dash|cmd|powershell|pwsh)(?:\.exe)?$/iu.test(
       argv[0],
     ) ||
     argv.some((a) => /^(-[ce]|--eval|--command|\/c)$/iu.test(a))
   )
-    issue(
-      "testFile",
-      "invoke the test executable directly, without shell or eval",
-    );
+    issue(field, "invoke the test executable directly, without shell or eval");
   return argv;
 }
 
@@ -845,6 +860,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       "build",
       "links",
       "testFile",
+      "testFiles",
       "runnerInputs",
       "parallel",
     ],
@@ -1019,6 +1035,9 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     ...(o.testFile === undefined
       ? {}
       : { testFile: decodeTestFile(o.testFile) }),
+    ...(o.testFiles === undefined
+      ? {}
+      : { testFiles: decodeTestFile(o.testFiles, "testFiles") }),
     ...(o.runnerInputs === undefined
       ? {}
       : { runnerInputs: decodeRunnerInputs(o.runnerInputs) }),
@@ -1248,6 +1267,11 @@ export function workflowPlanInput(
     issue(
       "runnerInputs",
       "omit this field; the owner binds the project inputs before approval",
+    );
+  if (Object.hasOwn(v, "testFiles"))
+    issue(
+      "testFiles",
+      "omit this field; only the owner binds the batch command",
     );
   if (Object.hasOwn(v, "testFile"))
     issue(
@@ -1821,6 +1845,10 @@ export function deliveryLabels(
     cleanup: pending(d.cleanup.status),
   } as const;
 }
+/** Presentation only. Never use a translated/derived status to decide acceptance. */
+export function stepDisplayState(step: WorkflowStep) {
+  return step.expectedRed ? "Expected baseline failure observed" : step.status;
+}
 export function readableCheckAcceptance({
   caseCount = 0,
   testFileCount = 0,
@@ -2287,8 +2315,10 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
     p.build?.length &&
       `## Build (owner-synced derived outputs)\n${p.build.map(readableBuild).join("\n")}`,
     `## Baseline verification\n${p.baselineChecks.map((c) => readableCheck(c, !!c.tier)).join("\n") || "No separate baseline checks declared."}`,
-    p.testFile &&
-      `Test command (argv, per test file): ${JSON.stringify(p.testFile)}`,
+    p.testFiles
+      ? `Test command (argv, batch): ${JSON.stringify(p.testFiles)}`
+      : p.testFile &&
+        `Test command (argv, per test file): ${JSON.stringify(p.testFile)}`,
     p.runnerInputs?.length
       ? `Fixed runner inputs (checkout-relative): ${JSON.stringify(p.runnerInputs)}`
       : "",

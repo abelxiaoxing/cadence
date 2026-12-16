@@ -98,11 +98,12 @@ function assertExecutableAcceptance(plan: WorkflowPlan) {
   if (
     outcomes.some((row) => row.kind === "behavior") &&
     !plan.testFile &&
+    !plan.testFiles &&
     !plan.checks.some((c) => c.tier !== "heavy")
   )
     throw new WorkflowRefusal(
       "invalid",
-      "checks: behavior requires an approved fast check or a project testFile command.",
+      "checks: behavior requires an approved fast check or a project testFile or testFiles command.",
     );
   if (
     outcomes.some((row) => row.kind === "preserve") &&
@@ -292,6 +293,11 @@ export class WorkflowQueries {
       );
     const sanitized = decodeWorkflowPlan({ ...inputPlan, checks });
     if (!revalidatedFrom) {
+      if (sanitized.testFiles !== undefined)
+        throw new WorkflowRefusal(
+          "invalid",
+          "testFiles: only the owner can bind the batch command",
+        );
       if (sanitized.testFile !== undefined)
         throw new WorkflowRefusal(
           "invalid",
@@ -303,7 +309,10 @@ export class WorkflowQueries {
           "runnerInputs: only the owner can bind project inputs",
         );
       const config = projectConfig(this.store.cwd);
-      for (const field of ["testFile", "runnerInputs"] as const) {
+      for (const field of [
+        config.testFiles ? "testFiles" : "testFile",
+        "runnerInputs",
+      ] as const) {
         const value = config[field];
         if (!value) continue;
         if (sanitizeData(value, secrets) !== canonicalJson(value))
@@ -702,22 +711,56 @@ export class WorkflowQueries {
     };
   }
 
-  transcript(id: string, stepId: string): WorkbenchResult {
+  transcript(id: string, stepId: string, page?: number): WorkbenchResult {
     const view = this.view(id);
     if (view.kind !== "workflow" || view.response.type !== "run")
       throw new ContractError("unavailable");
     const run = view.response.run,
       step = this.store.findStep(run, stepId);
     if (!step?.childRunId) throw new ContractError("unavailable");
-    const file = this.store.files.read(
-      this.store.path(id, `transcripts/${step.childRunId}.json`),
-      RECORD_BYTES,
-    );
-    const turn = file
-      ? decodeChatTurn(parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES))
-      : null;
-    if (turn && (turn.id !== step.childRunId || turn.epoch !== run.epoch))
+    const read = (name: string) => {
+      const file = this.store.files.read(
+        this.store.path(id, name),
+        RECORD_BYTES,
+      );
+      return file
+        ? decodeChatTurn(
+            parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
+          )
+        : null;
+    };
+    const live = this.store.active.get(id)?.transcripts?.get(step.childRunId);
+    const latest = live
+      ? decodeChatTurn(structuredClone(live))
+      : read(`transcripts/${step.childRunId}.json`);
+    if (
+      latest &&
+      (latest.id !== step.childRunId ||
+        latest.epoch !== run.epoch ||
+        latest.transcript?.page !== undefined)
+    )
       throw new ContractError("corrupt-selected");
+    let turn = latest;
+    if (page !== undefined) {
+      const meta = latest?.transcript;
+      if (
+        !meta ||
+        !Number.isSafeInteger(page) ||
+        page <= (meta.omitted ?? 0) ||
+        page > meta.pages
+      )
+        throw new ContractError("unavailable");
+      turn = read(`transcripts/${step.childRunId}/pages/${page}.json`);
+      if (
+        !turn ||
+        turn.id !== step.childRunId ||
+        turn.epoch !== run.epoch ||
+        turn.transcript?.page !== page
+      )
+        throw new ContractError("corrupt-selected");
+      turn.transcript = { ...meta, page };
+      turn.status = latest!.status;
+    }
     if (turn) {
       // Like detail(): currently known literals are filtered on every read,
       // including records retained before they were known. Never rewritten.
@@ -737,7 +780,10 @@ export class WorkflowQueries {
         item.name = clean(item.name, 128);
         item.args = clean(item.args, 64 * 1024);
       }
-      if (turn.status === "running" && step.status !== "running") {
+      if (
+        turn.status === "running" &&
+        (step.status !== "running" || run.status !== "running")
+      ) {
         turn.status = "unknown";
         turn.notice =
           "Retained transcript is incomplete; original activity is not inferred.";

@@ -43,7 +43,7 @@ import {
   workflowCovers,
 } from "../contracts/workflow.ts";
 import { HOST_COST, type HostCapacity } from "../host-capacity.ts";
-import { type FileSnapshot, hash } from "../private-files.ts";
+import { hash } from "../private-files.ts";
 import { KNOWLEDGE_LIMITS, projectKnowledge } from "../project-knowledge.ts";
 import type { TemporaryEnvironment } from "../run-environment.ts";
 import {
@@ -75,9 +75,11 @@ import {
   workflowResult,
 } from "../workflow-result.ts";
 import { gateKey } from "./acceptance.ts";
+import type { BatchCommand } from "./batch.ts";
 import type { WorkflowResearch } from "./research.ts";
 import { selector, workerModel } from "./role-models.ts";
 import type { WorkflowStore } from "./store.ts";
+import { TranscriptWriter } from "./transcript.ts";
 import {
   describeError,
   EVIDENCE_BYTES,
@@ -437,6 +439,7 @@ export class WorkflowRunner {
       }
     };
     let native: NativeSettlement | undefined;
+    let display: TranscriptWriter | undefined;
     let selectedMessageId: string | undefined;
     const workerRuntime = live.runtime;
     const auth = this.store.o.models.prepareTracked({
@@ -497,21 +500,16 @@ export class WorkflowRunner {
         notice: "",
         omitted: { thinking: false, media: false, other: false },
       };
-      let transcriptFile: FileSnapshot | undefined;
+      const writer = new TranscriptWriter(this.store, live, transcript);
+      display = writer;
       let credentials: readonly string[] = [];
       const retryState: { current: ModelRetry | null } = { current: null };
       let routeCheckFailure: string | undefined;
-      const saveTranscript = () => {
-        transcriptFile = this.store.write(
-          this.store.path(live.run.id, `transcripts/${childRunId}.json`),
-          transcript,
-          transcriptFile,
-        );
-      };
-      const recorder = new WorkflowTranscript(transcript, () => [
-        ...this.store.secrets(),
-        ...credentials,
-      ]);
+      const recorder = new WorkflowTranscript(
+        transcript,
+        () => [...this.store.secrets(), ...credentials],
+        (page) => writer.archive(page),
+      );
       const running = Promise.resolve().then(() =>
         launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
           ownerSecrets: this.store.secrets(),
@@ -556,6 +554,22 @@ export class WorkflowRunner {
           },
           onFrame: (frame, secrets) => {
             credentials = secrets;
+            const event = frame.event;
+            if (live.metrics) {
+              if (event.kind === "tool-start") live.metrics.tools++;
+              if (event.kind === "compaction-start") live.metrics.compactions++;
+              if (
+                event.kind === "model-activity" &&
+                event.request.sequence !== transcript.request?.sequence
+              )
+                live.metrics.requests++;
+              if (
+                event.kind === "model-retry" &&
+                event.progress &&
+                event.progress.attempt !== retryState.current?.attempt
+              )
+                live.metrics.retries++;
+            }
             if (frame.event.kind === "ready" && frame.event.runtime) {
               step.runtime = {
                 ...frame.event.runtime,
@@ -592,8 +606,14 @@ export class WorkflowRunner {
                 this.store.save(live);
               }
             }
-            // Capture bounds never stop the worker; storage failures still do.
-            if (recorder.accept(frame)) saveTranscript();
+            const previousPage = transcript.transcript?.pages;
+            if (recorder.accept(frame))
+              writer.refresh(
+                previousPage !== transcript.transcript?.pages ||
+                  event.kind === "worker-failure" ||
+                  ((event.kind === "tool-start" || event.kind === "tool-end") &&
+                    event.name === "cadence_report"),
+              );
           },
         }),
       );
@@ -717,7 +737,7 @@ export class WorkflowRunner {
       if (refused) transcript.notice = diagnosticText(refused, 512);
       else if (planningFailure) transcript.notice = planningFailure;
       else if (retryNotice) transcript.notice = retryNotice;
-      saveTranscript();
+      writer.close();
       this.finishStep(
         live,
         step,
@@ -751,6 +771,7 @@ export class WorkflowRunner {
           : {}),
       };
     } finally {
+      display?.close();
       await auth.settled;
       if (step.timing) step.timing.settledAt = Date.now();
       if (step.status === "running") {
@@ -945,15 +966,18 @@ export class WorkflowRunner {
     title: string,
     process?: StepProcess,
     argv?: string[],
+    batch?: BatchCommand,
   ): Promise<{ result: RunResult; step: WorkflowStep }> {
     const step = this.step(live, title, "check", undefined, true);
-    this.store.recordProcess(live, step, {
+    const receipt: StepProcess = {
       purpose: "shell",
       candidate: null,
       revision: live.run.revision ?? null,
       ...process,
       tier: c.tier ?? "fast",
-    });
+      ...(batch ? { batchFiles: batch.files } : {}),
+    };
+    this.store.recordProcess(live, step, receipt);
     const { cwdRelative, ...command } = c;
     try {
       // Capture placement before the command: checks may change the source,
@@ -999,13 +1023,55 @@ export class WorkflowRunner {
           step.id,
         );
       if (step.timing) step.timing.settledAt = Date.now();
+      if (live.metrics)
+        live.metrics.checkMs[receipt.purpose] += result.durationMs;
+      // Record the real exit even when the adapter failed to attest the requested files.
+      let invalidBatch: string | undefined;
+      const baseline = receipt.purpose === "baseline";
+      if (
+        settledExit(result) &&
+        !live.abort.signal.aborted &&
+        !result.signal &&
+        result.exitCode !== null &&
+        ![126, 127, 9009].includes(result.exitCode)
+      ) {
+        if (batch) {
+          try {
+            const witness = batch.read(baseline);
+            if (
+              result.exitCode !== (baseline ? 1 : 0) ||
+              result.outcome !== (baseline ? "failed" : "completed")
+            )
+              throw Error("Batch exit contradicts the expected result");
+            this.store.recordProcess(live, step, {
+              ...receipt,
+              witness,
+              ...(batch.obligations ? { obligations: batch.obligations } : {}),
+            });
+          } catch (error) {
+            invalidBatch = diagnosticText(
+              `Batch verification failed: ${describeError(error)}\n${result.output || result.text}`,
+              512,
+              this.store.secrets(),
+            );
+          }
+        }
+        if (
+          baseline &&
+          !invalidBatch &&
+          result.outcome === "failed" &&
+          result.exitCode !== 0
+        )
+          step.expectedRed = true;
+      }
       this.finishStep(
         live,
         step,
         result,
-        result.outcome === "completed"
-          ? undefined
-          : `${command.name} in ${runCwd}\nCommand: ${command.command}\n${result.output || result.text}`,
+        invalidBatch ??
+          (result.outcome === "completed"
+            ? undefined
+            : `${command.name} in ${runCwd}\nCommand: ${command.command}\n${result.output || result.text}`),
         undefined,
         {
           command,
@@ -1030,6 +1096,7 @@ export class WorkflowRunner {
             "Frozen owner check environment with the run's workspace-specific temporary directory. Command-local exports do not persist. Null means unset in a retained launch, not a failed prerequisite. The owner prepares and retains temporary roots; workers must not recreate, relocate or clean them or invent a marker requirement. Never inspect private state or the owner's process environment to reconstruct context.",
         },
       );
+      if (invalidBatch) throw new AttemptFailure(invalidBatch, [step.id]);
       return { result, step };
     } finally {
       if (step.timing) step.timing.settledAt ??= Date.now();

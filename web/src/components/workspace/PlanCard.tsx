@@ -121,9 +121,10 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             <code>{JSON.stringify(plan.runnerInputs)}</code>
           </li>
         )}
-        {plan.testFile && (
+        {(plan.testFiles || plan.testFile) && (
           <li>
-            {t("Test argv:")} <code>{JSON.stringify(plan.testFile)}</code>
+            {plan.testFiles ? t("Batch test argv:") : t("Test argv:")}{" "}
+            <code>{JSON.stringify(plan.testFiles ?? plan.testFile)}</code>
           </li>
         )}
         <li>

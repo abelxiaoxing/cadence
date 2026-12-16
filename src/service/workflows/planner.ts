@@ -82,6 +82,7 @@ export class WorkflowPlanner {
           documents: plan.documents,
           checks: plan.checks,
           testFile: plan.testFile,
+          testFiles: plan.testFiles,
           reserved,
         }),
       "",

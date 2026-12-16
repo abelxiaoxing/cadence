@@ -36,6 +36,7 @@ export function projectConfig(root: string): {
   checks: WorkflowCheck[];
   build?: WorkflowBuild[];
   testFile?: string[];
+  testFiles?: string[];
   runnerInputs?: string[];
 } {
   try {
@@ -49,10 +50,19 @@ export function projectConfig(root: string): {
       typeof raw !== "object" ||
       Array.isArray(raw) ||
       Object.keys(raw).some(
-        (key) => !["checks", "build", "testFile", "runnerInputs"].includes(key),
+        (key) =>
+          ![
+            "checks",
+            "build",
+            "testFile",
+            "testFiles",
+            "runnerInputs",
+          ].includes(key),
       )
     )
-      throw new Error("expected checks, testFile, runnerInputs and/or build");
+      throw new Error(
+        "expected checks, testFile, testFiles, runnerInputs and/or build",
+      );
     if (
       raw.checks !== undefined &&
       (!Array.isArray(raw.checks) || raw.checks.length > 16)
@@ -68,6 +78,9 @@ export function projectConfig(root: string): {
       ...(raw.testFile === undefined
         ? {}
         : { testFile: decodeTestFile(raw.testFile) }),
+      ...(raw.testFiles === undefined
+        ? {}
+        : { testFiles: decodeTestFile(raw.testFiles, "testFiles") }),
       ...(raw.runnerInputs === undefined
         ? {}
         : { runnerInputs: decodeRunnerInputs(raw.runnerInputs) }),

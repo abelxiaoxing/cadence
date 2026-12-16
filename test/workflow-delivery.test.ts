@@ -9,7 +9,7 @@ import type { Live } from "../src/service/workflows/types.ts";
 import { plan } from "./helpers/workflow-plan.ts";
 import { createWorkflowStack, livePhases } from "./helpers/workflow-stack.ts";
 
-function fixture() {
+function fixture(tests = ["test_api.py"]) {
   const cwd = mkdtempSync(join(tmpdir(), "two-beat-"));
   const proposal = {
     digest: "a".repeat(64),
@@ -103,7 +103,7 @@ function fixture() {
           JSON.stringify(
             status === "completed"
               ? report
-              : { status, summary: "regression", tests: ["test_api.py"] },
+              : { status, summary: "regression", tests },
           ),
           [],
         ),
@@ -123,8 +123,45 @@ function fixture() {
     };
     return workflows.implement(live, proposal);
   };
-  return { cwd, live, launch, commands, planner, put, proposal, runner };
+  return { cwd, live, launch, commands, planner, put, proposal, runner, store };
 }
+it.skipIf(process.platform === "win32")(
+  "one batch process covers two obligations and persists the expected red on its first result",
+  async () => {
+    const files = ["test_first.py", "test_second.py"];
+    const f = fixture(files);
+    const home = mkdtempSync(join(tmpdir(), "batch-home-"));
+    f.live.environment = {
+      forWorkspace: () => ({ TMPDIR: home, TMP: home, TEMP: home }),
+    } as unknown as Live["environment"];
+    f.put(
+      "adapter.mjs",
+      `import fs from 'node:fs';import {basename} from 'node:path';
+    const [path,...files]=process.argv.slice(2);const ok=fs.existsSync('manual.md');
+    fs.writeFileSync(path,JSON.stringify({schema:'cadence-test-witness/1',nonce:basename(path,'.json'),files:files.map(file=>({file,status:ok?'passed':'failed',executed:1,passed:+ok,failed:+!ok,durationMs:0}))}),{flag:'wx',mode:0o600});process.exitCode=ok?0:1;`,
+    );
+    f.proposal.plan.testFiles = ["node", "adapter.mjs", "{report}", "{files}"];
+    const first: boolean[] = [];
+    f.store.save = () => {
+      const step = f.live.run.steps.find((s) => s.status === "failed");
+      if (step) first.push(!!step.expectedRed);
+    };
+    await f.launch(async (send) => {
+      for (const file of files) f.put(file, "assert 1");
+      await send("baseline");
+      f.put("manual.md", "fixed");
+      await send("completed");
+    });
+    expect(first[0]).toBe(true);
+    expect(f.commands).toEqual(["node", "node", "sh"]);
+    expect(f.live.run.verification?.testFileCount).toBe(2);
+    const test = f.live.run.steps.find((s) => s.id.startsWith("Test: "))!;
+    expect(
+      f.live.verification.stepProcess?.get(test)?.obligations,
+    ).toHaveLength(2);
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "one working-copy Engineer witnesses a Python regression, fixes a repository gate and finalizes without rechecking",
   async () => {

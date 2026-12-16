@@ -19,6 +19,7 @@ import {
   type DeliveryObservation,
   deliveryStages,
   hasReviewHistory,
+  stepDisplayState,
   type WorkflowRun,
   type WorkflowStep,
   workflowDiagnostics,
@@ -1108,7 +1109,7 @@ export function WorkflowAttemptSummary({
 }) {
   const { t } = useT();
   const count = (status: WorkflowStep["status"]) =>
-    steps.filter((s) => s.status === status).length;
+    steps.filter((s) => stepDisplayState(s) === status).length;
   const partial = count("partial"),
     blocked = count("blocked");
   if (!partial && !blocked) return null;
@@ -1143,9 +1144,7 @@ export function WorkflowStepSummary({
       <span
         className={`workflow-status ${step.expectedRed ? "baseline" : step.status}`}
       >
-        {step.expectedRed
-          ? tx("Expected baseline failure observed")
-          : tx(step.status)}
+        {tx(stepDisplayState(step))}
       </span>
       {checkSetAside(run, step) && (
         <span className="workflow-set-aside">

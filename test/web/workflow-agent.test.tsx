@@ -240,6 +240,7 @@ it("retains transcript and step result access for archived steps when stepsBefor
   observed.transcript = {
     id: randomUUID(),
     epoch: archivedRun.epoch,
+    transcript: { pages: 10, omitted: 2 },
     status: "completed",
     notice: "",
     omitted: { thinking: false, media: false, other: false },
@@ -270,6 +271,14 @@ it("retains transcript and step result access for archived steps when stepsBefor
     </LocaleProvider>,
   );
   expect(html).toContain("Archived subagent reply");
+  expect(html).toContain("Earlier agent activity");
+  expect(html).toContain("Older activity is no longer retained.");
+  expect(
+    observed.reads.some(
+      ({ request }) =>
+        request?.kind === "workflow-transcript" && request.page !== undefined,
+    ),
+  ).toBe(false);
   expect(html).toContain("Read recorded step result");
   expect(
     observed.reads.find((r) => r.request?.kind === "workflow-transcript"),

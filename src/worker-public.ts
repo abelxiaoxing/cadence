@@ -2065,6 +2065,7 @@ export type CaptureEvent =
       coverage: CaptureCoverage;
     }
   | { kind: "model-activity"; request: ModelActivity }
+  | { kind: "compaction-start" }
   | {
       kind: "model-retry";
       progress: ModelRetry | null;
@@ -2082,6 +2083,7 @@ export type CaptureEvent =
         | "auth"
         | "network"
         | "cleanup"
+        | "coordinator-tool-loop"
         | "prompt";
     }
   | { kind: "submission-end"; callId: string }
@@ -2301,6 +2303,9 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
         coverage: decodeCoverage(o.coverage),
       };
     }
+    case "compaction-start":
+      closed(v, ["kind"]);
+      return { kind };
     case "model-activity": {
       const o = closed(v, ["kind", "request"]);
       return { kind, request: decodeModelActivity(o.request) };
@@ -2324,6 +2329,7 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
           "auth",
           "network",
           "cleanup",
+          "coordinator-tool-loop",
           "prompt",
         ]),
       };

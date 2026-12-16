@@ -180,7 +180,11 @@ export class Workbench implements WorkbenchPort {
       case "workflow-history":
         return this.workflows.history(request.after, request.scan);
       case "workflow-transcript":
-        return this.workflows.transcript(request.id, request.stepId);
+        return this.workflows.transcript(
+          request.id,
+          request.stepId,
+          request.page,
+        );
       case "workflow-detail":
         return this.workflows.detail(request.id, request.stepId);
       case "workflow":

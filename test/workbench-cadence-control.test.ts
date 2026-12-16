@@ -2773,6 +2773,16 @@ it("cadence_status({ proposal: true }) paginates the full pending proposal with 
   const f = fixture(undefined, { secrets: () => ["secret-token-xyz"] });
   const id = randomUUID();
   const turn = f.send(id, "enter", "/cadence plan");
+  const fields = { runId: "", stepId: "", offset: 0, digest: "" };
+  expect(
+    await f.tool(turn, "cadence_status", { ...fields, proposal: false }),
+  ).toEqual({ runs: [] });
+  expect(
+    await f.tool(turn, "cadence_status", { ...fields, proposal: true }),
+  ).toMatchObject({ proposal: null });
+  expect(
+    await f.tool(turn, "cadence_status", { ...fields, runId: randomUUID() }),
+  ).toMatchObject({ refused: "invalid" });
   // Before any proposal is published, returns proposal: null.
   expect(await f.tool(turn, "cadence_status", { proposal: true })).toEqual({
     proposal: null,
@@ -2789,6 +2799,8 @@ it("cadence_status({ proposal: true }) paginates the full pending proposal with 
     proposalId: expect.any(String),
     redacted: false,
     links: [{ path: "node_modules", placement: "worktree" }],
+    checks: expect.any(Array),
+    build: expect.any(Array),
   });
   const pages: string[] = [];
   let cursor: Record<string, unknown> = { proposal: true };

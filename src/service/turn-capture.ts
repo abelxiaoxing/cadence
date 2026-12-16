@@ -1,12 +1,30 @@
 /** A workflow subagent's turn retained from its worker's capture frames, with
  * the same split-secret sanitizer as task capture. The whole turn is one
  * bounded record; exceeding it throws so the caller can mark the transcript. */
+import { diagnosticText } from "../verification-diagnostics.ts";
 import type { CaptureFrame, DetailDescriptor } from "../worker-public.ts";
 import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
 import { ContractError, canonicalJson } from "./contracts/core.ts";
 import type { ChatItem, ChatTurn } from "./contracts/workbench.ts";
 
 const TURN_BYTES = 384 * 1024;
+/** Decode only a complete sanitized SDK result, never fragments of its wire JSON. */
+export function toolText(value: string) {
+  try {
+    const result = JSON.parse(value);
+    if (Array.isArray(result?.content))
+      return result.content
+        .filter(
+          (b: { type?: string; text?: unknown }) =>
+            b?.type === "text" && typeof b.text === "string",
+        )
+        .map((b: { text: string }) => b.text)
+        .join("\n\n");
+  } catch {
+    /* A bounded projection may not be a full envelope. */
+  }
+  return value;
+}
 const OMITTED_FLAG = {
   "hidden-thinking": "thinking",
   binary: "media",
@@ -48,8 +66,12 @@ export class TurnCapture {
     private readonly turn: ChatTurn,
     private readonly save: () => void,
     private readonly secrets: () => readonly string[],
+    private readonly mode: "preview" | "verbatim" = "verbatim",
   ) {
     this.recomputeEstimate();
+  }
+  get bytes() {
+    return this.estimatedBytes;
   }
   /** Recompute conservative JSON byte estimate after external compaction of turn.items. */
   recomputeEstimate(): void {
@@ -97,6 +119,19 @@ export class TurnCapture {
     maximum: number,
     bytes = Buffer.byteLength(value),
   ): void {
+    if (this.mode === "preview" && field !== "name") {
+      const limit =
+        field === "args"
+          ? 1024
+          : item.role === "tool" && item.state !== "completed"
+            ? 4096
+            : 2048;
+      if (bytes > limit) {
+        value = diagnosticText(value, limit);
+        bytes = Buffer.byteLength(value);
+        this.turn.omitted.other = true;
+      }
+    }
     const before = item[field];
     const tracked = this.itemEncoded.get(item.id);
     const prevEncoded = tracked
@@ -146,9 +181,16 @@ export class TurnCapture {
         e.kind === "detail-chunk"
           ? d.sanitizer.write(e.text)
           : d.sanitizer.end();
-      d.text += added;
-      d.bytes += Buffer.byteLength(added);
-      if (d.bytes > 256 * 1024) throw new ContractError("capacity");
+      if (d.bytes <= 256 * 1024) {
+        d.text += added;
+        d.bytes += Buffer.byteLength(added);
+      }
+      if (d.bytes > 256 * 1024) {
+        if (this.mode === "verbatim") throw new ContractError("capacity");
+        d.text = diagnosticText(d.text, 4096);
+        d.bytes = Buffer.byteLength(d.text);
+        this.turn.omitted.other = true;
+      }
       const o = d.descriptor.owner;
       if (o.kind === "message") {
         const role = this.turn.items.find((i) => i.id === o.messageId)?.role;
@@ -173,12 +215,28 @@ export class TurnCapture {
         const item = this.turn.items.find((i) => i.id === o.messageId);
         if (item?.role === "assistant")
           this.update(item, "text", d.text, 256 * 1024, d.bytes);
-      } else if (o.kind === "tool") {
+      } else if (
+        o.kind === "tool" &&
+        (this.mode === "verbatim" || e.kind === "detail-end")
+      ) {
         const item = this.item(o.callId, "tool");
         if (o.stage === "execution-arguments" || o.stage === "arguments-final")
           this.update(item, "args", d.text, 64 * 1024, d.bytes);
-        if (o.stage === "result" || o.stage === "update-snapshot")
-          this.update(item, "text", d.text, 256 * 1024, d.bytes);
+        if (o.stage === "result" || o.stage === "update-snapshot") {
+          const text =
+            this.mode === "preview" &&
+            d.descriptor.encoding === "canonical-json"
+              ? toolText(d.text)
+              : d.text;
+          this.update(
+            item,
+            "text",
+            this.mode === "preview" && o.stage === "update-snapshot"
+              ? diagnosticText(text, 2048)
+              : text,
+            256 * 1024,
+          );
+        }
       }
       if (e.kind === "detail-end") this.details.delete(e.detailId);
     } else if (e.kind === "message-start" && e.role === "assistant") {
@@ -197,6 +255,8 @@ export class TurnCapture {
       else {
         item.state = e.isError ? "failed" : "completed";
         item.error = e.isError;
+        if (this.mode === "preview")
+          this.update(item, "text", item.text, 256 * 1024);
       }
     } else if (e.kind === "message-end") {
       const item = this.turn.items.find(

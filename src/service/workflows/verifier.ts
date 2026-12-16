@@ -82,6 +82,19 @@ export class WorkflowVerifier {
         gates.set(gateKey(gate), gate);
       }
     }
+    if ([...owners.values()].some((m) => m.live.knowledge.managed)) {
+      const changed = new Set([
+        ...live.delivered,
+        ...(head && live.delivery
+          ? await committedPaths(
+              cwd,
+              options.group?.[0].parent ?? live.delivery.candidateBase(),
+              head,
+            )
+          : []),
+      ]);
+      this.knowledge.assertKnowledge(cwd, [...changed]);
+    }
     for (const [id, { live: owner, proposal }] of owners) {
       required.set(
         id,
@@ -95,19 +108,6 @@ export class WorkflowVerifier {
           candidate,
         ),
       );
-    }
-    if ([...owners.values()].some((m) => m.live.knowledge.managed)) {
-      const changed = new Set([
-        ...live.delivered,
-        ...(head && live.delivery
-          ? await committedPaths(
-              cwd,
-              options.group?.[0].parent ?? live.delivery.candidateBase(),
-              head,
-            )
-          : []),
-      ]);
-      this.knowledge.assertKnowledge(cwd, [...changed]);
     }
     const allGates = [...gates.values()],
       observed: WorkflowStep[] = [];
@@ -147,7 +147,9 @@ export class WorkflowVerifier {
           candidate,
           [...required.get(id)!, ...observed],
           allGates,
-          proposal.plan.testFile ? owner.routing.acceptance!.tests : [],
+          proposal.plan.testFiles || proposal.plan.testFile
+            ? owner.routing.acceptance!.tests
+            : [],
         ),
       );
     }

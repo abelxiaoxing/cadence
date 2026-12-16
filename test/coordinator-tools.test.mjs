@@ -71,6 +71,70 @@ it("a generation-less writer waits for the owner's pin before sending the actual
   await f.close();
 });
 
+it("normalizes browser status placeholders without guessing incomplete IDs or losing cursor recovery", async () => {
+  const f = fixture();
+  const status = f.tools.find((t) => t.name === "cadence_status");
+  const runId = randomUUID();
+  const base = {
+    proposal: false,
+    runId: "",
+    stepId: "",
+    offset: 0,
+    digest: "",
+  };
+  try {
+    for (const [input, expected] of [
+      [base, {}],
+      [{ ...base, proposal: true }, { proposal: true }],
+      [
+        { ...base, runId, stepId: "s" },
+        { runId, stepId: "s" },
+      ],
+    ]) {
+      expect(status.prepareArguments(input)).toEqual(expected);
+      expect(status.prepareArguments(expected)).toEqual(expected);
+      const p = status.execute("id", input);
+      await Promise.resolve();
+      expect(f.send.mock.calls.at(-1)[0].args).toEqual(expected);
+      f.reply();
+      await p;
+    }
+    for (const args of [
+      null,
+      [],
+      0,
+      { run_id: "" },
+      { proposal: 1 },
+      { offset: "0" },
+      { runId: randomUUID(), stepId: "" },
+      { proposal: true, stepId: "s" },
+    ])
+      expect(() => status.prepareArguments(args)).toThrow();
+    expect(() => status.prepareArguments({ runId })).toThrow(/stepId/);
+    expect(() => status.prepareArguments({ ...base, runId })).toThrow(
+      /unchanged/,
+    );
+    const bad = status.execute("id", { ...base, proposal: true, offset: 4 });
+    await Promise.resolve();
+    f.reply({
+      id: f.send.mock.calls.at(-1)[0].id,
+      ok: true,
+      text: JSON.stringify({ refused: "invalid", notice: "digest: wrong" }),
+    });
+    await expect(bad).rejects.toThrow(/digest: wrong/);
+    const retry = status.execute("id", { ...base, proposal: true, offset: 4 });
+    await Promise.resolve();
+    f.reply({
+      id: f.send.mock.calls.at(-1)[0].id,
+      ok: true,
+      text: '{"restarted":true}',
+    });
+    expect((await retry).content[0].text).toContain("restarted");
+  } finally {
+    await f.close();
+  }
+});
+
 it("serialized calls have no cumulative quota", async () => {
   const f = fixture();
   for (let i = 0; i < 24; i++) {
@@ -223,7 +287,7 @@ it("advertises a design batch only for material decisions and separates card lab
   }
 });
 
-it("an identical rejected design, including a queued call, is not sent twice; corrected input is sent", async () => {
+it("a repeated design must reach the owner to invalidate a staged replacement before deduplication", async () => {
   const f = fixture();
   const design = f.tools.find((t) => t.name === "cadence_design");
   const first = expect(design.execute("1", { questions: [] })).rejects.toThrow(
@@ -238,8 +302,18 @@ it("an identical rejected design, including a queued call, is not sent twice; co
     ok: true,
     text: JSON.stringify({ refused: "invalid", notice: "questions: missing" }),
   });
-  await Promise.all([first, same]);
-  expect(f.send).toHaveBeenCalledTimes(1);
+  await first;
+  await Promise.resolve();
+  expect(f.send).toHaveBeenCalledTimes(2);
+  f.reply({
+    id: 2,
+    ok: true,
+    text: JSON.stringify({
+      refused: "invalid",
+      notice: "Unchanged invalid design. questions: missing",
+    }),
+  });
+  await same;
   const changed = design.execute("3", { questions: [{ id: "color" }] });
   await Promise.resolve();
   f.reply();
@@ -258,7 +332,10 @@ it("only a successful design reply carries its owner-issued publication identity
   ]) {
     const pending = f.tools
       .find((tool) => tool.name === name)
-      .execute("call", { designId: randomUUID() });
+      .execute(
+        "call",
+        name === "cadence_status" ? {} : { designId: randomUUID() },
+      );
     await Promise.resolve();
     f.reply({
       id: f.send.mock.calls.at(-1)[0].id,

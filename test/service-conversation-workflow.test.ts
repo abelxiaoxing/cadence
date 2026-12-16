@@ -21,6 +21,7 @@ import {
   liveFileKey,
   sessionFileSource,
 } from "../src/conversation-identity.ts";
+import { LOOP_NOTICE } from "../src/coordinator-status.ts";
 import { WRITER_PIN } from "../src/coordinator-tools.ts";
 import type {
   WorkbenchCommand,
@@ -620,6 +621,7 @@ it("mode survives owner restart without replay or model restoration on reads; ex
 async function settleTurn(
   client: typeof import("../src/service-client.ts").ServiceClient.prototype,
   id: string,
+  expected: "completed" | "failed" = "completed",
 ) {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
@@ -635,13 +637,99 @@ async function settleTurn(
       v.value.summary &&
       !["queued", "running"].includes(v.value.summary.status)
     ) {
-      expect(v.value.summary.status, JSON.stringify(v)).toBe("completed");
+      expect(v.value.summary.status, JSON.stringify(v)).toBe(expected);
       return v.value;
     }
     await new Promise((r) => setTimeout(r, 20));
   }
   throw Error("turn did not settle");
 }
+
+it("a real coordinator loop retains its stop reason after settlement and the next Send works", async () => {
+  const f = await acceptingFixture("generated");
+  try {
+    expect((await f.client.session()).kind).toBe("ok");
+    const catalog = await f.client.models();
+    if (catalog.kind !== "ok") throw Error("catalog");
+    const choice = await f.client.chooseModel({
+      expected: catalog.value.version,
+      choice: {
+        provider: "fixture",
+        model: "fixed",
+        api: "openai-completions",
+        thinking: "off",
+      },
+    });
+    if (choice.kind !== "ok") throw Error("model");
+    const id = randomUUID(),
+      commandId = randomUUID();
+    const send = {
+      kind: "cadence-send" as const,
+      commandId,
+      conversationId: id,
+      head: null,
+      text: "/cadence observe",
+      model: choice.value.version,
+      revision: 0,
+      intent: "enter" as const,
+    };
+    f.mode("invalid-status");
+    expect((await f.client.workbenchCommand(send)).kind).toBe("ok");
+    const failed = await settleTurn(f.client, id, "failed");
+    expect(f.contacts()).toBe(3);
+    const command = join(
+      f.c.directory,
+      "conversation-commands-v1",
+      "commands",
+      commandId,
+    );
+    expect(
+      JSON.parse(readFileSync(join(command, "native.json"), "utf8")),
+    ).toMatchObject({
+      outcome: "failed",
+      closure: "direct-child-closed",
+      exitCode: 1,
+      stop: { source: "coordinator", reason: "coordinator-tool-loop" },
+    });
+    const current = await f.client.workbenchRead({
+      kind: "cadence-conversation",
+      id,
+    });
+    if (current.kind !== "ok" || current.value.kind !== "cadence-conversation")
+      throw Error("state");
+    const { state } = current.value;
+    expect(state).toMatchObject({ enabled: true, proposal: null, runs: [] });
+    f.mode("coordinator");
+    expect(
+      (
+        await f.client.workbenchCommand({
+          ...send,
+          commandId: randomUUID(),
+          head: failed.leaf,
+          revision: state.revision,
+          intent: "message",
+          text: "status please",
+        })
+      ).kind,
+    ).toBe("ok");
+    const next = await settleTurn(f.client, id);
+    expect(
+      await f.client.workbenchRead({
+        kind: "conversation-turn",
+        id,
+        leaf: next.leaf,
+        ordinal: 0,
+        before: null,
+      }),
+    ).toMatchObject({
+      kind: "ok",
+      value: { turn: { status: "failed", notice: LOOP_NOTICE } },
+    });
+    expect(f.contacts()).toBe(5);
+  } finally {
+    await f.close();
+  }
+}, 30000);
 
 it("grants bind the actual attachment; competing approvals admit once, exit detaches and explicit cancel joins original workers", async () => {
   const f = await acceptingFixture("generated");

@@ -35,6 +35,7 @@ export const zh = {
   "Before editing:": "修改前检查：",
   "Fixed runner inputs:": "固定验证输入：",
   "Test argv:": "逐文件测试参数：",
+  "Batch test argv:": "批量测试参数：",
   "This saved agreement is read-only; its declared paths and commands are fixed.":
     "此已保存的协议只读，列出的路径和命令固定不变。",
   "Dependency installation is authorized under this agreement.":
@@ -265,6 +266,9 @@ export const zh = {
   "Complete delivery agreement": "完整交付约定",
   "Implementation route updates": "实现路线调整次数",
   "Earlier workflow steps": "更早的执行步骤",
+  "Earlier agent activity": "更早的 Agent 活动",
+  "Older activity is no longer retained.": "更早的活动记录已超出保留范围。",
+  "Expected baseline failure observed": "基线符合预期（已复现失败）",
   recovering: "自动诊断与恢复",
   learning: "沉淀项目知识",
   knowledge: "项目知识",
@@ -1057,7 +1061,6 @@ export const zh = {
   running: "运行中",
   closing: "收尾中",
   settled: "已结束",
-  "Expected baseline failure observed": "基线符合预期（已复现失败）",
   completed: "已完成",
   failed: "失败",
   superseded: "已被取代",

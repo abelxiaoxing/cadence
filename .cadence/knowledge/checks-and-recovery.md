@@ -4,8 +4,8 @@
 
 ### The approval binds the executable
 
-Project `testFile` is an argv array, not model input or a shell command.
-Resolve it on publication only; replace `{file}`, `{dir}` and `{stem}` relative to the executing project directory without splitting arguments.
+Project `testFile` and `testFiles` are argv arrays, not model input or shell commands.
+Select batch first at publication only; expand paths relative to the project without splitting arguments.
 Pin local entries, referenced package scripts and runner configuration before the Engineer starts.
 `runnerInputs` binds additional project-declared checkout paths including absence; do not infer whole mixed-purpose manifests from their names.
 An installed entry needs a real dependency directory or the owner's confirmed link.
@@ -26,6 +26,13 @@ Expected red never changes the native failure status.
 Historical named-case receipts retain their original meaning.
 
 Anchors: `src/service/workflows/acceptance.ts#freezeDraft`, `src/service/workflows/acceptance.ts#observeRed`, `src/service/workflow-acceptance.ts#freezeInputs`, `test/workflow-test-acceptance.test.ts`, `test/workflow-delivery.test.ts`
+
+### One batch can discharge several file obligations
+
+Mark expected red on first settlement only after validating the result.
+A batch needs a fresh, exact-set report and a consistent exit before the original process can discharge multiple frozen file obligations; the disk record is never acceptance authority.
+
+Anchors: `src/service/workflows/batch.ts#validateWitness`, `src/service/workflows/acceptance.ts#assertAcceptanceSteps`, `scripts/test-files.mjs`, `test/workflow-delivery.test.ts`
 
 ### Control the candidate, not the model's verdict
 

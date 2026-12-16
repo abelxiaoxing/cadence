@@ -100,9 +100,10 @@ export function runnerInputs(
   const behavior = deliveryOutcomes(plan).some(
     (row) => row.kind === "behavior",
   );
+  const template = plan.testFiles ?? plan.testFile;
   const queue = [
     ...[...plan.baselineChecks, ...plan.checks].map((c) => c.command),
-    ...(plan.testFile ? [plan.testFile.join(" ")] : []),
+    ...(template ? [template.join(" ")] : []),
   ];
   const seen = new Set<string>();
   // Preserve the wiring of declared commands, including their local script
@@ -113,7 +114,7 @@ export function runnerInputs(
     const path = posix.join(project, name);
     if (workflowBoundary(path)) paths.add(path);
   };
-  for (const arg of plan.testFile ?? []) {
+  for (const arg of template ?? []) {
     if (
       !arg.includes("{") &&
       !arg.startsWith("-") &&

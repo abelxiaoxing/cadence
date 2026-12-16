@@ -11,9 +11,8 @@ import {
 import type { ChatTurn } from "./contracts/workbench.ts";
 import { TurnCapture } from "./turn-capture.ts";
 
-const RECORD_BYTES = 384 * 1024;
-const TRANSCRIPT_LIMIT =
-  "Transcript bound reached: later worker activity was not retained here. The worker continued; its outcome and final result are recorded separately.";
+export const TRANSCRIPT_PAGE_BYTES = 192 * 1024;
+export const TRANSCRIPT_ARCHIVES = 8;
 
 /** A task report is separate from native worker closure and from verification.
  * Accept one complete JSON object, never infer completion
@@ -91,14 +90,13 @@ export const SUBMISSION_TOOLS = ["cadence_report", "cadence_route"] as const;
  * extracted submission itself; this bound only covers the envelope. */
 const SUBMISSION_ENVELOPE_BYTES = 2 * 65536 + 256;
 const INSPECTION_TOOLS = ["read", "grep", "find", "ls"];
-/** Workflow worker transcript. Its bound limits what is retained, never the
- * worker: past the bound a labelled prefix is kept and the worker continues.
+/** Workflow worker transcript. Display pages have no bearing on submission.
  * The latest assistant message is tracked separately so the final result is
  * selected from sanitized complete text, never a raw clipped preview. */
 export class WorkflowTranscript {
-  overflowed = false;
   private pending = false;
-  private overflowTools = 0;
+  private streaming?: string;
+  private readonly declarations = new Set<string>();
   private readonly capture: TurnCapture;
   /** Null while the current assistant message exceeds the tracker's bound. */
   private final: TurnCapture | null = null;
@@ -191,6 +189,7 @@ export class WorkflowTranscript {
   constructor(
     readonly turn: ChatTurn,
     private readonly secrets: () => readonly string[],
+    private readonly archive?: (page: ChatTurn) => void,
   ) {
     this.capture = new TurnCapture(
       turn,
@@ -198,8 +197,71 @@ export class WorkflowTranscript {
         this.pending = true;
       },
       secrets,
+      "preview",
     );
     this.latest = { ...structuredClone(turn), items: [] };
+    this.paginate();
+  }
+  /** Never split a call. Only a settled prefix can leave the live view. */
+  private paginate() {
+    const t = this.turn;
+    if (
+      t.items.length < 240 &&
+      this.capture.bytes < TRANSCRIPT_PAGE_BYTES - 16384
+    )
+      return;
+    // The estimate is only a trigger. Count escaped JSON bytes, including
+    // the item metadata, at the boundary and leave room for settlement.
+    const bound = TRANSCRIPT_PAGE_BYTES - 8192;
+    if (t.items.length < 240 && Buffer.byteLength(JSON.stringify(t)) <= bound)
+      return;
+    const pending = t.items.findIndex(
+      (i) =>
+        i.id === this.streaming ||
+        i.state === "running" ||
+        this.declarations.has(i.id) ||
+        (i.role === "tool" && !i.state),
+    );
+    const count = pending < 0 ? t.items.length - 1 : pending;
+    if (count > 0) {
+      const pages = (t.transcript?.pages ?? 0) + 1;
+      const items = t.items.splice(0, count);
+      const omitted = Math.max(
+        t.transcript?.omitted ?? 0,
+        pages - TRANSCRIPT_ARCHIVES,
+      );
+      t.transcript = { pages, ...(omitted ? { omitted } : {}) };
+      const page: ChatTurn = {
+        id: t.id,
+        epoch: t.epoch,
+        items,
+        status: t.status,
+        notice: "",
+        omitted: { ...t.omitted },
+        transcript: { ...t.transcript, page: pages },
+      };
+      if (!this.archive) {
+        t.transcript.omitted = pages;
+        t.omitted.other = true;
+      } else this.archive(page);
+      this.pending = true;
+    }
+    // If the first call is still open, keep the identity and outcome,
+    // preferentially shrinking older successful bodies before diagnostics.
+    let excess = Buffer.byteLength(JSON.stringify(t)) - bound;
+    if (excess > 0) {
+      for (const item of [...t.items].sort(
+        (a, b) => Number(a.error) - Number(b.error),
+      )) {
+        const before = Buffer.byteLength(JSON.stringify(item));
+        item.text = diagnosticText(item.text, item.error ? 256 : 96);
+        item.args = diagnosticText(item.args, 64);
+        excess -= before - Buffer.byteLength(JSON.stringify(item));
+        t.omitted.other = true;
+        if (excess <= 0) break;
+      }
+    }
+    this.capture.recomputeEstimate();
   }
   /** True when the retained transcript should be persisted now. */
   accept(frame: CaptureFrame): boolean {
@@ -211,86 +273,27 @@ export class WorkflowTranscript {
       this.reportCapture = undefined;
     }
     this.track(frame);
-    if (this.overflowed) {
-      // Progress is bounded metadata, independent of retained transcript text.
-      if (frame.event.kind === "model-activity") {
-        this.turn.request = frame.event.request;
-        return true;
-      }
-      if (frame.event.kind === "model-retry") {
-        if (frame.event.progress)
-          this.turn.retry = {
-            ...frame.event.progress,
-            ...(frame.event.progress.reason !== undefined
-              ? {
-                  reason: sanitizeText(
-                    frame.event.progress.reason,
-                    this.secrets(),
-                  ),
-                }
-              : {}),
-          };
-        else delete this.turn.retry;
-        return true;
-      }
-      if (frame.event.kind === "worker-failure") {
-        delete this.turn.retry;
-        return true;
-      }
-      if (frame.event.kind === "tool-start") {
-        this.overflowTools++;
-        const toolName = diagnosticText(
-          sanitizeText(frame.event.name, this.secrets()),
-          64,
-        );
-        this.turn.notice = `Transcript bound reached (latest activity: #${this.overflowTools} ${toolName}); later worker activity was not retained here. The worker continued; its outcome and final result are recorded separately.`;
-        return true;
-      }
-      return false;
-    }
+    const e = frame.event;
+    if (e.kind === "message-start" && e.role === "assistant") {
+      this.streaming = e.messageId;
+      this.declarations.clear();
+    } else if (e.kind === "message-end" && e.messageId === this.streaming)
+      this.streaming = undefined;
+    else if (e.kind === "call-declaration") this.declarations.add(e.callId);
+    else if (e.kind === "tool-start" || e.kind === "tool-end")
+      this.declarations.delete(e.callId);
     try {
       this.capture.accept(frame);
-      // Compact large completed readonly inspection tool outputs
-      // in the display transcript so multi-file inspection workers do not exhaust the 384 KiB
-      // budget in a few reads and blind observers for the rest of the run.
-      if (
-        frame.event.kind === "tool-end" &&
-        INSPECTION_TOOLS.includes(frame.event.name)
-      ) {
-        const callId = frame.event.callId;
-        const item = this.turn.items.find(
-          (entry) => entry.id === callId && entry.role === "tool",
-        );
-        if (item) {
-          const bytes = Buffer.byteLength(item.text);
-          if (bytes > 4096) {
-            item.text = `${diagnosticText(item.text, 4096)}\n[transcript preview clipped: ${bytes} bytes total]`;
-            this.turn.omitted.other = true;
-            this.capture.recomputeEstimate();
-          }
-        }
-      }
     } catch {
-      this.overflowed = true;
-      this.turn.notice = TRANSCRIPT_LIMIT;
       this.turn.omitted.other = true;
-      this.trimToBound();
-      return true;
+      this.turn.notice =
+        "An activity preview exceeded its bound. Later activity continues.";
+      this.pending = true;
     }
+    this.paginate();
     const save = this.pending;
     this.pending = false;
     return save;
-  }
-  private trimToBound(): void {
-    for (;;) {
-      try {
-        canonicalJson(this.turn, RECORD_BYTES - 4096);
-        return;
-      } catch {
-        if (!this.turn.items.length) return;
-        this.turn.items.pop();
-      }
-    }
   }
   private track(frame: CaptureFrame): void {
     const e = frame.event;
@@ -326,12 +329,9 @@ export class WorkflowTranscript {
     const find = (turn: ChatTurn) =>
       turn.items.find((i) => i.id === messageId && i.role === "assistant")
         ?.text;
-    return (
-      (this.final ? find(this.latest) : undefined) ??
-      (this.overflowed ? undefined : find(this.turn))
-    );
+    return this.final ? find(this.latest) : undefined;
   }
   get complete(): boolean {
-    return !this.overflowed && !!this.final;
+    return !!this.final;
   }
 }

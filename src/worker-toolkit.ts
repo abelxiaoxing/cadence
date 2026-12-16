@@ -46,6 +46,7 @@ export interface WorkerToolkitOptions {
   workspace: WorkerWorkspace;
   purpose: Purpose;
   coordinator?: boolean;
+  guard?: import("./coordinator-status.ts").CoordinatorGuard;
   writerDelivery?: WriterObservation;
   reporting?: boolean;
   checkRoute?: (
@@ -122,7 +123,10 @@ export function createWorkerToolkit(
       );
   }
   if (coordinator) {
-    const bridge = createCoordinatorTools(options.writerDelivery);
+    const bridge = createCoordinatorTools(
+      options.writerDelivery,
+      options.guard,
+    );
     owned.push(bridge);
     customTools.push(...bridge.tools);
     names.splice(0, names.length, ...bridge.tools.map((tool) => tool.name));

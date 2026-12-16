@@ -1322,6 +1322,15 @@ it("keeps native failure visible and labels only owner-observed baseline failure
   const summary = (s: WorkflowStep) =>
     renderToStaticMarkup(<WorkflowStepSummary run={run()} step={s} />);
   expect(summary(check)).not.toContain("Expected baseline");
+  const attempts = renderToStaticMarkup(
+    <WorkflowAttemptSummary
+      steps={[
+        { ...check, expectedRed: true },
+        step("pending", "implementation", "blocked"),
+      ]}
+    />,
+  );
+  expect(attempts).toContain("0 failed");
   expect(summary({ ...check, expectedRed: true })).toContain(
     "Expected baseline failure observed",
   );
