@@ -112,22 +112,27 @@ export async function approveWorkflow(o: {
     proposalId: p.id,
     digest: p.digest,
   };
+  const expected = canonicalJson(p);
+  const prepareId = crypto.randomUUID();
   const prepared = await o.client.workbenchCommand({
     kind: "cadence-prepare",
-    commandId: crypto.randomUUID(),
+    commandId: prepareId,
     ...base,
   });
   if (prepared.kind !== "ok") throw new Error(prepared.error.code);
   if (
     prepared.value.kind !== "cadence-grant" ||
+    prepared.value.commandId !== prepareId ||
     !o.current() ||
-    prepared.value.revision !== o.state.revision ||
-    canonicalJson(prepared.value.proposal) !== canonicalJson(p) ||
+    prepared.value.revision !== base.revision ||
+    canonicalJson(prepared.value.proposal) !== expected ||
     Date.now() >= prepared.value.expiresAt
   )
     throw new Error("stale");
   const commandId = crypto.randomUUID();
   o.submitting(commandId); // Persist attempted identity before the uncertain request.
+  if (!o.current() || Date.now() >= prepared.value.expiresAt)
+    throw new Error("stale");
   return o.client.workbenchCommand({
     kind: "cadence-approve",
     commandId,
@@ -140,8 +145,9 @@ export function cadenceExit(text: string) {
     text.trim(),
   );
 }
+/** A discussion guard only. No browser text requests a grant. */
 export function cadenceApproval(text: string) {
-  return /^(?:按(?:这个|本)?计划(?:开始)?(?:执行|实施)|确认(?:计划并)?(?:执行|实施)|approve and execute)[。.!！]?$/iu.test(
+  return /^(?:按(?:这个|本)?计划(?:开始)?(?:执行|实施)|确认(?:计划并)?(?:执行|实施)|开始实施|start implementation|approve and execute)[。.!！]?$/iu.test(
     text.trim(),
   );
 }

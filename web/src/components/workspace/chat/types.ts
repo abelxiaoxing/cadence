@@ -160,6 +160,7 @@ export interface ChatWorkspaceProps {
   actionsReady?: boolean;
   viewer?: ViewerTicket;
   access?: ObservationAccess;
+  runReader?: import("../../../client/workflow-observation").RunReader;
   readSelected?(): boolean;
   onDiagnostics?(diagnostics: ChatDiagnostics): void;
   prepareForSend?: PrepareChat;

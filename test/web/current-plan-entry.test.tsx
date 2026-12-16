@@ -201,30 +201,19 @@ function expandSection(el: ReactNode): ReactNode[] {
   return [el];
 }
 
-function titleButton(tree: ReturnType<typeof ChatWorkspace>) {
-  const header = Children.toArray(tree.props.children)
-    .flatMap(expandSection)
-    .find((el) => isValidElement(el) && el.type === "header");
-  if (!isValidElement<{ children: React.ReactNode }>(header))
-    throw Error("missing header");
-  const trigger = Children.toArray(header.props.children).find(
-    (el) =>
-      isValidElement<{ className?: string }>(el) &&
-      el.props.className === "current-plan-trigger",
-  );
-  if (
-    !isValidElement<{
-      onClick(): void;
-      title: string;
-      "aria-expanded": boolean;
-    }>(trigger)
-  )
-    throw Error("missing trigger");
-  return trigger.props;
+function planButton(tree: ReturnType<typeof ChatWorkspace>) {
+  const trigger = descendant<{
+    className?: string;
+    onClick(): void;
+    title: string;
+    "aria-expanded": boolean;
+  }>(tree, (el) => el.props.className === "plan-toggle");
+  if (!trigger) throw Error("missing plan toggle in the composer");
+  return trigger;
 }
 
-function toggleTitle(tree: ReturnType<typeof ChatWorkspace>) {
-  titleButton(tree).onClick();
+function togglePlan(tree: ReturnType<typeof ChatWorkspace>) {
+  planButton(tree).onClick();
 }
 
 it("opens and closes the current plan at the title, not the stream tail; later discussion, replacement and cold mount start collapsed", () => {
@@ -269,7 +258,7 @@ it("opens and closes the current plan at the title, not the stream tail; later d
       case 4:
       case 6:
       case 8:
-        toggleTitle(tree);
+        togglePlan(tree);
         break;
       case 3:
         f.state = { ...f.state, revision: 2, head: "turn-2" };
@@ -295,19 +284,21 @@ it("opens and closes the current plan at the title, not the stream tail; later d
       expect(html).toContain(
         "Show the latest path before acting on the current plan.",
       );
-      expect(html).toMatch(
-        /class="primary"[^>]*disabled=""[^>]*>Restore execution and validate plan</,
+      expect(html).not.toMatch(
+        />Start implementation<|>Restore execution and validate plan</,
       );
     }
     expect(html).toContain(
       expanded ? "Hide current plan" : "View current plan",
     );
-    expect(html.includes('class="current-plan-panel"')).toBe(expanded);
+    expect(html).not.toMatch(/current-plan-|data-reviewing| inert=/);
+    expect(html.split("</header>")[0]).not.toContain("plan-toggle");
+    expect(html.includes('class="plan-panel"')).toBe(expanded);
     expect((html.match(/class="workflow-plan"/g) ?? []).length).toBe(
       expanded ? 1 : 0,
     );
     if (expanded) {
-      expect(html.indexOf('class="workflow-plan"')).toBeLessThan(
+      expect(html.indexOf('class="workflow-plan"')).toBeGreaterThan(
         html.indexOf('class="chat-messages"'),
       );
       expect(html).toContain(
@@ -389,7 +380,7 @@ it.each([...archivedPlans(), null])(
           onReferenceUsed: f.no,
         });
         if (!opened) {
-          toggleTitle(tree);
+          togglePlan(tree);
           setOpened(true);
         }
         return tree;
@@ -397,19 +388,20 @@ it.each([...archivedPlans(), null])(
       const html = renderToStaticMarkup(<Probe />);
       const card = html
         .split('class="workflow-plan"')[1]
-        ?.split('class="chat-messages"')[0];
-      expect(card).toContain(
-        renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
-      );
+        ?.split("</section></div>")[0];
+      expect(card).toContain(p.plan.goal);
+      expect(card).not.toContain(readableWorkflowPlan(p.plan));
       if (snapshot) {
         expect(card).toMatch(
           /class="plan-status" role="status">This plan is read-only; implementation needs a new proposal.<\/p>/,
         );
-        expect(card).not.toMatch(/<button|Awaiting plan approval/);
+        expect(card).not.toMatch(
+          />Start implementation<|>Validate plan again<|>Restore execution and validate plan</,
+        );
       } else {
         const label =
           disposition === "approve"
-            ? "Implement this plan"
+            ? "Start implementation"
             : disposition === "validate"
               ? "Validate plan again"
               : "Restore execution and validate plan";
@@ -537,7 +529,7 @@ it.each(["clear then type", "full replacement"])(
         onReferenceUsed: f.no,
       });
       const edit = composer(tree),
-        title = titleButton(tree),
+        title = planButton(tree),
         field = useField(edit);
       const refused = (expected: string) => {
         expect(edit.canSend).toBe(true);
@@ -546,7 +538,7 @@ it.each(["clear then type", "full replacement"])(
         field.key("Enter");
         expect(currentToasts().at(-1)?.id).not.toBe(before);
         expect(currentToasts().at(-1)?.text).toContain(
-          "Review it from the conversation title",
+          "Use Start implementation on the plan card",
         );
         expect(commands).toEqual([]);
         expect(prepare).not.toHaveBeenCalled();
@@ -632,11 +624,19 @@ it.each(["clear then type", "full replacement"])(
       expect(reviewed).toHaveLength(2);
       for (const tree of reviewed)
         expect(renderToStaticMarkup(tree)).toMatch(
-          /class="primary"(?![^>]*disabled)[^>]*>Implement this plan</,
+          /class="primary"(?![^>]*disabled)[^>]*>Start implementation</,
         );
       if (!submit) throw Error("missing confirmation field");
       allowB = true;
       submit();
+      expect(commands).toEqual([]);
+      const confirm = descendant<{ onApprove(): void }>(
+        reviewed[1],
+        (e) => typeof e.props.onApprove === "function",
+      );
+      if (!confirm) throw Error("missing confirmation");
+      confirm.onApprove();
+      confirm.onApprove();
       await vi.waitFor(() =>
         expect(commands).toEqual([
           expect.objectContaining({
@@ -755,14 +755,14 @@ it("renders pending send and approval observations as transcript notes without a
     proposal: null,
     runs: [],
   };
-  type Region = "chat-messages" | "current-plan-panel";
+  type Region = "chat-messages";
   function Probe({
     region,
     ...props
   }: Partial<
     Pick<
       ComponentProps<typeof ChatTranscript>,
-      "unconfirmedCommandId" | "approving" | "error" | "planOpen"
+      "unconfirmedCommandId" | "approving" | "error"
     >
   > & { region?: Region }) {
     const tree = usePhraseWorkspace(client, prepare);
@@ -822,24 +822,17 @@ it("renders pending send and approval observations as transcript notes without a
   const notice = "Saved conversation notice";
   const error = "Plan action failed";
   f.state = { ...f.state, notice, proposal: proposal("Review this plan") };
-  const section = (region: Region, planOpen: boolean) =>
-    renderToStaticMarkup(
-      <Probe region={region} planOpen={planOpen} error={error} />,
-    );
+  const section = (region: Region) =>
+    renderToStaticMarkup(<Probe region={region} error={error} />);
   const expectBanner = (html: string, text: string) => {
     const alert = paragraph(html, text);
     expect(alert).toContain('role="alert"');
     expect(alert).toContain('class="banner-notice"');
   };
-  const chat = section("chat-messages", false);
+  const chat = section("chat-messages");
   expectBanner(chat, notice);
   expectBanner(chat, error);
-  const behindPlan = section("chat-messages", true);
-  expectBanner(behindPlan, notice);
-  expect(behindPlan).not.toContain(error);
-  const planPanel = section("current-plan-panel", true);
-  expectBanner(planPanel, error);
-  expect(planPanel).not.toContain(notice);
+  expect(chat).not.toContain("inert");
 });
 
 function discussionFixture(
@@ -897,7 +890,7 @@ it.each(archivedPlans())(
       const [step, advance] = useState(0);
       const tree = usePhraseWorkspace(client, prepare),
         editor = composer(tree);
-      expect(titleButton(tree)["aria-expanded"]).toBe(false);
+      expect(planButton(tree)["aria-expanded"]).toBe(false);
       if (!step) editor.onDraft(phrase);
       else if (step === 1) {
         const before = currentToasts().at(-1)?.id;
@@ -975,7 +968,7 @@ it.each(["historyUndo", "historyRedo", "Escape", "ArrowDown"])(
         field = useField(edit);
       switch (step) {
         case 0:
-          toggleTitle(tree);
+          togglePlan(tree);
           break;
         case 1:
           field.change(phrase);
@@ -996,7 +989,7 @@ it.each(["historyUndo", "historyRedo", "Escape", "ArrowDown"])(
             // A history selection never inherits even the currently reviewed A.
             field.key("Enter");
             expect(currentToasts().at(-1)?.text).toContain(
-              "Review it from the conversation title",
+              "Use Start implementation on the plan card",
             );
           }
           break;
@@ -1009,17 +1002,17 @@ it.each(["historyUndo", "historyRedo", "Escape", "ArrowDown"])(
             field.key("Enter");
             expect(currentToasts().at(-1)?.id).not.toBe(before);
             expect(currentToasts().at(-1)?.text).toContain(
-              "Review it from the conversation title",
+              "Use Start implementation on the plan card",
             );
             field.change(discussionText, "insertText", discussionText);
           }
           f.state = { ...state, revision: 2, proposal: b };
           break;
         case 5:
-          toggleTitle(tree);
+          togglePlan(tree);
           break;
         case 6:
-          expect(titleButton(tree)).toMatchObject({
+          expect(planButton(tree)).toMatchObject({
             title: b.plan.goal,
             "aria-expanded": true,
           });
@@ -1031,7 +1024,7 @@ it.each(["historyUndo", "historyRedo", "Escape", "ArrowDown"])(
           expect(edit.draft).toBe(phrase);
           field.key("Enter");
           expect(currentToasts().at(-1)?.text).toContain(
-            "Review it from the conversation title",
+            "Use Start implementation on the plan card",
           );
           // The same old text must not fall back to an ordinary Send, even
           // when the native restoration happens after the mode has changed.
@@ -1335,19 +1328,14 @@ function expectPlan(
   goal: string,
   open: boolean,
 ) {
-  const title = titleButton(tree);
+  const title = planButton(tree);
   expect(title.title).toBe(goal);
   expect(title["aria-expanded"]).toBe(open);
   const html = renderToStaticMarkup(tree);
-  expect(html.match(/class="current-plan-panel"/g) ?? []).toHaveLength(
-    open ? 1 : 0,
-  );
+  expect(html.match(/class="plan-panel"/g) ?? []).toHaveLength(open ? 1 : 0);
   expect(html.match(/class="workflow-plan"/g) ?? []).toHaveLength(open ? 1 : 0);
   if (open) {
-    const panel = html.slice(
-      html.indexOf('class="current-plan-panel"'),
-      html.indexOf('class="chat-messages"'),
-    );
+    const panel = html.slice(html.indexOf('class="plan-panel"'), html.length);
     expect(panel).toContain(goal);
   }
 }
@@ -1444,21 +1432,17 @@ function mountedWorkspace(
       await act(async () => root.render(null));
       await draw();
     },
-    toggle: () => container.fire("click", ".current-plan-trigger"),
+    toggle: () => container.fire("click", ".plan-toggle"),
     disclosure(plan: Proposal | null, open: boolean, prior?: Proposal) {
-      const panels = container.querySelectorAll(".current-plan-panel");
+      const panels = container.querySelectorAll(".plan-panel");
       const cards = container.querySelectorAll(".workflow-plan");
       expect(panels).toHaveLength(open ? 1 : 0);
       expect(cards).toHaveLength(open ? 1 : 0);
       if (!plan) {
-        expect(
-          container.querySelectorAll(".current-plan-trigger"),
-        ).toHaveLength(0);
+        expect(container.querySelectorAll(".plan-toggle")).toHaveLength(0);
         return;
       }
-      const title = container
-        .one(".conversation-header")
-        .one(".current-plan-trigger");
+      const title = container.one(".composer-dock").one(".plan-toggle");
       expect(title.getAttribute("title")).toBe(plan.plan.goal);
       expect(title.getAttribute("aria-expanded")).toBe(String(open));
       if (open) {
@@ -1466,10 +1450,11 @@ function mountedWorkspace(
           panels[0].getAttribute("id"),
         );
         expect(panels[0].one(".workflow-plan")).toBe(cards[0]);
-        expect(cards[0].textContent).toContain(readableWorkflowPlan(plan.plan));
-        expect(
-          cards[0].querySelectorAll(".plan-binding")[0].textContent,
-        ).toContain(`"id": "${plan.id}"`);
+        expect(cards[0].textContent).not.toContain(
+          readableWorkflowPlan(plan.plan),
+        );
+        expect(cards[0].textContent).toContain(plan.plan.goal);
+        expect(cards[0].querySelectorAll(".plan-binding")).toHaveLength(0);
       }
       if (prior) expect(container.textContent).not.toContain(prior.plan.goal);
     },
@@ -1521,6 +1506,8 @@ it.each([
         await ui.read(planSnapshot(head, null, 1));
       if (when === "on settlement") f.live = undefined;
       await ui.read(planSnapshot(head, p, 2));
+      ui.disclosure(p, false);
+      await ui.toggle(); // a live command from another tab is not this view's Send
       ui.disclosure(p, true);
       f.live = undefined;
       f.leaf = "final-leaf";
@@ -1650,7 +1637,7 @@ it.each(["network reconnect", "new attachment", "failed plan GET"])(
       ui.disclosure(b, false);
       current = { ...planSnapshot(head, c, 3), id };
       await poll();
-      ui.disclosure(c, true, b);
+      ui.disclosure(c, false, b);
       ui.passive();
     } finally {
       await ui.close();
@@ -1677,10 +1664,10 @@ it.each([false, true])(
       await ui.draw();
       const published = planSnapshot(head, b, revision + 2);
       await ui.read(published);
-      // An enabled previous head could have published B and T inherited it.
-      // A disabled previous head could not: both writes belong to T.
-      ui.disclosure(b, !enabled);
+      ui.disclosure(b, false);
       if (!enabled) {
+        await ui.toggle();
+        ui.disclosure(b, true);
         await ui.toggle();
         ui.disclosure(b, false);
         await ui.read(structuredClone(published));
@@ -1742,7 +1729,9 @@ it.each(["close", "close and reopen"])(
       await ui.read(planSnapshot("T2", a, 2));
       ui.disclosure(a, false);
       await ui.read(planSnapshot("T2", b, 3));
-      ui.disclosure(b, true, a);
+      ui.disclosure(b, false, a);
+      await ui.toggle(); // a live command from another tab is not this view's Send
+      ui.disclosure(b, true);
       await ui.toggle();
       ui.disclosure(b, false);
       const open = choice === "close and reopen";
@@ -1795,7 +1784,7 @@ it.each(["historical branch", "hidden workspace"])(
       await ui.toggle();
       ui.disclosure(b, false);
       await ui.read(planSnapshot("T", c, 3));
-      ui.disclosure(c, true, b);
+      ui.disclosure(c, false, b);
       ui.passive();
     } finally {
       await ui.close();
@@ -2026,7 +2015,7 @@ it.each([
       } else if (!skipped) {
         const c = proposal("Published after the external reconnect", epoch);
         await reads.poll(planSnapshot(head, c, current.revision + 1));
-        ui.disclosure(c, true, b);
+        ui.disclosure(c, false, b);
       }
       expect(commands.mock.calls.map(([cmd]) => cmd)).toEqual([
         expect.objectContaining({
@@ -2158,7 +2147,7 @@ it("a refreshed legacy design agreement stays readable only from the title befor
       await ui.toggle();
       ui.disclosure(p, true);
       expect(
-        ui.container.one(".current-plan-panel").querySelectorAll("button"),
+        ui.container.one(".plan-panel").querySelectorAll(".primary"),
       ).toHaveLength(0);
       ui.passive();
     } finally {
@@ -2265,6 +2254,8 @@ it("presents only the submitted turn's certified result inline; mismatched reads
     inline(false);
     f.live = undefined;
     await ui.draw();
+    inline(false);
+    await ui.toggle();
     inline(true);
     await ui.read(structuredClone(ready));
     inline(true);
@@ -2305,11 +2296,11 @@ it("presents only the submitted turn's certified result inline; mismatched reads
       inline(false);
       await ui.toggle();
       ui.disclosure(p, true);
-      const panel = ui.container.one(".current-plan-panel");
+      const panel = ui.container.one(".plan-panel");
       expect(panel.textContent).toContain(
         "Previous design agreement. Read-only in this context.",
       );
-      expect(panel.querySelectorAll("button")).toHaveLength(0);
+      expect(panel.querySelectorAll(".primary")).toHaveLength(0);
       await ui.toggle();
       ui.passive();
     }
@@ -2317,23 +2308,26 @@ it("presents only the submitted turn's certified result inline; mismatched reads
     await ui.read(ready);
     inline(false);
     await ui.toggle(); // historical read is still available, without a decision
-    expect(ui.container.one(".current-plan-panel").textContent).toContain(
+    await ui.container.fire("click", ".plan-technical");
+    expect(ui.container.one(".plan-panel").textContent).toContain(
       readableWorkflowPlan(p.plan),
     );
     expect(
-      ui.container.one(".current-plan-panel").querySelectorAll(".primary"),
+      ui.container.one(".plan-panel").querySelectorAll(".primary"),
     ).toHaveLength(0);
     f.pinned = false;
     await ui.draw("another");
     expect(ui.container.querySelectorAll(".workflow-plan")).toHaveLength(0);
     await ui.draw(); // cold read of an exact result is presentation only
+    inline(false);
+    await ui.toggle();
     inline(true);
     ui.passive();
     // A grant may expire after a valid prepare. The refused click is not a
     // license to retry; the next action on the same card is validation only.
     f.catalog = p.model;
     await ui.draw();
-    expect(card().one(".primary").textContent).toBe("Start with these choices");
+    expect(card().one(".primary").textContent).toBe("Start implementation");
     const expired = planDecision(ui, ready, Promise.resolve());
     await ui.container.fire("click", card().one(".primary"));
     expect(card().one(".primary").textContent).toBe("Validate plan again");
@@ -2349,8 +2343,8 @@ it("presents only the submitted turn's certified result inline; mismatched reads
     await act(async () => validation.reply.resolve());
     await ui.read(next);
     inline(true);
-    expect(card().one(".primary").textContent).toBe("Confirm implementation");
-    expect(card().textContent).toContain("Revalidated runtime");
+    expect(card().one(".primary").textContent).toBe("Start implementation");
+    expect(card().textContent).toContain("Nothing was approved");
     expect(card().one(".plan-scope").textContent).toContain("new-target");
     expect(next.proposal.digest).not.toBe(p.digest);
     expect(validation.command.mock.calls.map(([c]) => c.kind)).toEqual([
@@ -2380,7 +2374,8 @@ it.each([
     f.catalog = p.model;
     try {
       await ui.read(ready);
-      expect(action().textContent).toBe("Start with these choices");
+      await ui.toggle();
+      expect(action().textContent).toBe("Start implementation");
       await click();
       if (path === "refusal after return") {
         // The new reader can observe that the attempted run is absent before
@@ -2395,13 +2390,18 @@ it.each([
         );
         await ui.draw("other");
         await ui.read(ready);
+        await ui.toggle();
       }
       await act(async () => settle.resolve());
       expect(action().textContent).toBe("Validate plan again");
-      if (path === "remount") await ui.remount();
+      if (path === "remount") {
+        await ui.remount();
+        await ui.toggle();
+      }
       if (path === "switch and return") {
         await ui.draw("other");
         await ui.read(structuredClone(ready));
+        await ui.toggle();
       }
       expect(refusal.mock.calls.map(([c]) => c.kind)).toEqual([
         "cadence-prepare",
@@ -2412,7 +2412,8 @@ it.each([
       if (path === "new proposal") {
         target = certifiedDesignPlan(p.epoch).ready;
         await ui.read(target);
-        expect(action().textContent).toBe("Start with these choices");
+        await ui.toggle();
+        expect(action().textContent).toBe("Start implementation");
       } else {
         expect(action().textContent).toBe("Validate plan again");
         expect(action().getAttribute("disabled")).toBeNull();
@@ -2425,7 +2426,7 @@ it.each([
         expect(ui.container.one(".plan-scope").textContent).toContain(
           "new-target",
         );
-        expect(action().textContent).toBe("Confirm implementation");
+        expect(action().textContent).toBe("Start implementation");
         expect(validation.command.mock.calls.map(([c]) => c.kind)).toEqual([
           "cadence-revalidate",
         ]);
@@ -2469,9 +2470,10 @@ it("a cold page with a full session store must revalidate a refused design befor
   f.catalog = p.model;
   try {
     await ui.read(ready);
+    await ui.toggle();
     const refusal = planDecision(ui, ready, settle.promise);
     const start = ui.container.one(".design-card").one(".primary");
-    expect(start.textContent).toBe("Start with these choices");
+    expect(start.textContent).toBe("Start implementation");
     await ui.container.fire("click", start);
     expect(refusal.mock.calls.map(([cmd]) => cmd.kind)).toEqual([
       "cadence-prepare",
@@ -2482,6 +2484,7 @@ it("a cold page with a full session store must revalidate a refused design befor
     // This new reader observes the invalid binding before the old click
     // receives its refusal. Neither event dispatches another command.
     await ui.read(expired);
+    await ui.toggle();
     expect(ui.container.one(".design-card").one(".primary").textContent).toBe(
       "Validate plan again",
     );
@@ -2505,6 +2508,7 @@ it("a cold page with a full session store must revalidate a refused design befor
   const action = () => cold.container.one(".design-card").one(".primary");
   try {
     await cold.read(structuredClone(expired));
+    await cold.toggle();
     expect(action().textContent).toBe("Validate plan again");
     cold.passive();
     const validation = validationReply(cold, expired);
@@ -2520,7 +2524,7 @@ it("a cold page with a full session store must revalidate a refused design befor
     expect(cold.container.one(".plan-scope").textContent).toContain(
       "new-target",
     );
-    expect(action().textContent).toBe("Confirm implementation");
+    expect(action().textContent).toBe("Start implementation");
     const approval = planDecision(cold, next);
     await cold.container.fire("click", action());
     expect(approval.mock.calls.map(([cmd]) => cmd)).toEqual(
@@ -2545,12 +2549,14 @@ it("starts the displayed design once when storage is full before the first click
   f.catalog = p.model;
   try {
     await ui.read(ready);
+    await ui.toggle();
     vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
     const card = ui.container.one(".design-card");
-    expect(card.textContent).toContain(readableWorkflowPlan(p.plan));
-    expect(card.one(".primary").textContent).toBe("Start with these choices");
+    expect(card.textContent).toContain(p.plan.goal);
+    expect(card.textContent).not.toContain(readableWorkflowPlan(p.plan));
+    expect(card.one(".primary").textContent).toBe("Start implementation");
     ui.passive();
     const grant = deferred<void>();
     const approval = planDecision(
@@ -2619,8 +2625,8 @@ it("a new ordinary agreement beside retained research starts only from its own p
     await ui.read(current);
     await ui.toggle();
     ui.disclosure(p, true);
-    const button = ui.container.one(".current-plan-panel").one(".primary");
-    expect(button.textContent).toBe("Implement this plan");
+    const button = ui.container.one(".plan-panel").one(".primary");
+    expect(button.textContent).toBe("Start implementation");
     ui.passive();
     const issued = planDecision(ui, current);
     await ui.container.fire("click", button);
@@ -2646,7 +2652,7 @@ it("reopening an ordinary plan after stale approval uses fresh consent on the ne
   const current = planSnapshot(crypto.randomUUID(), p, 3);
   const ui = mountedWorkspace(p.epoch);
   const settle = deferred<void>();
-  const action = () => ui.container.one(".current-plan-panel").one(".primary");
+  const action = () => ui.container.one(".plan-panel").one(".primary");
   f.catalog = p.model;
   try {
     await ui.read(old);
@@ -2667,7 +2673,7 @@ it("reopening an ordinary plan after stale approval uses fresh consent on the ne
     await ui.remount();
     ui.disclosure(p, false);
     await ui.toggle();
-    expect(action().textContent).toBe("Implement this plan");
+    expect(action().textContent).toBe("Start implementation");
     ui.passive();
     const fresh = planDecision(ui, current);
     await ui.container.fire("click", action());
@@ -2773,13 +2779,14 @@ it.each([false, true])(
       if (closed) await ui.toggle(); // inspect B only after proving it stayed closed
       ui.disclosure(next.proposal, true);
       const card = ui.container.one(".workflow-plan");
+      await ui.container.fire("click", card.one(".plan-technical"));
       const contexts = card.querySelectorAll(".plan-binding");
       expect(contexts).toHaveLength(2);
       expect(contexts[0].textContent).toContain(`"revalidatedFrom": "${a.id}"`);
       expect(contexts[0].textContent).toContain("Revalidated runtime");
       expect(contexts[0].textContent).toContain(restored);
       expect(contexts[1].textContent).toContain(`"id": "${a.id}"`);
-      expect(card.one(".primary").textContent).toBe("Confirm implementation");
+      expect(card.one(".primary").textContent).toBe("Start implementation");
       expect(validation.command).toHaveBeenCalledTimes(1);
       expect(prepare).toHaveBeenCalledTimes(1);
       ui.passive(); // no Send preparation or other command on the transport
@@ -2838,17 +2845,17 @@ it.each(["leave untouched", "open then close"])(
       ui.disclosure(p, false);
       await ui.toggle();
       ui.disclosure(p, true);
-      const validate = ui.container.one(".workflow-plan").one(".primary");
+      const originalCard = ui.container.one(".workflow-plan");
+      const validate = originalCard.one(".primary");
       expect(validate.textContent).toBe("Validate plan again");
       expect(validate.getAttribute("disabled")).toBeNull();
       await ui.container.fire("click", validate);
       const next = validation.result();
       await ui.read(next);
-      ui.disclosure(next.proposal, false);
+      ui.disclosure(next.proposal, true);
+      expect(ui.container.one(".workflow-plan")).toBe(originalCard);
       const closed = choice === "open then close";
       if (closed) {
-        await ui.toggle();
-        ui.disclosure(next.proposal, true);
         await ui.toggle();
         ui.disclosure(next.proposal, false);
       }
@@ -2984,7 +2991,7 @@ it.each(["reference", "cold draft", "replacement plan", "mode exit"])(
       if (path === "cold draft")
         sessionStorage.setItem("cadence:draft:workspace:chat", phrase);
       await draw();
-      if (old) await act(async () => toggleTitle(tree));
+      if (old) await act(async () => togglePlan(tree));
       if (path !== "cold draft")
         await act(async () => field.change(phrase, "insertText", phrase));
       if (old) {
@@ -2994,7 +3001,7 @@ it.each(["reference", "cold draft", "replacement plan", "mode exit"])(
             : null;
         f.state = { ...f.state, enabled: !!b, proposal: b, revision: 2 };
         await draw();
-        if (b) await act(async () => toggleTitle(tree));
+        if (b) await act(async () => togglePlan(tree));
       }
       expect(composer(tree).draft).toBe(phrase);
       await draw("fixture.txt");
@@ -3017,7 +3024,7 @@ it.each(["reference", "cold draft", "replacement plan", "mode exit"])(
         expect(prepare).not.toHaveBeenCalled();
         expect(currentToasts().at(-1)?.text).toContain(
           path === "replacement plan"
-            ? "Review it from the conversation title"
+            ? "Use Start implementation on the plan card"
             : "No plan is awaiting approval.",
         );
       }
@@ -3553,7 +3560,7 @@ it("a failed mode read allows a newly typed ordinary Send but cannot convert a p
       edit = composer(tree);
     switch (step) {
       case 0:
-        toggleTitle(tree);
+        togglePlan(tree);
         break;
       case 1:
         edit.onDraft(phrase);
@@ -3628,7 +3635,7 @@ it.each(["steer", "queue"])(
         edit = composer(tree);
       switch (step) {
         case 0:
-          toggleTitle(tree);
+          togglePlan(tree);
           break;
         case 1:
           edit.onDraft(phrase);
@@ -3643,7 +3650,7 @@ it.each(["steer", "queue"])(
           edit.input?.onInput("steer");
           expect(command).not.toHaveBeenCalled();
           expect(currentToasts().at(-1)?.text).toContain(
-            "Review it from the conversation title",
+            "Use Start implementation on the plan card",
           );
           break;
         case 4:
@@ -3755,7 +3762,7 @@ it("approving a plan clears pending exit, and toggling off refuses a stale appro
   try {
     await draw();
     // 1. Enter approval phrase in Cadence mode, then toggle Cadence OFF.
-    await act(async () => toggleTitle(tree));
+    await act(async () => togglePlan(tree));
     await act(async () => field.change(phrase, "insertText", phrase));
     await act(async () => composer(tree).cadence.onClick());
     expect(composer(tree).cadence.armed).toBe(false);
@@ -3788,7 +3795,7 @@ it("approving a plan clears pending exit, and toggling off refuses a stale appro
       runs: [],
     };
     await draw();
-    await act(async () => toggleTitle(tree));
+    await act(async () => togglePlan(tree));
     await act(async () => composer(tree).cadence.onClick());
     expect(composer(tree).cadence.armed).toBe(false);
     const planCard = descendant<{ onApprove(): void; canApprove?: boolean }>(
@@ -3879,7 +3886,7 @@ it("refuses a stale onApprove callback captured before a newer proposal or phras
   const draw = () => act(async () => root.render(<Probe />));
   try {
     await draw();
-    await act(async () => toggleTitle(tree));
+    await act(async () => togglePlan(tree));
     const staleCard = descendant<{ onApprove(): void; canApprove?: boolean }>(
       tree,
       (e) => typeof e.props.onApprove === "function",
@@ -3897,22 +3904,31 @@ it("refuses a stale onApprove callback captured before a newer proposal or phras
     expectPlan(tree, p2.plan.goal, false);
     f.live = { commandId: "turn-2", epoch: p2.epoch };
     await draw();
-    expectPlan(tree, p2.plan.goal, true);
+    expectPlan(tree, p2.plan.goal, false);
     f.live = undefined;
     f.state = { ...f.state, revision: 4 };
     await draw();
-    expectPlan(tree, p2.plan.goal, true);
+    expectPlan(tree, p2.plan.goal, false);
     await act(async () => staleApprove());
     expect(composer(tree).draft).toBe(phrase);
     await act(async () => composer(tree).onSend());
     expect(currentToasts().at(-1)?.text).toContain(
-      "Review it from the conversation title",
+      "Use Start implementation on the plan card",
     );
     expect(command).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();
     await act(async () => composer(tree).onDraft(""));
     await act(async () => composer(tree).onDraft(phrase));
     await act(async () => composer(tree).onSend());
+    expect(command).not.toHaveBeenCalled();
+    await act(async () => togglePlan(tree));
+    const current = descendant<{ onApprove(): void }>(
+      tree,
+      (e) => typeof e.props.onApprove === "function",
+    );
+    if (!current) throw Error("missing new button");
+    await act(async () => current.onApprove());
+    expect(composer(tree).draft).toBe(phrase);
     expect(command.mock.calls.map(([cmd]) => cmd)).toEqual([
       expect.objectContaining({
         kind: "cadence-prepare",
@@ -3937,3 +3953,41 @@ it("refuses a stale onApprove callback captured before a newer proposal or phras
     f.live = undefined;
   }
 });
+
+it.each(["same", "leaf", "revision", "attachment", "model", "hide and return"])(
+  "rechecks an ordinary confirmation after prepare: %s",
+  async (change) => {
+    const p = proposal("Protect this run", crypto.randomUUID());
+    const state = planSnapshot(crypto.randomUUID(), p, 3);
+    const ui = mountedWorkspace(p.epoch);
+    const grant = deferred<void>();
+    f.catalog = p.model;
+    const calls = planDecision(ui, state, undefined, undefined, grant.promise);
+    try {
+      await ui.read(state);
+      await ui.toggle();
+      await ui.container.fire(
+        "click",
+        ui.container.one(".plan-panel").one(".primary"),
+      );
+      expect(calls).toHaveBeenCalledOnce();
+      const next = structuredClone(state);
+      if (change === "leaf") f.leaf = "changed";
+      if (change === "revision") next.revision++;
+      if (change === "attachment") ui.connection.attachmentVersion++;
+      if (change === "model") f.catalog = { ...p.model, configRev: 2 };
+      if (change === "hide and return") await ui.draw("chat", true);
+      await ui.read(next);
+      await act(async () => grant.resolve());
+      expect(calls.mock.calls.map(([cmd]) => cmd.kind)).toEqual(
+        change === "same"
+          ? ["cadence-prepare", "cadence-approve"]
+          : ["cadence-prepare"],
+      );
+    } finally {
+      grant.resolve();
+      f.catalog = undefined;
+      await ui.close();
+    }
+  },
+);

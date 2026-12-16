@@ -1,4 +1,4 @@
-/* Keep the turn's flat 32px heads and 20px optical slots, including the
+/* Keep the turn's flat touch targets and 20px optical slots, including the
    fixed chevron column, when a completed stretch becomes one disclosure. */
 .trace-summary {
   --trace-inset: 6px;
@@ -9,8 +9,8 @@
 .trace-group-head .chead-title {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .trace-group-head .chead-icon {
   color: var(--text-dim);
@@ -27,7 +27,7 @@
   content: "";
   position: absolute;
   inset-inline-start: 16px;
-  top: 26px;
+  top: 32px;
   bottom: -6px;
   width: 1px;
   background: var(--border-soft);

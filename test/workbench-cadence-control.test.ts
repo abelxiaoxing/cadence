@@ -1737,11 +1737,13 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     publication: visiblePublication,
   });
   expect(f.instructions(submitted)).not.toContain("Keep keyboard focus still");
-  expect(f.instructions(submitted)).toContain("按这些选择开始");
+  expect(f.instructions(submitted)).toContain("开始实施");
   expect(f.instructions(submitted)).not.toMatch(
     /按计划实施|exact approval phrase|Implement button/u,
   );
-  expect(f.instructions(start)).toContain("exact approval phrase 按计划实施");
+  expect(f.instructions(start)).not.toMatch(/按计划实施|exact approval phrase/);
+  for (const term of ["1–3", "2–4", "开始实施", "cadence_plan"])
+    expect(f.instructions(start)).toContain(term);
   // Submitted design choices are projected directly into working memory so the
   // coordinator does not need an extra cadence_status round-trip.
   expect(f.context(submitted)).toContain(
@@ -2018,7 +2020,7 @@ it.each([false, true])(
     });
     await f.settle(start);
     const turn = f.send(id, "message", "use your recommendations");
-    expect(f.instructions(turn)).toContain("按这些选择开始");
+    expect(f.instructions(turn)).toContain("开始实施");
     const first = await f.tool(turn, "cadence_plan", designPlan());
     f.refuseProposal("forbidden");
     expect(

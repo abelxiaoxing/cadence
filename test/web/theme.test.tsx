@@ -31,7 +31,7 @@ import {
 } from "./workspace-style-checks";
 
 // StepText's notices sit beside (not inside) its Markdown. ChatTranscript's
-// notices share this boundary in both the message list and current-plan panel.
+// notices share this boundary in the message list.
 const readingHint = ".chat-messages-wrap .inspector-note";
 const readingAlert = ".chat-messages-wrap .banner-notice";
 const transcriptNote = ".chat-messages-wrap .transcript-note";
@@ -251,7 +251,7 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
   });
   it.each([
     '.cwd-footer > button:disabled[aria-busy="true"]',
-    '.workflow-plan > .primary:disabled[aria-busy="true"]',
+    '.workflow-plan .primary:disabled[aria-busy="true"]',
   ])(
     "keeps busy action %s readable without the primary gradient or disabled group fade",
     (busy) => {
@@ -539,16 +539,7 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
       contrast(color("--text-dim", scheme), surface),
     ).toBeGreaterThanOrEqual(AA);
   });
-  it.each([
-    ".receipt",
-    ".run-summary",
-    ".scm-file",
-    ".card",
-    ".rtr",
-    ".workflow-card",
-    ".tools-body .toolcall",
-    ".chat-turn :is(.toolcall, .thinking).open::before",
-  ])(
+  it.each([".receipt", ".run-summary", ".scm-file", ".card", ".rtr"])(
     "%s keeps its lit top, quieter edges and static grain on a card backing",
     (card) => {
       const edge = card === ".rtr" ? "--glass-border" : "--glass-card-border";
@@ -581,17 +572,22 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
   );
   it("leaves the keyboard target above its card's filter plate without resetting the fill or grain", () => {
     const trace = ".chat-turn :is(.toolcall, .thinking)";
-    expect(declaration(`${trace}.open`, "isolation")).toBe("isolate");
-    expect(declaration(trace, "position")).toBe("relative");
-    for (const base of [trace, ".toolcall", ".thinking"])
-      expect(declarations.has(`${selectorKey(base)} { backdrop-filter }`)).toBe(
-        false,
-      );
-    const plate = `${trace}.open::before`;
-    expect(declaration(plate, "inset")).toBe("0");
-    expect(declaration(plate, "z-index")).toBe("-1");
-    expect(declaration(plate, "pointer-events")).toBe("none");
-    expect(declaration(plate, "backdrop-filter")).toBe("var(--card-filter)");
+    for (const card of [
+      trace,
+      `${trace}.open::before`,
+      ".workflow-card",
+      ".tools-body .toolcall",
+    ]) {
+      for (const property of [
+        "backdrop-filter",
+        "box-shadow",
+        "background-image",
+      ])
+        expect(declarations.has(`${selectorKey(card)} { ${property} }`)).toBe(
+          false,
+        );
+    }
+    expect(declaration(".workflow-card", "background")).toBe("var(--bg)");
   });
   it.each([".scm-file:hover", ".scm-file.active"])(
     "%s changes only the fill and preserves the file selection marker",
@@ -1092,4 +1088,18 @@ describe("theme choice", () => {
     expect(lightMeta.content).toBe("#f7f9fc");
     expect(darkMeta.content).toBe("#080a0f");
   });
+});
+
+it("keeps the plan inline, scrolls only its body and sizes decision controls for touch", () => {
+  const css = SHEETS.join("");
+  expect(css).not.toMatch(/current-plan-panel|data-reviewing/);
+  expect(declaration(".plan-body", "overflow-y")).toBe("auto");
+  expect(declaration(".plan-body", "max-height")).toContain("46dvh");
+  for (const key of [
+    ".plan-toggle",
+    ".workflow-plan .primary",
+    ".workflow-step-toggle",
+    ".workflow-line-stop",
+  ])
+    expect(declaration(key, "min-height")).toBe("44px");
 });

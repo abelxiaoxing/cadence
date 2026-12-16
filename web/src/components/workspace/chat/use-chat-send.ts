@@ -72,7 +72,7 @@ import { pushPromptHistory } from "../../../composer/prompt-history";
 import { describeError, useT } from "../../../i18n/locale";
 import { dismissToasts, notify } from "../../../layout/toasts";
 import type { useSendAnchor } from "../use-send-anchor";
-import type { CadenceSend, SendPresentation } from "./plan-disclosure";
+
 import {
   advance,
   dispatched,
@@ -246,7 +246,7 @@ export function useChatSend({
   setDraftModel,
   effectivePendingMode,
   setPendingMode,
-  phraseCurrent,
+  belongsToDiscussion,
   refusePhrase,
   discussionSource,
   appendDiscussion,
@@ -271,11 +271,8 @@ export function useChatSend({
   latestAvailability,
   modelRead,
   setModelReads,
-  attempted,
-  rememberApproval,
-  resetReview,
-  capturePlanSend,
-  approve,
+  closePlan,
+  planSent,
   waitingReason,
   onChanged,
 }: {
@@ -314,7 +311,7 @@ export function useChatSend({
   setDraftModel: Dispatch<SetStateAction<ModelSelector | null>>;
   effectivePendingMode: "enter" | "exit" | null;
   setPendingMode: Dispatch<SetStateAction<"enter" | "exit" | null>>;
-  phraseCurrent(): boolean;
+  belongsToDiscussion(): boolean;
   refusePhrase(exitingOrdinary?: boolean): void;
   discussionSource?: symbol;
   appendDiscussion(text: string): void;
@@ -339,11 +336,13 @@ export function useChatSend({
   latestAvailability: RefObject<ModelAvailability>;
   modelRead: ReturnType<typeof useModelCatalog>;
   setModelReads: Dispatch<SetStateAction<number>>;
-  attempted: RefObject<string>;
-  rememberApproval(commandId: string): void;
-  resetReview(): void;
-  capturePlanSend(command: CadenceSend): SendPresentation | undefined;
-  approve(): Promise<void>;
+  closePlan(): void;
+  planSent(
+    commandId: string,
+    epoch: string,
+    allocation: AbortSignal | undefined,
+    design: boolean,
+  ): (accepted: boolean) => void;
   waitingReason?: string;
   onChanged(): void;
 }) {
@@ -373,7 +372,6 @@ export function useChatSend({
   const { turns } = conversation;
   // A model-picker continuation keeps the original Send's display evidence,
   // just as it keeps the original text, head, revision and command identity.
-  const waitingPresentation = useRef<SendPresentation>(undefined);
   // A successful prepare can replace the owner/reader before dispatch. Reread
   // the mounted conversation, not the retired reader captured by the click.
   const refreshAfterSend = useRef(() => {});
@@ -462,7 +460,6 @@ export function useChatSend({
       setError("");
       const text = sentDraft.current;
       if (op.consumesModel) {
-        resetReview();
         setDraftModel(null);
         if (op.entry && op.rememberPrompt && (!op.anchorTurn || op.follow))
           pushPromptHistory(workspaceId, text);
@@ -484,7 +481,6 @@ export function useChatSend({
       apply,
       setPendingMode,
       setError,
-      resetReview,
       setDraftModel,
       workspaceId,
       sentDraft,
@@ -496,26 +492,10 @@ export function useChatSend({
   );
 
   useEffect(() => {
-    if (attempted.current && state?.runs.includes(attempted.current)) {
-      rememberApproval("");
-      setPendingMode(null);
-      setError("");
-    }
     if (matchedPending) confirm(pending);
     else if (displayedUnresolved)
       apply({ type: "observe", id: displayedUnresolved });
-  }, [
-    pending,
-    matchedPending,
-    displayedUnresolved,
-    apply,
-    state,
-    rememberApproval,
-    attempted,
-    setPendingMode,
-    setError,
-    confirm,
-  ]);
+  }, [pending, matchedPending, displayedUnresolved, apply, confirm]);
 
   // Each read settles what the conversation itself shows: a followed Send's
   // turn or attempt, and the moment this tab's echo of a message yields to
@@ -588,7 +568,7 @@ export function useChatSend({
         !cadence &&
         (slash || effectivePendingMode === "enter");
     const phrase = fromComposer && !images.length && cadenceApproval(message);
-    if (phrase && !phraseCurrent()) {
+    if (phrase && (!belongsToDiscussion() || (cadence && !exitingOrdinary))) {
       refusePhrase(exitingOrdinary);
       return;
     }
@@ -611,10 +591,7 @@ export function useChatSend({
       refuse(t("Remove images before exiting Cadence."));
       return;
     }
-    if (phrase && cadence && !exitingOrdinary) {
-      await approve();
-      return;
-    }
+
     if (!canPrepareOnly && (cadence || entering) && !cadenceKnown) {
       refuse(
         t(
@@ -642,11 +619,18 @@ export function useChatSend({
         throw new Error("stale");
     };
     let preparation: PreparationStage = "not-dispatched";
-    let presentation = retained ? waitingPresentation.current : undefined;
     const dispatch = async (command: ReturnType<typeof sendCommand>) => {
       const id = command.commandId;
-      if (command.kind === "cadence-send")
-        presentation?.dispatched(command, command.model.epoch);
+      closePlan();
+      const receipt =
+        command.kind === "cadence-send"
+          ? planSent(
+              id,
+              command.model.epoch,
+              authority?.allocation,
+              command.intent === "design",
+            )
+          : undefined;
       const reply = await dispatchSend(client, command, (pendingId) => {
         // dispatchSend validates the final reply. Its pending('') is not an
         // independent settlement and must never clear a newer operation.
@@ -658,8 +642,8 @@ export function useChatSend({
           saveDetachedRefusal(sendState.draftKey, id, reply.error.code);
         return;
       }
-      if (reply.kind === "ok") presentation?.receipt(true);
-      else if (reply.error.effect === "none") presentation?.receipt(false);
+      if (reply.kind === "ok") receipt?.(true);
+      else if (reply.error.effect === "none") receipt?.(false);
       if (now.current.active?.commandId !== id) return;
       if (reply.kind === "error") {
         const error = t(sendFailureMessage(reply.error.effect), {
@@ -678,7 +662,6 @@ export function useChatSend({
         async (...args) => {
           authority = (await prepareForSend(...args)) || undefined;
           if (viewer && !authority) throw new Error("stale");
-          presentation?.prepared(authority);
         },
         departure.current.signal,
         location,
@@ -801,8 +784,6 @@ export function useChatSend({
         )
           throw new Error("stale");
       } else {
-        if (intent.command.kind === "cadence-send")
-          presentation = capturePlanSend(intent.command);
         await prepare(intent.location);
       }
       if (!current()) return;
@@ -825,7 +806,6 @@ export function useChatSend({
             observedAvail,
           ) !== "cancel"
         ) {
-          waitingPresentation.current = presentation;
           waitingViewer.current = authority;
           waitingSend.current = waitingModelSend(intent, prepared);
           apply({ type: "model", id: intent.command.commandId });
@@ -1115,7 +1095,7 @@ export function useChatSend({
   // The whole text of messages this tab sent, which the head read may clip.
   const sentInputs = useRef(new Map<string, string>());
   // Only this reply's queued inputs can still be withdrawn into the editor.
-  const replyId = liveRun?.commandId;
+  const replyId = liveRun && JSON.stringify([liveRun.commandId, liveRun.epoch]);
   useEffect(() => {
     if (replyId) sentInputs.current.clear();
   }, [replyId]);
@@ -1154,7 +1134,7 @@ export function useChatSend({
       !draft.trim()
     )
       return;
-    if (cadenceApproval(draft) && !phraseCurrent()) {
+    if (cadenceApproval(draft) && !belongsToDiscussion()) {
       refusePhrase();
       return;
     }

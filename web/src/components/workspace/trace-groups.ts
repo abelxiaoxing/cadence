@@ -6,6 +6,9 @@ interface TraceGroup {
   members: IndexedStep[];
   count: number;
   errors: number;
+  reads: number;
+  searches: number;
+  commands: number;
 }
 
 /** Presentation only: a later Bash result and a final answer make an earlier
@@ -26,6 +29,7 @@ function intermediateBashErrors(turn: TurnSource): Set<number> {
   for (let i = turn.steps.length - 2; i >= 0; i--) {
     const step = turn.steps[i];
     if (step.role === "user") break;
+    if (step.role === "assistant" && step.text.trim()) laterResult = false;
     if (step.role !== "tool" || step.name !== "bash") continue;
     if (step.state === "completed" && !step.error) laterResult = true;
     else if (
@@ -47,9 +51,18 @@ export function traceGroups(turn: TurnSource, replies: readonly IndexedStep[]) {
   let errors = 0;
   let afterProse = false;
   const flush = () => {
-    if (errors || count >= (afterProse ? 2 : 3))
-      entries.push({ members, count, errors });
-    else for (const part of members) entries.push(part);
+    if (errors || count >= (afterProse ? 2 : 3)) {
+      let reads = 0,
+        searches = 0,
+        commands = 0;
+      for (const { step } of members) {
+        if (step.role !== "tool") continue;
+        if (step.name === "read" || step.name === "ls") reads++;
+        else if (step.name === "find" || step.name === "grep") searches++;
+        else if (step.name === "bash" || step.name === "powershell") commands++;
+      }
+      entries.push({ members, count, errors, reads, searches, commands });
+    } else for (const part of members) entries.push(part);
     members = [];
     count = 0;
     errors = 0;

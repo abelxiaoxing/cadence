@@ -1094,6 +1094,9 @@
 }
 /* The dock is as tall as its rows, up to 190px; a drag sets an inline height
  * (up to 35%) that it then keeps. */
+.agent-dock:empty {
+  display: none;
+}
 .agent-dock {
   flex: 0 0 auto;
   display: flex;

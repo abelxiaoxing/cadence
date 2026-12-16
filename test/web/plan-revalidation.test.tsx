@@ -373,12 +373,12 @@ it.each(["en", "zh"] as const)(
       </LocaleProvider>,
     );
     expect(current).toContain(
-      locale === "en" ? "Confirm implementation" : "确认实施",
+      locale === "en" ? "Start implementation" : "开始实施",
     );
     expect(current).toContain(
       locale === "en" ? "Nothing was approved" : "尚未批准任何实施",
     );
-    expect(current).toContain("Original runtime");
+    expect(current).not.toContain("Original runtime");
     expect(current).toContain("Current runtime");
     expect(current).toContain("release");
   },

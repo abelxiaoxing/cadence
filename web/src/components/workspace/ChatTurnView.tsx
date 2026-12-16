@@ -234,6 +234,14 @@ export const ChatTurnView = memo(function ChatTurnView({
     if (!open && reading && members.some(({ key }) => inView.has(key)))
       return members.map((part) => renderPart(part));
     const results = members.filter(({ step }) => step.role === "tool").length;
+    const activity = [
+      entry.reads && t("Reads {count}", { count: entry.reads }),
+      entry.searches && t("Searches {count}", { count: entry.searches }),
+      entry.commands && t("Commands {count}", { count: entry.commands }),
+      errors > 0 && `${t("Tool error recorded")}: ${errors}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     const breakdown = [
       results > errors && `${t("Tool result recorded")}: ${results - errors}`,
       errors > 0 && `${t("Tool error recorded")}: ${errors}`,
@@ -277,6 +285,7 @@ export const ChatTurnView = memo(function ChatTurnView({
           icon={<FiLayers aria-hidden="true" />}
         >
           {label}
+          {activity && <span className="trace-counts"> · {activity}</span>}
         </CollapsibleHead>
       </div>,
       ...(open ? members.map((part) => renderPart(part, true)) : []),

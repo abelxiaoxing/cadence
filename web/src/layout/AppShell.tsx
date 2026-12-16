@@ -61,6 +61,7 @@ export function AppShell({
   status,
   folder,
   mobileTitle,
+  mobileBack,
   mobileStatusDot,
   onRefresh,
   onDisconnect,
@@ -82,6 +83,7 @@ export function AppShell({
   folder: ReactNode;
   /** Compact single-row title shown in the mobile topbar; opens the detail sheet. */
   mobileTitle?: string;
+  mobileBack?(): void;
   /** Glanceable status indicator beside the mobile topbar title. */
   mobileStatusDot?: "ok" | "busy" | "error" | "";
   onRefresh(): void;
@@ -180,6 +182,15 @@ export function AppShell({
         </button>
         {mobile ? (
           <>
+            {mobileBack && (
+              <button
+                type="button"
+                className="mobile-workflow-back"
+                onClick={mobileBack}
+              >
+                {t("Back")}
+              </button>
+            )}
             <button
               ref={mobileTitleButton}
               type="button"

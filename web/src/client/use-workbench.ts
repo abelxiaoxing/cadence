@@ -9,6 +9,7 @@ import { publicError } from "../../../src/service-contract.ts";
 import { observationRetryMs, refusedAccess } from "./observation-read";
 import type { ObservationAccess } from "./observer";
 import { onPageVisible, pageHidden } from "./visibility";
+import { watchRun } from "./workflow-observation";
 
 /** Readonly polling only; never replays a command after loss, navigation or reconnect. */
 export function useWorkbench(
@@ -34,6 +35,7 @@ export function useWorkbench(
   const polling = interval > 0;
   const [revision, setRevision] = useState(0);
   const next = useRef(0);
+  const refreshRun = useRef<() => void>(undefined);
   const retire = useRef<() => void>(undefined);
   const [state, setState] = useState<{
     scope: typeof scope;
@@ -44,6 +46,39 @@ export function useWorkbench(
   }>();
   useEffect(() => {
     if (key === "null" || access?.signal.aborted || allocation?.aborted) return;
+    const read = JSON.parse(key) as WorkbenchRead;
+    if (
+      read.kind === "workflow" &&
+      read.before === undefined &&
+      polling &&
+      !access &&
+      !allocation
+    ) {
+      const publish = () => {
+        const snapshot = sub.snapshot();
+        if (!snapshot || scope !== latest.current) return;
+        const { run, error } = snapshot;
+        setState({
+          scope,
+          revision,
+          error,
+          value: run
+            ? {
+                kind: "workflow",
+                commandId: null,
+                response: { type: "run", run },
+              }
+            : undefined,
+        });
+      };
+      const sub = watchRun(client, read.id, publish);
+      refreshRun.current = sub.refresh;
+      publish();
+      return () => {
+        refreshRun.current = undefined;
+        sub.release();
+      };
+    }
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let paused = false;
@@ -84,7 +119,12 @@ export function useWorkbench(
             return previous;
           return { scope, revision, value: reply.value, serialized };
         }
-        const value = previous?.scope === scope ? previous.value : undefined;
+        const value =
+          previous?.scope === scope &&
+          !refusedAccess(reply.error.code) &&
+          reply.error.code !== "stale"
+            ? previous.value
+            : undefined;
         const serialized =
           previous?.scope === scope ? previous.serialized : undefined;
         if (
@@ -127,6 +167,7 @@ export function useWorkbench(
   }, [client, key, revision, polling, access, scope, allocation]);
   const refresh = useCallback(() => {
     if (latest.current !== scope || access?.signal.aborted) return;
+    if (refreshRun.current) return refreshRun.current();
     retire.current?.();
     setRevision(++next.current);
   }, [scope, access]);

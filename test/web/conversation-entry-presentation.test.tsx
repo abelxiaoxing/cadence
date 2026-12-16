@@ -1257,6 +1257,7 @@ it.each([
       text: message,
     });
     expect(sending.html).toContain("Requesting your plan…");
+    expect(sending.html).not.toContain('class="workflow-plan"');
     kept(w.draw().input, true); // dispatched, before the reply
     if (outcome === "observed") {
       // The reader can confirm the original command before HTTP returns.
@@ -1429,7 +1430,10 @@ it("opens existing feedback silently; independent mode and proposal changes neve
   f.cadence = true;
   expectQuiet(w.draw().html, "");
   f.proposal = proposedPlan(w.epoch);
-  expectQuiet(w.draw().html, "");
+  const plan = w.draw().html;
+  expectQuiet(plan, "");
+  expect(plan).toContain('class="plan-toggle"');
+  expect(plan).not.toContain('class="workflow-plan"');
   expect(w.command).not.toHaveBeenCalled();
 });
 

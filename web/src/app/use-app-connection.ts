@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { abortScope } from "../../../src/abort-scope.ts";
 import type {
   ExecutionPreparation,
   ProjectEntry,
@@ -15,9 +16,11 @@ import type { ConversationLocation } from "../../../src/service/contracts/models
 import {
   canonicalJson,
   compareSequence,
+  publicError,
 } from "../../../src/service-contract.ts";
 import { type BrowserClient, browserClient } from "../client/browser";
 import type { PreparationProgress } from "../client/conversation-send";
+import { refusedAccess } from "../client/observation-read";
 import { ObservationAccess } from "../client/observer";
 import { type CommandObservation, mergeObservation } from "../client/receipts";
 import type { ModelAvailability } from "../client/use-model-catalog";
@@ -25,6 +28,7 @@ import { useProjectObservation } from "../client/use-project-observation";
 import { useRetainedTaskWorkspace } from "../client/use-retained-task-workspace";
 import { useWorkspace } from "../client/use-workspace";
 import { ViewLifetime } from "../client/view-lifetime";
+import type { RunReader } from "../client/workflow-observation";
 import type { ViewerTicket } from "../components/workspace/ChatWorkspace";
 import { accessRevoked } from "../components/workspace/WorkspaceNotice";
 import { useT } from "../i18n/locale";
@@ -562,6 +566,36 @@ export function useAppConnection({
     [nav.mounted, nav.navigation, chatKey, navTicket, access],
   );
 
+  // One read capability for the current project, access and navigation. It is
+  // independent of the write allocation, and never starts an execution owner.
+  const historyEligible = conversationAvailable && !wrongWorkspace;
+  const runReader = useMemo<RunReader & { retire(): void }>(() => {
+    const pending = new Set<AbortController>();
+    return {
+      retire() {
+        for (const read of pending) read.abort();
+      },
+      async workbenchRead(request, signal) {
+        if (!historyEligible || !readSelected())
+          return { kind: "error", error: publicError("stale") };
+        const controller = new AbortController();
+        pending.add(controller);
+        const wait = abortScope([controller.signal, signal, access.signal]);
+        try {
+          const reply = await api.client.workbenchRead(request, wait.signal);
+          if (!readSelected() || wait.signal.aborted)
+            return { kind: "error", error: publicError("stale") };
+          if (reply.kind === "error" && refusedAccess(reply.error.code))
+            access.refuse("viewer", reply.error.code);
+          return reply;
+        } finally {
+          wait.dispose();
+          pending.delete(controller);
+        }
+      },
+    };
+  }, [access, api.client, readSelected, historyEligible]);
+  useLayoutEffect(() => () => runReader.retire(), [runReader]);
   const connecting = initialViewer.current && !projectError && !viewerError;
   const modelAvailability: ModelAvailability = executionStopped
     ? {
@@ -629,6 +663,7 @@ export function useAppConnection({
     cancel,
     chatKey,
     readSelected,
+    runReader,
     connecting,
     modelAvailability,
   };

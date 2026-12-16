@@ -67,6 +67,7 @@ import {
   WorkflowCard,
   WorkflowLine,
 } from "../../web/src/components/workspace/WorkflowPanel";
+import { RoleEditor } from "../../web/src/components/workspace/WorkflowRoleModels";
 import { translate } from "../../web/src/i18n/locale";
 import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import {
@@ -700,6 +701,10 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
       onChange(e: { target: { value: string } }): void;
     }>(draw(), "input")[0].props;
   input().onChange({ target: { value: "Custom blur" } });
+  click("3");
+  expect(question()).toBe("Which motion?");
+  click("2");
+  expect(input().value).toBe("Custom blur");
   refuse = true;
   click("Use this answer");
   finish();
@@ -1108,11 +1113,17 @@ it("the overview offers the selected step's returned file only, not its preview 
   const closed = draw();
   expect(f.reads("workflow-detail")).toHaveLength(0);
   expect(displayedFiles(closed)).toEqual([]);
-  read(closed, 0);
+  const expand = (tree: ReactNode, index: number) =>
+    elements<{ className?: string; onClick(): void }>(tree, "button")
+      .filter((b) => b.props.className === "workflow-step-toggle")
+      [index].props.onClick();
+  expand(closed, 0);
+  read(draw(), 0);
   const pending = draw();
   const old = f.pending("workflow-detail");
   expect(displayedFiles(pending)).toEqual([]);
-  read(pending, 1);
+  expand(pending, 1);
+  read(draw(), 1);
   expect(displayedFiles(draw())).toEqual([]);
   expect(old.signal?.aborted).toBe(true);
   const next = f.pending("workflow-detail");
@@ -1937,7 +1948,7 @@ it("requests a plan on the final receipt and starts only the certified result on
     elements<{ children: ReactNode; onClick(): void }>(
       child("plan", () => PlanCard(result)),
       "button",
-    ).find((el) => el.props.children === "Start with these choices"),
+    ).find((el) => el.props.children === "Start implementation"),
   );
   const draftBeforeStart = draw().composer;
   expect(draftBeforeStart.draft).toBe("按计划实施");
@@ -4135,4 +4146,125 @@ it("TaskSidebar collapses Earlier by default, filters running rows and auto-expa
   );
   expect(pill).toBeDefined();
   expect(pill?.props["aria-label"]).toBe("{count} running");
+});
+
+it("reads settled agents from the top without following later layout", async () => {
+  const f = workflowAgentFixture();
+  f.draw();
+  f.pending("workflow").reply(f.run("completed"));
+  f.pending("workflow-transcript").reply(
+    f.snapshot("completed", "completed", "completed"),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  f.draw();
+  f.resize();
+  expect(f.root.scrollTop).toBe(0);
+});
+
+it("binds inline model confirmation to the displayed run and role revision", async () => {
+  const f = workflowAgentFixture();
+  const response = f.run();
+  if (response.kind !== "workflow" || response.response.type !== "run")
+    throw Error("fixture");
+  const run = response.response.run;
+  const client = f.props.client;
+  const model = {
+    provider: "provider",
+    model: "old",
+    api: "openai-completions",
+    thinking: "low",
+  } as const;
+  const choice = { ...model, model: "new" };
+  const version = {
+    epoch: run.epoch,
+    configRev: 1,
+    accessGeneration: 1,
+    catalogId: crypto.randomUUID(),
+  };
+  run.execution = {
+    cwd: "/project",
+    checkoutRoot: "/project",
+    version,
+    model: { ...model, sourceSelectionId: crypto.randomUUID() },
+  };
+  vi.spyOn(client, "models").mockResolvedValue({
+    kind: "ok",
+    value: {
+      version,
+      entries: [
+        {
+          ...choice,
+          thinking: [{ level: "low", selectable: true }],
+          eligibility: "candidate",
+        },
+      ],
+      status: "complete",
+      withheld: 0,
+      selected: null,
+      remembered: null,
+    },
+  });
+  const command = vi
+    .spyOn(client, "workbenchCommand")
+    .mockResolvedValue({ kind: "error", error: publicError("stale") });
+  const details = () => render(() => RoleEditor({ run, client }));
+  workspace.t = (key: string, values?: Record<string, string>) =>
+    key.replace(/\{(\w+)\}/g, (token, id) => values?.[id] ?? token);
+  const toggle = details().props.onToggle;
+  toggle({ currentTarget: { open: true } });
+  const form = () => {
+    const el = Children.toArray(details().props.children)[1] as ReactElement<
+      Record<string, unknown>
+    >;
+    return child("role", () => {
+      const body = (el.type as (props: unknown) => ReactNode)(el.props);
+      commit();
+      return body;
+    });
+  };
+  form();
+  await settle();
+  const button = (label: string) =>
+    required(
+      elements<{ onClick(): void; children: string }>(form(), "button").find(
+        (el) => el.props.children === label,
+      ),
+    ).props;
+  elements<{ onChange(e: { target: { value: string } }): void }>(
+    form(),
+    "select",
+  )[1].props.onChange({ target: { value: JSON.stringify(choice) } });
+  button("Review change").onClick();
+  expect(command).not.toHaveBeenCalled();
+  expect(words(form()).seen.join(" ")).toMatch(/provider\/old.*provider\/new/);
+  button("Cancel").onClick();
+  expect(command).not.toHaveBeenCalled();
+  button("Review change").onClick();
+  const stale = button("Confirm change");
+  run.modelChanges = [
+    {
+      role: "planning",
+      from: model,
+      to: choice,
+      at: 1,
+      inherited: false,
+      accessGeneration: 1,
+      attachmentId: "a",
+      commandId: "c",
+    },
+  ];
+  form();
+  stale.onClick();
+  expect(command).not.toHaveBeenCalled();
+  button("Review change").onClick();
+  button("Confirm change").onClick();
+  expect(command).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "workflow-role-change",
+      role: "implementation",
+      revision: 1,
+      runId: run.id,
+      confirmed: true,
+    }),
+  );
 });

@@ -1995,36 +1995,32 @@ div.chead[role="button"]:focus-visible,
   top: 26px;
   bottom: 0;
 }
-/* Keep the filter behind the disclosure/focus ring, not on the scrolled
-   controls. The plate never takes space or changes the icon/text origins. */
-.chat-turn :is(.toolcall, .thinking).open {
-  isolation: isolate;
-  padding-bottom: 6px;
-}
+/* A solid inset at the disclosure edge leaves the focus outline clear. */
 .chat-turn :is(.toolcall, .thinking).open::before {
   content: "";
   position: absolute;
-  inset: 0;
-  z-index: -1;
+  inset: 0 auto 0 0;
+  width: 3px;
   pointer-events: none;
+  background-color: var(--card-bg, var(--bg-elev));
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .chat-turn :is(.toolcall, .thinking).open::before {
+    background-color: var(--bg-elev2);
+  }
+}
+@media (pointer: coarse), (hover: none) {
+  .chat-turn .chead-main,
+  .chat-turn .chead-copy {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 .chat-turn :is(.thinking-body, .toolcall-body) {
   margin: 0 6px 0 calc(var(--trace-inset) + var(--node-size) + 8px);
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--code-bg);
-  box-shadow: var(--inset-shadow);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .chat-turn :is(.thinking-body, .toolcall-body) {
-    animation: trace-reveal 160ms ease-out;
-  }
-}
-@keyframes trace-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
 }
 .chat-turn .thinking-body {
   max-height: 420px;
@@ -2303,29 +2299,6 @@ div.chead[role="button"]:focus-visible,
 .chat-turn.off-branch:hover,
 .chat-turn.off-branch:focus-within {
   opacity: 1;
-}
-/* A workflow card's steps: quiet one-line disclosures. */
-.chat-tool > summary {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  list-style: none;
-  cursor: pointer;
-}
-.chat-tool > summary::-webkit-details-marker {
-  display: none;
-}
-.chat-tool > summary:hover,
-.chat-tool[open] > summary {
-  background: var(--bg-elev);
-}
-.chat-tool pre {
-  max-height: 320px;
-  margin: 4px 0 8px;
 }
 .chat-workspace[hidden] {
   display: none;

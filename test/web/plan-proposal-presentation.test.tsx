@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { ComponentProps } from "react";
+import {
+  Children,
+  type ComponentProps,
+  isValidElement,
+  type ReactNode,
+  useState,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import {
@@ -57,20 +63,52 @@ function card(
   props: Partial<Omit<ComponentProps<typeof PlanCard>, "proposal">> = {},
   locale: "en" | "zh" = "en",
 ) {
-  const html = renderToStaticMarkup(
-    <LocaleProvider initial={locale}>
-      <PlanCard
-        proposal={proposal}
-        canApprove
-        onApprove={unexpected}
-        {...props}
-      />
-    </LocaleProvider>,
-  );
-  const start = html.indexOf("<details>"),
+  function openDetails(tree: ReactNode): boolean {
+    for (const el of Children.toArray(tree)) {
+      if (
+        !isValidElement<{
+          children?: ReactNode;
+          className?: string;
+          onClick?(): void;
+        }>(el)
+      )
+        continue;
+      if (el.props.className === "plan-technical") {
+        el.props.onClick?.();
+        return true;
+      }
+      if (openDetails(el.props.children)) return true;
+    }
+    return false;
+  }
+  function Probe({ open }: { open: boolean }) {
+    const [opened, setOpened] = useState(false);
+    const tree = PlanCard({
+      proposal,
+      canApprove: true,
+      onApprove: unexpected,
+      ...props,
+    });
+    if (open && !opened) {
+      expect(openDetails(tree)).toBe(true);
+      setOpened(true);
+    }
+    return tree;
+  }
+  const draw = (open: boolean) =>
+    renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <Probe open={open} />
+      </LocaleProvider>,
+    );
+  const closed = draw(false);
+  expect(closed).not.toContain(proposal.digest);
+  expect(closed).not.toContain(readableWorkflowPlan(proposal.plan));
+  expect(closed).not.toMatch(/<details\b[^>]*\bopen\b/);
+  const html = draw(true);
+  const start = html.indexOf("<details"),
     end = html.lastIndexOf("</details>") + "</details>".length;
   expect(start).toBeGreaterThan(0);
-  expect(html).not.toMatch(/<details\b[^>]*\bopen\b/);
   return {
     summary: html.slice(0, start),
     details: html.slice(start, end),
@@ -83,9 +121,11 @@ it("shows binding assumptions alongside decisions and keeps technical details in
   const proposal = fixture();
   const { summary, details, actions, html } = card(proposal);
   expect(summary).toMatch(
-    /Awaiting plan approval.*Deliver a readable export.*plain-text.*Keep the existing JSON export.*What approval allows/s,
+    /Plan to confirm.*Deliver a readable export.*Keep the existing JSON export.*What approval allows/s,
   );
-  expect(summary).toContain("<strong>plain-text</strong>");
+  expect(summary).not.toContain("plain-text");
+  expect(details).toContain("<strong>plain-text</strong>");
+  expect(summary).toContain("/fixture/subfolder");
   expect(summary).toContain("/fixture</code> · <code>release/reader");
   expect(summary).toContain("not in a sandbox");
   expect(summary).toContain(
@@ -100,7 +140,7 @@ it("shows binding assumptions alongside decisions and keeps technical details in
   for (const term of [
     proposal.digest,
     "Fixture runtime",
-    "refs/heads/release/reader",
+
     "/git/common",
     "Work in the isolated candidate",
   ]) {
@@ -116,8 +156,8 @@ it("shows binding assumptions alongside decisions and keeps technical details in
     expect(details).toContain(exact);
     expect(html.split(exact)).toHaveLength(2);
   }
-  expect(actions).not.toContain("Keep the task branch");
-  expect(actions).toContain("Implement this plan");
+  expect(summary).toContain("refs/heads/release/reader");
+  expect(actions).toContain("Start implementation");
 });
 
 it.each([
@@ -182,7 +222,7 @@ it.each([
           renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
         );
         expect(actions.match(/<button/g)).toHaveLength(1);
-        expect(actions).toContain("按这些选择开始");
+        expect(actions).toContain("开始实施");
       }
     }
   },
@@ -200,7 +240,7 @@ it("keeps each limit with its own selected result and never enables a missing re
   expect(summary).toMatch(
     /O1 · New behavior · <\/strong>Write &lt;HTML&gt;<ul><li>Staff only<\/li><\/ul><\/li><li><strong>O2 · New behavior · <\/strong>Send a copy<ul><li>Audit team only/,
   );
-  expect(render().actions).toContain("Start with these choices");
+  expect(render().actions).toContain("Start implementation");
   p.plan.outcomes = [
     {
       result: "Delete Notes  from Paris.md",
@@ -238,7 +278,7 @@ it("shows repository write scope independently of strict acceptance on the desig
       renderToStaticMarkup(<pre>{readableWorkflowPlan(p.plan)}</pre>),
     );
     expect(actions.match(/<button/g)).toHaveLength(1);
-    expect(actions).toContain("按这些选择开始");
+    expect(actions).toContain("开始实施");
   }
 });
 
@@ -259,8 +299,9 @@ it("names where each setup runs on the closed design card, not on ordinary plan 
     expect(summary()).toContain(`${locations[placement]}：Prepare fixture`);
     for (const [key, value] of Object.entries(locations))
       if (key !== placement) expect(summary()).not.toContain(value);
-    expect(summary()).not.toContain(command.command);
-    expect(card(p, {}, "zh").summary).not.toContain(command.name);
+    expect(summary()).toContain(command.command);
+    expect(card(p, {}, "zh").summary).toContain(command.name);
+    expect(card(p, {}, "zh").summary).toContain(command.command);
   }
   for (const placement of ["candidate", "worktree"] as const) {
     p.plan.links = [
@@ -304,6 +345,7 @@ it("takes delivery and installation rights from this plan, including exact setup
   expect(direct.summary).toContain(
     "Dependency installs are limited to the listed setup commands.",
   );
+  expect(direct.summary).toContain("install-approved-fixture");
   expect(direct.details).toContain("install-approved-fixture");
   p.plan.policy = { installs: true };
   expect(card(p).summary).toContain(
@@ -328,7 +370,7 @@ it("distinguishes a blocked action from an available validation, without calling
   });
   expect(blocked.summary).toMatch(/role="status">Reply outcome unknown</);
   expect(blocked.summary).not.toContain("Awaiting plan approval");
-  expect(blocked.actions).toMatch(/disabled=""[^>]*>Implement this plan</);
+  expect(blocked.actions).toMatch(/disabled=""[^>]*>Start implementation</);
   for (const action of ["restore", "validate"] as const) {
     const props = {
       action,
@@ -343,7 +385,7 @@ it("distinguishes a blocked action from an available validation, without calling
         : "Validation required before approval.",
     );
     expect(actions).not.toMatch(
-      /disabled|Implement this plan|Confirm implementation/,
+      /disabled|Start implementation|Start implementation/,
     );
     expect(actions).toContain("confirmation comes afterward");
     const unavailable = card(p, { ...props, canValidate: false });
@@ -369,19 +411,19 @@ it("compares only the named prior binding, without duplicating its delivery pros
   expect(view.details).toContain(prior.delivery.target.branch);
   expect(view.details).toContain("Previous runtime policy");
   expect(view.html.split("## Execution route")).toHaveLength(2);
-  expect(view.actions).toContain("Confirm implementation");
+  expect(view.actions).toContain("Start implementation");
   const replacement = card(fixture(), { previous: prior });
   expect(replacement.html).not.toContain(prior.id);
   expect(replacement.html).not.toContain("Previous runtime policy");
-  expect(replacement.actions).not.toContain("Confirm implementation");
+  expect(replacement.summary).not.toContain("Nothing was approved");
 });
 
 it("keeps recorded prose intact under Chinese controls and the full English delivery agreement out of the summary", () => {
   const p = fixture();
   const { summary, details, actions } = card(p, {}, "zh");
-  expect(summary).toContain("等待批准计划");
+  expect(summary).toContain("待确认方案");
   for (const label of [
-    "此次变化",
+    "目标",
     "已确认决定与保留项",
     "批准范围",
     "不推送、发布或部署。",
@@ -395,7 +437,7 @@ it("keeps recorded prose intact under Chinese controls and the full English deli
   );
   expect(details).toContain("完整交付约定");
   expect(details).toContain("Acceptance is based on the fixed tests");
-  expect(actions).toContain("按此计划实施");
+  expect(actions).toContain("开始实施");
   p.plan.links = [{ path: "node_modules", placement: "worktree" }];
   expect(card(p, {}, "en").summary).toContain(
     "Managed dependency links (1): node_modules",

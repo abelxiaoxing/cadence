@@ -1,7 +1,6 @@
-/** Conversation header with title, current-plan toggle, status badges, and branch actions. */
-import { FiFileText, FiMessageSquare } from "react-icons/fi";
+/** Conversation header with title, status badges, and branch actions. */
+import { FiMessageSquare } from "react-icons/fi";
 import type { ChatSummary } from "../../../../../src/service/contracts/workbench.ts";
-import type { WorkflowProposal } from "../../../../../src/service/contracts/workflow.ts";
 import type { Translator } from "../../../i18n/locale";
 import { ConversationTreeIcon } from "../BranchesPanel";
 
@@ -11,10 +10,6 @@ export interface ChatHeaderProps {
   title?: string;
   activitySelected: boolean;
   headStale: boolean;
-  proposal: WorkflowProposal | null | undefined;
-  planOpen: boolean;
-  planPanelId: string;
-  onTogglePlan(): void;
   modeUnavailable: boolean;
   status?: ChatSummary["status"];
   archived?: boolean;
@@ -30,10 +25,6 @@ export function ChatHeader({
   title,
   activitySelected,
   headStale,
-  proposal,
-  planOpen,
-  planPanelId,
-  onTogglePlan,
   modeUnavailable,
   status,
   archived,
@@ -67,19 +58,6 @@ export function ChatHeader({
             (activitySelected ? t("Discovered session") : t("Conversation"))}
         </h2>
       </div>
-      {proposal && (
-        <button
-          className="current-plan-trigger"
-          type="button"
-          aria-controls={planOpen ? planPanelId : undefined}
-          aria-expanded={planOpen}
-          title={proposal.plan.goal}
-          onClick={onTogglePlan}
-        >
-          <FiFileText aria-hidden="true" />
-          {t(planOpen ? "Hide current plan" : "View current plan")}
-        </button>
-      )}
       {hasBranchControls && (
         <div className="conversation-branch">
           {modeUnavailable && (

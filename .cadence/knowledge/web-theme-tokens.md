@@ -50,3 +50,11 @@ Anchors: `test/web/workspace-style-checks.ts#declaration`, `test/web/theme.test.
 `.file-preview-layer` (18) covers the question rail (15) and jump status (16) of the chat it replaces, while the drawer scrim (19) and inspector drawer (20) stay over it so a narrow window's file tree remains clickable; only the upper half of that order is asserted, so changing 15, 16 or 18 in `transcript.css` or `files.css` must preserve it by hand.
 
 Anchors: `web/src/styles/files.css#.file-preview-layer`, `web/src/styles/transcript.css#.qn-rail`, `web/src/styles/transcript.css#.chat-jump-status`, `test/web/workspace-layout.test.tsx#the centre overlay is positioned inside the column, under the narrow inspector drawer and its scrim`
+
+### Inline decisions and scrolling records
+
+Keep the capsule and welcome stage separate from the solid reading surfaces.
+Bound the plan body, not its action footer; the mobile visual viewport also constrains custom answer fields.
+Trace labels retain the flat keyed heads; a disclosure does not add a filtered card over the focus target.
+
+Anchors: `web/src/styles/workflow.css#.plan-body`, `web/src/components/workspace/design.css#.design-progress`, `web/src/layout/use-mobile-viewport.ts#useMobileViewport`, `test/web/trace-reading.test.tsx`

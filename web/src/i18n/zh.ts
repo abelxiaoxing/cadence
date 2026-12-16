@@ -9,18 +9,18 @@ export const zh = {
   "Conversation model: {model}": "沿用对话模型：{model}",
   "Change a role model for this run": "仅为本次运行更换角色模型",
   "Use the conversation model": "沿用对话模型",
-  "Change {role} in run {id} from {previous} to {model}? Workers already preparing or running keep their model.":
-    "将运行 {id} 的{role}模型从 {previous} 更换为 {model}？已在准备或运行的子代理保留原模型。",
+  "Change {role} in run {id} from {previous} to {model}? Only new agents in this run will change. Workers already preparing or running keep their model.":
+    "将运行 {id} 的{role}模型从 {previous} 更换为 {model}？仅影响本次任务之后启动的代理，准备中或运行中的代理保留原模型。",
   "Workflow role": "工作流角色",
   "Confirm change": "确认更换",
   "Save workflow default": "保存角色默认值",
   "Message received": "消息已接收",
   "Show the latest path before acting on the current plan.":
     "请先回到最新路线，再验证或批准当前计划。",
-  "View current plan": "查看当前计划",
-  "This draft does not confirm the current plan. Review it from the conversation title and enter the approval phrase again.":
-    "这段草稿不能确认当前计划。请从会话标题查看当前计划，审阅后重新输入批准短语。",
-  "Hide current plan": "收起当前计划",
+  "View current plan": "查看当前方案",
+  "Use Start implementation on the plan card. Your draft was not sent.":
+    "请在待确认方案卡片上点击「开始实施」。草稿未发送。",
+  "Hide current plan": "收起当前方案",
   "Wait for the current reply before changing mode.":
     "请等当前回复结束后再切换模式。",
   "This plan is read-only; implementation needs a new proposal.":
@@ -81,9 +81,6 @@ export const zh = {
     "之前的设计协议，在当前上下文中仅供查阅。",
   "No verified plan for these choices on this path.":
     "当前路线没有可核实为本批选择结果的方案。",
-  "Start with these choices": "按这些选择开始实施",
-  "Use the design card to start this plan. Your draft was not sent.":
-    "请在设计卡上确认并开始此方案。草稿未发送。",
   "The Engineer may edit repository files for this agreement, including relevant documentation and project knowledge.":
     "工程师可在协议范围内修改仓库文件，包括相关文档和项目知识。",
   "Back to plan status": "返回方案",
@@ -133,7 +130,6 @@ export const zh = {
   "Restore execution and validate plan": "恢复执行服务并核验计划",
   "Validate plan again": "重新核验计划",
   "Validating plan…": "正在核验计划…",
-  "Confirm implementation": "确认实施",
   "Previous execution context": "核验前的执行上下文",
   "Validating the plan; nothing is approved yet.":
     "正在核验计划；尚未批准任何实施。",
@@ -269,7 +265,6 @@ export const zh = {
   "Complete delivery agreement": "完整交付约定",
   "Implementation route updates": "实现路线调整次数",
   "Earlier workflow steps": "更早的执行步骤",
-  "Latest workflow steps": "最新执行步骤",
   recovering: "自动诊断与恢复",
   learning: "沉淀项目知识",
   knowledge: "项目知识",
@@ -459,21 +454,38 @@ export const zh = {
     "尚未记录对话内容；这不代表没有活动。",
   "Tools and checks run on the service host, not in a sandbox.":
     "工具和检查直接在服务主机运行，不是安全沙箱。",
-  "Awaiting plan approval": "等待批准计划",
+  "Plan to confirm": "待确认方案",
   "Cadence conversation": "Cadence 对话",
   "Cadence stays on. Confirm one plan before implementation.":
     "Cadence 将持续开启。确认一次计划后开始实施。",
-  "Current implementation plan": "当前实施计划",
-  "Implement this plan": "按此计划实施",
-  "To change the plan, continue the conversation. A changed plan requires fresh approval.":
-    "需要修改计划时继续对话。计划变更后需要重新批准。",
+  "Current implementation plan": "当前实施方案",
+  "Start implementation": "开始实施",
+  "Continue discussion": "继续讨论",
   "Cadence stays on for this conversation until you explicitly exit.":
     "本对话将持续使用 Cadence，直到你明确退出。",
   "Workflow progress": "工作流进度",
-  "Open workflow details": "打开工作流详情",
+  "Open workflow details": "查看执行详情",
+  "Git delivery": "Git 交付",
+  "Execution context": "执行环境与模型",
+  "Back to workflow": "返回执行详情",
+  "Go to active step": "定位当前步骤",
+  "Review change": "查看变更",
   "Timing and runtime": "时序与运行时",
   "Show workflow progress": "展开任务进度",
   "Hide workflow progress": "收起任务进度",
+  "Check environment": "检查环境",
+  "Prepare environment": "准备环境",
+  "Implement code": "实现代码",
+  "Final checks": "收尾验证",
+  "Local merge": "本地合并",
+  "Complete delivery": "完成交付",
+  "Working copy updated": "已直接修改工作副本",
+  "Discuss merging": "继续讨论合并",
+  "Discuss merging {task} into {branch}.": "讨论将 {task} 合入 {branch}。",
+  "Copy task branch": "复制任务分支",
+  "Uncommitted changes preserved": "未提交改动已保留",
+  "Expires 30 days after settlement only if it still points to the same object.":
+    "结算 30 天后到期，仅在仍指向原对象时移除。",
   Understand: "理解",
   Agree: "对齐",
   Prepare: "准备",
@@ -484,14 +496,14 @@ export const zh = {
   "Preserve behavior": "保持现有行为",
   "New behavior": "新增或修正行为",
   Research: "调研",
+  "Read project knowledge": "查阅项目资料",
+  "Choose options": "确认选择",
+  "Prepare plan": "整理方案",
+  "Reads {count}": "读取 {count}",
+  "Searches {count}": "搜索 {count}",
+  "Commands {count}": "命令 {count}",
   "Current activity": "当前进行",
   "No step is running right now.": "此刻没有正在运行的步骤。",
-  "Recent activity": "最近动态",
-  Started: "开始",
-  "just now": "刚刚",
-  "{s}s ago": "{s} 秒前",
-  "{m}m ago": "{m} 分钟前",
-  "{h}h ago": "{h} 小时前",
   "Time elapsed": "已用时间",
   Stop: "停止",
   researching: "调研中",
@@ -1134,8 +1146,8 @@ export const zh = {
     "发送下一条消息时将退出 Cadence 并按普通对话发送。",
   "Your next message exits Cadence mode.":
     "发送下一条消息时将退出 Cadence 模式。",
-  "This approval phrase was entered before turning Cadence off; keep Cadence on to confirm the plan, or edit the message to send normally.":
-    "该审批短语是在关闭 Cadence 前输入的；请保持 Cadence 开启以确认计划，或修改后按普通消息发送。",
+  "This approval phrase was entered before turning Cadence off; edit the message to send normally.":
+    "该审批短语是在关闭 Cadence 前输入的；请修改后按普通消息发送。",
   "Remove the /cadence prefix to send as an ordinary message.":
     "消息以 /cadence 开头，发送时将进入 Cadence 模式；如需普通发送请先删除 /cadence 前缀。",
   "Edit the exit command to stay in Cadence mode.":

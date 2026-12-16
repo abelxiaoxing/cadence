@@ -127,7 +127,11 @@ export function AgentDock(props: DockProps) {
           )
       : [];
   const count = agents.length + children.length;
-  const open = opened ?? count > 0;
+  if (!count && !props.unavailable)
+    return props.kind === "task" ? null : (
+      <section className="agent-dock collapsed" />
+    );
+  const open = opened ?? (count > 0 || props.unavailable);
   return (
     <section className={`agent-dock${open ? "" : " collapsed"}`}>
       <button

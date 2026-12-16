@@ -1,27 +1,24 @@
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   FiAlertTriangle,
   FiCheck,
-  FiCheckCircle,
   FiChevronDown,
-  FiClock,
-  FiSlash,
   FiSquare,
   FiX,
-  FiXCircle,
 } from "react-icons/fi";
 import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import {
-  type DeliveryArtifact,
   type DeliveryObservation,
-  deliveryLabels,
-  deliveryOutcomes,
   deliveryStages,
   hasReviewHistory,
-  isArchivedPlan,
-  readableDelivery,
-  readableWorkflowPlan,
-  type WorkflowProposal,
   type WorkflowRun,
   type WorkflowStep,
   workflowDiagnostics,
@@ -35,20 +32,24 @@ import {
   useT,
 } from "../../i18n/locale";
 import {
-  type AssignmentState,
-  assignmentCounts,
-  assignmentRows,
   checkSetAside,
-  describeCounts,
   workflowAgentLabel,
 } from "../../navigation/workflow-assignments";
+import { CopyButton } from "../rich/CopyButton";
 import { Markdown } from "../rich/Markdown";
 import type { WorkflowAgent } from "./AgentDock";
 import { HalfRingSpinner } from "./ChatSteps";
 import { RetainedStepResult } from "./RetainedStepResult";
+import {
+  AssignmentBoard,
+  acceptanceLabel,
+  checkLabel,
+  DeliveryDetails,
+  Deviations,
+} from "./WorkflowEvidence";
 import { RoleEditor, RoleSummary } from "./WorkflowRoleModels";
-import "./plan-proposal.css";
 
+export { AssignmentBoard, DeliveryDetails, Deviations };
 export type CanCancelWorkflow = (run: WorkflowRun) => boolean;
 
 const LIVE = ["queued", "running"];
@@ -58,8 +59,12 @@ export const workflowLive = (run: WorkflowRun) => LIVE.includes(run.status);
 export function workflowStartedAt(run: WorkflowRun): number | null {
   return (
     run.diagnostics?.acceptedAt ??
-    run.steps.find((step) => step.timing)?.timing?.createdAt ??
-    null
+    (run.stepsBefore
+      ? null
+      : run.steps.reduce<number | null>((first, step) => {
+          const at = step.timing?.createdAt;
+          return at === undefined ? first : Math.min(first ?? at, at);
+        }, null))
   );
 }
 /** A live run's status word: what it is doing now. */
@@ -145,41 +150,73 @@ function workflowDuration(run: WorkflowRun, t: Translator["t"]): string {
   if (!start || !end || end < start) return "";
   return formatElapsed(Math.round((end - start) / 1000), t);
 }
-/** How long ago an owner-recorded timestamp was, against the ticking clock. */
-function agoText(at: number, now: number, t: Translator["t"]): string {
-  const s = Math.max(0, Math.round((now - at) / 1000));
-  if (s < 5) return t("just now");
-  if (s < 60) return t("{s}s ago", { s });
-  if (s < 3600) return t("{m}m ago", { m: Math.floor(s / 60) });
-  return t("{h}h ago", { h: Math.floor(s / 3600) });
-}
-/** The browser clock for the live line's elapsed time and relative activity.
- * It ticks only while the line is live or expanded; polling stays the source
- * of every fact shown, this clock only re-expresses their timestamps. */
-function useNow(active: boolean, fast: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
+/** Only elapsed labels subscribe to the clock. No step list on this path. */
+function ElapsedClock({
+  at,
+  run,
+  now,
+}: {
+  at?: number | null;
+  run?: WorkflowRun;
+  now?: number;
+}) {
+  const { t, tx } = useT();
+  const [time, setTime] = useState(() => Date.now());
   useEffect(() => {
-    if (!active) return;
-    // Sync immediately when expanding a previously collapsed line so relative
-    // timestamps never flash a stale mount-time value before the first tick.
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), fast ? 1000 : 60_000);
+    if (!at || now !== undefined) return;
+    const timer = setInterval(() => setTime(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [active, fast]);
-  return now;
+  }, [at, now]);
+  const age = at
+    ? formatElapsed(Math.max(0, Math.round(((now ?? time) - at) / 1000)), t)
+    : "";
+  if (!run) return <time>{age}</time>;
+  const phase = tx(workflowActivity(run));
+  return (
+    <span
+      className={`workflow-line-meta ep-state ${run.status}`}
+      title={[phase, age].filter(Boolean).join(" · ")}
+    >
+      {phase}
+      {" · "}
+      <span className="working-spin" aria-hidden="true" />
+      {age && ` · ${age}`}
+    </span>
+  );
 }
-/** One workflow in the conversation: a line saying what it is doing or how it
- * ended. While live the line says only its phase and how long the owner has
- * had it, with a spinner between. Its chevron opens an in-place progress view
- * (stages, current work, recent activity, assignments and outcome); the full
- * steps, checks, delivery and diagnostics open in the main-area workflow view,
- * its subagents in the dock. */
+const branchName = (ref: string) => ref.replace(/^refs\/heads\//u, "");
+function merged(run: WorkflowRun) {
+  return (
+    run.mergedCommit ??
+    (run.delivery?.integration.status === "applied"
+      ? run.delivery.integration.after
+      : null)
+  );
+}
+function research(run: WorkflowRun) {
+  return (
+    !run.stage &&
+    !run.delivery &&
+    (run.phase === "research" ||
+      (!run.stepsBefore &&
+        !run.tasks?.length &&
+        run.steps.length > 0 &&
+        run.steps.every((s) => s.kind === "research")))
+  );
+}
+function branchWarning(d: DeliveryObservation, t: Translator["t"]) {
+  return t("not merged into {branch}; the result is on {task}", {
+    branch: branchName(d.binding.target.branch),
+    task: branchName(d.taskBranch),
+  });
+}
 export function WorkflowLine({
   client,
   run,
   canCancelWorkflow,
   onOpen,
   onOpenStep,
+  onDiscuss,
   onChanged,
 }: {
   client: ServiceClient;
@@ -187,34 +224,20 @@ export function WorkflowLine({
   canCancelWorkflow?: CanCancelWorkflow;
   onOpen(): void;
   onOpenStep?(step: WorkflowStep): void;
+  onDiscuss?(text: string): void;
   onChanged?(): void;
 }) {
   const { t, tx } = useT();
   const goal = useId();
   const bodyId = useId();
   const [expanded, setExpanded] = useState(false);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const { busy, error, stop } = useWorkflowStop(
+    client,
+    run,
+    canCancelWorkflow,
+    onChanged,
+  );
   const live = workflowLive(run);
-  const newestStepAt = run.steps.reduce((max, step) => {
-    const t =
-      step.timing?.settledAt ??
-      step.timing?.closedAt ??
-      step.timing?.startedAt ??
-      step.timing?.createdAt ??
-      0;
-    return Math.max(max, t);
-  }, 0);
-  const fastTick =
-    live || (newestStepAt > 0 && Date.now() - newestStepAt < 65_000);
-  const now = useNow(live || expanded, fastTick);
   // A completed delivery that departed from its agreement says so here.
   const deviations =
     run.status === "completed" ? (run.deviations?.length ?? 0) : 0;
@@ -224,47 +247,33 @@ export function WorkflowLine({
       ? t("delivered with 1 deviation")
       : t("delivered with {count} deviations", { count: deviations });
   const join = (parts: string[]) => parts.filter(Boolean).join(" · ");
-  // The line's one moving part while live: how long the owner has had it.
-  // Everything else changes only when the polled run itself changes.
-  const elapsed =
-    live && run.diagnostics?.acceptedAt
-      ? formatElapsed(
-          Math.max(0, Math.round((now - run.diagnostics.acceptedAt) / 1000)),
-          t,
-        )
-      : "";
-  const lead = join(
-    live ? [tx(workflowActivity(run)), elapsed] : [tx(run.status)],
-  );
-  // Verified work that stayed on its task branch is not an ordinary completion.
-  const unmerged =
-    run.status === "completed" && run.delivery?.integration.status === "branch"
-      ? run.delivery
-      : undefined;
-  const branchName = (ref: string) => ref.replace(/^refs\/heads\//u, "");
-  const tail = live
-    ? ""
-    : join([
-        run.mergedCommit
-          ? t("merged {commit}", { commit: run.mergedCommit.slice(0, 7) })
-          : "",
-        unmerged
-          ? t("not merged into {branch}; the result is on {task}", {
-              branch: branchName(unmerged.binding.target.branch),
-              task: branchName(unmerged.taskBranch),
-            })
-          : "",
-        workflowDuration(run, t),
-      ]);
-  // Only an unsuccessful end needs its reason in the conversation.
+  const d = run.delivery;
+  const unmerged = d?.integration.status === "branch" ? d : undefined;
+  const commit = merged(run);
+  const lead = join([
+    unmerged ? branchWarning(unmerged, t) : "",
+    tx(run.status),
+  ]);
+  const tail = join([
+    commit
+      ? t("merged {commit}", { commit: commit.slice(0, 7) })
+      : !d && run.stage && run.execution && run.status === "completed"
+        ? t("Working copy updated")
+        : "",
+    workflowDuration(run, t),
+  ]);
   const reason =
-    live || run.status === "completed"
-      ? ""
-      : (run.notice.split("\n").find((line) => line.trim()) ?? "");
+    unmerged?.integration.reason ||
+    d?.cleanup.reason ||
+    (!live && run.status !== "completed"
+      ? run.notice.split("\n").find((line) => line.trim())
+      : "");
   const state = join([lead, deviated, tail]);
   return (
     <article
       className={`workflow-line ${run.status}${expanded ? " expanded" : ""}`}
+      data-research={research(run) || undefined}
+      data-unmerged={!!unmerged || undefined}
       aria-labelledby={goal}
     >
       {/* display:contents keeps the open and Stop buttons on the line's flex
@@ -284,32 +293,27 @@ export function WorkflowLine({
           <span className="workflow-line-goal" id={goal}>
             {run.goal}
           </span>
-          <span
-            className={`workflow-line-meta ep-state ${run.status}`}
-            title={state}
-          >
-            {live ? (
-              // Phase · spinner · age. The spinner is not words: the tooltip and
-              // screen readers get the same text without it.
-              <>
-                {tx(workflowActivity(run))}
-                {" · "}
-                <span className="working-spin" aria-hidden="true" />
-                {elapsed && ` · ${elapsed}`}
-              </>
-            ) : deviated ? (
-              <>
-                {`${lead} · `}
-                <span className="workflow-line-deviation">
-                  <FiAlertTriangle aria-hidden="true" />
-                  {deviated}
-                </span>
-                {tail && ` · ${tail}`}
-              </>
-            ) : (
-              state
-            )}
-          </span>
+          {live ? (
+            <ElapsedClock at={run.diagnostics?.acceptedAt} run={run} />
+          ) : (
+            <span
+              className={`workflow-line-meta ep-state ${run.status}`}
+              title={state}
+            >
+              {deviated ? (
+                <>
+                  {`${lead} · `}
+                  <span className="workflow-line-deviation">
+                    <FiAlertTriangle aria-hidden="true" />
+                    {deviated}
+                  </span>
+                  {tail && ` · ${tail}`}
+                </>
+              ) : (
+                state
+              )}
+            </span>
+          )}
           <FiChevronDown className="workflow-line-chevron" aria-hidden="true" />
         </button>
         {live && (
@@ -319,26 +323,18 @@ export function WorkflowLine({
             aria-label={t("Cancel workflow — request stop")}
             title={t("Cancel workflow — request stop")}
             disabled={busy || !canCancelWorkflow?.(run)}
-            onClick={() => {
-              if (busy || !canCancelWorkflow?.(run)) return;
-              setBusy(true);
-              setError("");
-              void cancelWorkflow(client, run, canCancelWorkflow)
-                .then((code) => {
-                  if (!alive.current) return;
-                  setError(code);
-                  onChanged?.();
-                })
-                .finally(() => {
-                  if (alive.current) setBusy(false);
-                });
-            }}
+            onClick={stop}
           >
             <FiSquare aria-hidden="true" />
             {t("Stop")}
           </button>
         )}
       </div>
+      {live && busy && (
+        <p role="status">
+          {t("Stop requested; settlement is not yet confirmed.")}
+        </p>
+      )}
       {error ? (
         <p className="workflow-line-reason" role="alert">
           {describeError(t, error)}
@@ -355,7 +351,7 @@ export function WorkflowLine({
         <WorkflowLineProgress
           id={bodyId}
           run={run}
-          now={now}
+          onDiscuss={onDiscuss}
           onOpen={onOpen}
           onOpenStep={onOpenStep}
         />
@@ -364,7 +360,7 @@ export function WorkflowLine({
   );
 }
 /** The line's expanded progress: where the run stands, what it is doing now,
- * its latest recorded activity and, once settled, its outcome. Every fact is
+ * and, once settled, its outcome. Every fact is
  * read from the polled run; the main-area workflow view keeps the complete
  * steps, checks and delivery diagnostics. */
 export function WorkflowLineProgress({
@@ -373,20 +369,22 @@ export function WorkflowLineProgress({
   id,
   onOpen,
   onOpenStep,
+  onDiscuss,
 }: {
   run: WorkflowRun;
-  now: number;
+  now?: number;
   id?: string;
   onOpen(): void;
   onOpenStep?(step: WorkflowStep): void;
+  onDiscuss?(text: string): void;
 }) {
   const { t } = useT();
   const live = workflowLive(run);
   return (
     <div className="workflow-line-body" id={id}>
-      <WorkflowStages run={run} />
+      {research(run) ? <p>{t("Research")}</p> : <WorkflowStages run={run} />}
       {live && <CurrentSteps run={run} now={now} />}
-      <RecentActivity run={run} now={now} />
+
       <AssignmentBoard
         run={run}
         steps={run.steps}
@@ -394,7 +392,7 @@ export function WorkflowLineProgress({
         onOpen={onOpenStep}
       />
       {!!run.deviations?.length && <Deviations run={run} />}
-      {!live && <WorkflowOutcome run={run} />}
+      {!live && <WorkflowOutcome run={run} onDiscuss={onDiscuss} />}
       <p className="workflow-line-actions">
         <button type="button" className="ghost" onClick={onOpen}>
           {t("Open workflow details")}
@@ -407,6 +405,7 @@ type WorkflowStageState =
   | "done"
   | "current"
   | "failed"
+  | "unknown"
   | "unmerged"
   | "pending";
 /** Only the owner knows which delivery milestone a repair or failure belongs to.
@@ -417,28 +416,28 @@ function workflowStages(
   const failed = ["failed", "canceled", "timeout", "unknown"].includes(
     run.status,
   );
-  if (
-    !run.stage &&
-    run.phase !== "research" &&
-    (run.delivery ||
-      run.tasks?.length ||
-      run.stepsBefore ||
-      !run.steps.length ||
-      run.steps.some((step) => step.kind !== "research"))
-  )
-    return [];
-  const stages = run.stage ? deliveryStages : (["Research"] as const);
-  const current = run.stage ? deliveryStages.indexOf(run.stage) : 0;
+  if (!run.stage || (!run.delivery && !run.execution)) return [];
+  const stages: MessageKey[] = run.delivery
+    ? ["Prepare environment", "Implement code", "Final checks", "Local merge"]
+    : [
+        "Check environment",
+        "Implement code",
+        "Final checks",
+        "Complete delivery",
+      ];
+  const current = deliveryStages.slice(-4).indexOf(run.stage);
   return stages.map((key, index) => {
     let state: WorkflowStageState;
-    if (
-      run.status === "completed" &&
-      key === "Deliver" &&
-      run.delivery?.integration.status === "branch"
-    )
+    if (index === 3 && run.delivery?.integration.status === "branch")
       state = "unmerged";
-    else if (run.status === "completed" || index < current) state = "done";
+    else if (
+      merged(run) ||
+      index < current ||
+      (index === current && run.status === "completed")
+    )
+      state = "done";
     else if (run.status === "queued" || index > current) state = "pending";
+    else if (run.status === "unknown") state = "unknown";
     else state = failed ? "failed" : "current";
     return { key, state };
   });
@@ -470,7 +469,7 @@ function WorkflowStages({ run }: { run: WorkflowRun }) {
 }
 /** What the run is doing right now: each running step with how long it has
  * been going. No running step is said plainly, not as a stalled spinner. */
-function CurrentSteps({ run, now }: { run: WorkflowRun; now: number }) {
+function CurrentSteps({ run, now }: { run: WorkflowRun; now?: number }) {
   const { t, tx } = useT();
   const running = run.steps.filter((step) => step.status === "running");
   return (
@@ -479,19 +478,12 @@ function CurrentSteps({ run, now }: { run: WorkflowRun; now: number }) {
       {running.length ? (
         <ul>
           {running.map((step) => {
-            const at = step.timing?.startedAt ?? step.timing?.createdAt;
+            const at = step.timing?.startedAt;
             return (
               <li key={step.id}>
                 <HalfRingSpinner />
                 <span>{`${tx(step.kind)} · ${workflowAgentLabel(step.id)}`}</span>
-                {at ? (
-                  <time>
-                    {formatElapsed(
-                      Math.max(0, Math.round((now - at) / 1000)),
-                      t,
-                    )}
-                  </time>
-                ) : null}
+                {at ? <ElapsedClock at={at} now={now} /> : null}
               </li>
             );
           })}
@@ -502,577 +494,105 @@ function CurrentSteps({ run, now }: { run: WorkflowRun; now: number }) {
     </section>
   );
 }
-/** The last three events the run's step timings record, newest first: when
- * each step started and when it settled. This is not a separate event log —
- * it re-expresses the same steps the workflow view lists. */
-function RecentActivity({ run, now }: { run: WorkflowRun; now: number }) {
-  const { t, tx } = useT();
-  const items = run.steps
-    .flatMap((step) => {
-      const label = `${tx(step.kind)} · ${workflowAgentLabel(step.id)}`;
-      const started = step.timing?.startedAt ?? step.timing?.createdAt;
-      const settled = step.timing?.settledAt ?? step.timing?.closedAt;
-      return [
-        ...(started
-          ? [
-              {
-                at: started,
-                rank: 0,
-                verb: t("Started"),
-                label,
-                id: `${step.id}:start`,
-              },
-            ]
-          : []),
-        ...(settled
-          ? [
-              {
-                at: settled,
-                rank: 1,
-                verb: step.expectedRed
-                  ? tx("Expected baseline failure observed")
-                  : tx(step.status),
-                label,
-                id: `${step.id}:settle`,
-              },
-            ]
-          : []),
-      ];
-    })
-    .sort((a, b) => b.at - a.at || b.rank - a.rank)
-    .slice(0, 3);
-  if (!items.length) return null;
-  return (
-    <section className="workflow-line-recent" aria-label={t("Recent activity")}>
-      <h4 className="workflow-line-heading">{t("Recent activity")}</h4>
-      <ul>
-        {items.map((item) => (
-          <li key={item.id}>
-            <span>{`${item.verb} · ${item.label}`}</span>
-            <time>{agoText(item.at, now, t)}</time>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-/** A settled run's evidence: the actual merge commit, or where the result
- * stayed when it was not merged, what acceptance recorded and how long it
- * took. A run that did not deliver shows its full notice instead. */
-function acceptanceLabel(
-  record: NonNullable<DeliveryObservation["acceptance"]>,
-  t: Translator["t"],
-) {
-  if (record.waived?.length)
-    return t(
-      "Accepted with {count} of {total} checks set aside by a recorded deviation; the others and the automatic Agent review passed",
-      { count: record.waived.length, total: record.checks.length },
-    );
-  if (record.review) return t("Checks and automatic Agent review passed");
-  return checkLabel(record, t);
-}
-function checkLabel(
-  record: { caseCount?: number; testFileCount?: number },
-  t: Translator["t"],
-) {
-  if (record.testFileCount)
-    return t("{count} frozen test file(s) and repository checks passed", {
-      count: record.testFileCount,
-    });
-  return record.caseCount
-    ? t("{count} named case(s) and repository checks passed", {
-        count: record.caseCount,
-      })
-    : t("Required commands and repository checks passed");
-}
-function WorkflowOutcome({ run }: { run: WorkflowRun }) {
+function WorkflowOutcome({
+  run,
+  onDiscuss,
+}: {
+  run: WorkflowRun;
+  onDiscuss?(text: string): void;
+}) {
   const { t, tx } = useT();
   const d = run.delivery;
-  if (run.status !== "completed")
-    return run.notice ? (
-      <p className="workflow-outcome-notice">{tx(run.notice)}</p>
-    ) : null;
   const duration = workflowDuration(run, t);
   const unmerged = d?.integration.status === "branch" ? d : undefined;
-  const branchName = (ref: string) => ref.replace(/^refs\/heads\//u, "");
-  if (!run.mergedCommit && !unmerged && !d?.acceptance && !duration)
-    return null;
+  const sync = d?.integration.sync;
+  const commit = merged(run);
+  const notice = run.status !== "completed" && run.notice;
+  const prompt = unmerged
+    ? t("Discuss merging {task} into {branch}.", {
+        task: unmerged.taskBranch,
+        branch: unmerged.binding.target.branch,
+      })
+    : "";
+  const facts =
+    commit ||
+    unmerged ||
+    d?.acceptance ||
+    duration ||
+    sync?.backup ||
+    run.verification;
   return (
-    <dl className="workflow-outcome">
-      {run.mergedCommit && (
-        <>
-          <dt>{t("Actual local merge commit:")}</dt>
-          <dd>
-            <code>{run.mergedCommit}</code>
-          </dd>
-        </>
-      )}
-      {unmerged && (
-        <>
-          <dt>{t("Local integration")}</dt>
-          <dd>
-            {t("not merged into {branch}; the result is on {task}", {
-              branch: branchName(unmerged.binding.target.branch),
-              task: branchName(unmerged.taskBranch),
-            })}
-            {unmerged.integration.reason
-              ? ` · ${tx(unmerged.integration.reason)}`
-              : ""}
-          </dd>
-        </>
-      )}
-      {d?.acceptance && (
-        <>
-          <dt>{t("Candidate acceptance")}</dt>
-          <dd>{acceptanceLabel(d.acceptance, t)}</dd>
-        </>
-      )}
-      {duration && (
-        <>
-          <dt>{t("Time elapsed")}</dt>
-          <dd>{duration}</dd>
-        </>
-      )}
-    </dl>
-  );
-}
-/** A local paint-only highlight: never route pointer movement into React
- * state or treat a click on the context as an approval. */
-function highlight(event: import("react").PointerEvent<HTMLElement>) {
-  if (
-    event.pointerType !== "mouse" ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches
-  )
-    return;
-  const el = event.currentTarget,
-    rect = el.getBoundingClientRect();
-  el.style.setProperty("--spot-x", `${event.clientX - rect.left}px`);
-  el.style.setProperty("--spot-y", `${event.clientY - rect.top}px`);
-}
-/** Technical evidence for one immutable binding. The comparison shows fields,
- * not another copy of the agreement or another set of actions. */
-function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
-  const { t } = useT();
-  const { display } = proposal;
-  return (
-    <div className="plan-binding">
-      <p>
-        {t("Conversation folder:")} <code>{proposal.cwd}</code>
-      </p>
-      <p>
-        {t("Declared write paths use the checkout root:")}{" "}
-        <code>{proposal.checkoutRoot ?? proposal.cwd}</code>
-      </p>
-      {display && (
-        <>
-          <p>{t("Model: {model}", { model: display.model })}</p>
-          <RoleSummary
-            archived={isArchivedPlan(proposal.plan)}
-            roles={proposal.roleModels}
-            inherited={display.model}
-          />
-          {(display.branch || display.baseCommit) && (
-            <p>
-              <code>
-                {[display.branch, display.baseCommit]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </code>
-            </p>
-          )}
-          {display.runtime && <p>{display.runtime}</p>}
-        </>
-      )}
-      <details>
-        <summary>{t("Plan identity")}</summary>
-        <pre>
-          {JSON.stringify(
-            {
-              id: proposal.id,
-              digest: proposal.digest,
-              epoch: proposal.epoch,
-              observation: proposal.observation,
-              revalidatedFrom: proposal.revalidatedFrom,
-              model: proposal.model,
-              delivery: proposal.delivery,
-            },
-            null,
-            2,
-          )}
-        </pre>
-      </details>
-    </div>
-  );
-}
-
-/** Summarize only effects of an approvable agreement. */
-function ApprovalScope({
-  proposal,
-  compact,
-}: {
-  proposal: WorkflowProposal;
-  compact: boolean;
-}) {
-  const { t } = useT();
-  const { plan } = proposal;
-  const local = plan.delivery === "local-merge";
-  const target = local ? proposal.delivery?.target : undefined;
-  if (isArchivedPlan(plan))
-    return (
-      <section className="plan-scope">
-        <p>
-          {t(
-            "This saved agreement is read-only; its declared paths and commands are fixed.",
-          )}
-        </p>
-        {local && !target && (
-          <p>
-            {t(
-              "This plan requests local branch delivery but has no bound target.",
-            )}
-          </p>
-        )}
-      </section>
-    );
-  const checkout = local
-    ? target?.checkoutRoot
-    : (proposal.checkoutRoot ?? proposal.cwd);
-  const branch = (local ? target?.branch : proposal.display?.branch)?.replace(
-    /^refs\/heads\//,
-    "",
-  );
-  return (
-    <section className="plan-scope">
-      <h4>{t("What approval allows")}</h4>
-      {checkout && (
-        <p>
-          <strong>{t("Delivery target")}: </strong>
-          <code>{checkout}</code>
-          {branch && (
+    <>
+      {notice && <p className="workflow-outcome-notice">{tx(notice)}</p>}
+      {facts && (
+        <dl className="workflow-outcome">
+          {commit && (
             <>
-              {" "}
-              · <code>{branch}</code>
+              <dt>{t("Actual local merge commit:")}</dt>
+              <dd>
+                <code>{commit}</code>
+              </dd>
             </>
           )}
-        </p>
-      )}
-      <p>{t("Tools and checks run on the service host, not in a sandbox.")}</p>
-      <ul>
-        <li>
-          {t(
-            !local
-              ? "Edit the working copy directly; keep edits on failure. No commit or merge."
-              : target
-                ? "Verify and land the candidate on the local target branch."
-                : "This plan requests local branch delivery but has no bound target.",
-          )}
-        </li>
-        <li>
-          {t(
-            "The Engineer may edit repository files for this agreement, including relevant documentation and project knowledge.",
-          )}{" "}
-          {t(
-            "The service can request repairs, but cannot relax acceptance or waive a declared check.",
-          )}
-        </li>
-        {!!plan.baselineChecks.length && (
-          <li>
-            {t("Before editing:")}{" "}
-            <code>{plan.baselineChecks.map((c) => c.command).join(" · ")}</code>
-          </li>
-        )}
-        {!!plan.runnerInputs?.length && (
-          <li>
-            {t("Fixed runner inputs:")}{" "}
-            <code>{JSON.stringify(plan.runnerInputs)}</code>
-          </li>
-        )}
-        {plan.testFile && (
-          <li>
-            {t("Test argv:")} <code>{JSON.stringify(plan.testFile)}</code>
-          </li>
-        )}
-        <li>
-          {t(
-            plan.policy?.installs
-              ? "Dependency installation is authorized under this agreement."
-              : plan.setup.length
-                ? "Dependency installs are limited to the listed setup commands."
-                : "No dependency installation.",
-          )}{" "}
-          {!!plan.links?.length && (
+          {sync?.backup && (
             <>
-              {t(
-                "Managed dependency links ({count}): {paths}; each selected worktree gets a private dependency copy, unlinked after identity verification.",
-                {
-                  count: plan.links.length,
-                  paths: plan.links
-                    .map((link) => {
-                      if (!compact || !local) return link.path;
-                      return t(
-                        link.placement === "candidate"
-                          ? "{path} (candidate only, from {source} in your checkout)"
-                          : "{path} (candidate and child worktrees, from {source} in your checkout)",
-                        { path: link.path, source: link.source ?? link.path },
-                      );
-                    })
-                    .join(", "),
-                },
-              )}{" "}
-            </>
-          )}
-          {t("No push, publication or deployment.")}
-        </li>
-        {compact &&
-          (local ? (
-            (["candidate", "worktree"] as const).map((place) => {
-              const commands = plan.setup.filter(
-                (command) => command.placement === place,
-              );
-              return commands.length ? (
-                <li key={place}>
-                  {t(
-                    place === "candidate"
-                      ? "Setup once in the isolated candidate: {names}."
-                      : "Setup in the isolated candidate and each child worktree: {names}.",
-                    { names: commands.map((c) => c.name).join(", ") },
-                  )}
-                </li>
-              ) : null;
-            })
-          ) : plan.setup.length ? (
-            <li>{t("The listed setup runs in your working copy.")}</li>
-          ) : null)}
-      </ul>
-    </section>
-  );
-}
-
-/** The plan awaiting approval: the conversation's one pending decision. */
-export function PlanCard({
-  proposal,
-  designResult = false,
-  canApprove,
-  approvalHint,
-  onApprove,
-  action = "approve",
-  canValidate = false,
-  validating = false,
-  previous,
-  onValidate,
-}: {
-  proposal: WorkflowProposal;
-  designResult?: boolean;
-  canApprove: boolean;
-  action?: "restore" | "validate" | "approve" | "readonly";
-  canValidate?: boolean;
-  validating?: boolean;
-  previous?: WorkflowProposal;
-  onValidate?(): void;
-  /** Why approval is unavailable for the displayed plan, if known. */
-  approvalHint?: string;
-  onApprove(): void;
-}) {
-  const { t } = useT();
-  const { plan } = proposal;
-  const archived = isArchivedPlan(plan);
-  const statusId = useId();
-  const outcomes =
-    !archived && (!designResult || plan.outcomes?.length)
-      ? deliveryOutcomes(plan)
-      : undefined;
-  if (archived || (designResult && !outcomes)) action = "readonly";
-  const disabled =
-    validating || (action === "approve" ? !canApprove : !canValidate);
-  const prior =
-    previous?.id === proposal.revalidatedFrom ? previous : undefined;
-  const status =
-    action === "readonly"
-      ? ((!archived ? approvalHint : undefined) ??
-        t("This plan is read-only; implementation needs a new proposal."))
-      : validating
-        ? t("Validating plan…")
-        : disabled
-          ? (approvalHint ??
-            t(
-              action === "approve"
-                ? "Plan approval is currently unavailable."
-                : "Plan validation is currently unavailable.",
-            ))
-          : action === "restore"
-            ? t("Restore execution before approval.")
-            : action === "validate"
-              ? t("Validation required before approval.")
-              : proposal.revalidatedFrom
-                ? t(
-                    "The plan is unchanged; its execution context was revalidated. Confirm implementation below. Nothing was approved.",
-                  )
-                : t("Awaiting plan approval");
-  return (
-    <section
-      className="workflow-plan"
-      data-plan-proposal=""
-      data-design-result={designResult || undefined}
-      aria-label={t("Current implementation plan")}
-    >
-      <header>
-        <p id={statusId} className="plan-status" role="status">
-          {status}
-        </p>
-        <h3>
-          <span className="sr-only">{t("Goal")}: </span>
-          {plan.goal}
-        </h3>
-      </header>
-      {outcomes && (
-        <section>
-          <h4>{t("Selected results and conditions")}</h4>
-          <ul className="plan-outcomes">
-            {outcomes.map(({ result, conditions, choices, kind }, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: ordered rows of one immutable agreement; text may repeat
-              <li key={i}>
-                <strong>
-                  O{i + 1} ·{" "}
-                  {t(
-                    kind === "command"
-                      ? "Approved command"
-                      : kind === "preserve"
-                        ? "Preserve behavior"
-                        : "New behavior",
-                  )}{" "}
-                  ·{" "}
-                </strong>
-                {result}
-                {choices?.length ? (
-                  <ul>
-                    {choices.map((choice, j) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: immutable ordered choices may repeat
-                      <li key={j}>{choice}</li>
-                    ))}
-                  </ul>
-                ) : null}
-                {conditions.length > 0 && (
-                  <ul>
-                    {conditions.map((line, j) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: immutable ordered conditions may repeat
-                      <li key={j}>{line}</li>
-                    ))}
-                  </ul>
+              <dt>{t("Uncommitted changes preserved")}</dt>
+              <dd>
+                <code>{sync.backup.ref}</code> ·{" "}
+                {t(
+                  "Expires 30 days after settlement only if it still points to the same object.",
                 )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {!designResult && (
-        <section>
-          <h4>{t("Proposed changes")}</h4>
-          <Markdown text={plan.design} />
-        </section>
-      )}
-      {plan.decisions.trim() && (
-        <section>
-          <h4>{t("Decisions and non-goals")}</h4>
-          <Markdown text={plan.decisions} />
-        </section>
-      )}
-      {plan.assumptions?.trim() && (
-        <section>
-          <h4>{t("Assumptions confirmed by approval")}</h4>
-          <Markdown text={plan.assumptions} />
-        </section>
-      )}
-      {designResult && proposal.display && (
-        <p>
-          {t("Model: {model}", { model: proposal.display.model })}
-          {proposal.revalidatedFrom &&
-            proposal.display.runtime &&
-            ` · ${proposal.display.runtime}`}
-        </p>
-      )}
-      <ApprovalScope proposal={proposal} compact={designResult} />
-      {prior && prior.observation !== proposal.observation && (
-        <p role="status">
-          {t(
-            "Repository or execution-environment evidence changed. Review the current context before confirming.",
-          )}
-        </p>
-      )}
-      <details key={proposal.id}>
-        <summary>
-          {t("Technical details")} · {t("Complete delivery agreement")}
-        </summary>
-        <ProposalContext proposal={proposal} />
-        {prior && (
-          <details>
-            <summary>{t("Previous execution context")}</summary>
-            <ProposalContext proposal={prior} />
-          </details>
-        )}
-        <pre>{readableWorkflowPlan(plan)}</pre>
-        {proposal.delivery && <pre>{readableDelivery(proposal.delivery)}</pre>}
-      </details>
-      {action !== "readonly" && (
-        <>
-          <button
-            type="button"
-            className="primary"
-            aria-describedby={statusId}
-            aria-busy={validating || undefined}
-            disabled={disabled}
-            onClick={action === "approve" ? onApprove : onValidate}
-          >
-            {t(
-              validating
-                ? "Validating plan…"
-                : action === "restore"
-                  ? "Restore execution and validate plan"
-                  : action === "validate"
-                    ? "Validate plan again"
-                    : proposal.revalidatedFrom
-                      ? "Confirm implementation"
-                      : designResult
-                        ? "Start with these choices"
-                        : "Implement this plan",
-            )}
-          </button>
-          {action === "approve" && onValidate && !designResult && (
-            <>
-              {" "}
-              <button
-                type="button"
-                disabled={validating || !canValidate}
-                title={
-                  validating
-                    ? status
-                    : !canValidate
-                      ? (approvalHint ??
-                        t("Plan validation is currently unavailable."))
-                      : undefined
-                }
-                onClick={onValidate}
-              >
-                {t("Validate plan again")}
-              </button>
+              </dd>
             </>
           )}
-          {action !== "approve" && (
-            <p className="inspector-note">
-              {t(
-                "Validation may start the execution service and apply this model choice; nothing is sent or implemented, and confirmation comes afterward.",
-              )}
-            </p>
+          {run.verification && !d && (
+            <>
+              <dt>{t("Candidate acceptance")}</dt>
+              <dd>{checkLabel(run.verification, t)}</dd>
+            </>
           )}
-        </>
+          {unmerged && (
+            <>
+              <dt>{t("Local integration")}</dt>
+              <dd>
+                {branchWarning(unmerged, t)}
+                <CopyButton
+                  text={unmerged.taskBranch}
+                  label={t("Copy task branch")}
+                />
+                {onDiscuss ? (
+                  <button type="button" onClick={() => onDiscuss(prompt)}>
+                    {t("Discuss merging")}
+                  </button>
+                ) : (
+                  <p>{prompt}</p>
+                )}
+                {unmerged.integration.reason
+                  ? ` · ${tx(unmerged.integration.reason)}`
+                  : ""}
+              </dd>
+            </>
+          )}
+          {d?.acceptance && (
+            <>
+              <dt>{t("Candidate acceptance")}</dt>
+              <dd>{acceptanceLabel(d.acceptance, t)}</dd>
+            </>
+          )}
+          {duration && (
+            <>
+              <dt>{t("Time elapsed")}</dt>
+              <dd>{duration}</dd>
+            </>
+          )}
+        </dl>
       )}
-      <p>
-        {t(
-          "To change the plan, continue the conversation. A changed plan requires fresh approval.",
-        )}
-      </p>
-    </section>
+      {d?.cleanup.reason && <p>{tx(d.cleanup.reason)}</p>}
+    </>
   );
 }
+
+export { PlanCard } from "./PlanCard";
 /** Request orderly closure of one workflow; the reply is an observation, never a retry. */
 export async function cancelWorkflow(
   client: Pick<ServiceClient, "workbenchCommand">,
@@ -1088,7 +608,61 @@ export async function cancelWorkflow(
   });
   return reply.kind === "error" ? reply.error.code : "";
 }
+/** An accepted Stop is not settlement. A retained button must still pass
+ * both its own allocation gate and the currently displayed live run. */
+function useWorkflowStop(
+  client: ServiceClient,
+  run: WorkflowRun | null,
+  allowed?: CanCancelWorkflow,
+  refresh?: () => void,
+) {
+  const id = run?.id,
+    epoch = run?.epoch,
+    live = !!run && workflowLive(run);
+  const target = useMemo(
+    () => ({ client, id, epoch, live }),
+    [client, id, epoch, live],
+  );
+  const current = useRef<typeof target | null>(target);
+  current.current = target;
+  const issued = useRef<typeof target | null>(null);
+  const [reply, setReply] = useState<{
+    target: typeof target;
+    error: string;
+  } | null>(null);
+  useEffect(() => {
+    current.current = target;
+    return () => {
+      current.current = null;
+    };
+  }, [target]);
+  const stop = async () => {
+    if (
+      !live ||
+      current.current !== target ||
+      issued.current === target ||
+      !allowed?.(run)
+    )
+      return;
+    issued.current = target;
+    setReply({ target, error: "" });
+    const error = await cancelWorkflow(client, run, allowed);
+    if (current.current !== target) return;
+    if (error) {
+      issued.current = null;
+      setReply({ target, error });
+    }
+    refresh?.();
+  };
+  return {
+    stop,
+    busy: issued.current === target,
+    error: reply?.target === target ? reply.error : "",
+  };
+}
 type WorkflowCardProps = {
+  viewer?: import("./chat/types").ViewerTicket;
+  reader?: import("../../client/workflow-observation").RunReader;
   client: ServiceClient;
   canCancelWorkflow?: CanCancelWorkflow;
   id: string;
@@ -1111,19 +685,21 @@ export function WorkflowCard(props: WorkflowCardProps) {
 }
 function WorkflowCardView({
   client,
+  reader = client,
+  viewer,
   id,
   onChanged,
   onOpenAgent,
   canCancelWorkflow,
 }: WorkflowCardProps) {
-  const { t } = useT();
-  const [poll, setPoll] = useState(1000);
+  const { t, tx } = useT();
+
   const [before, setBefore] = useState<number | undefined>();
   // Archived steps are immutable, but their run's status and Stop affordance
   // are live observations even while the reader is looking at an older page.
-  const page = useWorkbench(client, { kind: "workflow", id }, poll);
+  const page = useWorkbench(reader, { kind: "workflow", id }, 1000);
   const history = useWorkbench(
-    client,
+    reader,
     before === undefined ? null : { kind: "workflow", id, before },
   );
   const historical =
@@ -1134,31 +710,79 @@ function WorkflowCardView({
     page.value?.kind === "workflow" && page.value.response.type === "run"
       ? page.value.response.run
       : null;
-  const shown = before === undefined ? run : historical;
+  // Keep the order supplied by the owner. Overlapping pages can include
+  // parallel tasks: latest values win, not the last request to resolve.
+  const retained = useRef<{
+    reader: typeof reader;
+    epoch: string;
+    steps: WorkflowStep[];
+    cursor?: number;
+  } | null>(null);
+  const older =
+    historical?.id === run?.id && historical?.epoch === run?.epoch
+      ? historical
+      : null;
+  const pageSteps = run?.steps;
+  const offset = run?.stepsBefore;
+  const epoch = run?.epoch;
+  const { steps, cursor } = useMemo(() => {
+    const prior = retained.current;
+    if (!pageSteps || !epoch) return { steps: [], cursor: undefined };
+    const continued =
+      prior?.reader === reader && prior.epoch === epoch ? prior : null;
+    const cursor = older?.stepsBefore ?? continued?.cursor ?? offset;
+    if (!older && (!continued || offset === cursor))
+      return { steps: pageSteps, cursor };
+    const all = new Map<string, WorkflowStep>();
+    // Preserve parallel entries that have rolled off the latest page since
+    // it was opened. An older read never replaces a current step or status.
+    for (const group of [older?.steps, continued?.steps, pageSteps])
+      for (const step of group ?? []) all.set(step.id, step);
+    return { steps: [...all.values()], cursor };
+  }, [reader, epoch, pageSteps, offset, older]);
+  useLayoutEffect(() => {
+    retained.current = epoch ? { reader, epoch, steps, cursor } : null;
+  }, [reader, epoch, steps, cursor]);
+  const rows = useRef(new Map<string, HTMLLIElement>());
+  const prepend = useRef<{
+    el: HTMLElement;
+    top: number;
+    pane: HTMLElement;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const anchor = prepend.current;
+    if (!anchor || !older) return;
+    anchor.pane.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top;
+    prepend.current = null;
+  }, [older]);
+  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const [diagnostics, showDiagnostics] = useState(false);
+  const [git, showGit] = useState(false);
+  const [environment, showEnvironment] = useState(false);
+  const [tasks, showTasks] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const result = useWorkbench(
-    client,
-    detail ? { kind: "workflow-detail", id, stepId: detail } : null,
+    reader,
+    run && detail ? { kind: "workflow-detail", id, stepId: detail } : null,
+    run &&
+      workflowLive(run) &&
+      run.steps.some((s) => s.id === detail && s.status === "running")
+      ? 1000
+      : 0,
   );
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const active = run && ["queued", "running"].includes(run.status);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (poll !== 0 && run && !["queued", "running"].includes(run.status))
-      setPoll(0);
-  }, [run, poll]);
+  const active = run && workflowLive(run);
+  const { busy, error, stop } = useWorkflowStop(
+    client,
+    run,
+    canCancelWorkflow,
+    () => {
+      page.refresh();
+      onChanged?.();
+    },
+  );
+  const current = active && run.steps.find((step) => step.status === "running");
   return (
-    <article
-      className="workflow-card chat-tool"
-      aria-label={t("Workflow progress")}
-    >
+    <article className="workflow-card" aria-label={t("Workflow progress")}>
       <header>
         <strong>{run?.goal ?? t("Reading workflow…")}</strong>
         {run && <WorkflowRunState run={run} />}
@@ -1174,58 +798,86 @@ function WorkflowCardView({
       {/* What the delivery could not meet leads the view, before anything
           that reads as an ordinary outcome. */}
       {run && <Deviations run={run} />}
-      {run?.execution && (
-        <p className="inspector-note">
-          {t("Context fixed when the reply started:")}{" "}
-          <code>{run.execution.cwd}</code> {"·"}
-          {run.execution.model
-            ? `${run.execution.model.provider}/${run.execution.model.model} · ${run.execution.model.thinking}`
-            : t("No model")}
-        </p>
+      {run && !active && <WorkflowOutcome run={run} />}
+      {run?.notice && (active || run.status === "completed") && (
+        <p>{run.notice}</p>
       )}
-      {run?.execution?.model && (
-        <details>
-          <summary>{t("Workflow role models")}</summary>
-          <RoleSummary
-            archived={
-              !!(
-                run.roleModels?.review ||
-                run.roleModels?.diagnosis ||
-                run.roleModels?.knowledge
-              )
-            }
-            roles={run.roleModels}
-            inherited={modelLabel(run.execution.model)}
-          />
+      {run?.execution && (
+        <details
+          onToggle={(event) => showEnvironment(event.currentTarget.open)}
+        >
+          <summary>{t("Execution context")}</summary>
+          {environment && (
+            <>
+              {run?.execution && (
+                <p className="inspector-note">
+                  {t("Context fixed when the reply started:")}{" "}
+                  <code>{run.execution.cwd}</code> {"·"}
+                  {run.execution.model
+                    ? `${run.execution.model.provider}/${run.execution.model.model} · ${run.execution.model.thinking}`
+                    : t("No model")}
+                </p>
+              )}
+              {run?.execution?.model && (
+                <details>
+                  <summary>{t("Workflow role models")}</summary>
+                  <RoleSummary
+                    archived={
+                      !!(
+                        run.roleModels?.review ||
+                        run.roleModels?.diagnosis ||
+                        run.roleModels?.knowledge
+                      )
+                    }
+                    roles={run.roleModels}
+                    inherited={modelLabel(run.execution.model)}
+                  />
+                </details>
+              )}
+              {run?.modelChanges?.map((c) => (
+                <p key={c.commandId}>
+                  {new Date(c.at).toLocaleString()} · {c.attachmentId} ·{" "}
+                  {t("Workflow role")}: {c.role} · {modelLabel(c.from)} →{" "}
+                  {modelLabel(c.to)}
+                  {c.inherited ? ` (${t("Use the conversation model")})` : ""}
+                </p>
+              ))}
+            </>
+          )}
         </details>
       )}
-      {run?.modelChanges?.map((c) => (
-        <p key={c.commandId}>
-          {new Date(c.at).toLocaleString()} · {c.attachmentId} ·{" "}
-          {t("Workflow role")}: {c.role} · {modelLabel(c.from)} →{" "}
-          {modelLabel(c.to)}
-          {c.inherited ? ` (${t("Use the conversation model")})` : ""}
-        </p>
-      ))}
-      {active && canCancelWorkflow?.(run) && (
-        <RoleEditor client={client} run={run} refresh={page.refresh} />
-      )}
-      {run?.notice && <p>{run.notice}</p>}
-      {run && shown && (
-        <AssignmentBoard
-          run={run}
-          steps={shown.steps}
-          partial={(shown.stepsBefore ?? 0) > 0 || before !== undefined}
-          onOpen={
-            onOpenAgent &&
-            ((step) =>
-              onOpenAgent({
-                runId: id,
-                stepId: step.id,
-                label: workflowAgentLabel(step.id),
-              }))
-          }
-        />
+      {active &&
+        canCancelWorkflow?.(run) &&
+        !page.error &&
+        (!viewer || viewer.current()) && (
+          <RoleEditor
+            client={client}
+            run={run}
+            canChange={canCancelWorkflow}
+            viewer={viewer}
+            refresh={page.refresh}
+          />
+        )}
+      {run && !!run.tasks?.length && (
+        <details onToggle={(event) => showTasks(event.currentTarget.open)}>
+          <summary>{t("Assignments")}</summary>
+          {tasks && (
+            <AssignmentBoard
+              run={run}
+              steps={steps}
+              partial={!!cursor}
+              onOpen={
+                onOpenAgent &&
+                ((step) =>
+                  onOpenAgent({
+                    runId: id,
+                    stepId: step.id,
+                    label: workflowAgentLabel(step.id),
+                  }))
+              }
+            />
+          )}
+        </details>
       )}
       {run && ((run.revision ?? 0) > 0 || !!run.scope?.length) && (
         <section className="workflow-route" aria-label={t("Route revisions")}>
@@ -1249,30 +901,30 @@ function WorkflowCardView({
         </section>
       )}
       {run?.delivery && (
-        <DeliveryDetails delivery={run.delivery} status={run.status} />
-      )}
-      {run && (
-        <details>
-          <summary>{t("Timing and runtime")}</summary>
-          <pre className="workflow-detail">{workflowDiagnostics(run)}</pre>
+        <details onToggle={(event) => showGit(event.currentTarget.open)}>
+          <summary>
+            {t("Git delivery")} ·{" "}
+            <code>{run.delivery.binding.target.branch}</code>
+          </summary>
+          {git && (
+            <DeliveryDetails delivery={run.delivery} status={run.status} />
+          )}
         </details>
       )}
-      {run?.mergedCommit && (
-        <p>
-          {t("Actual local merge commit:")} <code>{run.mergedCommit}</code>
-        </p>
+      {run && (
+        <details
+          onToggle={(event) => showDiagnostics(event.currentTarget.open)}
+        >
+          <summary>{t("Timing and runtime")}</summary>
+          {diagnostics && (
+            <pre className="workflow-detail">{workflowDiagnostics(run)}</pre>
+          )}
+        </details>
       )}
-      {run &&
-        !run.delivery &&
-        run.verification &&
-        (run.verification.testFileCount !== undefined ||
-          run.verification.caseCount !== undefined) && (
-          <p>{checkLabel(run.verification, t)}</p>
-        )}
       {run?.quality && (
         <p>
           {t("Quality cleanup")} · {run.quality.changed} {t("changed files")}
-          {run.quality.reverted ? " · " + t("Reverted") : ""}
+          {run.quality.reverted ? ` · ${t("Reverted")}` : ""}
         </p>
       )}
       {run && hasReviewHistory(run) && (
@@ -1282,98 +934,146 @@ function WorkflowCardView({
           )}
         </p>
       )}
-      {run && ((shown?.stepsBefore ?? 0) > 0 || before !== undefined) && (
-        <nav className="workflow-actions">
-          {(shown?.stepsBefore ?? 0) > 0 && (
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => setBefore(shown?.stepsBefore)}
-            >
-              {t("Earlier workflow steps")}
-            </button>
-          )}
-          {before !== undefined && (
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => {
-                setBefore(undefined);
-                if (!run || ["queued", "running"].includes(run.status))
-                  setPoll(1000);
-                else page.refresh();
-              }}
-            >
-              {t("Latest workflow steps")}
-            </button>
-          )}
-        </nav>
+      {run && (
+        <>
+          <nav className="workflow-actions">
+            {!!cursor && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={history.loading}
+                onClick={() => {
+                  const el = rows.current.get(steps[0]?.id);
+                  const pane = el?.closest<HTMLElement>(".chat-messages");
+                  if (el && pane)
+                    prepend.current = {
+                      el,
+                      top: el.getBoundingClientRect().top,
+                      pane,
+                    };
+                  if (before === cursor) history.refresh();
+                  else setBefore(cursor);
+                }}
+              >
+                {t("Earlier workflow steps")}
+              </button>
+            )}
+            {current && (
+              <button
+                type="button"
+                onClick={() =>
+                  rows.current
+                    .get(current.id)
+                    ?.scrollIntoView({ block: "center" })
+                }
+              >
+                {t("Go to active step")}
+              </button>
+            )}
+          </nav>
+          <WorkflowAttemptSummary steps={steps} />
+          <ol className="workflow-timeline">
+            {steps.map((step) => {
+              const open = expanded.has(step.id);
+              return (
+                <li
+                  key={step.id}
+                  ref={(node) => {
+                    if (node) rows.current.set(step.id, node);
+                    else rows.current.delete(step.id);
+                  }}
+                >
+                  <button
+                    className="workflow-step-toggle"
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => {
+                      const next = new Set(expanded);
+                      if (open) next.delete(step.id);
+                      else next.add(step.id);
+                      setExpanded(next);
+                      if (detail === step.id) setDetail(null);
+                    }}
+                  >
+                    <StepHeading run={run} step={step} />
+                  </button>
+                  {!open &&
+                    !step.expectedRed &&
+                    [
+                      "failed",
+                      "timeout",
+                      "canceled",
+                      "unknown",
+                      "blocked",
+                      "rejected",
+                    ].includes(step.status) && (
+                      <p className="step-reason">
+                        {step.text.split("\n", 1)[0]}
+                      </p>
+                    )}
+                  {open && (
+                    <div className="workflow-step-body">
+                      <code>{step.id}</code>
+                      {step.expectedRed && <p>{tx(step.status)}</p>}
+                      {step.exitCode !== null && (
+                        <p>
+                          {t("Exit code")}: {step.exitCode}
+                        </p>
+                      )}
+                      <Markdown text={step.text} />
+                      {step.childRunId && onOpenAgent && (
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() =>
+                            onOpenAgent({
+                              runId: id,
+                              stepId: step.id,
+                              label: workflowAgentLabel(step.id),
+                            })
+                          }
+                        >
+                          {t("Open subagent context")}
+                        </button>
+                      )}
+                      {step.truncated && <p>{t("Preview is truncated.")}</p>}
+                      <button
+                        type="button"
+                        className="ghost"
+                        aria-expanded={detail === step.id}
+                        onClick={() =>
+                          setDetail((current) =>
+                            current === step.id ? null : step.id,
+                          )
+                        }
+                      >
+                        {t("Read recorded step result")}
+                      </button>
+                      {detail === step.id && result.value?.kind === "file" && (
+                        <RetainedStepResult file={result.value} />
+                      )}
+                      {detail === step.id && result.error && (
+                        <p role="alert">{result.error}</p>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </>
       )}
-      {shown && <WorkflowAttemptSummary steps={shown.steps} />}
-      {shown?.steps.map((step) => (
-        <details key={step.id} className="chat-tool">
-          <summary>
-            <WorkflowStepSummary run={run ?? shown} step={step} />
-          </summary>
-          {step.exitCode !== null && (
-            <p>
-              {t("Exit code")}: {step.exitCode}
-            </p>
-          )}
-          <Markdown text={step.text} />
-          {step.childRunId && onOpenAgent && (
-            <button
-              type="button"
-              className="ghost"
-              onClick={() =>
-                onOpenAgent({
-                  runId: id,
-                  stepId: step.id,
-                  label: workflowAgentLabel(step.id),
-                })
-              }
-            >
-              {t("Open subagent context")}
-            </button>
-          )}
-          {step.truncated && <p>{t("Preview is truncated.")}</p>}
-          <button
-            type="button"
-            className="ghost"
-            aria-expanded={detail === step.id}
-            onClick={() =>
-              setDetail((current) => (current === step.id ? null : step.id))
-            }
-          >
-            {t("Read recorded step result")}
-          </button>
-          {detail === step.id && result.value?.kind === "file" && (
-            <RetainedStepResult file={result.value} />
-          )}
-          {detail === step.id && result.error && (
-            <p role="alert">{result.error}</p>
-          )}
-        </details>
-      ))}
+      {active && busy && (
+        <p role="status">
+          {t("Stop requested; settlement is not yet confirmed.")}
+        </p>
+      )}
       {active && (
         <button
           type="button"
           className="danger"
           disabled={busy || !canCancelWorkflow?.(run)}
-          onClick={() => {
-            if (busy || !canCancelWorkflow?.(run)) return;
-            setBusy(true);
-            void cancelWorkflow(client, run, canCancelWorkflow)
-              .then((code) => {
-                if (!alive.current) return;
-                setError(code);
-                page.refresh();
-                onChanged?.();
-              })
-              .finally(() => {
-                if (alive.current) setBusy(false);
-              });
-          }}
+          onClick={stop}
         >
           {t("Cancel workflow — request stop")}
         </button>
@@ -1393,6 +1093,12 @@ function WorkflowCardView({
   );
 }
 
+const StepHeading = memo(
+  WorkflowStepSummary,
+  (a, b) =>
+    a.step === b.step &&
+    checkSetAside(a.run, a.step) === checkSetAside(b.run, b.step),
+);
 /** Counts only the selected retained page; incomplete assignments are not
  * native crashes, nor successful delivery. */
 export function WorkflowAttemptSummary({
@@ -1438,7 +1144,7 @@ export function WorkflowStepSummary({
         className={`workflow-status ${step.expectedRed ? "baseline" : step.status}`}
       >
         {step.expectedRed
-          ? `${tx("Expected baseline failure observed")} · ${tx(step.status)} (exit ${step.exitCode})`
+          ? tx("Expected baseline failure observed")
           : tx(step.status)}
       </span>
       {checkSetAside(run, step) && (
@@ -1447,283 +1153,5 @@ export function WorkflowStepSummary({
         </span>
       )}
     </>
-  );
-}
-
-/** Every deviation the run recorded: what could not be met as written, why,
- * what was delivered instead and which declared checks it set aside. */
-export function Deviations({ run }: { run: WorkflowRun }) {
-  const { t } = useT();
-  const deviations = run.deviations ?? [];
-  if (!deviations.length) return null;
-  return (
-    <section
-      className="workflow-deviations"
-      aria-label={t("Deviations from the agreement")}
-    >
-      <h3>
-        <FiAlertTriangle aria-hidden="true" />
-        {t("Deviations from the agreement: {count}", {
-          count: deviations.length,
-        })}
-      </h3>
-      <p className="workflow-deviations-note">
-        {t(
-          "Each is an acceptance item or decision that could not be met as written, with what was delivered instead; the automatic Agent review, not a person, confirms each one.",
-        )}
-      </p>
-      <ol>
-        {deviations.map((deviation) => (
-          <li key={`${deviation.revision}:${deviation.item}`}>
-            <dl>
-              <dt>{t("Could not be met")}</dt>
-              <dd>{deviation.item}</dd>
-              <dt>{t("Why")}</dt>
-              <dd>{deviation.reason}</dd>
-              <dt>{t("Delivered instead")}</dt>
-              <dd>{deviation.delivered}</dd>
-              <dt>{t("Checks set aside")}</dt>
-              <dd>
-                {deviation.waives.length
-                  ? deviation.waives.map((name) => (
-                      <code key={name}>{name}</code>
-                    ))
-                  : t("None")}
-              </dd>
-              <dt>{t("Recorded at")}</dt>
-              <dd>
-                {t("route revision {revision}", {
-                  revision: deviation.revision,
-                })}
-              </dd>
-            </dl>
-          </li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-function AssignmentIcon({ state }: { state: AssignmentState }) {
-  return state === "running" ? (
-    <HalfRingSpinner />
-  ) : state === "completed" ? (
-    <FiCheckCircle aria-hidden="true" />
-  ) : state === "failed" ? (
-    <FiXCircle aria-hidden="true" />
-  ) : state === "superseded" ? (
-    <FiSlash aria-hidden="true" />
-  ) : (
-    <FiClock aria-hidden="true" />
-  );
-}
-/** What is recorded about an assignment's own worktree, in words. */
-function worktreeFacts(artifact: DeliveryArtifact, t: Translator["t"]) {
-  return [
-    t("own worktree"),
-    artifact.applied ? t("integrated") : "",
-    artifact.state === "retained" ? t("kept for inspection") : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-/** The assignments of the run's current route and where each stands, each
- * with the listed steps that carry its ID: the agreement's, as plan revisions
- * left them. States come from the run, never from its steps. */
-export function AssignmentBoard({
-  run,
-  steps,
-  partial = false,
-  onOpen,
-}: {
-  run: WorkflowRun;
-  /** The steps shown: the newest page, or an earlier one being read. */
-  steps: readonly WorkflowStep[];
-  /** Other step pages exist, so the grouping below is not every step. */
-  partial?: boolean;
-  onOpen?(step: WorkflowStep): void;
-}) {
-  const { t, tx } = useT();
-  const counts = assignmentCounts(run);
-  if (!counts) return null;
-  return (
-    <section className="workflow-board" aria-label={t("Assignments")}>
-      <h3>
-        {t("Assignments")}
-        <span className="workflow-board-counts">
-          {describeCounts(counts, t)}
-        </span>
-      </h3>
-      {partial && (
-        <p className="inspector-note">
-          {t(
-            "Only the steps on this page are grouped below; other pages hold more.",
-          )}
-        </p>
-      )}
-      <ul>
-        {assignmentRows(run, steps).map(({ task, steps: own, artifact }) => (
-          <li className="workflow-task" key={task.id} onPointerMove={highlight}>
-            <span className={`workflow-task-state ${task.state}`}>
-              <AssignmentIcon state={task.state} />
-              {tx(task.state)}
-            </span>
-            <div className="workflow-task-body">
-              <div className="workflow-task-title">
-                <span>{task.title}</span>
-                <code>{task.id}</code>
-              </div>
-              {(task.after.length > 0 ||
-                artifact ||
-                task.revision !== undefined) && (
-                <div className="workflow-task-meta">
-                  {task.revision !== undefined && (
-                    <span className="workflow-task-revised">
-                      {t(
-                        task.state === "superseded"
-                          ? "dropped by route revision {revision}"
-                          : "added or rewritten by route revision {revision}",
-                        { revision: task.revision },
-                      )}
-                    </span>
-                  )}
-                  {task.after.length > 0 && (
-                    <span>
-                      {t("after {ids}", { ids: task.after.join(", ") })}
-                    </span>
-                  )}
-                  {artifact && (
-                    <span className="workflow-task-worktree">
-                      {worktreeFacts(artifact, t)}
-                    </span>
-                  )}
-                </div>
-              )}
-              {artifact?.state === "retained" && (
-                <code className="workflow-task-path">{artifact.path}</code>
-              )}
-              {own.length > 0 && (
-                <div className="workflow-task-steps">
-                  {own.map((step) =>
-                    step.childRunId && onOpen ? (
-                      <button
-                        type="button"
-                        className="ghost"
-                        key={step.id}
-                        title={t("Open subagent context")}
-                        onClick={() => onOpen(step)}
-                      >
-                        {`${tx(step.kind)} · ${tx(step.status)}`}
-                      </button>
-                    ) : (
-                      <span key={step.id}>
-                        {`${tx(step.kind)} · ${tx(step.status)}`}
-                      </span>
-                    ),
-                  )}
-                </div>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-/** Only owner-recorded facts; an accepted candidate is not an applied merge. */
-export function DeliveryDetails({
-  delivery: d,
-  status,
-}: {
-  delivery: DeliveryObservation;
-  status: WorkflowRun["status"];
-}) {
-  const { t, tx } = useT();
-  const labels = deliveryLabels(d, status);
-  const rows: [string, string][] = [
-    [t("Task branch"), d.taskBranch],
-    [t("Task worktree"), d.worktreeRoot],
-    [
-      t("Delivery target"),
-      `${d.binding.target.branch} @ ${d.binding.target.head}`,
-    ],
-    [t("Worktree preparation"), tx(labels.preparation)],
-    ...(d.lastCheckpoint !== undefined || d.checkpointCount !== undefined
-      ? [
-          [
-            t("Last confirmed checkpoint"),
-            `${d.lastCheckpoint ?? t(labels.missingCandidate)}${d.checkpointCount ? ` (${d.checkpointCount})` : ""}`,
-          ] as [string, string],
-        ]
-      : []),
-    [t("Candidate commit"), d.candidate ?? t(labels.missingCandidate)],
-    [
-      t("Candidate acceptance"),
-      d.acceptance
-        ? `${
-            // A check a deviation set aside failed: never "checks passed".
-            acceptanceLabel(d.acceptance, t)
-          } · ${d.acceptance.candidate}${
-            // Verified once, as part of several deliveries landed together.
-            d.acceptance.group
-              ? ` · ${t("together with other deliveries, as {tip}", {
-                  tip: d.acceptance.group.tip,
-                })}`
-              : ""
-          }`
-        : t(labels.missingCandidate),
-    ],
-    [
-      t("Local integration"),
-      `${tx(labels.integration)}${d.integration.after ? ` · ${d.integration.after}` : ""}`,
-    ],
-    // How the branch was moved, once it was; retained runs show the checks
-    // they once reran in the target checkout instead.
-    ...(d.integration.sync
-      ? [
-          [
-            t("Target branch update"),
-            d.integration.sync.worktree
-              ? d.integration.sync.backup
-                ? t(
-                    "Fast-forward in {worktree}; uncommitted changes to {count} files carried over, as they were in {backup}",
-                    {
-                      worktree: d.integration.sync.worktree,
-                      count: d.integration.sync.fused?.length ?? 0,
-                      backup: d.integration.sync.backup.ref,
-                    },
-                  )
-                : t("Fast-forward in {worktree}", {
-                    worktree: d.integration.sync.worktree,
-                  })
-              : t("Branch reference only; no worktree had it checked out"),
-          ] as [string, string],
-        ]
-      : []),
-    ...(d.postChecks === undefined
-      ? []
-      : [[t("Post-merge checks"), tx(d.postChecks)] as [string, string]]),
-    [t("Worktree cleanup"), tx(labels.cleanup)],
-  ];
-  return (
-    <section
-      className="workflow-delivery"
-      aria-label={t("Task branch delivery")}
-    >
-      <dl>
-        {rows.map(([label, value]) => (
-          <Fragment key={label}>
-            <dt>{label}</dt>
-            <dd>
-              <code>{value}</code>
-            </dd>
-          </Fragment>
-        ))}
-      </dl>
-      {d.integration.reason && <p>{d.integration.reason}</p>}
-      {d.cleanup.reason && <p>{d.cleanup.reason}</p>}
-      <p>{t("Policy: keep the task branch; no push or deployment.")}</p>
-    </section>
   );
 }

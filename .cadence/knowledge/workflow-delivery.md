@@ -59,6 +59,8 @@ Anchors: `src/service/workflows/planner.ts#integrateChild`, `src/service/workflo
 Understand and Agree happen before execution.
 An admitted run records Prepare, Implement, Finish and Deliver as milestones; transient phases such as recovery must not move progress back or hide the point of failure.
 Do not infer missing milestones from partial step pages.
+In the browser require a recorded execution stage together with local delivery or its admitted execution context; research needs its phase or complete research-only evidence.
+A backup ref describes carried work; neither acceptance nor cancellation overrides Git facts.
 Only evidence for the final candidate authorizes landing, never a stage label, model report or completed step count.
 
-Anchors: `src/service/contracts/workflow.ts#deliveryStages`, `src/service/workflows.ts#implement`, `web/src/components/workspace/WorkflowPanel.tsx#workflowStages`, `test/web/workflow.test.tsx`
+Anchors: `src/service/contracts/workflow.ts#deliveryStages`, `src/service/workflows.ts#implement`, `web/src/components/workspace/WorkflowPanel.tsx#workflowStages`, `web/src/components/workspace/WorkflowPanel.tsx#WorkflowOutcome`, `test/web/workflow.test.tsx`

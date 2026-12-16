@@ -53,7 +53,16 @@ it("browsing archived steps keeps polling current run status and does not expose
     phase: "finished",
     notice: "Current outcome",
     stepsBefore: 256,
-    steps: [],
+    steps: [
+      {
+        id: "parallel",
+        kind: "check",
+        status: "completed",
+        text: "New result",
+        truncated: false,
+        exitCode: 0,
+      },
+    ],
     mergedCommit: null,
     humanReviewed: false,
   };
@@ -78,6 +87,7 @@ it("browsing archived steps keeps polling current run status and does not expose
     notice: "Old notice",
     stepsBefore: 0,
     steps: [
+      { ...fixture.current.steps[0], status: "running", text: "stale result" },
       {
         id: "archived-step",
         kind: "check",
@@ -104,13 +114,16 @@ it("browsing archived steps keeps polling current run status and does not expose
     request: { kind: "workflow", id, before: 128 },
     interval: 0,
   });
-  expect(html).toContain("Retained old evidence");
+  expect(html).not.toContain("Retained old evidence");
+  expect(html).toContain("archived-step");
+  expect(html.match(/parallel/g)).toHaveLength(1);
+  expect(html).not.toContain("stale result");
   expect(html).toContain("Current outcome");
   expect(html).not.toContain("Old notice");
   expect(html).not.toContain("Cancel workflow");
-  expect(html).toContain("Latest workflow steps");
-  expect(html).toContain(fixture.current.delivery.taskBranch);
-  expect(html).toContain(fixture.current.delivery.worktreeRoot);
+  expect(html).not.toContain("Latest workflow steps");
+  expect(html).toContain("Git delivery");
+  expect(html).not.toContain(fixture.current.delivery.worktreeRoot);
   expect(html).toContain("refs/heads/feature");
   expect(html).not.toContain("refs/heads/cadence/stale");
 });

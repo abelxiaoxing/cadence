@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelSelector } from "../../../../src/service/contracts/domain.ts";
 import {
   modelLabel,
@@ -60,10 +60,14 @@ export function RoleEditor({
   client,
   run,
   refresh,
+  canChange,
+  viewer,
 }: {
   client: ServiceClient;
   run?: WorkflowRun;
   refresh?(): void;
+  canChange?(run: WorkflowRun): boolean;
+  viewer?: import("./chat/types").ViewerTicket;
 }) {
   const [open, setOpen] = useState(false);
   const { t } = useT();
@@ -77,7 +81,15 @@ export function RoleEditor({
           ? t("Change a role model for this run")
           : t("Workflow role defaults")}
       </summary>
-      {open && <EditorForm client={client} run={run} refresh={refresh} />}
+      {open && (
+        <EditorForm
+          client={client}
+          run={run}
+          canChange={canChange}
+          viewer={viewer}
+          refresh={refresh}
+        />
+      )}
     </details>
   );
 }
@@ -85,10 +97,14 @@ function EditorForm({
   client,
   run,
   refresh,
+  canChange,
+  viewer,
 }: {
   client: ServiceClient;
   run?: WorkflowRun;
   refresh?(): void;
+  canChange?(run: WorkflowRun): boolean;
+  viewer?: import("./chat/types").ViewerTicket;
 }) {
   const { t, tx } = useT();
   const [role, setRole] = useState<WorkflowRole>("implementation");
@@ -141,32 +157,52 @@ function EditorForm({
     epoch === catalog.epoch &&
     (selected === "inherit" || !!choice) &&
     (run || (values && !settings.error && !settings.loading));
+  const inherited = run?.execution?.model
+    ? t("Conversation model: {model}", {
+        model: modelLabel(run.execution.model),
+      })
+    : t("Use the conversation model");
+  const target = choice ? modelLabel(choice) : inherited;
+  const previous = run?.roleModels?.[role];
+  const revision = run?.modelChanges?.length ?? 0;
+  const change = JSON.stringify([
+    run?.id,
+    epoch,
+    role,
+    revision,
+    previous,
+    run?.execution?.model,
+    selected,
+  ]);
+  const identity = useMemo(
+    () => ({ client, catalog, change, viewer }),
+    [client, catalog, change, viewer],
+  );
+  const latest = useRef(identity);
+  latest.current = identity;
+  const [confirmation, review] = useState<typeof identity | null>(null);
+  const confirmed = useRef(confirmation);
+  confirmed.current = confirmation;
+  const lock = useRef(false);
+  useEffect(
+    () => () => {
+      confirmed.current = null;
+    },
+    [],
+  );
   async function save() {
-    if (!valid || !epoch || busy) return;
-    const inherited = run?.execution?.model
-      ? t("Conversation model: {model}", {
-          model: modelLabel(run.execution.model),
-        })
-      : t("Use the conversation model");
-    const target = choice ? modelLabel(choice) : inherited;
-    const previous = run?.roleModels?.[role];
+    if (!valid || !epoch || busy || lock.current || latest.current !== identity)
+      return;
     if (
       run &&
-      !window.confirm(
-        t(
-          "Change {role} in run {id} from {previous} to {model}? Workers already preparing or running keep their model.",
-          {
-            previous: previous
-              ? modelLabel(previous.selected ?? previous.requested)
-              : inherited,
-            model: target,
-            role: tx(role),
-            id: run.id,
-          },
-        ),
-      )
+      (confirmed.current !== identity ||
+        (canChange && !canChange(run)) ||
+        (viewer && (!viewer.current() || !viewer.attached(run.epoch))))
     )
       return;
+    lock.current = true;
+    confirmed.current = null;
+    review(null);
     setBusy(true);
     setError("");
     try {
@@ -183,7 +219,7 @@ function EditorForm({
               kind: "workflow-role-change",
               confirmed: true,
               runId: run.id,
-              revision: run.modelChanges?.length ?? 0,
+              revision,
             }
           : {
               ...common,
@@ -196,6 +232,7 @@ function EditorForm({
       if (run) refresh?.();
       else settings.refresh();
     } finally {
+      lock.current = false;
       setBusy(false);
     }
   }
@@ -245,13 +282,51 @@ function EditorForm({
           ))}
         </select>
       </label>
-      <button
-        type="button"
-        disabled={busy || !valid}
-        onClick={() => void save()}
-      >
-        {run ? t("Confirm change") : t("Save workflow default")}
-      </button>
+      {run && confirmation === identity ? (
+        <fieldset className="model-confirm" aria-label={t("Review change")}>
+          <p>
+            {t(
+              "Change {role} in run {id} from {previous} to {model}? Only new agents in this run will change. Workers already preparing or running keep their model.",
+              {
+                previous: previous
+                  ? previous.selected
+                    ? modelLabel(previous.selected)
+                    : t("Unavailable: {model}", {
+                        model: modelLabel(previous.requested),
+                      })
+                  : inherited,
+                model: target,
+                role: tx(role),
+                id: run.id,
+              },
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              confirmed.current = null;
+              review(null);
+            }}
+          >
+            {t("Cancel")}
+          </button>
+          <button
+            type="button"
+            disabled={busy || !valid}
+            onClick={() => void save()}
+          >
+            {t("Confirm change")}
+          </button>
+        </fieldset>
+      ) : (
+        <button
+          type="button"
+          disabled={busy || !valid}
+          onClick={() => (run ? review(identity) : void save())}
+        >
+          {run ? t("Review change") : t("Save workflow default")}
+        </button>
+      )}
       {(error || settings.error) && (
         <p role="alert">{describeError(t, error || settings.error || "")}</p>
       )}

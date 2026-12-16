@@ -7,18 +7,12 @@ import {
   useRef,
   useState,
 } from "react";
-import type {
-  ChoiceVersion,
-  ConversationContext,
-} from "../../../../../src/service/contracts/models.ts";
 import type { WorkflowProposal } from "../../../../../src/service/contracts/workflow.ts";
 import {
-  canonicalJson,
   decodeModelSelector,
   type ModelSelector,
 } from "../../../../../src/service-contract.ts";
 import type { FolderDraft } from "../../../client/folder-draft";
-import type { ModelAvailability } from "../../../client/use-model-catalog";
 import { useT } from "../../../i18n/locale";
 import type { ChatComposerProps } from "../ChatComposer";
 import { useImageDraft } from "../ChatImages";
@@ -76,7 +70,7 @@ export function useChatDraft({
 }) {
   const { t } = useT();
   // Only text survives draft storage.
-  // A plan confirmation gets its source from an explicit composer edit below.
+  // Restored text alone cannot establish a discussion origin.
   const [{ entry }, updateEditor] = useState<{
     entry: DraftEntry;
     origins: DraftOrigins;
@@ -199,21 +193,11 @@ export function useDraftEditing({
   entry,
   setEntry,
   imageDraft,
-  anchor,
   running,
   liveRun,
   nextCadence,
   cadence,
-  cadenceKnown,
-  reviewed,
-  planApprovable,
-  contextKnown,
-  binding,
   approvalAction,
-  availability,
-  catalogVersion,
-  context,
-  draftModel,
   proposal,
   reference,
   onReferenceUsed,
@@ -228,21 +212,11 @@ export function useDraftEditing({
     edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry,
   ): void;
   imageDraft: ReturnType<typeof useImageDraft>;
-  anchor: ReturnType<typeof useSendAnchor>["anchor"];
   running: boolean;
-  liveRun?: { commandId: string; epoch: string };
+  liveRun?: { commandId: string; epoch: string; startedAt?: number };
   nextCadence: boolean;
   cadence: boolean;
-  cadenceKnown: boolean;
-  reviewed: boolean;
-  planApprovable: boolean;
-  contextKnown: boolean;
-  binding: string;
   approvalAction: string;
-  availability: ModelAvailability;
-  catalogVersion?: ChoiceVersion;
-  context?: ConversationContext;
-  draftModel: ModelSelector | null;
   proposal: WorkflowProposal | null | undefined;
   reference?: string;
   onReferenceUsed(): void;
@@ -256,7 +230,8 @@ export function useDraftEditing({
   // An exact phrase can also be ordinary discussion (including steering a
   // live reply). Never reinterpret a draft across these two input paths.
   const discussionPath = running
-    ? liveRun && JSON.stringify([id, liveRun.commandId, liveRun.epoch])
+    ? liveRun &&
+      JSON.stringify([id, liveRun.commandId, liveRun.epoch, liveRun.startedAt])
     : nextCadence
       ? cadence
         ? undefined
@@ -293,23 +268,8 @@ export function useDraftEditing({
     }
   }, [reference, onReferenceUsed, appendDiscussion, textarea]);
 
-  const phraseSource =
-    discussionSource ??
-    (cadenceKnown && reviewed && planApprovable && contextKnown && !anchor
-      ? canonicalJson([
-          binding,
-          approvalAction,
-          availability,
-          catalogVersion ?? null,
-          context,
-          draftModel,
-        ])
-      : undefined);
-
-  const latestSource = useRef(phraseSource);
-  latestSource.current = phraseSource;
-
-  const hasImages = imageDraft.files.length > 0;
+  const currentDiscussion = useRef(discussionSource);
+  currentDiscussion.current = discussionSource;
   const editDraft: ChatComposerProps["onDraft"] = useCallback(
     (text, origin = "edit") => {
       if (origin === "history") {
@@ -336,8 +296,7 @@ export function useDraftEditing({
                   ? recoveredSource
                   : undefined,
             };
-          const source =
-            discussionSource ?? (!hasImages ? phraseSource : undefined);
+          const source = discussionSource;
           // The whole phrase (including intermediate keystrokes) must come
           // from this context. Editing its margins doesn't re-author the text.
           if (origin === "replace" || !prior.text.trim())
@@ -352,15 +311,15 @@ export function useDraftEditing({
         });
       }
     },
-    [setEntry, recoveredSource, discussionSource, hasImages, phraseSource],
+    [setEntry, recoveredSource, discussionSource],
   );
 
-  const phraseCurrent = useCallback(
+  const belongsToDiscussion = useCallback(
     () =>
       !!entry.source &&
-      entry.source === phraseSource &&
-      phraseSource === latestSource.current,
-    [entry.source, phraseSource],
+      entry.source === discussionSource &&
+      discussionSource === currentDiscussion.current,
+    [entry.source, discussionSource],
   );
 
   const refusePhrase = useCallback(
@@ -368,12 +327,12 @@ export function useDraftEditing({
       refuse(
         t(
           exitingOrdinary
-            ? "This approval phrase was entered before turning Cadence off; keep Cadence on to confirm the plan, or edit the message to send normally."
+            ? "This approval phrase was entered before turning Cadence off; edit the message to send normally."
             : !proposal
               ? "No plan is awaiting approval."
               : approvalAction === "readonly"
                 ? "This plan is read-only; implementation needs a new proposal."
-                : "This draft does not confirm the current plan. Review it from the conversation title and enter the approval phrase again.",
+                : "Use Start implementation on the plan card. Your draft was not sent.",
         ),
       ),
     [refuse, t, proposal, approvalAction],
@@ -392,11 +351,9 @@ export function useDraftEditing({
   return {
     discussionSource,
     recoveredSource,
-    phraseSource,
-    latestSource,
     appendDiscussion,
     editDraft,
-    phraseCurrent,
+    belongsToDiscussion,
     refusePhrase,
     addImages,
   };

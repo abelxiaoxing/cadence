@@ -1,4 +1,4 @@
-/** Streaming transcript region with current-plan drawer, lazy turn rows, and question rail. */
+/** Streaming transcript region with lazy turn rows, and question rail. */
 import { Fragment, type ReactNode, type RefObject, useMemo } from "react";
 import { FiArrowDown } from "react-icons/fi";
 import type {
@@ -47,6 +47,7 @@ interface TranscriptRowsProps {
   placed: ReturnType<typeof placeWorkflows>;
   canCancelWorkflow?: CanCancelWorkflow;
   onOpenAgent?(agent: WorkflowAgent): void;
+  onDiscuss(text: string): void;
   onWorkflowChanged(): void;
   designSlot: ReturnType<typeof placeDesign>;
   designLine?: ReactNode;
@@ -86,9 +87,6 @@ export interface ChatTranscriptProps {
    * waits here until its text is put back. */
   unsent: readonly UndeliveredEcho[];
   onPutBack(commandId: string): void;
-  planOpen: boolean;
-  planPanelId: string;
-  planCard: ReactNode;
   away: boolean;
   attempt?: ChatAttempt | null;
   pendingInputs: readonly ChatPending[];
@@ -125,8 +123,8 @@ function TranscriptNote({
   );
 }
 
-/** Keep the loaded history independent of draft-bound controls, the plan
- * drawer and the Send's first-frame echo. Only the window's rendering inputs
+/** Keep the loaded history independent of draft-bound controls
+ * and the Send's first-frame echo. Only the window's rendering inputs
  * matter here, not the identity of its controller. */
 export function useTranscriptRows({
   t,
@@ -139,6 +137,7 @@ export function useTranscriptRows({
   canCancelWorkflow,
   onOpenAgent,
   onWorkflowChanged,
+  onDiscuss,
   designSlot,
   designLine,
   versions,
@@ -171,6 +170,7 @@ export function useTranscriptRows({
             label: workflowAgentLabel(step.id),
           })
         }
+        onDiscuss={onDiscuss}
         onChanged={onWorkflowChanged}
       />
     );
@@ -252,6 +252,7 @@ export function useTranscriptRows({
     canCancelWorkflow,
     onOpenAgent,
     onWorkflowChanged,
+    onDiscuss,
     designSlot,
     designLine,
     versions,
@@ -286,9 +287,6 @@ export function ChatTranscript({
   echo,
   unsent,
   onPutBack,
-  planOpen,
-  planPanelId,
-  planCard,
   away,
   attempt,
   pendingInputs,
@@ -314,24 +312,8 @@ export function ChatTranscript({
     <div
       className="chat-messages-wrap"
       data-reading={slowReading ? "" : undefined}
-      data-reviewing={planOpen || undefined}
     >
-      {planOpen && planCard && (
-        <div className="current-plan-panel" id={planPanelId}>
-          {planCard}
-          {error && (
-            <p role="alert" className="banner-notice">
-              {describeError(t, error)}
-            </p>
-          )}
-        </div>
-      )}
-      <div
-        className="chat-messages"
-        inert={planOpen || undefined}
-        ref={scrollRef}
-        onScroll={onScroll}
-      >
+      <div className="chat-messages" ref={scrollRef} onScroll={onScroll}>
         {activitySelected && !summary && (
           <p role="status" className="panel-hint">
             {t(
@@ -444,7 +426,7 @@ export function ChatTranscript({
             {tx(state.notice)}
           </p>
         )}
-        {error && !planOpen && (
+        {error && (
           <p role="alert" className="banner-notice">
             {describeError(t, error)}
           </p>

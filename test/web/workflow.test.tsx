@@ -234,6 +234,33 @@ it("only exact unquoted approval/exit inputs are action intents", () => {
     expect(cadenceExit(text)).toBe(false);
   }
 });
+function OpenPlan(props: Parameters<typeof PlanCard>[0]) {
+  const [open, setOpen] = useState(false);
+  const tree = PlanCard(props);
+  function expand(node: ReactNode): boolean {
+    for (const child of Children.toArray(node)) {
+      if (
+        !isValidElement<{
+          children?: ReactNode;
+          className?: string;
+          onClick?(): void;
+        }>(child)
+      )
+        continue;
+      if (child.props.className === "plan-technical") {
+        child.props.onClick?.();
+        return true;
+      }
+      if (expand(child.props.children)) return true;
+    }
+    return false;
+  }
+  if (!open) {
+    expect(expand(tree)).toBe(true);
+    setOpen(true);
+  }
+  return tree;
+}
 it("plan cards expose actual checks and local delivery, not old Save/Start/Review steps", () => {
   const s = state();
   if (!s.proposal) throw Error("fixture proposal");
@@ -246,14 +273,14 @@ it("plan cards expose actual checks and local delivery, not old Save/Start/Revie
       "Pi runtime: tools read, bash, edit, write; auto-compaction on; request retries 9.",
   };
   const html = renderToStaticMarkup(
-    <PlanCard
+    <OpenPlan
       proposal={s.proposal}
       canApprove={false}
       approvalHint="The latest turn's outcome is unknown."
       onApprove={() => {}}
     />,
   );
-  expect(html).toContain("Implement this plan");
+  expect(html).toContain("Start implementation");
   expect(html).toContain("<code>/fixture/subdir</code>");
   expect(html).toContain("Declared write paths use the checkout root:");
   expect(html).toContain("Test argv:");
@@ -466,11 +493,14 @@ it("a settled line keeps its outcome, owner-clock duration and, when unsuccessfu
   );
   const task = delivery.taskBranch.replace("refs/heads/", "");
   expect(line(unmerged)).toContain(
-    `completed · not merged into main; the result is on ${task} · 1m 12s`,
+    `not merged into main; the result is on ${task} · completed · 1m 12s`,
   );
+  expect(line(unmerged)).toContain("refs/heads/main no longer exists");
+  expect(progress(unmerged)).toContain("Discuss merging");
+  expect(progress(unmerged)).toContain("Copy task branch");
   expect(line(unmerged)).not.toContain("merged 9a94027");
   expect(line(unmerged, "zh")).toContain(
-    `已完成 · 未合入 main，结果在 ${task} · 1 分 12 秒`,
+    `未合入 main，结果在 ${task} · 已完成 · 1 分 12 秒`,
   );
   const failed = run(
     {
@@ -896,20 +926,21 @@ it("the line stays collapsed until its chevron opens the progress body in place"
 it("keeps the delivery milestone through recovery and a failed settlement", () => {
   const live = run({
     stage: "Finish",
+    delivery: observed(),
     phase: "recovering",
   });
   const html = progress(live, 1120000, "en", () => {});
   expect(html).toMatch(
-    />Understand<.*>Agree<.*>Prepare<.*>Implement<.*>Finish<.*>Deliver</s,
+    />Prepare environment<.*>Implement code<.*>Final checks<.*>Local merge</s,
   );
-  expect(html.match(/workflow-stage done/g)).toHaveLength(4);
+  expect(html.match(/workflow-stage done/g)).toHaveLength(2);
   const failed = progress(
     { ...live, phase: "finished", status: "failed" },
     1120000,
     "en",
     () => {},
   );
-  expect(failed.match(/workflow-stage done/g)).toHaveLength(4);
+  expect(failed.match(/workflow-stage done/g)).toHaveLength(2);
   expect(failed.match(/workflow-stage failed/g)).toHaveLength(1);
 });
 
@@ -928,12 +959,34 @@ it("does not invent delivery milestones from retained steps without a stage", ()
     run({ phase: "research", steps: [step("r", "research", "running")] }),
   );
   expect(research).toContain(">Research<");
-  expect(research.match(/workflow-stage current/g)).toHaveLength(1);
+  expect(research).not.toContain("workflow-stages");
+  expect(
+    progress(
+      run({ stepsBefore: 1, steps: [step("r", "research", "running")] }),
+    ),
+  ).not.toContain(">Research<");
+  expect(progress(run({ stage: "Finish" }))).not.toContain("workflow-stages");
+  expect(
+    progress(
+      run({
+        stage: "Deliver",
+        execution: {
+          cwd: "/fixture",
+          checkoutRoot: "/fixture",
+          model: null,
+          version: state().proposal!.model,
+        },
+      }),
+    ),
+  ).toMatch(
+    />Check environment<.*>Implement code<.*>Final checks<.*>Complete delivery</s,
+  );
 });
 it("an expanded live workflow shows its stages, current work and recent activity", () => {
   const started = 1_060_000,
     now = 1_120_000;
   const live = run({
+    delivery: observed(),
     stage: "Implement",
     tasks: [task("schema", "completed"), task("a", "running")],
     steps: [
@@ -948,40 +1001,34 @@ it("an expanded live workflow shows its stages, current work and recent activity
     ],
   });
   const html = progress(live, now, "en", () => {});
-  expect(html.match(/workflow-stage done/g)).toHaveLength(3);
+  expect(html.match(/workflow-stage done/g)).toHaveLength(1);
   expect(html.match(/workflow-stage current/g)).toHaveLength(1);
   expect(html.match(/workflow-stage pending/g)).toHaveLength(2);
-  expect(html).toContain(">Implement<");
-  expect(html).toContain(">Deliver<");
+  expect(html).toContain(">Implement code<");
+  expect(html).toContain(">Local merge<");
   // The running step says how long it has been going (now - started = 60s).
   expect(html).toContain("Current activity");
   expect(html).toContain("implementation · a");
   expect(html).toContain(">1m 0s</time>");
-  // Recent activity re-expresses the step timings, newest first.
-  expect(html).toContain("Recent activity");
-  expect(html).toContain("Started · implementation · a");
-  expect(html).toContain("completed · implementation · schema");
-  expect(html).toContain(">2m ago</time>");
-  expect(html.indexOf("Started · implementation · a")).toBeLessThan(
-    html.indexOf("completed · implementation · schema"),
-  );
+  expect(html).not.toContain("Recent activity");
+  expect(html).toContain("Write schema");
   // A step with a subagent opens its live context from the board.
   expect(html).toContain("Open subagent context");
   const zh = progress(live, now, "zh");
   expect(zh).toContain("当前进行");
-  expect(zh).toContain("最近动态");
-  expect(zh).toContain("开始");
-  expect(zh).toContain("分钟前");
+  expect(zh).not.toContain("最近动态");
+  expect(zh).toContain("本地合并");
 });
 it("a queued or idle run says plainly that no step is running", () => {
   const queued = run({
     status: "queued",
+    delivery: observed(),
     stage: "Prepare",
     phase: "planning",
     steps: [],
   });
   const html = progress(queued);
-  expect(html.match(/workflow-stage done/g)).toHaveLength(2);
+  expect(html.match(/workflow-stage done/g) ?? []).toHaveLength(0);
   expect(html.match(/workflow-stage pending/g)).toHaveLength(4);
   expect(html).toContain("No step is running right now.");
   expect(html).not.toContain("Recent activity");
@@ -1015,8 +1062,8 @@ it("a completed delivery's progress shows its merge evidence and elapsed time", 
     1_072_000,
   );
   const html = progress(done);
-  expect(html.match(/workflow-stage done/g)).toHaveLength(6);
-  expect(html).toContain(">Deliver<");
+  expect(html.match(/workflow-stage done/g)).toHaveLength(4);
+  expect(html).toContain(">Local merge<");
   expect(html).toContain(
     "<code>9a94027ea14a0351c29deb872349614ad9bc7513</code>",
   );
@@ -1040,7 +1087,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     1_072_000,
   );
   const html = progress(unmerged);
-  expect(html.match(/workflow-stage done/g)).toHaveLength(5);
+  expect(html.match(/workflow-stage done/g)).toHaveLength(3);
   expect(html.match(/workflow-stage unmerged/g)).toHaveLength(1);
   expect(html).toContain("Local integration");
   expect(html).toContain(
@@ -1049,6 +1096,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
   // Real settled failed runs carry phase: "finished"; the stage bar must still
   // identify the exact stage where it stopped, never all-green done.
   const failedPlan = run({
+    delivery: observed(),
     stage: "Prepare",
     status: "failed",
     phase: "finished",
@@ -1057,12 +1105,13 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     notice: "route planning blocked",
   });
   const planHtml = progress(failedPlan);
-  expect(planHtml.match(/workflow-stage done/g)).toHaveLength(2);
+  expect(planHtml.match(/workflow-stage done/g) ?? []).toHaveLength(0);
   expect(planHtml.match(/workflow-stage failed/g)).toHaveLength(1);
   expect(planHtml.match(/workflow-stage pending/g)).toHaveLength(3);
   expect(planHtml).toContain("workflow-outcome-notice");
 
   const failedDev = run({
+    delivery: observed(),
     stage: "Implement",
     status: "failed",
     phase: "finished",
@@ -1071,7 +1120,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     notice: "checks failed\nfix required",
   });
   const devHtml = progress(failedDev);
-  expect(devHtml.match(/workflow-stage done/g)).toHaveLength(3);
+  expect(devHtml.match(/workflow-stage done/g)).toHaveLength(1);
   expect(devHtml.match(/workflow-stage failed/g)).toHaveLength(1);
   expect(devHtml.match(/workflow-stage pending/g)).toHaveLength(2);
   expect(devHtml).toContain("checks failed");
@@ -1079,6 +1128,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
   expect(devHtml).not.toContain("Current activity");
 
   const failedVerify = run({
+    delivery: observed(),
     stage: "Finish",
     status: "canceled",
     phase: "finished",
@@ -1090,7 +1140,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     notice: "canceled",
   });
   const verifyHtml = progress(failedVerify);
-  expect(verifyHtml.match(/workflow-stage done/g)).toHaveLength(4);
+  expect(verifyHtml.match(/workflow-stage done/g)).toHaveLength(2);
   expect(verifyHtml.match(/workflow-stage failed/g)).toHaveLength(1);
 
   const mergeFailedDelivery = observed();
@@ -1118,7 +1168,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     notice: "merge blocked",
   });
   const mergeHtml = progress(failedMerge);
-  expect(mergeHtml.match(/workflow-stage done/g)).toHaveLength(5);
+  expect(mergeHtml.match(/workflow-stage done/g)).toHaveLength(3);
   expect(mergeHtml.match(/workflow-stage failed/g)).toHaveLength(1);
 
   // Expanding a failed line hides the collapsed single-line reason so the
@@ -1176,9 +1226,8 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     "Only the steps on this page are grouped below; other pages hold more.",
   );
   expect(pageHtml).not.toContain('<dl class="workflow-outcome">');
-  expect(pageHtml.indexOf("completed · implementation · a")).toBeLessThan(
-    pageHtml.indexOf("Started · implementation · a"),
-  );
+  expect(pageHtml).not.toContain("Recent activity");
+  expect(pageHtml).toContain("Write a");
 });
 it("a completed delivery states its deviations on its line and leads its view with each of them", () => {
   const deviations = [
@@ -1274,7 +1323,10 @@ it("keeps native failure visible and labels only owner-observed baseline failure
     renderToStaticMarkup(<WorkflowStepSummary run={run()} step={s} />);
   expect(summary(check)).not.toContain("Expected baseline");
   expect(summary({ ...check, expectedRed: true })).toContain(
-    "Expected baseline failure observed · failed (exit 1)",
+    "Expected baseline failure observed",
+  );
+  expect(summary({ ...check, expectedRed: true })).not.toContain(
+    "failed (exit 1)",
   );
 });
 
@@ -1459,8 +1511,8 @@ it("the subagent dock count leads with how many listed agents are still active",
   expect(heading(idle)).toBe("<span>Subagents</span>");
   expect(idle).toContain('class="agent-dock"'); // still open by default
   const empty = dock([]);
-  expect(heading(empty)).toBe("<span>Subagents</span>");
-  expect(empty).toContain('class="agent-dock collapsed"');
+
+  expect(empty).toBe("");
   expect(empty).not.toContain('class="agent-dock"');
   const unavailable = dock([child("settled")], "en", true);
   expect(heading(unavailable)).toBe("<span>Subagents</span>");
@@ -1480,15 +1532,15 @@ it("automatic recovery and knowledge progress remain live and do not request ano
     const html = line(current, "zh");
     expect(html).toContain(label);
     expect(html).toContain("停止");
-    expect(html).not.toContain("Implement this plan");
+    expect(html).not.toContain("Start implementation");
   }
   const s = state();
   if (!s.proposal) throw new Error("Missing fixture agreement");
   const html = renderToStaticMarkup(
-    <PlanCard proposal={s.proposal} canApprove onApprove={() => {}} />,
+    <OpenPlan proposal={s.proposal} canApprove onApprove={() => {}} />,
   );
   expect(html).toContain("Complete delivery agreement");
-  expect(html).toContain("<details>");
+  expect(html).toContain("<details");
   // The statement of what one approval covers stands beside the plan.
   expect(html).toContain("fixed tests and executed repository gates");
   expect(html).toContain("Assumptions (confirmed by approval)");
@@ -1580,6 +1632,10 @@ it("delivery UI distinguishes an accepted candidate from an applied merge and na
     },
   };
   expect(decodeDeliveryObservation(carried)).toEqual(carried);
+  const saved = progress(run({ delivery: carried, status: "canceled" }));
+  expect(saved).toContain(backup);
+  expect(saved).toContain("30 days");
+  expect(saved).toContain("same object");
   expect(
     renderToStaticMarkup(
       <LocaleProvider initial="en">
@@ -1700,7 +1756,7 @@ it("approval card displays the owner-bound target and branch/worktree delivery p
     },
   };
   const html = renderToStaticMarkup(
-    <PlanCard proposal={s.proposal} canApprove={true} onApprove={() => {}} />,
+    <OpenPlan proposal={s.proposal} canApprove={true} onApprove={() => {}} />,
   );
   expect(html).toContain("refs/heads/release");
   expect(html).toContain("b".repeat(40));
@@ -1716,7 +1772,7 @@ it("approval card displays the owner-bound target and branch/worktree delivery p
     },
   };
   const current = renderToStaticMarkup(
-    <PlanCard proposal={s.proposal} canApprove={true} onApprove={() => {}} />,
+    <OpenPlan proposal={s.proposal} canApprove={true} onApprove={() => {}} />,
   );
   expect(current).toContain(
     "Target: refs/heads/release (its head when the run is admitted is the baseline)",
@@ -1813,6 +1869,7 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
   const open = card(d);
   expect(open).not.toContain("<dialog");
   expect(open).toContain("Question 1 of 2");
+  expect(open).toContain('aria-current="step"');
   expect(open).toMatch(
     /<details><summary>View trade-offs<\/summary>.*Quieter surfaces.*Code contrast.*<\/details>/,
   );
@@ -2072,7 +2129,7 @@ async function mountWorkflowHook(config: {
       refuse: () => {},
       canSend: true,
       setPendingMode: () => {},
-      setEntry: () => {},
+
       setModelReads: () => {},
       alive,
       sendGeneration,
@@ -2249,10 +2306,9 @@ it("approve() keeps the newer branch's locks when the generation advances before
     },
   });
   try {
-    const latestSource = { current: "phrase" as string | symbol | undefined };
     let approveCall!: Promise<void>;
     await act(async () => {
-      approveCall = m.api.approve("phrase", latestSource);
+      approveCall = m.api.approve();
     });
     for (let i = 0; i < 30 && !resolveApprove; i++) await act(async () => {});
     expect(resolveApprove).toBeDefined();

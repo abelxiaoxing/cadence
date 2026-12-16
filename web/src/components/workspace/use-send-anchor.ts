@@ -30,7 +30,7 @@ const draftImage = (blob: Blob, image: ChatImage, index: number) =>
 
 export interface ComposerDraft {
   text: string;
-  source?: string | symbol;
+  source?: symbol;
 }
 
 export function useSendAnchor({
@@ -114,7 +114,7 @@ export function useSendAnchor({
     if (!held)
       stashed.current = {
         files: images.files,
-        source: typeof draft.source === "symbol" ? draft.source : undefined,
+        source: draft.source,
       };
     const first = turnParts(turn.steps).user[0];
     const next: SendAnchor = {

@@ -13,12 +13,12 @@
   font-size: 0.9em;
   font-weight: 600;
 }
-[data-plan-proposal] > header h3 {
+.plan-body > header h3 {
   margin: 0;
   color: var(--text-primary);
   font-size: 1.25em;
 }
-[data-plan-proposal] > section {
+.plan-body > section {
   margin-block: 1em;
 }
 [data-plan-proposal] h4 {
@@ -35,7 +35,7 @@
   padding-inline-start: 1.3em;
   list-style: disc;
 }
-[data-plan-proposal] > details {
+.plan-body > details {
   padding: 8px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
@@ -47,28 +47,23 @@
 .plan-binding p {
   margin-block: 0.35em;
 }
-[data-plan-proposal] details pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-[data-plan-proposal] > button {
+[data-plan-proposal] footer button {
   max-inline-size: 100%;
   margin: 12px 0 0;
   white-space: normal;
   scroll-margin-block: 1em;
 }
-[data-plan-proposal] > p:last-child {
-  margin: 0.6em 0 0;
-  color: var(--text-secondary);
-  font-size: 0.9em;
+[data-plan-proposal] code,
+[data-plan-proposal] pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 @media (max-width: 640px) {
   .workflow-plan[data-plan-proposal] {
-    padding: 12px 14px;
+    padding: 6px 10px;
   }
-  [data-plan-proposal] > button {
-    width: 100%;
-    min-height: 44px;
-    justify-content: center;
+  [data-plan-proposal] footer button {
+    margin-top: 0;
+    flex: 1 1 auto;
   }
 }

@@ -140,7 +140,8 @@ export function App({
         roleSettings={
           conn.actionsReady && <RoleEditor client={conn.api.client} />
         }
-        mobileTitle={rosters.mobileTitle}
+        mobileTitle={nav.agent?.label ?? rosters.mobileTitle}
+        mobileBack={nav.agent ? nav.backFromAgent : undefined}
         mobileStatusDot={rosters.mobileStatusDot}
         onOpenService={onOpenService}
         onRefresh={rosters.refreshConnection}
@@ -283,23 +284,33 @@ export function App({
                   </span>
                 </div>
               )}
-            {nav.agent && !conn.signInRequired && (
-              <WorkflowAgentView
-                key={`${nav.agent.runId}:${nav.agent.stepId ?? ""}`}
-                client={conn.api.client}
-                agent={nav.agent}
-                canCancelWorkflow={rosters.canCancelWorkflow}
-                backLabel={
-                  nav.chatId
-                    ? t("Back to conversation")
-                    : nav.taskId
-                      ? t("Back to task")
-                      : t("Back")
-                }
-                onBack={() => nav.setAgent(null)}
-                onOpenAgent={nav.setAgent}
-              />
-            )}
+            {!conn.signInRequired &&
+              [nav.parentRun, nav.agent].map(
+                (agent) =>
+                  agent && (
+                    <WorkflowAgentView
+                      key={`${agent.runId}:${agent.stepId ?? ""}`}
+                      client={conn.api.client}
+                      reader={conn.runReader}
+                      viewer={conn.ticket}
+                      agent={agent}
+                      hidden={agent === nav.parentRun}
+                      mobile={nav.panels.mobile}
+                      canCancelWorkflow={rosters.canCancelWorkflow}
+                      backLabel={
+                        nav.parentRun
+                          ? t("Back to workflow")
+                          : nav.chatId
+                            ? t("Back to conversation")
+                            : nav.taskId
+                              ? t("Back to task")
+                              : t("Back")
+                      }
+                      onBack={nav.backFromAgent}
+                      onOpenAgent={nav.openChild}
+                    />
+                  ),
+              )}
             {nav.chatId &&
               conn.draftNamespace &&
               (!project || conn.projectObserved) && (
@@ -345,6 +356,7 @@ export function App({
                   viewer={conn.ticket}
                   access={conn.access}
                   readSelected={conn.readSelected}
+                  runReader={conn.runReader}
                   onDiagnostics={rosters.onDiagnostics}
                   observe={nav.summaryChanges}
                   available={conn.conversationAvailable}

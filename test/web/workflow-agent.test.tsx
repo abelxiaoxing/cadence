@@ -90,6 +90,9 @@ it.each([
     expect(html).toContain(` · ${failed}</p>`);
     expect(html).toContain("Agent review rejected: missing acceptance test.");
     expect(html).not.toContain('class="ep-state failed"');
+    expect(html).toContain(
+      locale === "en" ? "Open workflow details" : "查看执行详情",
+    );
     expect(run.steps[0].exitCode).toBe(0);
   },
 );

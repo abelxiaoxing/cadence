@@ -31,7 +31,33 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   const [focusRequest, setFocusRequest] = useState(0);
   const activitySelection = activityRoute(activityHash, chatId ?? "");
   // A workflow subagent (or run) shown in the main area over the current view.
-  const [agent, setAgent] = useState<WorkflowAgent | null>(null);
+  const [agent, showAgent] = useState<WorkflowAgent | null>(null);
+  const [parentRun, setParentRun] = useState<WorkflowAgent | null>(null);
+  const entry = useRef<HTMLElement | null>(null),
+    stepEntry = useRef<HTMLElement | null>(null);
+  const setAgent = useCallback((next: WorkflowAgent | null) => {
+    if (next)
+      entry.current = globalThis.document?.activeElement as HTMLElement | null;
+    setParentRun(null);
+    showAgent(next);
+  }, []);
+  const openChild = (next: WorkflowAgent) => {
+    if (next.stepId && agent && !agent.stepId && agent.runId === next.runId) {
+      stepEntry.current = globalThis.document
+        ?.activeElement as HTMLElement | null;
+      setParentRun(agent);
+    } else setParentRun(null);
+    showAgent(next);
+  };
+  const backFromAgent = () => {
+    const origin = parentRun ? stepEntry.current : entry.current;
+    showAgent(parentRun);
+    setParentRun(null);
+    if (origin)
+      requestAnimationFrame(() => {
+        if (origin.isConnected) origin.focus({ preventScroll: true });
+      });
+  };
   const [projectOpen, setProjectOpen] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<"files" | "branches" | "task">(
     initial ? "task" : "files",
@@ -270,7 +296,7 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       window.removeEventListener("hashchange", navigate);
       window.removeEventListener("popstate", navigate);
     };
-  }, [closeDrawer, departView]);
+  }, [closeDrawer, departView, setAgent]);
 
   const selectScope = (value: Scope, snapshot?: string, label?: string) => {
     setAgent(null);
@@ -311,6 +337,9 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
     freshChatId,
     focusRequest,
     agent,
+    parentRun,
+    openChild,
+    backFromAgent,
     setAgent,
     projectOpen,
     setProjectOpen,

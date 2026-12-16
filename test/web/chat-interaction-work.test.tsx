@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChatTreeNode } from "../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
+import { publicError } from "../../src/service-contract";
 import * as messages from "../../src/worker-public.ts";
 import {
   LIVE_MS,
@@ -19,6 +20,8 @@ import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace"
 import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
 import { QuestionRail } from "../../web/src/components/workspace/QuestionRail";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
+import { WorkflowAgentView } from "../../web/src/components/workspace/WorkflowAgentView";
+import { WorkflowLine } from "../../web/src/components/workspace/WorkflowPanel";
 import * as calendar from "../../web/src/navigation/time-groups";
 import {
   independentFixtureIds,
@@ -51,12 +54,23 @@ const source = vi.hoisted(() => ({
   no() {},
 }));
 // Count actual JSX construction, including work React later discards.
-const built = vi.hoisted(() => ({ questions: 0, files: 0 }));
+const built = vi.hoisted(() => ({
+  questions: 0,
+  files: 0,
+  timelines: 0,
+  progress: 0,
+  boards: 0,
+  markdown: 0,
+}));
 vi.mock("react/jsx-dev-runtime", async (load) => {
   const real = await load<typeof import("react/jsx-dev-runtime")>();
   const jsxDEV: typeof real.jsxDEV = (...args) => {
     const el = real.jsxDEV(...args);
     if (isValidElement<{ className?: string }>(el)) {
+      if (el.props.className === "workflow-timeline") built.timelines++;
+      if (el.props.className === "workflow-line-body") built.progress++;
+      if (el.props.className === "workflow-board") built.boards++;
+      if (el.props.className === "md") built.markdown++;
       if (
         el.type === "button" &&
         el.props.className?.startsWith("qn-list-item")
@@ -69,16 +83,34 @@ vi.mock("react/jsx-dev-runtime", async (load) => {
   };
   return { ...real, jsxDEV };
 });
-vi.mock("../../web/src/client/use-workbench", async (load) => ({
-  ...(await load<typeof import("../../web/src/client/use-workbench")>()),
-  useWorkbench: (_client: unknown, read: { kind: string } | null) => ({
-    refresh: source.no,
-    loading: false,
-    value: [source.context, source.mode, source.tree].find(
-      (result) => result.kind === read?.kind,
-    ),
-  }),
-}));
+vi.mock("../../web/src/client/use-workbench", async (load) => {
+  const real =
+    await load<typeof import("../../web/src/client/use-workbench")>();
+  return {
+    ...real,
+    useWorkbench: (
+      ...args: Parameters<
+        typeof import("../../web/src/client/use-workbench").useWorkbench
+      >
+    ) => {
+      const workflow = args[1]?.kind.startsWith("workflow");
+      const state = real.useWorkbench(
+        args[0],
+        workflow ? args[1] : null,
+        args[2],
+      );
+      return workflow
+        ? state
+        : {
+            refresh: source.no,
+            loading: false,
+            value: [source.context, source.mode, source.tree].find(
+              (result) => result.kind === args[1]?.kind,
+            ),
+          };
+    },
+  };
+});
 vi.mock("../../web/src/client/use-model-catalog", () => ({
   useModelCatalog: () => ({
     loading: false,
@@ -1421,6 +1453,208 @@ it("changing QuestionRail onJump keeps current active/busy markers and uses the 
     f.fire(items[4], "click", { detail: 1 });
     expect(firstJump).not.toHaveBeenCalled();
     expect(secondJump).toHaveBeenCalledWith("q-4");
+  } finally {
+    f.close();
+  }
+});
+
+function longRun(): WorkflowRun {
+  const epoch = crypto.randomUUID();
+  return {
+    id: crypto.randomUUID(),
+    epoch,
+    goal: "Publish library",
+    phase: "implementing",
+    status: "running",
+    stage: "Implement",
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+    diagnostics: {
+      acceptedAt: Date.now() - 1200,
+      settledAt: null,
+      acquiredAt: null,
+      owner: {
+        version: "0",
+        build: "demo",
+        entry: "owner",
+        pid: 2,
+        node: "node",
+        platform: "linux",
+        startedAt: 1,
+      },
+    },
+    execution: {
+      cwd: "/project",
+      checkoutRoot: "/project",
+      model: null,
+      version: {
+        epoch,
+        accessGeneration: 1,
+        configRev: 1,
+        catalogId: crypto.randomUUID(),
+        conversation: { id: "chat", cwd: "/project" },
+      },
+    },
+    tasks: [{ id: "task", title: "Compile", state: "running", after: [] }],
+    steps: Array.from({ length: 128 }, (_, i) => ({
+      id: `check-${i}`,
+      kind: "check",
+      status: "completed",
+      text: `Body number ${i}`,
+      exitCode: 0,
+      truncated: false,
+    })),
+  };
+}
+
+it("shares chat, execution and viewer latest reads; folds 128 bodies and isolates elapsed ticks from the timeline and task grouping", async () => {
+  vi.useFakeTimers();
+  const f = workspace(10, 0, true);
+  const run = longRun();
+  let release!: () => void;
+  const waiting = new Promise<void>((r) => {
+    release = r;
+  });
+  const reads = vi
+    .spyOn(f.client, "workbenchRead")
+    .mockImplementation(async (request) => {
+      if (request.kind !== "workflow") throw Error(request.kind);
+      await waiting;
+      return {
+        kind: "ok",
+        value: {
+          kind: "workflow",
+          commandId: null,
+          response: { type: "run", run: structuredClone(run) },
+        },
+      };
+    });
+  const publications: WorkflowRun[] = [];
+  function Chat() {
+    const list = workflows.useWorkflowRuns(f.client, "chat", [run.id]);
+    const current = list.runs.get(run.id);
+    if (!current) return null;
+    publications.push(current);
+    return <WorkflowLine client={f.client} run={current} onOpen={source.no} />;
+  }
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  built.markdown = 0;
+  try {
+    await act(async () =>
+      f.root.render(
+        <>
+          <Chat />
+          <WorkflowAgentView
+            client={f.client}
+            agent={{ runId: run.id, stepId: null, label: run.goal }}
+            backLabel="Back"
+            onBack={source.no}
+            onOpenAgent={source.no}
+          />
+        </>,
+      ),
+    );
+    await advance(3000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await act(async () => release());
+    f.frame();
+    const pane = f.pane();
+    expect(pane.scrollTop).toBe(0);
+    expect(pane.all(".workflow-step-toggle")).toHaveLength(128);
+    expect(built.markdown).toBe(0);
+    expect(pane.textContent).not.toContain("Body number");
+    f.fire(pane.all(".workflow-step-toggle")[0], "click");
+    expect(built.markdown).toBe(1);
+    expect(pane.textContent).toContain("Body number 0");
+    f.fire(f.container.one(".workflow-line-open"), "click");
+    const counts = () => [
+      built.timelines,
+      built.progress,
+      built.boards,
+      built.markdown,
+      publications.length,
+    ];
+    const initial = counts();
+    expect(initial.every((n) => n > 0)).toBe(true);
+    const clock = f.container.one(".workflow-line-meta");
+    const previous = clock.textContent;
+    await advance(2000);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(clock.textContent).not.toBe(previous);
+    expect(counts()).toEqual(initial);
+    pane.scrollTop = 121;
+    run.steps[0].text = "New! number 0";
+    await advance(1000);
+    expect(pane.scrollTop).toBe(121);
+    expect(pane.textContent).toContain("New! number 0");
+    expect(built.markdown).toBe(2);
+    expect(publications.at(-1)?.steps[1]).toBe(publications[0].steps[1]);
+    expect(publications.at(-1)?.steps[0]).not.toBe(publications[0].steps[0]);
+    run.status = "completed";
+    run.phase = "finished";
+    await advance(2000);
+    const stopped = reads.mock.calls.length;
+    await advance(5000);
+    expect(reads).toHaveBeenCalledTimes(stopped);
+    expect(
+      reads.mock.calls.every(
+        ([r]) => r.kind === "workflow" && r.before === undefined,
+      ),
+    ).toBe(true);
+  } finally {
+    release();
+    f.close();
+  }
+  const released = reads.mock.calls.length;
+  await advance(5000);
+  expect(reads).toHaveBeenCalledTimes(released);
+});
+
+it("retains a readable live run on transient failure but purges it on access refusal", async () => {
+  vi.useFakeTimers();
+  const f = workspace(1, 0, true);
+  const run = longRun();
+  let failure: "unavailable" | "forbidden" | undefined;
+  vi.spyOn(f.client, "workbenchRead").mockImplementation(async () =>
+    failure
+      ? { kind: "error", error: publicError(failure) }
+      : {
+          kind: "ok",
+          value: {
+            kind: "workflow",
+            commandId: null,
+            response: { type: "run", run },
+          },
+        },
+  );
+  function Reader() {
+    const { runs, error } = workflows.useWorkflowRuns(f.client, "chat", [
+      run.id,
+    ]);
+    return (
+      <p>
+        {runs.get(run.id)?.goal} {error}
+      </p>
+    );
+  }
+  try {
+    await act(async () => f.root.render(<Reader />));
+    expect(f.container.textContent).toContain(run.goal);
+    failure = "unavailable";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(f.container.textContent).toContain(`${run.goal} unavailable`);
+    failure = "forbidden";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(f.container.textContent).not.toContain(run.goal);
   } finally {
     f.close();
   }

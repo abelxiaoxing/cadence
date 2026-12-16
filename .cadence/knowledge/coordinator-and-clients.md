@@ -71,7 +71,7 @@ Anchors: `src/service/conversations.ts#finishDesign`, `src/service/conversation-
 
 ### Showing the design result does not renew its approval binding
 
-Only a certified result skips automatic plan disclosure; `retiredProposal` stays read-only.
+Both plans use the same card and operation checks; `retiredProposal` stays read-only.
 Grant and consent recheck the original file, leaf and settled byte hash; inode and length do not prove content.
 Without a durable file generation, only the owner holding the settled result's file pin can do so.
 A stale binding cannot authorize a run.
@@ -81,12 +81,15 @@ Anchors: `src/service/conversation-workflow.ts#approvalContext`, `web/src/compon
 
 ### Publication evidence is not approval evidence
 
-Independent plan and chat reads can miss a turn's entry or settlement.
-For ordinary plans the first successful GET after a reader or attachment gap is a baseline, not evidence of a new publication.
-A local Send's exact handoff and accepted command can identify its turn without a live frame.
-Displaying a proposal neither grants approval nor transfers it from an older draft.
+A local final-answer receipt or the last dispatched command plus acceptance can open a result.
+A cold read, another tab or an attachment gap cannot.
+Folding and revalidation preserve reading intent, not consent.
+Only the card calls prepare and approve.
+Recheck the displayed plan, conversation, leaf, model, context, design certification and viewer generation across the grant wait.
+Initial deadline publication is not a changed agreement.
+The composer tracks discussion origin only, so restored approval text cannot turn into a message or a different reply's input.
 
-Anchors: `web/src/components/workspace/chat/plan-disclosure.ts#planDisplay`, `web/src/client/workflow-entry.ts#approveWorkflow`, `test/web/current-plan-entry.test.tsx`, `test/web/conversation-entry-presentation.test.tsx`
+Anchors: `web/src/components/workspace/chat/use-chat-workflow.ts#authorized`, `web/src/components/workspace/chat/use-chat-draft.ts#belongsToDiscussion`, `web/src/client/workflow-entry.ts#approveWorkflow`, `test/web/current-plan-entry.test.tsx`
 
 ## Activity and Agent Panel
 

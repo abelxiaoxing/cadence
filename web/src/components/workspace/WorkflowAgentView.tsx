@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FiArrowDown, FiCpu } from "react-icons/fi";
 import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
@@ -19,6 +19,10 @@ const LIVE = ["queued", "running"];
 
 interface AgentViewProps {
   client: ServiceClient;
+  reader?: import("../../client/workflow-observation").RunReader;
+  viewer?: import("./chat/types").ViewerTicket;
+  hidden?: boolean;
+  mobile?: boolean;
   canCancelWorkflow?: CanCancelWorkflow;
   agent: WorkflowAgent;
   backLabel: string;
@@ -28,10 +32,13 @@ interface AgentViewProps {
 
 /** Navigation retires the old polling, expanded detail and scroll lifetime. */
 export function WorkflowAgentView(props: AgentViewProps) {
-  const binding = useRef({ client: props.client, generation: 0 });
-  if (binding.current.client !== props.client)
+  const binding = useRef({
+    client: props.reader ?? props.client,
+    generation: 0,
+  });
+  if (binding.current.client !== (props.reader ?? props.client))
     binding.current = {
-      client: props.client,
+      client: props.reader ?? props.client,
       generation: binding.current.generation + 1,
     };
   return (
@@ -45,6 +52,10 @@ export function WorkflowAgentView(props: AgentViewProps) {
 /** Main-area context of one workflow subagent, or of a whole run when no step is selected. */
 function AgentView({
   client,
+  reader = client,
+  viewer,
+  hidden,
+  mobile,
   agent,
   backLabel,
   onBack,
@@ -52,11 +63,11 @@ function AgentView({
   canCancelWorkflow,
 }: AgentViewProps) {
   const { t, tx } = useT();
-  const [poll, setPoll] = useState(1000);
+
   const page = useWorkbench(
-    client,
+    reader,
     { kind: "workflow", id: agent.runId },
-    poll,
+    1000,
   );
   const run =
     page.value?.kind === "workflow" && page.value.response.type === "run"
@@ -68,12 +79,10 @@ function AgentView({
   const archived = Boolean(
     agent.stepId && run && !step && (run.stepsBefore ?? 0) > 0,
   );
-  const live = step ? LIVE.includes(step.status) : false;
-  useEffect(() => {
-    if (run && !LIVE.includes(run.status)) setPoll(0);
-  }, [run]);
+  const live =
+    !!run && LIVE.includes(run.status) && !!step && LIVE.includes(step.status);
   const transcript = useWorkbench(
-    client,
+    reader,
     agent.stepId && (!run || step?.childRunId || archived)
       ? { kind: "workflow-transcript", id: agent.runId, stepId: agent.stepId }
       : null,
@@ -89,7 +98,7 @@ function AgentView({
   );
   const [detail, setDetail] = useState(false);
   const result = useWorkbench(
-    client,
+    reader,
     detail && agent.stepId
       ? { kind: "workflow-detail", id: agent.runId, stepId: agent.stepId }
       : null,
@@ -97,42 +106,63 @@ function AgentView({
     detail && live ? 1000 : 0,
   );
   const scroll = useRef<HTMLDivElement>(null),
-    stick = useRef(true);
+    stick = useRef(false);
   const body = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(false);
   const lastTop = useRef(0);
+  const started = useRef(false);
+  useLayoutEffect(() => {
+    if (!hidden && !agent.stepId && scroll.current)
+      scroll.current.scrollTop = lastTop.current;
+  }, [hidden, agent.stepId]);
+  useLayoutEffect(() => {
+    if (!started.current && (!agent.stepId || run)) {
+      started.current = true;
+      stick.current = !!agent.stepId && live;
+      if (scroll.current)
+        scroll.current.scrollTop = stick.current
+          ? scroll.current.scrollHeight
+          : 0;
+      lastTop.current = scroll.current?.scrollTop ?? 0;
+    }
+    if (run && !live) stick.current = false;
+  }, [agent.stepId, run, live]);
   // A fresh retained read can replace same-size text; it is not a resize.
   useFollowResize(scroll, body, stick);
   return (
     <section
+      hidden={hidden}
       className="chat-workspace workflow-agent"
       aria-label={t("Subagent context")}
     >
-      <header className="conversation-header">
-        <div className="conversation-heading">
-          <button type="button" className="ghost" onClick={onBack}>
-            {backLabel}
-          </button>
-          <FiCpu aria-hidden="true" />
-          <h2 title={agent.stepId ?? agent.runId}>
-            {step
-              ? `${tx(step.kind)} · ${agent.label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`
-              : agent.label}
-          </h2>
-          <span className="conversation-badge">
-            {agent.stepId ? t("Subagent") : t("Workflow")}
-          </span>
-        </div>
-        {(step ?? run) && (
-          <span className={`ep-state ${(step ?? run)?.status}`}>
-            {tx((step ?? run)?.status ?? "")}
-          </span>
-        )}
-      </header>
+      {!mobile && (
+        <header className="conversation-header">
+          <div className="conversation-heading">
+            <button type="button" className="ghost" onClick={onBack}>
+              {backLabel}
+            </button>
+            <FiCpu aria-hidden="true" />
+            <h2 title={agent.stepId ?? agent.runId}>
+              {step
+                ? `${tx(step.kind)} · ${agent.label}${step.model ? ` · ${modelLabel(step.model)}` : ""}`
+                : agent.label}
+            </h2>
+            <span className="conversation-badge">
+              {agent.stepId ? t("Subagent") : t("Workflow")}
+            </span>
+          </div>
+          {(step ?? run) && (
+            <span className={`ep-state ${(step ?? run)?.status}`}>
+              {tx((step ?? run)?.status ?? "")}
+            </span>
+          )}
+        </header>
+      )}
       <div
         className="chat-messages"
         ref={scroll}
         onScroll={(event) => {
+          if (hidden) return;
           const el = event.currentTarget;
           // A queued event for a follow write may arrive after more growth.
           // Only travel back up through the boundary pauses following. Once
@@ -149,7 +179,7 @@ function AgentView({
         }}
       >
         <div ref={body}>
-          {page.error && (
+          {agent.stepId && page.error && (
             <p role="alert" className="banner-notice">
               {page.error} ·{" "}
               {t(
@@ -159,6 +189,22 @@ function AgentView({
           )}
           {/* A whole workflow's card heads itself with its goal and state. */}
           {run && agent.stepId && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenAgent({ runId: run.id, stepId: null, label: run.goal })
+              }
+            >
+              {t("Open workflow details")}
+            </button>
+          )}
+          {mobile && step && (
+            <p>
+              {tx(step.kind)} · {tx(step.status)}
+              {step.model && ` · ${modelLabel(step.model)}`}
+            </p>
+          )}
+          {run && agent.stepId && (
             <p className="inspector-note workflow-agent-goal">
               {t("Workflow")}: {run.goal} · {tx(run.phase)} · {tx(run.status)}
             </p>
@@ -166,8 +212,10 @@ function AgentView({
           {!agent.stepId && (
             <WorkflowCard
               client={client}
+              reader={reader}
+              viewer={viewer}
               id={agent.runId}
-              canCancelWorkflow={canCancelWorkflow}
+              canCancelWorkflow={hidden ? undefined : canCancelWorkflow}
               onOpenAgent={onOpenAgent}
             />
           )}

@@ -258,36 +258,3 @@
     max-height: min(460px, 48dvh);
   }
 }
-
-/* This disclosure covers just the transcript viewport, without resizing it,
- * unmounting rows, changing their scroll offset or taking composer focus. */
-.chat-workspace[data-entry] > .conversation-header:has(.current-plan-trigger) {
-  flex-wrap: wrap;
-}
-.conversation-header > .current-plan-trigger {
-  flex: none;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border-color: var(--accent-soft);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-size: 12px;
-}
-.chat-messages-wrap[data-reviewing] > :not(.current-plan-panel) {
-  visibility: hidden;
-}
-.current-plan-panel {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 12px var(--chat-inset) 24px;
-  background: var(--bg);
-  overflow-wrap: anywhere;
-}
-.current-plan-panel > .workflow-plan {
-  min-width: 0;
-  margin-inline: auto;
-}

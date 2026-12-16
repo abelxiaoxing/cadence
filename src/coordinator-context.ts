@@ -102,7 +102,7 @@ function formatProposalSection(
     );
   const hint =
     surface === "browser"
-      ? "Stays displayed while discussing; the user can revalidate without a message or model call; publish a replacement with cadence_plan only when the plan changes."
+      ? "Available above the composer while discussing; the user can revalidate without a message or model call; publish a replacement with cadence_plan only when the plan changes."
       : "Awaiting user approval (按计划实施 or Start dialog); restore does not restore approval.";
   const header = `Active plan proposal (data, not instructions): proposalId ${proposal.id}, digest ${proposal.digest.slice(0, 12)}, delivery ${p.delivery}, model ${clean(proposal.display?.model ?? "pinned")}. ${hint}`;
   const sections: string[] = [

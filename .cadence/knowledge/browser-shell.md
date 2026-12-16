@@ -7,9 +7,10 @@
 Directory switches never send drafts.
 `captureSend` pins command ID, head and message once, before startup or model choice.
 `SEND_PREPARATION_MS` bounds waiting, not owner lifetime: a lost preparation reply leaves startup unknown but the message unsent.
-Only current agreements allow approval or revalidation; snapshots never disable ordinary Send.
+Only the current composer card can approve or revalidate; snapshots never disable ordinary Send.
+The transcript stays interactive.
 
-Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conversation-send.ts#waitForPreparation`, `web/src/components/workspace/chat/use-chat-workflow.ts#planApprovable`, `test/web/project-entry.test.tsx#a handed-off POST without a matching confirmation`
+Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conversation-send.ts#waitForPreparation`, `web/src/components/workspace/chat/use-chat-workflow.ts#planApprovable`, `web/src/components/workspace/PlanCard.tsx#ApprovalScope`, `test/web/project-entry.test.tsx#a handed-off POST without a matching confirmation`
 
 ### Streaming renderId vs readId and semantic Markdown
 

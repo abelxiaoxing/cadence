@@ -64,3 +64,13 @@ Keep faint tails in order and the dark mix for rounding parity.
 Compare WebGL pixels immediately after drawing identical frames; time warmed, alternating draws without readback.
 
 Anchors: `web/src/optics/prism-shader.ts#evalOpticalStage`, `web/src/optics/prism-math.ts#projectRefractedBeams`, `test/web/prism-beams.test.tsx#replay`, `test/web/prism-stage.test.tsx`
+
+### Shared workflow reads and rendering work
+
+Mount the conversation subscription and full execution reader against the same controlled client.
+Hold the first request, advance the clock, deliver cloned pages, replace one same-length body, settle and release.
+Count calls by request kind; the safety roster and historical pages are separate.
+Measure Markdown mounts and JSX construction independently of elapsed labels.
+These counts are not display latency.
+
+Anchors: `test/web/chat-interaction-work.test.tsx#longRun`, `web/src/client/workflow-observation.ts#watchRun`, `web/src/components/workspace/WorkflowPanel.tsx#ElapsedClock`

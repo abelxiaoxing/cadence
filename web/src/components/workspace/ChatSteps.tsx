@@ -5,7 +5,9 @@
 import { type ReactNode, useMemo, useState } from "react";
 import type { IconType } from "react-icons";
 import {
+  FiBookOpen,
   FiCheck,
+  FiClipboard,
   FiCompass,
   FiCpu,
   FiEdit2,
@@ -15,6 +17,7 @@ import {
   FiMinus,
   FiSearch,
   FiSlash,
+  FiSliders,
   FiTerminal,
   FiTool,
   FiX,
@@ -69,7 +72,16 @@ export function turnParts(steps: readonly ChatStep[]): {
 }
 
 type Tone = "exec" | "read" | "edit" | "search" | "default";
-const TOOLS: Readonly<Record<string, readonly [IconType, Tone]>> = {
+const TOOLS: Readonly<
+  Record<
+    string,
+    readonly [IconType, Tone, import("../../i18n/locale").MessageKey?]
+  >
+> = {
+  cadence_knowledge: [FiBookOpen, "read", "Read project knowledge"],
+  cadence_research: [FiSearch, "search", "Research"],
+  cadence_design: [FiSliders, "default", "Choose options"],
+  cadence_plan: [FiClipboard, "default", "Prepare plan"],
   bash: [FiTerminal, "exec"],
   powershell: [FiTerminal, "exec"],
   read: [FiFileText, "read"],
@@ -195,7 +207,7 @@ export function ToolStep({
   // Arguments and output are read only once the card is opened.
   const [open, setOpen] = useState(false);
   const detail = useStepDetail(turn, index, step, open);
-  const [Icon, tone] = toolLook(step.name);
+  const [Icon, tone, label] = toolLook(step.name);
   const state = toolState(turn, index);
   const status = t(STATE_LABEL[state]);
   const args = detail.value?.args;
@@ -252,7 +264,11 @@ export function ToolStep({
           )
         }
       >
-        {step.name || t("Tool")}
+        {label ? (
+          <span title={step.name}>{t(label)}</span>
+        ) : (
+          step.name || t("Tool")
+        )}
       </CollapsibleHead>
       {open && (
         <div className="toolcall-body">

@@ -301,3 +301,26 @@ it("only readable completed thinking counts; an inactive body-free observation t
   ]);
   expect(unknown).not.toContain("trace-summary");
 });
+
+it("counts actual read, search and command calls, and labels coordinator tools without changing raw identity", () => {
+  const html = render([
+    step("a"),
+    step("b"),
+    step("c", { name: "grep" }),
+    step("d", { name: "bash" }),
+    step("e", { name: "reader" }),
+  ]);
+  for (const label of ["读取 2", "搜索 1", "命令 1"])
+    expect(html).toContain(label);
+  for (const [name, label] of Object.entries({
+    cadence_knowledge: "查阅项目资料",
+    cadence_research: "调研",
+    cadence_design: "确认选择",
+    cadence_plan: "整理方案",
+  })) {
+    const card = render([step("call", { name })]);
+    expect(card).toContain(label);
+    expect(card).toContain(name);
+    expect(card).not.toContain("toolcall-body");
+  }
+});

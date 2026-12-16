@@ -1,183 +1,91 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkflowRun } from "../../../src/service/contracts/workflow.ts";
-import type { ServiceClient } from "../types";
-import { onPageVisible, pageHidden } from "./visibility";
+import { type RunReader, watchRun } from "./workflow-observation";
 
-const LIVE = ["queued", "running"];
-/** Reads in flight at once, newest first. Unobserved attempts retry less often. */
-const READS = 4;
-const UNREAD_RETRY_MS = 10000;
-type RecordView = { run: WorkflowRun; error?: string };
-const empty = {
-  runs: new Map<string, WorkflowRun>(),
-  unreadable: new Set<string>(),
+type View = {
+  runs: Map<string, WorkflowRun>;
+  unreadable: Set<string>;
+  incomplete: boolean;
+  error?: string;
+};
+const empty: View = {
+  runs: new Map(),
+  unreadable: new Set(),
   incomplete: true,
-  error: undefined as string | undefined,
 };
 
-/** Session entries are discovery hints (including in forks), not attribution.
- * A null cache entry means the run was read and does not belong to this session.
- * Keep known live observations across ID-list changes, never across scopes. */
+/** A conversation's links are hints, including links copied by a fork. Only
+ * the recorded execution location attributes a run to this conversation. */
 export function useWorkflowRuns(
-  client: Pick<ServiceClient, "workbenchRead">,
+  client: RunReader,
   conversationId: string,
   ids: readonly string[],
 ) {
-  const records = useMemo(
+  const scope = useMemo(
     () => ({
       client,
       conversationId,
-      byId: new Map<string, RecordView | null>(),
+      foreign: new Set<string>(),
+      subscriptions: new Map<string, ReturnType<typeof watchRun>>(),
     }),
     [client, conversationId],
   );
-  const [observation, setObservation] = useState<
-    typeof empty & { scope: typeof records; signature?: string }
-  >();
-  const refreshRef = useRef<() => void>(undefined);
   const key = JSON.stringify([...new Set(ids)]);
-  useEffect(() => {
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let paused = false;
-    const listed = JSON.parse(key) as string[];
-    const wanted = new Set(listed);
-    const { byId } = records;
-    for (const id of byId.keys()) if (!wanted.has(id)) byId.delete(id);
-    const missed = new Map<string, number>();
-    const publish = () => {
-      let error: string | undefined;
-      const runs = new Map<string, WorkflowRun>();
-      // Neither a refused attempt nor a copied ID stalls older history pages.
-      const unreadable = new Set(missed.keys());
-      for (const id of listed) {
-        const record = byId.get(id);
-        if (record) {
-          runs.set(id, record.run);
-          error ??= record.error;
-        } else if (record === null) unreadable.add(id);
-      }
-      const incomplete = listed.some((id) => !byId.has(id));
-      const signature = JSON.stringify([
-        error ?? null,
-        incomplete,
-        [...unreadable],
-        [...runs],
-      ]);
-      setObservation((previous) =>
-        previous?.scope === records && previous.signature === signature
-          ? previous
-          : {
-              scope: records,
-              runs,
-              error,
-              unreadable,
-              incomplete,
-              signature,
-            },
-      );
-      return runs;
-    };
-    const read = async (id: string) => {
-      const reply = await records.client.workbenchRead(
-        { kind: "workflow", id },
-        abort.signal,
-      );
-      if (abort.signal.aborted) return;
-      const run =
-        reply.kind === "ok" &&
-        reply.value.kind === "workflow" &&
-        reply.value.response.type === "run"
-          ? reply.value.response.run
-          : null;
-      if (run?.id === id) {
-        byId.set(
-          id,
-          run.execution?.version.conversation?.id === records.conversationId
-            ? { run }
-            : null,
-        );
-        missed.delete(id);
-      } else {
-        const record = byId.get(id);
-        if (record)
-          record.error =
-            reply.kind === "error" ? reply.error.code : "unavailable";
-        else missed.set(id, Date.now());
-      }
-    };
-    let reading = false;
-    let requested = false;
-    let forceRequested = false;
-    const poll = async (force = false) => {
-      clearTimeout(timer);
-      paused = false;
-      if (reading) {
-        requested = true;
-        if (force) forceRequested = true;
-        return;
-      }
-      reading = true;
-      const now = Date.now();
-      const due = listed
-        .filter((id) => {
-          const previous = byId.get(id);
-          return previous === undefined
-            ? force || now - (missed.get(id) ?? -Infinity) >= UNREAD_RETRY_MS
-            : previous !== null && LIVE.includes(previous.run.status);
-        })
-        .reverse();
-      for (let i = 0; i < due.length; i += READS) {
-        await Promise.all(due.slice(i, i + READS).map(read));
-        if (abort.signal.aborted) return;
-        if (i + READS < due.length) publish();
-      }
-      const runs = publish();
-      reading = false;
-      if (requested) {
-        const nextForce = forceRequested;
-        requested = false;
-        forceRequested = false;
-        void poll(nextForce);
-      } else {
-        const delay = [...runs.values()].some((run) =>
-          LIVE.includes(run.status),
-        )
-          ? 1000
-          : missed.size
-            ? UNREAD_RETRY_MS
-            : 0;
-        if (delay) {
-          if (pageHidden()) paused = true;
-          else timer = setTimeout(() => void poll(), delay);
-        }
-      }
-    };
-    const unsubscribeVisible = onPageVisible(() => {
-      if (!paused || abort.signal.aborted) return;
-      paused = false;
-      void poll();
-    });
-    refreshRef.current = () => void poll(true);
-    void poll();
-    return () => {
-      unsubscribeVisible();
-      refreshRef.current = undefined;
-      abort.abort();
-      paused = false;
-      clearTimeout(timer);
-    };
-  }, [key, records]);
-  const refresh = useCallback(() => refreshRef.current?.(), []);
-  const current = observation?.scope === records ? observation : empty;
-  return useMemo(
-    () => ({
-      runs: current.runs,
-      unreadable: current.unreadable,
-      incomplete: current.incomplete,
-      error: current.error,
-      refresh,
-    }),
-    [current, refresh],
+  const [state, setState] = useState<{ scope: typeof scope; view: View }>();
+  useEffect(
+    () => () => {
+      for (const sub of scope.subscriptions.values()) sub.release();
+      scope.subscriptions.clear();
+    },
+    [scope],
   );
+  useEffect(() => {
+    const wanted = new Set<string>(JSON.parse(key));
+    const subs = scope.subscriptions;
+    for (const id of scope.foreign)
+      if (!wanted.has(id)) scope.foreign.delete(id);
+    const publish = () => {
+      const view: View = {
+        runs: new Map(),
+        unreadable: new Set(scope.foreign),
+        incomplete: false,
+      };
+      for (const [id, sub] of subs) {
+        const item = sub.snapshot();
+        if (!item?.run) {
+          view.incomplete = true;
+          if (item?.error) view.unreadable.add(id);
+        } else if (
+          item.run.execution?.version.conversation?.id === scope.conversationId
+        )
+          view.runs.set(id, item.run);
+        else {
+          view.unreadable.add(id);
+          scope.foreign.add(id);
+          sub.release();
+          subs.delete(id);
+          continue;
+        }
+        view.error ??= item?.error;
+      }
+      setState({ scope, view });
+    };
+    for (const [id, sub] of subs)
+      if (!wanted.has(id)) {
+        sub.release();
+        subs.delete(id);
+      }
+    for (const id of [...wanted].reverse())
+      if (!subs.has(id) && !scope.foreign.has(id))
+        subs.set(id, watchRun(scope.client, id, publish));
+    publish();
+  }, [scope, key]);
+  const refresh = useCallback(() => {
+    for (const sub of scope.subscriptions.values()) sub.refresh();
+  }, [scope]);
+  const view =
+    state?.scope === scope && (ids.length || !state.view.runs.size)
+      ? state.view
+      : empty;
+  return useMemo(() => ({ ...view, refresh }), [view, refresh]);
 }

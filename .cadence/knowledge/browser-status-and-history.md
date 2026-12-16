@@ -81,3 +81,12 @@ Only a changed release, keyboard adjustment or reset commits width.
 Viewport constraints never overwrite a saved wider layout.
 
 Anchors: `web/src/layout/ResizeHandle.tsx#onPointerDown`, `web/src/layout/AppShell.tsx#previewLeft`, `web/src/layout/use-panel-layout.ts#preview`, `test/web/panel-drag-work.test.tsx`
+
+### Latest workflows share one scoped reader
+
+The selected reader changes with access and navigation, not every render.
+Release its last subscriber; clear denied data.
+Older pages add only steps.
+Cached runs never grant Stop or model changes.
+
+Anchors: `web/src/client/workflow-observation.ts#RunScope`, `web/src/app/use-app-connection.ts#runReader`, `web/src/components/workspace/WorkflowAgentView.tsx#AgentView`

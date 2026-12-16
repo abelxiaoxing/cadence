@@ -1,22 +1,73 @@
+.design-card[hidden] {
+  display: none;
+}
 .design-card {
   display: grid;
   gap: 6px;
-  max-height: min(40dvh, 24rem);
+  max-height: min(
+    46dvh,
+    420px,
+    max(110px, calc(var(--app-height, 100dvh) - 200px))
+  );
   overflow: auto;
   overscroll-behavior: contain;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text);
   overflow-wrap: anywhere;
+  font-size: var(--workspace-item-size);
+}
+.design-card:has(.plan-panel) {
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+}
+.design-progress {
+  display: flex;
+  overflow-x: auto;
+  gap: 4px;
+}
+.design-progress button {
+  min-width: 44px;
+  justify-content: center;
+}
+.design-progress [data-answered] {
+  color: var(--green);
+}
+.design-progress [aria-current] {
+  border-color: var(--focus);
+  font-weight: 600;
+}
+.design-options {
+  width: 100%;
+}
+.design-options button[aria-keyshortcuts]::before {
+  content: attr(aria-keyshortcuts);
+  color: var(--text-dim);
   font-size: var(--workspace-meta-size);
 }
-.design-card [data-design-result] {
-  margin: 0;
-  padding: 0;
-  min-width: 0;
+.design-options button {
+  width: 100%;
+  justify-content: start;
+  flex-wrap: wrap;
+  text-align: start;
 }
-.design-card [data-design-result] > section {
-  margin-block: 0.45em;
+.design-custom input,
+.design-card button,
+.design-card summary {
+  min-height: 44px;
+}
+.design-card summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.design-card:has(.design-custom input:focus) {
+  scroll-padding-block: 12px;
+}
+@media (max-width: 640px) {
+  .design-custom input {
+    font-size: 16px;
+  }
 }
 .design-card > header,
 .design-card > footer,
@@ -49,6 +100,9 @@
   max-width: 100%;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.design-card:has(.plan-panel) > button {
+  margin-left: 12px;
 }
 .design-card button[aria-pressed="true"] {
   border-color: var(--focus);

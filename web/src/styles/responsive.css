@@ -495,11 +495,8 @@
     color: var(--text-dim);
   }
   /* Mobile title now lives in the single-row topbar; hide redundant title
-     header unless it holds plan/branch action controls. */
-  .chat-workspace
-  > .conversation-header:not(
-    :has(.current-plan-trigger, .conversation-branch)
-  ) {
+     header unless it holds branch action controls. */
+  .chat-workspace > .conversation-header:not(:has(.conversation-branch)) {
     display: none;
   }
   .chat-workspace > .conversation-header {
@@ -655,9 +652,6 @@
     > .chat-messages {
     --shelf-fade: 12px;
   }
-  .current-plan-panel {
-    padding: 10px 10px 20px;
-  }
 }
 
 @media (max-width: 768px) {
@@ -718,7 +712,7 @@
     gap: 4px;
   }
   .workflow-stage-label {
-    font-size: 11px;
+    font-size: var(--workspace-meta-size);
   }
   .workflow-delivery dl {
     grid-template-columns: minmax(0, 1fr);
@@ -884,12 +878,7 @@
   }
   .receipt,
   .run-summary,
-  .card,
-  .tools-body .toolcall,
-  .chat-turn :is(.toolcall, .thinking).open::before,
-  .workflow-line,
-  .workflow-plan,
-  .workflow-card {
+  .card {
     background-color: var(--bg-elev2);
   }
 }

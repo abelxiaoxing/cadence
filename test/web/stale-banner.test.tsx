@@ -3753,6 +3753,10 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
   const initial = (await f.settle()).html;
   expect(initial).toContain(`<code>${pending}</code>`);
   expect(initial).toContain(">View current plan</button>");
+  expect(initial.indexOf("View current plan")).toBeGreaterThan(
+    initial.indexOf('class="composer-dock"'),
+  );
+  expect(initial).not.toContain("current-plan-trigger");
   expect(initial).toContain('class="mode-toggle on"');
   expect(initial).not.toMatch(/Message received|Conversation updated/);
   f.stageMessage(pending, "Sent on exit");

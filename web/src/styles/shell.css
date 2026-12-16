@@ -407,10 +407,7 @@
 .receipt,
 .run-summary,
 .scm-file,
-.card,
-.tools-body .toolcall,
-.chat-turn :is(.toolcall, .thinking).open::before,
-.workflow-card {
+.card {
   border: 1px solid var(--glass-card-border);
   border-top-color: var(--glass-border-top);
   border-radius: 14px;

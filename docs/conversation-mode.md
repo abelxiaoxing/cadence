@@ -11,7 +11,13 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
 
 1. Cadence delegates focused readonly repository investigations, reuses existing project documentation, and consolidates questions in the main conversation.
 2. Discuss requirements and decisions until nothing that changes the result is left open.
-   In the browser, design questions appear one at a time above the message box.
+   Cadence checks project facts first.
+   If nothing affecting behavior, results or permission is undecided, it can prepare a plan directly.
+   You can also keep exploring.
+   In the browser, questions appear one at a time above the message box.
+   Use the numbered steps or arrow keys to move between them.
+   With focus on the choices (not in a text field), a number picks that option; Escape pauses.
+   Returning to a question keeps its unfinished custom text.
    Choose an option, or type your own and select **Use this answer**.
    Each saved answer advances the card.
    Open **View trade-offs** for reasons, costs and acceptance.
@@ -19,13 +25,17 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    If each option has a known result and the execution scope is the same, the owner can assemble the agreement directly from your choices without another model turn.
    Otherwise, including for a custom answer, saving the last answer requests a plan once.
    It does not send your chat draft or attachments, and it does not start implementation.
-   This is the last time you are asked: what Cadence decides on your behalf is listed in the agreement as its assumptions.
+   Review the assumptions in the agreement before starting work.
 3. Cadence presents one readable delivery agreement: expected result, high-level technical design, acceptance, decisions, assumptions, setup/check commands, managed dependency links, documents to update and delivery policy.
    For a submitted batch, the same card shows the result, key decisions, assumptions and approval scope **from the actual plan** once the owner binds the agreement to your current answers and the completed conversation turn.
    A failed, stopped or unconfirmed reply does not substitute an older plan; review your choices or continue the discussion.
-   Without design questions, when the turn you are watching publishes a new plan on the latest branch, the plan opens beside the conversation title and stays open as the reply finishes.
-   Close it to keep discussing the proposal, or reopen it with **View current plan**.
-   Open **Technical details** for paths, commands, managed links, the exact binding and agreement.
+   The **Plan to confirm** card is above the input, not over your chat.
+   A result of your last answer can open there; ordinary plans only open automatically for a new result of your own Send, without interrupting typing.
+   **Continue discussion** folds it and focuses your message without sending or removing text, images or choices.
+   Reopen it with **View current plan**.
+   Check the project and folder, delivery target, model choices, installation rights, setup commands and managed dependencies here.
+   Tools run on the service host, not in a sandbox.
+   Open **Technical details** for the full design, checks, binding and agreement.
    Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
    After approval one Engineer normally implements the agreement directly.
    For local-merge work an explicit parallel request or a planning model can first produce a readonly dependency plan.
@@ -33,7 +43,7 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
    The agreement identifies new behavior, behavior to preserve, or executable document/build checks.
    Each required check must pass.
-4. For a verified design result, click **Start with these choices** on that card to authorize the displayed agreement once.
+4. In the browser, only **Start implementation** on the current card authorizes that agreement once.
    **Selected results and conditions** lists each agreed deliverable with its own limits, such as which logs may be deleted, when, and with whose approval.
    Each result names the questions it implements; Cadence inserts the actual saved choices, including custom answers, beside it.
    These entries are part of the agreement given to the workers, not a browser interpretation of tables or prose in the technical details.
@@ -41,15 +51,18 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    For a local branch delivery, the card identifies setup for the stable candidate or for every assignment worktree.
    Opening the full agreement to inspect the checks and implementation details is optional.
    There is no second confirmation page; progress, Stop and the eventual result appear in the conversation.
-   For an ordinary browser plan, review the proposal from the conversation title, then click **Implement this plan** or enter and send `按计划实施`.
-   The browser phrase belongs to the proposal and context you reviewed.
-   If either changes, or a reload restores only the text, the old phrase stays in the editor: it neither approves nor sends a message.
-   Opening the new proposal does not transfer that approval; use its button or enter the phrase anew.
-   If execution is stopped or its plan binding is outdated, this first restores and validates the plan instead; review the updated context and choose **Confirm implementation** afterward (see below).
+   Sending an approval phrase such as `按计划实施` on its own while a plan awaits confirmation only points you to the card.
+   It does not send a message, validate or approve.
+   Recalled or restored approval text does not become a new chat or in-reply message.
+   Ordinary discussion and fresh in-reply messages still work normally.
+   When validation is needed, review the updated context and choose **Start implementation** afterward (see below).
    In Pi, type `按计划实施` after the plan to authorize those exact bytes, or use the Start tool's native confirmation of the complete plan.
    Native confirmation retains its raw-terminal guard.
    Quoted/generated text, an old session entry and vague agreement are not approval; browser authentication alone is not consent.
-5. The progress bar shows **Understand → Agree → Prepare → Implement → Finish → Deliver**.
+5. Expand progress to see the recorded stage and tasks.
+   Local delivery shows **Prepare environment → Implement code → Final checks → Local merge**; direct editing shows **Check environment → Implement code → Final checks → Complete delivery**.
+   Older entries may lack stage or duration information.
+   Activity, recovery or a passed check alone does not mean that a merge happened.
    The Engineer writes tests, implements and reviews the change, including documentation; the owner runs the checks and delivers.
    Nothing asks for more approval.
    It preserves the candidate and reports the reason if required evidence is missing, a process cannot be confirmed closed, or repair cannot proceed within the agreement.
@@ -58,7 +71,16 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
 
 Native mode is branch-aware; browser mode follows its server-owned conversation identity.
 The browser and the terminal share the conversation itself (it is the same Pi session), but each keeps its own Cadence mode and plan approval: entering Cadence in one does not enter it in the other.
-A workflow started in either place appears in that conversation in the browser as one line after the turn it started in.
+A workflow started in either place appears after its turn in the browser.
+The summary shows the goal, activity or outcome, recorded elapsed time when available and **Stop** while running.
+Research uses a shorter summary.
+If the result says **not merged**, read the reason and copy the task branch.
+**Discuss merging** adds a question to your draft without sending or merging.
+An applied local update remains recorded even if cleanup fails.
+When uncommitted work was carried over, check the backup reference: it expires 30 days after settlement only if it still points to the recorded object.
+Deviations and checks set aside remain visible.
+Expected pre-edit failures are evidence of the baseline: expand the step for its actual failure status and exit code.
+For an unknown result, refresh to check the record; this never starts the work again.
 A saved native mode is active only in a trusted interactive terminal; print/RPC sessions keep ordinary tools and can still exit with `/cadence exit`.
 In Pi, the agent panel shows only running subagents belonging to the current conversation, not other Pi conversations in the same directory.
 With an empty focused input, press ↓ to choose a running agent and Enter to read it; ended agents leave the list automatically.
@@ -71,7 +93,8 @@ Opening a different conversation does not enable Cadence there.
 Restore never replays a command or automatically resumes an interrupted queue.
 When an observation reply is lost, ask for status; do not infer that the action was absent.
 
-In browser chat history, **Show steps** keeps intermediate Bash errors with the rest of the process when a later Bash call returned normally and the same turn ended with an answer.
+In browser chat history, consecutive tools can show read, search and command counts.
+**Show steps** keeps intermediate Bash errors with the rest of the process when a later Bash call returned normally and the same turn ended with an answer.
 Expand the process, then the command, to inspect its recorded error output; folding it does not mark the command as successful.
 A final Bash failure and errors in a running or interrupted reply remain visible.
 
@@ -82,7 +105,7 @@ Refreshing, reconnecting or returning to the conversation does not automatically
 On the latest path in the original session file, a plan that still matches its submitted choices is readable in the design card.
 A copy of that file can show the same history, but it cannot start or validate the original design agreement.
 If further discussion or a terminal message changes the conversation, the design agreement is no longer available to start.
-Until replaced, you can still read it with **View current plan** beside the conversation title.
+Until replaced, you can still read it with **View current plan** above the message box.
 Older design agreements with no record tying them to the submitted answers stay read-only there, even after further discussion or changes to the answers; validation cannot turn one into a verified design result.
 Use that control for ordinary plans too.
 You can also view the current proposal from an older branch; return to the latest branch to validate or approve it.
@@ -92,14 +115,12 @@ The execution service records the first grant’s expiry for that binding.
 Reloading the page, switching conversations or requesting another grant cannot extend it.
 Once the service observes expiry, moving its clock back does not restore the grant.
 Choose **Validate plan again**, review the new binding and confirm it on the card.
-For an ordinary browser plan, the exact `按计划实施` input follows the same validation path when the service or model binding is not current.
 
 Validation may start or reuse the selected project's owner and applies the model shown in the composer, without substituting another model or changing the account's default.
 It keeps the plan content, records a fresh execution binding and leaves the original snapshot intact.
 It sends no chat message, calls no model, creates no task branch/worktree and approves no implementation.
 Review the displayed model, runtime and target branch; changed environment evidence is labelled, and this tab also shows the previous context for comparison.
-Then click **Confirm implementation** on the same card.
-For an ordinary plan, you can also enter a fresh approval phrase for the revalidated proposal.
+Then click **Start implementation** on the same card.
 A current plan remains directly approvable; validation is not an extra step for every ordinary approval.
 
 An unknown turn outcome, unreadable plan, changed conversation or unavailable selected model still blocks safely.
@@ -217,13 +238,14 @@ Services started without `--server-config` normally use `<agent-dir>/cadence/.en
 If a live owner belongs to a different service file, new Cadence work is refused rather than using that file; history is still readable.
 
 No restart is needed for role edits.
-Check each purpose under the plan’s technical details before approval.
+Check each purpose on the plan card before approval.
 Changing a role default invalidates a pending plan’s binding; revalidate it.
 A narrower thinking range shows both the requested and effective levels.
 An unavailable configured model stops work; it is never replaced by the conversation model.
 
 In an active workflow’s progress card, **Change a role model for this run** lets you select the model for a future worker of the selected purpose.
-Confirm the role, model and run ID.
+Choose **Review change**, check the run, role and old and new models inline, then **Confirm change** or **Cancel**.
+A change to the binding invalidates an open confirmation.
 **Use the conversation model** restores the admitted conversation model, not today’s `.env`.
 Workers already preparing or running finish normally, with the usual Stop semantics.
 Subsequent workers of that role use the new model, on the same candidate with its recorded evidence.
@@ -444,9 +466,14 @@ System-service installation and remote access remain separate explicit operation
 
 `/cadence-history [run-id]` provides readonly diagnostics without model calls or service startup; see [History and diagnostics](history.md).
 The WebUI uses the same execution engine with a separate, context-bound browser confirmation path.
-Its main composer stays in the same conversation; the agreement card appears inline, and each workflow is one line after the turn it started in, showing what it is doing (with **Stop**) or how it ended: its merge commit, or the reason it did not complete.
-Select the line to open the workflow's steps, checks, delivery and diagnostics in the main area; while it runs, the conversation's status names its phase.
-Research, planning and implementation subagents are listed in the lower-left **Subagents** dock, together with legacy task children; selecting one (or **Open subagent context** on a step) opens its full transcript and retained result in the main area, and **Back to conversation** returns.
+Expand a workflow in the conversation, then choose **Open workflow details**.
+Read from the top, load **Earlier workflow steps**, or choose **Go to active step**.
+Expand a step to see its preview and request its recorded result separately.
+Models, execution context, Git delivery and runtime diagnostics have their own disclosures.
+Choose **Open subagent context** on a step, or select a child directly in **Subagents**.
+A live transcript follows new activity until you scroll up; a settled one opens at the top.
+Go back to the execution and then the conversation, or directly back to your starting view.
+On mobile use the top bar.
 Active workflows are listed at the top of **Conversation history** with **Cancel workflow — request stop**; this includes native-started workflows, and an unavailable observation is not proof of no work.
 The old task creation/Save/Start/check/human-Review controls are retired on both clients and refused by the service.
 Existing task records remain readonly; they are not converted into workflows.
@@ -487,7 +514,7 @@ If the browser continued on another branch, reopening follows that branch.
 On either surface, an imported or replacement file can show the same choices, but submitting them there neither inherits nor uses up the original file's answers.
 You still submit the design yourself; restoring it neither sends a message nor approves a plan.
 An ordinary follow-up, a different branch or a replacement design does not inherit evidence just because an older card or investigation is visible.
-If an unrelated goal produces its own plan, use **Implement this plan** on the ordinary plan panel.
+If an unrelated goal produces its own plan, use **Start implementation** on that plan’s card.
 Starting it does not consume the earlier design’s unused research.
 Cadence does not search old chats for similar goals.
 Publishing a plan is not approval; later validation keeps the plan's recorded references.
