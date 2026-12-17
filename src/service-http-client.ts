@@ -50,6 +50,10 @@ import {
   wireRequest,
 } from "./service-wire.ts";
 
+export interface WorkbenchStreamHandle {
+  watch(conversationId: string | null, leaf: string | null): void;
+  close(): void;
+}
 /** Browser WebSocket or a native client's equivalent. No auth/query overlay API. */
 export interface ReadSocket {
   addEventListener(
@@ -523,6 +527,108 @@ export class HttpServiceTransport implements ServiceTransport {
     socket.addEventListener("error", stop);
     socket.addEventListener("close", stop);
     return stop;
+  }
+  /** Persistent readonly workbench stream on WS_PATH (no task scope).
+   * Supports switching watched conversation via lightweight `watch` frames
+   * without closing the socket, and uses `ping`/`pong` keepalive only (never
+   * `{ kind: "resync", scope }`). Returns null when no WS factory is configured. */
+  openWorkbenchStream(
+    receive: (value: SocketOutput) => void,
+    status: (state: "open" | "stale" | "closed") => void,
+  ): WorkbenchStreamHandle | null {
+    if (!this.attachment || !this.options.socket) return null;
+    const socket = this.options.socket(
+      `${this.origin.replace(/^http/, "ws")}${this.options.project ? `/projects/${this.options.project}` : ""}${WS_PATH}?attachment=${this.attachment}`,
+    );
+    let active = false,
+      closed = false,
+      last = Date.now();
+    let desired: { conversationId: string | null; leaf: string | null } = {
+      conversationId: null,
+      leaf: null,
+    };
+    const notify = (value: "open" | "stale" | "closed") => {
+      try {
+        status(value);
+      } catch {
+        /* View callback is not execution authority. */
+      }
+    };
+    const stop = () => {
+      if (closed) return;
+      closed = true;
+      active = false;
+      clearInterval(timer);
+      try {
+        socket.close();
+      } catch {
+        /* Read transport is already closed locally. */
+      }
+      notify("closed");
+    };
+    const sendWatch = () => {
+      if (!active || closed) return;
+      try {
+        socket.send(
+          canonicalJson({
+            kind: "watch",
+            conversationId: desired.conversationId,
+            leaf: desired.leaf,
+          }),
+        );
+      } catch {
+        stop();
+      }
+    };
+    const timer = setInterval(() => {
+      const silent = Date.now() - last;
+      if (silent >= LIMITS.staleMs) {
+        notify("stale");
+        if (!active || silent > LIMITS.reconcileMs) return stop();
+      }
+      if (!active || closed) return;
+      try {
+        socket.send('{"kind":"ping"}');
+      } catch {
+        stop();
+      }
+    }, LIMITS.heartbeatMs);
+    socket.addEventListener("open", () => {
+      if (closed) return;
+      active = true;
+      last = Date.now();
+      notify("open");
+      sendWatch();
+      try {
+        socket.send('{"kind":"ping"}');
+      } catch {
+        stop();
+      }
+    });
+    socket.addEventListener("message", (event) => {
+      if (closed || !active) return;
+      try {
+        if (typeof event.data !== "string") throw new ContractError("invalid");
+        const value = decodeSocketOutput(
+          parseWireJson(event.data, LIMITS.viewerBytes),
+        );
+        last = Date.now();
+        receive(value);
+      } catch {
+        stop();
+      }
+    });
+    socket.addEventListener("error", stop);
+    socket.addEventListener("close", stop);
+    return {
+      watch(conversationId, leaf) {
+        if (desired.conversationId === conversationId && desired.leaf === leaf)
+          return;
+        desired = { conversationId, leaf };
+        sendWatch();
+      },
+      close: stop,
+    };
   }
 }
 export async function boundedText(

@@ -56,6 +56,7 @@ import {
   readRoute,
   retainedHistoryBody,
   type SocketOutput,
+  type WorkbenchTopic,
   WS_PATH,
 } from "../service-wire.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
@@ -91,6 +92,10 @@ import {
   UnacceptedConversationCommand,
   UnacceptedWorkflowCommand,
 } from "./workbench-send-refusal.ts";
+import type {
+  WorkbenchStreamEvent,
+  WorkbenchStreamPort,
+} from "./workbench-stream.ts";
 import { WorkflowRefusal } from "./workflow-git.ts";
 
 /** Real composition must provide committed projections. subscribe registers
@@ -102,6 +107,7 @@ export interface LiveProjectionPort {
 }
 export interface HttpAdapters {
   workbench?: WorkbenchPort;
+  workbenchStream?: WorkbenchStreamPort;
   attachments?: { detach(id: string): void; revokeGrants(): void };
   models?: Pick<ModelChoicePort, "catalog">;
   modelChoice?: Pick<ModelChoicePort, "choose">;
@@ -152,6 +158,12 @@ interface Viewer {
   snapshot?: Snapshot;
   subscription: number;
   unsubscribe?: () => void;
+  watchHandle?: {
+    update(next: { conversationId: string | null; leaf: string | null }): void;
+    unsubscribe(): void;
+  };
+  dirtyTopics?: Set<WorkbenchTopic>;
+  dirtyConversationId?: string | null;
   pending: LiveEvent[];
   bytes: number;
   sentBytes: number;
@@ -337,7 +349,10 @@ export class ServiceHttpServer {
         const attachment = this.attachment(caller);
         if (attachment.socket || this.viewers.size >= LIMITS.viewers)
           throw new ContractError("capacity");
-        if (!this.options.adapters.projection || !this.options.adapters.live)
+        if (
+          !this.options.adapters.workbenchStream &&
+          (!this.options.adapters.projection || !this.options.adapters.live)
+        )
           unavailable();
         this.wss.handleUpgrade(req, socket, head, (ws) =>
           this.openViewer(ws, attachment),
@@ -1260,6 +1275,8 @@ export class ServiceHttpServer {
         );
         viewer.lastPing = Date.now();
         if (command.kind === "ping") this.heartbeatViewer(viewer);
+        else if (command.kind === "watch")
+          this.watchWorkbench(viewer, command.conversationId, command.leaf);
         else if (!viewer.reading) void this.subscribe(viewer, command.scope);
         else if (
           command.kind === "resync" &&
@@ -1282,11 +1299,107 @@ export class ServiceHttpServer {
     } catch {
       /* Never fail the producer. */
     }
+    try {
+      viewer.watchHandle?.unsubscribe();
+    } catch {
+      /* Never fail the producer. */
+    }
+    viewer.watchHandle = undefined;
+    viewer.dirtyTopics?.clear();
     viewer.pending = [];
     viewer.bytes = 0;
     this.viewers.delete(viewer);
     viewer.socket.terminate();
-    this.detach(viewer.attachment); // Invalidates grants, never calls Cancel.
+    // Preserve HTTP attachment & Plan approval grants across transient
+    // workbench-only WS drops; task-scoped subscriptions or revoked auth
+    // still detach the attachment immediately.
+    let authValid = true;
+    try {
+      this.options.auth.current(viewer.attachment.caller);
+    } catch {
+      authValid = false;
+    }
+    if (viewer.scope !== undefined || !authValid)
+      this.detach(viewer.attachment); // Invalidates grants, never calls Cancel.
+    else if (viewer.attachment.socket === viewer.socket)
+      viewer.attachment.socket = undefined;
+  }
+  private watchWorkbench(
+    viewer: Viewer,
+    conversationId: string | null,
+    leaf: string | null,
+  ): void {
+    const stream = this.options.adapters.workbenchStream;
+    if (!stream || viewer.closed || viewer.scope !== undefined) {
+      this.closeViewer(viewer);
+      return;
+    }
+    viewer.attachment.lastSeen = Date.now();
+    if (viewer.watchHandle) {
+      viewer.watchHandle.update({ conversationId, leaf });
+      return;
+    }
+    viewer.watchHandle = stream.subscribe({ conversationId, leaf }, (event) =>
+      this.deliverWorkbenchEvent(viewer, event),
+    );
+  }
+  private workbenchBackpressured(viewer: Viewer): boolean {
+    return (
+      viewer.sentMessages >= Math.floor(LIMITS.viewerMessages / 2) ||
+      viewer.sentBytes >= Math.floor(LIMITS.viewerBytes / 2) ||
+      viewer.socket.bufferedAmount >= Math.floor(LIMITS.viewerBytes / 2)
+    );
+  }
+  private foldWorkbenchDirty(
+    viewer: Viewer,
+    topics: readonly WorkbenchTopic[],
+    conversationId?: string,
+  ): void {
+    let set = viewer.dirtyTopics;
+    if (!set) {
+      set = new Set();
+      viewer.dirtyTopics = set;
+    }
+    if (set.size === 0) viewer.dirtyConversationId = conversationId;
+    else if (viewer.dirtyConversationId !== conversationId)
+      viewer.dirtyConversationId = undefined;
+    for (const topic of topics) set.add(topic);
+  }
+  private flushWorkbenchDirty(viewer: Viewer): void {
+    if (
+      viewer.closed ||
+      !viewer.dirtyTopics?.size ||
+      this.workbenchBackpressured(viewer)
+    )
+      return;
+    const topics = [...viewer.dirtyTopics];
+    const conversationId = viewer.dirtyConversationId ?? undefined;
+    viewer.dirtyTopics.clear();
+    viewer.dirtyConversationId = undefined;
+    this.sendViewer(viewer, {
+      kind: "workbench-dirty",
+      epoch: this.options.auth.epoch,
+      topics,
+      ...(conversationId !== undefined ? { conversationId } : {}),
+    });
+  }
+  private deliverWorkbenchEvent(
+    viewer: Viewer,
+    event: WorkbenchStreamEvent,
+  ): void {
+    if (viewer.closed) return;
+    if (this.workbenchBackpressured(viewer)) {
+      // O(1) backpressure degradation: collapse burst frames into dirty topics
+      // instead of disconnecting the viewer or revoking its HTTP attachment.
+      this.foldWorkbenchDirty(
+        viewer,
+        event.kind === "conversation-live" ? ["conversation"] : event.topics,
+        event.conversationId,
+      );
+      return;
+    }
+    if (viewer.dirtyTopics?.size) this.flushWorkbenchDirty(viewer);
+    this.sendViewer(viewer, event);
   }
   private sendViewer(viewer: Viewer, output: SocketOutput): boolean {
     try {
@@ -1306,6 +1419,7 @@ export class ServiceHttpServer {
         viewer.sentMessages--;
         viewer.sentBytes -= bytes;
         if (error) this.closeViewer(viewer);
+        else this.flushWorkbenchDirty(viewer);
       });
       return true;
     } catch {
@@ -1317,7 +1431,7 @@ export class ServiceHttpServer {
     const p = this.options.adapters.projection,
       live = this.options.adapters.live;
     if (viewer.closed) return;
-    if (!p || !live) {
+    if (!p || !live || viewer.watchHandle) {
       this.closeViewer(viewer);
       return;
     }
@@ -1424,7 +1538,17 @@ export class ServiceHttpServer {
     else void this.subscribe(viewer, viewer.scope);
   }
   private heartbeatViewer(viewer: Viewer): void {
-    if (!viewer.scope || viewer.reading) return;
+    if (viewer.reading) return;
+    if (!viewer.scope) {
+      viewer.attachment.lastSeen = Date.now();
+      this.sendViewer(viewer, {
+        kind: "pong",
+        epoch: this.options.auth.epoch,
+        watch:
+          this.options.adapters.workbenchStream?.sessionWatchActive() ?? false,
+      });
+      return;
+    }
     try {
       const event = decodeLiveEvent(
         this.options.adapters.live?.watermark(viewer.scope),
@@ -1440,6 +1564,7 @@ export class ServiceHttpServer {
       if (Date.now() - viewer.lastPing >= LIMITS.staleMs)
         this.closeViewer(viewer);
       else if (
+        viewer.scope &&
         !viewer.reading &&
         Date.now() - viewer.lastReconcile >= LIMITS.reconcileMs
       )

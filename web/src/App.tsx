@@ -1,15 +1,15 @@
 /* Adapted from pi-web-ui App.tsx/LeftPanel/RightPanel three-pane composition,
  * responsive drawers and action-dialog families. MIT (c) 2026 xing-shuyin.
  * Cadence uses only its existing portable service client. No browser executor. */
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import type {
   ExecutionPreparation,
   ProjectEntry,
 } from "../../src/service/contracts/gateway.ts";
 import type { ConversationLocation } from "../../src/service/contracts/models.ts";
 import { AppHistoryContent } from "./app/AppHistoryContent";
-import { AppInspector, AppInspectorTabs } from "./app/AppInspector";
-import { AppSidebar } from "./app/AppSidebar";
+import { AppInspectorTabs, MemoAppInspector } from "./app/AppInspector";
+import { MemoAppSidebar } from "./app/AppSidebar";
 import { AppStatusBar } from "./app/AppStatusBar";
 import { AppToolbar } from "./app/AppToolbar";
 import { useAppConnection } from "./app/use-app-connection";
@@ -17,6 +17,7 @@ import { useAppNavigation } from "./app/use-app-navigation";
 import { useAppRosters } from "./app/use-app-rosters";
 import { useFilePreview } from "./app/use-file-preview";
 import type { BrowserClient } from "./client/browser";
+import { ConversationViewCache } from "./client/conversation-cache";
 import type { PreparationProgress } from "./client/conversation-send";
 import type { FolderDraft } from "./client/folder-draft";
 import type { PreviewModels } from "./client/model-preview";
@@ -100,14 +101,113 @@ export function App({
   // One preview for the whole centre column, tied to the file panel's folder.
   const filesCwd = rosters.fileLocation?.cwd ?? rosters.workingFolder ?? "";
   const preview = useFilePreview({ baseCwd: filesCwd, csrf: entryCsrf });
+  // Project-scoped readonly display LRU cache: cleared synchronously on
+  // access revocation (401/403) or sign-in required; never grants authority.
+  const conversationCache = useMemo(() => new ConversationViewCache(), []);
+  if (conn.signInRequired && conversationCache.size > 0)
+    conversationCache.clear();
+  useEffect(
+    () => conn.access.subscribe(() => conversationCache.clear()),
+    [conn.access, conversationCache],
+  );
 
-  const selectChat = (selected?: string) =>
-    nav.selectChat(selected, {
-      workingFolder: rosters.workingFolder,
-      initialCwd: rosters.initialCwd,
-      activityEmpty: !!rosters.activity?.empty,
+  const latestRef = useRef({
+    nav,
+    conn,
+    rosters,
+    preview,
+    onDraftApplied,
+  });
+  latestRef.current = { nav, conn, rosters, preview, onDraftApplied };
+
+  const selectChat = useCallback((selected?: string) => {
+    const { nav: n, rosters: r } = latestRef.current;
+    n.selectChat(selected, {
+      workingFolder: r.workingFolder,
+      initialCwd: r.initialCwd,
+      activityEmpty: !!r.activity?.empty,
     });
-  const openFolderPicker = () => nav.openFolderPicker(rosters.workingFolder);
+  }, []);
+  const openFolderPicker = useCallback(() => {
+    const { nav: n, rosters: r } = latestRef.current;
+    n.openFolderPicker(r.workingFolder);
+  }, []);
+  const onConversationsChanged = useCallback((id: string) => {
+    // The lists and the open conversation's head say what is
+    // recorded; nothing here is changed ahead of those reads.
+    const { nav: n, rosters: r } = latestRef.current;
+    r.chats.refresh();
+    if (id === n.chatId) n.setSummaryChanges((count) => count + 1);
+  }, []);
+  const onSelectWorkflow = useCallback(
+    (run: { id: string; goal: string }, conversationId: string | null) => {
+      const { nav: n } = latestRef.current;
+      if (conversationId) selectChat(conversationId);
+      n.setAgent({ runId: run.id, stepId: null, label: run.goal });
+      n.closeDrawer();
+    },
+    [selectChat],
+  );
+  const onOpenChatAgent = useCallback(
+    (next: { runId: string; stepId: string | null; label: string }) => {
+      const { nav: n, conn: c } = latestRef.current;
+      if (c.readSelected()) {
+        n.setAgent(next);
+        n.closeDrawer();
+      }
+    },
+    [],
+  );
+  const onSelectTask = useCallback((id: string, title?: string) => {
+    latestRef.current.nav.selectTask(id, title);
+  }, []);
+  const onSelectScope = useCallback(
+    (
+      value: Parameters<typeof nav.selectScope>[0],
+      snapshot?: string,
+      label?: string,
+    ) => {
+      latestRef.current.nav.selectScope(value, snapshot, label);
+    },
+    [],
+  );
+  const onCancelRun = useCallback((runId: string) => {
+    latestRef.current.conn.cancel(runId);
+  }, []);
+  const onChatDraftApplied = useCallback(() => {
+    const { nav: n, onDraftApplied: apply } = latestRef.current;
+    if (n.chatId) apply?.(n.chatId);
+  }, []);
+  const onModelChanged = useCallback(() => {
+    // Conversation model choices are scoped to ConversationContexts
+    // and installed in-place via chooseModel's confirmed version;
+    // never tear down the project/workspace observation on switch.
+  }, []);
+  const onChatChanged = useCallback(() => {
+    const { conn: c, rosters: r } = latestRef.current;
+    r.chats.refresh();
+    c.actions.current.depart();
+    c.workspace.refresh();
+  }, []);
+  const onReferenceFile = useCallback(
+    (path: string) => {
+      const { nav: n, rosters: r, preview: p } = latestRef.current;
+      // A reference sends the reader back to the composer: the preview
+      // closes first, unless its unsaved edits still need a decision.
+      if (!p.requestClose()) return;
+      if (!n.chatId) selectChat(n.filesConversationId);
+      const isAbs = path.startsWith("/") || /^[A-Za-z]:(?:[\\/]|$)/.test(path);
+      // A reference opened from a legacy view may enter a conversation
+      // in another subdirectory. Keep that reference's original base.
+      const nextReference =
+        !n.chatId && r.fileLocation && !isAbs
+          ? `${r.fileLocation.cwd.replace(/[\\/]+$/, "")}${r.fileLocation.cwd.startsWith("/") ? "/" : "\\"}${path}`
+          : path;
+      n.setReference(nextReference);
+      n.closeDrawer();
+    },
+    [selectChat],
+  );
 
   if (nav.detached)
     return (
@@ -199,15 +299,24 @@ export function App({
           </>
         }
         navigation={
-          <AppSidebar
+          <MemoAppSidebar
             client={conn.api.client}
+            projectId={project?.id}
             showSidebar={rosters.showSidebar}
             discovery={rosters.discovery}
             activeRuns={conn.activeRuns}
             activeRunsProjection={conn.workspace.activeRuns}
+            activeRunsLoading={
+              !conn.workspace.activeRuns &&
+              !conn.projectError &&
+              !conn.viewerError &&
+              !conn.wrongWorkspace &&
+              !conn.independent &&
+              !conn.executionStopped
+            }
             attached={conn.attached}
             canceling={conn.canceling}
-            onCancel={conn.cancel}
+            onCancel={onCancelRun}
             executionStopped={conn.executionStopped}
             projectError={conn.projectError}
             viewerError={conn.viewerError}
@@ -226,45 +335,44 @@ export function App({
               !rosters.chatActivity.error &&
               !conn.wrongWorkspace
             }
+            chatActivityLoading={
+              rosters.chatActivity.loading &&
+              !rosters.chatActivity.error &&
+              !conn.wrongWorkspace &&
+              !conn.projectError &&
+              !conn.viewerError
+            }
             chatId={nav.chatId}
             onSelectChat={selectChat}
             actionCurrent={conn.ticket.current}
             historyActionsUnavailable={conn.historyActionsUnavailable}
-            onConversationsChanged={(id) => {
-              // The lists and the open conversation's head say what is
-              // recorded; nothing here is changed ahead of those reads.
-              rosters.chats.refresh();
-              if (id === nav.chatId)
-                nav.setSummaryChanges((count) => count + 1);
-            }}
+            onConversationsChanged={onConversationsChanged}
             historyRosterWorkflows={rosters.historyRoster.workflows}
             workflowError={
               !rosters.background ||
               !!rosters.workflowActivity.error ||
               conn.wrongWorkspace
             }
+            workflowLoading={
+              rosters.workflowActivity.loading &&
+              !rosters.workflowActivity.error &&
+              !conn.wrongWorkspace &&
+              !conn.projectError &&
+              !conn.viewerError
+            }
             agent={nav.agent}
-            onSelectWorkflow={(run, conversationId) => {
-              if (conversationId) selectChat(conversationId);
-              nav.setAgent({ runId: run.id, stepId: null, label: run.goal });
-              nav.closeDrawer();
-            }}
+            onSelectWorkflow={onSelectWorkflow}
             canCancelWorkflow={rosters.canCancelWorkflow}
             onCancelWorkflow={rosters.onCancelWorkflow}
-            onSelectTask={nav.selectTask}
-            onSelectScope={nav.selectScope}
+            onSelectTask={onSelectTask}
+            onSelectScope={onSelectScope}
             workspacePresent={!!conn.workspace.workspace}
             signInRequired={conn.signInRequired}
             chatAgents={rosters.chatAgents}
             workflowActivityError={rosters.workflowActivity.error}
             hasBackgroundWorkflows={!!rosters.background}
             workspaceError={conn.workspace.error}
-            onOpenChatAgent={(next) => {
-              if (conn.readSelected()) {
-                nav.setAgent(next);
-                nav.closeDrawer();
-              }
-            }}
+            onOpenChatAgent={onOpenChatAgent}
           />
         }
         content={
@@ -372,24 +480,20 @@ export function App({
                     conn.signInRequired ? undefined : previewModels
                   }
                   fallbackModel={rosters.fallbackModel}
+                  conversationCache={
+                    conn.signInRequired ? undefined : conversationCache
+                  }
+                  workbenchStream={
+                    conn.signInRequired ? undefined : conn.workspace.stream
+                  }
                   initialDraft={
                     initialDraft?.conversationId === nav.chatId
                       ? initialDraft
                       : undefined
                   }
-                  onDraftApplied={() =>
-                    nav.chatId && onDraftApplied?.(nav.chatId)
-                  }
-                  onModelChanged={() => {
-                    // Conversation model choices are scoped to ConversationContexts
-                    // and installed in-place via chooseModel's confirmed version;
-                    // never tear down the project/workspace observation on switch.
-                  }}
-                  onChanged={() => {
-                    rosters.chats.refresh();
-                    conn.actions.current.depart();
-                    conn.workspace.refresh();
-                  }}
+                  onDraftApplied={onChatDraftApplied}
+                  onModelChanged={onModelChanged}
+                  onChanged={onChatChanged}
                   reference={nav.reference}
                   onReferenceUsed={nav.clearReference}
                 />
@@ -442,7 +546,7 @@ export function App({
           />
         }
         inspector={
-          <AppInspector
+          <MemoAppInspector
             branchesTab={nav.branchesTab}
             filesTab={nav.filesTab}
             chatId={nav.chatId}
@@ -454,22 +558,7 @@ export function App({
             entryCsrf={entryCsrf}
             observed={`${conn.execution.readiness}:${conn.execution.value?.epoch ?? ""}`}
             preview={preview}
-            onReferenceFile={(path) => {
-              // A reference sends the reader back to the composer: the preview
-              // closes first, unless its unsaved edits still need a decision.
-              if (!preview.requestClose()) return;
-              if (!nav.chatId) selectChat(nav.filesConversationId);
-              const isAbs =
-                path.startsWith("/") || /^[A-Za-z]:(?:[\\/]|$)/.test(path);
-              // A reference opened from a legacy view may enter a conversation
-              // in another subdirectory. Keep that reference's original base.
-              const nextReference =
-                !nav.chatId && rosters.fileLocation && !isAbs
-                  ? `${rosters.fileLocation.cwd.replace(/[\\/]+$/, "")}${rosters.fileLocation.cwd.startsWith("/") ? "/" : "\\"}${path}`
-                  : path;
-              nav.setReference(nextReference);
-              nav.closeDrawer();
-            }}
+            onReferenceFile={onReferenceFile}
             seed={conn.seed}
             historyKey={conn.historyKey}
             taskId={nav.taskId}
@@ -506,7 +595,6 @@ export function App({
                 !!conn.execution.value &&
                 conn.execution.value.status !== "unavailable")
             }
-            latency={rosters.latency}
             onRefresh={rosters.refreshConnection}
             activity={rosters.activity}
             draftNamespace={conn.draftNamespace}

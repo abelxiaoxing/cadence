@@ -3260,7 +3260,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   );
   expect(preparing.html).not.toContain('class="composer-status"');
   // The message is already the user's own row, over a reply slot that only spins.
-  expect(chatSurface(preparing.html)).toContain(echoRows("my draft"));
+  expect(chatSurface(preparing.html)).toMatch(echoRows("my draft"));
   expect(chatSurface(preparing.html)).toMatch(lockedEmpty);
   expect(preparing.html).not.toContain("Send outcome not yet confirmed");
   expect(command).not.toHaveBeenCalled();
@@ -3296,7 +3296,9 @@ const lockedDraft =
 const lockedEmpty = /<textarea\b[^>]*(?:disabled|readOnly)[^>]*><\/textarea>/i;
 /** This tab's own message at once, over a reply slot that only spins. */
 const echoRows = (text: string) =>
-  `<article class="chat-attempt" aria-label="Message"><p class="chat-attempt-text">${text}</p></article><article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article>`;
+  new RegExp(
+    `<section class="chat-turn chat-turn-echo" aria-label="Conversation turn"><article class="msg msg-user msg-echo"><div class="msg-meta"><span class="msg-role">You</span>(?:<time class="msg-time"[^>]*>[^<]*</time>)?</div><div class="msg-body"><div class="msg-text single"><p class="chat-echo-text">${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</p></div></div></article><article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article></section>`,
+  );
 /** What nothing delivered waits as: its reason, then the way back. */
 const undeliveredRow = (text: string, status: "failed" | "unknown") =>
   `<article class="chat-attempt chat-undelivered"><p class="chat-attempt-text">${text}</p><p class="inspector-note"><span class="ep-state ${status}">${status}</span> ${status === "failed" ? "Not delivered." : ""}</p>`;
@@ -3341,7 +3343,7 @@ it.each([
     const conversation = () => chatSurface(f.draw().html);
     const sending = conversation();
     // The message stands in the transcript at once; only the reply slot spins.
-    expect(sending).toContain(echoRows("my draft"));
+    expect(sending).toMatch(echoRows("my draft"));
     expect(sending).toMatch(lockedEmpty);
     expect(controls.get("Send")?.disabled).toBe(true);
     expect(sending).not.toMatch(unknownSend);
@@ -3361,9 +3363,12 @@ it.each([
         html.match(/<article class="msg msg-user">.*?<\/article>/s)?.[0],
       ).toContain(">my draft<");
       expect(html.match(draft)?.[1]).toBe("");
-      // An unrelated record leaves this tab's own row in place.
+      // An unrelated record leaves this tab's own row in place (first as an
+      // active echo, then as an undelivered row once the HTTP outcome settles).
       if (!match)
-        expect(html).toContain('<p class="chat-attempt-text">my draft</p>');
+        expect(html).toMatch(
+          /<p class="chat-(?:echo|attempt)-text">my draft<\/p>/,
+        );
       if (match) expect(html).toContain(routineReceipt);
       expect(match ? html.replace(routineReceipt, "") : html).not.toMatch(
         /Message received|messages received/,
@@ -3432,7 +3437,7 @@ it.each(["none", "accepted", "uncertain"] as const)(
     expect(f.draw().html).toContain(">Show the latest</button>");
     // On the branch it was written on, the message already stands in the
     // transcript; the draft is only hidden behind it.
-    expect(chatSurface(f.draw().html)).toContain(echoRows("my draft"));
+    expect(chatSurface(f.draw().html)).toMatch(echoRows("my draft"));
     const beforeSwitch = f.headReads.length;
     controls.get("Show the latest")?.onClick();
     const waiting = chatSurface((await f.settle()).html);

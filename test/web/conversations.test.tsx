@@ -577,7 +577,7 @@ it("joins shared terminal reports to their project's history without consuming u
   expect(stale).toContain(
     'class="status-dot busy history-activity-mark" role="img" aria-label="Status out of date"',
   );
-  expect(stale).toContain('class="lp-count">Not read yet');
+  expect(stale).not.toContain('class="lp-count"');
   expect(
     draw([], false, []).split('<header class="lp-section-header"')[1],
   ).toContain(`title="${listed.title}"`);
@@ -798,7 +798,8 @@ it("keeps off-page, archived, unwritten and unlinked activity discoverable witho
   expect(stale).toContain("work may still be running");
   expect(stale).toContain("Conversation activity unavailable.");
   expect(stale).toContain('aria-label="Status out of date"');
-  expect(stale).toContain('class="lp-count">Not read yet');
+  expect(stale).toContain('class="lp-degraded"');
+  expect(stale).not.toContain('class="lp-count"');
   expect(stale).toContain(orphan.goal);
 });
 it("message text has a default field viewer without first expanding inspection", () => {

@@ -469,13 +469,14 @@ it("only an observed new session renders the minimal welcome without redundant h
   expect(html).not.toContain("What would you like to work on?");
   expect(w.command).not.toHaveBeenCalled();
 });
-/** This tab's own message standing in the transcript. */
-const attemptRow = (text: string) =>
-  `<article class="chat-attempt" aria-label="Message"><p class="chat-attempt-text">${text}</p></article>`;
+/** This tab's own message standing in the transcript in the aligned ChatTurnView shell. */
+const echoRows = (text: string) =>
+  new RegExp(
+    `<section class="chat-turn chat-turn-echo" aria-label="Conversation turn"><article class="msg msg-user msg-echo"><div class="msg-meta"><span class="msg-role">You</span>(?:<time class="msg-time"[^>]*>[^<]*</time>)?</div><div class="msg-body"><div class="msg-text single"><p class="chat-echo-text">${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</p></div></div></article><article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article></section>`,
+  );
 /** Over a reply slot that only spins: no tag and no visible status word. */
 const spinningRow =
   '<article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article>';
-const echoRows = (text: string) => attemptRow(text) + spinningRow;
 /** The one way back for a draft kept behind its undelivered row. */
 const imageReason =
   "Put the undelivered message back in the message box before adding images.";
@@ -613,7 +614,7 @@ it.each([
         canSend: false,
       });
       expect(html).toContain('data-entry="received"');
-      expect(html).toContain(echoRows("first draft"));
+      expect(html).toMatch(echoRows("first draft"));
       expect(html).toContain(
         '<span class="visually-hidden" role="status">Sending…</span>',
       );
@@ -682,7 +683,7 @@ it.each([
       expect(next.input.announcement).toBeUndefined();
       if (accepted) {
         // Until the service's own row is read, the message stays where it stood.
-        expect(next.html).toContain(echoRows("first draft"));
+        expect(next.html).toMatch(echoRows("first draft"));
         expectQuiet(next.html, "Message received");
       } else {
         // Nothing was delivered: the same row says so and offers the way back.
@@ -818,7 +819,7 @@ it("typing after a refused Send replaces the hidden draft: only the new text is 
   const sent = w.draw();
   expect(sent.input.draft).toBe(""); // the second Send's receipt
   expect(sent.html).toContain(undeliveredRow("first draft", "failed"));
-  expect(sent.html).toContain(echoRows("second draft"));
+  expect(sent.html).toMatch(echoRows("second draft"));
   expect(f.putBack).toBeDefined();
 });
 
@@ -1091,7 +1092,7 @@ it("a Cadence Send is as quiet as an ordinary one: the message stands at once an
   expect(cmd).toMatchObject({ kind: "cadence-send", intent: "message", text });
   const sending = w.draw();
   // Preparing and sending are routine: announced, never written.
-  expect(sending.html).toContain(echoRows(text));
+  expect(sending.html).toMatch(echoRows(text));
   expect(sending.html).toContain(
     '<span class="visually-hidden" role="status">Sending…</span>',
   );
@@ -1101,7 +1102,7 @@ it("a Cadence Send is as quiet as an ordinary one: the message stands at once an
   await new Promise<void>((resolve) => setImmediate(resolve));
   const received = w.draw();
   expectRegion(received.html, "Message received");
-  expect(received.html).toContain(echoRows(text)); // its own row is not read yet
+  expect(received.html).toMatch(echoRows(text)); // its own row is not read yet
   f.turns = [userTurn(cmd.commandId, text)];
   const read = w.draw();
   expect(read.html).not.toContain("chat-attempt");
@@ -1246,7 +1247,7 @@ it.each([
     // In flight: the design message stands at once over the reply slot that
     // only spins, while the composer still shows the unrelated draft.
     const sending = w.draw();
-    expect(sending.html).toContain(echoRows(message));
+    expect(sending.html).toMatch(echoRows(message));
     expect(sending.html).not.toContain("chat-undelivered");
     kept(sending.input, true);
     const designSend = w.command.mock.calls[1][0];
@@ -1298,7 +1299,7 @@ it.each([
     } else {
       // Accepted: the receipt consumes neither the draft nor its images; the
       // service's own row then takes over from the echo.
-      expect(settled.html).toContain(echoRows(message));
+      expect(settled.html).toMatch(echoRows(message));
       f.turns = [userTurn(designSend.commandId, message)];
       expect(w.draw().html).not.toContain("chat-attempt");
       kept(w.draw().input, false);
@@ -1507,7 +1508,7 @@ it.each(["own exit", "other head", "other revision"] as const)(
     const sent = w.draw().html;
     expectQuiet(sent, "Message received"); // HTTP first
     // The service's row is not read yet: the message stays where it stood.
-    expect(sent).toContain(echoRows("ordinary message"));
+    expect(sent).toMatch(echoRows("ordinary message"));
     f.head = outcome === "other head" ? "independent" : cmd.commandId;
     f.revision += outcome === "other revision" ? 2 : 1;
     f.cadence = false;
@@ -1577,7 +1578,7 @@ it("editing an old turn on latest retains announced progress, receipt, captured 
   const inFlight = w.draw();
   // Routine progress is announced, never written under the composer; the
   // rewritten message stands in the transcript with only a spinning slot.
-  expect(inFlight.html).toContain(echoRows("rewrite"));
+  expect(inFlight.html).toMatch(echoRows("rewrite"));
   expect(inFlight.html).toContain(
     '<span class="visually-hidden" role="status">Sending…</span>',
   );
@@ -1814,7 +1815,7 @@ it.each([
     expect(cmd).toMatchObject({ kind: "send", head: "older", text });
     const pending = w.draw().html;
     expectQuiet(pending, "");
-    expect(pending).toContain(echoRows(text));
+    expect(pending).toMatch(echoRows(text));
     expect(pending).toContain(
       '<span class="visually-hidden" role="status">Sending…</span>',
     );
@@ -1870,7 +1871,7 @@ it.each([
     expectQuiet(gap.html, "Message received");
     expect(gap.input.draft).toBe("");
     // The message it follows to latest stays in view while latest is read.
-    expect(gap.html).toContain(echoRows(text));
+    expect(gap.html).toMatch(echoRows(text));
 
     f.leaf = "latest";
     f.summary = {

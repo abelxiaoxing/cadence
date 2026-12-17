@@ -24,7 +24,14 @@ export function PageControls({
           })}
         </p>
       )}
-      {busy && <p role="status">{t("Reading…")}</p>}
+      {busy && (
+        <p
+          className={compact && hideRefresh ? "visually-hidden" : undefined}
+          role="status"
+        >
+          {t("Reading…")}
+        </p>
+      )}
       {page && "kind" in page && (
         <p role="status">
           {page.kind === "snapshot"

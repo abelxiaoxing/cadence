@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { CadenceConversation } from "../../../../../src/service/contracts/workbench.ts";
 import type { ConversationView } from "../../../client/conversation-reader";
+import type { HeightEntry } from "../../../transcript/lazy-window";
 import { useLazyWindow } from "../../../transcript/use-lazy-window";
 import { followLatest, followsLatest } from "./types";
 
@@ -28,6 +29,8 @@ export function useChatScroll({
   error,
   pending,
   echo,
+  initialScroll,
+  onSaveScroll,
 }: {
   freshNew: boolean;
   focusRequest: number;
@@ -47,11 +50,22 @@ export function useChatScroll({
   /** This tab's own message standing in the transcript: it grows into an
    * undelivered row and leaves like any row at the end. */
   echo: string;
+  initialScroll?: {
+    scrollTop: number;
+    stick: boolean;
+    measuredHeights: ReadonlyMap<string, HeightEntry>;
+  };
+  onSaveScroll?(
+    scrollTop: number,
+    stick: boolean,
+    measuredHeights: ReadonlyMap<string, HeightEntry>,
+  ): void;
 }) {
   const { turns, earlier, loadEarlier } = conversation;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const lastTop = useRef(0);
+  const lastTop = useRef(initialScroll?.scrollTop ?? 0);
+  const lastScrollHeight = useRef(0);
   const focusState = useRef({ request: focusRequest, auto: false });
 
   useEffect(() => {
@@ -63,8 +77,11 @@ export function useChatScroll({
     if (initial || requested) textarea.current?.focus({ preventScroll: true });
   }, [freshNew, focusRequest, hidden]);
 
-  const stick = useRef(true);
-  const [away, setAway] = useState(false);
+  const stick = useRef(initialScroll ? initialScroll.stick : true);
+  const [away, setAway] = useState(
+    initialScroll ? !initialScroll.stick : false,
+  );
+  const restored = useRef(false);
   // A scroll event for our own write can arrive after the row has grown
   // again (opening placeholder → loaded detail), before its resize observer.
   // Match the clamped offset, not the now obsolete distance from the end.
@@ -79,14 +96,30 @@ export function useChatScroll({
     if (stick.current && (explicit || end !== previousEnd.current)) {
       followLatest(el, true);
       followedTop.current = el.scrollTop;
+      lastTop.current = el.scrollTop;
     }
+    lastScrollHeight.current = el.scrollHeight;
     previousEnd.current = end;
   }, []);
 
+  // Restore cached scroll offset synchronously before first paint when returning
+  // to a cached conversation that was not following the bottom.
+  useLayoutEffect(() => {
+    if (restored.current || !initialScroll || initialScroll.stick) return;
+    const el = scroll.current;
+    if (!el || turns.length === 0) return;
+    restored.current = true;
+    el.scrollTop = initialScroll.scrollTop;
+    lastTop.current = el.scrollTop;
+    lastScrollHeight.current = el.scrollHeight;
+  }, [initialScroll, turns.length]);
+
   // `display: none` drops the scroll offset; restore it when the view returns.
   useLayoutEffect(() => {
-    if (!hidden && scroll.current && !stick.current)
+    if (!hidden && scroll.current && !stick.current) {
       scroll.current.scrollTop = lastTop.current;
+      lastScrollHeight.current = scroll.current.scrollHeight;
+    }
   }, [hidden]);
 
   const [jump, setJump] = useState<{ id: string } | null>(null);
@@ -175,6 +208,7 @@ export function useChatScroll({
   // the rail select the last question even as new turns arrive.
   const lazy = useLazyWindow(scroll, rows, {
     pinned: jump?.id,
+    initialHeights: initialScroll?.measuredHeights,
     onContentResize: keepEnd,
     tracking: hidden
       ? undefined
@@ -183,6 +217,19 @@ export function useChatScroll({
           onSample: (id) => setActiveTurn(stick.current ? null : id),
         },
   });
+  const saveScrollRef = useRef(onSaveScroll);
+  saveScrollRef.current = onSaveScroll;
+  const snapshotHeights = lazy.snapshotHeights;
+  useEffect(
+    () => () => {
+      saveScrollRef.current?.(
+        lastTop.current,
+        stick.current,
+        snapshotHeights(),
+      );
+    },
+    [snapshotHeights],
+  );
 
   // Pin first, then resolve the current node in the scroll frame: mounting
   // the full row can replace the placeholder under the same read id.
@@ -231,13 +278,81 @@ export function useChatScroll({
     }
   }, [hidden, centerEntry, received, summary]);
 
+  // Active upward wheel or downward touch-drag (scrolling toward older turns)
+  // immediately releases follow mode so 25fps streaming never fights the user.
+  // Combined with downward-only re-engagement hysteresis in handleScroll, a
+  // small upward scroll inside the 80px bottom zone stays unlocked.
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el || hidden || typeof el.addEventListener !== "function") return;
+    let touchY: number | null = null;
+    const release = () => {
+      if (!stick.current) return;
+      stick.current = false;
+      followedTop.current = null;
+      setAway(true);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && el.scrollTop > 0) release();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      touchY = event.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY;
+      if (
+        touchY !== null &&
+        y !== undefined &&
+        y - touchY > 8 &&
+        el.scrollTop > 0
+      ) {
+        release();
+        touchY = y;
+      }
+    };
+    const onTouchEnd = () => {
+      touchY = null;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.key === "ArrowUp" ||
+          event.key === "PageUp" ||
+          event.key === "Home") &&
+        el.scrollTop > 0
+      )
+        release();
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    el.addEventListener("keydown", onKeyDown, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("keydown", onKeyDown);
+    };
+  }, [hidden]);
+
   const scheduleSweep = lazy.scheduleSweep;
   const handleScroll = useCallback(() => {
     const el = scroll.current;
     if (el && !hidden) {
-      lastTop.current = el.scrollTop;
-      if (!stick.current || lastTop.current !== followedTop.current)
-        stick.current = followsLatest(el);
+      const top = el.scrollTop;
+      const grewOrSame = el.scrollHeight >= lastScrollHeight.current;
+      if (stick.current) {
+        if (top !== followedTop.current && grewOrSame)
+          stick.current = followsLatest(el);
+      } else if (top > lastTop.current && followsLatest(el)) {
+        // Re-engage follow only when actively scrolling down into the bottom zone.
+        stick.current = true;
+      }
+      lastTop.current = top;
+      lastScrollHeight.current = el.scrollHeight;
       followedTop.current = null;
       setAway(!stick.current);
       scheduleSweep();

@@ -92,7 +92,12 @@ export function WorkflowAgentGroup({
   );
 }
 
-type DockProps = { unavailable: boolean } & (
+type DockStatus = "loading" | "ready" | "unavailable";
+type DockProps = {
+  status: DockStatus;
+  /** Resets any manual expand/collapse preference when switching conversations or tasks. */
+  scopeKey?: string;
+} & (
   | {
       kind: "conversation";
       groups: ConversationAgents["groups"];
@@ -110,6 +115,12 @@ type DockProps = { unavailable: boolean } & (
 export function AgentDock(props: DockProps) {
   const { t, tx } = useT();
   const [opened, setOpen] = useState<boolean | null>(null);
+  const [lastScope, setLastScope] = useState(props.scopeKey);
+  if (props.scopeKey !== lastScope) {
+    setLastScope(props.scopeKey);
+    if (opened !== null) setOpen(null);
+  }
+  const unavailable = props.status === "unavailable";
   const agents =
     props.kind === "conversation"
       ? props.groups.flatMap((group) => group.steps)
@@ -127,13 +138,19 @@ export function AgentDock(props: DockProps) {
           )
       : [];
   const count = agents.length + children.length;
-  if (!count && !props.unavailable)
+  // While loading or confirmed empty with no error, stay collapsed/hidden so
+  // switching conversations never pops up a transient bottom drawer.
+  if (props.status === "loading" || (!count && !unavailable))
     return props.kind === "task" ? null : (
       <section className="agent-dock collapsed" />
     );
-  const open = opened ?? (count > 0 || props.unavailable);
+  // Real unavailability with no listed agents stays compactly collapsed until
+  // clicked, rather than auto-expanding over the sidebar; listed agents stay open.
+  const open = opened ?? count > 0;
   return (
-    <section className={`agent-dock${open ? "" : " collapsed"}`}>
+    <section
+      className={`agent-dock${open ? "" : " collapsed"}${unavailable ? " unavailable" : ""}`}
+    >
       <button
         type="button"
         className="agent-dock-heading"
@@ -146,7 +163,7 @@ export function AgentDock(props: DockProps) {
       </button>
       {open && (
         <div className="agent-dock-body">
-          {props.unavailable ? (
+          {unavailable ? (
             <p className="panel-hint">{t("Subagent roster unavailable")}</p>
           ) : (
             count === 0 && (

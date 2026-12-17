@@ -1,4 +1,5 @@
 /** Right inspector tabs and active panel switcher (Files, Tree, History details). */
+import { memo } from "react";
 import { FiFolder, FiLayers } from "react-icons/fi";
 import type { ConversationLocation } from "../../../src/service/contracts/models.ts";
 import type { BrowserClient } from "../client/browser";
@@ -148,3 +149,5 @@ export function AppInspector({
     </p>
   );
 }
+
+export const MemoAppInspector = memo(AppInspector);

@@ -18,7 +18,13 @@ import type {
 } from "../../../src/service/contracts/workbench.ts";
 import { STEP_READ } from "../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../src/service-client.ts";
+import type { ConversationLiveFrame } from "../../../src/service-wire.ts";
 import { MESSAGE_PART_UNITS } from "../../../src/worker-public.ts";
+import {
+  type CachedConversationEntry,
+  type CachedTurnData,
+  toCachedTurns,
+} from "./conversation-cache";
 import { messageDigest } from "./conversation-send";
 import { readImage } from "./images";
 import { onPageVisible, pageHidden } from "./visibility";
@@ -48,6 +54,10 @@ export interface ReadAttachment {
 export interface ConversationView {
   /** Attachment at the start of the last complete sync; null for history only. */
   observation: ReadAttachment | null;
+  /** True while displaying an in-memory cached snapshot before this reader's
+   * first authoritative server head sync settles. Display-only: never grants
+   * headObserved, canSend, actionsReady or approval authority. */
+  cached?: boolean;
   /** Undefined until the first observation; null for a conversation not started. */
   summary: ChatSummary | null | undefined;
   /** The branch shown, by its last entry; a message sent now continues it. */
@@ -104,8 +114,31 @@ export function reconcileSteps(
 
 export const INITIAL_TURNS = 2;
 export const EARLIER_TURNS = 3;
+export const CHAT_INITIAL_TURNS = 6;
+export const CHAT_EARLIER_TURNS = 6;
 export const LIVE_MS = 1000;
 export const IDLE_MS = 10000;
+export const STREAM_RECONCILE_MS = 30000;
+
+export interface ConversationReaderOptions {
+  initialTurns?: number;
+  earlierTurns?: number;
+  /** Pure cached display snapshot hydrated with this reader's own closures. */
+  initial?: CachedConversationEntry;
+  /** Invoked after each authoritative server sync (never for cached snapshots). */
+  onSynced?(snapshot: {
+    leaf: string | null;
+    pinned: string | null;
+    summary: ChatSummary | null;
+    branches: number;
+    runs: string[];
+    count: number;
+    first: number | null;
+    turns: CachedTurnData[];
+    context?: ChatContext;
+    cache?: ChatCache;
+  }): void;
+}
 // Reads in flight per conversation: a large turn or output never floods the
 // owner or a gateway's request bound.
 const READS = 4;
@@ -136,7 +169,11 @@ export class ConversationReader {
     NonNullable<TurnSource["image"]>
   >();
   private error = "";
+  private cached = false;
   private loadingEarlier = false;
+  private readonly initialTurns: number;
+  private readonly earlierTurns: number;
+  private readonly onSynced?: ConversationReaderOptions["onSynced"];
   private inFlight?: AbortController;
   private attachment: ReadAttachment | null = null;
   private observation: ReadAttachment | null = null;
@@ -144,6 +181,8 @@ export class ConversationReader {
   private closed = false;
   private active = false;
   private paused = false;
+  private streamConnected = false;
+  private publishRaf: number | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly stopVisible: () => void;
   private selection = new AbortController();
@@ -155,7 +194,12 @@ export class ConversationReader {
     private readonly client: Pick<ServiceClient, "workbenchRead">,
     private readonly id: string,
     private readonly notify: () => void,
+    options?: ConversationReaderOptions,
   ) {
+    this.initialTurns = options?.initialTurns ?? INITIAL_TURNS;
+    this.earlierTurns = options?.earlierTurns ?? EARLIER_TURNS;
+    this.onSynced = options?.onSynced;
+    if (options?.initial) this.hydrate(options.initial);
     this.snapshot = this.compose();
     this.snapshotMeta = this.viewMeta(this.snapshot);
     this.stopVisible = onPageVisible(() => {
@@ -163,6 +207,37 @@ export class ConversationReader {
       this.paused = false;
       void this.tick();
     });
+  }
+  /** Hydrate pure cached data using THIS reader instance's own detail/image
+   * closures (never borrowing an aborted reader's closures) and mark `cached`. */
+  private hydrate(entry: CachedConversationEntry): void {
+    this.summary = entry.summary;
+    this.leaf = entry.leaf;
+    this.pinned = entry.pinned ? entry.leaf : null;
+    this.branches = entry.branches;
+    this.runs = entry.runs;
+    this.count = entry.count;
+    this.first = entry.first;
+    this.context = entry.context;
+    this.cache = entry.cache;
+    this.observation = null;
+    this.cached = true;
+    this.turns.clear();
+    for (const data of entry.turns) {
+      this.turns.set(data.ordinal, {
+        ordinal: data.ordinal,
+        renderId: data.renderId ?? data.header.id,
+        header: data.header,
+        steps: data.steps,
+        detail: this.detail(
+          entry.leaf,
+          data.header.id,
+          data.steps,
+          this.selection.signal,
+        ),
+        image: this.imageReader(entry.leaf, this.selection.signal),
+      });
+    }
   }
   view(): ConversationView {
     return this.snapshot;
@@ -191,7 +266,102 @@ export class ConversationReader {
     this.closed = true;
     this.stopVisible();
     this.retireSync();
+    const cancelRaf = (
+      globalThis as { cancelAnimationFrame?: (id: number) => void }
+    ).cancelAnimationFrame;
+    if (this.publishRaf !== null && typeof cancelRaf === "function") {
+      cancelRaf(this.publishRaf);
+      this.publishRaf = null;
+    }
     this.selection.abort();
+  }
+  /** Toggle WS event-driven acceleration: backs off timer polling to 30s while
+   * connected, and resumes immediate live polling if the stream drops. */
+  setStreamConnected(connected: boolean): void {
+    if (this.closed || this.streamConnected === connected) return;
+    this.streamConnected = connected;
+    if (!this.active || this.inFlight) return;
+    if (!connected && this.isLive()) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      void this.tick();
+    } else if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => void this.tick(), this.pollDelay());
+    }
+  }
+  /** Apply an owner-pushed bounded tail-step snapshot (already secondary-redacted
+   * and clipped to STEP_TEXT_BYTES). Any structural mismatch falls back to
+   * authoritative HTTP sync(). Notifications coalesce via requestAnimationFrame. */
+  applyLive(frame: ConversationLiveFrame): void {
+    if (this.closed || !this.active || frame.conversationId !== this.id) return;
+    if (this.pinned !== null && this.pinned !== frame.leaf) return;
+    const existing = this.turns.get(frame.ordinal);
+    if (
+      !existing ||
+      existing.header.id !== frame.header.id ||
+      (this.leaf !== null && frame.leaf !== null && this.leaf !== frame.leaf) ||
+      frame.start > existing.steps.length
+    ) {
+      this.refresh();
+      return;
+    }
+    const merged = [...existing.steps.slice(0, frame.start), ...frame.steps];
+    let nextSteps: ChatStep[];
+    try {
+      nextSteps = reconcileSteps(existing.steps, merged);
+    } catch {
+      this.refresh();
+      return;
+    }
+    const unchanged =
+      JSON.stringify(existing.header) === JSON.stringify(frame.header) &&
+      existing.steps.length === nextSteps.length &&
+      nextSteps.every((step, i) => step === existing.steps[i]);
+    if (unchanged) return;
+    this.turns.set(frame.ordinal, {
+      ...existing,
+      renderId:
+        nextSteps.find((step) => step.role === "user")?.renderId ??
+        existing.renderId,
+      header: frame.header,
+      steps: nextSteps,
+      detail: this.detail(
+        this.leaf,
+        frame.header.id,
+        nextSteps,
+        this.selection.signal,
+      ),
+    });
+    if (this.summary && this.summary.status !== frame.header.status)
+      this.summary = { ...this.summary, status: frame.header.status };
+    this.schedulePublish();
+  }
+  private schedulePublish(): void {
+    const raf = (
+      globalThis as { requestAnimationFrame?: (cb: () => void) => number }
+    ).requestAnimationFrame;
+    if (typeof raf !== "function") {
+      this.publish();
+      return;
+    }
+    if (this.publishRaf !== null) return;
+    this.publishRaf = raf(() => {
+      this.publishRaf = null;
+      if (!this.closed) this.publish();
+    });
+  }
+  private isLive(): boolean {
+    return (
+      this.error === "stale" ||
+      unsettled(this.summary?.status) ||
+      [...this.turns.values()].some((turn) => unsettled(turn.header.status))
+    );
+  }
+  private pollDelay(): number {
+    if (this.error === "stale") return LIVE_MS;
+    if (this.streamConnected) return STREAM_RECONCILE_MS;
+    return this.isLive() ? LIVE_MS : IDLE_MS;
   }
   /** Observe now, e.g. after a send. Readonly; it never replays a command. */
   refresh = (): void => {
@@ -212,6 +382,7 @@ export class ConversationReader {
     this.selection.abort();
     this.selection = new AbortController();
     this.observation = null;
+    this.cached = false;
     this.pinned = leaf;
     this.summary = undefined;
     this.context = undefined;
@@ -231,7 +402,7 @@ export class ConversationReader {
   }
   loadEarlier = (): void => {
     if (this.closed || this.loadingEarlier || !this.first) return;
-    this.first = Math.max(0, this.first - EARLIER_TURNS);
+    this.first = Math.max(0, this.first - this.earlierTurns);
     this.loadingEarlier = true;
     this.publish();
     void this.tick();
@@ -253,6 +424,7 @@ export class ConversationReader {
   };
   private viewMeta(view: ConversationView): string {
     return JSON.stringify([
+      view.cached ?? false,
       view.summary === undefined ? "u" : view.summary,
       view.leaf,
       view.pinned,
@@ -301,6 +473,7 @@ export class ConversationReader {
     turns.reverse();
     return {
       observation: this.observation,
+      ...(this.cached ? { cached: true } : {}),
       summary: this.summary,
       leaf: this.leaf,
       pinned: this.pinned !== null,
@@ -348,13 +521,8 @@ export class ConversationReader {
       return;
     }
     if (!this.active) return;
-    const live =
-      this.error === "stale" ||
-      unsettled(this.summary?.status) ||
-      [...this.turns.values()].some((turn) => unsettled(turn.header.status));
     if (pageHidden()) this.paused = true;
-    else
-      this.timer = setTimeout(() => void this.tick(), live ? LIVE_MS : IDLE_MS);
+    else this.timer = setTimeout(() => void this.tick(), this.pollDelay());
   }
   private async sync(
     signal: AbortSignal,
@@ -376,7 +544,7 @@ export class ConversationReader {
     // beside the previous live body, nor can half of a paged turn leak out.
     const reset = !head.continues || head.turns < this.count;
     const grown = head.leaf !== this.leaf ? this.count - 1 : this.count;
-    const newest = Math.max(0, head.turns - INITIAL_TURNS);
+    const newest = Math.max(0, head.turns - this.initialTurns);
     const first = Math.min(
       (reset ? null : this.first) ?? this.opening ?? newest,
       newest,
@@ -432,12 +600,28 @@ export class ConversationReader {
     this.cache = head.cache;
     this.summary = head.summary;
     this.observation = attachment;
+    this.cached = false;
     this.error = "";
     this.count = head.turns;
     // A load-earlier request made during this read still wins.
     this.first = Math.min(first, this.first ?? first);
     this.opening = null;
     for (const turn of loaded) this.turns.set(turn.ordinal, turn);
+    if (this.onSynced && this.summary !== undefined) {
+      const composed = this.compose();
+      this.onSynced({
+        leaf: this.leaf,
+        pinned: this.pinned,
+        summary: this.summary,
+        branches: this.branches,
+        runs: this.runs,
+        count: this.count,
+        first: this.first,
+        turns: toCachedTurns(composed.turns),
+        ...(this.context ? { context: this.context } : {}),
+        ...(this.cache ? { cache: this.cache } : {}),
+      });
+    }
   }
   private async readAttempt(item: ChatAttempt, signal: AbortSignal) {
     if (!item.textRef) return item.text;

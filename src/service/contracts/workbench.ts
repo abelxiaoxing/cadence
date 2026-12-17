@@ -1686,7 +1686,7 @@ export function decodeChatItem(v: unknown): ChatItem {
     error: bool(i.error),
   };
 }
-function decodeChatStep(v: unknown): ChatStep {
+export function decodeChatStep(v: unknown): ChatStep {
   const o = closed(v, [
     ...presentationKeys(v),
     "id",
@@ -1738,7 +1738,7 @@ function decodeChatStep(v: unknown): ChatStep {
   }
   return step;
 }
-function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
+export function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
   const o = closed(v, [
     ...(Object.hasOwn(v ?? {}, "activity") ? ["activity"] : []),
     ...(Object.hasOwn(v ?? {}, "request") ? ["request"] : []),

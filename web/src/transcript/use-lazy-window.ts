@@ -31,6 +31,8 @@ interface LazyWindowOptions {
   /** Mount a jump target at its real height before scrolling to it. */
   pinned?: string | null;
   tailBudget?: number;
+  /** Previously measured HeightEntry map from ConversationViewCache. */
+  initialHeights?: ReadonlyMap<string, HeightEntry>;
   onContentResize?(): void;
   /** Sample the row at a viewport offset in the same pass, falling back to
    * the first row. */
@@ -44,14 +46,21 @@ export function useLazyWindow(
   {
     pinned = null,
     tailBudget = 1800,
+    initialHeights,
     onContentResize,
     tracking,
   }: LazyWindowOptions = {},
 ) {
   const observerRef = useRef<ResizeObserver | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
-  const heightsRef = useRef(new Map<string, number>()),
-    heightMetaRef = useRef(new Map<string, HeightEntry>());
+  const heightsRef = useRef(
+      new Map<string, number>(
+        initialHeights
+          ? [...initialHeights.entries()].map(([id, entry]) => [id, entry.h])
+          : [],
+      ),
+    ),
+    heightMetaRef = useRef(new Map<string, HeightEntry>(initialHeights ?? []));
   const elsRef = useRef(new Map<string, HTMLDivElement>()),
     callbacksRef = useRef(
       new Map<string, (el: HTMLDivElement | null) => void>(),
@@ -195,6 +204,10 @@ export function useLazyWindow(
     return (id: string, version: number, estimate: number) =>
       getPlaceholderHeight(id, version, heightMetaRef.current, estimate);
   }, [revision]);
+  const snapshotHeights = useCallback(
+    (): ReadonlyMap<string, HeightEntry> => new Map(heightMetaRef.current),
+    [],
+  );
   return {
     hidden,
     scheduleSweep,
@@ -202,6 +215,7 @@ export function useLazyWindow(
     register,
     getElement,
     placeholder,
+    snapshotHeights,
   };
 }
 

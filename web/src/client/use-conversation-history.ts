@@ -6,6 +6,7 @@ import type {
   WorkbenchResult,
 } from "../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../src/service-client.ts";
+import type { WorkbenchStreamClient } from "./observer";
 import { useWorkbench } from "./use-workbench";
 
 type Page = Extract<WorkbenchResult, { kind: "conversations" }>;
@@ -52,14 +53,33 @@ export function useConversationHistory(
   client: Pick<ServiceClient, "workbenchRead">,
   enabled: boolean,
   archived = false,
+  stream?: WorkbenchStreamClient,
 ) {
+  const interval = archived
+    ? 0
+    : stream?.connected
+      ? stream.sessionWatchActive
+        ? 30000
+        : 4000
+      : 2000;
   const first = useWorkbench(
     client,
     enabled
       ? { kind: "conversations", ...(archived ? { archived } : {}) }
       : null,
-    archived ? 0 : 2000,
+    interval,
   );
+  const firstNudge = first.nudge;
+  useEffect(() => {
+    if (!enabled || archived || !stream) return;
+    return stream.onEvent((event) => {
+      if (
+        event.kind === "workbench-dirty" &&
+        event.topics.includes("conversations")
+      )
+        firstNudge();
+    });
+  }, [enabled, archived, stream, firstNudge]);
   const head: Page | undefined =
     first.value?.kind === "conversations" ? first.value : undefined;
   // A title change is not a new paging boundary, even when every object in
@@ -212,13 +232,30 @@ export function useConversationHistory(
     }
     return rows;
   }, [head, older]);
-  return {
-    entries,
-    error: first.error ?? olderError,
-    loading: enabled && !head && !first.error,
-    loadingMore: walk !== null,
-    hasMore: !!(older.at(-1)?.page ?? head)?.next,
-    loadMore,
-    refresh,
-  };
+  const error = first.error ?? olderError;
+  const loading = enabled && !head && !first.error;
+  const loadingMore = walk !== null;
+  const hasMore = !!(older.at(-1)?.page ?? head)?.next;
+  return useMemo(
+    () => ({
+      entries,
+      error,
+      loading,
+      loadingMore,
+      hasMore,
+      loadMore,
+      refresh,
+      nudge: firstNudge,
+    }),
+    [
+      entries,
+      error,
+      loading,
+      loadingMore,
+      hasMore,
+      loadMore,
+      refresh,
+      firstNudge,
+    ],
+  );
 }

@@ -37,6 +37,7 @@ export function useWorkbench(
   const next = useRef(0);
   const refreshRun = useRef<() => void>(undefined);
   const retire = useRef<() => void>(undefined);
+  const nudgeRun = useRef<() => void>(undefined);
   const [state, setState] = useState<{
     scope: typeof scope;
     revision: number;
@@ -82,21 +83,36 @@ export function useWorkbench(
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let paused = false;
+    let inFlight = false;
+    let queued = false;
     const stop = () => {
       abort.abort();
       paused = false;
+      queued = false;
       clearTimeout(timer);
     };
     retire.current = stop;
     const unsubscribe = access?.subscribe(stop);
     allocation?.addEventListener("abort", stop);
     const load = async () => {
-      const reply = await client
-        .workbenchRead(decodeWorkbenchRead(JSON.parse(key)), abort.signal)
-        .catch(() => ({
-          kind: "error" as const,
-          error: publicError("unavailable"),
-        }));
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      clearTimeout(timer);
+      timer = undefined;
+      let reply: Awaited<ReturnType<typeof client.workbenchRead>>;
+      try {
+        reply = await client
+          .workbenchRead(decodeWorkbenchRead(JSON.parse(key)), abort.signal)
+          .catch(() => ({
+            kind: "error" as const,
+            error: publicError("unavailable"),
+          }));
+      } finally {
+        inFlight = false;
+      }
       if (
         abort.signal.aborted ||
         latest.current !== scope ||
@@ -142,6 +158,11 @@ export function useWorkbench(
           error: reply.error.code,
         };
       });
+      if (queued && !abort.signal.aborted) {
+        queued = false;
+        void load();
+        return;
+      }
       const delay = polling
         ? cadence.current
         : access && reply.kind === "error"
@@ -152,6 +173,15 @@ export function useWorkbench(
         else timer = setTimeout(() => void load(), delay);
       }
     };
+    nudgeRun.current = () => {
+      if (abort.signal.aborted || latest.current !== scope) return;
+      if (pageHidden()) {
+        paused = true;
+        return;
+      }
+      paused = false;
+      void load();
+    };
     const unsubscribeVisible = onPageVisible(() => {
       if (!paused || abort.signal.aborted) return;
       paused = false;
@@ -159,6 +189,7 @@ export function useWorkbench(
     });
     void load();
     return () => {
+      nudgeRun.current = undefined;
       unsubscribeVisible();
       allocation?.removeEventListener("abort", stop);
       unsubscribe?.();
@@ -171,6 +202,13 @@ export function useWorkbench(
     retire.current?.();
     setRevision(++next.current);
   }, [scope, access]);
+  /** Quiet event-driven refresh: re-reads immediately without bumping revision
+   * or flashing `loading: true`. */
+  const nudge = useCallback(() => {
+    if (latest.current !== scope || access?.signal.aborted) return;
+    if (refreshRun.current) return refreshRun.current();
+    nudgeRun.current?.();
+  }, [scope, access]);
   const sameAttachment =
     !access?.signal.aborted && !allocation?.aborted && state?.scope === scope;
   return {
@@ -178,6 +216,7 @@ export function useWorkbench(
     // Retained display data is not a settled initial/explicit observation.
     loading: key !== "null" && (!sameAttachment || state.revision !== revision),
     refresh,
+    nudge,
   };
 }
 export function cadenceInput(

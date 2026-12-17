@@ -560,6 +560,7 @@ export class Workflows {
         this.merge.leaveTurn(live);
       if (live.delivery) this.store.settleBackup(live);
       this.store.active.delete(live.run.id);
+      this.store.notifyChanged(live);
       // What landed is kept only for runs that are still working.
       if (live.run.delivery)
         this.merge.retainLandings(this.merge.lane(live.run.delivery));

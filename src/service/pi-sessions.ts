@@ -1486,33 +1486,46 @@ export function itemParts(item: ChatItem): ChatItem[] {
     args: args[i] ?? "",
   }));
 }
+/** Project one already-redacted ChatItem into its bounded wire ChatStep using
+ * the exact same preview ceiling, version hash, and part count as listTurn. */
+export function projectChatStep(item: ChatItem): {
+  item: ChatItem;
+  step: ChatStep;
+  parts: ChatItem[];
+} {
+  const stamped: ChatItem = {
+    ...item,
+    renderId: item.renderId ?? `pi:${item.id}`,
+    version: createHash("sha256")
+      .update(JSON.stringify([item.text, item.args, item.images ?? []]))
+      .digest("hex"),
+  };
+  const parts = itemParts(stamped);
+  const listed = chatStep(
+    stamped.role === "tool" && stamped.args.length > TARGET_ARGS
+      ? { ...stamped, args: "" }
+      : stamped,
+    0,
+  );
+  const more =
+    listed.clipped ||
+    ((stamped.role === "tool" || stamped.role === "thinking") &&
+      !!(stamped.args || stamped.text));
+  return {
+    item: stamped,
+    step: { ...listed, parts: more ? parts.length : 0 },
+    parts,
+  };
+}
 /** A built turn's listed steps and detail parts. `live` items may still change. */
 export function listTurn(turn: Omit<BuiltTurn, "steps" | "parts">): BuiltTurn {
-  turn = {
+  const projected = turn.items.map(projectChatStep);
+  return {
     ...turn,
-    items: turn.items.map((item) => ({
-      ...item,
-      renderId: item.renderId ?? `pi:${item.id}`,
-      version: createHash("sha256")
-        .update(JSON.stringify([item.text, item.args, item.images ?? []]))
-        .digest("hex"),
-    })),
+    items: projected.map((p) => p.item),
+    steps: projected.map((p) => p.step),
+    parts: projected.map((p) => p.parts),
   };
-  const parts = turn.items.map(itemParts);
-  const steps = turn.items.map((item, index) => {
-    const listed = chatStep(
-      item.role === "tool" && item.args.length > TARGET_ARGS
-        ? { ...item, args: "" }
-        : item,
-      0,
-    );
-    const more =
-      listed.clipped ||
-      ((item.role === "tool" || item.role === "thinking") &&
-        !!(item.args || item.text));
-    return { ...listed, parts: more ? parts[index].length : 0 };
-  });
-  return { ...turn, steps, parts };
 }
 
 interface Listed extends Read {

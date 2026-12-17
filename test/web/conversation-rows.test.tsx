@@ -165,12 +165,14 @@ it("a history row offers rename and archive by name, and shows them disabled wit
   const stopped = row({ chat: listed, unavailable: reason });
   expect(stopped.match(/class="session-action" disabled=""/g)).toHaveLength(2);
   expect(stopped.match(new RegExp(`title="${reason}"`, "g"))).toHaveLength(2);
-  // A request in flight locks the row's actions and says what it is doing.
+  // A request in flight locks the row's actions and shows an inline spinner without shifting rows.
   const renaming = row({ chat: listed, row: { pending: "rename" } });
+  expect(renaming).toContain('class="conversation-row has-actions pending"');
   expect(renaming.match(/class="session-action" disabled=""/g)).toHaveLength(2);
   expect(renaming).toContain(
-    '<p class="session-note" role="status">Renaming…</p>',
+    '<span class="session-pending-mark" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Renaming…</span></span>',
   );
+  expect(renaming).not.toContain("session-note");
   // An unknown outcome stays with the row and promises no retry.
   const unknown = row({
     chat: listed,
@@ -269,6 +271,7 @@ it("the archived view lists what was read, and a failed read is never an empty l
     hasMore: false,
     loadMore: () => {},
     refresh: () => {},
+    nudge: () => {},
     ...over,
   });
   const view = (over: Partial<List>, unavailable = "") =>
@@ -331,6 +334,7 @@ it("the archived view appends its older pages on request, one read at a time, an
     hasMore: false,
     loadMore,
     refresh: () => {},
+    nudge: () => {},
   };
   const props = (over: Partial<List>) => ({
     list: { ...base, ...over },

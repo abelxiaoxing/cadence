@@ -148,23 +148,24 @@ export const ChatTurnView = memo(function ChatTurnView({
   const [focusedHead, setFocusedHead] = useState<string>();
   const replyBody = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState<ReadonlySet<string>>(() => new Set());
-  // Watch only individually displayed rows while not following. When a new
-  // result would group them, keep their exact flat layout until they leave
-  // the viewport. This is not an explicit disclosure or a detail read.
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const observedRef = useRef<Set<Element>>(new Set());
+  const visibleRef = useRef<Set<string>>(new Set());
+  // Keep one persistent IntersectionObserver while reading so streaming updates
+  // only observe/unobserve changed step nodes instead of recreating the observer.
   useLayoutEffect(() => {
-    // Settlement can regroup earlier rows without changing the steps.
-    void turn.header.status;
-    void turn.steps;
-    void kept;
-    void expandedSteps;
     const body = replyBody.current;
     if (!reading || !body || typeof IntersectionObserver === "undefined") {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      observedRef.current.clear();
+      visibleRef.current.clear();
       setInView((previous) => (previous.size ? new Set() : previous));
       return;
     }
-    const visible = new Set<string>();
     const observer = new IntersectionObserver(
       (changes) => {
+        const visible = visibleRef.current;
         for (const change of changes) {
           const key = (change.target as HTMLElement).dataset.readingStep;
           if (key !== undefined) {
@@ -181,9 +182,52 @@ export const ChatTurnView = memo(function ChatTurnView({
       },
       { root: body.closest(".chat-messages") },
     );
-    for (const row of body.querySelectorAll("[data-reading-step]"))
-      observer.observe(row);
-    return () => observer.disconnect();
+    observerRef.current = observer;
+    return () => {
+      observer.disconnect();
+      if (observerRef.current === observer) observerRef.current = null;
+      observedRef.current.clear();
+      visibleRef.current.clear();
+    };
+  }, [reading]);
+  useLayoutEffect(() => {
+    // Settlement can regroup earlier rows without changing the steps.
+    void turn.header.status;
+    void turn.steps;
+    void kept;
+    void expandedSteps;
+    const body = replyBody.current;
+    const observer = observerRef.current;
+    if (!reading || !body || !observer) return;
+    const nextNodes = new Set<Element>(
+      body.querySelectorAll("[data-reading-step]"),
+    );
+    const currentNodes = observedRef.current;
+    let removedVisible = false;
+    for (const node of currentNodes) {
+      if (!nextNodes.has(node)) {
+        observer.unobserve(node);
+        currentNodes.delete(node);
+        const key = (node as HTMLElement).dataset.readingStep;
+        if (key !== undefined && visibleRef.current.delete(key))
+          removedVisible = true;
+      }
+    }
+    for (const node of nextNodes) {
+      if (!currentNodes.has(node)) {
+        currentNodes.add(node);
+        observer.observe(node);
+      }
+    }
+    if (removedVisible) {
+      const visible = visibleRef.current;
+      setInView((previous) =>
+        previous.size === visible.size &&
+        [...visible].every((key) => previous.has(key))
+          ? previous
+          : new Set(visible),
+      );
+    }
   }, [reading, turn.header.status, turn.steps, kept, expandedSteps]);
   function renderPart({ step, index, key }: IndexedStep, grouped = false) {
     if (step.role === "tool" || step.role === "thinking") {

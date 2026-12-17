@@ -173,3 +173,45 @@
 .history-workflows {
   margin: 0;
 }
+/* Compact 4-in-1 sidebar degradation disclosure: stays a single quiet line
+ * unless expanded, keeping conversations visible while preserving full facts. */
+.lp-degraded {
+  margin: 2px 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--amber) 24%, var(--border-soft));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--amber) 6%, transparent);
+}
+.lp-degraded > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  color: var(--amber-text);
+  font-size: var(--workspace-meta-size);
+  line-height: 1.4;
+  cursor: pointer;
+  list-style: none;
+}
+.lp-degraded > summary::-webkit-details-marker {
+  display: none;
+}
+.lp-degraded > summary > .status-dot {
+  margin: 0;
+}
+.lp-degraded-chevron {
+  margin-inline-start: auto;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--workspace-meta-fg);
+}
+.lp-degraded[open] > summary > .lp-degraded-chevron {
+  transform: rotate(90deg);
+}
+.lp-degraded-body {
+  border-top: 1px solid color-mix(in srgb, var(--amber) 18%, var(--border-soft));
+  padding: 2px 0 4px;
+}
+.lp-degraded-body > .panel-hint {
+  padding: 4px 10px;
+}

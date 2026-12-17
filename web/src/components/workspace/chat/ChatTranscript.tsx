@@ -68,6 +68,7 @@ interface TranscriptRowsProps {
 export interface ChatTranscriptProps {
   t: Translator["t"];
   tx: Translator["tx"];
+  locale?: string;
   observed: boolean;
   available: boolean;
   activitySelected: boolean;
@@ -82,7 +83,7 @@ export interface ChatTranscriptProps {
   /** This tab's own Send on the branch shown: its message stands here at
    * once, with only a spinning reply slot, until the reader shows that
    * message's own row. */
-  echo: Pick<SendEcho, "commandId" | "text"> | null;
+  echo: Pick<SendEcho, "commandId" | "text" | "at"> | null;
   /** Earlier Sends of this tab on this branch that delivered nothing; each
    * waits here until its text is put back. */
   unsent: readonly UndeliveredEcho[];
@@ -273,6 +274,7 @@ export function useTranscriptRows({
 export function ChatTranscript({
   t,
   tx,
+  locale = "en",
   observed,
   available,
   activitySelected,
@@ -372,18 +374,53 @@ export function ChatTranscript({
             })}
           </Fragment>
         ))}
-        {/* The message at once; no tag says it is still on its way. */}
-        {echo && echo.text !== "" && (
-          <article className="chat-attempt" aria-label={t("Message")}>
-            <p className="chat-attempt-text">{echo.text}</p>
-          </article>
-        )}
-        {echo && (
-          <article className="msg msg-assistant">
-            <div className="msg-body">
-              <WorkingRow label={t("Working…")} />
-            </div>
-          </article>
+        {/* The message at once in the same ChatTurnView shell so handoff to the
+            observed turn has zero vertical/chrome shift; empty echoes (e.g.
+            Design submission) render only the spinning reply slot. */}
+        {echo && echo.text !== "" ? (
+          <section
+            className="chat-turn chat-turn-echo"
+            aria-label={t("Conversation turn")}
+          >
+            <article className="msg msg-user msg-echo">
+              <div className="msg-meta">
+                <span className="msg-role">{t("You")}</span>
+                {echo.at !== undefined && echo.at > 0 && (
+                  <time
+                    className="msg-time"
+                    dateTime={new Date(echo.at).toISOString()}
+                  >
+                    {new Date(echo.at).toLocaleTimeString(
+                      locale === "zh" ? "zh-CN" : "en-GB",
+                      {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        hour12: false,
+                      },
+                    )}
+                  </time>
+                )}
+              </div>
+              <div className="msg-body">
+                <div className="msg-text single">
+                  <p className="chat-echo-text">{echo.text}</p>
+                </div>
+              </div>
+            </article>
+            <article className="msg msg-assistant">
+              <div className="msg-body">
+                <WorkingRow label={t("Working…")} />
+              </div>
+            </article>
+          </section>
+        ) : (
+          echo && (
+            <article className="msg msg-assistant">
+              <div className="msg-body">
+                <WorkingRow label={t("Working…")} />
+              </div>
+            </article>
+          )
         )}
         {attempt && (
           <article className="chat-attempt" aria-label={t("Message")}>

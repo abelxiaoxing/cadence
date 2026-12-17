@@ -263,32 +263,56 @@ export function useFilePreview({
     [client],
   );
 
-  return {
-    /** The open file's path inside the folder; null while closed. */
-    path,
-    file,
-    loading,
-    error,
-    dirty,
-    /** Another file requested while the open one has unsaved edits. */
-    pendingPath,
-    /** A close or reference requested while the open file has unsaved edits. */
-    pendingClose,
-    /** Counts preview saves; the file list reads again when it changes. */
-    saved,
-    rawUrl,
-    handleDirtyChange,
-    openFilePreview,
-    confirmPendingSwitch,
-    cancelPendingSwitch,
-    requestClose,
-    closePreview,
-    /** Reads the open file again unless it has unsaved edits. */
-    refresh,
-    /** True while a file at or under `base` has unsaved edits. */
-    isDirtyUnder,
-    remapPath: remapOpenPath,
-    dropPath,
-    savePreviewText,
-  };
+  return useMemo(
+    () => ({
+      /** The open file's path inside the folder; null while closed. */
+      path,
+      file,
+      loading,
+      error,
+      dirty,
+      /** Another file requested while the open one has unsaved edits. */
+      pendingPath,
+      /** A close or reference requested while the open file has unsaved edits. */
+      pendingClose,
+      /** Counts preview saves; the file list reads again when it changes. */
+      saved,
+      rawUrl,
+      handleDirtyChange,
+      openFilePreview,
+      confirmPendingSwitch,
+      cancelPendingSwitch,
+      requestClose,
+      closePreview,
+      /** Reads the open file again unless it has unsaved edits. */
+      refresh,
+      /** True while a file at or under `base` has unsaved edits. */
+      isDirtyUnder,
+      remapPath: remapOpenPath,
+      dropPath,
+      savePreviewText,
+    }),
+    [
+      path,
+      file,
+      loading,
+      error,
+      dirty,
+      pendingPath,
+      pendingClose,
+      saved,
+      rawUrl,
+      handleDirtyChange,
+      openFilePreview,
+      confirmPendingSwitch,
+      cancelPendingSwitch,
+      requestClose,
+      closePreview,
+      refresh,
+      isDirtyUnder,
+      remapOpenPath,
+      dropPath,
+      savePreviewText,
+    ],
+  );
 }

@@ -814,6 +814,7 @@ it("the sidebar history offers no paging buttons: a failed read keeps its statem
     hasMore: false,
     loadMore: no,
     refresh: no,
+    nudge: no,
   };
   const draw = (chats: typeof base) =>
     renderToStaticMarkup(sidebar(new ServiceClient(transport()), chats));

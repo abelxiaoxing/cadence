@@ -64,6 +64,7 @@ import {
   designFileBinding,
   INDEXED_COMMANDS,
   inputNotDelivered,
+  type LiveStreamBase,
   NOT_DELIVERED,
   onPublicationBranch,
   type PublicationPin,
@@ -78,6 +79,10 @@ import type { AcceptedWorkResult, ServiceOwner } from "./owner.ts";
 import { replyStatus, type SessionEntry, summaryTitle } from "./pi-sessions.ts";
 import { type FileSnapshot, hash } from "./private-files.ts";
 import { toolText } from "./turn-capture.ts";
+import {
+  LARGE_LIVE_TEXT_BYTES,
+  type WorkbenchStreamHub,
+} from "./workbench-stream.ts";
 
 const META_BYTES = 64 * 1024;
 
@@ -119,6 +124,8 @@ interface Options {
   secrets(): readonly string[];
   /** Where the sessions live; defaults to Pi's own resolution. */
   sessionDir?: string;
+  /** Optional owner WS event hub for live streaming and dirty invalidation. */
+  stream?: WorkbenchStreamHub;
 }
 
 export { conversationContextLine };
@@ -269,6 +276,8 @@ export interface LiveTurn {
   ready: boolean;
   /** The reply takes no further message: it has ended or never had a worker. */
   ended: boolean;
+  /** Cached persisted turn prefix for zero-disk-scan 25Hz WS tail projection. */
+  streamBase?: LiveStreamBase;
 }
 
 /** What a browser turn's worker streams that Pi has not written yet: the
@@ -301,6 +310,13 @@ export class LiveCapture {
   ) {}
   get omitted(): ChatTurn["omitted"] {
     return this.unkept[this.unkept.length - 1];
+  }
+  /** Approximate size of the currently streaming detail body for adaptive coalescing. */
+  get latestDetailBytes(): number {
+    let max = 0;
+    for (const detail of this.details.values())
+      if (detail.text.length > max) max = detail.text.length;
+    return max;
   }
   omittedFor(index: number): ChatTurn["omitted"] {
     return (
@@ -968,6 +984,10 @@ export class Conversations {
         this.records.path(input.commandId, "state.json"),
         live.state,
       );
+      this.o.stream?.emitDirty(
+        ["conversations", "conversation-active", "conversation"],
+        input.conversationId,
+      );
       this.write(
         this.records.indexPath(input.conversationId),
         {
@@ -1114,6 +1134,7 @@ export class Conversations {
     // Durably accepted: only now may the worker learn of it.
     live.inputs.push(input);
     this.inputs.set(input.commandId, input);
+    this.o.stream?.emitDirty(["conversation"], request.conversationId);
     this.dispatch(live);
     return { kind: "accepted", commandId: request.commandId };
   }
@@ -1504,10 +1525,68 @@ export class Conversations {
               capture.accept(frame);
               // The worker listens from its ready frame and takes nothing
               // after its final one.
-              if (frame.event.kind === "ready") {
+              const kind = frame.event.kind;
+              if (kind === "ready") {
                 live.ready = true;
                 this.dispatch(live);
-              } else if (frame.event.kind === "final") live.ended = true;
+              } else if (kind === "final") live.ended = true;
+              const stream = this.o.stream;
+              if (!stream || !stream.hasWatchersFor(accepted.session)) return;
+              if (kind === "final" || kind === "worker-failure") {
+                stream.clearLive(accepted.session);
+                stream.emitDirty(
+                  ["conversation", "conversation-active"],
+                  accepted.session,
+                );
+                return;
+              }
+              const structural =
+                !live.streamBase ||
+                kind === "ready" ||
+                kind === "message-start" ||
+                kind === "message-end" ||
+                kind === "tool-end" ||
+                kind === "submission-end";
+              if (structural) {
+                let nextBase: LiveStreamBase | null = null;
+                try {
+                  nextBase = this.records.prepareLiveBase(live);
+                } catch {
+                  stream.emitDirty(["conversation"], accepted.session);
+                  return;
+                }
+                const prevBase = live.streamBase;
+                live.streamBase = nextBase ?? undefined;
+                if (
+                  !nextBase ||
+                  (prevBase &&
+                    (prevBase.leaf !== nextBase.leaf ||
+                      prevBase.ordinal !== nextBase.ordinal))
+                ) {
+                  // Leaf or ordinal moved (e.g. steer written to JSONL):
+                  // force authoritative HTTP sync rather than splicing across turns.
+                  stream.clearLive(accepted.session);
+                  stream.emitDirty(["conversation"], accepted.session);
+                  return;
+                }
+                const base = nextBase;
+                stream.scheduleLive(
+                  accepted.session,
+                  () => this.records.projectLiveTail(live, base, credentials),
+                  { immediate: true },
+                );
+                return;
+              }
+              const base = live.streamBase;
+              if (!base) return;
+              const large =
+                kind === "detail-chunk" &&
+                capture.latestDetailBytes > LARGE_LIVE_TEXT_BYTES;
+              stream.scheduleLive(
+                accepted.session,
+                () => this.records.projectLiveTail(live, base, credentials),
+                { large },
+              );
             },
           },
         ),
@@ -1625,6 +1704,17 @@ export class Conversations {
       if (uncertain) this.o.owner.quarantine();
       for (const input of live.inputs) this.inputs.delete(input.commandId);
       this.active.delete(commandId);
+      this.o.stream?.clearLive(accepted.session);
+      this.o.stream?.emitDirty(
+        [
+          "conversations",
+          "conversation-active",
+          "conversation",
+          "context",
+          "cadence",
+        ],
+        accepted.session,
+      );
     }
     return { status: uncertain ? "uncertain" : "settled" };
   }

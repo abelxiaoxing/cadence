@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import type { Api, AuthResult, Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { networkKeys } from "../sdk-network.ts";
@@ -337,6 +338,34 @@ export class OwnerModelContext {
       throw new ContractError("oversize");
     return [...new Set(literals)];
   }
+  #redactionCache: {
+    key: string;
+    literals: readonly string[];
+  } | null = null;
+  /** File-stat fingerprint for auth.json + models.json so 25Hz live streaming
+   * skips redundant disk reads/JSON parses when config files are unchanged,
+   * while still detecting on-disk credential changes immediately. */
+  #redactionFingerprint(source: "installed" | "text"): string {
+    const statOf = (path: string) => {
+      try {
+        const s = lstatSync(path);
+        return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+      } catch {
+        return "missing";
+      }
+    };
+    const src = this.#source;
+    return [
+      source,
+      src ? statOf(src.directory) : "",
+      src ? statOf(src.authPath) : "",
+      src ? statOf(src.modelsPath) : "",
+      this.#previousLiterals.length,
+      this.#options.network?.literals.length ?? 0,
+      this.#snapshot?.auth.stamp ?? "",
+      this.#snapshot?.models?.stamp ?? "",
+    ].join("|");
+  }
   /** Owner-only readonly literals for current text before any model is selected.
    * Also needed while originals settle after Stop/quarantine. Retain source and
    * lease checks, but do not require admission to still be open. */
@@ -346,6 +375,8 @@ export class OwnerModelContext {
     this.#options.owner.lease.assert();
     if (!this.#source || !this.#snapshot)
       throw new ContractError("unavailable");
+    const fp = this.#redactionFingerprint(source);
+    if (this.#redactionCache?.key === fp) return this.#redactionCache.literals;
     // Project with the installed model configuration, not the file the user
     // might be editing. Auth is independent (including live OAuth renewal).
     const current =
@@ -358,9 +389,12 @@ export class OwnerModelContext {
     );
     // Untrusted file/session/worker text can contain credentials from disk even
     // before a picker installs them. This is redaction only, not SDK discovery.
-    return current && !sameModels(current, this.#snapshot)
-      ? snapshotLiterals(current, this.#launch, installed)
-      : installed;
+    const literals =
+      current && !sameModels(current, this.#snapshot)
+        ? snapshotLiterals(current, this.#launch, installed)
+        : installed;
+    this.#redactionCache = { key: fp, literals };
+    return literals;
   }
   get loading(): boolean {
     return this.#loading;

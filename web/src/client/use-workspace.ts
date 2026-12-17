@@ -6,6 +6,7 @@ import type { BrowserClient } from "./browser";
 import {
   type ObservationAccess,
   type ViewerState,
+  type WorkbenchStreamClient,
   WorkspaceObserver,
 } from "./observer";
 
@@ -45,10 +46,25 @@ export function useWorkspace(
       setSeen({ selection, value }),
     );
   }, [selection]);
-  return {
-    ...(seen?.selection === selection && !access.signal.aborted
+  const currentState =
+    seen?.selection === selection && !access.signal.aborted
       ? seen.value
-      : closed),
+      : closed;
+  const streamConnected = !!currentState.streamConnected;
+  const sessionWatchActive = !!currentState.sessionWatchActive;
+  const stream = useMemo<WorkbenchStreamClient>(
+    () => ({
+      connected: streamConnected,
+      sessionWatchActive,
+      onEvent: (listener) => observer.onWorkbenchEvent(listener),
+      watch: (conversationId, leaf) =>
+        observer.watchConversation(conversationId, leaf),
+    }),
+    [observer, streamConnected, sessionWatchActive],
+  );
+  return {
+    ...currentState,
+    stream,
     refresh: () => observer.refresh(),
     whenReady: (epoch: string, signal: AbortSignal, expectedVersion?: number) =>
       observer.whenReady(epoch, signal, expectedVersion),

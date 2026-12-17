@@ -1,0 +1,372 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ChatStep,
+  ChatSummary,
+  ChatTurnHeader,
+  WorkbenchRead,
+  WorkbenchResult,
+} from "../../src/service/contracts/workbench.ts";
+import { publicError, type Reply } from "../../src/service-contract.ts";
+import {
+  ConversationViewCache,
+  toCachedTurns,
+} from "../../web/src/client/conversation-cache";
+import {
+  ConversationReader,
+  LIVE_MS,
+  STREAM_RECONCILE_MS,
+} from "../../web/src/client/conversation-reader";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const summary = (
+  id: string,
+  status: ChatSummary["status"] = "completed",
+): ChatSummary => ({
+  id,
+  title: `Chat ${id}`,
+  status,
+  leaf: null,
+  updatedAt: 1000,
+  origin: "webui",
+});
+
+const header = (
+  id: string,
+  status: ChatSummary["status"] = "completed",
+  steps = 2,
+  stable = steps,
+): ChatTurnHeader => ({
+  id,
+  status,
+  notice: "",
+  omitted: { thinking: false, media: false, other: false },
+  steps,
+  stable,
+  entry: status === "completed" ? `entry:${id}` : null,
+  parent: null,
+  at: 1000,
+});
+
+const step = (
+  id: string,
+  role: ChatStep["role"],
+  text: string,
+  state?: ChatStep["state"],
+): ChatStep => ({
+  id,
+  renderId: `pi:${id}`,
+  role,
+  text,
+  clipped: false,
+  name: role === "tool" ? "read" : "",
+  target: role === "tool" ? "README.md" : "",
+  error: false,
+  parts: role === "tool" ? 1 : 0,
+  ...(state ? { state } : {}),
+});
+
+describe("ConversationViewCache", () => {
+  it("enforces bounded LRU entry count and byte ceiling, and clears synchronously", () => {
+    const cache = new ConversationViewCache(2, 4096);
+    const make = (id: string, body = "ok") => ({
+      summary: summary(id),
+      leaf: `leaf:${id}`,
+      pinned: false,
+      branches: 1,
+      runs: [],
+      count: 1,
+      first: 0,
+      turns: [
+        {
+          ordinal: 0,
+          renderId: `t:${id}`,
+          header: header(`t:${id}`),
+          steps: [step("u", "user", "hi"), step("a", "assistant", body)],
+        },
+      ],
+      scrollTop: 120,
+      stick: false,
+      measuredHeights: new Map([["t:" + id, { h: 240, len: 10 }]]),
+    });
+    cache.put("a", null, make("a"));
+    cache.put("b", null, make("b"));
+    // Touch "a" so "b" becomes LRU.
+    expect(cache.get("a", null)?.scrollTop).toBe(120);
+    cache.put("c", null, make("c"));
+    expect(cache.size).toBe(2);
+    expect(cache.get("b", null)).toBeUndefined();
+    expect(cache.get("a", null)).toBeDefined();
+    expect(cache.get("c", null)).toBeDefined();
+
+    // Update scroll preserves full HeightEntry metadata.
+    const nextHeights = new Map([["t:c", { h: 480, len: 42 }]]);
+    cache.updateScroll("c", null, 333, false, nextHeights);
+    expect(cache.get("c", null)?.scrollTop).toBe(333);
+    expect(cache.get("c", null)?.measuredHeights.get("t:c")).toEqual({
+      h: 480,
+      len: 42,
+    });
+
+    // Oversized entries are never admitted; clear purges immediately.
+    cache.put("huge", null, make("huge", "x".repeat(5000)));
+    expect(cache.get("huge", null)).toBeUndefined();
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.get("a", null)).toBeUndefined();
+  });
+
+  it("rebinds detail/image closures on hydrated readers and keeps cached=true until authoritative sync", async () => {
+    const detailReads: string[] = [];
+    let releaseHead: ((value: Reply<WorkbenchResult>) => void) | undefined;
+    const chatId = "conv-cache-1";
+    const turnId = "turn-1";
+    const s = summary(chatId);
+    const h = header(turnId, "completed", 2, 2);
+    const steps = [step("u1", "user", "hello"), step("t1", "tool", "")];
+
+    const client = {
+      async workbenchRead(
+        request: WorkbenchRead,
+      ): Promise<Reply<WorkbenchResult>> {
+        if (request.kind === "conversation") {
+          return await new Promise<Reply<WorkbenchResult>>((resolve) => {
+            releaseHead = resolve;
+          });
+        }
+        if (request.kind === "conversation-turn") {
+          return {
+            kind: "ok",
+            value: {
+              kind: "conversation-turn",
+              conversationId: chatId,
+              leaf: "leaf-1",
+              ordinal: 0,
+              start: 0,
+              turn: h,
+              steps,
+            },
+          };
+        }
+        if (request.kind === "conversation-step") {
+          detailReads.push(`${request.turnId}:${request.step}:${request.part}`);
+          return {
+            kind: "ok",
+            value: {
+              kind: "conversation-step",
+              conversationId: chatId,
+              leaf: "leaf-1",
+              turnId: request.turnId,
+              step: request.step,
+              part: request.part,
+              item: {
+                id: "t1",
+                renderId: "pi:t1",
+                role: "tool",
+                text: "full output",
+                args: '{"path":"README.md"}',
+                name: "read",
+                error: false,
+              },
+            },
+          };
+        }
+        return { kind: "error", error: publicError("invalid") };
+      },
+    };
+
+    // First reader loads and closes (aborting its own selection signal).
+    const first = new ConversationReader(client, chatId, () => {});
+    first.setActive(true, { epoch: "ep-1", attachmentVersion: 1 });
+    releaseHead?.({
+      kind: "ok",
+      value: {
+        kind: "conversation",
+        summary: s,
+        leaf: "leaf-1",
+        branches: 1,
+        runs: [],
+        attempt: null,
+        pending: [],
+        undelivered: [],
+        commands: [],
+        turns: 1,
+        continues: false,
+      },
+    });
+    await vi.waitFor(() => expect(first.view().turns).toHaveLength(1));
+    const cache = new ConversationViewCache();
+    cache.put(chatId, null, {
+      summary: s,
+      leaf: "leaf-1",
+      pinned: false,
+      branches: 1,
+      runs: [],
+      count: 1,
+      first: 0,
+      turns: toCachedTurns(first.view().turns),
+      scrollTop: 0,
+      stick: true,
+      measuredHeights: new Map(),
+    });
+    first.close();
+
+    // Old reader's closure is now aborted.
+    await expect(
+      first.view().turns[0].detail(1, 1, new AbortController().signal),
+    ).rejects.toThrow("stale");
+
+    // Second reader hydrates from cache: cached=true, observation=null,
+    // and its rebound detail() closure succeeds even before head sync returns!
+    const cachedEntry = cache.get(chatId, null);
+    const second = new ConversationReader(client, chatId, () => {}, {
+      initial: cachedEntry,
+    });
+    expect(second.view().cached).toBe(true);
+    expect(second.view().observation).toBeNull();
+    expect(second.view().turns).toHaveLength(1);
+
+    const detail = await second
+      .view()
+      .turns[0].detail(1, 1, new AbortController().signal);
+    expect(detail).toEqual({
+      text: "full output",
+      args: '{"path":"README.md"}',
+    });
+    expect(detailReads).toEqual([`${turnId}:1:0`]);
+
+    // Authoritative head sync clears cached=false and attaches observation.
+    const attachment = { epoch: "ep-1", attachmentVersion: 2 };
+    second.setActive(true, attachment);
+    releaseHead?.({
+      kind: "ok",
+      value: {
+        kind: "conversation",
+        summary: s,
+        leaf: "leaf-1",
+        branches: 1,
+        runs: [],
+        attempt: null,
+        pending: [],
+        undelivered: [],
+        commands: [],
+        turns: 1,
+        continues: true,
+      },
+    });
+    await vi.waitFor(() => expect(second.view().cached).toBeUndefined());
+    expect(second.view().observation).toBe(attachment);
+    second.close();
+  });
+});
+
+describe("ConversationReader live stream acceleration", () => {
+  it("applies bounded tail-step snapshots in place, preserves prefix step identity, backs off polling, and falls back on leaf mismatch", async () => {
+    vi.useFakeTimers();
+    const chatId = "conv-live-1";
+    const turnId = "turn-live-1";
+    let headCalls = 0;
+    const client = {
+      async workbenchRead(
+        request: WorkbenchRead,
+      ): Promise<Reply<WorkbenchResult>> {
+        if (request.kind === "conversation") {
+          headCalls++;
+          return {
+            kind: "ok",
+            value: {
+              kind: "conversation",
+              summary: summary(chatId, "running"),
+              leaf: "leaf-a",
+              branches: 1,
+              runs: [],
+              attempt: null,
+              pending: [],
+              undelivered: [],
+              commands: [],
+              turns: 1,
+              continues: true,
+            },
+          };
+        }
+        if (request.kind === "conversation-turn") {
+          return {
+            kind: "ok",
+            value: {
+              kind: "conversation-turn",
+              conversationId: chatId,
+              leaf: "leaf-a",
+              ordinal: 0,
+              start: 0,
+              turn: header(turnId, "running", 2, 1),
+              steps: [
+                step("u1", "user", "stream me"),
+                step("a1", "assistant", "hel", "streaming"),
+              ],
+            },
+          };
+        }
+        return { kind: "error", error: publicError("invalid") };
+      },
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    const reader = new ConversationReader(client, chatId, () => {});
+    reader.setStreamConnected(true);
+    reader.setActive(true, { epoch: "ep-1", attachmentVersion: 1 });
+    await flush();
+    expect(reader.view().turns).toHaveLength(1);
+    expect(headCalls).toBe(1);
+
+    // While WS stream is connected, 1s live polling is backed off to 30s.
+    await vi.advanceTimersByTimeAsync(LIVE_MS * 3);
+    expect(headCalls).toBe(1);
+
+    const originalUserStep = reader.view().turns[0].steps[0];
+    reader.applyLive({
+      kind: "conversation-live",
+      epoch: "ep-1",
+      conversationId: chatId,
+      commandId: "cmd-1",
+      leaf: "leaf-a",
+      ordinal: 0,
+      start: 1,
+      header: header(turnId, "running", 2, 1),
+      steps: [step("a1", "assistant", "hello world", "streaming")],
+    });
+    expect(reader.view().turns[0].steps[0]).toBe(originalUserStep);
+    expect(reader.view().turns[0].steps[1].text).toBe("hello world");
+    expect(headCalls).toBe(1);
+
+    // Leaf or ordinal jump (e.g. steer written to JSONL) triggers authoritative sync.
+    reader.applyLive({
+      kind: "conversation-live",
+      epoch: "ep-1",
+      conversationId: chatId,
+      commandId: "cmd-1",
+      leaf: "leaf-b",
+      ordinal: 1,
+      start: 0,
+      header: header("turn-live-2", "running", 1, 0),
+      steps: [step("u2", "user", "steer")],
+    });
+    await flush();
+    expect(headCalls).toBe(2);
+
+    // Safety reconcile still fires at STREAM_RECONCILE_MS.
+    await vi.advanceTimersByTimeAsync(STREAM_RECONCILE_MS);
+    await flush();
+    expect(headCalls).toBe(3);
+
+    // Disconnecting stream while live resumes 1s polling immediately.
+    reader.setStreamConnected(false);
+    await flush();
+    expect(headCalls).toBe(4);
+    reader.close();
+  });
+});

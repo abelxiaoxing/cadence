@@ -1,8 +1,7 @@
 /** Conversation/workflow activity rosters, directory selection, diagnostics, and mobile header state. */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import type { ModelSelector } from "../../../src/service-contract.ts";
-import { useLatency } from "../client/latency";
 import { useConversationHistory } from "../client/use-conversation-history";
 import { useWorkbench } from "../client/use-workbench";
 import type { ActivityListProps } from "../components/workspace/ActivityList";
@@ -64,7 +63,14 @@ export function useAppRosters({
     observedDiscovery,
     !nav.detached && !signInRequired && !wrongWorkspace,
   );
-  const chats = useConversationHistory(api.client, conversationAvailable);
+  const stream = workspace.stream;
+  const streamConnected = !!stream?.connected;
+  const chats = useConversationHistory(
+    api.client,
+    conversationAvailable,
+    false,
+    stream,
+  );
   const observingRoster =
     workspace.attached &&
     workspace.workspace &&
@@ -73,7 +79,7 @@ export function useAppRosters({
   const chatActivity = useWorkbench(
     api.client,
     observingRoster ? { kind: "conversation-active" } : null,
-    1000,
+    streamConnected ? 30000 : 1000,
     access,
     workspace.attachmentVersion,
     workspace.allocationSignal,
@@ -89,11 +95,65 @@ export function useAppRosters({
     observeExecution && workspace.attached && !nav.detached && !signInRequired
       ? { kind: "workflow-active" }
       : null,
-    2000,
+    streamConnected ? 30000 : 2000,
     access,
     workspace.attachmentVersion,
     workspace.allocationSignal,
   );
+  const chatActivityNudge = chatActivity.nudge;
+  const workflowActivityNudge = workflowActivity.nudge;
+  useEffect(() => {
+    if (
+      !stream ||
+      (!observingRoster && !(observeExecution && workspace.attached))
+    )
+      return;
+    return stream.onEvent((event) => {
+      if (event.kind !== "workbench-dirty") return;
+      if (observingRoster && event.topics.includes("conversation-active"))
+        chatActivityNudge();
+      if (
+        observeExecution &&
+        workspace.attached &&
+        event.topics.includes("workflow-active")
+      )
+        workflowActivityNudge();
+    });
+  }, [
+    stream,
+    observingRoster,
+    observeExecution,
+    workspace.attached,
+    chatActivityNudge,
+    workflowActivityNudge,
+  ]);
+  // When gateway discovery observes terminal Pi activity changes for this
+  // project, nudge the conversation list even if sessionDir fs.watch is absent.
+  const projectPath = project?.path;
+  const terminalSignature = useMemo(() => {
+    if (!projectPath || !observedDiscovery?.value) return "";
+    const local = observedDiscovery.value.projects.find(
+      (p) => p.path === projectPath,
+    );
+    if (!local) return "";
+    return local.activities
+      .filter((a) => a.source === "terminal")
+      .map((a) => `${a.instance}:${a.id}:${a.sessionId ?? ""}:${a.phase}`)
+      .sort()
+      .join("|");
+  }, [projectPath, observedDiscovery?.value]);
+  const prevTerminalSig = useRef<string | null>(null);
+  const chatsNudge = chats.nudge;
+  useEffect(() => {
+    if (prevTerminalSig.current === null) {
+      prevTerminalSig.current = terminalSignature;
+      return;
+    }
+    if (prevTerminalSig.current !== terminalSignature) {
+      prevTerminalSig.current = terminalSignature;
+      if (conversationAvailable) chatsNudge();
+    }
+  }, [terminalSignature, conversationAvailable, chatsNudge]);
   const background =
     workflowActivity.value?.kind === "workflow-active"
       ? workflowActivity.value
@@ -163,13 +223,15 @@ export function useAppRosters({
     lastModel.current = null;
   if (activity?.model && conversationAvailable)
     lastModel.current = { scope: modelScope, model: activity.model };
-  const latency = useLatency();
 
+  const fallbackFileLocation = useMemo(
+    () =>
+      initialCwd ? { id: nav.filesConversationId, cwd: initialCwd } : undefined,
+    [nav.filesConversationId, initialCwd],
+  );
   const fileLocation = nav.chatId
     ? nav.currentChatLocation
-    : initialCwd
-      ? { id: nav.filesConversationId, cwd: initialCwd }
-      : undefined;
+    : fallbackFileLocation;
   const workingFolder =
     nav.currentChatLocation?.cwd ??
     initialCwd ??
@@ -181,18 +243,31 @@ export function useAppRosters({
   // Same-allocation poll errors do not revoke an otherwise valid safety
   // viewer. Rows carried across allocations, however, are not its roster.
   const carriedRuns = !background ? historyRoster.workflows?.runs : undefined;
-  const canCancelWorkflow: CanCancelWorkflow = (run) =>
-    allocated(run.epoch) &&
-    workflowLive(run) &&
-    !carriedRuns?.some((last) => last.id === run.id);
+  const carriedKey = carriedRuns?.map((last) => last.id).join("\0") ?? "";
+  const carriedIds = useMemo(
+    () => (carriedKey ? new Set(carriedKey.split("\0")) : null),
+    [carriedKey],
+  );
+  const canCancelWorkflow = useCallback<CanCancelWorkflow>(
+    (run) =>
+      allocated(run.epoch) &&
+      workflowLive(run) &&
+      !(carriedIds?.has(run.id) ?? false),
+    [allocated, carriedIds],
+  );
 
-  const onCancelWorkflow = async (run: Parameters<CanCancelWorkflow>[0]) => {
-    // The banner holds the last request's refusal: an accepted
-    // request clears it, nothing else does.
-    if (!canCancelWorkflow(run)) return;
-    nav.setError(await cancelWorkflow(api.client, run, canCancelWorkflow));
-    workflowActivity.refresh();
-  };
+  const workflowRefresh = workflowActivity.refresh;
+  const setNavError = nav.setError;
+  const onCancelWorkflow = useCallback(
+    async (run: Parameters<CanCancelWorkflow>[0]) => {
+      // The banner holds the last request's refusal: an accepted
+      // request clears it, nothing else does.
+      if (!canCancelWorkflow(run)) return;
+      setNavError(await cancelWorkflow(api.client, run, canCancelWorkflow));
+      workflowRefresh();
+    },
+    [api.client, canCancelWorkflow, setNavError, workflowRefresh],
+  );
 
   const [agentReport, setAgentReport] = useState<{
     key: string;
@@ -224,18 +299,47 @@ export function useAppRosters({
       ? report.diagnostics
       : undefined;
 
-  const refreshConnection = () => {
-    if (!readSelected() || entryRevoked) return;
-    actions.current.depart();
-    chatIssues?.retry();
-    if (workflowActivity.error) workflowActivity.refresh();
-    if (chatActivity.error) chatActivity.refresh();
-    if (projects.error) projects.refresh();
-    entryObservation?.refresh();
-    retained.refresh();
-    if (observeExecution) workspace.refresh();
-    execution.refresh();
+  const refreshStateRef = useRef({
+    readSelected,
+    entryRevoked,
+    actions,
+    chatIssues,
+    workflowActivity,
+    chatActivity,
+    projects,
+    entryObservation,
+    retained,
+    observeExecution,
+    workspace,
+    execution,
+  });
+  refreshStateRef.current = {
+    readSelected,
+    entryRevoked,
+    actions,
+    chatIssues,
+    workflowActivity,
+    chatActivity,
+    projects,
+    entryObservation,
+    retained,
+    observeExecution,
+    workspace,
+    execution,
   };
+  const refreshConnection = useCallback(() => {
+    const s = refreshStateRef.current;
+    if (!s.readSelected() || s.entryRevoked) return;
+    s.actions.current.depart();
+    s.chatIssues?.retry();
+    if (s.workflowActivity.error) s.workflowActivity.refresh();
+    if (s.chatActivity.error) s.chatActivity.refresh();
+    if (s.projects.error) s.projects.refresh();
+    s.entryObservation?.refresh();
+    s.retained.refresh();
+    if (s.observeExecution) s.workspace.refresh();
+    s.execution.refresh();
+  }, []);
 
   const listedChatTitle = nav.chatId
     ? chats.entries?.find((entry) => entry.id === nav.chatId)?.title
@@ -276,7 +380,6 @@ export function useAppRosters({
     initialCwd,
     activity,
     fallbackModel: lastModel.current?.model ?? null,
-    latency,
     fileLocation,
     workingFolder,
     canCancelWorkflow,

@@ -34,6 +34,7 @@ import type { Caller } from "./ports.ts";
 import { hash } from "./private-files.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
+import { WorkbenchStreamHub } from "./workbench-stream.ts";
 import { changeRole, roleSettings } from "./workflows/role-models.ts";
 import { Workflows } from "./workflows.ts";
 
@@ -45,6 +46,7 @@ export class Workbench implements WorkbenchPort {
   readonly files: WorkbenchFiles;
   readonly workflows: Workflows;
   readonly cadence: ConversationWorkflow;
+  readonly stream: WorkbenchStreamHub;
   private readonly projectRoot: string;
   private readonly opening = new Map<
     string,
@@ -69,12 +71,18 @@ export class Workbench implements WorkbenchPort {
     },
   ) {
     const { gate, ...common } = o;
-    this.conversations = new Conversations(common);
+    this.stream = new WorkbenchStreamHub(
+      () => o.owner.lease.registration.epoch,
+      () => this.conversations.records.sessions.directory,
+    );
+    this.conversations = new Conversations({ ...common, stream: this.stream });
     this.contexts = this.conversations.contexts;
     this.workflows = new Workflows({
       ...common,
       gate,
       contexts: this.contexts,
+      onWorkflowChanged: (conversationId) =>
+        this.stream.emitDirty(["workflow-active", "cadence"], conversationId),
     });
     this.files = new WorkbenchFiles(
       o.coordination.store.root,
@@ -105,6 +113,7 @@ export class Workbench implements WorkbenchPort {
     return [...this.conversations.activity(), ...this.workflows.activity()];
   }
   closeReads(): void {
+    this.stream.close();
     this.images.clear();
     this.texts.clear();
     this.workflows.closeHistory();
@@ -432,16 +441,19 @@ export class Workbench implements WorkbenchPort {
         throw new ContractError("stale");
       return this.images.upload(request, caller);
     }
-    if (request.kind === "conversation-model")
+    if (request.kind === "conversation-model") {
+      const choice = this.contexts.choose(
+        request.location,
+        request.expected,
+        request.choice,
+      );
+      this.stream?.emitDirty(["context"], request.location.id);
       return {
         kind: request.kind,
         commandId: request.commandId,
-        choice: this.contexts.choose(
-          request.location,
-          request.expected,
-          request.choice,
-        ),
+        choice,
       };
+    }
     if (request.kind === "restore-model") {
       if (request.epoch !== this.o.owner.lease.registration.epoch)
         throw new ContractError("stale");
@@ -451,6 +463,7 @@ export class Workbench implements WorkbenchPort {
           request.expected,
           request.choice,
         );
+        this.stream?.emitDirty(["context"], request.location.id);
         return { kind: "accepted", commandId: request.commandId };
       }
       const before = this.o.choice.snapshot();
@@ -465,61 +478,112 @@ export class Workbench implements WorkbenchPort {
         if (!choice) throw new ContractError("unavailable");
         this.o.choice.choose({ expected: before.version, choice });
       }
+      this.stream?.emitDirty(["context"]);
       return { kind: "accepted", commandId: request.commandId };
     }
     if (
       request.kind === "send" ||
       request.kind === "cadence-send" ||
       request.kind === "cadence-exit"
-    )
-      return this.send(request, caller);
-    if (request.kind === "cadence-design-edit")
-      return this.cadence.editDesign(request, caller);
-    if (request.kind === "cadence-revalidate")
-      return this.cadence.revalidate(request, caller);
+    ) {
+      const result = this.send(request, caller);
+      this.stream?.emitDirty(
+        ["conversations", "conversation-active", "conversation", "cadence"],
+        request.conversationId,
+      );
+      return result;
+    }
+    if (request.kind === "cadence-design-edit") {
+      const result = this.cadence.editDesign(request, caller);
+      this.stream?.emitDirty(["cadence"], request.conversationId);
+      return result;
+    }
+    if (request.kind === "cadence-revalidate") {
+      const result = this.cadence.revalidate(request, caller);
+      this.stream?.emitDirty(["cadence"], request.conversationId);
+      return result;
+    }
     if (
       request.kind === "cadence-prepare" ||
       request.kind === "cadence-approve"
-    )
-      return this.cadence.approval(request, caller);
+    ) {
+      const result = this.cadence.approval(request, caller);
+      this.stream?.emitDirty(
+        ["cadence", "workflow-active"],
+        request.conversationId,
+      );
+      return result;
+    }
     if (
       request.kind === "workflow-role-change" ||
       request.kind === "workflow-role-save"
     ) {
       changeRole(this.workflows.store, request, caller);
+      this.stream?.emitDirty(["workflow-active"]);
       return { kind: "accepted", commandId: request.commandId };
     }
     if (request.kind === "workflow-cancel") {
       if (!caller) throw new ContractError("forbidden");
-      return this.workflows.command(request.commandId, request.epoch, {
+      const result = this.workflows.command(request.commandId, request.epoch, {
         action: "cancel",
         runId: request.runId,
       });
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
     }
-    if (request.kind === "workflow")
+    if (request.kind === "workflow") {
       // The native route reports a provably effect-free refusal as such.
-      return this.workflows.command(
+      const result = this.workflows.command(
         request.commandId,
         request.epoch,
         request.request,
         { definite: true },
       );
+      this.stream?.emitDirty(["workflow-active", "cadence"]);
+      return result;
+    }
     if (request.kind === "conversation-input")
       return this.input(request, caller);
-    if (request.kind === "conversation-input-cancel")
-      return this.withdraw(request);
+    if (request.kind === "conversation-input-cancel") {
+      const result = this.withdraw(request);
+      if (result instanceof Promise)
+        return result.then((settled) => {
+          this.stream?.emitDirty(["conversation"], request.conversationId);
+          return settled;
+        });
+      this.stream?.emitDirty(["conversation"], request.conversationId);
+      return result;
+    }
     if (request.kind === "interrupt") {
       this.conversations.interrupt(
         request.conversationId,
         request.turnId,
         request.epoch,
       );
+      this.stream?.emitDirty(
+        ["conversation", "conversation-active"],
+        request.conversationId,
+      );
       return { kind: "accepted", commandId: request.commandId };
     }
     if (request.kind === "conversation-rename")
-      return this.conversations.rename(request);
-    if (request.kind === "conversation-archive")
-      return this.conversations.archive(request);
+      return Promise.resolve(this.conversations.rename(request)).then(
+        (result) => {
+          this.stream?.emitDirty(
+            ["conversations", "conversation"],
+            request.conversationId,
+          );
+          return result;
+        },
+      );
+    if (request.kind === "conversation-archive") {
+      const result = this.conversations.archive(request);
+      this.stream?.emitDirty(
+        ["conversations", "conversation"],
+        request.conversationId,
+      );
+      return result;
+    }
     this.o.owner.lease.assert();
     if (!this.o.projectsEnabled) throw new ContractError("unsupported-context");
     if (this.o.owner.state !== "idle") throw new ContractError("quarantine");

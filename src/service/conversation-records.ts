@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
+import type { ConversationLiveFrame } from "../service-wire.ts";
 import { MESSAGE_BYTES, messagePart, messageText } from "../worker-public.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import {
@@ -24,6 +25,7 @@ import {
   type ChatAttempt,
   type ChatContext,
   type ChatCursor,
+  type ChatItem,
   type ChatPending,
   type ChatStatus,
   type ChatSummary,
@@ -54,6 +56,7 @@ import {
   listTurn,
   type ParsedSession,
   type PiSessions,
+  projectChatStep,
   type SessionEntry,
   sessionImage,
   summaryTitle,
@@ -112,6 +115,17 @@ function settledSteps<T extends BuiltTurn>(turn: T): T {
       ),
     }),
   };
+}
+export interface LiveStreamBase {
+  leaf: string | null;
+  ordinal: number;
+  id: string;
+  parent: string | null;
+  at: number;
+  items: ChatItem[];
+  earlier: ChatItem[];
+  captureMessages: string[];
+  omitted: { thinking: boolean; media: boolean; other: boolean };
 }
 /** Cheap no-follow identity of a retained file ("absent" when missing). It
  * selects cached projections only; every miss re-reads through PrivateFiles. */
@@ -1527,6 +1541,149 @@ export class ConversationRecords {
       },
       start,
       steps: turn.steps.slice(start, end),
+    };
+  }
+  /** Refresh persisted turn prefix ONLY on structural boundaries (ready,
+   * message-start/end, tool-end, writer pin), never on every 40ms chunk. */
+  prepareLiveBase(live: LiveTurn): LiveStreamBase | null {
+    const view = this.branch(live.accepted.session, null, true);
+    if (!view.live || view.live.commandId !== live.commandId) return null;
+    const secrets = this.readSecrets();
+    const parts = view.parts ?? this.written(view.session, live);
+    const chain = parts.at(-1)?.entries ?? [];
+    const session = view.session;
+    const earlierTurns = session
+      ? parts
+          .slice(0, -1)
+          .map((part) => this.sessions.turn(session, part.entries, secrets))
+      : [];
+    const earlier = earlierTurns.flatMap((turn) => turn.items);
+    const written = turnItems(chain, secrets);
+    const items: ChatItem[] = chain.length
+      ? written.items
+      : [
+          {
+            id: "user",
+            renderId: `command:${live.commandId}:user`,
+            role: "user" as const,
+            text: live.accepted.command.text,
+            ...(live.images?.length
+              ? {
+                  images: live.images.map((image, index) => ({
+                    live: true as const,
+                    entry: live.commandId,
+                    index,
+                    mimeType: image.mimeType,
+                  })),
+                }
+              : {}),
+            name: "",
+            args: "",
+            error: false,
+          },
+        ];
+    return {
+      leaf: view.leaf,
+      ordinal: view.turns.length,
+      id: chain[0]?.id ?? live.commandId,
+      parent: chain.length ? chain[0].parentId : live.accepted.parent,
+      at: parts.length > 1 ? written.at : live.accepted.at,
+      items,
+      earlier,
+      captureMessages: [
+        ...earlierTurns.flatMap((turn) => turn.captureMessages ?? []),
+        ...(written.captureMessages ?? []),
+      ],
+      omitted: { ...written.omitted },
+    };
+  }
+  /** Zero-disk-scan projection of the active tail step(s) for 25Hz WS push.
+   * Secondary-redacts with latest fingerprint-cached readSecrets() + live
+   * worker credentials, and reuses projectChatStep (exact STEP_TEXT_BYTES
+   * ceiling, version hash, and part count as HTTP conversation-turn). */
+  projectLiveTail(
+    live: LiveTurn,
+    base: LiveStreamBase,
+    extraSecrets: readonly string[] = [],
+  ): ConversationLiveFrame | null {
+    if (!live.capture || live.ended) return null;
+    const extended = live.capture.extend(
+      base.items,
+      base.earlier,
+      base.captureMessages,
+    );
+    const total = extended.items.length;
+    if (total === 0) return null;
+    const rawStart = Math.max(0, Math.min(extended.stable, total - 1));
+    const start = Math.max(rawStart, total - STEP_READ);
+    const baseSecrets = this.readSecrets();
+    const secrets = extraSecrets.length
+      ? [...baseSecrets, ...extraSecrets]
+      : baseSecrets;
+    const tailSteps = extended.items.slice(start).map(
+      (item) =>
+        projectChatStep({
+          ...item,
+          text: sanitizeText(item.text, secrets),
+          name: clipText(sanitizeText(item.name, secrets), 128),
+          args: sanitizeText(item.args, secrets),
+        }).step,
+    );
+    const omitted = live.capture.omitted;
+    const activity = live.capture.activity;
+    return {
+      kind: "conversation-live",
+      epoch: live.epoch,
+      conversationId: live.accepted.session,
+      commandId: live.commandId,
+      leaf: base.leaf,
+      ordinal: base.ordinal,
+      start,
+      header: {
+        execution: live.execution,
+        ...(live.capture.request ? { request: live.capture.request } : {}),
+        ...(live.capture.retry
+          ? {
+              retry: {
+                ...live.capture.retry,
+                ...(live.capture.retry.reason !== undefined
+                  ? {
+                      reason: clipText(
+                        sanitizeText(live.capture.retry.reason, secrets),
+                        256,
+                      ),
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(activity
+          ? {
+              activity: {
+                ...activity,
+                ...(activity.name === undefined
+                  ? {}
+                  : {
+                      name: clipText(sanitizeText(activity.name, secrets), 128),
+                    }),
+              },
+            }
+          : {}),
+        id: base.id,
+        status: live.state.status,
+        notice: sanitizeText(live.capture.notice ?? "", secrets),
+        omitted: {
+          thinking: base.omitted.thinking,
+          media: base.omitted.media || !!omitted?.media,
+          other: base.omitted.other || !!omitted?.other,
+        },
+        steps: total,
+        stable: isLiveChatStatus(live.state.status) ? extended.stable : total,
+        entry: null,
+        parent: base.parent,
+        at: base.at,
+      },
+      steps: tailSteps,
     };
   }
   step(

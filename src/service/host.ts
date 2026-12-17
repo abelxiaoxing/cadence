@@ -551,6 +551,7 @@ export async function createServiceHost(
       }),
       adapters: {
         workbench: workbench ?? undefined,
+        workbenchStream: workbench?.stream,
         attachments: workbench
           ? {
               detach: (id) => workbench.detach(id),

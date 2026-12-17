@@ -96,6 +96,8 @@ export function ChatWorkspace({
   modelAvailability,
   previewModels,
   fallbackModel = null,
+  conversationCache,
+  workbenchStream,
   initialDraft,
   onDraftApplied,
   onModelChanged,
@@ -113,7 +115,7 @@ export function ChatWorkspace({
   workingFolder,
   onOpenFolder,
 }: ChatWorkspaceProps) {
-  const { t, tx } = useT();
+  const { t, tx, locale } = useT();
   const alive = useRef(true);
   // Each render's handlers, for callers that keep one callback across renders:
   // memoized turn rows, the Branches tab and effects.
@@ -162,6 +164,8 @@ export function ChatWorkspace({
     observe,
     preparing: sendState.preparing,
     pending: sendState.pending,
+    conversationCache,
+    workbenchStream,
     onLocation,
   });
 
@@ -381,6 +385,23 @@ export function ChatWorkspace({
       echo?.commandId ?? "",
       ...unsent.map((waiting) => waiting.commandId),
     ].join(),
+    initialScroll: conversation.initialEntry
+      ? {
+          scrollTop: conversation.initialEntry.scrollTop,
+          stick: conversation.initialEntry.stick,
+          measuredHeights: conversation.initialEntry.measuredHeights,
+        }
+      : undefined,
+    onSaveScroll: conversationCache
+      ? (scrollTop, stick, measuredHeights) =>
+          conversationCache.updateScroll(
+            id,
+            branch,
+            scrollTop,
+            stick,
+            measuredHeights,
+          )
+      : undefined,
   });
 
   const {
@@ -996,6 +1017,7 @@ export function ChatWorkspace({
       <ChatTranscript
         t={t}
         tx={tx}
+        locale={locale}
         observed={observed}
         available={available}
         activitySelected={activitySelected}

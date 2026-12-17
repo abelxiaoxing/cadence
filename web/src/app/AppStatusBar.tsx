@@ -2,6 +2,7 @@
 import { FiMessageSquare } from "react-icons/fi";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import type { ActiveRuns } from "../../../src/service-contract.ts";
+import { useLatency } from "../client/latency";
 import type {
   ChatDiagnostics,
   ConversationActivity,
@@ -63,7 +64,7 @@ export function AppStatusBar({
   workflowActivityError?: string;
   historyError?: string;
   retained: boolean;
-  latency: number | null;
+  latency?: number | null;
   onRefresh(): void;
   activity?: ConversationActivity;
   draftNamespace: string | null;
@@ -73,6 +74,8 @@ export function AppStatusBar({
   >["runs"][number][];
 }) {
   const { t } = useT();
+  const measuredLatency = useLatency();
+  const effectiveLatency = latency !== undefined ? latency : measuredLatency;
 
   return (
     <>
@@ -114,7 +117,7 @@ export function AppStatusBar({
         ]}
         historyError={historyError}
         retained={retained}
-        latency={latency}
+        latency={effectiveLatency}
         latencyPlaceholder={t("Measuring latency")}
         onRefresh={onRefresh}
       />

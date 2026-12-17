@@ -648,6 +648,16 @@ export class WorkflowStore {
       live.run,
       live.file,
     );
+    this.notifyChanged(live);
+  }
+
+  /** Notify attached workbench WS watchers after workflow state persists. */
+  notifyChanged(live: Live): void {
+    try {
+      this.o.onWorkflowChanged?.(live.execution.version.conversation?.id);
+    } catch {
+      /* Notification must never fail workflow persistence. */
+    }
   }
 
   /** Persist closure checkpoints and terminal outcomes without losing them to
@@ -902,6 +912,7 @@ export class WorkflowStore {
     } catch {
       /* Advisory private Markdown report never fails a settled delivery. */
     }
+    this.notifyChanged(live);
   }
 
   /** Pre-delivery notes body for private run reports. */

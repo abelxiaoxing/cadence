@@ -62,6 +62,8 @@ const quiet = (op: SendPresentation) =>
 export interface SendEcho {
   commandId: string;
   text: string;
+  /** Local capture timestamp for aligned user-turn header presentation. */
+  at?: number;
   /** The branch it was written on; null is latest. */
   view: string | null;
   /** The draft it was sent from, while nothing has edited that draft. */
@@ -76,6 +78,7 @@ const echoOf = (op: SendOperation): SendEcho | null =>
     : {
         commandId: op.commandId,
         text: op.text,
+        at: Date.now(),
         view: op.view ?? null,
         ...(op.entry ? { entry: op.entry } : {}),
       };

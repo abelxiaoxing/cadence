@@ -5,6 +5,7 @@ import type { ChatCache } from "../../../../../src/service/contracts/workbench.t
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
 import type { ContextUsage } from "../../../client/context-usage";
+import type { ConversationViewCache } from "../../../client/conversation-cache";
 import {
   type ConversationView,
   unsettled,
@@ -12,7 +13,10 @@ import {
 import type { PrepareExecution } from "../../../client/conversation-send";
 import type { FolderDraft } from "../../../client/folder-draft";
 import type { PreviewModels } from "../../../client/model-preview";
-import type { ObservationAccess } from "../../../client/observer";
+import type {
+  ObservationAccess,
+  WorkbenchStreamClient,
+} from "../../../client/observer";
 import type { ModelAvailability } from "../../../client/use-model-catalog";
 import type { ConversationAgents, WorkflowAgent } from "../AgentDock";
 import type { BranchesView } from "../BranchesPanel";
@@ -195,6 +199,10 @@ export interface ChatWorkspaceProps {
   previewModels?: PreviewModels;
   /** Purely visual placeholder from the same owner during a brief initial switch. */
   fallbackModel?: ModelSelector | null;
+  /** Project-scoped readonly display LRU cache (never grants authority). */
+  conversationCache?: ConversationViewCache;
+  /** Optional owner WS event stream for 25fps live updates & polling backoff. */
+  workbenchStream?: WorkbenchStreamClient;
   initialDraft?: FolderDraft;
   /** Retire the one-time entry handoff only after the target mounts. */
   onDraftApplied?(): void;

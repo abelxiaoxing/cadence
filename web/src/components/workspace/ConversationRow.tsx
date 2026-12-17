@@ -87,15 +87,25 @@ export function settleRow(
 }
 
 /** Rename and archive requests for the listed conversations, one at a time
- * per conversation. `onChanged` asks for the lists to be read again. */
+ * per conversation. `onChanged` asks for the lists to be read again.
+ * Changing `client` or `scopeKey` (epoch/access) synchronously retires in-flight
+ * responses and clears prior-epoch states without remounting the sidebar. */
 export function useConversationCommands(
   client: Pick<ServiceClient, "workbenchCommand">,
   onChanged: (id: string) => void,
+  scopeKey = "",
 ) {
   const { t } = useT();
+  const [scope, setScope] = useState({ client, scopeKey });
   const [states, setStates] = useState<ReadonlyMap<string, RowState>>(
     () => new Map(),
   );
+  const generation = useRef(0);
+  if (scope.client !== client || scope.scopeKey !== scopeKey) {
+    generation.current++;
+    setScope({ client, scopeKey });
+    if (states.size) setStates(new Map());
+  }
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -106,6 +116,7 @@ export function useConversationCommands(
   const request = (action: RowAction, command: ConversationCommand) => {
     const id = command.conversationId;
     if (states.get(id)?.pending) return;
+    const ticket = generation.current;
     const set = (state?: RowState) =>
       setStates((previous) => {
         const next = new Map(previous);
@@ -116,7 +127,7 @@ export function useConversationCommands(
     dismissToasts(toastKey(id));
     set({ pending: action });
     void conversationCommand(client, command).then((outcome) => {
-      if (!alive.current) return;
+      if (!alive.current || generation.current !== ticket) return;
       const { row, refusal, reread } = settleRow(action, outcome);
       set(row);
       if (refusal)
@@ -237,11 +248,10 @@ export function ConversationRow({
     setDraft(null);
     if (name !== chat.title) onRename?.(name);
   };
-  const note = row?.pending
-    ? t(PENDING[row.pending])
-    : row?.unknown
-      ? t(UNKNOWN[row.unknown.action], { code: row.unknown.code })
-      : "";
+  const pendingLabel = row?.pending ? t(PENDING[row.pending]) : "";
+  const unknownNote = row?.unknown
+    ? t(UNKNOWN[row.unknown.action], { code: row.unknown.code })
+    : "";
   if (editing)
     return (
       // A form: Enter in the field submits it, never while an IME composes.
@@ -300,7 +310,9 @@ export function ConversationRow({
     );
   const liveState = activityState ?? (activityLabel ? "live" : undefined);
   return (
-    <div className={`conversation-row${onArchive ? " has-actions" : ""}`}>
+    <div
+      className={`conversation-row${onArchive ? " has-actions" : ""}${pendingLabel ? " pending" : ""}`}
+    >
       <button
         type="button"
         className={`session-item${selected ? " active" : ""}${
@@ -321,7 +333,12 @@ export function ConversationRow({
             <span className={`session-sub session-state ${tone}`}>{state}</span>
           )}
         </span>
-        {activityLabel ? (
+        {pendingLabel ? (
+          <span className="session-pending-mark" role="status">
+            <span className="working-spin" aria-hidden="true" />
+            <span className="visually-hidden">{pendingLabel}</span>
+          </span>
+        ) : activityLabel ? (
           <span
             className={`status-dot ${liveState === "stale" ? "busy" : "live"} history-activity-mark`}
             role="img"
@@ -377,9 +394,9 @@ export function ConversationRow({
           </button>
         </span>
       )}
-      {note && (
-        <p className="session-note" role={row?.pending ? "status" : "alert"}>
-          {note}
+      {unknownNote && (
+        <p className="session-note" role="alert">
+          {unknownNote}
         </p>
       )}
     </div>
@@ -394,7 +411,16 @@ export function ArchivedList({
   onBack,
   row,
 }: {
-  list: ReturnType<typeof useConversationHistory>;
+  list: Pick<
+    ReturnType<typeof useConversationHistory>,
+    | "entries"
+    | "error"
+    | "loading"
+    | "loadingMore"
+    | "hasMore"
+    | "loadMore"
+    | "refresh"
+  >;
   onBack(): void;
   row(chat: ChatSummary): ReactNode;
 }) {

@@ -4,11 +4,25 @@ import {
   ProjectionTracker,
 } from "../../../src/service-client.ts";
 import { compareSequence } from "../../../src/service-contract.ts";
+import type { WorkbenchStreamHandle } from "../../../src/service-http-client.ts";
+import type {
+  ConversationLiveFrame,
+  WorkbenchDirtyFrame,
+} from "../../../src/service-wire.ts";
 import type { Scope, WorkspaceBootstrap } from "../types";
 import type { BrowserClient } from "./browser";
 import { refusedAccess } from "./observation-read";
 import { reloadIfBuildChanged } from "./project-route";
 import { onPageVisible, pageHidden } from "./visibility";
+
+export type WorkbenchPushEvent = ConversationLiveFrame | WorkbenchDirtyFrame;
+
+export interface WorkbenchStreamClient {
+  readonly connected: boolean;
+  readonly sessionWatchActive: boolean;
+  onEvent(listener: (event: WorkbenchPushEvent) => void): () => void;
+  watch(conversationId: string | null, leaf: string | null): () => void;
+}
 
 export interface ViewerState {
   workspace?: WorkspaceBootstrap;
@@ -21,6 +35,11 @@ export interface ViewerState {
   attached: boolean;
   observation?: ObservationState;
   transportStatus: "current" | "stale" | "closed";
+  /** Pure acceleration flag for ordinary workbench WS push (scope === null).
+   * Never gates actionsReady, viewerFresh, whenReady() or statusbar errors. */
+  streamConnected?: boolean;
+  /** Whether the owner's on-demand sessionDir fs.watch is active. */
+  sessionWatchActive?: boolean;
   attachmentVersion: number;
   /** Aborted synchronously on retirement, even before the next render. */
   readonly allocationSignal?: AbortSignal;
@@ -64,6 +83,41 @@ export class WorkspaceObserver {
   private pollCurrent: (() => void) | undefined;
   private latest: ViewerState | undefined;
   private readonly readiness = new Set<(state: ViewerState) => void>();
+  private readonly workbenchListeners = new Set<
+    (event: WorkbenchPushEvent) => void
+  >();
+  private watchTarget: { conversationId: string | null; leaf: string | null } =
+    { conversationId: null, leaf: null };
+  private activeWatchCount = 0;
+  private activeWorkbenchStream: WorkbenchStreamHandle | undefined;
+  private requestWorkbenchStream: (() => void) | undefined;
+  onWorkbenchEvent(listener: (event: WorkbenchPushEvent) => void): () => void {
+    this.workbenchListeners.add(listener);
+    this.requestWorkbenchStream?.();
+    return () => {
+      this.workbenchListeners.delete(listener);
+    };
+  }
+  watchConversation(
+    conversationId: string | null,
+    leaf: string | null,
+  ): () => void {
+    const token = { conversationId, leaf };
+    this.watchTarget = token;
+    this.activeWatchCount++;
+    this.requestWorkbenchStream?.();
+    this.activeWorkbenchStream?.watch(conversationId, leaf);
+    return () => {
+      this.activeWatchCount = Math.max(0, this.activeWatchCount - 1);
+      if (this.watchTarget === token) {
+        this.watchTarget = { conversationId: null, leaf: null };
+        this.activeWorkbenchStream?.watch(null, null);
+      }
+    };
+  }
+  private wantsWorkbenchStream(): boolean {
+    return this.workbenchListeners.size > 0 || this.activeWatchCount > 0;
+  }
   /** Wait for the existing observation owner; never allocate a second session.
    * The current explicit Send owns the abort/deadline and its context claim. */
   nextObservation(): number {
@@ -124,6 +178,11 @@ export class WorkspaceObserver {
     const version = ++this.version;
     let disposed = false;
     let stopSocket: (() => void) | undefined;
+    let wbStream: WorkbenchStreamHandle | undefined;
+    let wbRetry: ReturnType<typeof setTimeout> | undefined;
+    let wbBackoff = 2000;
+    let wbEverConfirmed = false;
+    let wbUnsupported = false;
     let timer: ReturnType<typeof setInterval> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let abort = new AbortController();
@@ -180,6 +239,8 @@ export class WorkspaceObserver {
         lastPublished.readCurrent === next.readCurrent &&
         lastPublished.actions === next.actions &&
         lastPublished.transportStatus === next.transportStatus &&
+        lastPublished.streamConnected === next.streamConnected &&
+        lastPublished.sessionWatchActive === next.sessionWatchActive &&
         lastPublished.attachmentVersion === next.attachmentVersion &&
         lastPublished.error === next.error &&
         lastPublished.observation === next.observation &&
@@ -192,16 +253,135 @@ export class WorkspaceObserver {
       publish(this.latest);
       for (const check of this.readiness) check(this.latest);
     };
+    const stopWorkbenchStream = () => {
+      clearTimeout(wbRetry);
+      wbRetry = undefined;
+      if (wbStream) {
+        const handle = wbStream;
+        wbStream = undefined;
+        if (this.activeWorkbenchStream === handle)
+          this.activeWorkbenchStream = undefined;
+        handle.close();
+      }
+      state.streamConnected = false;
+      state.sessionWatchActive = false;
+    };
+    const connectWorkbenchStream = () => {
+      if (
+        !current() ||
+        blocked ||
+        scope ||
+        !state.attached ||
+        wbStream ||
+        wbUnsupported ||
+        !this.wantsWorkbenchStream() ||
+        !this.api.transport.openWorkbenchStream
+      )
+        return;
+      clearTimeout(wbRetry);
+      wbRetry = undefined;
+      const expectedEpoch = state.epoch;
+      const streamVersion = ++socketVersion;
+      let sawPong = false;
+      const handle = this.api.transport.openWorkbenchStream(
+        (message) => {
+          if (
+            !current() ||
+            blocked ||
+            socketVersion !== streamVersion ||
+            !state.attached
+          )
+            return;
+          if (message.kind === "pong") {
+            if (expectedEpoch && message.epoch !== expectedEpoch) {
+              stopWorkbenchStream();
+              state.error = "stale";
+              emit();
+              reconnect();
+              return;
+            }
+            sawPong = true;
+            wbEverConfirmed = true;
+            wbBackoff = 2000;
+            state.streamConnected = true;
+            state.sessionWatchActive = !!message.watch;
+            emit();
+            return;
+          }
+          if (
+            message.kind === "workbench-dirty" ||
+            message.kind === "conversation-live"
+          ) {
+            if (expectedEpoch && message.epoch !== expectedEpoch) return;
+            for (const listener of this.workbenchListeners) {
+              try {
+                listener(message);
+              } catch {
+                /* View callback is not execution authority. */
+              }
+            }
+          }
+        },
+        (status) => {
+          if (!current() || blocked || socketVersion !== streamVersion) return;
+          if (status === "stale") {
+            state.streamConnected = false;
+            state.sessionWatchActive = false;
+            emit();
+            return;
+          }
+          if (status === "closed") {
+            if (wbStream === handle) wbStream = undefined;
+            if (this.activeWorkbenchStream === handle)
+              this.activeWorkbenchStream = undefined;
+            // Pure acceleration disconnect: never touch transportStatus,
+            // socketError, state.error, or actionsReady on scope === null.
+            state.streamConnected = false;
+            state.sessionWatchActive = false;
+            emit();
+            // If the owner closed before confirming a single pong on this
+            // attachment (e.g. older owner or non-workbench server), stop
+            // retrying sockets for this attachment and keep HTTP polling.
+            if (!sawPong && !wbEverConfirmed) {
+              wbUnsupported = true;
+              return;
+            }
+            if (
+              current() &&
+              !blocked &&
+              !scope &&
+              state.attached &&
+              this.wantsWorkbenchStream()
+            ) {
+              clearTimeout(wbRetry);
+              const delay = wbBackoff;
+              wbBackoff = Math.min(wbBackoff * 2, 10_000);
+              wbRetry = setTimeout(connectWorkbenchStream, delay);
+            }
+          }
+        },
+      );
+      if (!handle) return;
+      wbStream = handle;
+      this.activeWorkbenchStream = handle;
+      handle.watch(this.watchTarget.conversationId, this.watchTarget.leaf);
+    };
+    this.requestWorkbenchStream = connectWorkbenchStream;
     const retire = () => {
       socketVersion++;
       abort.abort();
       stopSocket?.();
       stopSocket = undefined;
+      stopWorkbenchStream();
+      wbEverConfirmed = false;
+      wbUnsupported = false;
       state = {
         ...state,
         attached: false,
         readCurrent: false,
         actions: false,
+        streamConnected: false,
+        sessionWatchActive: false,
         allocationSignal: undefined,
       };
     };
@@ -216,6 +396,7 @@ export class WorkspaceObserver {
       clearTimeout(retry);
       if (version === this.version) {
         this.pollCurrent = undefined;
+        this.requestWorkbenchStream = undefined;
         this.latest = undefined;
       }
       if (!blocked) enqueue(detach);
@@ -454,7 +635,11 @@ export class WorkspaceObserver {
       actionCapability = session.value.capabilities.actions;
       emit();
       await poll(acquisitionTicket !== readDemand); // reuse only a matching session read
-      if (!current() || blocked || !scope || state.error === "stale") return;
+      if (!current() || blocked || state.error === "stale") return;
+      if (!scope) {
+        connectWorkbenchStream();
+        return;
+      }
       const socket = ++socketVersion;
       const lost = (error: string) => {
         retire();

@@ -1490,16 +1490,11 @@ it("the subagent dock count leads with how many listed agents are still active",
   const dock = (
     runs: RunProjection[],
     locale: "en" | "zh" = "en",
-    unavailable = false,
+    status: "loading" | "ready" | "unavailable" = "ready",
   ) =>
     renderToStaticMarkup(
       <LocaleProvider initial={locale}>
-        <AgentDock
-          kind="task"
-          runs={runs}
-          unavailable={unavailable}
-          onOpen={() => {}}
-        />
+        <AgentDock kind="task" runs={runs} status={status} onOpen={() => {}} />
       </LocaleProvider>,
     );
   // The heading's two react-icons SVGs carry numeric path data: only the
@@ -1520,10 +1515,17 @@ it("the subagent dock count leads with how many listed agents are still active",
   expect(heading(idle)).toBe("<span>Subagents</span>");
   expect(idle).toContain('class="agent-dock"'); // still open by default
   const empty = dock([]);
-
   expect(empty).toBe("");
   expect(empty).not.toContain('class="agent-dock"');
-  const unavailable = dock([child("settled")], "en", true);
+  // Initial loading stays hidden rather than flashing an error drawer.
+  expect(dock([], "en", "loading")).toBe("");
+  // An unavailable roster with no listed agents stays compactly collapsed.
+  const unavailableEmpty = dock([], "en", "unavailable");
+  expect(unavailableEmpty).toContain(
+    'class="agent-dock collapsed unavailable"',
+  );
+  expect(unavailableEmpty).toContain('aria-expanded="false"');
+  const unavailable = dock([child("settled")], "en", "unavailable");
   expect(heading(unavailable)).toBe("<span>Subagents</span>");
   expect(unavailable).toContain("Subagent roster unavailable");
 });

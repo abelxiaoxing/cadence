@@ -17,10 +17,19 @@ import type { WorkflowProposal } from "../../../../../src/service/contracts/work
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import { publicError } from "../../../../../src/service-contract.ts";
 import { contextUsage } from "../../../client/context-usage";
-import { IDLE_MS, unsettled } from "../../../client/conversation-reader";
+import type { ConversationViewCache } from "../../../client/conversation-cache";
+import {
+  CHAT_EARLIER_TURNS,
+  CHAT_INITIAL_TURNS,
+  IDLE_MS,
+  unsettled,
+} from "../../../client/conversation-reader";
 import type { PreviewModels } from "../../../client/model-preview";
 import { refusedAccess } from "../../../client/observation-read";
-import type { ObservationAccess } from "../../../client/observer";
+import type {
+  ObservationAccess,
+  WorkbenchStreamClient,
+} from "../../../client/observer";
 import { activityRoute, chatFromLocation } from "../../../client/project-route";
 import { useConversation } from "../../../client/use-conversation";
 import {
@@ -53,6 +62,8 @@ export function useChatReaders({
   observe,
   preparing,
   pending,
+  conversationCache,
+  workbenchStream,
   onLocation,
 }: {
   client: ServiceClient;
@@ -70,6 +81,8 @@ export function useChatReaders({
   observe: number;
   preparing: boolean;
   pending: string;
+  conversationCache?: ConversationViewCache;
+  workbenchStream?: WorkbenchStreamClient;
   onLocation?(location: ConversationLocation): void;
 }) {
   const replacedHeads = useRef(new WeakSet<ChatSummary>());
@@ -111,10 +124,14 @@ export function useChatReaders({
     [client, readSelected, access],
   );
 
-  // Once a fresh empty conversation is confirmed clean, back off context/mode
-  // polls to the same idle cadence as the head reader until activity begins.
+  // Once a fresh empty conversation is confirmed clean (or while the owner WS
+  // stream delivers dirty signals), back off context/mode polls automatically.
   const [idlePoll, setIdlePoll] = useState(false);
-  const pollInterval = idlePoll ? IDLE_MS : 1000;
+  const pollInterval = workbenchStream?.connected
+    ? 30000
+    : idlePoll
+      ? IDLE_MS
+      : 1000;
   const contextRead = useWorkbench(
     reader,
     available && initialCwd
@@ -212,16 +229,37 @@ export function useChatReaders({
     available,
     modelAvailability.status === "ready" ? modelAvailability : null,
     entryLeaf,
+    {
+      cache: conversationCache,
+      initialTurns: CHAT_INITIAL_TURNS,
+      earlierTurns: CHAT_EARLIER_TURNS,
+      stream: workbenchStream,
+    },
   );
   const { turns } = conversation;
-  // Undefined until observed; null is a conversation not started yet.
-  const observed = conversation.summary !== undefined;
+  // Separate readonly visual snapshots (including LRU cache hits) from
+  // authoritative server head confirmation (`observed`). Only confirmed heads
+  // unlock Send, projectSend attribution, replyClock, and selection authority.
+  const hasDisplaySnapshot = conversation.summary !== undefined;
+  const observed = !conversation.cached && conversation.summary !== undefined;
 
   const workflow = useWorkbench(
     reader,
     available ? { kind: "cadence-conversation", id } : null,
     pollInterval,
   );
+  const contextNudge = contextRead.nudge;
+  const workflowNudge = workflow.nudge;
+  useEffect(() => {
+    if (!available || !workbenchStream) return;
+    return workbenchStream.onEvent((event) => {
+      if (event.kind !== "workbench-dirty") return;
+      if (event.conversationId !== undefined && event.conversationId !== id)
+        return;
+      if (event.topics.includes("context")) contextNudge();
+      if (event.topics.includes("cadence")) workflowNudge();
+    });
+  }, [available, workbenchStream, id, contextNudge, workflowNudge]);
   const [editedState, setEditedState] = useState<CadenceConversation>();
   const polledState =
     workflow.value?.kind === "cadence-conversation"
@@ -309,6 +347,7 @@ export function useChatReaders({
     modelRead,
     conversation,
     turns,
+    hasDisplaySnapshot,
     observed,
     workflow,
     setEditedState,
@@ -384,6 +423,7 @@ export function useChatPresence({
     contextKnown,
     conversation,
     turns,
+    hasDisplaySnapshot,
     observed,
     workflow,
     state,
@@ -597,7 +637,7 @@ export function useChatPresence({
     available &&
     !conversation.error &&
     !centerEntry &&
-    (!observed || (turns.length === 0 && conversation.count > 0));
+    (!hasDisplaySnapshot || (turns.length === 0 && conversation.count > 0));
 
   return {
     headError,

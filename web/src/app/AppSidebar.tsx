@@ -1,5 +1,5 @@
-/** Left navigation sidebar: awaiting-history fallback, TaskSidebar, and AgentDock. */
-import { FiSquare } from "react-icons/fi";
+/** Left navigation sidebar: persistent TaskSidebar shell and AgentDock. */
+import { memo } from "react";
 import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../../src/service/contracts/workflow.ts";
 import type {
@@ -10,10 +10,7 @@ import type {
 import type { BrowserClient } from "../client/browser";
 import type { useConversationHistory } from "../client/use-conversation-history";
 import type { RetainedTaskHistory } from "../client/use-retained-task-workspace";
-import {
-  ActivityList,
-  type ActivityListProps,
-} from "../components/workspace/ActivityList";
+import type { ActivityListProps } from "../components/workspace/ActivityList";
 import {
   AgentDock,
   type ConversationAgents,
@@ -26,10 +23,12 @@ import type { Scope } from "../types";
 
 export function AppSidebar({
   client,
+  projectId,
   showSidebar,
   discovery,
   activeRuns,
   activeRunsProjection,
+  activeRunsLoading = false,
   attached,
   canceling,
   onCancel,
@@ -47,6 +46,7 @@ export function AppSidebar({
   chats,
   historyRosterChats,
   chatActivityKnown,
+  chatActivityLoading = false,
   chatId,
   onSelectChat,
   actionCurrent,
@@ -54,6 +54,7 @@ export function AppSidebar({
   onConversationsChanged,
   historyRosterWorkflows,
   workflowError,
+  workflowLoading = false,
   agent,
   onSelectWorkflow,
   canCancelWorkflow,
@@ -69,6 +70,7 @@ export function AppSidebar({
   onOpenChatAgent,
 }: {
   client: BrowserClient["client"];
+  projectId?: string;
   showSidebar: boolean;
   discovery?: ActivityListProps;
   activeRuns: readonly Extract<
@@ -76,6 +78,7 @@ export function AppSidebar({
     { status: "complete" }
   >["runs"][number][];
   activeRunsProjection?: ActiveRuns;
+  activeRunsLoading?: boolean;
   attached: boolean;
   canceling: Set<string>;
   onCancel(runId: string): void;
@@ -90,9 +93,19 @@ export function AppSidebar({
   scope: Scope | null;
   runs: RunProjection[];
   taskObservation?: { snapshot: { committedSeq: string } };
-  chats: ReturnType<typeof useConversationHistory>;
+  chats: Pick<
+    ReturnType<typeof useConversationHistory>,
+    | "entries"
+    | "error"
+    | "loading"
+    | "loadingMore"
+    | "hasMore"
+    | "loadMore"
+    | "refresh"
+  >;
   historyRosterChats?: ChatSummary[];
   chatActivityKnown: boolean;
+  chatActivityLoading?: boolean;
   chatId: string | null;
   onSelectChat(id?: string): void;
   actionCurrent(): boolean;
@@ -103,6 +116,7 @@ export function AppSidebar({
     links?: { runId: string; conversationId: string }[];
   };
   workflowError: boolean;
+  workflowLoading?: boolean;
   agent: WorkflowAgent | null;
   onSelectWorkflow(run: WorkflowRun, conversationId: string | null): void;
   canCancelWorkflow: CanCancelWorkflow;
@@ -117,137 +131,101 @@ export function AppSidebar({
   workspaceError?: string;
   onOpenChatAgent(next: WorkflowAgent): void;
 }) {
-  const { t, tx } = useT();
+  const { t } = useT();
+  const chatDockStatus =
+    workflowActivityError || chatAgents?.unavailable
+      ? "unavailable"
+      : !hasBackgroundWorkflows || !chatAgents
+        ? "loading"
+        : "ready";
+  const taskDockStatus = workspaceError
+    ? "unavailable"
+    : !taskObservation
+      ? "loading"
+      : "ready";
 
   return (
     <>
-      {!showSidebar && (
-        <aside className="panel panel-left lp-panel">
-          {discovery && <ActivityList {...discovery} awaitingHistory />}
-          {activeRuns.length > 0 && (
-            <section
-              className="run-strip"
-              aria-label={t("Execution and cancellation")}
-            >
-              {activeRuns.map((r) => (
-                <div className="run-strip-row" key={r.runId}>
-                  <span className="status-dot busy" aria-hidden="true" />
-                  <span className="run-strip-label">
-                    {tx(r.kind)} {r.runId} · {tx(r.stage)}
-                  </span>
-                  <button type="button" onClick={() => onSelectTask(r.taskId)}>
-                    {t("Open active task")}
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={!attached || canceling.has(r.runId)}
-                    onClick={() => onCancel(r.runId)}
-                  >
-                    <FiSquare aria-hidden="true" />
-                    {t("Cancel run — request stop")}
-                  </button>
-                </div>
-              ))}
-            </section>
-          )}
-          {!executionStopped && (projectError || viewerError) && (
-            <p className="panel-hint">
-              {t(
-                "Activity list may be incomplete; work not shown here may still be running.",
-              )}
-            </p>
-          )}
-          <p className="panel-empty" role="status">
-            {projectError || viewerError
-              ? t(
-                  "Conversation history could not be read; this is not an empty history.",
-                )
-              : t("Reading conversation history…")}
-          </p>
-        </aside>
-      )}
-      {showSidebar && (
-        <TaskSidebar
-          key={`${historyKey}:${independent ? (taskId ?? "chat") : ""}`}
-          discovery={discovery}
-          client={client}
-          workspace={viewerHistoryWorkspace}
-          retained={retainedHistory}
-          executionStopped={executionStopped}
-          taskId={taskId}
-          scope={scope}
-          runs={runs}
-          snapshot={taskObservation?.snapshot.committedSeq}
-          activeRuns={activeRunsProjection}
-          canCancel={attached}
-          canceling={canceling}
-          onCancel={onCancel}
-          chats={chats.entries}
-          activeChats={historyRosterChats}
-          chatActivityKnown={chatActivityKnown}
-          chatHistoryPartial={!chats.entries || !!chats.error || chats.hasMore}
-          chatHistoryMore={{
-            hasMore: chats.hasMore,
-            loading: chats.loadingMore,
-            error: chats.error,
-            loadMore: chats.loadMore,
-          }}
-          chatHistoryControls={
-            <>
-              {chats.error && <p role="alert">{chats.error}</p>}
-              {chats.loading && (
-                <p className="panel-hint">
-                  {t("Reading conversation history…")}
-                </p>
-              )}
-              {chats.error && (
-                <button type="button" onClick={chats.refresh}>
-                  {t("Refresh")}
-                </button>
-              )}
-            </>
-          }
-          conversationId={chatId}
-          onConversation={onSelectChat}
-          onNewConversation={() => onSelectChat()}
-          actionCurrent={actionCurrent}
-          actionsUnavailable={historyActionsUnavailable}
-          onConversationsChanged={onConversationsChanged}
-          workflows={historyRosterWorkflows?.runs}
-          workflowLinks={historyRosterWorkflows?.links}
-          workflowError={workflowError}
-          selectedWorkflow={agent?.runId}
-          onWorkflow={onSelectWorkflow}
-          canCancelWorkflow={canCancelWorkflow}
-          onCancelWorkflow={onCancelWorkflow}
-          onTask={onSelectTask}
-          onScope={onSelectScope}
-        />
-      )}
+      <TaskSidebar
+        key={projectId ?? "direct"}
+        commandScope={`${historyKey}:${independent ? (taskId ?? "chat") : ""}`}
+        signInRequired={signInRequired}
+        awaitingHistory={!showSidebar}
+        historyReadError={projectError || viewerError}
+        discovery={discovery}
+        client={client}
+        workspace={viewerHistoryWorkspace}
+        retained={retainedHistory}
+        executionStopped={executionStopped}
+        taskId={taskId}
+        scope={scope}
+        runs={runs}
+        snapshot={taskObservation?.snapshot.committedSeq}
+        activeRuns={activeRunsProjection}
+        activeRunsFallback={activeRuns}
+        activeRunsLoading={activeRunsLoading}
+        canCancel={attached}
+        canceling={canceling}
+        onCancel={onCancel}
+        chats={chats.entries}
+        activeChats={historyRosterChats}
+        chatActivityKnown={chatActivityKnown}
+        chatActivityLoading={chatActivityLoading}
+        chatHistoryPartial={!chats.entries || !!chats.error || chats.hasMore}
+        chatHistoryMore={{
+          hasMore: chats.hasMore,
+          loading: chats.loadingMore,
+          error: chats.error,
+          loadMore: chats.loadMore,
+        }}
+        chatHistoryControls={
+          <>
+            {chats.error && <p role="alert">{chats.error}</p>}
+            {chats.loading && (
+              <p className="panel-hint">{t("Reading conversation history…")}</p>
+            )}
+            {chats.error && (
+              <button type="button" onClick={chats.refresh}>
+                {t("Refresh")}
+              </button>
+            )}
+          </>
+        }
+        conversationId={chatId}
+        onConversation={onSelectChat}
+        onNewConversation={() => onSelectChat()}
+        actionCurrent={actionCurrent}
+        actionsUnavailable={historyActionsUnavailable}
+        onConversationsChanged={onConversationsChanged}
+        workflows={historyRosterWorkflows?.runs}
+        workflowLinks={historyRosterWorkflows?.links}
+        workflowError={workflowError}
+        workflowLoading={workflowLoading}
+        selectedWorkflow={agent?.runId}
+        onWorkflow={onSelectWorkflow}
+        canCancelWorkflow={canCancelWorkflow}
+        onCancelWorkflow={onCancelWorkflow}
+        onTask={onSelectTask}
+        onScope={onSelectScope}
+      />
       {workspacePresent &&
         !signInRequired &&
         (chatId ? (
           <AgentDock
-            key={`chat:${chatId}`}
+            scopeKey={`chat:${chatId}`}
             kind="conversation"
             groups={chatAgents?.groups ?? []}
-            unavailable={
-              !hasBackgroundWorkflows ||
-              !!workflowActivityError ||
-              !chatAgents ||
-              chatAgents.unavailable
-            }
+            status={chatDockStatus}
             selected={agent}
             onOpen={onOpenChatAgent}
           />
         ) : (
           taskId && (
             <AgentDock
-              key={`task:${taskId}`}
+              scopeKey={`task:${taskId}`}
               kind="task"
               runs={runs}
-              unavailable={!taskObservation || !!workspaceError}
+              status={taskDockStatus}
               onOpen={(child, label) =>
                 onSelectScope(
                   { kind: "child", id: child },
@@ -261,3 +239,5 @@ export function AppSidebar({
     </>
   );
 }
+
+export const MemoAppSidebar = memo(AppSidebar);

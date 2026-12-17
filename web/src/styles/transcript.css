@@ -20,6 +20,12 @@
   contain: layout style;
 }
 
+.chat-echo-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .chead-copy.copied,
 .msg-text-copy.copied {
   color: var(--green);

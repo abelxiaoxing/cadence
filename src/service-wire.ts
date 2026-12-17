@@ -1,8 +1,22 @@
-import { closed, oneOf } from "./service/contracts/core.ts";
 import {
+  bool,
+  closed,
+  integer,
+  list,
+  nullable,
+  oneOf,
+} from "./service/contracts/core.ts";
+import { decodeSessionId } from "./service/contracts/models.ts";
+import {
+  type ChatStep,
+  type ChatTurnHeader,
+  decodeChatStep,
+  decodeChatTurnHeader,
+  decodeEntryId,
   decodeWorkbenchCommand,
   decodeWorkbenchRead,
   decodeWorkbenchResult,
+  STEP_READ,
 } from "./service/contracts/workbench.ts";
 /** Portable finite HTTP/WS route owner. Common DTO semantics stay in service-contract. */
 import {
@@ -365,23 +379,67 @@ export function readRoute(
     source: body ? "body" : "query",
   };
 }
+export const WORKBENCH_TOPICS = [
+  "conversations",
+  "conversation-active",
+  "workflow-active",
+  "conversation",
+  "context",
+  "cadence",
+] as const;
+export type WorkbenchTopic = (typeof WORKBENCH_TOPICS)[number];
+export interface ConversationLiveFrame {
+  kind: "conversation-live";
+  epoch: string;
+  conversationId: string;
+  commandId: string;
+  leaf: string | null;
+  ordinal: number;
+  start: number;
+  header: ChatTurnHeader;
+  steps: ChatStep[];
+}
+export interface WorkbenchDirtyFrame {
+  kind: "workbench-dirty";
+  epoch: string;
+  topics: WorkbenchTopic[];
+  conversationId?: string;
+}
+export interface PongFrame {
+  kind: "pong";
+  epoch: string;
+  watch?: boolean;
+}
 export type SocketInput =
   | { kind: "subscribe" | "resync"; scope: Scope }
+  | { kind: "watch"; conversationId: string | null; leaf: string | null }
   | { kind: "ping" };
 export type SocketOutput =
   | { kind: "snapshot"; snapshot: Snapshot }
   | { kind: "event"; event: LiveEvent }
-  | { kind: "resync" };
+  | { kind: "resync" }
+  | PongFrame
+  | WorkbenchDirtyFrame
+  | ConversationLiveFrame;
 export function decodeSocketInput(value: unknown): SocketInput {
   canonicalJson(value, LIMITS.wsClientFrameBytes);
   const kind = oneOf(Object.getOwnPropertyDescriptor(value, "kind")?.value, [
     "subscribe",
     "resync",
+    "watch",
     "ping",
   ]);
   if (kind === "ping") {
     closed(value, ["kind"]);
     return { kind };
+  }
+  if (kind === "watch") {
+    const o = closed(value, ["kind", "conversationId", "leaf"]);
+    return {
+      kind,
+      conversationId: nullable(o.conversationId, decodeSessionId),
+      leaf: nullable(o.leaf, decodeEntryId),
+    };
   }
   const o = closed(value, ["kind", "scope"]);
   return { kind, scope: decodeScope(o.scope) };
@@ -392,6 +450,9 @@ export function decodeSocketOutput(value: unknown): SocketOutput {
     "snapshot",
     "event",
     "resync",
+    "pong",
+    "workbench-dirty",
+    "conversation-live",
   ]);
   if (kind === "snapshot")
     return {
@@ -403,6 +464,62 @@ export function decodeSocketOutput(value: unknown): SocketOutput {
       kind,
       event: decodeLiveEvent(closed(value, ["kind", "event"]).event),
     };
+  if (kind === "pong") {
+    const o = closed(value, [
+      "kind",
+      "epoch",
+      ...(Object.hasOwn(value ?? {}, "watch") ? ["watch"] : []),
+    ]);
+    return {
+      kind,
+      epoch: decodeId(o.epoch),
+      ...(o.watch !== undefined ? { watch: bool(o.watch) } : {}),
+    };
+  }
+  if (kind === "workbench-dirty") {
+    const o = closed(value, [
+      "kind",
+      "epoch",
+      "topics",
+      ...(Object.hasOwn(value ?? {}, "conversationId")
+        ? ["conversationId"]
+        : []),
+    ]);
+    return {
+      kind,
+      epoch: decodeId(o.epoch),
+      topics: list(o.topics, WORKBENCH_TOPICS.length, (entry) =>
+        oneOf(entry, WORKBENCH_TOPICS),
+      ),
+      ...(o.conversationId !== undefined
+        ? { conversationId: decodeSessionId(o.conversationId) }
+        : {}),
+    };
+  }
+  if (kind === "conversation-live") {
+    const o = closed(value, [
+      "kind",
+      "epoch",
+      "conversationId",
+      "commandId",
+      "leaf",
+      "ordinal",
+      "start",
+      "header",
+      "steps",
+    ]);
+    return {
+      kind,
+      epoch: decodeId(o.epoch),
+      conversationId: decodeSessionId(o.conversationId),
+      commandId: decodeId(o.commandId),
+      leaf: nullable(o.leaf, decodeEntryId),
+      ordinal: integer(o.ordinal, 0),
+      start: integer(o.start, 0),
+      header: decodeChatTurnHeader(o.header),
+      steps: list(o.steps, STEP_READ, decodeChatStep),
+    };
+  }
   closed(value, ["kind"]);
   return { kind };
 }

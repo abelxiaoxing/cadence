@@ -26,13 +26,16 @@ const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const FORCED_COLORS_QUERY = "(forced-colors: active)";
 const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
-const RIM_PROPS = [
+const COMPOSER_RIM_PROPS = [
   "--prism-composer-x",
   "--prism-composer-p",
-  "--prism-left-y",
-  "--prism-left-p",
-  "--prism-right-y",
-  "--prism-right-p",
+] as const;
+const LEFT_RIM_PROPS = ["--prism-left-y", "--prism-left-p"] as const;
+const RIGHT_RIM_PROPS = ["--prism-right-y", "--prism-right-p"] as const;
+const RIM_PROPS = [
+  ...COMPOSER_RIM_PROPS,
+  ...LEFT_RIM_PROPS,
+  ...RIGHT_RIM_PROPS,
 ] as const;
 
 function resolveDarkScheme(): boolean {
@@ -63,10 +66,25 @@ function readRect(el: Element | null): RectBox | null {
   return { left: r.left, top: r.top, width: r.width, height: r.height };
 }
 
-function clearAppRimState(app: HTMLElement | null): void {
-  if (!app) return;
-  delete app.dataset.prismStage;
-  for (const prop of RIM_PROPS) app.style.removeProperty(prop);
+interface RimTargets {
+  composer: HTMLElement | null;
+  left: HTMLElement | null;
+  right: HTMLElement | null;
+}
+
+function clearAppRimState(app: HTMLElement | null, targets?: RimTargets): void {
+  if (app) {
+    delete app.dataset.prismStage;
+    for (const prop of RIM_PROPS) app.style.removeProperty(prop);
+  }
+  if (targets?.composer)
+    for (const prop of COMPOSER_RIM_PROPS)
+      targets.composer.style.removeProperty(prop);
+  if (targets?.left)
+    for (const prop of LEFT_RIM_PROPS) targets.left.style.removeProperty(prop);
+  if (targets?.right)
+    for (const prop of RIGHT_RIM_PROPS)
+      targets.right.style.removeProperty(prop);
 }
 
 export function PrismStage({
@@ -158,6 +176,11 @@ export function PrismStage({
     let composerRect: RectBox | null = null;
     let leftRect: RectBox | null = null;
     let rightRect: RectBox | null = null;
+    const rimTargets: RimTargets = {
+      composer: null,
+      left: null,
+      right: null,
+    };
 
     const workspace = slot.closest(".chat-workspace") as HTMLElement | null;
     const layoutEl = appHost.querySelector(".layout");
@@ -184,11 +207,19 @@ export function PrismStage({
           Math.min(sRect.width, sRect.height) * 0.49,
         );
       }
-      composerRect = readRect(
-        workspace?.querySelector(".composer-dock") ?? null,
-      );
-      const leftEl = appHost.querySelector(".panel-drawer.drawer-left");
-      const rightEl = appHost.querySelector(".panel-drawer.drawer-right");
+      const composerNode = workspace?.querySelector(
+        ".composer-dock",
+      ) as HTMLElement | null;
+      const leftEl = appHost.querySelector(
+        ".panel-drawer.drawer-left",
+      ) as HTMLElement | null;
+      const rightEl = appHost.querySelector(
+        ".panel-drawer.drawer-right",
+      ) as HTMLElement | null;
+      rimTargets.composer = composerNode;
+      rimTargets.left = leftEl;
+      rimTargets.right = rightEl;
+      composerRect = readRect(composerNode);
       const rightIsOverlay = appHost.classList.contains("inspector-overlay");
       leftRect =
         leftEl && !leftEl.hasAttribute("inert") ? readRect(leftEl) : null;
@@ -394,6 +425,7 @@ export function PrismStage({
     let lastFrameAt = performance.now();
     let announcedReady = false;
     let lastRimStamp = "";
+    let lastRimWriteAt = 0;
 
     const renderFrame = (now: number) => {
       rafId = 0;
@@ -438,34 +470,56 @@ export function PrismStage({
         hover: state.hover,
       });
 
-      // Sync projected glass rim highlights to composer & sidebars without layout thrash.
-      const rimScale =
-        state.reveal * (1 - state.focusDim * 0.22) * (0.76 - state.dark * 0.14);
-      const rims = projectGlassRimHighlights(
-        beams,
-        crystalCenter,
-        {
-          composer: composerRect,
-          leftSidebar: leftRect,
-          rightSidebar: rightRect,
-        },
-        rimScale,
-      );
-      const cx = rims.composerX.toFixed(1);
-      const cp = rims.composerPower.toFixed(2);
-      const ly = rims.leftY.toFixed(1);
-      const lp = rims.leftPower.toFixed(2);
-      const ry = rims.rightY.toFixed(1);
-      const rp = rims.rightPower.toFixed(2);
-      const stamp = `${cx}|${cp}|${ly}|${lp}|${ry}|${rp}`;
-      if (stamp !== lastRimStamp) {
-        lastRimStamp = stamp;
-        appHost.style.setProperty("--prism-composer-x", `${cx}%`);
-        appHost.style.setProperty("--prism-composer-p", cp);
-        appHost.style.setProperty("--prism-left-y", `${ly}%`);
-        appHost.style.setProperty("--prism-left-p", lp);
-        appHost.style.setProperty("--prism-right-y", `${ry}%`);
-        appHost.style.setProperty("--prism-right-p", rp);
+      // Sync projected glass rim highlights to the 3 local glass hosts so CSS
+      // custom property updates never invalidate styles across the whole .app tree.
+      // While focused inside the composer, cap rim DOM writes to <=20fps with
+      // coarser quantization to keep typing frame-flat.
+      const typing = focusDimTarget >= 1;
+      if (!typing || !announcedReady || now - lastRimWriteAt >= 50) {
+        const rimScale =
+          state.reveal *
+          (1 - state.focusDim * 0.22) *
+          (0.76 - state.dark * 0.14);
+        const rims = projectGlassRimHighlights(
+          beams,
+          crystalCenter,
+          {
+            composer: composerRect,
+            leftSidebar: leftRect,
+            rightSidebar: rightRect,
+          },
+          rimScale,
+        );
+        const qPos = (v: number) =>
+          typing ? (Math.round(v * 2) / 2).toFixed(1) : v.toFixed(1);
+        const qPow = (v: number) =>
+          typing ? (Math.round(v * 50) / 50).toFixed(2) : v.toFixed(2);
+        const cx = qPos(rims.composerX);
+        const cp = qPow(rims.composerPower);
+        const ly = qPos(rims.leftY);
+        const lp = qPow(rims.leftPower);
+        const ry = qPos(rims.rightY);
+        const rp = qPow(rims.rightPower);
+        const stamp = `${cx}|${cp}|${ly}|${lp}|${ry}|${rp}`;
+        if (stamp !== lastRimStamp) {
+          lastRimStamp = stamp;
+          lastRimWriteAt = now;
+          if (rimTargets.composer) {
+            rimTargets.composer.style.setProperty(
+              "--prism-composer-x",
+              `${cx}%`,
+            );
+            rimTargets.composer.style.setProperty("--prism-composer-p", cp);
+          }
+          if (rimTargets.left) {
+            rimTargets.left.style.setProperty("--prism-left-y", `${ly}%`);
+            rimTargets.left.style.setProperty("--prism-left-p", lp);
+          }
+          if (rimTargets.right) {
+            rimTargets.right.style.setProperty("--prism-right-y", `${ry}%`);
+            rimTargets.right.style.setProperty("--prism-right-p", rp);
+          }
+        }
       }
 
       if (!announcedReady) {
@@ -502,7 +556,7 @@ export function PrismStage({
         rafId = 0;
       }
       resetInteraction();
-      clearAppRimState(appHost);
+      clearAppRimState(appHost, rimTargets);
       setReady(false);
     };
     const onContextRestored = () => {
@@ -544,7 +598,7 @@ export function PrismStage({
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       renderer.dispose();
-      clearAppRimState(appHost);
+      clearAppRimState(appHost, rimTargets);
       setReady(false);
       setDragging(false);
     };
