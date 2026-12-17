@@ -3,7 +3,11 @@
 import { act, isValidElement, useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ChatTreeNode } from "../../src/service/contracts/workbench.ts";
+import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
+import type {
+  CadenceConversation,
+  ChatTreeNode,
+} from "../../src/service/contracts/workbench.ts";
 import type { WorkflowRun } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract";
@@ -23,6 +27,7 @@ import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { WorkflowAgentView } from "../../web/src/components/workspace/WorkflowAgentView";
 import { WorkflowLine } from "../../web/src/components/workspace/WorkflowPanel";
 import * as calendar from "../../web/src/navigation/time-groups";
+import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import {
   independentFixtureIds,
   timelineResults,
@@ -49,7 +54,7 @@ const source = vi.hoisted(() => ({
       runs: [],
       head: null,
       proposal: null,
-    },
+    } as CadenceConversation,
   },
   no() {},
 }));
@@ -267,7 +272,9 @@ class HostNode extends EventTarget {
       this.attrs.set("class", current.replace(name, ""));
     },
   };
-  matches(selector: string) {
+  matches(selector: string): boolean {
+    if (selector.includes(","))
+      return selector.split(",").some((s) => this.matches(s.trim()));
     if (selector === "[data-lazy-id]") return this.attrs.has("data-lazy-id");
     return selector.startsWith(".")
       ? selector
@@ -302,6 +309,14 @@ class HostNode extends EventTarget {
   }
   querySelector(selector: string) {
     return this.all(selector)[0] ?? null;
+  }
+  get type() {
+    return (
+      this.getAttribute("type") ?? (this.tagName === "INPUT" ? "text" : "")
+    );
+  }
+  set type(value: string) {
+    this.setAttribute("type", value);
   }
   // A pristine textarea takes its initial value from defaultValue.
   defaultValue = "";
@@ -601,6 +616,193 @@ function workspace(count: number, first = 0, live = false) {
     close: () => act(() => root.unmount()),
   };
 }
+
+it("folds the second design choice without disturbing the saved row, editors, reading position or chat focus", () => {
+  const previous = source.mode.state;
+  const design = reviseDesign(
+    newDesign(crypto.randomUUID(), {
+      questions: designQuestionsFixture.map((q) => ({
+        ...q,
+        question: `${q.question} ${"阅读时如何比较这些选项？".repeat(12)}`,
+        options: q.options.map((o) => ({
+          ...o,
+          label: `${o.label} ${"unbroken".repeat(24)}`,
+        })),
+      })),
+    }),
+    [{ question: "motion", option: "strong" }],
+    true,
+  );
+  source.mode.state = { ...previous, enabled: true, design };
+  const f = workspace(15);
+  try {
+    f.draw();
+    const card = f.container.one(".design-card");
+    const button = (name: string) => {
+      const found = card
+        .all("button")
+        .filter((b) =>
+          [b.getAttribute("aria-label"), b.textContent].includes(name),
+        );
+      expect(found, name).toHaveLength(1);
+      return found[0];
+    };
+    const click = (name: string) => f.fire(button(name), "click");
+    click("Review choices");
+    const toggle = button("Collapse design choices");
+    const body = card.one(".design-body");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe(body.getAttribute("id"));
+    expect(body.getAttribute("id")).toBeTruthy();
+    expect(card.closest("form")).toBeNull();
+    expect(card.parentNode === f.textarea().closest("form")?.parentNode).toBe(
+      true,
+    );
+    expect(f.pane().closest(".chat-workspace")?.attrs.has("inert")).toBe(false);
+    const header = card.one("header");
+    expect(header.contains(toggle)).toBe(true);
+    expect(header.one("nav").all("button")).toHaveLength(3);
+    click("Next question");
+    expect(header.one("h3").textContent).toBe(design.questions[2].question);
+    expect(header.one("nav").textContent).toContain("2 / 2");
+    expect(button("Next question").attrs.has("disabled")).toBe(true);
+    expect(card.all("nav")).toHaveLength(1);
+    const [recommended, chosen] = card.one(".design-options").all("button");
+    recommended.focus();
+    expect(recommended.textContent).toContain("Recommended");
+    expect(recommended.textContent).toContain(
+      design.questions[2].options[0].label,
+    );
+    expect(recommended.getAttribute("aria-pressed")).toBe("false");
+    expect(recommended.all(".design-check")).toHaveLength(0);
+    expect(chosen.getAttribute("aria-pressed")).toBe("true");
+    expect(chosen.one(".design-check").getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    expect(
+      f.fire(recommended, "keydown", { key: "1", isComposing: true })
+        .defaultPrevented,
+    ).toBe(false);
+    expect(
+      f.fire(recommended, "keydown", { key: "1", keyCode: 229 })
+        .defaultPrevented,
+    ).toBe(false);
+    click("Other idea");
+    const input = card.one("input");
+    input.focus();
+    f.fire(input, "focusin");
+    const note = "保留我的输入";
+    // Simulate a browser edit, not an assignment through React's value tracker.
+    Object.getOwnPropertyDescriptor(HostNode.prototype, "value")?.set?.call(
+      input,
+      note,
+    );
+    f.fire(input, "input");
+    f.fire(input, "keyup", { key: "a" });
+    expect(input.defaultValue).toBe(note);
+    for (const key of ["1", "ArrowLeft", "Escape"])
+      expect(f.fire(input, "keydown", { key }).defaultPrevented).toBe(false);
+    f.fire(input, "focusout");
+    // Native details opens without React; its state belongs to this question.
+    card.one("details").setAttribute("open", "");
+    f.scroll(800);
+    f.fire(toggle, "click");
+    expect(f.doc.activeElement === toggle).toBe(true);
+    expect(button("Expand design choices") === toggle).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(body.attrs.has("hidden")).toBe(true);
+    expect(card.all("button").filter((b) => !body.contains(b))).toHaveLength(1);
+    expect(header.textContent).toContain(design.questions[2].question);
+    expect(header.textContent).toContain("2 / 2");
+    expect(f.fire(toggle, "keydown", { key: "1" }).defaultPrevented).toBe(
+      false,
+    );
+    const chat = f.textarea();
+    chat.focus();
+    f.edit("separate draft");
+    f.conversation.turns = [
+      ...f.conversation.turns.slice(0, -1),
+      loaded(14, "New reply"),
+    ];
+    source.mode.state = structuredClone(source.mode.state);
+    f.draw();
+    f.resize(f.pane());
+    expect(f.pane().scrollTop).toBe(800);
+    expect(body.attrs.has("hidden")).toBe(true);
+    click("Expand design choices");
+    f.resize(f.pane());
+    expect(f.pane().scrollTop).toBe(800);
+    expect(f.doc.activeElement === chat).toBe(true);
+    expect(body.attrs.has("hidden")).toBe(false);
+    expect(card.one("input").value).toBe(note);
+    expect(card.one("details").attrs.has("open")).toBe(true);
+    expect(
+      card.one(".design-options").all("button")[1].getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(f.textarea().value).toBe("separate draft");
+    f.edit("still chatting");
+    f.scroll(f.doc.extent);
+    click("Collapse design choices");
+    Object.assign(f.pane(), { clientHeight: 760 });
+    f.resize(f.pane());
+    expect(f.pane().scrollTop).toBe(f.doc.extent - 760);
+    click("Expand design choices");
+    Object.assign(f.pane(), { clientHeight: 600 });
+    f.resize(f.pane());
+    expect(f.pane().scrollTop).toBe(f.doc.extent - 600);
+    click("Back to plan status");
+    expect(card.all("input")).toHaveLength(0);
+    expect(f.textarea().value).toBe("still chatting");
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+    source.mode.state = previous;
+  }
+});
+
+it("keeps folding local to a conversation and batch, including a remount; keyboard navigation never submits", () => {
+  const previous = source.mode.state;
+  const draft = newDesign(crypto.randomUUID(), {
+    questions: designQuestionsFixture,
+  });
+  source.mode.state = { ...previous, enabled: true, design: draft };
+  const f = workspace(4);
+  try {
+    f.draw();
+    const card = () => f.container.one(".design-card");
+    const toggle = () => card().one(".design-toggle");
+    const key = (key: string) =>
+      f.fire(card().one(".design-options").all("button")[0], "keydown", {
+        key,
+      });
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(key("ArrowRight").defaultPrevented).toBe(true);
+    expect(card().one("h3").textContent).toBe("Which motion?");
+    key("ArrowLeft");
+    expect(card().one("h3").textContent).toBe("Where should glass appear?");
+    key("Escape");
+    expect(card().textContent).toContain("Resume choices");
+    f.fire(card().one("button"), "click");
+    expect(card().one("h3").textContent).toBe("Where should glass appear?");
+    f.fire(toggle(), "click");
+    f.clear();
+    f.draw();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    f.draw("different");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    f.fire(toggle(), "click");
+    source.mode.state = {
+      ...source.mode.state,
+      design: { ...draft, id: crypto.randomUUID() },
+    };
+    f.draw("different");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+    source.mode.state = previous;
+  }
+});
 
 // Count completed row/rail projections, not ChatTurnView renders (those are
 // already memoized). Recognize the full set of numbered buttons in either

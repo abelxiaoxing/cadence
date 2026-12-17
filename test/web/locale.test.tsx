@@ -4,10 +4,12 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
+import { newDesign } from "../../src/service/contracts/design.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import type { HistoryRecord } from "../../src/service-contract.ts";
 import { ReceiptPanel } from "../../web/src/components/actions/ReceiptPanel";
 import { Coverage } from "../../web/src/components/history/Coverage";
+import { DesignCard } from "../../web/src/components/workspace/DesignCard";
 import {
   LOCALE_STORAGE_KEY,
   LocaleProvider,
@@ -17,6 +19,7 @@ import {
 import { zh } from "../../web/src/i18n/zh";
 import { timelineBridge } from "../../web/src/timeline/timeline-adapter";
 import type { TimelineData } from "../../web/src/timeline/timeline-client.ts";
+import { designQuestionsFixture } from "../helpers/design-questions.ts";
 import { coverage, id, receipt, transport } from "./fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -85,6 +88,43 @@ it("every Chinese catalog key is referenced by current production sources", () =
   const orphan = Object.keys(zh).filter((key) => !literals.has(key));
   expect(orphan).toEqual([]);
 });
+it.each(["zh", "en"] as const)(
+  "a single design choice in %s has a named disclosure, not navigation or implied consent",
+  (locale) => {
+    const chinese = locale === "zh";
+    const question = (
+      chinese ? "在哪些位置使用玻璃效果？" : "Where should glass appear? "
+    )
+      .repeat(15)
+      .trim();
+    const draft = newDesign(crypto.randomUUID(), {
+      questions: [{ ...designQuestionsFixture[0], question }],
+    });
+    const html = renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <DesignCard
+          draft={draft}
+          disabled={false}
+          onReview={() => {}}
+          onEdit={async () => ({ kind: "saved", draft })}
+        />
+      </LocaleProvider>,
+    );
+    expect(html).toContain(
+      `aria-label="${chinese ? "收起设计选项" : "Collapse design choices"}"`,
+    );
+    expect(translate(locale, "Expand design choices")).toBe(
+      chinese ? "展开设计选项" : "Expand design choices",
+    );
+    expect(html).toContain(`>${question}</h3>`);
+    expect(html).toContain(chinese ? "推荐" : "Recommended");
+    expect(html).toContain(chinese ? "不会开始实施" : "not implementation");
+    expect(html).not.toMatch(
+      /<nav|Question 1 of 1|第 1 \/ 1 题|aria-pressed="true"|<input|<dialog/,
+    );
+  },
+);
+
 it("review rejection is distinct from execution failure in both languages", () => {
   expect(translate("en", "rejected")).toBe("rejected");
   expect(translate("zh", "rejected")).toBe("已拒绝");

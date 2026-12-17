@@ -14,14 +14,21 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Cadence checks project facts first.
    If nothing affecting behavior, results or permission is undecided, it can prepare a plan directly.
    You can also keep exploring.
-   In the browser, questions appear one at a time above the message box.
-   Use the numbered steps or arrow keys to move between them.
-   With focus on the choices (not in a text field), a number picks that option; Escape pauses.
-   Returning to a question keeps its unfinished custom text.
-   Choose an option, or type your own and select **Use this answer**.
+   In the browser, a card above the message box shows one question at a time.
+   You can still read, write and send chat messages.
+   **Collapse design choices** leaves a one-line summary.
+   **Expand design choices** returns to the same question, unfinished answer and open trade-offs.
+   Neither action saves an answer or sends anything.
+   With multiple questions, use the arrows or select the progress count (for example, **2 / 2**) to jump to a question.
+   A check marks a saved choice; **Recommended** alone does not.
+   With focus on the choices, Left and Right move between questions, a number picks an option and Escape pauses.
+   Use **Resume choices** to continue.
+   These shortcuts do not apply in text fields.
+   Choose an option, or select **Other idea**, type your answer and select **Use this answer**.
    Each saved answer advances the card.
    Open **View trade-offs** for reasons, costs and acceptance.
-   Go back to change an answer, pause, or explicitly use the remaining recommendations; changing a choice can remove questions that no longer apply.
+   Go back to change an answer or explicitly use the remaining recommendations; changing a choice can remove questions that no longer apply.
+   When reviewing saved choices, use **Back to plan status** or Escape to return without changing an answer.
    Saving the last answer requests a plan once, whether you picked an option or gave a custom answer.
    The coordinator proposes the plan; the owner attaches your actual answers to the corresponding results.
    It does not send your chat draft or attachments, and it does not start implementation.

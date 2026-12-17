@@ -1181,6 +1181,7 @@ function descendant<P>(
 // Minimal ReactDOM host for the mounted disclosure tests. React owns all
 // mutations and event handlers; assertions only walk the committed children.
 class HostDocument extends EventTarget {
+  activeElement: HostNode | null = null;
   createElement(tag: string) {
     return new HostNode(this, tag.toUpperCase());
   }
@@ -1207,6 +1208,9 @@ class HostNode extends EventTarget {
   }
   get nodeName() {
     return this.tagName;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
   }
   readonly style = { setProperty: f.no };
   readonly scrollHeight = 64;
@@ -2233,6 +2237,54 @@ function planDecision(
       throw Error("unexpected command");
     });
 }
+
+it("folding a review never returns to or authorizes its plan; waiting and failure remain visible", async () => {
+  const { p, ready, submission } = certifiedDesignPlan();
+  const ui = mountedWorkspace(p.epoch);
+  const card = () => ui.container.one(".design-card");
+  const click = async (name: string) => {
+    const found = card()
+      .querySelectorAll("button")
+      .filter(
+        (b) => b.textContent === name || b.getAttribute("aria-label") === name,
+      );
+    expect(found, name).toHaveLength(1);
+    await ui.container.fire("click", found[0]);
+  };
+  try {
+    for (const status of ["waiting", "failed"] as const) {
+      await ui.read({
+        ...ready,
+        proposal: null,
+        designSubmission: { ...submission, status },
+      });
+      expect(card().textContent).toContain(
+        status === "waiting"
+          ? "Waiting for your plan"
+          : "The plan request failed",
+      );
+      expect(card().textContent).toContain("Review choices");
+    }
+    await ui.read(ready);
+    await ui.toggle();
+    ui.disclosure(p, true);
+    await click("Review choices");
+    await click("Next question");
+    for (let i = 0; i < 2; i++) {
+      await click("Collapse design choices");
+      await ui.read(structuredClone(ready));
+      expect(card().querySelectorAll(".workflow-plan")).toHaveLength(0);
+      expect(card().one("header").textContent).toContain("Which motion?");
+      await click("Expand design choices");
+      expect(card().one("h3").textContent).toBe("Which motion?");
+    }
+    await click("Back to plan status");
+    ui.disclosure(p, true);
+    ui.passive();
+  } finally {
+    await ui.close();
+  }
+});
 
 it("presents only the submitted turn's certified result inline; mismatched reads, navigation and recovery never dispatch", async () => {
   const { p, head, design, submission, ready } = certifiedDesignPlan();

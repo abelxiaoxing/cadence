@@ -1,99 +1,108 @@
-.design-card[hidden] {
-  display: none;
-}
 .design-card {
   display: grid;
   gap: 6px;
-  max-height: min(
-    46dvh,
-    420px,
-    max(110px, calc(var(--app-height, 100dvh) - 200px))
-  );
-  overflow: auto;
-  overscroll-behavior: contain;
+  min-width: 0;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-soft);
   color: var(--text);
   overflow-wrap: anywhere;
   font-size: var(--workspace-item-size);
 }
+.design-card:has(> strong),
+.design-card[data-choices] {
+  max-height: min(420px, max(54px, calc(var(--app-height, 100dvh) * 0.44)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .design-card:has(.plan-panel) {
-  max-height: none;
-  overflow: visible;
   padding: 0;
+}
+.design-card:has(.plan-panel) > button {
+  margin-left: 12px;
+}
+.design-card[data-choices] {
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 0 4px;
+  scroll-padding-block: 8px;
+  padding: 4px 6px 4px 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+}
+.design-card[hidden],
+.design-body[hidden] {
+  display: none;
+}
+.design-card > header {
+  display: contents;
+}
+.design-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+}
+.design-title {
+  flex: 1 1 16rem;
+  margin: 0;
+  padding-block: 8px;
+  font-size: var(--workspace-prose-size);
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+.design-summary {
+  flex: 1 1 0;
+  margin: 0;
+  font-size: var(--workspace-item-size);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .design-progress {
   display: flex;
-  overflow-x: auto;
-  gap: 4px;
-}
-.design-progress button {
-  min-width: 44px;
-  justify-content: center;
-}
-.design-progress [data-answered] {
-  color: var(--green);
-}
-.design-progress [aria-current] {
-  border-color: var(--focus);
-  font-weight: 600;
-}
-.design-options {
-  width: 100%;
-}
-.design-options button[aria-keyshortcuts]::before {
-  content: attr(aria-keyshortcuts);
-  color: var(--text-dim);
-  font-size: var(--workspace-meta-size);
-}
-.design-options button {
-  width: 100%;
-  justify-content: start;
   flex-wrap: wrap;
-  text-align: start;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.design-progress button,
+.design-toggle {
+  min-width: 44px;
+  padding: 4px;
+}
+.design-progress button[aria-current] {
+  font-size: var(--workspace-item-size);
+  white-space: nowrap;
+}
+.design-progress svg,
+.design-toggle svg,
+.design-check {
+  font-size: 18px;
+}
+/* Give the toggle its own track so it stays reachable without covering
+ * long questions, options or the custom editor as the card scrolls. */
+.design-toggle {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: start;
+  position: sticky;
+  top: 0;
+}
+.design-body {
+  grid-column: 1;
+  min-width: 0;
+}
+.design-card fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
 }
 .design-custom input,
 .design-card button,
 .design-card summary {
   min-height: 44px;
-}
-.design-card summary {
-  cursor: pointer;
-  padding-block: 10px;
-}
-.design-card:has(.design-custom input:focus) {
-  scroll-padding-block: 12px;
-}
-@media (max-width: 640px) {
-  .design-custom input {
-    font-size: 16px;
-  }
-}
-.design-card > header,
-.design-card > footer,
-.design-options,
-.design-custom {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-}
-.design-card > header {
-  justify-content: space-between;
-}
-.design-card fieldset {
-  white-space: pre-wrap;
-  display: grid;
-  justify-items: start;
-  gap: 6px;
-  padding: 0;
-  border: 0;
-  min-width: 0;
-}
-.design-card legend {
-  padding: 0 0 6px;
-  font-size: var(--workspace-prose-size);
-  font-weight: 600;
 }
 .design-card button {
   justify-self: start;
@@ -101,27 +110,148 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.design-card:has(.plan-panel) > button {
-  margin-left: 12px;
+.design-progress button,
+.design-toggle,
+.design-jump button,
+.design-tools button,
+.design-options button {
+  background: transparent;
+  border-color: transparent;
 }
-.design-card button[aria-pressed="true"] {
-  border-color: var(--focus);
-  background: var(--accent-soft);
+.design-card[data-choices] button:hover:not(:disabled, [aria-pressed="true"]),
+.design-jump button[aria-current] {
+  background: var(--bg-elev2);
 }
+.design-options button:disabled {
+  color: var(--text-dim);
+  opacity: 1;
+}
+.design-card:focus-visible,
 .design-card :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-.design-options small {
-  margin-inline-start: 4px;
+.design-options,
+.design-jump {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+.design-jump {
+  padding-block: 4px;
+  border-block: 1px solid var(--border-soft);
+}
+.design-jump button,
+.design-options button {
+  width: 100%;
+  justify-content: start;
+  text-align: start;
+  font-size: var(--workspace-item-size);
+  line-height: 1.5;
+  color: var(--text);
+}
+.design-jump [data-answered] svg,
+.design-check,
+.design-back {
+  margin-inline-start: auto;
   color: var(--accent-text);
 }
+.design-back {
+  font-weight: 600;
+}
+.design-options button {
+  position: relative;
+  padding: 6px 8px 6px 32px;
+  flex-wrap: wrap;
+}
+.design-options button[aria-keyshortcuts]::before {
+  content: attr(aria-keyshortcuts);
+  position: absolute;
+  inset-inline-start: 10px;
+  top: 12px;
+  color: var(--text-dim);
+  font-size: var(--workspace-meta-size);
+  font-variant-numeric: tabular-nums;
+}
+.design-options button[aria-pressed="true"],
+.design-tools button[aria-pressed="true"] {
+  background: var(--accent-soft);
+}
+.design-options button[aria-pressed="true"] {
+  padding-inline-end: 34px;
+}
+.design-options .design-check {
+  position: absolute;
+  inset-inline-end: 8px;
+}
+.design-options small {
+  padding: 0 6px;
+  color: var(--accent-text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--workspace-meta-size);
+}
+.design-tools,
+.design-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+.design-card > .design-tools {
+  grid-column: 1 / -1;
+}
+.design-tools button,
+.design-tools summary {
+  padding-inline: 6px;
+  font-size: var(--workspace-item-size);
+}
+.design-tools details {
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: var(--workspace-item-size);
+}
+.design-tools details[open] {
+  flex-basis: 100%;
+}
+.design-tools summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.design-note {
+  display: block;
+  padding: 0 6px 4px;
+  color: var(--text-dim);
+  font-size: var(--workspace-meta-size);
+}
+.design-body > p {
+  margin: 4px 0;
+}
+.design-body > [role="alert"] {
+  color: var(--err-text);
+}
+.design-card .design-custom {
+  padding-block: 4px;
+}
+.design-custom label {
+  display: flex;
+  flex: 1 1 14rem;
+  min-width: 0;
+  gap: 6px;
+  align-items: center;
+}
 .design-custom input {
-  margin-inline: 6px;
-  max-width: 100%;
+  flex: 1;
+  min-width: 0;
 }
 .design-custom input:not(:focus) {
   border-color: var(--control-fg);
+}
+@media (max-width: 640px) {
+  .design-custom input {
+    font-size: 16px;
+  }
 }
 .design-line-icon {
   flex: none;

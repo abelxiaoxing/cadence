@@ -1,5 +1,19 @@
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
-import { FiSliders } from "react-icons/fi";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  FiCheck,
+  FiChevronDown,
+  FiChevronLeft,
+  FiChevronRight,
+  FiChevronUp,
+  FiSliders,
+} from "react-icons/fi";
 import {
   answerText,
   available,
@@ -8,6 +22,7 @@ import {
   selectDesign,
 } from "../../../../src/service/contracts/design.ts";
 import { useT } from "../../i18n/locale";
+import { stored } from "./chat/types";
 
 export type DesignPlacement =
   | { kind: "none" }
@@ -95,7 +110,10 @@ export function designKeys(event: KeyboardEvent<HTMLElement>) {
     event.preventDefault();
 }
 
-const focusCustom = (input: HTMLInputElement | null) => input?.focus();
+const focusCustom = (input: HTMLInputElement | null) => {
+  if (!input?.ownerDocument.activeElement?.closest(".chat-composer"))
+    input?.focus();
+};
 const visible = (draft: DesignDraft) =>
   draft.questions.filter((q) => available(q, draft.answers));
 const unanswered = (draft: DesignDraft) =>
@@ -105,6 +123,7 @@ const unanswered = (draft: DesignDraft) =>
  * Only a user's answer calls onEdit; reading a complete batch does nothing. */
 export function DesignCard({
   draft,
+  foldKey,
   disabled,
   reviewing = false,
   suspended,
@@ -118,6 +137,7 @@ export function DesignCard({
   onEdit,
 }: {
   draft: DesignDraft;
+  foldKey?: string;
   disabled: boolean;
   reviewing?: boolean;
   suspended?: boolean;
@@ -132,9 +152,19 @@ export function DesignCard({
 }) {
   const { t } = useT();
   const questions = visible(draft);
-  const [selected, select] = useState(
-    () => unanswered(draft)?.id ?? questions[0].id,
+  // Only the question ID of a folded card survives a tab refresh. Neither
+  // the answer editor nor any consent is stored with the display preference.
+  const [foldedAt, setFoldedAt] = useState(() =>
+    foldKey ? stored(foldKey) : "",
   );
+  const collapsed = !!foldedAt;
+  const [selected, select] = useState(
+    () => foldedAt || unanswered(draft)?.id || questions[0].id,
+  );
+  const [jumping, setJumping] = useState(false);
+  const bodyId = useId();
+  const card = useRef<HTMLElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
   const q =
     questions.find((row) => row.id === selected) ??
     unanswered(draft) ??
@@ -144,20 +174,50 @@ export function DesignCard({
   const [custom, updateCustom] = useState<Record<string, string | undefined>>(
     {},
   );
-  const setCustom = (edit?: { id: string; value: string }) =>
-    updateCustom((prev) => ({ ...prev, [q.id]: edit?.value }));
+  const setCustom = (value?: string) =>
+    updateCustom((prev) => ({ ...prev, [q.id]: value }));
   const [error, setError] = useState("");
-  const progress = useRef<HTMLElement>(null);
   const saving = useRef(false);
   const [savingAnswer, setSavingAnswer] = useState(false);
+  const locked = disabled || savingAnswer;
   const answer = draft.answers.find((a) => a.question === q.id);
   const typed = Object.hasOwn(custom, q.id) ? custom[q.id] : undefined;
+  const count =
+    questions.length > 1 ? `${index + 1} / ${questions.length}` : "";
+  const foldLabel = t(
+    collapsed ? "Expand design choices" : "Collapse design choices",
+  );
+  const foldedTop = useRef(0);
+  useLayoutEffect(() => {
+    if (!collapsed && card.current) card.current.scrollTop = foldedTop.current;
+  }, [collapsed]);
+  const fold = () => {
+    if (!collapsed) foldedTop.current = card.current?.scrollTop ?? 0;
+    if (!card.current?.ownerDocument.activeElement?.closest(".chat-composer"))
+      toggle.current?.focus({ preventScroll: true });
+    setFoldedAt(collapsed ? "" : q.id);
+    setJumping(false);
+    if (!foldKey) return;
+    try {
+      if (collapsed) sessionStorage.removeItem(foldKey);
+      else sessionStorage.setItem(foldKey, q.id);
+    } catch {
+      // The current view still works when tab storage is unavailable.
+    }
+  };
+  // Keep the activation key off both the next answer and any future Start
+  // control. Scroll the card itself, never the transcript or document.
+  const focusCard = () => {
+    if (card.current) {
+      card.current.focus({ preventScroll: true });
+      card.current.scrollTop = 0;
+    }
+    setJumping(false);
+  };
   const save = async (choices: DesignAnswer[], fill = false) => {
     if (saving.current || disabled) return;
     saving.current = true;
-    // Leave focus on a stable, non-actionable part of the card. Neither the
-    // next answer nor a future Start control inherits the activation key.
-    progress.current?.focus({ preventScroll: true });
+    focusCard();
     setSavingAnswer(true);
     setError("");
     select(q.id);
@@ -182,10 +242,19 @@ export function DesignCard({
     if (!row || saving.current) return;
     select(row.id);
     setError("");
-    progress.current?.focus({ preventScroll: true });
+    focusCard();
   };
+  const later = () => {
+    focusCard();
+    if (reviewing) onCloseReview?.();
+    else pause(true);
+  };
+  const statusOnly = draft.submitted
+    ? !reviewing
+    : !requestFailed && !!requestStatus;
+  const notice = error || ((requestFailed || reviewing) && requestStatus);
+  const summary = notice || (savingAnswer ? t("Saving answer…") : q.question);
   const keys = (event: KeyboardEvent<HTMLElement>) => {
-    designKeys(event);
     if (
       event.nativeEvent.isComposing ||
       event.nativeEvent.keyCode === 229 ||
@@ -194,56 +263,44 @@ export function DesignCard({
       event.metaKey
     )
       return;
-    if (
-      (event.target as HTMLElement).closest?.(
-        "input, textarea, select, [contenteditable]",
-      )
-    )
-      return;
+    const target = event.target as HTMLElement;
+    if (target.closest?.("input, textarea, select, [contenteditable]")) return;
+    designKeys(event);
+    if (collapsed || paused) return;
     const option = /^[1-9]$/.test(event.key)
       ? q.options[Number(event.key) - 1]
       : undefined;
+    if (
+      option &&
+      (locked ||
+        typed !== undefined ||
+        (target.closest?.("button, summary") &&
+          !target.closest(".design-options")))
+    )
+      return;
     if (!option && !["ArrowLeft", "ArrowRight", "Escape"].includes(event.key))
       return;
     event.stopPropagation();
     event.preventDefault();
-    if (event.repeat || saving.current || paused || statusOnly) return;
+    if (event.repeat || saving.current) return;
     if (event.key === "Escape") {
-      if (reviewing) onCloseReview?.();
-      else pause(true);
+      later();
       return;
     }
-    if (option) {
-      if (typed === undefined)
-        void choose({ question: q.id, option: option.id });
-    } else jump(index + (event.key === "ArrowLeft" ? -1 : 1));
+    if (option) void choose({ question: q.id, option: option.id });
+    else jump(index + (event.key === "ArrowLeft" ? -1 : 1));
   };
-  const statusOnly = draft.submitted
-    ? !reviewing
-    : !requestFailed && requestStatus;
   if (suspended) return null;
   return (
     <section
       hidden={compact}
       className="design-card"
+      data-choices={!statusOnly || undefined}
       aria-label={t("Design choices")}
-      onKeyDown={draft.submitted && !reviewing ? designKeys : keys}
+      ref={card}
+      tabIndex={-1}
+      onKeyDown={statusOnly ? designKeys : keys}
     >
-      {/* This node survives the transition from the last choice to its receipt.
-          Neither a new option nor the implementation button inherits focus. */}
-      <strong
-        role="status"
-        tabIndex={-1}
-        ref={progress}
-        className={statusOnly || paused ? "visually-hidden" : undefined}
-      >
-        {statusOnly || paused
-          ? t("Design choices")
-          : t("Question {current} of {total}", {
-              current: index + 1,
-              total: questions.length,
-            })}
-      </strong>
       {statusOnly ? (
         <>
           {children ?? (
@@ -254,13 +311,19 @@ export function DesignCard({
             </strong>
           )}
           {draft.submitted && !readOnly && !compact && (
-            <button type="button" onClick={onReview}>
+            <button
+              type="button"
+              onClick={() => {
+                focusCard();
+                onReview();
+              }}
+            >
               {t("Review choices")}
             </button>
           )}
         </>
       ) : paused ? (
-        <>
+        <div className="design-tools">
           <strong>{t("Design choices")}</strong>
           <span>
             {t("{answered} of {total} questions answered", {
@@ -268,110 +331,226 @@ export function DesignCard({
               total: questions.length,
             })}
           </span>
-          <button type="button" onClick={() => pause(false)}>
+          <button
+            type="button"
+            onClick={() => {
+              focusCard();
+              pause(false);
+            }}
+          >
             {t("Resume choices")}
           </button>
-        </>
+        </div>
       ) : (
         <>
           <header>
-            {draft.submitted && onCloseReview && (
-              <button type="button" onClick={onCloseReview}>
-                {t("Back to plan status")}
-              </button>
-            )}
+            <div className="design-heading">
+              <h3
+                className={collapsed ? "design-summary" : "design-title"}
+                id={`${bodyId}-title`}
+                aria-live="polite"
+              >
+                {collapsed ? summary : q.question}
+              </h3>
+              {count &&
+                (collapsed ? (
+                  <span>{count}</span>
+                ) : (
+                  <nav
+                    className="design-progress"
+                    aria-label={t("Design choices")}
+                  >
+                    <button
+                      type="button"
+                      aria-label={t("Previous question")}
+                      title={t("Previous question")}
+                      disabled={savingAnswer || index === 0}
+                      onClick={() => jump(index - 1)}
+                    >
+                      <FiChevronLeft aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`${t("Jump to question")}: ${t(
+                        "Question {current} of {total}",
+                        {
+                          current: index + 1,
+                          total: questions.length,
+                        },
+                      )}`}
+                      title={t("Jump to question")}
+                      aria-current={jumping ? undefined : "step"}
+                      aria-expanded={jumping}
+                      aria-controls={jumping ? `${bodyId}-jump` : undefined}
+                      disabled={savingAnswer}
+                      onClick={() => setJumping(!jumping)}
+                    >
+                      {count}
+                      <FiChevronDown aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t("Next question")}
+                      title={t("Next question")}
+                      disabled={savingAnswer || index + 1 === questions.length}
+                      onClick={() => jump(index + 1)}
+                    >
+                      <FiChevronRight aria-hidden="true" />
+                    </button>
+                  </nav>
+                ))}
+            </div>
             <button
               type="button"
-              disabled={savingAnswer}
-              onClick={() => pause(true)}
+              ref={toggle}
+              className="design-toggle"
+              aria-label={foldLabel}
+              title={foldLabel}
+              aria-expanded={!collapsed}
+              aria-controls={bodyId}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={fold}
             >
-              {t("Continue later")}
+              {collapsed ? (
+                <FiChevronUp aria-hidden="true" />
+              ) : (
+                <FiChevronDown aria-hidden="true" />
+              )}
             </button>
           </header>
-          <nav className="design-progress" aria-label={t("Design choices")}>
-            {questions.map((row, i) => (
-              <button
-                type="button"
-                key={row.id}
-                aria-label={t("Question {current} of {total}", {
-                  current: i + 1,
-                  total: questions.length,
+          {/* Keep the native details and editor mounted, but out of layout and Tab. */}
+          <div id={bodyId} className="design-body" hidden={collapsed}>
+            {jumping && count && (
+              <div className="design-jump" id={`${bodyId}-jump`}>
+                {questions.map((row, i) => {
+                  const answered = draft.answers.some(
+                    (a) => a.question === row.id,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      key={row.id}
+                      aria-current={q === row ? "step" : undefined}
+                      data-answered={answered || undefined}
+                      onClick={() => jump(i)}
+                    >
+                      <span>{String(i + 1)}</span>
+                      {row.question}
+                      {answered && (
+                        <>
+                          <FiCheck aria-hidden="true" />
+                          <span className="visually-hidden">
+                            {t("Answered")}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  );
                 })}
-                aria-current={q === row ? "step" : undefined}
-                data-answered={
-                  draft.answers.some((a) => a.question === row.id) || undefined
-                }
-                onClick={() => jump(i)}
-              >
-                {String(i + 1)}
-              </button>
-            ))}
-          </nav>
-          <fieldset disabled={disabled || savingAnswer} key={q.id}>
-            <legend>{q.question}</legend>
-            <div className="design-options">
-              {q.options.map((option, i) => (
+              </div>
+            )}
+            {notice && (
+              <p role={error || requestFailed ? "alert" : "status"}>{notice}</p>
+            )}
+            <fieldset
+              className="design-options"
+              aria-labelledby={`${bodyId}-title`}
+              disabled={locked}
+            >
+              {q.options.map((option, i) => {
+                const chosen =
+                  !!answer && "option" in answer && answer.option === option.id;
+                return (
+                  <button
+                    aria-keyshortcuts={i < 9 ? String(i + 1) : undefined}
+                    key={option.id}
+                    type="button"
+                    aria-pressed={chosen}
+                    disabled={typed !== undefined}
+                    onClick={(event) => {
+                      if (!(event?.detail > 1))
+                        void choose({ question: q.id, option: option.id });
+                    }}
+                  >
+                    {option.label}
+                    {option.id === q.recommended && (
+                      <small>{t("Recommended")}</small>
+                    )}
+                    {chosen && (
+                      <FiCheck className="design-check" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
+            </fieldset>
+            <div className="design-tools">
+              {typed === undefined && (
                 <button
-                  aria-keyshortcuts={i < 9 ? String(i + 1) : undefined}
-                  key={option.id}
                   type="button"
-                  aria-pressed={
-                    !!answer &&
-                    "option" in answer &&
-                    answer.option === option.id
+                  disabled={locked}
+                  aria-pressed={!!answer && "other" in answer}
+                  onClick={() =>
+                    setCustom(answer && "other" in answer ? answer.other : "")
                   }
-                  disabled={typed !== undefined}
-                  onClick={(e) => {
-                    if (!(e?.detail > 1))
-                      void choose({ question: q.id, option: option.id });
-                  }}
                 >
-                  {option.label}
-                  {option.id === q.recommended && (
-                    <small>{t("Recommended")}</small>
+                  {t("Other idea")}
+                  {answer && "other" in answer && (
+                    <>
+                      {` · ${answer.other}`}
+                      <FiCheck className="design-check" aria-hidden="true" />
+                    </>
                   )}
                 </button>
-              ))}
-            </div>
-            <details>
-              <summary>{t("View trade-offs")}</summary>
-              <p>{q.reason}</p>
-              <ul>
-                {q.options.map((option) => (
-                  <li key={option.id}>
-                    {option.label}: {option.cost}
-                  </li>
-                ))}
-              </ul>
-              <p>
-                {t("Acceptance")} · {q.acceptance}
-              </p>
-            </details>
-            {typed === undefined ? (
+              )}
+              <details key={q.id}>
+                <summary>{t("View trade-offs")}</summary>
+                <p>{q.reason}</p>
+                <ul>
+                  {q.options.map((option) => (
+                    <li key={option.id}>
+                      {option.label}: {option.cost}
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  {t("Acceptance")} · {q.acceptance}
+                </p>
+              </details>
+              {unanswered(draft) && (
+                <button
+                  type="button"
+                  disabled={
+                    locked ||
+                    questions.some(
+                      (row) =>
+                        Object.hasOwn(custom, row.id) &&
+                        custom[row.id] !== undefined,
+                    )
+                  }
+                  onClick={(event) => {
+                    if (!(event?.detail > 1)) void save(draft.answers, true);
+                  }}
+                >
+                  {t("Use remaining recommendations")}
+                </button>
+              )}
               <button
                 type="button"
-                aria-expanded={false}
-                aria-pressed={!!answer && "other" in answer}
-                onClick={() =>
-                  setCustom({
-                    id: q.id,
-                    value: answer && "other" in answer ? answer.other : "",
-                  })
-                }
+                className={reviewing ? "design-back" : undefined}
+                disabled={savingAnswer}
+                onClick={later}
               >
-                {t("Other idea")}
-                {answer && "other" in answer && ` · ${answer.other}`}
+                {t(reviewing ? "Back to plan status" : "Continue later")}
               </button>
-            ) : (
-              <div className="design-custom">
+            </div>
+            {typed !== undefined && (
+              <fieldset className="design-custom" key={q.id} disabled={locked}>
                 <label>
                   {t("Other idea")}
                   <input
                     value={typed}
                     ref={focusCustom}
-                    onChange={(event) =>
-                      setCustom({ id: q.id, value: event.target.value })
-                    }
+                    onChange={(event) => setCustom(event.target.value)}
                   />
                 </label>
                 <button
@@ -386,56 +565,14 @@ export function DesignCard({
                 <button type="button" onClick={() => setCustom(undefined)}>
                   {t("Discard typed answer")}
                 </button>
-              </div>
+              </fieldset>
             )}
-          </fieldset>
-          <footer>
-            {index > 0 && (
-              <button
-                type="button"
-                disabled={savingAnswer}
-                onClick={() => jump(index - 1)}
-              >
-                {t("Previous question")}
-              </button>
-            )}
-            {answer && index + 1 < questions.length && (
-              <button
-                type="button"
-                disabled={savingAnswer}
-                onClick={() => jump(index + 1)}
-              >
-                {t("Next question")}
-              </button>
-            )}
-            {unanswered(draft) && (
-              <button
-                type="button"
-                disabled={
-                  disabled ||
-                  savingAnswer ||
-                  questions.some(
-                    (row) =>
-                      Object.hasOwn(custom, row.id) &&
-                      custom[row.id] !== undefined,
-                  )
-                }
-                onClick={(event) => {
-                  if (!(event?.detail > 1)) void save(draft.answers, true);
-                }}
-              >
-                {t("Use remaining recommendations")}
-              </button>
-            )}
-            <span>
+            <span className="design-note" role="status">
               {savingAnswer
                 ? t("Saving answer…")
                 : t("The last answer requests a plan, not implementation.")}
             </span>
-          </footer>
-          {(error || requestFailed) && (
-            <p role="alert">{error || requestStatus}</p>
-          )}
+          </div>
         </>
       )}
     </section>

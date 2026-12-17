@@ -60,6 +60,14 @@ export {
   type ViewerTicket,
 };
 
+const submissionLabels = {
+  waiting: "Waiting for your plan…",
+  failed: "The plan request failed.",
+  canceled: "The plan request was stopped.",
+  "no-plan": "This reply did not produce a plan.",
+  unknown: "The plan request outcome is unknown. Nothing is being retried.",
+} as const;
+
 export function ChatWorkspace({
   client,
   id,
@@ -627,10 +635,11 @@ export function ChatWorkspace({
   );
   const parked =
     !!draftState.sendAnchor.anchor || draftState.sendAnchor.attaching;
-  const waiting = wf.submission?.status === "waiting";
+  const submission = wf.submission?.status;
+  const waiting = submission === "waiting";
+  const reviewing = reviewDesign === designVersion;
   const choices =
-    !!wf.activeDesign &&
-    (!wf.activeDesign.submitted || reviewDesign === designVersion);
+    !!wf.activeDesign && (!wf.activeDesign.submitted || reviewing);
   const showProposal =
     !parked && !choices && !waiting && !wf.approving && !!wf.readableProposal;
   // An old DOM activation cannot start a decision from a folded or replaced
@@ -679,33 +688,24 @@ export function ChatWorkspace({
   const designCard = wf.activeDesign && (
     <DesignCard
       key={wf.activeDesign.id}
+      foldKey={`${draftKey}:design:${wf.activeDesign.id}`}
       draft={wf.activeDesign}
-      reviewing={reviewDesign === designVersion}
+      reviewing={reviewing}
       onReview={openDesign}
       onCloseReview={() => setReviewDesign("")}
       disabled={wf.designDisabled || hidden}
       suspended={parked || !!wf.approving}
-      compact={
-        !!wf.inlineProposal && !wf.planOpen && reviewDesign !== designVersion
-      }
+      compact={!!wf.inlineProposal && !wf.planOpen && !reviewing}
       readOnly={wf.historicalBranch}
       onEdit={wf.editDesign}
       requestStatus={
-        wf.activeDesign.submitted
-          ? t(
-              wf.submission?.status === "waiting"
-                ? "Waiting for your plan…"
-                : wf.submission?.status === "failed"
-                  ? "The plan request failed."
-                  : wf.submission?.status === "canceled"
-                    ? "The plan request was stopped."
-                    : wf.submission?.status === "no-plan"
-                      ? "This reply did not produce a plan."
-                      : wf.submission?.status === "unknown"
-                        ? "The plan request outcome is unknown. Nothing is being retried."
-                        : "No verified plan for these choices on this path.",
-            )
-          : sendCtrl.designStatus
+        !wf.activeDesign.submitted
+          ? sendCtrl.designStatus
+          : submission && submission !== "ready"
+            ? t(submissionLabels[submission])
+            : reviewing
+              ? undefined
+              : t("No verified plan for these choices on this path.")
       }
       requestFailed={sendCtrl.designFailed}
     >

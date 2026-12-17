@@ -43,6 +43,32 @@
     0 0 0 3px var(--accent-soft),
     0 12px 40px var(--glass-shadow);
 }
+/* While answering, the dock is just the shared inset. Anchor its glass
+ * backing to the form's grid row, not to the two surfaces together. */
+.composer-dock:has(> .design-card[data-choices]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(54px, auto) max-content;
+  row-gap: 10px;
+  /* Reserve reading space, but never squeeze the toggle or the editor out. */
+  min-height: min-content;
+  max-height: calc(100% - 88px);
+  background-color: transparent;
+  box-shadow: none;
+}
+.composer-dock:has(> .design-card[data-choices])::before,
+.design-card[data-choices] + .chat-composer {
+  grid-row: 2;
+}
+.design-card[data-choices] + .chat-composer {
+  min-width: 0;
+  box-shadow: 0 8px 24px var(--glass-shadow);
+}
+.design-card[data-choices] + .chat-composer > .chat-images,
+.design-card[data-choices] + .chat-composer > .composer-pastes {
+  max-height: min(110px, calc(var(--app-height, 100dvh) * 0.16));
+  overflow-y: auto;
+}
 .chat-composer:focus-within {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

@@ -678,16 +678,35 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
     );
   const click = (label: string) =>
     required(
-      elements<{ children: ReactNode; onClick(): void }>(draw(), "button").find(
-        (el) => words(el.props.children).seen.includes(label),
+      elements<{ children: ReactNode; "aria-label"?: string; onClick(): void }>(
+        draw(),
+        "button",
+      ).find(
+        (el) =>
+          words(el.props.children).seen.includes(label) ||
+          el.props["aria-label"] === label,
       ),
     ).props.onClick();
-  const question = () => elements(draw(), "legend")[0]?.props.children;
+  const question = () => elements(draw(), "h3")[0]?.props.children;
+  const progress = () => elements(draw(), "nav")[0];
+  expect(elements(progress(), "button")).toHaveLength(3);
+  expect(question()).toBe("Where should glass appear?");
   click("Continue later");
   expect(question()).toBeUndefined();
   click("Resume choices");
   expect(edit).not.toHaveBeenCalled();
-  click("Everywhere");
+  const key = {
+    key: "2",
+    target: {},
+    nativeEvent: {},
+    stopPropagation: vi.fn(),
+    preventDefault: vi.fn(),
+  };
+  draw()?.props.onKeyDown(key);
+  expect(key.preventDefault).toHaveBeenCalledOnce();
+  expect(edit).toHaveBeenCalledWith([
+    { question: "surface", option: "everywhere" },
+  ]);
   click("Everywhere");
   expect(edit).toHaveBeenCalledOnce();
   expect(question()).toBe("Where should glass appear?");
@@ -701,8 +720,16 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
       onChange(e: { target: { value: string } }): void;
     }>(draw(), "input")[0].props;
   input().onChange({ target: { value: "Custom blur" } });
+  click("2 / 3");
+  const answered = elements<
+    ComponentProps<"button"> & { "data-answered"?: boolean }
+  >(draw(), "button").filter((el) => el.props["data-answered"]);
+  expect(answered).toHaveLength(1);
+  expect(words(answered[0]).seen).toContain("Where should glass appear?");
   click("3");
   expect(question()).toBe("Which motion?");
+  expect(elements(progress(), "button")).toHaveLength(3);
+  click("3 / 3");
   click("2");
   expect(input().value).toBe("Custom blur");
   refuse = true;
@@ -711,6 +738,11 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
   await settle();
   expect(input().value).toBe("Custom blur");
   expect(words(draw()).seen).toContain("Save refused");
+  click("Collapse design choices");
+  expect(words(elements(draw(), "header")).seen).toContain("Save refused");
+  click("Expand design choices");
+  expect(input().value).toBe("Custom blur");
+  expect(edit).toHaveBeenCalledTimes(2);
   refuse = false;
   click("Use this answer");
   finish();

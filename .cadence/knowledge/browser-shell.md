@@ -55,6 +55,12 @@ Use `shownDraft`/`shownImages` for Send, steer, queue, mode and image lock: only
 
 Anchors: `web/src/components/workspace/ChatWorkspace.tsx#draftHidden`, `web/src/components/workspace/chat/use-chat-send.ts#send`, `web/src/components/workspace/chat/send-lifecycle.ts#saveDetachedRefusal`
 
+### Folding is not submission
+
+Keep the editor mounted but hidden; tab storage remembers only the folded question ID per conversation and batch.
+
+Anchors: `web/src/components/workspace/DesignCard.tsx#foldedAt`
+
 ### Routine progress shows a ring; its word is visually hidden status text
 
 Use `aria-hidden` `working-spin` for reply start, header, earlier-page and jump reads; silhouettes before mount and during slow transcript reads.

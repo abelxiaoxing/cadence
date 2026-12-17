@@ -91,7 +91,83 @@ const ON_TINTS: Readonly<Record<string, { tint: string; text: string[] }>> = {
   green: { tint: "--green-soft", text: ["--green"] },
 };
 
+it("keeps design choices on their own row above the capsule, wrapped and scrollable within the visual viewport", () => {
+  const dock = ".composer-dock:has(> .design-card[data-choices])";
+  expect(declaration(dock, "display")).toBe("grid");
+  expect(declaration(dock, "grid-template-columns")).toBe("minmax(0, 1fr)");
+  expect(declaration(dock, "box-shadow")).toBe("none");
+  expect(declaration(`${dock}::before`, "grid-row")).toBe("2");
+  const card = ".design-card[data-choices]";
+  expect(declaration(card, "border")).toMatch(/^1px solid var\(--border/);
+  expect(declaration(card, "border-radius")).toMatch(/^1[234]px$/);
+  expect(declaration(card, "max-height")).toContain("--app-height");
+  expect(declaration(card, "overflow-y")).toBe("auto");
+  expect(declaration(".design-title", "font-size")).toBe(
+    "var(--workspace-prose-size)",
+  );
+  expect(declaration(".design-title", "white-space")).toBe("pre-wrap");
+  expect(declaration(".design-summary", "white-space")).toBe("nowrap");
+  expect(declaration(".design-summary", "text-overflow")).toBe("ellipsis");
+  expect(declaration(".design-card button", "overflow-wrap")).toBe("anywhere");
+  expect(declaration(".design-options button", "font-size")).toBe(
+    "var(--workspace-item-size)",
+  );
+  expect(declaration(".design-options button", "width")).toBe("100%");
+  expect(declaration(".design-options button", "background")).toBe(
+    "transparent",
+  );
+  expect(declaration(".design-options button", "border-color")).toBe(
+    "transparent",
+  );
+  expect(declaration(".design-card :focus-visible", "outline")).toBe(
+    "2px solid var(--focus)",
+  );
+  for (const selector of [
+    ".design-custom input",
+    ".design-card button",
+    ".design-card summary",
+  ])
+    expect(declaration(selector, "min-height")).toBe("44px");
+  expect(declaration(".design-toggle", "min-width")).toBe("44px");
+  expect(
+    declaration(
+      "@media (max-width: 640px) / .design-custom input",
+      "font-size",
+    ),
+  ).toBe("16px");
+});
+
 describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
+  it("distinguishes saved design options from recommendations, including their labels on the selected tint", () => {
+    const surface = ruleColor(
+      ".design-card[data-choices]",
+      "background",
+      scheme,
+    );
+    expect(surface[3]).toBe(1);
+    const selected = ruleColor(
+      '.design-options button[aria-pressed="true"]',
+      "background",
+      scheme,
+    );
+    expect(selected).toEqual(color("--accent-soft", scheme));
+    for (const face of [surface, over(selected, surface)]) {
+      for (const selector of [
+        ".design-options button",
+        ".design-options small",
+        ".design-options button[aria-keyshortcuts]::before",
+      ]) {
+        const ink = ruleColor(selector, "color", scheme);
+        expect(
+          contrast(over(ink, face), face),
+          selector,
+        ).toBeGreaterThanOrEqual(AA);
+      }
+      expect(contrast(color("--focus", scheme), face)).toBeGreaterThanOrEqual(
+        GRAPHIC,
+      );
+    }
+  });
   it("keeps every text token readable on the surfaces it is written on", () => {
     const failures: string[] = [];
     for (const [token, { min, surfaces }] of Object.entries(ON_SURFACES))

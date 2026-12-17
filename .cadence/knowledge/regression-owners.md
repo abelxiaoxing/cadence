@@ -37,13 +37,14 @@ Anchors: `test/workbench-cadence-control.test.ts#a design result binds its exact
 
 ### WebUI rendering, streaming and theme suites
 
-The Web suites own browser approvals, streaming Markdown/timeline SSR, plan restoration and theme tokens.
-Each `web/src/i18n/zh.ts` key needs a production reference, or `test/web/locale.test.tsx` fails: a removed `t("…")` call drops its key in the same change.
-`AgentDock` heading contract: workflow and stale-banner suites.
-Shared run reads, elapsed updates and folded body counts: `test/web/chat-interaction-work.test.tsx`.
-Paging and Agent reading: `test/web/workflow-pages.test.tsx` and `test/web/chat-timeline.test.tsx`.
+Web suites own streaming Markdown/timeline SSR, plan restoration and theme tokens.
+Drop unused `web/src/i18n/zh.ts` keys with their last production reference or locale fails.
+`AgentDock` heading: workflow and stale-banner.
+Shared reads, elapsed updates, folded counts and design folding with chat focus and scroll: `test/web/chat-interaction-work.test.tsx`.
+Paging and Agent reading: workflow-pages and chat-timeline; the latter also covers conditional saves.
+Design Send draft isolation: `test/web/conversation-entry-presentation.test.tsx`.
 Theme cases split by input; see web-theme-tokens.
-Card-only approval, phrase refusal, detached refusal and message recovery: `test/web/current-plan-entry.test.tsx`.
+Card-only approval, phrase refusal, detached refusal and message recovery: current-plan-entry.
 
 Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`
 
