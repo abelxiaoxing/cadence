@@ -186,8 +186,8 @@ export function DesignCard({
   const locked = disabled || savingAnswer;
   const answer = draft.answers.find((a) => a.question === q.id);
   const typed = Object.hasOwn(custom, q.id) ? custom[q.id] : undefined;
-  const count =
-    questions.length > 1 ? `${index + 1} / ${questions.length}` : "";
+  const multiple = questions.length > 1;
+  const count = multiple ? `${index + 1} / ${questions.length}` : "";
   const foldLabel = t(
     collapsed ? "Expand design choices" : "Collapse design choices",
   );
@@ -197,6 +197,9 @@ export function DesignCard({
       setJumping(false);
     }
   }, [draft.submitted]);
+  useLayoutEffect(() => {
+    if (!multiple) setJumping(false);
+  }, [multiple]);
   // A save can advance the question while the card is folded. Persist what
   // the user sees, not the question captured by the earlier toggle click.
   const foldedAt = !draft.submitted && collapsed ? q.id : "";
@@ -301,7 +304,7 @@ export function DesignCard({
     event.preventDefault();
     if (event.repeat || saving.current) return;
     if (event.key === "Escape") {
-      if (jumping) {
+      if (jumping && multiple) {
         setJumping(false);
         progress.current?.focus({ preventScroll: true });
       } else later();

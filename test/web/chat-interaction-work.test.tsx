@@ -899,6 +899,78 @@ it.each([false, true])(
   },
 );
 
+it("narrowing an open question list to one question retires it so Escape leaves immediately", () => {
+  const previous = source.mode.state;
+  const base = newDesign(crypto.randomUUID(), {
+    questions: designQuestionsFixture.slice(0, 2),
+  });
+  const expanded = reviseDesign(
+    base,
+    [{ question: "surface", option: "everywhere" }],
+    false,
+  );
+  const narrowed = reviseDesign(
+    expanded,
+    [{ question: "surface", option: "frames" }],
+    false,
+  );
+  source.mode.state = { ...previous, enabled: true, design: expanded };
+  const f = workspace(4);
+  try {
+    f.draw();
+    const card = f.container.one(".design-card");
+    f.fire(card.one("nav").all("button")[1], "click");
+    expect(card.all(".design-jump")).toHaveLength(1);
+    source.mode.state = {
+      ...source.mode.state,
+      revision: 1,
+      design: narrowed,
+    };
+    f.draw();
+    expect(card.all("nav")).toHaveLength(0);
+    expect(card.all(".design-jump")).toHaveLength(0);
+    // Re-expanding later does not pop the retired jump list back open.
+    const reopened = reviseDesign(
+      narrowed,
+      [{ question: "surface", option: "everywhere" }],
+      false,
+    );
+    source.mode.state = {
+      ...source.mode.state,
+      revision: 2,
+      design: reopened,
+    };
+    f.draw();
+    expect(card.all(".design-jump")).toHaveLength(0);
+    expect(card.one("nav").all("button")[1].getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    // Open again, narrow to one question, and confirm Escape pauses on the first press.
+    f.fire(card.one("nav").all("button")[1], "click");
+    expect(card.all(".design-jump")).toHaveLength(1);
+    source.mode.state = {
+      ...source.mode.state,
+      revision: 3,
+      design: reviseDesign(
+        reopened,
+        [{ question: "surface", option: "frames" }],
+        false,
+      ),
+    };
+    f.draw();
+    const option = card.one(".design-options").all("button")[0];
+    option.focus();
+    expect(f.fire(option, "keydown", { key: "Escape" }).defaultPrevented).toBe(
+      true,
+    );
+    expect(card.textContent).toContain("Resume choices");
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+    source.mode.state = previous;
+  }
+});
+
 // Count completed row/rail projections, not ChatTurnView renders (those are
 // already memoized). Recognize the full set of numbered buttons in either
 // rail layout. Count actual version entries inserted for these exact rows.
