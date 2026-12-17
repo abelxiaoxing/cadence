@@ -332,17 +332,19 @@ export const PLAN_OUTCOME_INPUT = {
   properties: {
     result: { type: "string" },
     kind: {
-      type: "string",
-      enum: ["behavior", "preserve", "command"],
+      anyOf: [
+        { type: "string", enum: ["behavior", "preserve", "command"] },
+        { type: "null" },
+      ],
       description:
-        "Override the default acceptance kind for this result. command only for document/build results.",
+        "Null inherits acceptanceKind. command only for docs/builds.",
     },
     conditions: { type: "array", items: { type: "string" } },
     forQuestions: {
       type: "array",
       items: { type: "string" },
       description:
-        "Submitted question IDs for this result. Without a submission, omit or use []. With a submission, cover every answer; the owner inserts its exact selected or custom text.",
+        "Submitted question IDs. Otherwise omit or use []. Cover every answer; owner inserts exact selected or custom text.",
     },
   },
 };

@@ -17,6 +17,37 @@ import {
   decodeModelRetry,
 } from "../src/worker-public.ts";
 
+import { submission } from "./helpers/capture-frames.ts";
+
+it("retains a safe coordinator error beyond the live preview window, only until the next user message", () => {
+  const live = new LiveCapture(() => []);
+  const record = (name: string, text: string, isError: boolean) => {
+    for (const item of submission(name, text)) {
+      if (item.event.kind === "tool-end") item.event.isError = isError;
+      live.accept(item);
+    }
+  };
+  record(
+    "cadence_plan",
+    "Invalid coordinator input: checks[0].command: PRIVATE_SENTINEL",
+    true,
+  );
+  for (let i = 0; i < 12; i++) record("cadence_status", "done", false);
+  record("cadence_plan", "stale", true);
+  expect(live.lastCoordinatorError).toContain("checks[0].command");
+  expect(live.lastCoordinatorError).not.toContain("PRIVATE_SENTINEL");
+  live.accept(
+    frame({
+      kind: "message-start",
+      messageId: randomUUID(),
+      role: "user",
+      source: { disposition: "unavailable", value: null },
+      resultCallId: null,
+    }),
+  );
+  expect(live.lastCoordinatorError).toBeUndefined();
+});
+
 const progress = {
   phase: "waiting" as const,
   attempt: 2,

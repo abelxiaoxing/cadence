@@ -66,8 +66,9 @@ it("keeps selected results with their own conditions in worker context and the c
       "Delete from archive.db at noon Europe/Paris\n  - DBA sign-off\n\nO2 [behavior] Notify staff",
     );
   expect(workflowPlanInput(plan())).not.toHaveProperty("outcomes");
+  expect(workflowPlanInput({ ...plan(), outcomes: [] })).toEqual(plan());
+  expect(() => decodeWorkflowPlan({ ...p, outcomes: [] })).toThrow("outcomes");
   for (const [bad, field] of [
-    [[], "outcomes"],
     [[{ result: "A\n  - B", conditions: [] }], "outcomes[0].result"],
     [[{ result: " ", conditions: [] }], "outcomes[0].result"],
     [[{ result: "Export" }], "conditions"],
@@ -120,6 +121,18 @@ it("binds Pi plan outcome references without making ordinary plans omit an empty
   );
 
   const answers = new Map([["surface", "Custom: inline only"]]);
+  for (const outcomes of [undefined, null, []])
+    expect(() =>
+      workflowPlanInput({ ...draft, outcomes }, { answers }),
+    ).toThrow("outcomes:");
+  const placeholders = {
+    ...draft,
+    outcomes: [{ ...row, kind: null, forQuestions: null }],
+  };
+  expect(workflowPlanInput(placeholders)).toEqual(ordinary);
+  expect(() => workflowPlanInput(placeholders, { answers })).toThrow(
+    "outcomes[0].forQuestions",
+  );
   expect(workflowPlanInput(parse(["surface"]), { answers }).outcomes).toEqual([
     { ...row, choices: ["Custom: inline only"] },
   ]);

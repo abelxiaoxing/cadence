@@ -60,15 +60,15 @@ Anchors: `web/src/components/workspace/ChatWorkspace.tsx#draftHidden`, `web/src/
 
 ### Certify the settled design turn, not a plan tool call
 
-The submitting branch must contain the card's verified publication, even after research is spent.
-Successful, unmixed settlement binds revision, command, original file and leaf.
+Require verified publication on this branch even after research is spent.
+Unmixed settlement binds revision, command, original file and leaf.
 Only confirmed non-delivery excludes an input; a null user entry is insufficient.
-For model turns the last plan receipt must match the staged proposal ID and digest.
-`selectedAgreement` instead binds complete option effects directly on that sealed turn, without consent or another Send.
-A failed replacement cannot fall back to an earlier plan.
-Before hashing, the owner binds each outcome to its saved answers; ordinary rows omit `forQuestions` or pass `[]`, never IDs.
+`cadence_design` asks only; saved `agreement`, `prepared` and option `outcome` are read-only.
+Only `cadence_plan` publishes; its final receipt must match the staged proposal ID and digest.
+Failed replacements, even before IPC, cannot certify earlier plans.
+Bind answers before hashing; ordinary rows omit `forQuestions` or pass `[]`.
 
-Anchors: `src/service/conversations.ts#finishDesign`, `src/service/conversation-workflow.ts#outcome.planReceipt`, `src/service/contracts/design.ts#selectedAgreement`, `test/conversation-input.test.ts`, `test/workbench-cadence-control.test.ts`
+Anchors: `src/service/conversations.ts#finishDesign`, `src/service/conversation-workflow.ts#outcome.planReceipt`, `src/service/contracts/design.ts#submittedChoices`, `src/service/contracts/workflow.ts#workflowPlanInput`, `test/conversation-input.test.ts`, `test/workbench-cadence-control.test.ts`
 
 ### Showing the design result does not renew its approval binding
 
@@ -82,7 +82,8 @@ Anchors: `src/service/conversation-workflow.ts#approvalContext`, `web/src/compon
 
 ### Publication evidence is not approval evidence
 
-A local final-answer receipt or the last dispatched command plus acceptance can open a result.
+The local Send and its acceptance can open a result.
+A saved choice alone cannot.
 A cold read, another tab or an attachment gap cannot.
 Folding and revalidation preserve reading intent, not consent.
 Only the card calls prepare and approve.

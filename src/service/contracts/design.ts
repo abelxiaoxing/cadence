@@ -18,15 +18,12 @@ import {
 } from "./models.ts";
 import {
   type AcceptanceKind,
-  decodeWorkflowPlan,
   entries,
   fields,
-  isArchivedPlan,
   issue,
   readStoredPlan,
   type WorkflowPlan,
   words,
-  workflowPlanInput,
 } from "./workflow.ts";
 
 export interface DesignQuestion {
@@ -65,7 +62,7 @@ export interface DesignDraft {
     user: string;
     inputs: string[];
   };
-  /** Shared terms for choices whose effects can be composed without another turn. */
+  /** Historical composition fields are decoded for existing cards only. */
   agreement?: WorkflowPlan;
   /** Owner-only evidence of the completed, unmixed publishing turn. Never consent. */
   prepared?: {
@@ -88,6 +85,8 @@ const key = (v: unknown, path = "id") => {
     );
   return s;
 };
+const retiredEffect =
+  "cadence_design only asks questions; omit this field and use cadence_plan after the user submits choices";
 function designQuestions(
   input: unknown,
   source: "tool" | "record",
@@ -105,6 +104,8 @@ function designQuestions(
     if (seen.has(id)) return issue(`${path}.id`, "use a distinct question ID");
     const ids = new Set<string>();
     const options = entries(`${path}.options`, q.options, 6, (raw, path) => {
+      if (source === "tool" && Object.hasOwn(raw ?? {}, "outcome"))
+        issue(`${path}.outcome`, retiredEffect);
       const o = fields(path, raw, ["id", "label", "cost"], ["outcome"]);
       const row =
         o.outcome == null
@@ -188,8 +189,7 @@ function designQuestions(
       ...(when ? { when } : {}),
     };
   });
-  if (!rows.length)
-    throw new Error("questions: supply a material product decision");
+  if (!rows.length) issue("questions", "supply a material product decision");
   try {
     canonicalJson(rows, 24 * 1024);
   } catch (error) {
@@ -366,22 +366,10 @@ export function newDesign(
   previous?: DesignDraft,
   at?: number,
   investigations?: readonly string[],
-  projectChecks?: (extra: WorkflowPlan["checks"]) => WorkflowPlan["checks"],
 ): DesignDraft {
-  const batch = fields("design", input, ["questions"], ["agreement"]);
-  const questions = designQuestions({ questions: batch.questions }, "tool");
-  const agreement =
-    batch.agreement == null
-      ? undefined
-      : workflowPlanInput(batch.agreement, {
-          projectChecks,
-          current: [...(investigations ?? [])],
-        });
-  if (agreement && questions.some((q) => q.options.some((o) => !o.outcome)))
-    issue(
-      "questions",
-      "provide each option.outcome for an agreement, or omit agreement for choices needing interpretation",
-    );
+  if (Object.hasOwn(input ?? {}, "agreement"))
+    issue("agreement", retiredEffect);
+  const questions = designQuestions(input, "tool");
   const retained =
     previous?.answers.filter((a) => {
       const before = previous.questions.find((q) => q.id === a.question);
@@ -393,7 +381,6 @@ export function newDesign(
     revision: 1,
     ...(at === undefined ? {} : { at: integer(at, 0) }),
     ...designInvestigations([...new Set(investigations)]),
-    ...(agreement ? { agreement } : {}),
     questions,
     answers: selectDesign(questions, retained),
     submitted: false,
@@ -412,27 +399,6 @@ export function submittedChoices(d: DesignDraft): Map<string, string> {
       return [q.id, `${q.question} — ${answerText(q, a)}`];
     }),
   );
-}
-/** A partial or free-form choice can never infer a consequence or a grant. */
-export function selectedAgreement(d: DesignDraft): WorkflowPlan | undefined {
-  if (
-    !d.agreement ||
-    isArchivedPlan(d.agreement) ||
-    d.answers.length !==
-      d.questions.filter((q) => available(q, d.answers)).length
-  )
-    return;
-  const outcomes = [...(d.agreement.outcomes ?? [])];
-  const choices = submittedChoices(d);
-  for (const a of d.answers) {
-    if ("other" in a) return;
-    const choice = d.questions
-      .find((q) => q.id === a.question)
-      ?.options.find((o) => o.id === a.option)?.outcome;
-    if (!choice) return;
-    outcomes.push({ ...choice, choices: [choices.get(a.question)!] });
-  }
-  return decodeWorkflowPlan({ ...d.agreement, outcomes });
 }
 export function designSummary(d: DesignDraft) {
   return d.questions

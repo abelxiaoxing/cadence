@@ -7,7 +7,10 @@ import {
   COORDINATOR_CONTEXT_BYTES,
   readableProposal,
 } from "../coordinator-context.ts";
-import { browserStatusToolInput } from "../coordinator-status.ts";
+import {
+  browserStatusToolInput,
+  coordinatorArgumentKey,
+} from "../coordinator-status.ts";
 import { knowledgeToolInput } from "../coordinator-tools.ts";
 import type { InputImage } from "../image-content.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
@@ -25,7 +28,6 @@ import {
   newDesign,
   recommendsDesign,
   reviseDesign,
-  selectedAgreement,
   submittedChoices,
 } from "./contracts/design.ts";
 import type { ChoiceVersion } from "./contracts/models.ts";
@@ -755,7 +757,11 @@ export class ConversationWorkflow {
     };
     let confirmedPublication: DesignDraft | undefined;
     let message:
-      | (DeliveredMessage & { batches: Map<string, string[]> })
+      | (DeliveredMessage & {
+          batches: Map<string, string[]>;
+          rejectedPlan?: string;
+          rejectedDesign?: string;
+        })
       | undefined;
     const scope = (origin: DeliveredMessage | undefined) => {
       // A failed observation cannot use the last message's evidence, but is
@@ -774,7 +780,6 @@ export class ConversationWorkflow {
     const shownProposal = next.proposal;
     const projectRoot = this.o.cwd;
     let invalidCursor: string | undefined;
-    let rejectedDesign: { key: string; notice: string } | undefined;
     const control: ConversationControl = {
       instructions: submission
         ? DESIGN_COORDINATOR_INSTRUCTIONS
@@ -935,19 +940,6 @@ export class ConversationWorkflow {
             ? [...origin.batches.values()].flat()
             : [];
           if (name === "cadence_design") {
-            // A replacement must retire the staged plan even for an unchanged refusal.
-            // Embedded agreements depend on current project checks. Do not
-            // cache a refusal for mutable inputs, even within the same Send.
-            const key = Object.hasOwn(args ?? {}, "agreement")
-              ? undefined
-              : hash(
-                  canonicalJson([current.state.revision, investigations, args]),
-                );
-            if (key && rejectedDesign?.key === key)
-              return refusal(
-                "invalid",
-                `Unchanged invalid design. ${rejectedDesign.notice}`,
-              );
             let design: DesignDraft;
             try {
               design = newDesign(
@@ -956,8 +948,6 @@ export class ConversationWorkflow {
                 current.state.design,
                 Date.now(),
                 investigations,
-                (extra) =>
-                  projectRoot ? projectChecks(projectRoot, extra) : extra,
               );
             } catch (error) {
               const notice = diagnosticText(
@@ -967,10 +957,15 @@ export class ConversationWorkflow {
                 512,
                 this.o.secrets(),
               );
-              rejectedDesign = key ? { key, notice } : undefined;
-              return refusal("invalid", notice);
+              const key = coordinatorArgumentKey(args);
+              const repeated = key && origin?.rejectedDesign === key;
+              if (origin) origin.rejectedDesign = key;
+              return refusal(
+                "invalid",
+                repeated ? `Unchanged invalid design. ${notice}` : notice,
+              );
             }
-            rejectedDesign = undefined;
+            if (origin) origin.rejectedDesign = undefined;
             const encoded = canonicalJson(design);
             if (sanitizeData(design, this.o.secrets()) !== encoded)
               return refusal("forbidden", "Design contains protected text.");
@@ -989,45 +984,6 @@ export class ConversationWorkflow {
               current.file,
             );
             publishedCard = origin ? { origin, id: design.id } : undefined;
-            // A composable questionnaire needs the same settled writer evidence as
-            // a plan turn. A tool call alone cannot authorize even its preparation.
-            if (
-              !submission &&
-              origin?.commandId === c.commandId &&
-              design.agreement
-            ) {
-              control.finishDesign = (outcome) => {
-                if (outcome.status !== "completed" || outcome.planReceipt)
-                  return;
-                const { state, file } = this.records.usable(c.conversationId);
-                const card = state.design;
-                if (
-                  !card ||
-                  card.id !== design.id ||
-                  !card.publication ||
-                  card.publication.source !== outcome.source ||
-                  state.head !== c.commandId ||
-                  state.proposal
-                )
-                  return;
-                this.save(
-                  {
-                    ...state,
-                    revision: state.revision + 1,
-                    design: {
-                      ...card,
-                      prepared: {
-                        model: c.model,
-                        commandId: c.commandId,
-                        leaf: outcome.leaf,
-                        fileSeal: outcome.fileSeal,
-                      },
-                    },
-                  },
-                  file,
-                );
-              };
-            }
             return {
               designId: design.id,
               notice:
@@ -1053,7 +1009,7 @@ export class ConversationWorkflow {
               delivery?.commandId === c.commandId && delivery.fromPublication
                 ? confirmedPublication
                 : undefined;
-            return this.plan(
+            const result = this.plan(
               current,
               args,
               epoch,
@@ -1069,6 +1025,24 @@ export class ConversationWorkflow {
                   }
                 : undefined,
             );
+            // Compare only after live validation: project checks and evidence can change.
+            if (origin) {
+              if (
+                "refused" in result &&
+                (result.refused === "invalid-plan" ||
+                  result.refused === "invalid")
+              ) {
+                const key = coordinatorArgumentKey(args);
+                const repeated = key && origin.rejectedPlan === key;
+                origin.rejectedPlan = key;
+                if (repeated)
+                  return refusal(
+                    result.refused,
+                    `Unchanged invalid cadence_plan arguments. ${result.notice}`,
+                  );
+              } else origin.rejectedPlan = undefined;
+            }
+            return result;
           }
           if (name !== "cadence_research") throw new ContractError("invalid");
           return this.research(
@@ -1227,16 +1201,19 @@ export class ConversationWorkflow {
         answers: stage?.answers,
       });
     } catch (error) {
+      if (error instanceof ContractError && error.code !== "invalid")
+        throw error;
+      const detail =
+        error instanceof WorkflowRefusal
+          ? error.detail
+          : error instanceof Error && !(error instanceof ContractError)
+            ? error.message
+            : "plan: is not valid";
       return refusal(
         "invalid-plan",
-        `${diagnosticText(error instanceof Error && !(error instanceof ContractError) ? error.message : "plan: is not valid", 512, this.o.secrets())}. ${CORRECT_PLAN}`,
+        `${diagnosticText(detail, 512, this.o.secrets())}. ${CORRECT_PLAN}`,
       );
     }
-    if (stage && !plan.outcomes)
-      return refusal(
-        "invalid-plan",
-        `outcomes: provide the selected results and their conditions for this design submission. ${CORRECT_PLAN}`,
-      );
     // An investigation reference that names no recorded answer gives the planner nothing.
     for (const [i, id] of (plan.investigations ?? []).entries())
       if (!this.o.workflows.investigated(id))
@@ -1436,9 +1413,8 @@ export class ConversationWorkflow {
     // Every question's answer, or why it has none, each within its bound.
     return this.answers(run, questions.length);
   }
-  /** An explicit preparation action, never approval. No model prompt, grant,
-   * worktree or worker is created. Both the conversation and model intent are
-   * checked before restoring/installing that exact displayed model. */
+  /** Saving answers invalidates the previous result; only a separate
+   * submitting Send can request another proposal. */
   editDesign(
     c: Extract<WorkbenchCommand, { kind: "cadence-design-edit" }>,
     caller: Caller | undefined,
@@ -1478,65 +1454,6 @@ export class ConversationWorkflow {
         proposal: null,
         design,
       };
-      const prepared = design.prepared,
-        source = design.publication?.source;
-      if (
-        prepared &&
-        source &&
-        prepared.commandId === state.head &&
-        prepared.model.epoch === this.o.owner.lease.registration.epoch
-      ) {
-        const plan = selectedAgreement(design);
-        if (plan) {
-          const records = this.o.conversations.records;
-          const { commandId, leaf, fileSeal, model } = prepared;
-          const pin = this.designPins.get(state.id);
-          if (
-            records.liveFor(state.id) ||
-            records.approvalHead(state.id, commandId, { source, pin }) !==
-              leaf ||
-            records.designLeafSeal(
-              state.id,
-              commandId,
-              leaf,
-              source,
-              pin,
-              "fresh",
-            ) !== fileSeal
-          )
-            throw new ContractError("stale");
-          if (
-            plan.investigations?.some(
-              (id) => !this.o.workflows.investigated(id),
-            )
-          )
-            throw new ContractError("stale");
-          const result = this.o.workflows.command(randomUUID(), model.epoch, {
-            action: "propose",
-            model,
-            plan,
-          });
-          if (result.kind !== "workflow" || result.response.type !== "proposal")
-            throw new ContractError("unavailable");
-          const proposal = result.response.proposal;
-          delete next.retiredProposal;
-          next.proposal = proposal;
-          next.design = { ...design, submitted: true };
-          next.designSubmission = {
-            status: "ready",
-            conversationId: state.id,
-            designId: design.id,
-            designRevision: design.revision,
-            commandId,
-            leaf,
-            source,
-            fileSeal,
-            sourceProposalId: proposal.id,
-            proposalId: proposal.id,
-            digest: proposal.digest,
-          };
-        }
-      }
       effects = true;
       this.revokeGrants(state.id, true);
       this.save(next, file);

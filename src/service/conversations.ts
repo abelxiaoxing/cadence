@@ -9,7 +9,10 @@ import { randomUUID } from "node:crypto";
 import { opendirSync, statfsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { conversationContextLine } from "../coordinator-context.ts";
-import { LOOP_NOTICE } from "../coordinator-status.ts";
+import {
+  loopNotice,
+  summarizeCoordinatorFailure,
+} from "../coordinator-status.ts";
 import { WRITER_PIN } from "../coordinator-tools.ts";
 import { object } from "../data-shapes.ts";
 import type { InputImage } from "../image-content.ts";
@@ -274,6 +277,7 @@ export class LiveCapture {
   request: ChatTurn["request"];
   retry: ChatTurn["retry"];
   notice = "";
+  lastCoordinatorError?: string;
   activity: ChatActivity = { kind: "waiting", sequence: 0 };
   private readonly unkept = [{ thinking: false, media: false, other: false }];
   private users = 0;
@@ -362,6 +366,7 @@ export class LiveCapture {
       };
     };
     if (e.kind === "message-start" && e.role === "user") {
+      this.lastCoordinatorError = undefined;
       if (this.users++)
         this.unkept.push({ thinking: false, media: false, other: false });
       else if (this.inputImages) this.imageUser = e.messageId;
@@ -412,7 +417,19 @@ export class LiveCapture {
           : e.isError
             ? "failed"
             : "completed";
-      if (e.kind === "tool-end") tool.item.error = e.isError;
+      if (e.kind === "tool-end") {
+        tool.item.error = e.isError;
+        if (e.isError && e.name.startsWith("cadence_")) {
+          // Result detail settles before tool-end. Keep only a safe summary,
+          // independent of the sliding window of tool bodies.
+          const reason = summarizeCoordinatorFailure(
+            e.name,
+            tool.item.text,
+            this.secrets(),
+          );
+          if (reason) this.lastCoordinatorError = reason;
+        }
+      }
       activity(
         e.kind === "tool-start" ? "tool" : "waiting",
         e.kind === "tool-start" ? tool.item.name : undefined,
@@ -517,7 +534,7 @@ export class LiveCapture {
       this.request = undefined;
       this.notice =
         e.code === "coordinator-tool-loop"
-          ? LOOP_NOTICE
+          ? loopNotice(this.lastCoordinatorError)
           : `worker-failure: ${e.code}`;
       for (const message of this.messages.values())
         for (const item of message.blocks.values())
@@ -1508,7 +1525,7 @@ export class Conversations {
         state.notice =
           result.stop.source === "coordinator" &&
           result.stop.reason === "coordinator-tool-loop"
-            ? LOOP_NOTICE
+            ? loopNotice(capture.lastCoordinatorError)
             : `${result.stop.source}: ${result.stop.reason} (${result.stop.target})`;
     } catch (error) {
       uncertain ||= this.o.owner.state === "quarantined";

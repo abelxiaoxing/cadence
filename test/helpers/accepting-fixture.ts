@@ -29,6 +29,57 @@ function messageText(content: unknown): string {
       : "";
 }
 
+/** Minimal Responses stream for the same isolated SDK workers as the chat fixture. */
+function respond(
+  res: ServerResponse,
+  reply: string | { id: string; name: string; args: object },
+) {
+  const id = randomUUID();
+  const item =
+    typeof reply === "string"
+      ? {
+          type: "message",
+          id: `msg_${id}`,
+          role: "assistant",
+          content: [{ type: "output_text", text: reply, annotations: [] }],
+        }
+      : {
+          type: "function_call",
+          id: `fc_${id}`,
+          call_id: reply.id,
+          name: reply.name,
+          arguments: JSON.stringify(reply.args),
+        };
+  const events = [
+    { type: "response.created", response: { id, status: "in_progress" } },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: {
+        ...item,
+        ...(typeof reply === "string" ? { content: [] } : { arguments: "" }),
+      },
+    },
+    typeof reply === "string"
+      ? { type: "response.output_text.delta", output_index: 0, delta: reply }
+      : {
+          type: "response.function_call_arguments.delta",
+          output_index: 0,
+          delta: item.arguments,
+        },
+    { type: "response.output_item.done", output_index: 0, item },
+    {
+      type: "response.completed",
+      response: { id, status: "completed", output: [item] },
+    },
+  ];
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    connection: "close",
+  });
+  res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+}
+
 export async function acceptingFixture(
   mode: "source" | "generated",
   environment?: (env: NodeJS.ProcessEnv) => void,
@@ -38,6 +89,13 @@ export async function acceptingFixture(
     accessToken?: string;
     models?: string[];
     images?: boolean;
+    responses?: {
+      strict?: boolean;
+      coordinator: (request: {
+        tools: { name: string; strict?: boolean; parameters: object }[];
+        input: unknown[];
+      }) => string | { name: string; args: object };
+    };
   } = {},
 ) {
   const packageRoot = process.env.CADENCE_TEST_PACKAGE_ROOT;
@@ -79,6 +137,7 @@ export async function acceptingFixture(
   const longText = `Actual retained SDK result. ${"retained-detail-αβγ ".repeat(900)} END-RETAINED`;
   function finish(res: ServerResponse, text = longText, useReply = true) {
     if (useReply) text = finalReply ?? text;
+    if (options.responses) return respond(res, text);
     res.writeHead(200, {
       "content-type": "text/event-stream",
       connection: "close",
@@ -102,6 +161,7 @@ export async function acceptingFixture(
     name: string,
     args: object,
   ) {
+    if (options.responses) return respond(res, { id, name, args });
     res.writeHead(200, {
       "content-type": "text/event-stream",
       connection: "close",
@@ -136,19 +196,36 @@ export async function acceptingFixture(
     active++;
     maxActive = Math.max(maxActive, active);
     modelRequests.push(input.model);
+    const toolNames = (input.tools ?? []).map(
+      (t: { name?: string; function?: { name: string } }) =>
+        t.name ?? t.function?.name,
+    );
+    if (options.responses) {
+      // Reuse the research and Engineer scripts across the two wire formats.
+      input.messages = [
+        { role: "system", content: input.instructions },
+        ...input.input.map(
+          (m: { type: string; call_id?: string; output?: unknown }) =>
+            m.type === "function_call_output"
+              ? { role: "tool", tool_call_id: m.call_id, content: m.output }
+              : m,
+        ),
+      ];
+    }
     observations.push({
-      tools: (input.tools ?? []).map(
-        (t: { function: { name: string } }) => t.function.name,
-      ),
+      tools: toolNames,
       mode: providerMode,
       messages: input.messages ?? [],
     });
     res.once("close", () => {
       active--;
     });
-    const toolNames = (input.tools ?? []).map(
-      (t: { function: { name: string } }) => t.function.name,
-    );
+    if (options.responses && toolNames.includes("cadence_plan")) {
+      const reply = options.responses.coordinator(input);
+      if (typeof reply === "string") finish(res, reply);
+      else callTool(res, `call_${contacts}`, reply.name, reply.args);
+      return;
+    }
     if (providerMode === "invalid-status") {
       // Bound the fixture too: a missing coordinator guard must fail the
       // test, not leave an unbounded model loop.
@@ -211,7 +288,10 @@ export async function acceptingFixture(
       )
     ) {
       if (input.messages.at(-1)?.role === "tool")
-        finish(res, "Existing project evidence was read, not changed.");
+        finish(
+          res,
+          "existing.txt:1 — Existing project evidence was read, not changed.",
+        );
       else callTool(res, "coordinator-read", "read", { path: "existing.txt" });
       return;
     }
@@ -418,7 +498,10 @@ export async function acceptingFixture(
       providers: {
         fixture: {
           baseUrl: `http://127.0.0.1:${address.port}/v1`,
-          api: "openai-completions",
+          api: options.responses ? "openai-responses" : "openai-completions",
+          ...(options.responses?.strict === undefined
+            ? {}
+            : { compat: { supportsStrictMode: options.responses.strict } }),
           models: (options.models ?? ["fixed"]).map((id) => ({
             id,
             reasoning: false,

@@ -363,8 +363,6 @@ export function useChatWorkflow({
           : current,
       );
   };
-  const [savedPlan, setSavedPlan] = useState<string>();
-  const direct = inlineProposal && savedPlan === inlineProposal.id;
   const fromSend =
     !!local &&
     local.turn === state?.head &&
@@ -387,7 +385,8 @@ export function useChatWorkflow({
     !anchor &&
     !attaching &&
     !pinned &&
-    (direct || (fromSend && (local?.design || !composing)));
+    fromSend &&
+    (local?.design || !composing);
   // Revalidation replaces the action binding, not the reading component.
   const key =
     readableProposal &&
@@ -448,7 +447,6 @@ export function useChatWorkflow({
           ? sent
           : undefined,
       );
-      setSavedPlan(undefined);
       if (!validatingId.current) closePlan();
     }
     if (!gap && (old.gap || allocation !== old.allocation || page !== old.page))
@@ -1185,12 +1183,7 @@ export function useChatWorkflow({
         next.head !== state.head ||
         next.revision !== state.revision + 1 ||
         !draft ||
-        canonicalJson(draft) !==
-          canonicalJson(
-            designProposal(next) && expected.prepared
-              ? { ...expected, submitted: true }
-              : expected,
-          ) ||
+        canonicalJson(draft) !== canonicalJson(expected) ||
         !(
           (last.revision === state.revision &&
             last.design?.id === activeDesign.id &&
@@ -1203,7 +1196,6 @@ export function useChatWorkflow({
         return stale;
       latestState.current = next;
       setEditedState(next);
-      setSavedPlan(designProposal(next)?.id);
       if (
         !draft.submitted &&
         draft.questions.filter((q) => questionAvailable(q, draft.answers))
@@ -1265,7 +1257,6 @@ export function useChatWorkflow({
     leavePlan: () => {
       closePlan();
       setLocal(undefined);
-      setSavedPlan(undefined);
     },
     planSent,
     historicalBranch,

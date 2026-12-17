@@ -1,9 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { normalizeContext, validateToolArguments } from "@earendil-works/pi-ai";
+import { stream as anthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { stream as google } from "@earendil-works/pi-ai/api/google-generative-ai";
+import { stream as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createCoordinatorTools,
   WRITER_PIN,
 } from "../src/coordinator-tools.ts";
+import { newDesign } from "../src/service/contracts/design.ts";
+import { workflowPlanInput } from "../src/service/contracts/workflow.ts";
+import { designQuestionsFixture } from "./helpers/design-questions.ts";
+import { plan } from "./helpers/workflow-plan.ts";
 
 // Explicit IPC seam: no SDK, owner or real process channel.
 afterEach(() => vi.restoreAllMocks());
@@ -133,6 +141,284 @@ it("normalizes browser status placeholders without guessing incomplete IDs or lo
   } finally {
     await f.close();
   }
+});
+
+function parse(tool, args) {
+  return validateToolArguments(tool, {
+    name: tool.name,
+    id: "test",
+    type: "toolCall",
+    arguments: tool.prepareArguments ? tool.prepareArguments(args) : args,
+  });
+}
+
+it("accepts full-field plans without converting invalid raw execution inputs", async () => {
+  const f = fixture();
+  const tool = f.tools.find((t) => t.name === "cadence_plan");
+  const check = { name: "check", command: "node -v", timeoutMs: null };
+  const input = {
+    ...plan(),
+    policy: { installs: null },
+    parallel: false,
+    checks: [{ ...check, tier: null }],
+    baselineChecks: [{ ...check, tier: null }],
+    build: null,
+    links: null,
+    outcomes: [],
+    acceptanceKind: null,
+  };
+  const read = (extra) =>
+    workflowPlanInput(parse(tool, { ...input, ...extra }));
+  try {
+    const invalid = { ...input, checks: [{ ...check, command: true }] };
+    expect(() => parse(tool, invalid)).toThrow(
+      /^Invalid coordinator input: checks\[0\].command/,
+    );
+    expect(() => parse(tool, invalid)).toThrow(
+      /unchanged.*checks\[0\].command/i,
+    );
+    for (const key of [
+      "checks",
+      "baselineChecks",
+      "setup",
+      "links",
+      "build",
+      "outcomes",
+    ]) {
+      for (const value of [check, false, 0, "", "null", "undefined"])
+        expect(() => parse(tool, { ...input, [key]: value })).toThrow(key);
+    }
+    for (const key of ["checks", "baselineChecks", "setup", "build"]) {
+      for (const command of [true, 123, null])
+        expect(() =>
+          parse(tool, { ...input, [key]: [{ ...check, command }] }),
+        ).toThrow(`${key}[0].command`);
+      for (const timeoutMs of [
+        true,
+        1000.9,
+        "1000",
+        "1000.9",
+        "null",
+        "undefined",
+        "",
+      ])
+        expect(() =>
+          parse(tool, { ...input, [key]: [{ ...check, timeoutMs }] }),
+        ).toThrow(`${key}[0].timeoutMs`);
+    }
+    const row = {
+      result: "Done",
+      conditions: [],
+      kind: null,
+      forQuestions: null,
+    };
+    for (const value of ["true", 1, "", false, 0, "null", "undefined"]) {
+      for (const [key, extra] of [
+        ["acceptanceKind", { acceptanceKind: value }],
+        ["kind", { outcomes: [{ ...row, kind: value }] }],
+        ["tier", { checks: [{ ...check, tier: value }] }],
+        ["placement", { links: [{ path: "node_modules", placement: value }] }],
+        ["placement", { setup: [{ ...check, placement: value }] }],
+        ["delivery", { delivery: value }],
+        ["outputs", { build: [{ ...check, outputs: value }] }],
+        ["refreshes", { build: [{ ...check, refreshes: value }] }],
+        ["documents", { documents: value }],
+        ["investigations", { investigations: value }],
+        ["forQuestions", { outcomes: [{ ...row, forQuestions: value }] }],
+      ])
+        expect(() => parse(tool, { ...input, ...extra })).toThrow(key);
+    }
+    for (const value of [0, 1, "true", "false"]) {
+      expect(() =>
+        parse(tool, { ...input, policy: { installs: value } }),
+      ).toThrow("policy.installs");
+      expect(() => parse(tool, { ...input, parallel: value })).toThrow(
+        "parallel",
+      );
+    }
+    for (const [path, extra] of [
+      ["links[0].path", { links: [{ path: false }] }],
+      ["source", { links: [{ path: "node_modules", source: false }] }],
+      ["forQuestions", { outcomes: [{ ...row, forQuestions: [true] }] }],
+      ["policy", { policy: [] }],
+      ["documents", { documents: "docs/guide.md" }],
+    ])
+      expect(() => parse(tool, { ...input, ...extra })).toThrow(path);
+    expect(() => read({ checks: [{ ...check, timeoutMs: 0 }] })).toThrow(
+      /checks\[0\].timeoutMs:.*null/,
+    );
+    expect(() =>
+      read({ links: [{ path: "node_modules", source: "" }] }),
+    ).toThrow("links[0].source");
+    expect(read({})).toEqual(read({ outcomes: null, policy: {} }));
+    const { goal, design, acceptance, delivery, checks } = input;
+    const minimal = { goal, design, acceptance, delivery, checks };
+    const omitted = Object.keys(tool.parameters.properties).filter(
+      (k) => !(k in minimal),
+    );
+    const allNull = Object.fromEntries(omitted.map((k) => [k, null]));
+    expect(workflowPlanInput(parse(tool, { ...minimal, ...allNull }))).toEqual(
+      workflowPlanInput(parse(tool, minimal)),
+    );
+    expect(read({})).not.toHaveProperty("links");
+    expect(read({ links: [], build: [] })).toMatchObject({
+      links: [],
+      build: [],
+    });
+    expect(
+      read({ links: [{ path: "node_modules", placement: null, source: null }] })
+        .links,
+    ).toEqual([{ path: "node_modules" }]);
+    expect(
+      read({
+        outcomes: [row],
+        acceptanceKind: "command",
+        policy: { installs: true },
+      }),
+    ).toMatchObject({
+      outcomes: [{ result: "Done", conditions: [] }],
+      acceptanceKind: "command",
+      policy: { installs: true },
+    });
+    expect(read({ outcomes: [row] }).outcomes[0]).not.toHaveProperty("kind");
+    const explicit = {
+      setup: [{ ...check, placement: "candidate" }],
+      build: [{ ...check, outputs: ["dist"], refreshes: [] }],
+      links: [{ path: "node_modules", placement: "candidate" }],
+      parallel: true,
+    };
+    expect(read(explicit)).toMatchObject({
+      setup: [{ placement: "candidate" }],
+      build: [{ outputs: ["dist"] }],
+      links: explicit.links,
+      parallel: true,
+    });
+    expect(() => read({ setup: [{ ...check, placement: "target" }] })).toThrow(
+      "setup[0].placement",
+    );
+    for (const key of ["testFiles", "testFile", "runnerInputs"])
+      expect(() => read({ [key]: null })).toThrow(key);
+    expect(
+      read({
+        outcomes: [{ ...row, kind: "behavior" }],
+        acceptanceKind: "command",
+      }).outcomes[0].kind,
+    ).toBe("behavior");
+    const id = randomUUID();
+    expect(read({ investigations: [id] }).investigations).toEqual([id]);
+    expect(f.send).not.toHaveBeenCalled();
+  } finally {
+    await f.close();
+  }
+});
+
+it("only asks questions even for full-field providers and rejects obsolete tool inputs", async () => {
+  const f = fixture();
+  const tool = f.tools.find((t) => t.name === "cadence_design");
+  try {
+    const questions = designQuestionsFixture.map((q) => ({
+      ...q,
+      when: q.when ?? null,
+    }));
+    const ask = (args) => newDesign(randomUUID(), parse(tool, args));
+    expect(ask({ questions }).questions).toEqual(designQuestionsFixture);
+    for (const agreement of [null, { ...plan(), outcomes: [] }])
+      expect(() => ask({ questions, agreement })).toThrow(
+        /agreement:.*cadence_plan/,
+      );
+    for (const outcome of [null, {}])
+      expect(() =>
+        ask({
+          questions: questions.map((q) => ({
+            ...q,
+            options: q.options.map((o) => ({ ...o, outcome })),
+          })),
+        }),
+      ).toThrow(/options\[0\].outcome:.*cadence_plan/);
+    expect(Object.keys(tool.parameters.properties)).toEqual(["questions"]);
+    expect(
+      tool.parameters.properties.questions.items.properties.options.items
+        .properties,
+    ).not.toHaveProperty("outcome");
+  } finally {
+    await f.close();
+  }
+});
+
+it("uses Pi preferred strict declarations only where supported (real adapters, no network)", async () => {
+  const f = fixture();
+  const tools = f.tools.map(
+    ({ name, description, parameters, constrainedSampling }) => ({
+      name,
+      description,
+      parameters,
+      constrainedSampling,
+    }),
+  );
+  await f.close();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  const context = normalizeContext({
+    tools,
+    messages: [{ role: "user", content: "test", timestamp: 1 }],
+  });
+  async function payload(stream, api, compat) {
+    let seen;
+    const model = {
+      id: "gemini-3-pro-preview",
+      name: "test",
+      baseUrl: "https://example.invalid",
+      api,
+      provider: "fixture",
+      input: ["text"],
+      output: ["text"],
+      reasoning: false,
+      maxTokens: 4096,
+      contextWindow: 64000,
+      compat,
+    };
+    const end = await stream(model, context, {
+      apiKey: "offline-fixture",
+      client: {},
+      onPayload(p) {
+        seen = p;
+        throw Error("offline");
+      },
+    }).result();
+    expect(seen, end.errorMessage).toBeDefined();
+    return seen;
+  }
+  for (const supportsStrictMode of [undefined, false, true]) {
+    const p = await payload(
+      responses,
+      "openai-responses",
+      supportsStrictMode === undefined ? undefined : { supportsStrictMode },
+    );
+    expect(p.tools).toHaveLength(5);
+    for (const tool of p.tools) {
+      const light = tool.name !== "cadence_plan";
+      expect(tool.strict).toBe(supportsStrictMode ? light : undefined);
+      if (supportsStrictMode && light)
+        expect(tool.parameters.additionalProperties).toBe(false);
+      if (!light) expect(tool.parameters.required).not.toContain("links");
+    }
+  }
+  for (const supportsStrictTools of [false, true]) {
+    const p = await payload(anthropic, "anthropic-messages", {
+      supportsStrictTools,
+    });
+    expect(p.tools).toHaveLength(5);
+    for (const tool of p.tools)
+      expect(!!tool.strict).toBe(
+        supportsStrictTools && tool.name !== "cadence_plan",
+      );
+  }
+  const g = await payload(google, "google-generative-ai");
+  expect(g.config.toolConfig.functionCallingConfig.mode).toBe("VALIDATED");
+  for (const t of g.config.tools[0].functionDeclarations)
+    expect(t.parametersJsonSchema.additionalProperties === false).toBe(
+      t.name !== "cadence_plan",
+    );
 });
 
 it("serialized calls have no cumulative quota", async () => {

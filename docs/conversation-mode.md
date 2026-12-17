@@ -22,8 +22,8 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
    Each saved answer advances the card.
    Open **View trade-offs** for reasons, costs and acceptance.
    Go back to change an answer, pause, or explicitly use the remaining recommendations; changing a choice can remove questions that no longer apply.
-   If each option has a known result and the execution scope is the same, the owner can assemble the agreement directly from your choices without another model turn.
-   Otherwise, including for a custom answer, saving the last answer requests a plan once.
+   Saving the last answer requests a plan once, whether you picked an option or gave a custom answer.
+   The coordinator proposes the plan; the owner attaches your actual answers to the corresponding results.
    It does not send your chat draft or attachments, and it does not start implementation.
    Review the assumptions in the agreement before starting work.
 3. Cadence presents one readable delivery agreement: expected result, high-level technical design, acceptance, decisions, assumptions, setup/check commands, managed dependency links, documents to update and delivery policy.
@@ -538,15 +538,18 @@ Every question has its own outcome.
 An answer is recorded as soon as it is given, whatever happens to the other questions; a question whose subagent failed is asked once more by itself after the others, and if it still has no answer the result says why in the provider's own words.
 The investigation is complete when any question was answered.
 
-In both the browser and Pi, a new plan automatically links the answers recorded during the same send.
+In both the browser and Pi, a new plan links the answers recorded during the same send by default.
 You don't need to copy investigation IDs.
 A steer or queued follow-up starts its own set of answers when the model receives the message, not when you queue it.
 Withdrawing it before delivery leaves the current message unchanged.
 In Pi, opening a session or branch picker and then canceling also leaves the current send's research in place, including answers still on their way.
 A partial result contributes only its recorded answers; if there are none, the plan can still be published.
 If Cadence asks you to choose a design first, the design keeps the answers available when it was shown.
-Submit that design as usual: the first plan published in response includes those answers and any newly recorded ones.
+Submit that design as usual: the first plan published in response defaults to those answers and any newly recorded ones.
 A refused publication does not use up the design's answers.
+If repeated invalid tool calls stop a reply, Cadence shows the last field it can safely identify.
+It does not restart the workflow.
+In a later message the coordinator can look up recent investigations and recheck their sources without starting the same investigation again.
 In the browser, you can return to the branch containing the published design in its original session file and submit it even after an intervening discussion, provided the card has not been replaced.
 If another branch has its own plan, replying “use your recommendations” there discusses that plan; it does not bring back the other branch’s questions.
 Even when no research was needed, a plan cannot become the design card’s result unless Cadence can verify where those questions were published.

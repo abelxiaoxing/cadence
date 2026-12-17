@@ -309,35 +309,6 @@ export function DesignCard({
           </nav>
           <fieldset disabled={disabled || savingAnswer} key={q.id}>
             <legend>{q.question}</legend>
-            {draft.agreement && (
-              <ul className="plan-outcomes">
-                {draft.agreement.outcomes?.map((o) => (
-                  <li key={o.result}>
-                    {o.result}
-                    {o.conditions.map((c) => (
-                      <div key={c}>{c}</div>
-                    ))}
-                  </li>
-                ))}
-                {questions.map((row) => {
-                  const selected = draft.answers.find(
-                    (a) => a.question === row.id,
-                  );
-                  const effect =
-                    selected &&
-                    "option" in selected &&
-                    row.options.find((o) => o.id === selected.option)?.outcome;
-                  return effect ? (
-                    <li key={row.id}>
-                      {effect.result}
-                      {effect.conditions.map((c) => (
-                        <div key={c}>{c}</div>
-                      ))}
-                    </li>
-                  ) : null;
-                })}
-              </ul>
-            )}
             <div className="design-options">
               {q.options.map((option, i) => (
                 <button
@@ -356,14 +327,6 @@ export function DesignCard({
                   }}
                 >
                   {option.label}
-                  {option.outcome && (
-                    <small>
-                      {[
-                        option.outcome.result,
-                        ...option.outcome.conditions,
-                      ].join(" · ")}
-                    </small>
-                  )}
                   {option.id === q.recommended && (
                     <small>{t("Recommended")}</small>
                   )}

@@ -42,7 +42,7 @@ import {
 } from "./coordinator-context.ts";
 import {
   CoordinatorGuard,
-  LOOP_NOTICE,
+  loopNotice,
   nativeStatusToolInput,
 } from "./coordinator-status.ts";
 import {
@@ -50,6 +50,8 @@ import {
   KNOWLEDGE_PARAMETERS,
   knowledgeToolInput,
   PLAN_PARAMETERS,
+  PREFER_STRICT,
+  preparePlanArguments,
   RESEARCH_PARAMETERS,
 } from "./coordinator-tools.ts";
 import {
@@ -69,7 +71,6 @@ import {
   recommendsDesign,
   reviseDesign,
   selectDesign,
-  selectedAgreement,
   submittedChoices,
 } from "./service/contracts/design.ts";
 import {
@@ -88,6 +89,7 @@ import {
   recordedInvestigations,
   researchInput,
   stepDisplayState,
+  WorkflowInputError,
   type WorkflowProposal,
   type WorkflowRequest,
   type WorkflowResponse,
@@ -887,7 +889,21 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     active(ctx);
     // Everything before this point had no owner effect.
     sending?.();
-    const r = value(await connection.client.workbenchCommand(command));
+    const reply = await connection.client.workbenchCommand(command);
+    // Only a definite, explained rejection of the proposal can be corrected.
+    // In particular, leave research refusal effects intact for run tracking.
+    if (
+      input.action === "propose" &&
+      generation === expected &&
+      reply.kind === "error" &&
+      reply.error.effect === "none" &&
+      reply.error.code === "invalid" &&
+      reply.error.detail
+    ) {
+      claim?.assertCurrent();
+      return guardCalls.reject("cadence_plan", input.plan, reply.error.detail);
+    }
+    const r = value(reply);
     if (generation !== expected) throw new ContractError("stale");
     claim?.assertCurrent();
     if (r.kind !== "workflow") throw new ContractError("invalid");
@@ -1299,7 +1315,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       guardCalls.finish(event.toolResults)
     ) {
       hide();
-      ctx.ui.notify(LOOP_NOTICE, "warning");
+      ctx.ui.notify(loopNotice(guardCalls.lastError), "warning");
     }
     if (send?.published)
       rememberDesignReply(
@@ -1472,7 +1488,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.on("tool_call", (event, ctx) =>
     engaged(ctx) && guardCalls.stopped
-      ? { block: true, terminate: true, reason: LOOP_NOTICE }
+      ? {
+          block: true,
+          terminate: true,
+          reason: loopNotice(guardCalls.lastError),
+        }
       : engaged(ctx) && !TOOLS.includes(event.toolName)
         ? {
             block: true,
@@ -1525,25 +1545,18 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     status("awaiting plan approval");
     return { notice, response };
   };
-  const composePlan = async (
-    ctx: ExtensionContext,
-    claim: Mutation,
-    confirmed?: DesignDraft,
-    signal?: AbortSignal,
-  ) => {
-    if (!confirmed || state.design !== confirmed) return;
-    const plan = selectedAgreement(confirmed);
-    if (!plan) return;
-    const { notice, response } = await publishPlan(
-      ctx,
-      claim,
-      plan,
-      confirmed,
-      confirmed,
-      true,
-      signal,
-    );
-    return `${notice}${readableProposal(response.proposal)}\nPlan identity: ${response.proposal.digest}\nType 按计划实施 to approve these exact choices; nothing has started.`;
+  const coordinatorInput = <T>(
+    name: string,
+    input: unknown,
+    read: () => T,
+  ): T => {
+    try {
+      return read();
+    } catch (error) {
+      if (error instanceof WorkflowInputError)
+        return guardCalls.reject(name, input, error.message);
+      throw error;
+    }
   };
   const editDesign = async (ctx: ExtensionContext, check: () => void) => {
     for (;;) {
@@ -1589,7 +1602,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       if (!q) throw new ContractError("invalid");
       const options = q.options.map(
         (o) =>
-          `${o.label}${o.id === q.recommended ? " (recommended)" : ""} — ${o.cost}${o.outcome ? ` · ${[o.outcome.result, ...o.outcome.conditions].join(" · ")}` : ""}`,
+          `${o.label}${o.id === q.recommended ? " (recommended)" : ""} — ${o.cost}`,
       );
       const other = "Other idea…";
       const picked = await ctx.ui.select(
@@ -1662,14 +1675,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           const submission = await editDesign(ctx, claim.assertCurrent);
           if (!submission) return;
           claim.assertCurrent();
-          const shown = await composePlan(ctx, claim, submission.confirmed);
-          if (shown) {
-            pi.sendMessage(
-              { customType: "cadence-mode", content: shown, display: true },
-              { triggerTurn: false },
-            );
-            return;
-          }
           designDispatch.run({ design: submission.confirmed }, () =>
             pi.sendUserMessage(designSummary(submission.design), {
               expandPromptTemplates: false,
@@ -1702,6 +1707,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "cadence_knowledge",
+    constrainedSampling: PREFER_STRICT,
     label: "Read project knowledge",
     description:
       "Read current checkout preparation facts, a project heading, a literal in a named source file, or a retained investigation without a research worker.",
@@ -1722,6 +1728,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "cadence_design",
+    constrainedSampling: PREFER_STRICT,
     label: "Design choices",
     description:
       "Show one editable batch of material product decisions, option costs, recommendations and acceptance. Wait for the user's batch submission.",
@@ -1734,13 +1741,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           if (signal?.aborted) throw new ContractError("stale");
         };
         check();
-        state.design = newDesign(
-          randomUUID(),
-          input,
-          state.design,
-          Date.now(),
-          [...(boundSend(ctx)?.investigations ?? [])],
-          (extra) => projectChecks(resolveWorkspace(ctx.cwd).root, extra),
+        state.design = coordinatorInput("cadence_design", input, () =>
+          newDesign(randomUUID(), input, state.design, Date.now(), [
+            ...(boundSend(ctx)?.investigations ?? []),
+          ]),
         );
         designReply = undefined;
         state.proposal = null;
@@ -1754,13 +1758,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             : undefined;
           send.confirmed = submitted?.confirmed;
         }
-        const shown = await composePlan(
-          ctx,
-          claim,
-          submitted?.confirmed,
-          signal,
-        );
-        if (shown) return result(shown);
         return result(
           submitted && state.design
             ? "User submitted the design. Publish the final plan.\n" +
@@ -1772,13 +1769,16 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "cadence_research",
+    constrainedSampling: PREFER_STRICT,
     label: "Investigate project",
     description:
       "Delegate focused, independent readonly investigations, as many as the goal needs; the service asks all of them at once. Each answer is recorded under its investigation identity. Cite project evidence and consolidate questions in the main conversation. No code editing or task UI.",
     parameters: RESEARCH_PARAMETERS,
     async execute(_id, input, signal, update, ctx) {
       // Refused by field name before anything is asked of the service.
-      const asked = researchInput(input);
+      const asked = coordinatorInput("cadence_research", input, () =>
+        researchInput(input),
+      );
       const origin = send;
       return changingSend(ctx, async (claim) => {
         let answers = boundSend(ctx)?.investigations;
@@ -1816,6 +1816,12 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ) {
             state.runId = before;
             persist();
+            if (
+              error instanceof CadenceRefusal &&
+              error.code === "invalid" &&
+              error.detail
+            )
+              return guardCalls.reject("cadence_research", input, error.detail);
           }
           throw error;
         }
@@ -1867,6 +1873,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     description:
       "Publish a readable delivery agreement: goal, high-level technical design, explicit decisions, assumptions, acceptance, checks, optional links/setup/build/documents/areas and delivery policy. Use parallel only for independent worktrees. After approval the Engineer completes the change and the service verifies it. Does not execute.",
     parameters: PLAN_PARAMETERS,
+    prepareArguments: (raw) =>
+      guardCalls.prepare("cadence_plan", raw, preparePlanArguments),
     async execute(_id, input, signal, _update, ctx) {
       // Refused by field name before anything is asked of the service.
       if (state.design && !state.design.submitted)
@@ -1877,17 +1885,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       const confirmed =
         origin?.confirmed === state.design ? origin?.confirmed : undefined;
       const design = state.design;
-      const plan = workflowPlanInput(input, {
-        projectChecks: (extra) =>
-          projectChecks(resolveWorkspace(ctx.cwd).root, extra),
-        answers: design?.submitted ? submittedChoices(design) : undefined,
-        design: confirmed?.investigations,
-        current: [...(origin?.investigations ?? [])],
-      });
-      if (design?.submitted && !plan.outcomes?.length)
-        throw new Error(
-          "outcomes: provide the results and conditions for the current choices",
-        );
+      const plan = coordinatorInput("cadence_plan", input, () =>
+        workflowPlanInput(input, {
+          projectChecks: (extra) =>
+            projectChecks(resolveWorkspace(ctx.cwd).root, extra),
+          answers: design?.submitted ? submittedChoices(design) : undefined,
+          design: confirmed?.investigations,
+          current: [...(origin?.investigations ?? [])],
+        }),
+      );
       return changingSend(ctx, async (claim) => {
         const { notice, response } = await publishPlan(
           ctx,
@@ -1935,7 +1941,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ],
           details: {
             plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${linksLine}${response.proposal.plan.runnerInputs?.length ? `Fixed runner inputs: ${JSON.stringify(response.proposal.plan.runnerInputs)}\n` : ""}${response.proposal.plan.baselineChecks.length ? `Before editing: ${response.proposal.plan.baselineChecks.map((c) => c.name).join(", ")}\n` : ""}${response.proposal.plan.testFiles || response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFiles ?? response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
+            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${response.proposal.plan.policy?.installs ? "Dependency installation: allowed.\n" : ""}${linksLine}${response.proposal.plan.runnerInputs?.length ? `Fixed runner inputs: ${JSON.stringify(response.proposal.plan.runnerInputs)}\n` : ""}${response.proposal.plan.baselineChecks.length ? `Before editing: ${response.proposal.plan.baselineChecks.map((c) => c.name).join(", ")}\n` : ""}${response.proposal.plan.testFiles || response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFiles ?? response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
             digest: response.proposal.digest,
             redacted,
           },
@@ -2089,6 +2095,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "cadence_status",
+    constrainedSampling: PREFER_STRICT,
     label: "Observe workflow",
     prepareArguments: (raw) =>
       guardCalls.prepare("cadence_status", raw, nativeStatusToolInput),
@@ -2100,10 +2107,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       runId: Type.Optional(Type.String()),
       stepId: Type.Optional(Type.String()),
       transcript: Type.Optional(Type.Boolean()),
-      before: Type.Optional(Type.Integer({ minimum: 1 })),
+      before: Type.Optional(Type.Integer()),
       page: Type.Optional(
         Type.Integer({
-          minimum: 1,
           description:
             "Archived transcript page, as listed in the current transcript.",
         }),

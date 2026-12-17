@@ -558,6 +558,23 @@ it("one raw /cadence enables all subsequent turns, completion does not exit, and
   }
   expect(h.active()).toContain("cadence_plan");
   const status = h.tools.get("cadence_status");
+  for (const name of [
+    "cadence_design",
+    "cadence_research",
+    "cadence_status",
+    "cadence_knowledge",
+  ])
+    expect(h.tools.get(name).constrainedSampling).toEqual({
+      type: "json_schema",
+      strict: "prefer",
+    });
+  for (const field of ["before", "page"])
+    expect(status.parameters.properties[field]).not.toHaveProperty("minimum");
+  const nativePlan = h.tools.get("cadence_plan");
+  expect(nativePlan.constrainedSampling).toBeUndefined();
+  expect(() =>
+    nativePlan.prepareArguments({ ...plan(), policy: { installs: "true" } }),
+  ).toThrow(/Invalid coordinator input: policy.installs/);
   const empty = {
     runId: "",
     stepId: "",
@@ -585,6 +602,46 @@ it("one raw /cadence enables all subsequent turns, completion does not exit, and
   expect(h.effects).not.toContain("cancel");
   await h.emit("session_shutdown");
 });
+it("counts native business validation failures without misclassifying a service refusal", async () => {
+  const h = host();
+  await h.start();
+  await h.send("plan");
+  h.refuse.set("propose", refusal("stale", "none"));
+  await expect(h.call("cadence_plan", plan())).rejects.toThrow(/^stale$/);
+  h.refuse.set("propose", {
+    kind: "error",
+    error: {
+      code: "invalid",
+      effect: "none",
+      detail: "build: declared build missing",
+    },
+  });
+  await expect(h.call("cadence_plan", plan())).rejects.toThrow(
+    /^Invalid coordinator input: build:/,
+  );
+  for (const [name, args] of [
+    ["cadence_design", { questions: [] }],
+    ["cadence_research", { goal: "g", questions: [] }],
+    ["cadence_plan", { ...plan(), goal: "" }],
+  ] as const) {
+    const error = await h.call(name, args).catch((e: Error) => e);
+    expect(error.message).toMatch(
+      /^Invalid coordinator input: (questions|goal):/,
+    );
+    await h.emit("turn_end", {
+      toolResults: [
+        {
+          toolName: name,
+          isError: true,
+          content: [{ type: "text", text: error.message }],
+        },
+      ],
+    });
+  }
+  expect(h.active()).toEqual([]);
+  await h.emit("session_shutdown");
+});
+
 it("a native Pi loop withdraws tools after pre-hook refusals, then restores only the coordinated loadout", async () => {
   const h = host();
   await h.start();
@@ -1667,25 +1724,35 @@ function choicesPlan(h: ReturnType<typeof host>) {
       : {}),
   };
 }
-it("native selections can publish their complete agreement without another Send or execution", async () => {
+it("native selections request a plan and only cadence_plan can publish the agreement", async () => {
   const h = fileHost();
   await h.start();
   await h.send("choose theme");
   h.ctx.ui.select.mockResolvedValueOnce(submit);
-  const shown = await h.call("cadence_design", {
-    agreement: omittedPlan(),
-    questions: designQuestionsFixture.map((q) => ({
-      ...q,
-      options: q.options.map((o) => ({
-        ...o,
-        outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
+  await expect(
+    h.call("cadence_design", {
+      agreement: omittedPlan(),
+      questions: designQuestionsFixture.map((q) => ({
+        ...q,
+        options: q.options.map((o) => ({
+          ...o,
+          outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
+        })),
       })),
-    })),
+    }),
+  ).rejects.toThrow(/Invalid coordinator input: agreement:.*cadence_plan/);
+  const selection = await h.call("cadence_design", batch);
+  expect(selection.content[0].text).toContain("Publish the final plan");
+  expect(injected.client.workbenchCommand).not.toHaveBeenCalled();
+  const shown = await h.call("cadence_plan", {
+    ...choicesPlan(h),
+    policy: { installs: true },
   });
   expect(shown.content[0].text).toContain("Plan identity:");
-  expect(h.proposal.plan.outcomes?.map((o) => o.result)).toEqual([
-    "Apply Frames",
-    "Apply Quiet",
+  expect(shown.details.summary).toMatch(/install.*allowed/i);
+  expect(h.proposal.plan.outcomes?.[0].choices).toEqual([
+    "Where should glass appear? — Frames",
+    "Which motion? — Quiet",
   ]);
   expect(
     injected.client.workbenchCommand.mock.calls.map(

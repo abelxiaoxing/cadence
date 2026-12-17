@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { canonicalJson, closed, decodeId, LIMITS } from "./worker-public.ts";
+import { sanitizeText } from "./worker-redaction.ts";
 
 const example =
   'Use {} for progress, {"proposal":true} for the plan, or {"runId":"<uuid>","stepId":"<id>"} for a result.';
@@ -103,6 +104,88 @@ export function nativeStatusToolInput(input: unknown) {
 export const LOOP_NOTICE =
   "Cadence stopped repeated invalid coordinator calls. No workflow was replayed.";
 
+const invalidInput = "Invalid coordinator input:";
+const validation = "Validation failed for tool ";
+const malformed = "Invalid arguments for tool ";
+const diagnosticFields = new Set(
+  [
+    "plan goal design decisions acceptance assumptions areas documents investigations parallel delivery acceptanceKind policy installs",
+    "outcomes conditions result kind forQuestions setup build links path source placement outputs refreshes checks baselineChecks command tier name timeoutMs",
+    "questions options recommended reason question option label id cost when agreement outcome",
+    "roots checkout investigation match section proposal runId stepId offset digest before page transcript",
+  ].flatMap((group) => group.split(" ")),
+);
+
+function correction(field: string) {
+  if (field.endsWith(".timeoutMs"))
+    return "use 100–2147483647 ms or omit for no timeout";
+  if (field.endsWith(".command")) return "provide a valid command string";
+  if (field === "policy.installs" || field === "parallel")
+    return "expected a boolean";
+  if (field === "agreement" || field.endsWith(".outcome"))
+    return "omit this field; use cadence_plan after choices are submitted";
+  if (field.includes(".forQuestions"))
+    return "reference the submitted questions";
+  if (field === "runId/stepId") return "provide both IDs for a result";
+  return "invalid input";
+}
+
+/** Project known field names only. Even a redacted error can quote private
+ * values, unknown keys or the SDK's entire original argument document. */
+export function summarizeCoordinatorFailure(
+  tool: string,
+  text: string,
+  secrets: readonly string[] = [],
+): string | undefined {
+  if (!tool.startsWith("cadence_")) return;
+  const name =
+    /^cadence_(?:design|plan|research|knowledge|status|start|cancel|model)$/u.test(
+      tool,
+    )
+      ? tool
+      : "Cadence tool";
+  const summary = (reason: string) =>
+    sanitizeText(`${name}: ${reason}`, secrets);
+  if (text.startsWith(malformed)) return summary("malformed JSON arguments");
+  let message: string;
+  if (text.startsWith(validation))
+    message = text.split("\n", 2)[1]?.replace(/^\s*-\s*/u, "") ?? "";
+  else if (text.startsWith(invalidInput))
+    message = text
+      .slice(invalidInput.length)
+      .trimStart()
+      .replace(
+        /^unchanged (?:invalid )?(?:cadence_\w+ arguments|design)\. /iu,
+        "",
+      );
+  else return;
+  const field = message
+    .slice(0, 120)
+    .split(":", 1)[0]
+    .replace(/\.(\d+)\b/gu, "[$1]");
+  if (
+    !field ||
+    !field
+      .split(/[./]/u)
+      .every((part) => diagnosticFields.has(part.replace(/\[\d{1,3}\]$/u, "")))
+  )
+    return summary("invalid arguments");
+  return summary(`${field}: ${correction(field)}`);
+}
+export const loopNotice = (reason?: string) =>
+  reason ? `${LOOP_NOTICE} ${reason}` : LOOP_NOTICE;
+
+/** Failure hints must never replace or suppress the actual refusal. */
+export function coordinatorArgumentKey(input: unknown) {
+  try {
+    return createHash("sha256")
+      .update(canonicalJson(input, LIMITS.coordinatorBytes))
+      .digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
 /** Count rejected tool results at Pi's completed batch boundary. This also sees
  * pre-execution/schema errors, which never reach the tool_call extension. */
 export class CoordinatorGuard {
@@ -110,13 +193,14 @@ export class CoordinatorGuard {
   private invalid = 0;
   stopped = false;
   private readonly rejected = new Map<string, string>();
+  lastError?: string;
   reset() {
     this.rejected.clear();
+    this.lastError = undefined;
     this.invalid = this.stalls = 0;
     this.stopped = false;
   }
-  /** Only stateless local validators qualify for memoization. No result or
-   * authorization (including Owner cursor recovery) ever comes from here. */
+  /** Only fingerprints survive. Every attempt runs validation again. */
   prepare<T>(name: string, input: unknown, validate: (raw: unknown) => T): T {
     // Successful queries are never cached or hashed.
     try {
@@ -133,26 +217,16 @@ export class CoordinatorGuard {
       } catch {
         /* A malformed field is part of the exact rejected input. */
       }
-      let key: string;
-      try {
-        key = createHash("sha256")
-          .update(canonicalJson([name, normalized], LIMITS.coordinatorBytes))
-          .digest("hex");
-      } catch {
-        throw Error(`Invalid coordinator input: ${message}`);
-      }
-      const prior = this.rejected.get(key);
-      if (prior)
-        throw Error(
-          `Invalid coordinator input: unchanged ${name} arguments. ${prior}`,
-        );
-      if (this.rejected.size >= 8) {
-        const oldest = this.rejected.keys().next();
-        if (!oldest.done) this.rejected.delete(oldest.value);
-      }
-      this.rejected.set(key, message);
-      throw Error(`Invalid coordinator input: ${message}`);
+      return this.reject(name, normalized, message);
     }
+  }
+  reject(name: string, input: unknown, message: string): never {
+    const key = coordinatorArgumentKey(input);
+    const repeated = key && this.rejected.get(name) === key;
+    if (key) this.rejected.set(name, key);
+    throw Error(
+      `${invalidInput} ${repeated ? `unchanged ${name} arguments. ` : ""}${message}`,
+    );
   }
   bind(agent: AgentSession["agent"], stop: () => void) {
     const previous = agent.finishTurn;
@@ -179,13 +253,16 @@ export class CoordinatorGuard {
     if (!results.length) return false;
     let errors = 0;
     for (const result of results) {
-      if (!result.isError || !result.toolName.startsWith("cadence_")) continue;
+      if (!result.isError) {
+        this.rejected.delete(result.toolName);
+        continue;
+      }
       const text = result.content.find((b) => b.type === "text")?.text ?? "";
-      if (
-        text.startsWith("Invalid coordinator input:") ||
-        text.startsWith("Validation failed for tool ")
-      )
+      const reason = summarizeCoordinatorFailure(result.toolName, text);
+      if (reason) {
+        this.lastError = reason;
         errors++;
+      }
     }
     this.stalls = errors === results.length ? this.stalls + 1 : 0;
     this.invalid += errors;

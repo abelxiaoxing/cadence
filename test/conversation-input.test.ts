@@ -2006,7 +2006,7 @@ it.each([
 );
 
 it.each(["original", "replaced", "mixed"])(
-  "direct option composition needs the original unmixed publishing turn: %s",
+  "historical option effects are readable, never an automatic plan on answer edits: %s",
   async (scenario) => {
     const f = coordinatorFixture(),
       first = await f.startAt(null);
@@ -2017,19 +2017,38 @@ it.each(["original", "replaced", "mixed"])(
         outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
       })),
     }));
-    await first.worker.tool("cadence_design", { questions, agreement: plan() });
+    await f.design(first.worker);
     if (scenario === "mixed") {
       const steer = f.input(first, "steer", "new goal", { coordinator: true });
       first.worker.turn(steer, "new goal", first.commandId);
     }
     await f.finish(first.worker);
+    expect(f.state().design?.prepared).toBeUndefined();
+    if (scenario !== "mixed") {
+      const path = f.workbench.cadence.records.path(f.id);
+      const record = JSON.parse(readFileSync(path, "utf8"));
+      Object.assign(record.state.design, {
+        questions,
+        agreement: plan(),
+        prepared: {
+          commandId: first.commandId,
+          leaf: f.head(f.id).leaf,
+          fileSeal: "a".repeat(64),
+          model: {
+            epoch: f.epoch,
+            accessGeneration: 1,
+            configRev: 1,
+            catalogId: randomUUID(),
+          },
+        },
+      });
+      const bytes = JSON.stringify(record);
+      writeFileSync(path, bytes);
+      expect(f.state().design).toEqual(record.state.design);
+      expect(readFileSync(path, "utf8")).toBe(bytes);
+    }
     const state = f.state();
     expect(state.proposal).toBeNull();
-    if (scenario === "mixed") {
-      expect(state.design?.prepared).toBeUndefined();
-      return;
-    }
-    expect(state.design?.prepared?.commandId).toBe(first.commandId);
     const edit = () =>
       f.workbench.cadence.editDesign(
         {
@@ -2054,19 +2073,12 @@ it.each(["original", "replaced", "mixed"])(
         original = join(f.root, "original");
       renameSync(file, original);
       copyFileSync(original, file);
-      expect(edit).toThrow("stale");
-      expect(f.command).not.toHaveBeenCalled();
-      return;
     }
     edit();
-    expect(f.state().designSubmission).toMatchObject({
-      status: "ready",
-      commandId: first.commandId,
-      leaf: f.head(f.id).leaf,
-    });
-    expect(f.command.mock.calls.map(([, , request]) => request.action)).toEqual(
-      ["propose"],
-    );
+    expect(f.state().design?.submitted).toBe(false);
+    expect(f.state().designSubmission).toBeUndefined();
+    expect(f.state().proposal).toBeNull();
+    expect(f.command).not.toHaveBeenCalled();
   },
 );
 
@@ -2601,48 +2613,52 @@ it.each([
   },
 );
 
-it("a replacement rejected before the plan bridge leaves no final publication receipt", async () => {
-  const f = fixture();
-  const finishDesign =
-    vi.fn<NonNullable<ConversationControl["finishDesign"]>>();
-  const run = await f.start(randomUUID(), "Plan", null, {
-    instructions: "Coordinate.",
-    accept() {},
-    onTool: async (_name, _args, _signal, delivered) => ({
-      source: delivered()?.source,
-    }),
-    settle: async () => {},
-    finishDesign,
-  });
-  run.worker.turn(run.commandId, "Plan");
-  expect(await run.worker.tool("cadence_plan", {})).toMatchObject({
-    source: expect.any(String),
-  });
-  run.worker.planResult(
-    JSON.stringify({ proposalId: randomUUID(), digest: "b".repeat(64) }),
-  );
-  run.worker.planResult(
-    "This call is larger than the limit and was not sent",
-    true,
-  );
-  run.worker.end();
-  await f.settled[0];
-  expect(finishDesign.mock.calls).toEqual([
-    [
-      {
-        status: "completed",
-        leaf: f.head(run.conversationId).leaf,
-        source: expect.any(String),
-        fileSeal: createHash("sha256")
-          .update(
-            readFileSync(f.records.sessions.find(run.conversationId)!.path),
-          )
-          .digest("hex"),
-        planReceipt: undefined,
-      },
-    ],
-  ]);
-});
+it.each([
+  "This call is larger than the limit and was not sent",
+  "Invalid coordinator input: policy.installs: expected boolean",
+  'Validation failed for tool "cadence_plan": missing goal',
+])(
+  "a replacement rejected before the plan bridge leaves no final publication receipt: %s",
+  async (failure) => {
+    const f = fixture();
+    const finishDesign =
+      vi.fn<NonNullable<ConversationControl["finishDesign"]>>();
+    const run = await f.start(randomUUID(), "Plan", null, {
+      instructions: "Coordinate.",
+      accept() {},
+      onTool: async (_name, _args, _signal, delivered) => ({
+        source: delivered()?.source,
+      }),
+      settle: async () => {},
+      finishDesign,
+    });
+    run.worker.turn(run.commandId, "Plan");
+    expect(await run.worker.tool("cadence_plan", {})).toMatchObject({
+      source: expect.any(String),
+    });
+    run.worker.planResult(
+      JSON.stringify({ proposalId: randomUUID(), digest: "b".repeat(64) }),
+    );
+    run.worker.planResult(failure, true);
+    run.worker.end();
+    await f.settled[0];
+    expect(finishDesign.mock.calls).toEqual([
+      [
+        {
+          status: "completed",
+          leaf: f.head(run.conversationId).leaf,
+          source: expect.any(String),
+          fileSeal: createHash("sha256")
+            .update(
+              readFileSync(f.records.sessions.find(run.conversationId)!.path),
+            )
+            .digest("hex"),
+          planReceipt: undefined,
+        },
+      ],
+    ]);
+  },
+);
 
 it("plan approval binds the run of the newest message: a coordinator turn takes messages and stays the approvable head once all of it settled", async () => {
   const f = fixture();

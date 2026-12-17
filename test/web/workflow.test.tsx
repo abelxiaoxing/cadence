@@ -1875,6 +1875,22 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
         onEdit={async () => ({ kind: "saved", draft })}
       />,
     );
+  const legacy = card({
+    ...d,
+    agreement: {
+      ...plan(),
+      outcomes: [{ result: "Legacy agreement", conditions: [] }],
+    },
+    questions: d.questions.map((q) => ({
+      ...q,
+      options: q.options.map((o) => ({
+        ...o,
+        outcome: { result: "Legacy outcome", conditions: [] },
+      })),
+    })),
+  });
+  expect(legacy).toContain("Frames");
+  expect(legacy).not.toMatch(/Legacy agreement|Legacy outcome/);
   const open = card(d);
   expect(open).not.toContain("<dialog");
   expect(open).toContain("Question 1 of 2");

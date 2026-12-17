@@ -23,6 +23,10 @@ import {
 } from "../src/conversation-identity.ts";
 import { LOOP_NOTICE } from "../src/coordinator-status.ts";
 import { WRITER_PIN } from "../src/coordinator-tools.ts";
+import {
+  designSummary,
+  reviseDesign,
+} from "../src/service/contracts/design.ts";
 import type {
   WorkbenchCommand,
   WorkbenchRead,
@@ -37,6 +41,7 @@ import {
 } from "../src/subagent-process.ts";
 import { acceptingFixture } from "./helpers/accepting-fixture.ts";
 import { nativeBuild } from "./helpers/source-build.ts";
+import { plan as fixturePlan } from "./helpers/workflow-plan.ts";
 
 async function sdkWriter(birthtime: boolean, existing = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "coordinator-writer-")));
@@ -148,7 +153,7 @@ async function sdkWriter(birthtime: boolean, existing = false) {
               `data:text/javascript,${encodeURIComponent(noBirthtime)}`,
             ]
           : []),
-        fileURLToPath(new URL("../src/sdk-worker-entry.ts", import.meta.url)),
+        fileURLToPath(new URL("../src/sdk-worker.mjs", import.meta.url)),
       ],
       cwd: root,
       env: {
@@ -723,9 +728,430 @@ it("a real coordinator loop retains its stop reason after settlement and the nex
       }),
     ).toMatchObject({
       kind: "ok",
-      value: { turn: { status: "failed", notice: LOOP_NOTICE } },
+      value: {
+        turn: {
+          status: "failed",
+          notice: expect.stringContaining(
+            `${LOOP_NOTICE} cadence_status: runId/stepId:`,
+          ),
+        },
+      },
     });
     expect(f.contacts()).toBe(5);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+const fullDesign = {
+  name: "cadence_design",
+  args: {
+    questions: [
+      {
+        id: "dependencies",
+        question: "Allow installation?",
+        options: [
+          { id: "none", label: "No installs", cost: "Use local files" },
+          { id: "allow", label: "Allow", cost: "Downloads" },
+        ],
+        recommended: "none",
+        reason: "Offline",
+        acceptance: "No new dependencies",
+        when: null,
+      },
+      {
+        id: "scope",
+        question: "Which outputs?",
+        options: [
+          { id: "first", label: "First", cost: "Partial" },
+          { id: "both", label: "Both", cost: "More files" },
+        ],
+        recommended: "both",
+        reason: "Complete",
+        acceptance: "Outputs",
+        when: null,
+      },
+    ],
+  },
+};
+const researchCall = {
+  name: "cadence_research",
+  args: {
+    goal: "Read local file",
+    questions: ["Read existing.txt; preserve it."],
+    roots: null,
+  },
+};
+function fullPlan() {
+  const { investigations: _bound, ...draft } = fixturePlan();
+  return {
+    ...draft,
+    delivery: "working-copy",
+    acceptanceKind: null,
+    parallel: false,
+    links: null,
+    build: null,
+    checks: [{ ...draft.checks[0], timeoutMs: null, tier: null }],
+    outcomes: [
+      {
+        result: "Both files implemented offline",
+        kind: null,
+        conditions: [],
+        forQuestions: ["dependencies", "scope"],
+      },
+    ],
+  };
+}
+async function responsesFixture(strict?: boolean) {
+  const replies: ({ name: string; args: object } | string)[] = [];
+  const requests: {
+    tools: { name: string; strict?: boolean; parameters: object }[];
+    input: unknown[];
+  }[] = [];
+  const f = await acceptingFixture("generated", undefined, null, {
+    responses: {
+      strict,
+      coordinator: (request) => {
+        requests.push(request);
+        return replies.shift() ?? "Unexpected extra request";
+      },
+    },
+  });
+  try {
+    f.mode("coordinator");
+    writeFileSync(
+      join(f.root, ".cadence/config.json"),
+      JSON.stringify({ testFile: ["node", "{file}"] }),
+    );
+    execFileSync("git", ["init", "-q"], { cwd: f.root });
+    await f.client.session();
+    const catalog = await f.client.models();
+    if (catalog.kind !== "ok") throw Error("catalog");
+    const chosen = await f.client.chooseModel({
+      expected: catalog.value.version,
+      choice: {
+        provider: "fixture",
+        model: "fixed",
+        api: "openai-responses",
+        thinking: "off",
+      },
+    });
+    if (chosen.kind !== "ok") throw Error(JSON.stringify(chosen));
+    const id = randomUUID();
+    const state = async (client = f.client) => {
+      const r = await client.workbenchRead({
+        kind: "cadence-conversation",
+        id,
+      });
+      if (r.kind !== "ok" || r.value.kind !== "cadence-conversation")
+        throw Error(JSON.stringify(r));
+      return r.value.state;
+    };
+    const command = async (c: WorkbenchCommand, client = f.client) => {
+      const r = await client.workbenchCommand(c);
+      if (r.kind !== "ok") throw Error(JSON.stringify(r));
+      return r.value;
+    };
+    let head: string | null = null;
+    const send = async (
+      text: string,
+      intent: "enter" | "message" | "design",
+      expected: "completed" | "failed" = "completed",
+    ) => {
+      const commandId = randomUUID();
+      await command({
+        kind: "cadence-send",
+        conversationId: id,
+        commandId,
+        head,
+        model: chosen.value.version,
+        revision: (await state()).revision,
+        intent,
+        text,
+      });
+      head = (await settleTurn(f.client, id, expected)).leaf;
+      expect(replies).toHaveLength(0);
+      return commandId;
+    };
+    const edit = async (client = f.client, scope = "Both text files only") => {
+      const s = await state(client);
+      await command(
+        {
+          kind: "cadence-design-edit",
+          commandId: randomUUID(),
+          conversationId: id,
+          revision: s.revision,
+          designId: s.design!.id,
+          answers: [
+            { question: "dependencies", option: "none" },
+            { question: "scope", other: scope },
+          ],
+        },
+        client,
+      );
+      const saved = await state(client);
+      expect(saved.proposal).toBeNull();
+      expect(saved.design?.submitted).toBe(false);
+      return saved.design!;
+    };
+    return {
+      f,
+      id,
+      replies,
+      requests,
+      send,
+      state,
+      edit,
+      command,
+      model: chosen.value.version,
+    };
+  } catch (error) {
+    await f.close();
+    throw error;
+  }
+}
+
+it.each([undefined, true])(
+  "Responses full-field design requires one certified plan (preferred strict: %s)",
+  async (strict) => {
+    const { f, id, replies, requests, send, state, edit, command } =
+      await responsesFixture(strict);
+    try {
+      replies.push(researchCall, fullDesign, "Choose the scope.");
+      await send("/cadence deliver the fixture", "enter");
+      const initial = await state();
+      expect(initial.design?.questions).toHaveLength(2);
+      expect(initial.design).not.toHaveProperty("prepared");
+      expect(initial.runs).toHaveLength(1);
+      expect(initial.proposal).toBeNull();
+      const tools = requests[0].tools;
+      expect(tools).toHaveLength(5);
+      for (const t of tools)
+        expect(t.strict, t.name).toBe(
+          strict === undefined ? undefined : t.name !== "cadence_plan",
+        );
+      expect(
+        JSON.stringify(
+          tools.find((t) => t.name === "cadence_design")?.parameters,
+        ),
+      ).not.toMatch(/"agreement"|"outcome"/);
+      const d = await edit();
+      replies.push(
+        { name: "cadence_plan", args: fullPlan() },
+        "Ready for approval.",
+      );
+      await send(designSummary(reviseDesign(d, d.answers, true)), "design");
+      const ready = await state();
+      expect(
+        ready.designSubmission?.status,
+        JSON.stringify(requests.at(-1)?.input).slice(-1200),
+      ).toBe("ready");
+      const p = ready.proposal!;
+      expect(p.plan.outcomes?.[0].choices).toEqual([
+        "Allow installation? — No installs",
+        "Which outputs? — Both text files only",
+      ]);
+      expect(p.plan.policy?.installs).toBe(false);
+      expect(p.plan.investigations).toHaveLength(1);
+      expect(p.plan.checks[0]).not.toHaveProperty("timeoutMs");
+      for (const path of [
+        "a.txt",
+        "b.txt",
+        "delivery.test.mjs",
+        ".git/worktrees",
+      ])
+        expect(existsSync(join(f.root, path))).toBe(false);
+      if (strict) {
+        // A valid staged plan followed by a replacement rejected before IPC
+        // has no final authenticated plan receipt, even on a normal finish.
+        const revised = await edit(f.client, "Keep both local");
+        replies.push(
+          { name: "cadence_plan", args: fullPlan() },
+          {
+            name: "cadence_plan",
+            args: { ...fullPlan(), policy: { installs: "true" } },
+          },
+          "No current plan.",
+        );
+        await send(
+          designSummary(reviseDesign(revised, revised.answers, true)),
+          "design",
+        );
+        expect(JSON.stringify(requests.at(-2)?.input.at(-1))).toContain(
+          "proposalId",
+        );
+        expect(JSON.stringify(requests.at(-1)?.input.at(-1))).toContain(
+          "policy.installs",
+        );
+        expect(await state()).toMatchObject({
+          designSubmission: { status: "no-plan" },
+          proposal: null,
+        });
+        return;
+      }
+      const binding = {
+        conversationId: id,
+        revision: ready.revision,
+        proposalId: p.id,
+        digest: p.digest,
+      };
+      const grant = await command({
+        kind: "cadence-prepare",
+        ...binding,
+        commandId: randomUUID(),
+      });
+      if (grant.kind !== "cadence-grant") throw Error("grant");
+      const approval = {
+        kind: "cadence-approve" as const,
+        ...binding,
+        commandId: randomUUID(),
+        grant: grant.grant,
+      };
+      expect((await command(approval)).kind).toBe("workflow");
+      expect(
+        (
+          await f.client.workbenchCommand({
+            ...approval,
+            commandId: randomUUID(),
+          })
+        ).kind,
+      ).toBe("error");
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const r = await f.client.workbenchRead({
+          kind: "workflow",
+          id: approval.commandId,
+        });
+        if (
+          r.kind !== "ok" ||
+          r.value.kind !== "workflow" ||
+          r.value.response.type !== "run"
+        )
+          throw Error(JSON.stringify(r));
+        const run = r.value.response.run;
+        if (!["running", "queued"].includes(run.status)) {
+          expect(run.status, JSON.stringify(run)).toBe("completed");
+          expect(
+            run.steps.filter((s) => s.kind === "implementation"),
+          ).toHaveLength(1);
+          expect(run.steps.filter((s) => s.expectedRed)).toHaveLength(1);
+          expect(run.verification?.testFileCount).toBe(1);
+          expect(
+            run.verification?.steps.some((s) => s.startsWith("outputs")),
+          ).toBe(true);
+          for (const file of ["a.txt", "b.txt"])
+            expect(readFileSync(join(f.root, file), "utf8")).toBe(
+              `implemented ${file}\n`,
+            );
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw Error("implementation did not settle");
+    } finally {
+      await f.close();
+    }
+  },
+  60000,
+);
+
+it("Responses raw refusals stop with a safe field, then the next Send rechecks the indexed research", async () => {
+  const { f, replies, requests, send, state } = await responsesFixture();
+  try {
+    const bad = {
+      name: "cadence_plan",
+      args: {
+        ...fullPlan(),
+        goal: "PRIVATE_SENTINEL",
+        checks: [{ name: "verify", command: true }],
+      },
+    };
+    replies.push(researchCall, bad, bad, bad);
+    const commandId = await send("/cadence inspect", "enter", "failed");
+    expect(requests).toHaveLength(4);
+    expect(JSON.stringify(requests.at(-1)?.input)).toMatch(
+      /unchanged cadence_plan arguments.*checks\[0\].command/i,
+    );
+    const path = join(
+      f.c.directory,
+      "conversation-commands-v1",
+      "commands",
+      commandId,
+    );
+    expect(
+      JSON.parse(readFileSync(join(path, "native.json"), "utf8")).stop.reason,
+    ).toBe("coordinator-tool-loop");
+    const notice = JSON.parse(
+      readFileSync(join(path, "state.json"), "utf8"),
+    ).notice;
+    expect(notice).toContain(`${LOOP_NOTICE} cadence_plan: checks[0].command`);
+    expect(notice).not.toMatch(/PRIVATE_SENTINEL|Received arguments/);
+    const stopped = await state();
+    expect(stopped.proposal).toBeNull();
+    const run = await f.client.workbenchRead({
+      kind: "workflow",
+      id: stopped.runs[0],
+    });
+    if (
+      run.kind !== "ok" ||
+      run.value.kind !== "workflow" ||
+      run.value.response.type !== "run"
+    )
+      throw Error("research");
+    const investigation = run.value.response.run.steps[0].investigation!;
+    expect(investigation).toBeTruthy();
+    replies.push(
+      { name: "cadence_knowledge", args: { investigation } },
+      "Original evidence rechecked.",
+    );
+    await send("Check that evidence again", "message");
+    expect(JSON.stringify(requests[4])).toContain(
+      JSON.stringify(`"investigations":["${investigation}"]`).slice(1, -1),
+    );
+    expect(JSON.stringify(requests[5].input.at(-1))).toContain(
+      "Existing project evidence was read",
+    );
+    expect((await state()).runs).toEqual(stopped.runs);
+    expect(existsSync(join(f.root, "a.txt"))).toBe(false);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+it("a generated owner reads a historic prepared card, but editing all answers cannot propose a plan", async () => {
+  const { f, id, replies, send, state, edit, model } = await responsesFixture();
+  try {
+    replies.push(fullDesign, "Choose.");
+    const commandId = await send("/cadence choose", "enter");
+    const path = join(
+      f.c.directory,
+      "conversation-workflows-v1",
+      id,
+      "state.json",
+    );
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    const draft = record.state.design;
+    draft.agreement = fixturePlan();
+    draft.prepared = {
+      model,
+      commandId,
+      leaf: draft.publication.entry,
+      fileSeal: "b".repeat(64),
+    };
+    for (const q of draft.questions)
+      for (const o of q.options)
+        o.outcome = { result: o.label, conditions: [] };
+    const bytes = JSON.stringify(record);
+    writeFileSync(path, bytes);
+    const seen = f.contacts();
+    const { client } = await f.restart();
+    const loaded = await state(client);
+    expect(loaded.notice).toBeUndefined();
+    expect(loaded.design).toEqual(draft);
+    expect(readFileSync(path, "utf8")).toBe(bytes);
+    await edit(client);
+    expect(f.contacts()).toBe(seen);
+    expect((await state(client)).runs).toEqual([]);
   } finally {
     await f.close();
   }
@@ -919,10 +1345,9 @@ it("grants bind the actual attachment; competing approvals admit once, exit deta
     });
     if (on.kind !== "ok" || on.value.kind !== "cadence-conversation")
       throw Error("on");
-    writeFileSync(
-      join(f.dir, "agent", "models.json"),
-      JSON.stringify({ providers: {} }),
-    );
+    // A passive catalog read uses installed model definitions, but always
+    // checks the credential source. Break only this fixture's auth document.
+    writeFileSync(join(f.dir, "agent", "auth.json"), "{");
     expect((await f.client.models()).kind).toBe("error");
     const exitedWithoutModel = await f.client.workbenchCommand({
       kind: "cadence-exit",

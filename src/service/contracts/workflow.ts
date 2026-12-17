@@ -650,7 +650,7 @@ export function decodeWorkflowCheck(
               return integer(o.timeoutMs, 100, 2_147_483_647);
             } catch {
               throw new Error(
-                "is a whole number of milliseconds from 100 to 2147483647, or left out for no timeout",
+                "is a whole number of milliseconds from 100 to 2147483647; omit for no timeout (plan tools may send null)",
               );
             }
           }),
@@ -1290,25 +1290,32 @@ export function workflowPlanInput(
   });
   // Resolve tool references only at publication. Stored plan rows carry the
   // actual choices beside their result; revalidation never looks them up anew.
+  const answers = handoff.answers;
+  if (answers && (!Array.isArray(plan.outcomes) || !plan.outcomes.length))
+    issue(
+      "outcomes",
+      "provide the selected results and their conditions for this design submission",
+    );
+  if (!answers && Array.isArray(plan.outcomes) && !plan.outcomes.length)
+    delete plan.outcomes;
   if (Array.isArray(plan.outcomes)) {
     const covered = new Set<string>();
-    const answers = handoff.answers;
     const { required, properties } = PLAN_OUTCOME_INPUT;
     const optional = Object.keys(properties).filter(
       (k) => !required.includes(k),
     );
     plan.outcomes = plan.outcomes.map((row, i) => {
       const path = `outcomes[${i}]`;
-      const {
-        result,
-        conditions,
-        kind,
-        forQuestions = [],
-      } = fields(path, row, required, optional);
+      const { result, conditions, kind, forQuestions } = fields(
+        path,
+        row,
+        required,
+        optional,
+      );
       const referenced = new Set<string>();
       const choices = entries(
         `${path}.forQuestions`,
-        forQuestions,
+        forQuestions ?? [],
         12,
         (id, field) => {
           const key = words(field, id, 48, true);

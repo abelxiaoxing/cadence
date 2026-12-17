@@ -1,6 +1,6 @@
 /** Serialized private child/owner bridge. Never a browser API or shell executor. */
 
-import { type TSchema, Type } from "typebox";
+import { type Static, type TSchema, Type } from "typebox";
 import {
   browserStatusToolInput,
   CoordinatorGuard,
@@ -14,25 +14,23 @@ import {
   PLAN_OUTCOME_INPUT,
 } from "./worker-public.ts";
 
-/** The parameters of the two tools a coordinator calls, declared once for the
- * native extension and the browser coordinator. They state shape only: counts,
- * sizes and references are checked by the service, which refuses naming the
- * field (`workflowPlanInput`, `researchInput`), so a call is never rejected
- * before the service has seen it for a bound the model could not know. */
+/** Sampling is an optimization, never required for validation. Plan retains
+ * explicit array/null unions for providers without strict tool support. */
+export const PREFER_STRICT = { type: "json_schema", strict: "prefer" } as const;
 const CHECK = Type.Object({
   name: Type.String(),
   command: Type.String(),
   timeoutMs: Type.Optional(
-    Type.Integer({
-      description: "Milliseconds; omit for no timeout.",
+    Type.Union([Type.Integer(), Type.Null()], {
+      description: "100..2147483647 ms; null = no limit.",
     }),
   ),
 });
 const PLAN_CHECK = Type.Object({
   ...CHECK.properties,
   tier: Type.Optional(
-    Type.Union([Type.Literal("fast"), Type.Literal("heavy")], {
-      description: "Fast checks must not need heavy build output.",
+    Type.Union([Type.Literal("fast"), Type.Literal("heavy"), Type.Null()], {
+      description: "Fast: must not need heavy build output.",
     }),
   ),
 });
@@ -40,26 +38,31 @@ const BUILD = Type.Object({
   ...CHECK.properties,
   outputs: Type.Optional(
     Type.Array(Type.String(), {
-      description: "Derived paths, rebuilt rather than merged.",
+      description: "Rebuild; never merge.",
     }),
   ),
   refreshes: Type.Optional(
     Type.Array(Type.String(), {
-      description: "Files with derived values, e.g. hashes.",
+      description: "Files with derived values.",
     }),
   ),
 });
 const SETUP_LINK = Type.Object({
   path: Type.String({
-    description: "Dependency path relative to checkout.",
+    description: "Checkout-relative dependency.",
   }),
   source: Type.Optional(
-    Type.String({
-      description: "Ignored source; defaults to path.",
+    Type.Union([Type.String(), Type.Null()], {
+      description: "Ignored source; null uses path.",
     }),
   ),
   placement: Type.Optional(
-    Type.Union([Type.Literal("candidate"), Type.Literal("worktree")], {}),
+    Type.Union(
+      [Type.Literal("candidate"), Type.Literal("worktree"), Type.Null()],
+      {
+        description: "Default: worktree.",
+      },
+    ),
   ),
 });
 export const RESEARCH_PARAMETERS: TSchema = Type.Object({
@@ -191,7 +194,7 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
     }),
   ),
 });
-const DESIGN_QUESTIONS = Type.Object({
+export const DESIGN_PARAMETERS: TSchema = Type.Object({
   questions: Type.Array(
     Type.Object({
       id: Type.String(),
@@ -209,25 +212,6 @@ const DESIGN_QUESTIONS = Type.Object({
           cost: Type.String({
             description: "What the user gives up by choosing this option.",
           }),
-          outcome: Type.Optional(
-            Type.Object(
-              {
-                result: Type.String(),
-                conditions: Type.Array(Type.String()),
-                kind: Type.Optional(
-                  Type.Union([
-                    Type.Literal("behavior"),
-                    Type.Literal("preserve"),
-                    Type.Literal("command"),
-                  ]),
-                ),
-              },
-              {
-                description:
-                  "Exact observable consequence and all limits of selecting this option. Required when supplying agreement.",
-              },
-            ),
-          ),
         }),
       ),
       recommended: Type.String({ description: "Recommended option ID" }),
@@ -238,11 +222,8 @@ const DESIGN_QUESTIONS = Type.Object({
         description: "Acceptance item this decision affects",
       }),
       when: Type.Optional(
-        Type.Union(
-          [
-            Type.Null(),
-            Type.Object({ question: Type.String(), option: Type.String() }),
-          ],
+        Type.Object(
+          { question: Type.String(), option: Type.String() },
           {
             description:
               "Omit or use null for an independent question. For a conditional question give an earlier question ID and one of its option IDs.",
@@ -256,8 +237,7 @@ export const PLAN_PARAMETERS = Type.Object({
   goal: Type.String(),
   outcomes: Type.Optional(
     Type.Array(PLAN_OUTCOME_INPUT, {
-      description:
-        "One binding result per deliverable, with selected choices and conditions.",
+      description: "One binding result per deliverable.",
     }),
   ),
   design: Type.String({
@@ -267,8 +247,7 @@ export const PLAN_PARAMETERS = Type.Object({
   acceptance: Type.String(),
   parallel: Type.Optional(
     Type.Boolean({
-      description:
-        "Only for worthwhile parallel worktrees: independent streams or shared foundation with parallel consumers. Otherwise omit.",
+      description: "Only for useful parallel worktrees.",
     }),
   ),
   acceptanceKind: Type.Optional(
@@ -277,10 +256,11 @@ export const PLAN_PARAMETERS = Type.Object({
         Type.Literal("behavior"),
         Type.Literal("preserve"),
         Type.Literal("command"),
+        Type.Null(),
       ],
       {
         description:
-          "Behavior: red to green. Preserve: green to green. Command: approved focused check only.",
+          "Behavior: red/green. Preserve: green/green. Command: focused check.",
       },
     ),
   ),
@@ -348,7 +328,7 @@ export const PLAN_PARAMETERS = Type.Object({
   baselineChecks: Type.Optional(
     Type.Array(PLAN_CHECK, {
       description:
-        "Omit (or pass []) unless preserving behavior or requiring other passing preconditions. Required for preserve.",
+        "Omit (or pass []) unless checking preconditions. Required for preserve.",
     }),
   ),
   delivery: Type.Union([
@@ -357,18 +337,96 @@ export const PLAN_PARAMETERS = Type.Object({
   ]),
 });
 
-export const DESIGN_PARAMETERS: TSchema = Type.Object({
-  ...DESIGN_QUESTIONS.properties,
-  agreement: Type.Optional(
-    Type.Object(
-      { ...PLAN_PARAMETERS.properties },
-      {
-        description:
-          "Complete common plan when every option has a known independent effect. Include only invariant outcomes. Omit if choices change the authorized commands or boundaries, or need interpretation.",
-      },
-    ),
-  ),
-});
+/** Pi coerces before execute (including scalars to arrays, true to "true",
+ * fractions to integers and false to null). Protect execution semantics at
+ * the raw boundary only. Required fields, paths and cross-field constraints
+ * still belong to Pi and the owner's workflowPlanInput. */
+export function preparePlanArguments(
+  input: unknown,
+): Static<typeof PLAN_PARAMETERS> {
+  const object = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
+  const fail = (field: string, reason: string): never => {
+    throw new Error(`${field}: ${reason}`);
+  };
+  const strings = (v: unknown, path: string) => {
+    if (
+      v != null &&
+      (!Array.isArray(v) || v.some((s) => typeof s !== "string"))
+    )
+      fail(path, "must be a list of strings");
+  };
+  const choice = (v: unknown, path: string, allowed: readonly string[]) => {
+    if (v != null && (typeof v !== "string" || !allowed.includes(v)))
+      fail(path, `use ${allowed.join(" or ")}`);
+  };
+  const kinds = ["behavior", "preserve", "command"];
+  if (!object(input)) return fail("plan", "must be an object");
+  if (input.policy != null) {
+    if (!object(input.policy)) return fail("policy", "must be an object");
+    if (
+      input.policy.installs != null &&
+      typeof input.policy.installs !== "boolean"
+    )
+      fail("policy.installs", "must be true or false");
+  }
+  if (input.parallel != null && typeof input.parallel !== "boolean")
+    fail("parallel", "must be true or false");
+  choice(input.delivery, "delivery", ["local-merge", "working-copy"]);
+  choice(input.acceptanceKind, "acceptanceKind", kinds);
+  strings(input.documents, "documents");
+  strings(input.investigations, "investigations");
+  for (const key of [
+    "checks",
+    "baselineChecks",
+    "setup",
+    "build",
+    "links",
+    "outcomes",
+  ]) {
+    const rows = input[key];
+    if (rows == null) continue;
+    if (!Array.isArray(rows)) return fail(key, "must be a list or null");
+    for (const [i, row] of rows.entries()) {
+      const path = `${key}[${i}]`;
+      if (!object(row)) return fail(path, "must be an object");
+      if (key === "links") {
+        if (typeof row.path !== "string") fail(`${path}.path`, "must be text");
+        if (
+          row.source != null &&
+          (typeof row.source !== "string" || row.source === "")
+        )
+          fail(
+            `${path}.source`,
+            "use a path, or omit or use null for the default",
+          );
+        choice(row.placement, `${path}.placement`, ["candidate", "worktree"]);
+      } else if (key === "outcomes") {
+        choice(row.kind, `${path}.kind`, kinds);
+        strings(row.forQuestions, `${path}.forQuestions`);
+      } else {
+        if (typeof row.command !== "string")
+          fail(`${path}.command`, "must be text");
+        if (row.timeoutMs != null && !Number.isSafeInteger(row.timeoutMs))
+          fail(
+            `${path}.timeoutMs`,
+            "use whole milliseconds, or omit or use null for no timeout",
+          );
+        if (key === "build") {
+          strings(row.outputs, `${path}.outputs`);
+          strings(row.refreshes, `${path}.refreshes`);
+        } else if (key === "setup")
+          choice(row.placement, `${path}.placement`, [
+            "target",
+            "candidate",
+            "worktree",
+          ]);
+        else choice(row.tier, `${path}.tier`, ["fast", "heavy"]);
+      }
+    }
+  }
+  return input as Static<typeof PLAN_PARAMETERS>;
+}
 
 export interface CoordinatorToolResult {
   content: { type: "text"; text: string }[];
@@ -380,6 +438,7 @@ export interface CoordinatorTool {
   label: string;
   description: string;
   parameters: TSchema;
+  constrainedSampling?: typeof PREFER_STRICT;
   prepareArguments?: (args: unknown) => unknown;
   execute(
     callId: string,
@@ -500,6 +559,7 @@ export function createCoordinatorTools(
   const specs: Omit<CoordinatorTool, "label" | "execute">[] = [
     {
       name: "cadence_knowledge",
+      constrainedSampling: PREFER_STRICT,
       description:
         "Read current checkout preparation facts, a project heading, a literal in one source file, or a retained investigation with its citations rechecked.",
       parameters: KNOWLEDGE_PARAMETERS,
@@ -508,12 +568,14 @@ export function createCoordinatorTools(
     },
     {
       name: "cadence_design",
+      constrainedSampling: PREFER_STRICT,
       description:
         "Publish one batch of unresolved choices that change the outcome or scope of approval. Skip this tool if there are none. End this turn after publication. Only the user submits answers; they request a plan, never authorize execution.",
       parameters: DESIGN_PARAMETERS,
     },
     {
       name: "cadence_research",
+      constrainedSampling: PREFER_STRICT,
       description:
         "Investigate focused, independent project questions with readonly subagents (up to 4 concurrently); returns each question's recorded answer and its investigation identity. Keep initial questions cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
       parameters: RESEARCH_PARAMETERS,
@@ -523,9 +585,12 @@ export function createCoordinatorTools(
       description:
         "Publish a complete delivery agreement after decisions are aligned. This never authorizes execution. The user sees an exact plan card; the owner schedules work after approval. goal, design, decisions, assumptions and acceptance together fit 32KiB, because every worker is given them.",
       parameters: PLAN_PARAMETERS,
+      prepareArguments: (raw) =>
+        guard.prepare("cadence_plan", raw, preparePlanArguments),
     },
     {
       name: "cadence_status",
+      constrainedSampling: PREFER_STRICT,
       prepareArguments: (raw) =>
         guard.prepare("cadence_status", raw, browserStatusToolInput),
       description:

@@ -511,6 +511,27 @@ function recordedStep(
     truncated: false,
   };
 }
+it("projects at most four whole recorded research IDs across recent finished runs", () => {
+  const f = fixture();
+  const ids = Array.from({ length: 6 }, () => randomUUID());
+  const recent = [0, 2, 4].map((i) => ({
+    ...f.run(randomUUID(), "finished"),
+    status: "completed" as const,
+    goal: "汉".repeat(900),
+    steps: [recordedStep(ids[i]), recordedStep(ids[i + 1], 2)],
+  }));
+  const context = buildCoordinatorContext({
+    runs: recent.map((r) => r.id),
+    proposal: null,
+    recent,
+  });
+  expect(Buffer.byteLength(context)).toBeLessThanOrEqual(2048);
+  expect(ids.filter((id) => context.includes(id))).toEqual(ids.slice(2));
+  expect(context).toContain("investigations");
+  expect(() =>
+    JSON.parse(context.slice(context.lastIndexOf("): [") + 3)),
+  ).not.toThrow();
+});
 function plant(root: string, id: string, state: unknown) {
   mkdirSync(join(root, id), { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -638,6 +659,11 @@ it("a displayed plan survives discussion and another conversation's implementati
   // The refusal names the field and asks for the same plan again, corrected.
   expect(invalid.notice).toMatch(/^checks: needs at least one/u);
   expect(invalid.notice).toContain("publish the same plan again in this turn");
+  const repeated = await f.tool(turn, "cadence_plan", {
+    ...plan(),
+    checks: [],
+  });
+  expect(repeated.notice).toMatch(/unchanged.*checks:/i);
   expect(invalid.notice).not.toMatch(/byte limit|trim redundant wording/u);
   await f.settle(turn);
   const proposal = f.cw.records.state(id).proposal;
@@ -1516,7 +1542,7 @@ it("a turn that reaches the coordinator carries the project's route table; leavi
   expect(f.context(left)).toBe("");
 });
 
-it("composes settled option outcomes without another Send, never treating edits or custom answers as consent", async () => {
+it("only a submitted plan binds answers; editing a custom answer retires the plan and grant", async () => {
   const f = fixture(),
     id = randomUUID(),
     start = f.send(id, "enter");
@@ -1528,7 +1554,24 @@ it("composes settled option outcomes without another Send, never treating edits 
     })),
   }));
   expect(
-    await f.tool(start, "cadence_design", { questions, agreement: plan() }),
+    await f.tool(start, "cadence_design", {
+      questions,
+      agreement: { ...plan(), outcomes: [] },
+    }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringMatching(/agreement:.*cadence_plan/),
+  });
+  expect(await f.tool(start, "cadence_design", { questions })).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringMatching(
+      /questions\[0\].options\[0\].outcome:.*cadence_plan/,
+    ),
+  });
+  expect(
+    await f.tool(start, "cadence_design", {
+      questions: designQuestionsFixture,
+    }),
   ).toMatchObject({ designId: expect.any(String) });
   await f.settle(start);
   const read = () => f.cw.records.state(id);
@@ -1555,15 +1598,26 @@ it("composes settled option outcomes without another Send, never treating edits 
     { question: "surface", option: "frames" },
     { question: "motion", option: "quiet" },
   ]);
+  expect(read().proposal).toBeNull();
+  expect(read().designSubmission).toBeUndefined();
+  const draft = read().design!;
+  const submitted = f.send(
+    id,
+    "design",
+    designSummary(reviseDesign(draft, draft.answers, true)),
+  );
+  await f.tool(submitted, "cadence_plan", designPlan());
+  expect(read().proposal).toBeNull();
+  await f.settle(submitted);
   const ready = read();
   expect(ready.designSubmission).toMatchObject({
     status: "ready",
-    commandId: start,
+    commandId: submitted,
     designRevision: ready.design?.revision,
   });
-  expect(ready.proposal?.plan.outcomes?.map((o) => o.result)).toEqual([
-    "Apply Frames",
-    "Apply Quiet",
+  expect(ready.proposal?.plan.outcomes?.[0].choices).toEqual([
+    "Where should glass appear? — Frames",
+    "Which motion? — Quiet",
   ]);
   const binding = {
     conversationId: id,
@@ -1593,7 +1647,7 @@ it("composes settled option outcomes without another Send, never treating edits 
       caller,
     ),
   ).toThrow();
-  expect(f.turns.get(id)).toEqual([start]);
+  expect(f.turns.get(id)).toEqual([start, submitted]);
   expect(f.runs.size).toBe(0);
 });
 
@@ -2908,6 +2962,22 @@ it("concurrent research batches publish in admission order; explicit lists never
   await f.settle(turn);
 });
 
+it("an unchanged rejected plan is validated again when its evidence becomes available", async () => {
+  const id = randomUUID();
+  const f = fixture(async (run) => {
+    run.status = "completed";
+    run.steps = [recordedStep(id)];
+  });
+  const turn = f.send(randomUUID(), "enter");
+  const publish = () =>
+    f.tool(turn, "cadence_plan", { ...plan(), investigations: [id] });
+  expect(await publish()).toMatchObject({ refused: "invalid-plan" });
+  expect((await publish()).notice).toMatch(/unchanged.*investigations/i);
+  await f.tool(turn, "cadence_research", question);
+  expect(await publish()).toMatchObject({ proposalId: expect.any(String) });
+  await f.settle(turn);
+});
+
 it("a browser design keeps both research batches even when the plan will exceed its reference limit", async () => {
   const ids = Array.from({ length: 33 }, () => randomUUID());
   const batches = [ids.slice(0, 17), ids.slice(17)];
@@ -2934,12 +3004,12 @@ it("a browser design keeps both research batches even when the plan will exceed 
     submitted: true,
     investigations: ids,
   });
-  expect(await f.tool(confirm, "cadence_plan", planWithoutIds())).toMatchObject(
-    {
-      refused: "invalid-plan",
-      notice: expect.stringContaining("investigations: has 33 entries"),
-    },
-  );
+  expect(
+    await f.tool(confirm, "cadence_plan", planWithoutIds(designPlan())),
+  ).toMatchObject({
+    refused: "invalid-plan",
+    notice: expect.stringContaining("investigations: has 33 entries"),
+  });
   expect(f.cw.records.state(id).design?.investigations).toEqual(ids);
   await f.settle(confirm);
 });
