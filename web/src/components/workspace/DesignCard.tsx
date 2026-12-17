@@ -95,6 +95,8 @@ export function DesignLine({
   );
 }
 
+export type DesignReview = "open" | "folded";
+
 export type DesignSave =
   | { kind: "saved"; draft: DesignDraft }
   | { kind: "failed"; error: string };
@@ -125,12 +127,11 @@ export function DesignCard({
   draft,
   foldKey,
   disabled,
-  reviewing = false,
+  review,
   suspended,
   compact,
   readOnly,
   onReview,
-  onCloseReview,
   children,
   requestStatus,
   requestFailed,
@@ -139,12 +140,11 @@ export function DesignCard({
   draft: DesignDraft;
   foldKey?: string;
   disabled: boolean;
-  reviewing?: boolean;
+  review?: DesignReview;
   suspended?: boolean;
   compact?: boolean;
   readOnly?: boolean;
-  onReview(): void;
-  onCloseReview?(): void;
+  onReview(view: DesignReview | "closed"): void;
   children?: ReactNode;
   requestStatus?: string;
   requestFailed?: boolean;
@@ -152,25 +152,29 @@ export function DesignCard({
 }) {
   const { t } = useT();
   const questions = visible(draft);
-  // Only the question ID of a folded card survives a tab refresh. Neither
-  // the answer editor nor any consent is stored with the display preference.
-  const [foldedAt, setFoldedAt] = useState(() =>
-    foldKey ? stored(foldKey) : "",
+  // Only unfinished choices restore a fold. A review is opened explicitly.
+  const [initialFold] = useState(() =>
+    !draft.submitted && foldKey ? stored(foldKey) : "",
   );
-  const collapsed = !!foldedAt;
   const [selected, select] = useState(
-    () => foldedAt || unanswered(draft)?.id || questions[0].id,
+    () => initialFold || unanswered(draft)?.id || questions[0].id,
   );
+  const [draftView, setDraftView] = useState<"open" | "folded" | "paused">(
+    initialFold ? "folded" : "open",
+  );
+  const view = review ?? draftView;
+  const collapsed = view === "folded";
+  const paused = view === "paused";
   const [jumping, setJumping] = useState(false);
   const bodyId = useId();
   const card = useRef<HTMLElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const progress = useRef<HTMLButtonElement>(null);
   const q =
     questions.find((row) => row.id === selected) ??
     unanswered(draft) ??
     questions[0];
   const index = questions.indexOf(q);
-  const [paused, pause] = useState(false);
   const [custom, updateCustom] = useState<Record<string, string | undefined>>(
     {},
   );
@@ -187,6 +191,24 @@ export function DesignCard({
   const foldLabel = t(
     collapsed ? "Expand design choices" : "Collapse design choices",
   );
+  useLayoutEffect(() => {
+    if (draft.submitted) {
+      setDraftView("open");
+      setJumping(false);
+    }
+  }, [draft.submitted]);
+  // A save can advance the question while the card is folded. Persist what
+  // the user sees, not the question captured by the earlier toggle click.
+  const foldedAt = !draft.submitted && collapsed ? q.id : "";
+  useLayoutEffect(() => {
+    if (!foldKey) return;
+    try {
+      if (foldedAt) sessionStorage.setItem(foldKey, foldedAt);
+      else sessionStorage.removeItem(foldKey);
+    } catch {
+      // The current view still works when tab storage is unavailable.
+    }
+  }, [foldKey, foldedAt]);
   const foldedTop = useRef(0);
   useLayoutEffect(() => {
     if (!collapsed && card.current) card.current.scrollTop = foldedTop.current;
@@ -195,15 +217,10 @@ export function DesignCard({
     if (!collapsed) foldedTop.current = card.current?.scrollTop ?? 0;
     if (!card.current?.ownerDocument.activeElement?.closest(".chat-composer"))
       toggle.current?.focus({ preventScroll: true });
-    setFoldedAt(collapsed ? "" : q.id);
+    const next = collapsed ? "open" : "folded";
+    if (review) onReview(next);
+    else setDraftView(next);
     setJumping(false);
-    if (!foldKey) return;
-    try {
-      if (collapsed) sessionStorage.removeItem(foldKey);
-      else sessionStorage.setItem(foldKey, q.id);
-    } catch {
-      // The current view still works when tab storage is unavailable.
-    }
   };
   // Keep the activation key off both the next answer and any future Start
   // control. Scroll the card itself, never the transcript or document.
@@ -246,13 +263,13 @@ export function DesignCard({
   };
   const later = () => {
     focusCard();
-    if (reviewing) onCloseReview?.();
-    else pause(true);
+    if (review) onReview("closed");
+    else setDraftView("paused");
   };
   const statusOnly = draft.submitted
-    ? !reviewing
+    ? !review
     : !requestFailed && !!requestStatus;
-  const notice = error || ((requestFailed || reviewing) && requestStatus);
+  const notice = error || ((requestFailed || review) && requestStatus);
   const summary = notice || (savingAnswer ? t("Saving answer…") : q.question);
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -284,7 +301,10 @@ export function DesignCard({
     event.preventDefault();
     if (event.repeat || saving.current) return;
     if (event.key === "Escape") {
-      later();
+      if (jumping) {
+        setJumping(false);
+        progress.current?.focus({ preventScroll: true });
+      } else later();
       return;
     }
     if (option) void choose({ question: q.id, option: option.id });
@@ -304,7 +324,7 @@ export function DesignCard({
       {statusOnly ? (
         <>
           {children ?? (
-            <strong role="status">
+            <strong role={requestFailed ? "alert" : "status"}>
               {compact
                 ? t("Choices saved")
                 : (requestStatus ?? t("Choices saved"))}
@@ -315,7 +335,7 @@ export function DesignCard({
               type="button"
               onClick={() => {
                 focusCard();
-                onReview();
+                onReview("open");
               }}
             >
               {t("Review choices")}
@@ -335,7 +355,7 @@ export function DesignCard({
             type="button"
             onClick={() => {
               focusCard();
-              pause(false);
+              setDraftView("open");
             }}
           >
             {t("Resume choices")}
@@ -371,6 +391,7 @@ export function DesignCard({
                     </button>
                     <button
                       type="button"
+                      ref={progress}
                       aria-label={`${t("Jump to question")}: ${t(
                         "Question {current} of {total}",
                         {
@@ -536,11 +557,11 @@ export function DesignCard({
               )}
               <button
                 type="button"
-                className={reviewing ? "design-back" : undefined}
+                className={review ? "design-back" : undefined}
                 disabled={savingAnswer}
                 onClick={later}
               >
-                {t(reviewing ? "Back to plan status" : "Continue later")}
+                {t(review ? "Back to plan status" : "Continue later")}
               </button>
             </div>
             {typed !== undefined && (

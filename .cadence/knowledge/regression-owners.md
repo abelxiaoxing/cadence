@@ -40,11 +40,11 @@ Anchors: `test/workbench-cadence-control.test.ts#a design result binds its exact
 Web suites own streaming Markdown/timeline SSR, plan restoration and theme tokens.
 Drop unused `web/src/i18n/zh.ts` keys with their last production reference or locale fails.
 `AgentDock` heading: workflow and stale-banner.
-Shared reads, elapsed updates, folded counts and design folding with chat focus and scroll: `test/web/chat-interaction-work.test.tsx`.
-Paging and Agent reading: workflow-pages and chat-timeline; the latter also covers conditional saves.
+Shared reads, elapsed updates, counts, review folds, Escape, focus and scroll: `test/web/chat-interaction-work.test.tsx`.
+Paging and Agent reads: workflow-pages and chat-timeline; the latter covers conditional saves and folds.
 Design Send draft isolation: `test/web/conversation-entry-presentation.test.tsx`.
 Theme cases split by input; see web-theme-tokens.
-Card-only approval, phrase refusal, detached refusal and message recovery: current-plan-entry.
+Card-only approval, design notices, phrase and detached refusals, recovery: current-plan-entry.
 
 Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`
 

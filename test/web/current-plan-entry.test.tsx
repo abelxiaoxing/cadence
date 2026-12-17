@@ -2258,12 +2258,21 @@ it("folding a review never returns to or authorizes its plan; waiting and failur
         proposal: null,
         designSubmission: { ...submission, status },
       });
-      expect(card().textContent).toContain(
+      const message =
         status === "waiting"
           ? "Waiting for your plan"
-          : "The plan request failed",
-      );
+          : "The plan request failed";
+      expect(card().textContent).toContain(message);
       expect(card().textContent).toContain("Review choices");
+      const role = status === "failed" ? "alert" : "status";
+      expect(card().one("strong").getAttribute("role")).toBe(role);
+      await click("Review choices");
+      const notice = card()
+        .one(".design-body")
+        .children.find((node) => node.matches("p"));
+      expect(notice?.getAttribute("role")).toBe(role);
+      expect(notice?.textContent).toContain(message);
+      await click("Back to plan status");
     }
     await ui.read(ready);
     await ui.toggle();

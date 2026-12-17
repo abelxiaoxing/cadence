@@ -108,6 +108,12 @@ it("keeps design choices on their own row above the capsule, wrapped and scrolla
   expect(declaration(".design-title", "white-space")).toBe("pre-wrap");
   expect(declaration(".design-summary", "white-space")).toBe("nowrap");
   expect(declaration(".design-summary", "text-overflow")).toBe("ellipsis");
+  const progress = ".design-progress button[aria-expanded]";
+  expect(declaration(progress, "font-size")).toBe("var(--workspace-item-size)");
+  expect(declaration(progress, "white-space")).toBe("nowrap");
+  const number = ".design-jump button > span:first-child";
+  expect(declaration(number, "flex")).toBe("none");
+  expect(declaration(number, "white-space")).toBe("nowrap");
   expect(declaration(".design-card button", "overflow-wrap")).toBe("anywhere");
   expect(declaration(".design-options button", "font-size")).toBe(
     "var(--workspace-item-size)",

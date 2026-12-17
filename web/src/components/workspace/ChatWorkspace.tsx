@@ -43,7 +43,7 @@ import {
   useSendObservation,
 } from "./chat/use-chat-send";
 import { useChatWorkflow } from "./chat/use-chat-workflow";
-import { DesignCard, DesignLine } from "./DesignCard";
+import { DesignCard, DesignLine, type DesignReview } from "./DesignCard";
 import { PlanCard } from "./PlanCard";
 
 export type { ChatSummary };
@@ -627,19 +627,27 @@ export function ChatWorkspace({
     onModelChanged();
   };
 
-  const [reviewDesign, setReviewDesign] = useState("");
+  // Both Review buttons expand the choices. Reading the same revision again
+  // preserves a deliberate fold, without returning to the plan.
+  const [reviewDesign, setReviewDesign] = useState<{
+    version: string;
+    view: DesignReview;
+  }>();
   const designVersion = `${wf.activeDesign?.id}:${wf.activeDesign?.revision}`;
-  const openDesign = useCallback(
-    () => setReviewDesign(designVersion),
+  const changeReview = useCallback(
+    (view: DesignReview | "closed") =>
+      setReviewDesign(
+        view === "closed" ? undefined : { version: designVersion, view },
+      ),
     [designVersion],
   );
   const parked =
     !!draftState.sendAnchor.anchor || draftState.sendAnchor.attaching;
   const submission = wf.submission?.status;
   const waiting = submission === "waiting";
-  const reviewing = reviewDesign === designVersion;
-  const choices =
-    !!wf.activeDesign && (!wf.activeDesign.submitted || reviewing);
+  const review =
+    reviewDesign?.version === designVersion ? reviewDesign.view : undefined;
+  const choices = !!wf.activeDesign && (!wf.activeDesign.submitted || !!review);
   const showProposal =
     !parked && !choices && !waiting && !wf.approving && !!wf.readableProposal;
   // An old DOM activation cannot start a decision from a folded or replaced
@@ -690,12 +698,11 @@ export function ChatWorkspace({
       key={wf.activeDesign.id}
       foldKey={`${draftKey}:design:${wf.activeDesign.id}`}
       draft={wf.activeDesign}
-      reviewing={reviewing}
-      onReview={openDesign}
-      onCloseReview={() => setReviewDesign("")}
+      review={review}
+      onReview={changeReview}
       disabled={wf.designDisabled || hidden}
       suspended={parked || !!wf.approving}
-      compact={!!wf.inlineProposal && !wf.planOpen && !reviewing}
+      compact={!!wf.inlineProposal && !wf.planOpen && !review}
       readOnly={wf.historicalBranch}
       onEdit={wf.editDesign}
       requestStatus={
@@ -703,11 +710,15 @@ export function ChatWorkspace({
           ? sendCtrl.designStatus
           : submission && submission !== "ready"
             ? t(submissionLabels[submission])
-            : reviewing
+            : review
               ? undefined
               : t("No verified plan for these choices on this path.")
       }
-      requestFailed={sendCtrl.designFailed}
+      requestFailed={
+        wf.activeDesign.submitted
+          ? submission === "failed"
+          : sendCtrl.designFailed
+      }
     >
       {planCard || undefined}
     </DesignCard>
@@ -742,10 +753,10 @@ export function ChatWorkspace({
         <DesignLine
           draft={wf.activeDesign}
           active={!hidden && !parked && !wf.approving && !waiting}
-          onOpen={openDesign}
+          onOpen={() => changeReview("open")}
         />
       ) : undefined,
-    [wf.activeDesign, hidden, openDesign, parked, wf.approving, waiting],
+    [wf.activeDesign, hidden, changeReview, parked, wf.approving, waiting],
   );
   const refreshWorkflow = workflow.refresh;
   const onWorkflowChanged = useCallback(() => {

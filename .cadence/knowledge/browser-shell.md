@@ -57,7 +57,9 @@ Anchors: `web/src/components/workspace/ChatWorkspace.tsx#draftHidden`, `web/src/
 
 ### Folding is not submission
 
-Keep the editor mounted but hidden; tab storage remembers only the folded question ID per conversation and batch.
+Keep the hidden editor mounted.
+Tab storage tracks only the folded question ID per chat/batch until submission.
+Explicit Review expands.
 
 Anchors: `web/src/components/workspace/DesignCard.tsx#foldedAt`
 

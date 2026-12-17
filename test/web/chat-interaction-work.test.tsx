@@ -804,6 +804,101 @@ it("keeps folding local to a conversation and batch, including a remount; keyboa
   }
 });
 
+it("submission retires the draft fold; explicitly reopening a folded review reveals the same editor", () => {
+  const previous = source.mode.state;
+  const draft = newDesign(crypto.randomUUID(), {
+    questions: designQuestionsFixture,
+  });
+  const foldKey = `cadence:draft:workspace:chat:design:${draft.id}`;
+  source.mode.state = { ...previous, enabled: true, design: draft };
+  const f = workspace(4);
+  const card = () => f.container.one(".design-card");
+  const review = () =>
+    f.fire(f.container.one(".design-line").one("button"), "click");
+  const fold = () => f.fire(card().one(".design-toggle"), "click");
+  try {
+    f.draw();
+    fold();
+    expect(sessionStorage.getItem(foldKey)).toBe("surface");
+    // The submission can arrive from another client, without a local save.
+    source.mode.state = {
+      ...source.mode.state,
+      revision: 1,
+      design: reviseDesign(draft, [], true),
+    };
+    f.draw();
+    expect(sessionStorage.getItem(foldKey)).toBeNull();
+    review();
+    const body = card().one(".design-body");
+    expect(body.attrs.has("hidden")).toBe(false);
+    f.fire(card().one("nav").all("button")[2], "click");
+    f.fire(body.one(".design-tools").all("button")[0], "click");
+    const editor = body.one("input");
+    fold();
+    source.mode.state = structuredClone(source.mode.state);
+    f.draw();
+    expect(body.attrs.has("hidden")).toBe(true);
+    review();
+    expect(body.attrs.has("hidden")).toBe(false);
+    expect(card().one("input") === editor).toBe(true);
+    expect(card().one("h3").textContent).toBe("Which motion?");
+    fold();
+    expect(sessionStorage.getItem(foldKey)).toBeNull();
+    f.clear();
+    // A tab may still have a fold from before it observed the submission.
+    sessionStorage.setItem(foldKey, "motion");
+    f.draw();
+    expect(sessionStorage.getItem(foldKey)).toBeNull();
+    f.fire(card().one("button"), "click");
+    expect(card().one(".design-body").attrs.has("hidden")).toBe(false);
+    expect(f.command).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+    source.mode.state = previous;
+  }
+});
+
+it.each([false, true])(
+  "Escape dismisses the question list before leaving the choices (review: %s)",
+  (reviewing) => {
+    const previous = source.mode.state;
+    const draft = newDesign(crypto.randomUUID(), {
+      questions: designQuestionsFixture,
+    });
+    source.mode.state = {
+      ...previous,
+      enabled: true,
+      design: reviewing ? reviseDesign(draft, [], true) : draft,
+    };
+    const f = workspace(4);
+    try {
+      f.draw();
+      const card = f.container.one(".design-card");
+      if (reviewing) f.fire(card.one("button"), "click");
+      const progress = card.one("nav").all("button")[1];
+      f.fire(progress, "click");
+      expect(progress.getAttribute("aria-expanded")).toBe("true");
+      const row = card.one(".design-jump").all("button")[1];
+      row.focus();
+      const pressEscape = (target: HostNode) =>
+        f.fire(target, "keydown", { key: "Escape" });
+      expect(pressEscape(row).defaultPrevented).toBe(true);
+      expect(card.all(".design-jump")).toHaveLength(0);
+      expect(progress.getAttribute("aria-expanded")).toBe("false");
+      expect(f.doc.activeElement === progress).toBe(true);
+      expect(card.one("h3").textContent).toBe("Where should glass appear?");
+      pressEscape(progress);
+      expect(card.textContent).toContain(
+        reviewing ? "Review choices" : "Resume choices",
+      );
+      expect(f.command).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+      source.mode.state = previous;
+    }
+  },
+);
+
 // Count completed row/rail projections, not ChatTurnView renders (those are
 // already memoized). Recognize the full set of numbered buttons in either
 // rail layout. Count actual version entries inserted for these exact rows.

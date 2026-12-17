@@ -71,7 +71,7 @@
   min-width: 44px;
   padding: 4px;
 }
-.design-progress button[aria-current] {
+.design-progress button[aria-expanded] {
   font-size: var(--workspace-item-size);
   white-space: nowrap;
 }
@@ -149,6 +149,10 @@
   font-size: var(--workspace-item-size);
   line-height: 1.5;
   color: var(--text);
+}
+.design-jump button > span:first-child {
+  flex: none;
+  white-space: nowrap;
 }
 .design-jump [data-answered] svg,
 .design-check,
@@ -228,6 +232,7 @@
 .design-body > p {
   margin: 4px 0;
 }
+.design-card > strong[role="alert"],
 .design-body > [role="alert"] {
   color: var(--err-text);
 }

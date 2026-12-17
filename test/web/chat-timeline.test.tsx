@@ -656,6 +656,16 @@ function words(
       (node.props.className ?? "").split(/\s+/).includes("visually-hidden"),
   );
 }
+function tabStorage() {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  return storage;
+}
+
 it("advances only on the save receipt, pauses without filling, and recomputes dependent answers on backtracking", async () => {
   let draft = newDesign(crypto.randomUUID(), {
     questions: designQuestionsFixture,
@@ -672,10 +682,20 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
       return { kind: "saved", draft };
     },
   );
-  const draw = () =>
-    render(() =>
-      DesignCard({ draft, disabled: false, onReview: () => {}, onEdit: edit }),
-    );
+  const storage = tabStorage();
+  const card = () =>
+    DesignCard({
+      draft,
+      foldKey: "fold",
+      disabled: false,
+      onReview: () => {},
+      onEdit: edit,
+    });
+  const draw = () => {
+    const tree = render(card);
+    commit();
+    return tree;
+  };
   const click = (label: string) =>
     required(
       elements<{ children: ReactNode; "aria-label"?: string; onClick(): void }>(
@@ -710,9 +730,17 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
   click("Everywhere");
   expect(edit).toHaveBeenCalledOnce();
   expect(question()).toBe("Where should glass appear?");
+  click("Collapse design choices");
+  expect(question()).toBe("Saving answer…");
+  expect(storage.get("fold")).toBe("surface");
   finish();
   await settle();
   expect(question()).toBe("How much blur?");
+  expect(storage.get("fold")).toBe("blur");
+  const refreshed = child("refresh", card);
+  expect(elements(refreshed, "nav")).toHaveLength(0);
+  expect(elements(refreshed, "h3")[0].props.children).toBe("How much blur?");
+  click("Expand design choices");
   click("Other idea");
   const input = () =>
     elements<{
@@ -1514,12 +1542,7 @@ function loaded(
   };
 }
 function workspaceFixture(turns: LoadedTurn[]) {
-  const storage = new Map<string, string>();
-  vi.stubGlobal("sessionStorage", {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  });
+  const storage = tabStorage();
   const frames = new Map<number, FrameRequestCallback>();
   let sequence = 0;
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
