@@ -268,6 +268,7 @@ export function request(
   status: number;
   headers: IncomingMessage["headers"];
   text: string;
+  raw: Buffer;
 }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -281,13 +282,15 @@ export function request(
         const chunks: Buffer[] = [];
         response.on("data", (chunk) => chunks.push(chunk));
         response.on("error", reject);
-        response.on("end", () =>
+        response.on("end", () => {
+          const raw = Buffer.concat(chunks);
           resolve({
             status: response.statusCode ?? 0,
             headers: response.headers,
-            text: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
+            text: raw.toString("utf8"),
+            raw,
+          });
+        });
       },
     );
     req.on("error", reject);

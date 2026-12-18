@@ -30,11 +30,11 @@ import { ChatTurnView, WorkingRow } from "../ChatTurnView";
 import type { placeDesign } from "../DesignCard";
 import { QuestionRail, type RailQuestion } from "../QuestionRail";
 import { undeliveredRow, WaitingMessages } from "../WaitingMessages";
-import {
-  type CanCancelWorkflow,
-  type placeWorkflows,
-  WorkflowLine,
-} from "../WorkflowPanel";
+import { WorkflowLine } from "../workflow/WorkflowLine";
+import type {
+  CanCancelWorkflow,
+  placeWorkflows,
+} from "../workflow/workflow-helpers";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { SearchRevealTarget, Target } from "./types";
 

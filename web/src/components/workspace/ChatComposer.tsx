@@ -19,100 +19,59 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  FiArrowUp,
-  FiFile,
-  FiFolder,
-  FiImage,
-  FiList,
-  FiSquare,
-  FiTerminal,
-  FiX,
-} from "react-icons/fi";
+import { FiArrowUp, FiImage, FiList, FiSquare } from "react-icons/fi";
 import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
-import { useWorkbench } from "../../client/use-workbench";
-import {
-  applyMention,
-  matchAtToken,
-  matchSlashToken,
-  mentionEntries,
-  mentionQuery,
-  mentionReadable,
-} from "../../composer/at-mention";
 import { caretVisualLineFlags } from "../../composer/caret-visual-line";
 import {
   editPastes,
   expandRange,
   foldPaste,
   type PasteDraft,
-  pasteBody,
 } from "../../composer/pasted-text";
 import {
   HISTORY_IDLE,
   loadPromptHistory,
   stepHistory,
 } from "../../composer/prompt-history";
-import { describeError, useT } from "../../i18n/locale";
-import { DRAWER_BREAKPOINT } from "../../layout/workspace-layout";
+import { useT } from "../../i18n/locale";
 import { ModelPicker } from "../actions/ModelPicker";
 import { CadenceModeButton } from "./CadenceModeButton";
 import { DraftImage } from "./ChatImages";
+import {
+  ComposerMentionMenu,
+  ComposerPastePills,
+  ComposerSlashMenu,
+} from "./composer/ComposerPopups";
+import {
+  COMPOSER_HEIGHT_KEY,
+  COMPOSER_HEIGHT_STEP,
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  COMPOSER_MOBILE_MAX_HEIGHT,
+  COMPOSER_MOBILE_MIN_HEIGHT,
+  composerHeightCap,
+  composerMinHeight,
+  composerMobileHeightCap,
+  isTouchOnlyKeyboard,
+  readComposerHeight,
+  useComposerHeight,
+} from "./composer/use-composer-height";
+import { useComposerMenus } from "./composer/use-composer-menus";
 
-/** The text area's own height bounds, in CSS pixels. A manual height at the
- * lower bound means automatic again. */
-export const COMPOSER_MIN_HEIGHT = 64;
-export const COMPOSER_MAX_HEIGHT = 320;
-export const COMPOSER_MOBILE_MIN_HEIGHT = 34;
-export const COMPOSER_MOBILE_MAX_HEIGHT = 132;
-export const COMPOSER_HEIGHT_KEY = "cadence:composer-height";
-const STEP = 16;
-
-/** A remembered manual height, or null for a text area that grows with its
- * text. A display preference: this browser only. */
-export function readComposerHeight(saved: string | null): number | null {
-  const value = Number(saved);
-  return saved !== null &&
-    Number.isFinite(value) &&
-    value > COMPOSER_MIN_HEIGHT + 4
-    ? Math.min(Math.round(value), COMPOSER_MAX_HEIGHT)
-    : null;
-}
-/** Never more than about two fifths of a short window. */
-export const composerHeightCap = (viewport: number): number =>
-  viewport > 0
-    ? Math.max(160, Math.min(COMPOSER_MAX_HEIGHT, Math.floor(viewport * 0.42)))
-    : COMPOSER_MAX_HEIGHT;
-/** Mobile keeps a compact single-line entry capped so messages stay visible above the soft keyboard. */
-export const composerMobileHeightCap = (viewport: number): number =>
-  viewport > 0
-    ? Math.max(
-        88,
-        Math.min(COMPOSER_MOBILE_MAX_HEIGHT, Math.floor(viewport * 0.28)),
-      )
-    : COMPOSER_MOBILE_MAX_HEIGHT;
-export const composerMinHeight = (viewportWidth: number): number =>
-  viewportWidth > 0 && viewportWidth <= DRAWER_BREAKPOINT
-    ? COMPOSER_MOBILE_MIN_HEIGHT
-    : COMPOSER_MIN_HEIGHT;
-const isMobileViewport = () =>
-  typeof window !== "undefined" &&
-  window.innerWidth > 0 &&
-  window.innerWidth <= DRAWER_BREAKPOINT;
-const isTouchOnlyKeyboard = () =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(pointer: coarse) and (hover: none)").matches;
-const viewportHeight = () => {
-  if (typeof window === "undefined") return 0;
-  const vv = window.visualViewport?.height;
-  return Number.isFinite(vv) && vv && vv > 0
-    ? Math.round(vv)
-    : window.innerHeight;
+export {
+  COMPOSER_HEIGHT_KEY,
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  COMPOSER_MOBILE_MAX_HEIGHT,
+  COMPOSER_MOBILE_MIN_HEIGHT,
+  composerHeightCap,
+  composerMinHeight,
+  composerMobileHeightCap,
+  readComposerHeight,
 };
-const heightCap = () => composerHeightCap(viewportHeight());
 
 export interface ChatComposerProps {
   inputRef: RefObject<HTMLTextAreaElement | null>;
@@ -213,89 +172,8 @@ export function ChatComposer({
     onDraft(next.full, origin);
   };
 
-  // ---- Height: grows with the text unless a manual height was set. ----
-  const [manual, setManual] = useState<number | null>(() => {
-    try {
-      return readComposerHeight(localStorage.getItem(COMPOSER_HEIGHT_KEY));
-    } catch {
-      return null;
-    }
-  });
-  const [height, setHeight] = useState(COMPOSER_MIN_HEIGHT);
-  // The form's width (text wraps differently) and the window's height (cap).
-  const [frame, setFrame] = useState("");
-  useLayoutEffect(() => {
-    void value;
-    void frame;
-    const ta = inputRef.current;
-    if (!ta) return;
-    const compact = isMobileViewport();
-    const minHeight = composerMinHeight(window.innerWidth);
-    const cap = compact
-      ? composerMobileHeightCap(viewportHeight())
-      : heightCap();
-    const { style } = ta;
-    let next: number;
-    let overflow = "auto";
-    if (!compact && manual !== null) {
-      // Native overflow shows a scrollbar only when the fixed box needs it.
-      next = Math.min(manual, cap);
-    } else {
-      // scrollHeight includes the box itself. At the floor that is exactly
-      // what we want; only a taller box can mask a shrink after a deletion.
-      if (style.height && style.height !== `${minHeight}px`)
-        style.height = "auto";
-      const natural = ta.scrollHeight;
-      next = Math.min(Math.max(natural, minHeight), cap);
-      if (natural <= next) overflow = "hidden";
-    }
-    if (style.height !== `${next}px`) {
-      style.height = `${next}px`;
-      setHeight(next);
-    }
-    if (style.overflowY !== overflow) style.overflowY = overflow;
-  }, [value, manual, frame, inputRef]);
-  const resized = useRef(onResized);
-  resized.current = onResized;
-  useEffect(() => {
-    const el = form.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    let last = el.offsetHeight;
-    const measure = () => {
-      setFrame(
-        `${el.clientWidth}:${viewportHeight()}:${isMobileViewport() ? "m" : "d"}`,
-      );
-      if (el.offsetHeight === last) return;
-      last = el.offsetHeight;
-      resized.current?.();
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    const vv = typeof window === "undefined" ? null : window.visualViewport;
-    window.addEventListener("resize", measure);
-    vv?.addEventListener("resize", measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-      vv?.removeEventListener("resize", measure);
-    };
-  }, []);
-  const chooseHeight = (value: number | null, remember: boolean) => {
-    const next =
-      value === null || value <= COMPOSER_MIN_HEIGHT + 4
-        ? null
-        : Math.min(Math.round(value), COMPOSER_MAX_HEIGHT);
-    setManual(next);
-    if (!remember) return;
-    try {
-      if (next === null) localStorage.removeItem(COMPOSER_HEIGHT_KEY);
-      else localStorage.setItem(COMPOSER_HEIGHT_KEY, String(next));
-    } catch {
-      // The height still applies when storage is unavailable.
-    }
-  };
-  const dragging = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => () => dragging.current?.(), []);
+  const { manual, height, chooseHeight, onResizePointerDown } =
+    useComposerHeight({ form, inputRef, value, onResized });
 
   // ---- Prompt recall: Up/Down on the first/last visual line. ----
   const recall = useRef(HISTORY_IDLE);
@@ -320,227 +198,70 @@ export function ChatComposer({
     onDraft(text, origin);
   };
 
-  // ---- `@` popup: directory browsing or cross-subdirectory fuzzy search. ----
-  const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(-1);
   // Completion is offered for what was typed here: a path the Files pane
   // inserted, a recalled prompt or a message put back to be rewritten opens
   // nothing until it is typed in.
+  const [focused, setFocused] = useState(false);
   const [typed, setTyped] = useState<string | null>(null);
-  const { location, search: searchFiles } = files;
-  const token =
-    location && focused && !locked && typed === value
-      ? matchAtToken(value, caret)
-      : null;
-  const query = mentionQuery(token?.query ?? "");
-  const open =
-    token !== null &&
-    token.start !== dismissed &&
-    mentionReadable(query.folder);
-  const useFuzzySearch = Boolean(
-    open &&
-      searchFiles &&
-      token &&
-      token.query.length > 0 &&
-      !token.query.endsWith("/") &&
-      !token.query.endsWith("\\"),
-  );
-  const listing = useWorkbench(
-    files.client,
-    open && !useFuzzySearch && location
-      ? { kind: "files", path: query.folder, location }
-      : null,
-  );
-  const [fuzzyState, setFuzzyState] = useState<{
-    query: string;
-    entries: FileEntry[];
-    limited: boolean;
-    loading: boolean;
-    error?: string;
-  }>({ query: "", entries: [], limited: false, loading: false });
-  const fuzzyQuery = useFuzzySearch && token ? token.query : "";
-  useEffect(() => {
-    if (!fuzzyQuery || !searchFiles) {
-      setFuzzyState((prev) =>
-        prev.query || prev.entries.length || prev.loading || prev.error
-          ? { query: "", entries: [], limited: false, loading: false }
-          : prev,
-      );
-      return;
-    }
-    const abort = new AbortController();
-    setFuzzyState((prev) => ({
-      ...prev,
-      query: fuzzyQuery,
-      loading: true,
-      error: undefined,
-    }));
-    const timer = setTimeout(() => {
-      void searchFiles(fuzzyQuery, abort.signal)
-        .then((res) => {
-          if (abort.signal.aborted) return;
-          setFuzzyState({
-            query: fuzzyQuery,
-            entries: res.entries,
-            limited: res.limited,
-            loading: false,
-          });
-        })
-        .catch(() => {
-          if (abort.signal.aborted) return;
-          setFuzzyState({
-            query: fuzzyQuery,
-            entries: [],
-            limited: false,
-            loading: false,
-            error: "unavailable",
-          });
-        });
-    }, 120);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
-  }, [fuzzyQuery, searchFiles]);
-  const listed = listing.value?.kind === "files" ? listing.value : undefined;
-  const entries = useFuzzySearch
-    ? fuzzyState.query === fuzzyQuery
-      ? fuzzyState.entries
-      : []
-    : listed
-      ? mentionEntries(listed.entries, query.name)
-      : [];
-  const mentionLoading = useFuzzySearch ? fuzzyState.loading : !listed;
-  const mentionError = useFuzzySearch ? fuzzyState.error : listing.error;
-  const mentionLimited = useFuzzySearch
-    ? fuzzyState.limited
-    : !!listed?.limited;
-  const [picked, setPicked] = useState(0);
-  const tokenKey = token ? `${token.start}:${token.query}` : "";
-  useEffect(() => {
-    void tokenKey;
-    setPicked(0);
-    if (!tokenKey) setDismissed(-1);
-  }, [tokenKey]);
-  const at = Math.min(picked, entries.length - 1);
-  const row: FileEntry | undefined = entries[at];
-  const rowId = row ? `${listId}-${at}` : undefined;
-  useEffect(() => {
-    if (rowId)
-      document.getElementById(rowId)?.scrollIntoView({ block: "nearest" });
-  }, [rowId]);
-  const accept = (entry: FileEntry) => {
-    if (!token) return;
-    const next = applyMention(value, token, caret, entry);
-    caretTo.current = next.cursor;
-    setTyped(next.text);
-    if (folded) commit(editPastes(folded, next.text, next.cursor));
-    else onDraft(next.text);
-  };
-
-  // ---- `/` popup: explicit Cadence composer directives only. ----
-  const [slashDismissed, setSlashDismissed] = useState(-1);
-  const slashToken =
-    !open && focused && !locked && typed === value
-      ? matchSlashToken(value, caret)
-      : null;
-  const slashCommands = [
-    {
-      id: "cadence" as const,
-      command: "/cadence",
-      description: t(
-        "Turn on Cadence mode on your next message: agree on a plan before implementation.",
-      ),
-      visible: !cadence.active,
-    },
-    {
-      id: "cadence-exit" as const,
-      command: "/cadence exit",
-      description: t("Exit Cadence mode on your next message."),
-      visible: cadence.active && !cadence.disabled,
-    },
-  ].filter(
-    (item) =>
-      item.visible &&
-      (!slashToken?.query ||
-        item.command.slice(1).toLowerCase().includes(slashToken.query)),
-  );
-  const slashOpen =
-    slashToken !== null &&
-    slashToken.start !== slashDismissed &&
-    slashCommands.length > 0;
-  const [slashPicked, setSlashPicked] = useState(0);
-  const slashKey = slashToken ? `${slashToken.start}:${slashToken.query}` : "";
-  useEffect(() => {
-    void slashKey;
-    setSlashPicked(0);
-    if (!slashKey) setSlashDismissed(-1);
-  }, [slashKey]);
-  const slashAt = Math.min(slashPicked, slashCommands.length - 1);
-  const slashRow = slashCommands[slashAt];
-  const acceptSlash = (item: (typeof slashCommands)[number]) => {
-    if (!slashToken) return;
-    const rest = value.slice(caret);
-    if (item.id === "cadence") {
-      const inserted = "/cadence ";
-      const nextText =
-        value.slice(0, slashToken.start) + inserted + rest.replace(/^ /, "");
-      const nextCursor = slashToken.start + inserted.length;
-      caretTo.current = nextCursor;
-      setTyped(nextText);
-      if (folded) commit(editPastes(folded, nextText, nextCursor));
-      else onDraft(nextText);
-      return;
-    }
-    // Toggle Cadence mode off for the next message and clear the typed slash token.
-    const nextText = value.slice(0, slashToken.start) + rest.replace(/^ /, "");
-    caretTo.current = slashToken.start;
-    setTyped(nextText);
-    if (folded) commit(editPastes(folded, nextText, slashToken.start));
-    else onDraft(nextText);
-    if (cadence.active && cadence.armed && !cadence.disabled) cadence.onClick();
-  };
+  const { mention, slash } = useComposerMenus({
+    listId,
+    value,
+    caret,
+    focused,
+    locked,
+    typed,
+    setTyped,
+    caretTo,
+    folded,
+    commit,
+    onDraft,
+    cadence,
+    files,
+  });
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (locked || event.nativeEvent.isComposing) return;
-    if (open) {
+    if (mention.open) {
       if (event.key === "Escape") {
         event.preventDefault();
-        setDismissed(token.start);
+        mention.dismiss();
         return;
       }
-      if (row) {
+      if (mention.row) {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
           const step = event.key === "ArrowDown" ? 1 : -1;
-          setPicked((at + step + entries.length) % entries.length);
-          return;
-        }
-        if (event.key === "Enter" || event.key === "Tab") {
-          event.preventDefault();
-          accept(row);
-          return;
-        }
-      }
-    }
-    if (slashOpen && slashToken) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setSlashDismissed(slashToken.start);
-        return;
-      }
-      if (slashRow) {
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          const step = event.key === "ArrowDown" ? 1 : -1;
-          setSlashPicked(
-            (slashAt + step + slashCommands.length) % slashCommands.length,
+          mention.setPicked(
+            (mention.at + step + mention.entries.length) %
+              mention.entries.length,
           );
           return;
         }
         if (event.key === "Enter" || event.key === "Tab") {
           event.preventDefault();
-          acceptSlash(slashRow);
+          mention.accept(mention.row);
+          return;
+        }
+      }
+    }
+    if (slash.open && slash.token) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        slash.dismiss();
+        return;
+      }
+      if (slash.row) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          slash.setPicked(
+            (slash.at + step + slash.commands.length) % slash.commands.length,
+          );
+          return;
+        }
+        if (event.key === "Enter" || event.key === "Tab") {
+          event.preventDefault();
+          slash.accept(slash.row);
           return;
         }
       }
@@ -626,7 +347,7 @@ export function ChatComposer({
         className={`composer-resize${manual === null ? "" : " is-manual"}`}
         min={COMPOSER_MIN_HEIGHT}
         max={COMPOSER_MAX_HEIGHT}
-        step={STEP}
+        step={COMPOSER_HEIGHT_STEP}
         value={Math.round(height)}
         aria-label={manualLabel}
         title={manualLabel}
@@ -643,34 +364,7 @@ export function ChatComposer({
           chooseHeight(null, true);
         }}
         onDoubleClick={() => chooseHeight(null, true)}
-        onPointerDown={(event) => {
-          event.preventDefault();
-          event.currentTarget.focus();
-          dragging.current?.();
-          const startY = event.clientY;
-          const start =
-            inputRef.current?.getBoundingClientRect().height ?? height;
-          let next: number | null = null;
-          const move = (moved: PointerEvent) => {
-            next = Math.min(
-              heightCap(),
-              Math.max(COMPOSER_MIN_HEIGHT, start + (startY - moved.clientY)),
-            );
-            chooseHeight(next, false);
-          };
-          const stop = () => {
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", stop);
-            window.removeEventListener("pointercancel", stop);
-            dragging.current = undefined;
-            // A press without a drag changes nothing.
-            if (next !== null) chooseHeight(next, true);
-          };
-          dragging.current = stop;
-          window.addEventListener("pointermove", move);
-          window.addEventListener("pointerup", stop, { once: true });
-          window.addEventListener("pointercancel", stop, { once: true });
-        }}
+        onPointerDown={onResizePointerDown}
       />
       <input
         ref={fileInput}
@@ -699,69 +393,16 @@ export function ChatComposer({
         </div>
       )}
       {folded && (
-        <div className="composer-pastes">
-          {folded.pastes.map((p) => {
-            const label = t("Pasted text {index} · {count} characters", {
-              index: p.label,
-              count: p.characters,
-            });
-            return (
-              <div key={p.label}>
-                <button
-                  type="button"
-                  className="ghost"
-                  aria-expanded={expanded === p.label}
-                  onClick={() =>
-                    setExpanded(expanded === p.label ? undefined : p.label)
-                  }
-                >
-                  {label}
-                </button>
-                <button
-                  type="button"
-                  className="ghost icon"
-                  aria-label={t("Remove pasted text {index}", {
-                    index: p.label,
-                  })}
-                  disabled={locked}
-                  onClick={() => {
-                    setExpanded(undefined);
-                    caretTo.current = p.at;
-                    commit(
-                      editPastes(
-                        folded,
-                        value.slice(0, p.at) + value.slice(p.at + 1),
-                        p.at,
-                      ),
-                    );
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <FiX aria-hidden="true" />
-                </button>
-                {expanded === p.label && (
-                  <textarea
-                    aria-label={label}
-                    readOnly={locked}
-                    rows={6}
-                    value={p.body}
-                    onInput={(event) => {
-                      const body = event.currentTarget.value;
-                      const pastes = folded.pastes.map((item) =>
-                        item === p ? { ...item, ...pasteBody(body) } : item,
-                      );
-                      commit({
-                        value,
-                        pastes,
-                        full: expandRange(value, pastes),
-                      });
-                    }}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <ComposerPastePills
+          folded={folded}
+          value={value}
+          locked={locked}
+          expanded={expanded}
+          setExpanded={setExpanded}
+          caretTo={caretTo}
+          commit={commit}
+          inputRef={inputRef}
+        />
       )}
       {status && (
         <p className="composer-status" role="status">
@@ -771,99 +412,27 @@ export function ChatComposer({
       <span className="visually-hidden" role="status">
         {announcement}
       </span>
-      {open && (
-        <div
-          className="mention-menu"
-          id={listId}
-          role="listbox"
-          aria-label={t("Files to reference")}
-          // Choosing a row must not take the caret out of the message.
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          <div className="mention-list">
-            <div className="mention-menu-hint">
-              <span className="mention-menu-folder">
-                {useFuzzySearch
-                  ? t("Matching files across folders")
-                  : query.folder
-                    ? `@${query.folder}`
-                    : t("Files in the conversation folder")}
-              </span>
-              <span>{t("Enter inserts the path · Esc closes")}</span>
-            </div>
-            {mentionError ? (
-              <p className="mention-menu-note" role="alert">
-                {describeError(t, mentionError)}
-              </p>
-            ) : mentionLoading ? (
-              <p className="mention-menu-note">{t("Reading files…")}</p>
-            ) : entries.length === 0 ? (
-              <p className="mention-menu-note">{t("No matching files")}</p>
-            ) : null}
-            {entries.map((entry, index) => (
-              <button
-                type="button"
-                role="option"
-                key={entry.path}
-                id={`${listId}-${index}`}
-                className={`mention-item${entry === row ? " active" : ""}`}
-                aria-selected={entry === row}
-                tabIndex={-1}
-                title={entry.path}
-                onMouseEnter={() => setPicked(index)}
-                onClick={() => accept(entry)}
-              >
-                {entry.directory ? (
-                  <FiFolder aria-hidden="true" />
-                ) : (
-                  <FiFile aria-hidden="true" />
-                )}
-                <span className="mention-name">{entry.name}</span>
-                {entry.path !== entry.name && (
-                  <span className="mention-path">{entry.path}</span>
-                )}
-              </button>
-            ))}
-            {mentionLimited && (
-              <p className="mention-menu-note">
-                {t("Bounded listing; narrow the directory to see more.")}
-              </p>
-            )}
-          </div>
-        </div>
+      {mention.open && (
+        <ComposerMentionMenu
+          listId={listId}
+          useFuzzySearch={mention.useFuzzySearch}
+          folder={mention.query.folder}
+          error={mention.error}
+          loading={mention.loading}
+          limited={mention.limited}
+          entries={mention.entries}
+          activeRow={mention.row}
+          onHover={mention.setPicked}
+          onAccept={mention.accept}
+        />
       )}
-      {slashOpen && (
-        <div
-          className="mention-menu slash-menu"
-          role="listbox"
-          aria-label={t("Composer commands")}
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          <div className="mention-list">
-            <div className="mention-menu-hint">
-              <span className="mention-menu-folder">
-                {t("Cadence commands")}
-              </span>
-              <span>{t("Enter or Tab applies · Esc closes")}</span>
-            </div>
-            {slashCommands.map((item, index) => (
-              <button
-                type="button"
-                role="option"
-                key={item.id}
-                className={`mention-item${item === slashRow ? " active" : ""}`}
-                aria-selected={item === slashRow}
-                tabIndex={-1}
-                onMouseEnter={() => setSlashPicked(index)}
-                onClick={() => acceptSlash(item)}
-              >
-                <FiTerminal aria-hidden="true" />
-                <span className="mention-name">{item.command}</span>
-                <span className="mention-path">{item.description}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+      {slash.open && (
+        <ComposerSlashMenu
+          commands={slash.commands}
+          activeRow={slash.row}
+          onHover={slash.setPicked}
+          onAccept={slash.accept}
+        />
       )}
       <textarea
         ref={inputRef}
@@ -873,9 +442,9 @@ export function ChatComposer({
         readOnly={locked && focused}
         aria-label={t("Message")}
         aria-description={status ?? announcement}
-        aria-autocomplete={location ? "list" : undefined}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={open ? rowId : undefined}
+        aria-autocomplete={files.location ? "list" : undefined}
+        aria-controls={mention.open ? listId : undefined}
+        aria-activedescendant={mention.open ? mention.rowId : undefined}
         value={value}
         placeholder={t("Message")}
         rows={1}

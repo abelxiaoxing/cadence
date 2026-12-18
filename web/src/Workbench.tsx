@@ -18,6 +18,10 @@ import {
   publicError,
 } from "../../src/service-contract.ts";
 import { App } from "./App";
+import {
+  LazyProjectPicker as ProjectPicker,
+  LazyServiceDialog as ServiceDialog,
+} from "./app/lazy-views";
 import { browserClient } from "./client/browser";
 import { WorkbenchViewCache } from "./client/conversation-cache";
 import type { PreparationProgress } from "./client/conversation-send";
@@ -49,8 +53,6 @@ import { useActivity } from "./client/use-activity";
 import { readEntry } from "./client/workbench-entry";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { FolderSetup } from "./components/workspace/FolderSetup";
-import { ProjectPicker } from "./components/workspace/ProjectPicker";
-import { ServiceDialog } from "./components/workspace/ServiceDialog";
 import { describeError, useT } from "./i18n/locale";
 
 /** Entry discovery and directory selection never start execution. Only an

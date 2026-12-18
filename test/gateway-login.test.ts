@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
 import { createGateway } from "../src/service/gateway.ts";
 import { request } from "./helpers/service-http-fixture.ts";
@@ -153,9 +154,73 @@ it("gateway entry points use the script-free 401 password page and one-year cook
     expect(service.headers["x-cadence-web-build"]).toBe(buildId);
     const asset = `/ui/${buildId}/assets/react.js`;
     expect(app.text).toContain(asset);
-    expect((await request(origin, asset, { headers: { cookie } })).status).toBe(
-      200,
+    const assetRaw = await request(origin, asset, { headers: { cookie } });
+    expect(assetRaw.status).toBe(200);
+    expect(assetRaw.headers["cache-control"]).toBe(
+      "private, max-age=31536000, immutable",
     );
+    expect(assetRaw.headers.pragma).toBeUndefined();
+    expect(assetRaw.headers.expires).toBeUndefined();
+    expect(assetRaw.headers["cdn-cache-control"]).toBe("no-store");
+    expect(assetRaw.headers["cloudflare-cdn-cache-control"]).toBe("no-store");
+    expect(assetRaw.headers.vary).toBe("Accept-Encoding");
+    expect(assetRaw.headers["content-encoding"]).toBeUndefined();
+    const assetIdentityEtag = assetRaw.headers.etag as string;
+    expect(assetIdentityEtag).toMatch(/^"[a-f0-9]{64}"$/);
+
+    const assetGzip = await request(origin, asset, {
+      headers: { cookie, "accept-encoding": "gzip" },
+    });
+    expect(assetGzip.status).toBe(200);
+    expect(assetGzip.headers["content-encoding"]).toBe("gzip");
+    expect(assetGzip.headers["cache-control"]).toBe(
+      "private, max-age=31536000, immutable",
+    );
+    expect(assetGzip.headers.vary).toBe("Accept-Encoding");
+    expect(assetGzip.headers.etag).toBe(
+      `${assetIdentityEtag.slice(0, -1)}-gzip"`,
+    );
+    expect(gunzipSync(assetGzip.raw).equals(assetRaw.raw)).toBe(true);
+
+    // Representation isolation on Gateway: identity ETag does not 304 gzip request.
+    const assetCross = await request(origin, asset, {
+      headers: {
+        cookie,
+        "accept-encoding": "gzip",
+        "if-none-match": assetIdentityEtag,
+      },
+    });
+    expect(assetCross.status).toBe(200);
+    expect(assetCross.headers["content-encoding"]).toBe("gzip");
+
+    const asset304 = await request(origin, asset, {
+      headers: {
+        cookie,
+        "accept-encoding": "gzip",
+        "if-none-match": `W/${assetGzip.headers.etag as string}`,
+      },
+    });
+    expect(asset304.status).toBe(304);
+    expect(asset304.headers["content-encoding"]).toBeUndefined();
+    expect(asset304.raw.byteLength).toBe(0);
+
+    // /assets/start.js keeps no-store on Gateway too; .woff2 stays uncompressed.
+    const gwStart = await request(origin, "/assets/start.js", {
+      headers: { cookie },
+    });
+    expect(gwStart.status).toBe(200);
+    expect(gwStart.headers["cache-control"]).toBe("no-store");
+    const gwFont = await request(
+      origin,
+      `/ui/${buildId}/assets/KaTeX_Main-Regular.woff2`,
+      { headers: { cookie, "accept-encoding": "gzip" } },
+    );
+    expect(gwFont.status).toBe(200);
+    expect(gwFont.headers["content-encoding"]).toBeUndefined();
+    expect(gwFont.headers["cache-control"]).toBe(
+      "private, max-age=31536000, immutable",
+    );
+
     expect((await request(origin, asset)).status).toBe(401);
     expect(
       (await request(origin, "/assets/react.js", { headers: { cookie } }))

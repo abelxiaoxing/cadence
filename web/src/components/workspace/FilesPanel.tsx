@@ -15,7 +15,6 @@ import { useT } from "../../i18n/locale";
 import { ContextMenu } from "../ui/ContextMenu";
 import { FileDeleteDialog } from "./files/FileDeleteDialog";
 import { FileDirectoryList } from "./files/FileDirectoryList";
-import { FilePreview, FilePreviewText } from "./files/FilePreview";
 import { findSearchNodeEntry, SearchTreeRows } from "./files/FileSearchTree";
 import { FileToolbar } from "./files/FileToolbar";
 import {
@@ -30,8 +29,6 @@ export {
   buildFileMenuItems,
   type FileMenuActions,
   type FileMenuTarget,
-  FilePreview,
-  FilePreviewText,
   type FilesPanelPreview,
   hostPath,
 };

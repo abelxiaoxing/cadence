@@ -5,26 +5,18 @@
  * continues (the anchor) are separate. Choosing a branch, a version or a
  * question only reads; an anchor only changes what the next Send names. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  ChatSearchHit,
-  ChatSummary,
-} from "../../../../src/service/contracts/workbench.ts";
-import {
-  exportConversationMarkdown,
-  triggerMarkdownDownload,
-} from "../../client/conversation-export";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts";
 import { draftKey as selectDraftKey } from "../../client/conversation-send";
 import { cadenceInput } from "../../client/use-workbench";
-import { createUserFilesClient } from "../../client/user-files";
 import { cadenceExit } from "../../client/workflow-entry";
-import { isProjectRelativePath } from "../../composer/at-mention";
 import { useT } from "../../i18n/locale";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
 import { OrdinarySendFeedback } from "./ChatWelcome";
 import "./conversation-entry.css";
 import { ChatComposerDock } from "./chat/ChatComposerDock";
+import { useChatDecisionViews } from "./chat/ChatDecisionPanel";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatSearchBar } from "./chat/ChatSearchBar";
 import { ChatTranscript, useTranscriptRows } from "./chat/ChatTranscript";
@@ -44,7 +36,6 @@ import {
   observedReplyClock,
   READING_GRACE_MS,
   type ReplyClock,
-  type SearchRevealTarget,
   type ViewerTicket,
 } from "./chat/types";
 import { useChatBranching } from "./chat/use-chat-branching";
@@ -56,9 +47,8 @@ import {
   useChatSendState,
   useSendObservation,
 } from "./chat/use-chat-send";
+import { useChatTools } from "./chat/use-chat-tools";
 import { useChatWorkflow } from "./chat/use-chat-workflow";
-import { DesignCard, DesignLine, type DesignReview } from "./DesignCard";
-import { PlanCard } from "./PlanCard";
 
 export type { ChatSummary };
 export {
@@ -73,14 +63,6 @@ export {
   type ReplyClock,
   type ViewerTicket,
 };
-
-const submissionLabels = {
-  waiting: "Waiting for your plan…",
-  failed: "The plan request failed.",
-  canceled: "The plan request was stopped.",
-  "no-plan": "This reply did not produce a plan.",
-  unknown: "The plan request outcome is unknown. Nothing is being retried.",
-} as const;
 
 export function ChatWorkspace({
   client,
@@ -669,137 +651,18 @@ export function ChatWorkspace({
     onModelChanged();
   };
 
-  // Both Review buttons expand the choices. Reading the same revision again
-  // preserves a deliberate fold, without returning to the plan.
-  const [reviewDesign, setReviewDesign] = useState<{
-    version: string;
-    view: DesignReview;
-  }>();
-  const designVersion = `${wf.activeDesign?.id}:${wf.activeDesign?.revision}`;
-  const changeReview = useCallback(
-    (view: DesignReview | "closed") =>
-      setReviewDesign(
-        view === "closed" ? undefined : { version: designVersion, view },
-      ),
-    [designVersion],
-  );
   const parked =
     !!draftState.sendAnchor.anchor || draftState.sendAnchor.attaching;
-  const submission = wf.submission?.status;
-  const waiting = submission === "waiting";
-  const review =
-    reviewDesign?.version === designVersion ? reviewDesign.view : undefined;
-  const choices = !!wf.activeDesign && (!wf.activeDesign.submitted || !!review);
-  const showProposal =
-    !parked && !choices && !waiting && !wf.approving && !!wf.readableProposal;
-  // An old DOM activation cannot start a decision from a folded or replaced
-  // panel. Folding after an explicit click does not revoke that click.
-  const buttonVisible = useRef(false);
-  buttonVisible.current = showProposal && wf.planOpen && !hidden;
-  const previousProposal =
-    wf.proposal && wf.validation?.after.proposal?.id === wf.proposal.id
-      ? wf.validation.before
-      : undefined;
-  const readOnlyDesign = !!wf.activeDesign && !wf.inlineProposal;
-  const discuss = () => {
-    wf.closePlan();
-    scrollState.textarea.current?.focus();
-  };
-  const planCard = showProposal && wf.planOpen && wf.readableProposal && (
-    <div className="plan-panel" id={wf.planPanelId}>
-      <PlanCard
-        key={wf.readingRoot}
-        onDiscuss={discuss}
-        proposal={wf.readableProposal}
-        designResult={!!wf.inlineProposal}
-        canApprove={wf.canApproveNow}
-        action={
-          readOnlyDesign || wf.historicalBranch ? "readonly" : wf.approvalAction
-        }
-        canValidate={wf.canValidatePlan}
-        validating={wf.revalidating}
-        previous={previousProposal}
-        approvalHint={
-          !wf.proposal
-            ? t("Previous design agreement. Read-only in this context.")
-            : readOnlyDesign
-              ? t("No verified plan for these choices on this path.")
-              : wf.approvalHint
-        }
-        onValidate={() => {
-          if (buttonVisible.current) return wf.validatePlan();
-        }}
-        onApprove={() => {
-          if (buttonVisible.current) return wf.approve();
-        }}
-      />
-    </div>
-  );
-  const designCard = wf.activeDesign && (
-    <DesignCard
-      key={wf.activeDesign.id}
-      foldKey={`${draftKey}:design:${wf.activeDesign.id}`}
-      draft={wf.activeDesign}
-      review={review}
-      onReview={changeReview}
-      disabled={wf.designDisabled || hidden}
-      suspended={parked || !!wf.approving}
-      compact={!!wf.inlineProposal && !wf.planOpen && !review}
-      readOnly={wf.historicalBranch}
-      onEdit={wf.editDesign}
-      requestStatus={
-        !wf.activeDesign.submitted
-          ? sendCtrl.designStatus
-          : submission && submission !== "ready"
-            ? t(submissionLabels[submission])
-            : review
-              ? undefined
-              : t("No verified plan for these choices on this path.")
-      }
-      requestFailed={
-        wf.activeDesign.submitted
-          ? submission === "failed"
-          : sendCtrl.designFailed
-      }
-    >
-      {planCard || undefined}
-    </DesignCard>
-  );
-  const panel = (
-    <>
-      {wf.approving ? (
-        <p role="status" className="plan-pending">
-          {t("Confirming plan approval…")}
-        </p>
-      ) : (
-        showProposal &&
-        wf.readableProposal && (
-          <button
-            type="button"
-            className="plan-toggle"
-            title={wf.readableProposal.plan.goal}
-            aria-expanded={wf.planOpen}
-            aria-controls={wf.planOpen ? wf.planPanelId : undefined}
-            onClick={wf.togglePlan}
-          >
-            {t(wf.planOpen ? "Hide current plan" : "View current plan")}
-          </button>
-        )
-      )}
-      {designCard || planCard}
-    </>
-  );
-  const designLine = useMemo(
-    () =>
-      wf.activeDesign?.submitted ? (
-        <DesignLine
-          draft={wf.activeDesign}
-          active={!hidden && !parked && !wf.approving && !waiting}
-          onOpen={() => changeReview("open")}
-        />
-      ) : undefined,
-    [wf.activeDesign, hidden, changeReview, parked, wf.approving, waiting],
-  );
+  const { panel, designLine } = useChatDecisionViews({
+    draftKey,
+    hidden,
+    parked,
+    wf,
+    designStatus: sendCtrl.designStatus,
+    designFailed: sendCtrl.designFailed,
+    textarea: scrollState.textarea,
+  });
+
   const refreshWorkflow = workflow.refresh;
   const onWorkflowChanged = useCallback(() => {
     refreshWorkflow();
@@ -812,91 +675,27 @@ export function ChatWorkspace({
     },
     [editing.appendDiscussion, scrollState.textarea],
   );
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchInitialQuery, setSearchInitialQuery] = useState("");
-  const [searchReveal, setSearchReveal] = useState<SearchRevealTarget | null>(
-    null,
-  );
-  const searchTicketRef = useRef(0);
-  const lastSearchRequest = useRef(searchRequest);
-  useEffect(() => {
-    if (searchRequest !== lastSearchRequest.current) {
-      lastSearchRequest.current = searchRequest;
-      if (!hidden) setSearchOpen(true);
-    }
-  }, [searchRequest, hidden]);
-  const handleSelectSearchHit = useCallback(
-    (hit: ChatSearchHit, query: string) => {
-      conversation.showFrom(hit.ordinal);
-      scrollState.setJump({ id: hit.turnId });
-      setSearchReveal({
-        ticket: ++searchTicketRef.current,
-        ordinal: hit.ordinal,
-        turnId: hit.turnId,
-        role: hit.role,
-        toolName: hit.toolName,
-        query,
-      });
-    },
-    [conversation.showFrom, scrollState.setJump],
-  );
-  const consumedJumpRef = useRef(0);
-  useEffect(() => {
-    if (
-      !pendingSearchJump ||
-      pendingSearchJump.conversationId !== id ||
-      consumedJumpRef.current === pendingSearchJump.ticket
-    )
-      return;
-    consumedJumpRef.current = pendingSearchJump.ticket;
-    setSearchInitialQuery(pendingSearchJump.query);
-    setSearchOpen(true);
-    handleSelectSearchHit(pendingSearchJump.hit, pendingSearchJump.query);
-    onSearchJumpConsumed?.(pendingSearchJump.ticket);
-  }, [pendingSearchJump, id, handleSelectSearchHit, onSearchJumpConsumed]);
 
-  const [exportingMd, setExportingMd] = useState(false);
-  const handleExportMarkdown = useCallback(() => {
-    if (!available || exportingMd) return;
-    setExportingMd(true);
-    const controller = new AbortController();
-    void exportConversationMarkdown({
-      client: readers.reader,
-      conversationId: id,
-      leaf: branch,
-      title: summary?.title || t("Conversation"),
-      count: conversation.count,
-      loadedTurns: conversation.turns,
-      signal: controller.signal,
-    })
-      .then((markdown) => {
-        if (!alive.current) return;
-        triggerMarkdownDownload(summary?.title || id, markdown);
-      })
-      .catch(() => {
-        /* Readonly export failure leaves conversation state untouched. */
-      })
-      .finally(() => {
-        if (alive.current) setExportingMd(false);
-      });
-  }, [
-    available,
-    exportingMd,
-    readers.reader,
+  const contextCwd =
+    available && contextKnown && context ? context.cwd : undefined;
+  const chatTools = useChatTools({
     id,
     branch,
-    summary?.title,
-    t,
-    conversation.count,
-    conversation.turns,
-  ]);
-  const lastExportRequest = useRef(exportRequest);
-  useEffect(() => {
-    if (exportRequest !== lastExportRequest.current) {
-      lastExportRequest.current = exportRequest;
-      if (!hidden) handleExportMarkdown();
-    }
-  }, [exportRequest, hidden, handleExportMarkdown]);
+    title: summary?.title,
+    available,
+    hidden,
+    alive,
+    reader: readers.reader,
+    count: conversation.count,
+    turns: conversation.turns,
+    contextCwd,
+    searchRequest,
+    exportRequest,
+    pendingSearchJump,
+    onSearchJumpConsumed,
+    showFrom: conversation.showFrom,
+    setJump: scrollState.setJump,
+  });
 
   const history = useTranscriptRows({
     onDiscuss,
@@ -924,38 +723,8 @@ export function ChatWorkspace({
     onEdit: branching.editFrom,
     onVersion: branching.versionStep,
     anchored: branching.anchored,
-    searchReveal,
+    searchReveal: chatTools.searchReveal,
   });
-
-  const userFiles = useMemo(() => createUserFilesClient(), []);
-  const contextCwd =
-    available && contextKnown && context ? context.cwd : undefined;
-  const searchProjectFiles = useCallback(
-    async (query: string, signal: AbortSignal) => {
-      if (!contextCwd) return { entries: [], limited: false };
-      const includeHidden = query.startsWith(".") || query.includes("/.");
-      const res = await userFiles.search(
-        contextCwd,
-        query,
-        "",
-        includeHidden,
-        signal,
-        "fuzzy",
-      );
-      return {
-        entries: res.results
-          .filter((hit) => isProjectRelativePath(hit.path))
-          .slice(0, 50)
-          .map((hit) => ({
-            name: hit.name,
-            path: hit.path,
-            directory: hit.directory,
-          })),
-        limited: res.truncated,
-      };
-    },
-    [userFiles, contextCwd],
-  );
 
   const routine = routineSend || sendState.busy;
   const composerProps: Omit<ChatComposerProps, "anchor"> = {
@@ -1024,7 +793,7 @@ export function ChatWorkspace({
     files: {
       client,
       location: contextCwd ? { id, cwd: contextCwd } : undefined,
-      search: contextCwd ? searchProjectFiles : undefined,
+      search: contextCwd ? chatTools.searchProjectFiles : undefined,
     },
     onResized: scrollState.keepEnd,
   };
@@ -1080,30 +849,27 @@ export function ChatWorkspace({
           pinned={conversation.pinned}
           onOpenSearch={
             available && !presence.centerEntry
-              ? () => setSearchOpen((shown) => !shown)
+              ? chatTools.toggleSearch
               : undefined
           }
           onExportMarkdown={
             available && !presence.centerEntry && conversation.count > 0
-              ? handleExportMarkdown
+              ? chatTools.handleExportMarkdown
               : undefined
           }
-          exporting={exportingMd}
+          exporting={chatTools.exportingMd}
           onOpenBranches={onOpenBranches}
           onShowLatest={branching.chooseLatestBranch}
         />
       )}
-      {searchOpen && available && (
+      {chatTools.searchOpen && available && (
         <ChatSearchBar
           client={readers.reader}
           conversationId={id}
           leaf={branch}
-          initialQuery={searchInitialQuery}
-          onSelectHit={handleSelectSearchHit}
-          onClose={() => {
-            setSearchOpen(false);
-            setSearchReveal(null);
-          }}
+          initialQuery={chatTools.searchInitialQuery}
+          onSelectHit={chatTools.handleSelectSearchHit}
+          onClose={chatTools.closeSearch}
         />
       )}
       <ChatTranscript

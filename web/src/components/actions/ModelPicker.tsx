@@ -11,93 +11,38 @@ import {
   useRef,
   useState,
 } from "react";
-import { FiCheck, FiChevronDown, FiCpu, FiSearch } from "react-icons/fi";
-import {
-  decodeModelSelector,
-  nearestSelectableThinkingLevel,
-} from "../../../../src/service-contract.ts";
+import { FiChevronDown, FiCpu, FiSearch } from "react-icons/fi";
+import { decodeModelSelector } from "../../../../src/service-contract.ts";
 import type {
   ModelAvailability,
   ModelCatalogRead,
 } from "../../client/use-model-catalog";
-import { type MessageKey, useT } from "../../i18n/locale";
+import { useT } from "../../i18n/locale";
 import type {
   ModelCandidate,
   ModelCatalog,
   ModelSelector,
   ServiceClient,
 } from "../../types";
+import {
+  renderModelPickerList,
+  renderModelPickerNotes,
+} from "./ModelPickerList";
+import {
+  entryKey,
+  groupCatalogModels,
+  hasThinkingChoices,
+  LEVEL_LABELS,
+  type Level,
+  nearestLevel,
+  readRecentModelKeys,
+  rememberRecentModelKey,
+  sameModel,
+  sameSelector,
+} from "./model-picker-helpers";
 
-type Level = ModelSelector["thinking"];
-const LEVEL_LABELS: Record<Level, MessageKey> = {
-  off: "Off",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Max",
-};
-const MODEL_ERRORS: Record<string, MessageKey> = {
-  conflict:
-    "A reply or workflow is still running here; switch models after it finishes.",
-  stale: "The model list changed; choose again from the current list.",
-  "auth-unavailable":
-    "This model's credentials are unavailable; check auth.json or the provider's API key.",
-  "unsupported-context": "This model or thinking level is not supported.",
-  uncertain:
-    "The choice was not confirmed; check the current model before choosing again.",
-};
+export { nearestLevel };
 
-const same = (a: ModelSelector, b: ModelSelector) =>
-  a.provider === b.provider &&
-  a.model === b.model &&
-  a.api === b.api &&
-  a.thinking === b.thinking;
-const sameModel = (entry: ModelCandidate, model: ModelSelector | null) =>
-  !!model &&
-  entry.provider === model.provider &&
-  entry.model === model.model &&
-  entry.api === model.api;
-const entryKey = (entry: ModelCandidate) =>
-  `${entry.provider}/${entry.model}/${entry.api ?? ""}`;
-const hasThinkingChoices = (entry: ModelCandidate) => entry.thinking.length > 1;
-const RECENT_MODELS_KEY = "cadence:recent-models";
-const RECENT_MODELS_LIMIT = 5;
-
-function readRecentModelKeys(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_MODELS_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed
-          .filter((v): v is string => typeof v === "string")
-          .slice(0, RECENT_MODELS_LIMIT)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function rememberRecentModelKey(key: string): string[] {
-  const next = [key, ...readRecentModelKeys().filter((k) => k !== key)].slice(
-    0,
-    RECENT_MODELS_LIMIT,
-  );
-  try {
-    localStorage.setItem(RECENT_MODELS_KEY, JSON.stringify(next));
-  } catch {
-    /* Storage optional. */
-  }
-  return next;
-}
-
-/** The offered level closest to the wanted one (the lower one on a tie). */
-export function nearestLevel(entry: ModelCandidate, wanted: Level): Level {
-  return (nearestSelectableThinkingLevel(entry.thinking, wanted) ??
-    wanted) as Level;
-}
 /** Short button text for a selection. */
 export function useModelLabel() {
   const { t } = useT();
@@ -181,6 +126,7 @@ export function ModelPicker({
   const list = useRef<HTMLDivElement>(null);
   const changeOpen = useRef(onOpenChange);
   changeOpen.current = onOpenChange;
+
   const setOpen = useCallback(
     (next: boolean, reason?: "chosen") => {
       if (controlledOpen === undefined) setInternalOpen(next);
@@ -216,6 +162,7 @@ export function ModelPicker({
     setError("");
     setExpandedKey(null);
   }, [client, epoch, attachment]);
+
   const close = useCallback(
     (focus = true, reason?: "chosen") => {
       setOpen(false, reason);
@@ -250,6 +197,7 @@ export function ModelPicker({
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open, close]);
+
   const selected = liveCatalog?.selected ?? null;
   const current: ModelSelector | null =
     draftModel ??
@@ -258,35 +206,10 @@ export function ModelPicker({
     catalog?.remembered ??
     null;
   const trimmedFilter = filter.trim().toLowerCase();
-  const { recentEntries, groups } = useMemo(() => {
-    const all = catalog?.entries ?? [];
-    const filtered = trimmedFilter
-      ? all.filter((entry) =>
-          `${entry.provider}/${entry.model}/${entry.api ?? ""}`
-            .toLowerCase()
-            .includes(trimmedFilter),
-        )
-      : all;
-    // Pin recently used models (strictly intersected with current catalog) when unfiltered.
-    const recent: ModelCandidate[] = [];
-    if (!trimmedFilter && recentKeys.length > 0 && all.length > 3) {
-      const byKey = new Map(all.map((entry) => [entryKey(entry), entry]));
-      for (const k of recentKeys) {
-        const hit = byKey.get(k);
-        if (hit && hit.eligibility === "candidate") recent.push(hit);
-      }
-    }
-    const map = new Map<string, ModelCandidate[]>();
-    for (const entry of filtered) {
-      let bucket = map.get(entry.provider);
-      if (!bucket) {
-        bucket = [];
-        map.set(entry.provider, bucket);
-      }
-      bucket.push(entry);
-    }
-    return { recentEntries: recent, groups: [...map] };
-  }, [catalog, trimmedFilter, recentKeys]);
+  const { recentEntries, groups } = useMemo(
+    () => groupCatalogModels(catalog, trimmedFilter, recentKeys),
+    [catalog, trimmedFilter, recentKeys],
+  );
   const currentEntry = catalog?.entries.find((entry) =>
     sameModel(entry, current),
   );
@@ -305,6 +228,7 @@ export function ModelPicker({
     !loading &&
     !catalogError &&
     read.isCurrent();
+
   const choose = async (entry: ModelCandidate, level: Level) => {
     if (
       !selectionEnabled ||
@@ -328,7 +252,7 @@ export function ModelPicker({
       return;
     }
     if (!liveCatalog || !client) return;
-    if (selected && same(selected, choice)) {
+    if (selected && sameSelector(selected, choice)) {
       setRecentKeys(rememberRecentModelKey(entryKey(entry)));
       close(true, "chosen");
       onChosen?.(choice);
@@ -368,6 +292,7 @@ export function ModelPicker({
       setSwitchingChoice(null);
     }
   };
+
   const onOptionClick = (entry: ModelCandidate, isExpanded: boolean) => {
     const key = entryKey(entry);
     if (hasThinkingChoices(entry) && !isExpanded) {
@@ -383,6 +308,7 @@ export function ModelPicker({
     }
     void choose(entry, nearestLevel(entry, current?.thinking ?? "medium"));
   };
+
   const options = () =>
     [
       ...(list.current?.querySelectorAll<HTMLButtonElement>(
@@ -431,6 +357,7 @@ export function ModelPicker({
     const next = at + (event.key === "ArrowDown" ? 1 : -1);
     all[Math.max(0, Math.min(next, all.length - 1))]?.focus();
   };
+
   const deferred =
     availability.status === "stopped" || availability.status === "not-started";
   const history = !catalog ? lastModel : null;
@@ -477,13 +404,7 @@ export function ModelPicker({
         ? label(visualPlaceholder)
         : statusText;
   const hasReadError = (ready || !!onPreviewChoice) && !!catalogError;
-  const hasNotes =
-    locked ||
-    catalog?.status === "capacity" ||
-    !!catalog?.withheld ||
-    hasReadError ||
-    !!error ||
-    pending;
+
   return (
     <div className="model-picker" ref={root}>
       <button
@@ -587,236 +508,36 @@ export function ModelPicker({
                     />
                   </label>
                 )}
-                <div
-                  className="model-list"
-                  role="listbox"
-                  aria-label={t("Models")}
-                  ref={list}
-                >
-                  {loading && (
-                    <p className="model-empty" role="status">
-                      {t("Reading models…")}
-                    </p>
-                  )}
-                  {recentEntries.length > 0 && (
-                    <fieldset className="model-group model-group-recent">
-                      <legend className="model-group-label">
-                        {t("Recent")}
-                      </legend>
-                      {recentEntries.map((entry) => {
-                        const key = entryKey(entry);
-                        const isCurrent = sameModel(entry, current);
-                        return (
-                          <div
-                            key={`recent:${key}`}
-                            className={`model-item${isCurrent ? " current" : ""}`}
-                          >
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={isCurrent}
-                              className="model-option"
-                              disabled={!selectionEnabled || pending || locked}
-                              title={`${entry.provider}/${entry.model}${entry.api ? ` · ${entry.api}` : ""}`}
-                              onClick={() =>
-                                void choose(
-                                  entry,
-                                  nearestLevel(
-                                    entry,
-                                    current?.thinking ?? "medium",
-                                  ),
-                                )
-                              }
-                            >
-                              <span className="model-option-name">
-                                {entry.model}
-                              </span>
-                              <span className="model-option-note">
-                                {entry.provider}
-                              </span>
-                              {isCurrent && (
-                                <FiCheck
-                                  className="model-option-check"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </fieldset>
-                  )}
-                  {groups.map(([provider, entries]) => (
-                    <fieldset key={provider} className="model-group">
-                      <legend className="model-group-label">{provider}</legend>
-                      {entries.map((entry) => {
-                        const key = entryKey(entry);
-                        const usable = entry.eligibility === "candidate";
-                        const isCurrent = sameModel(entry, current);
-                        const canThink = hasThinkingChoices(entry);
-                        const isExpanded =
-                          canThink && activeExpandedKey === key;
-                        return (
-                          <div
-                            key={key}
-                            className={`model-item${isCurrent ? " current" : ""}${isExpanded ? " expanded" : ""}`}
-                          >
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={isCurrent}
-                              aria-busy={
-                                switchingChoice?.startsWith(`${key}:`) ||
-                                undefined
-                              }
-                              className="model-option"
-                              disabled={
-                                !selectionEnabled ||
-                                !usable ||
-                                pending ||
-                                locked
-                              }
-                              title={`${entry.provider}/${entry.model}${entry.api ? ` · ${entry.api}` : ""}`}
-                              onClick={() => onOptionClick(entry, isExpanded)}
-                            >
-                              <span className="model-option-name">
-                                {entry.model}
-                              </span>
-                              {!usable && (
-                                <span className="model-option-note">
-                                  {entry.eligibility === "auth-unavailable"
-                                    ? t("Credentials unavailable")
-                                    : t("Not supported")}
-                                </span>
-                              )}
-                              {isCurrent ? (
-                                <FiCheck
-                                  className="model-option-check"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                usable &&
-                                canThink && (
-                                  <FiChevronDown
-                                    className={`model-option-chevron${isExpanded ? " open" : ""}`}
-                                    aria-hidden="true"
-                                  />
-                                )
-                              )}
-                            </button>
-                            {isExpanded && (
-                              <fieldset
-                                className="model-thinking"
-                                aria-label={t("Thinking")}
-                              >
-                                <span
-                                  className="model-thinking-label"
-                                  aria-hidden="true"
-                                >
-                                  {t("Thinking")}
-                                </span>
-                                {entry.thinking.map((level) => (
-                                  <button
-                                    key={level.level}
-                                    type="button"
-                                    aria-label={t("Thinking level: {level}", {
-                                      level: t(LEVEL_LABELS[level.level]),
-                                    })}
-                                    aria-pressed={
-                                      isCurrent &&
-                                      current?.thinking === level.level
-                                    }
-                                    aria-busy={
-                                      switchingChoice ===
-                                        `${key}:${level.level}` || undefined
-                                    }
-                                    disabled={
-                                      !selectionEnabled ||
-                                      !usable ||
-                                      !level.selectable ||
-                                      pending ||
-                                      locked
-                                    }
-                                    onClick={() =>
-                                      void choose(entry, level.level)
-                                    }
-                                  >
-                                    {t(LEVEL_LABELS[level.level])}
-                                  </button>
-                                ))}
-                              </fieldset>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </fieldset>
-                  ))}
-                  {trimmedFilter && groups.length === 0 && (
-                    <p className="model-empty">{t("No matching models")}</p>
-                  )}
-                  {!trimmedFilter &&
-                    catalog?.status === "complete" &&
-                    groups.length === 0 && (
-                      <p className="model-empty">
-                        {t(
-                          "No models are configured; add a provider to Pi's models.json or auth.json, then reopen the picker.",
-                        )}
-                      </p>
-                    )}
-                </div>
+                {renderModelPickerList({
+                  t,
+                  listRef: list,
+                  loading,
+                  catalog,
+                  trimmedFilter,
+                  recentEntries,
+                  groups,
+                  current,
+                  activeExpandedKey,
+                  selectionEnabled,
+                  pending,
+                  locked,
+                  switchingChoice,
+                  onChoose: (entry, level) => void choose(entry, level),
+                  onOptionClick,
+                })}
               </>
             )}
-            {hasNotes && (
-              <div className="model-popover-notes">
-                {locked && (
-                  <p>
-                    {lockReason ??
-                      t("Switch models after the current reply finishes.")}
-                  </p>
-                )}
-                {catalog?.status === "capacity" && (
-                  <p role="alert">
-                    {t(
-                      "Too many models are configured to list; none can be chosen here.",
-                    )}
-                  </p>
-                )}
-                {!!catalog?.withheld && (
-                  <p role="alert">
-                    {t(
-                      catalog.withheld === 1
-                        ? "{count} model not shown: its provider or model ID contains a credential value or control characters. Change that value or ID, then reopen the picker."
-                        : "{count} models not shown: their provider or model IDs contain a credential value or control characters. Change those values or IDs, then reopen the picker.",
-                      { count: catalog.withheld },
-                    )}
-                  </p>
-                )}
-                {hasReadError && (
-                  <p role="alert">
-                    {t("The model list could not be read ({code}).", {
-                      code: catalogError,
-                    })}{" "}
-                    <button
-                      type="button"
-                      className="link"
-                      onClick={() => reread(true)}
-                    >
-                      {t("Read again")}
-                    </button>
-                  </p>
-                )}
-                {error && (
-                  <p role="alert">
-                    {MODEL_ERRORS[error]
-                      ? t(MODEL_ERRORS[error])
-                      : t("The model was not changed ({code}).", {
-                          code: error,
-                        })}
-                  </p>
-                )}
-                {pending && <p role="status">{t("Switching model…")}</p>}
-              </div>
-            )}
+            {renderModelPickerNotes({
+              t,
+              locked,
+              lockReason,
+              catalog,
+              hasReadError,
+              catalogError,
+              reread,
+              error,
+              pending,
+            })}
           </div>
         </>
       )}

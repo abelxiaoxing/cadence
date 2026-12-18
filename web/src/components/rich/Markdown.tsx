@@ -10,7 +10,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import ReactMarkdown from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
@@ -26,6 +25,11 @@ import {
   subscribeHighlighter,
 } from "../../rich/code-highlight";
 import { splitCodeLines } from "../../rich/code-lines";
+import {
+  getKatexRevision,
+  rehypeMathKatex,
+  subscribeKatex,
+} from "../../rich/math-katex";
 import remarkBackslashMath from "../../rich/remark-backslash-math";
 import { CopyButton } from "./CopyButton";
 
@@ -38,7 +42,7 @@ const remarkPluginsHardBreaks = [
 ];
 const rehypePlugins: PluggableList = [
   [
-    rehypeKatex,
+    rehypeMathKatex,
     {
       strict: false,
       throwOnError: false,
@@ -81,6 +85,7 @@ export function MarkdownBody({
     getHighlighterRevision,
     getHighlighterRevision,
   );
+  useSyncExternalStore(subscribeKatex, getKatexRevision, getKatexRevision);
   return (
     <ReactMarkdown
       remarkPlugins={hardBreaks ? remarkPluginsHardBreaks : remarkPlugins}

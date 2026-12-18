@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type {
   ProjectObservation,
   WorkbenchEntry,
@@ -23,6 +23,18 @@ import type { WorkflowRun } from "../../src/service/contracts/workflow.ts";
 import { LIMITS, publicError } from "../../src/service-contract.ts";
 import { HISTORY_CSRF_HEADER } from "../../src/service-wire.ts";
 import { App } from "../../web/src/App";
+import {
+  LazyProjectPicker,
+  LazyWorkflowAgentView,
+} from "../../web/src/app/lazy-views";
+
+beforeAll(async () => {
+  await Promise.all([
+    LazyProjectPicker.preload(),
+    LazyWorkflowAgentView.preload(),
+  ]);
+});
+
 import { browserClient } from "../../web/src/client/browser";
 import { SEND_PREPARATION_MS } from "../../web/src/client/conversation-send";
 import { LAST_PROJECT_STORAGE_KEY } from "../../web/src/client/last-project";

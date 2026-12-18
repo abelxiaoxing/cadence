@@ -15,7 +15,8 @@ import type { WorkflowAgent } from "./AgentDock";
 import { ChatTurnView } from "./ChatTurnView";
 import { RetainedStepResult } from "./RetainedStepResult";
 import { recordedTurn } from "./turn-source";
-import { type CanCancelWorkflow, WorkflowCard } from "./WorkflowPanel";
+import { WorkflowCard } from "./workflow/WorkflowCard";
+import type { CanCancelWorkflow } from "./workflow/workflow-helpers";
 
 const LIVE = ["queued", "running"];
 

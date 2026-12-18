@@ -15,11 +15,11 @@ import {
 } from "../../web/src/components/workspace/ChatComposer";
 import { ChatWorkspace } from "../../web/src/components/workspace/ChatWorkspace";
 import { ChatComposerDock } from "../../web/src/components/workspace/chat/ChatComposerDock";
+import { FilesPanel } from "../../web/src/components/workspace/FilesPanel";
 import {
   FilePreview,
-  FilesPanel,
-} from "../../web/src/components/workspace/FilesPanel";
-import { isMarkdownPath } from "../../web/src/components/workspace/files/FilePreview";
+  isMarkdownPath,
+} from "../../web/src/components/workspace/files/FilePreview";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { transport } from "./fixtures";
 

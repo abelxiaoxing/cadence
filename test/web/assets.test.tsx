@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   browserIdentity,
@@ -144,8 +145,16 @@ it("loads exact compiled closure and all 20 WOFF2 KaTeX fonts, keeping lazy asse
   ).toBe(true);
   expect(urls).not.toContain(`${base}vis-timeline.css`);
   expect(urls).not.toContain(`${base}highlight-extra.js`);
+  expect(urls).not.toContain(`${base}katex.js`);
+  expect(urls).not.toContain(`${base}prism.js`);
+  expect(urls).not.toContain(`${base}legacy-history.js`);
+  expect(urls).not.toContain(`${base}overlays.js`);
   expect(paths.has(`${base}vis-timeline.css`)).toBe(true);
   expect(paths.has(`${base}highlight-extra.js`)).toBe(true);
+  expect(paths.has(`${base}katex.js`)).toBe(true);
+  expect(paths.has(`${base}prism.js`)).toBe(true);
+  expect(paths.has(`${base}legacy-history.js`)).toBe(true);
+  expect(paths.has(`${base}overlays.js`)).toBe(true);
   expect(urls).toContain("/assets/app.webmanifest");
   expect(urls).toContain("/assets/icon.svg");
   expect(urls).toContain("/assets/apple-touch-icon.png");
@@ -287,6 +296,96 @@ it("serves compiled flat fonts/JS/CSS behind auth with exact MIME and explicit C
   expect(startJs.status).toBe(200);
   expect(startJs.headers["cache-control"]).toBe("no-store");
   expect(startJs.headers["cloudflare-cdn-cache-control"]).toBe("no-store");
+  expect(startJs.headers["content-encoding"]).toBeUndefined();
+  const cadenceUrl = `/ui/${manifest.buildId}/assets/cadence.js`;
+  const cadenceManifest = manifest.assets.find(
+    (entry) => entry.name === "assets/cadence.js",
+  );
+  expect(cadenceManifest).toBeDefined();
+  if (!cadenceManifest) throw new Error("missing cadence.js manifest entry");
+  const rawCadence = await request(origin, cadenceUrl, {
+    headers: { "x-cadence-local": f.local },
+  });
+  expect(rawCadence.status).toBe(200);
+  expect(rawCadence.headers["cache-control"]).toBe(
+    "private, max-age=31536000, immutable",
+  );
+  expect(rawCadence.headers.pragma).toBeUndefined();
+  expect(rawCadence.headers.expires).toBeUndefined();
+  expect(rawCadence.headers["cdn-cache-control"]).toBe("no-store");
+  expect(rawCadence.headers["cloudflare-cdn-cache-control"]).toBe("no-store");
+  expect(rawCadence.headers["surrogate-control"]).toBe("no-store");
+  expect(rawCadence.headers["x-accel-expires"]).toBe("0");
+  expect(rawCadence.headers.vary).toBe("Accept-Encoding");
+  expect(rawCadence.headers["content-encoding"]).toBeUndefined();
+  const identityEtag = rawCadence.headers.etag as string;
+  expect(identityEtag).toBe(`"${cadenceManifest.sha256}"`);
+
+  const gzipCadence = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "gzip",
+    },
+  });
+  expect(gzipCadence.status).toBe(200);
+  expect(gzipCadence.headers["content-encoding"]).toBe("gzip");
+  expect(gzipCadence.headers.vary).toBe("Accept-Encoding");
+  expect(gzipCadence.headers["cache-control"]).toBe(
+    "private, max-age=31536000, immutable",
+  );
+  expect(gzipCadence.headers.pragma).toBeUndefined();
+  expect(gzipCadence.headers.expires).toBeUndefined();
+  const gzipEtag = gzipCadence.headers.etag as string;
+  expect(gzipEtag).toBe(`"${cadenceManifest.sha256}-gzip"`);
+  expect(
+    createHash("sha256").update(gunzipSync(gzipCadence.raw)).digest("hex"),
+  ).toBe(cadenceManifest.sha256);
+
+  // Representation-isolated If-None-Match: identity ETag must NOT 304 a gzip request.
+  const crossRep = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "gzip",
+      "if-none-match": identityEtag,
+    },
+  });
+  expect(crossRep.status).toBe(200);
+  expect(crossRep.headers["content-encoding"]).toBe("gzip");
+  expect(crossRep.headers.etag).toBe(gzipEtag);
+
+  // Matching gzip ETag (including weak W/ prefix in comma list) returns 304 without body.
+  const hit304 = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "gzip",
+      "if-none-match": `"other", W/${gzipEtag}`,
+    },
+  });
+  expect(hit304.status).toBe(304);
+  expect(hit304.headers.etag).toBe(gzipEtag);
+  expect(hit304.headers.vary).toBe("Accept-Encoding");
+  expect(hit304.headers["cache-control"]).toBe(
+    "private, max-age=31536000, immutable",
+  );
+  expect(hit304.headers["content-encoding"]).toBeUndefined();
+  expect(hit304.raw.byteLength).toBe(0);
+
+  // Pre-compressed WOFF2 font is never double-gzipped.
+  const fontRes = await request(
+    origin,
+    `/ui/${manifest.buildId}/assets/KaTeX_Main-Regular.woff2`,
+    {
+      headers: {
+        "x-cadence-local": f.local,
+        "accept-encoding": "gzip",
+      },
+    },
+  );
+  expect(fontRes.status).toBe(200);
+  expect(fontRes.headers["content-encoding"]).toBeUndefined();
+  expect(fontRes.headers["cache-control"]).toBe(
+    "private, max-age=31536000, immutable",
+  );
   for (const old of [
     "/assets/cadence.js",
     `/ui/${"0".repeat(64)}/assets/cadence.js`,

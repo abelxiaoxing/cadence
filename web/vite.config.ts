@@ -97,22 +97,63 @@ export default defineConfig({
           asset.names.some((name) => name.endsWith(".css"))
             ? "assets/cadence.css"
             : "assets/[name][extname]",
-        advancedChunks: {
+        codeSplitting: {
           groups: [
             {
               name: "react",
-              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 40,
+              includeDependenciesRecursively: false,
+              test: (id) =>
+                !id.endsWith(".css") &&
+                /(?:node_modules[\\/](?:react|react-dom|scheduler|react-icons)[\\/]|(?:^|[\\/])src[\\/](?:image-content\.ts|service-contract\.ts|worker-public\.ts|service[\\/]contracts[\\/])|web[\\/]src[\\/](?:i18n[\\/]|client[\\/]build-identity\.ts$))/.test(
+                  id,
+                ),
+            },
+            {
+              name: "katex",
+              priority: 30,
+              includeDependenciesRecursively: false,
+              test: (id) =>
+                !id.endsWith(".css") &&
+                /(?:web[\\/]src[\\/]rich[\\/]katex-plugin\.ts$|node_modules[\\/](?:katex|rehype-katex|hast-util-from-html-isomorphic|hast-util-from-dom|hast-util-to-text|hast-util-is-element|unist-util-find-after)[\\/])/.test(
+                  id,
+                ),
             },
             {
               name: "highlight-extra",
+              priority: 30,
               test: /(?:web[\\/]src[\\/]rich[\\/]highlight-extra\.ts|node_modules[\\/]highlight\.js[\\/](?:es|lib)[\\/]languages[\\/](?:c|cpp|csharp|graphql|java|kotlin|less|lua|perl|php|r|ruby|scss|sql|swift)\.js)$/,
             },
             {
               name: "markdown",
-              test: /(?:web[\\/]src[\\/]rich[\\/]code-highlight\.ts$|node_modules[\\/](react-markdown|remark-gfm|remark-math|remark-breaks|rehype-katex|rehype-raw|rehype-sanitize|katex|highlight\.js)[\\/])/,
+              priority: 25,
+              test: (id) =>
+                !id.endsWith(".css") &&
+                /(?:web[\\/]src[\\/](?:rich[\\/](?:code-highlight|code-lines|math-katex|remark-backslash-math|use-copy-feedback)\.ts$|components[\\/]rich[\\/](?:CopyButton|Markdown)\.tsx$|layout[\\/]toasts\.ts$)|node_modules[\\/](?:react-markdown|remark-gfm|remark-math|remark-breaks|rehype-raw|rehype-sanitize|highlight\.js)[\\/])/.test(
+                  id,
+                ),
+            },
+            {
+              name: "prism",
+              priority: 20,
+              includeDependenciesRecursively: false,
+              test: /web[\\/]src[\\/]optics[\\/](?:PrismEngine\.ts|prism-shader\.ts|prism-math\.ts)$/,
+            },
+            {
+              name: "legacy-history",
+              priority: 20,
+              includeDependenciesRecursively: false,
+              test: /web[\\/]src[\\/](?:app[\\/](?:AppHistoryContent|AppToolbar)\.tsx|components[\\/]workspace[\\/](?:InspectorPanel|RunSummary)\.tsx|components[\\/]history[\\/](?:ContentExplorer|DetailPane|EntityPane|ExportDialog|GlobalSearchModal|GraphPane|LocalSearchBar|RunBrowser|SearchBar)\.tsx|components[\\/]review[\\/].*\.tsx|components[\\/]transcript[\\/](?:Message|MessageList|ToolCallBlock)\.tsx|history[\\/](?:download-export|search-page|search-request|search-summary)\.ts|review[\\/]preview-toc\.ts|rich[\\/]text-lines\.ts|timeline[\\/](?:TimelineView\.tsx|timeline-adapter\.ts|vis-style\.ts))$/,
+            },
+            {
+              name: "overlays",
+              priority: 20,
+              includeDependenciesRecursively: false,
+              test: /web[\\/]src[\\/](?:client[\\/]maintenance-observation\.ts|components[\\/]workspace[\\/](?:CommandPalette|ProjectPicker|RetainedStepResult|ServiceDialog|WorkflowAgentView)\.tsx|components[\\/]workspace[\\/]files[\\/](?:FilePreviewLayer|FilePreview|FilePreviewText)\.tsx|components[\\/]workspace[\\/]workflow[\\/]WorkflowCard\.tsx)$/,
             },
             {
               name: "vis-timeline",
+              priority: 20,
               test: /node_modules[\\/]vis-timeline[\\/]/,
             },
           ],

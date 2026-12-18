@@ -2,7 +2,7 @@
  * Project traffic remains browser-authority traffic on the real owner; the gateway
  * never turns a browser command into a native-capability action. */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { opendirSync } from "node:fs";
 import {
   createServer,
@@ -92,7 +92,12 @@ import {
   GatewayStore,
 } from "./gateway-store.ts";
 import { GATEWAY_WS_PATH, GatewayStreamHub } from "./gateway-stream.ts";
-import { fixedHeaders } from "./http.ts";
+import {
+  fixedHeaders,
+  prepareStaticAsset,
+  type StaticAssetKind,
+  writeStaticAsset,
+} from "./http.ts";
 import {
   installation,
   packageCommands,
@@ -197,7 +202,9 @@ export async function createGateway(
   const healed = await healWorkbench(store, { responsive: async () => true });
   if (healed.status === "blocked" || healed.status === "live")
     throw new ContractError("quarantine");
-  const assets = new Map(web.assets.map((asset) => [asset.path, asset]));
+  const assets = new Map(
+    web.assets.map((asset) => [asset.path, prepareStaticAsset(asset)]),
+  );
   const MAX_CONCURRENT_PREPARATIONS = 4;
   const MAX_SETTLED_PREP_FAILURES = 64;
   const connections = new Set<Socket>(),
@@ -1158,16 +1165,7 @@ export async function createGateway(
       if (req.method === "GET" && PUBLIC_PWA_PATHS.has(raw)) {
         const asset = assets.get(raw);
         if (!asset) throw new ContractError("invalid");
-        const etag = `"${createHash("sha256").update(asset.bytes).digest("hex")}"`;
-        res.setHeader("Content-Type", asset.contentType);
-        res.setHeader("Cache-Control", "public, no-cache");
-        res.setHeader("ETag", etag);
-        if (boundary.headers.get("if-none-match") === etag) {
-          res.statusCode = 304;
-          res.end();
-          return;
-        }
-        res.end(asset.bytes);
+        writeStaticAsset(res, boundary, asset, "pwa");
         return;
       }
       store.assert();
@@ -1809,14 +1807,21 @@ export async function createGateway(
         return;
       }
       const app = isAppRequest(url, true);
-      const asset = assets.get(app ? "/app" : raw);
+      const assetPath = app ? "/app" : raw;
+      const asset = assets.get(assetPath);
       if (req.method !== "GET" || !asset) throw new ContractError("invalid");
-      if (app) {
-        res.setHeader("X-Cadence-Web-Build", build.assets.buildId);
-        res.setHeader("Vary", "Cookie");
-      }
-      res.setHeader("Content-Type", asset.contentType);
-      res.end(asset.bytes);
+      const kind: StaticAssetKind = app
+        ? "app"
+        : assetPath === "/assets/start.js"
+          ? "start"
+          : "versioned";
+      writeStaticAsset(
+        res,
+        boundary,
+        asset,
+        kind,
+        app ? build.assets.buildId : undefined,
+      );
     } catch (error) {
       const code = error instanceof ContractError ? error.code : "unavailable";
       if (res.headersSent) res.destroy();

@@ -4,7 +4,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import rehypeRaw from "rehype-raw";
 import { unified } from "unified";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { ArtifactPreview } from "../../web/src/components/review/ArtifactPreview";
 import { MarkdownBody } from "../../web/src/components/rich/Markdown";
 import { StreamMarkdown } from "../../web/src/components/StreamMarkdown";
@@ -13,7 +13,12 @@ import {
   isExtraLanguage,
   loadExtraLanguages,
 } from "../../web/src/rich/code-highlight";
+import { loadKatex } from "../../web/src/rich/math-katex";
 import { segmentStream } from "../../web/src/rich/stream-markdown.ts";
+
+beforeAll(async () => {
+  await loadKatex();
+});
 
 describe("segmentStream", () => {
   it("empty text produces no segments", () => {

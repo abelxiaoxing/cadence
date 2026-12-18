@@ -12,9 +12,9 @@ import {
   FilesPanel,
   type FilesPanelPreview,
 } from "../components/workspace/FilesPanel";
-import { InspectorPanel } from "../components/workspace/InspectorPanel";
 import { useT } from "../i18n/locale";
 import type { ListRequest, Scope } from "../types";
+import { LazyInspectorPanel as InspectorPanel } from "./lazy-views";
 
 export function AppInspectorTabs({
   chatId,

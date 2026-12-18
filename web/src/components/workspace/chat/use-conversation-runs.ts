@@ -12,7 +12,7 @@ import {
   placeWorkflows,
   RUN_WINDOW,
   workflowLive,
-} from "../WorkflowPanel";
+} from "../workflow/workflow-helpers";
 
 export function useConversationRuns({
   reader,

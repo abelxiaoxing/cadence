@@ -225,6 +225,125 @@ export function acceptsGzip(header: string | undefined): boolean {
     return name.toLowerCase() === "gzip" && (!q || Number(q.slice(2)) > 0);
   });
 }
+
+export interface PreparedStaticAsset extends StaticAsset {
+  readonly etag: string;
+  readonly gzipBytes?: Uint8Array;
+  readonly etagGzip?: string;
+}
+
+export type StaticAssetKind = "app" | "start" | "pwa" | "versioned";
+
+const COMPRESSIBLE_STATIC_MIME: ReadonlySet<StaticAsset["contentType"]> =
+  new Set([
+    "text/javascript; charset=utf-8",
+    "text/css; charset=utf-8",
+    "application/manifest+json; charset=utf-8",
+    "image/svg+xml",
+  ]);
+const STATIC_GZIP_MIN_BYTES = 512;
+
+/** Precompute immutable strong ETag and optional gzip representation once at
+ * startup so static asset serving incurs zero per-request compression CPU. */
+export function prepareStaticAsset(asset: StaticAsset): PreparedStaticAsset {
+  const bytes = Uint8Array.from(asset.bytes);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const etag = `"${digest}"`;
+  if (
+    asset.path !== "/app" &&
+    COMPRESSIBLE_STATIC_MIME.has(asset.contentType) &&
+    bytes.byteLength >= STATIC_GZIP_MIN_BYTES
+  ) {
+    const compressed = gzipSync(bytes, { level: zlib.Z_BEST_COMPRESSION });
+    if (compressed.byteLength < bytes.byteLength) {
+      return {
+        ...asset,
+        bytes,
+        etag,
+        gzipBytes: Uint8Array.from(compressed),
+        etagGzip: `"${digest}-gzip"`,
+      };
+    }
+  }
+  return { ...asset, bytes, etag };
+}
+
+/** Match `If-None-Match` (comma-separated tags, weak `W/` prefix, or `*`)
+ * strictly against the selected representation's ETag so gzip and identity
+ * representations never cross-validate each other. */
+export function matchesIfNoneMatch(
+  header: string | undefined,
+  selectedEtag: string,
+): boolean {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === "*") return true;
+  for (const part of trimmed.split(",")) {
+    const candidate = part.trim();
+    if (!candidate) continue;
+    const normalized = candidate.startsWith("W/")
+      ? candidate.slice(2).trim()
+      : candidate;
+    if (normalized === selectedEtag) return true;
+  }
+  return false;
+}
+
+/** Write a prepared static asset with representation-aware gzip, ETag/304,
+ * and strict per-kind caching headers (shared by Owner and Gateway). */
+export function writeStaticAsset(
+  res: ServerResponse,
+  boundary: RequestBoundary,
+  asset: PreparedStaticAsset,
+  kind: StaticAssetKind,
+  buildId?: string,
+): void {
+  res.setHeader("Content-Type", asset.contentType);
+  if (kind === "app") {
+    res.setHeader("Vary", "Cookie");
+    if (buildId) res.setHeader("X-Cadence-Web-Build", buildId);
+    res.end(asset.bytes);
+    return;
+  }
+  const hasGzip = Boolean(asset.gzipBytes && asset.etagGzip);
+  const useGzip =
+    hasGzip && acceptsGzip(boundary.headers.get("accept-encoding"));
+  if (hasGzip) res.setHeader("Vary", "Accept-Encoding");
+  if (kind === "start") {
+    // Keep /assets/start.js strictly non-cached (no-store from fixedHeaders).
+    if (useGzip && asset.gzipBytes) {
+      res.setHeader("Content-Encoding", "gzip");
+      res.end(asset.gzipBytes);
+    } else {
+      res.end(asset.bytes);
+    }
+    return;
+  }
+  if (kind === "pwa") {
+    res.setHeader("Cache-Control", "public, no-cache");
+    res.removeHeader("Pragma");
+    res.removeHeader("Expires");
+  } else {
+    // Versioned /ui/<buildId>/assets/* stays browser-private with 0-RTT
+    // immutable hits while keeping all CDN no-store headers from fixedHeaders.
+    res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+    res.removeHeader("Pragma");
+    res.removeHeader("Expires");
+  }
+  const selectedEtag = useGzip && asset.etagGzip ? asset.etagGzip : asset.etag;
+  res.setHeader("ETag", selectedEtag);
+  if (matchesIfNoneMatch(boundary.headers.get("if-none-match"), selectedEtag)) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+  if (useGzip && asset.gzipBytes) {
+    res.setHeader("Content-Encoding", "gzip");
+    res.end(asset.gzipBytes);
+  } else {
+    res.end(asset.bytes);
+  }
+}
 function unavailable(): never {
   throw new ContractError("unavailable");
 }
@@ -247,7 +366,7 @@ export class ServiceHttpServer {
   private reads = 0;
   private exports = 0;
   private searches = 0;
-  private assets = new Map<string, StaticAsset & { etag: string }>();
+  private assets = new Map<string, PreparedStaticAsset>();
   private readonly wss = new WebSocketServer({
     noServer: true,
     maxPayload: LIMITS.wsClientFrameBytes,
@@ -290,11 +409,7 @@ export class ServiceHttpServer {
         total > 64 * 1024 * 1024
       )
         throw new ContractError("invalid");
-      this.assets.set(asset.path, {
-        ...asset,
-        bytes: Uint8Array.from(asset.bytes),
-        etag: `"${createHash("sha256").update(asset.bytes).digest("hex")}"`,
-      });
+      this.assets.set(asset.path, prepareStaticAsset(asset));
     }
     this.server = createServer(
       {
@@ -605,15 +720,7 @@ export class ServiceHttpServer {
         if (!this.accepting) unavailable();
         const asset = this.assets.get(target);
         if (!asset) throw new ContractError("invalid");
-        res.setHeader("Content-Type", asset.contentType);
-        res.setHeader("Cache-Control", "public, no-cache");
-        res.setHeader("ETag", asset.etag);
-        if (boundary.headers.get("if-none-match") === asset.etag) {
-          res.statusCode = 304;
-          res.end();
-          return;
-        }
-        res.end(asset.bytes);
+        writeStaticAsset(res, boundary, asset, "pwa");
         return;
       }
       if (target === "/" && req.method === "GET") {
@@ -685,25 +792,18 @@ export class ServiceHttpServer {
         const asset = this.assets.get(assetPath);
         if (!asset || req.method !== "GET") throw new ContractError("invalid");
         this.options.auth.current(caller);
-        res.setHeader("Content-Type", asset.contentType);
-        if (app) {
-          res.setHeader("Vary", "Cookie");
-          if (this.options.build)
-            res.setHeader(
-              "X-Cadence-Web-Build",
-              this.options.build.assets.buildId,
-            );
-        }
-        if (!app && assetPath !== "/assets/start.js") {
-          res.setHeader("Cache-Control", "private, no-cache");
-          res.setHeader("ETag", asset.etag);
-          if (boundary.headers.get("if-none-match") === asset.etag) {
-            res.statusCode = 304;
-            res.end();
-            return;
-          }
-        }
-        res.end(asset.bytes);
+        const kind: StaticAssetKind = app
+          ? "app"
+          : assetPath === "/assets/start.js"
+            ? "start"
+            : "versioned";
+        writeStaticAsset(
+          res,
+          boundary,
+          asset,
+          kind,
+          app ? this.options.build?.assets.buildId : undefined,
+        );
         return;
       }
       let attachment: Attachment | undefined;

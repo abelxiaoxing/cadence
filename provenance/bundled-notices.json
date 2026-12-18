@@ -172,7 +172,7 @@
         {
           "path": "node_modules/hast-util-from-dom/lib/index.js",
           "sha256": "22a217ed7f3701587f35531acff1f7637e20d02afc2f5a40aa306696e6e8fa23",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [10]
@@ -186,7 +186,7 @@
         {
           "path": "node_modules/hast-util-from-html-isomorphic/lib/browser.js",
           "sha256": "f8423485cf579d691af6a50cc8242cbcd19dac5849b5201c38ce88c62cbe29d0",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [11]
@@ -214,7 +214,7 @@
         {
           "path": "node_modules/hast-util-is-element/lib/index.js",
           "sha256": "b0d0daa95c5f4b870c2cdae20576277784bbfbf1a22520757cd6e0ba22c91428",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [13]
@@ -303,7 +303,7 @@
         {
           "path": "node_modules/hast-util-to-text/lib/index.js",
           "sha256": "187c17641008598b344d8799cc2faae3ca6f5c3aa9bb1f27dcc112555d681b7c",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [19]
@@ -583,7 +583,7 @@
         {
           "path": "node_modules/rehype-katex/node_modules/katex/dist/katex.mjs",
           "sha256": "09a78a9812d1e7d3ace85033512e6a450127b9554ef281b4b6567408694c6e36",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [27]
@@ -1896,17 +1896,17 @@
         {
           "path": "node_modules/react-icons/fi/index.mjs",
           "sha256": "e12e1b87401a63ab982f2fcab824833ad5b42b721cbbbb6409cb90846364b339",
-          "assets": ["assets/cadence.js"]
+          "assets": ["assets/react.js"]
         },
         {
           "path": "node_modules/react-icons/lib/iconBase.mjs",
           "sha256": "fe99683590425b4c026a84342b3f80efd0a7172e54c60ddce50d27952f3a25b9",
-          "assets": ["assets/cadence.js"]
+          "assets": ["assets/react.js"]
         },
         {
           "path": "node_modules/react-icons/lib/iconContext.mjs",
           "sha256": "f8102f9585f401a8f1b545eac889f4938c30a46fc3cb46b7e2545fbc5a903935",
-          "assets": ["assets/cadence.js"]
+          "assets": ["assets/react.js"]
         }
       ],
       "notices": [74]
@@ -1934,7 +1934,7 @@
         {
           "path": "node_modules/rehype-katex/lib/index.js",
           "sha256": "54d3d2c7df56a9e35a53a437a11bc92e70d7c7a4e7ee29ef2cf30852555f6f5c",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [76]
@@ -2159,7 +2159,7 @@
         {
           "path": "node_modules/unist-util-find-after/lib/index.js",
           "sha256": "dce4a988b2957a9f51a7b27b56289cd0fa7dc1f138ec76c4140560d2300b183a",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
       "notices": [91]

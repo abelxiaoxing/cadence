@@ -4,14 +4,19 @@
  * Cadence: where the session forks, the user's message also carries a version
  * pager; its actions and the pager only choose what is read or where the next
  * message will continue, never send. */
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  FiChevronDown,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import {
   FiChevronLeft,
   FiChevronRight,
   FiCornerDownRight,
   FiEdit2,
-  FiFileText,
   FiLayers,
 } from "react-icons/fi";
 import { modelActivityLabel } from "../../../../src/worker-public.ts";
@@ -27,11 +32,8 @@ import {
   ToolStep,
   turnParts,
 } from "./ChatSteps";
+import { TurnRequestedFiles } from "./chat/TurnRequestedFiles";
 import type { SearchRevealTarget } from "./chat/types";
-import {
-  resolvePreviewTarget,
-  useFilePreviewLink,
-} from "./file-preview-context";
 import {
   CopyMessageAction,
   MessageAction,
@@ -103,50 +105,9 @@ export const ChatTurnView = memo(function ChatTurnView({
   searchReveal?: SearchRevealTarget;
 }) {
   const { t, tx, locale } = useT();
-  const previewLink = useFilePreviewLink();
   const { header } = turn;
   const { user, replies } = turnParts(turn.steps);
-  const [filesOpen, setFilesOpen] = useState(false);
   const [revealedStepKey, setRevealedStepKey] = useState<string | null>(null);
-  // Zero-fetch aggregation of recorded edit/write targets in this turn.
-  const requestedFiles = (() => {
-    const byPath = new Map<
-      string,
-      {
-        path: string;
-        writes: number;
-        edits: number;
-        failed: boolean;
-        stepKey: string;
-      }
-    >();
-    for (const { step, key } of replies) {
-      if (
-        step.role !== "tool" ||
-        (step.name !== "edit" && step.name !== "write")
-      )
-        continue;
-      const target = step.target.trim();
-      if (!target) continue;
-      const existing = byPath.get(target);
-      const errored = Boolean(step.error || step.state === "failed");
-      if (existing) {
-        if (step.name === "write") existing.writes++;
-        else existing.edits++;
-        if (errored) existing.failed = true;
-        existing.stepKey = key;
-      } else {
-        byPath.set(target, {
-          path: target,
-          writes: step.name === "write" ? 1 : 0,
-          edits: step.name === "edit" ? 1 : 0,
-          failed: errored,
-          stepKey: key,
-        });
-      }
-    }
-    return [...byPath.values()];
-  })();
   // A whole-reply copy takes the answer's text parts in recorded order: no tool
   // card, and no failed or incomplete attempt (its own labelled block).
   const answer = replies.filter(
@@ -374,6 +335,21 @@ export const ChatTurnView = memo(function ChatTurnView({
       </div>
     );
   }
+  const handleLocateStep = useCallback((stepKey: string) => {
+    setKept((prior) =>
+      prior.has(stepKey) ? prior : new Set(prior).add(stepKey),
+    );
+    setRevealedStepKey(stepKey);
+    requestAnimationFrame(() => {
+      const el = replyBody.current?.querySelector(
+        `[data-step-key="${escapeAttrSelector(stepKey)}"]`,
+      );
+      el?.scrollIntoView?.({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    });
+  }, []);
   const timeline = traceGroups(turn, replies).flatMap((entry) => {
     if ("step" in entry) return [renderPart(entry)];
     const { members, count, errors } = entry;
@@ -555,92 +531,11 @@ export const ChatTurnView = memo(function ChatTurnView({
           )}
           <div className="msg-body" ref={replyBody}>
             {timeline}
-            {requestedFiles.length > 0 && (
-              <div className="turn-files-summary">
-                <button
-                  type="button"
-                  className="turn-files-toggle"
-                  aria-expanded={filesOpen}
-                  onClick={() => setFilesOpen((shown) => !shown)}
-                >
-                  {filesOpen ? (
-                    <FiChevronDown aria-hidden="true" />
-                  ) : (
-                    <FiChevronRight aria-hidden="true" />
-                  )}
-                  <FiFileText aria-hidden="true" />
-                  <span>
-                    {t("Files in tool requests ({count})", {
-                      count: requestedFiles.length,
-                    })}
-                  </span>
-                </button>
-                {filesOpen && (
-                  <ul className="turn-files-list">
-                    {requestedFiles.map((item) => {
-                      const canPreview =
-                        !!previewLink &&
-                        !!resolvePreviewTarget(
-                          item.path,
-                          previewLink.baseCwd,
-                          execution?.cwd,
-                        );
-                      return (
-                        <li key={item.path} className="turn-files-item">
-                          {canPreview && previewLink ? (
-                            <button
-                              type="button"
-                              className="turn-files-path turn-files-link"
-                              title={`${item.path} · ${t("Open current file on disk (not a historical snapshot)")}`}
-                              onClick={() =>
-                                previewLink.open(item.path, execution?.cwd)
-                              }
-                            >
-                              {item.path}
-                            </button>
-                          ) : (
-                            <span className="turn-files-path" title={item.path}>
-                              {item.path}
-                            </span>
-                          )}
-                          <span className="turn-files-meta">
-                            {item.writes > 0 &&
-                              t("write ×{count}", { count: item.writes })}
-                            {item.writes > 0 && item.edits > 0 && " · "}
-                            {item.edits > 0 &&
-                              t("edit ×{count}", { count: item.edits })}
-                            {item.failed && ` · ${t("Error recorded")}`}
-                          </span>
-                          <button
-                            type="button"
-                            className="ghost turn-files-locate"
-                            onClick={() => {
-                              setKept((prior) =>
-                                prior.has(item.stepKey)
-                                  ? prior
-                                  : new Set(prior).add(item.stepKey),
-                              );
-                              setRevealedStepKey(item.stepKey);
-                              requestAnimationFrame(() => {
-                                const el = replyBody.current?.querySelector(
-                                  `[data-step-key="${escapeAttrSelector(item.stepKey)}"]`,
-                                );
-                                el?.scrollIntoView?.({
-                                  block: "nearest",
-                                  behavior: "smooth",
-                                });
-                              });
-                            }}
-                          >
-                            {t("View change")}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-            )}
+            <TurnRequestedFiles
+              replies={replies}
+              executionCwd={execution?.cwd}
+              onLocateStep={handleLocateStep}
+            />
             {waiting && (
               <WorkingRow
                 label={

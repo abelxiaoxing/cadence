@@ -26,11 +26,11 @@ import { BranchesPanel } from "../../web/src/components/workspace/BranchesPanel"
 import {
   buildFileMenuItems,
   type FileMenuActions,
-  FilePreview,
   FilesPanel,
   type FilesPanelPreview,
 } from "../../web/src/components/workspace/FilesPanel";
 import { FileDirectoryList } from "../../web/src/components/workspace/files/FileDirectoryList";
+import { FilePreview } from "../../web/src/components/workspace/files/FilePreview";
 import { FilePreviewLayer } from "../../web/src/components/workspace/files/FilePreviewLayer";
 import { useFilesPanel } from "../../web/src/components/workspace/files/use-files-panel";
 import { LocaleProvider, translate } from "../../web/src/i18n/locale";

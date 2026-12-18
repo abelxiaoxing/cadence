@@ -2,7 +2,7 @@
  * e8bab487af208bc9a1ab60a821652323f598127f, MIT (c) 2026 xing-shuyin.
  * Pure/React SSR only: no DOM, focus, CSP, browser, or execution qualification. */
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
 import {
   type DetailPage,
@@ -27,7 +27,12 @@ import {
   buildNavigationRows,
   type NavigationNode,
 } from "../../web/src/navigation/assignment-rows";
+import { loadKatex } from "../../web/src/rich/math-katex";
 import { content, coverage, cursor, id, receipt, transport } from "./fixtures";
+
+beforeAll(async () => {
+  await loadKatex();
+});
 
 afterEach(() => vi.unstubAllGlobals());
 const node = (

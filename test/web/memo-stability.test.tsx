@@ -1,7 +1,8 @@
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
+import { AppNotificationAction } from "../../web/src/app/AppNotifications";
 import { EMPTY_ACTIVE_RUNS } from "../../web/src/app/use-app-connection";
 import { useAppRosters } from "../../web/src/app/use-app-rosters";
 import { useFilePreview } from "../../web/src/app/use-file-preview";
@@ -11,7 +12,10 @@ import type {
   UserFileReadResult,
   UserFilesClient,
 } from "../../web/src/client/user-files";
+import { groupCatalogModels } from "../../web/src/components/actions/model-picker-helpers";
 import { LocaleProvider } from "../../web/src/i18n/locale";
+import { lazyComponent } from "../../web/src/layout/lazy-component";
+import type { ModelCatalog } from "../../web/src/types";
 import { transport } from "./fixtures";
 
 afterEach(() => {
@@ -247,4 +251,226 @@ it("useAppRosters.onDiagnostics deduplicates identical errors while invoking the
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("groupCatalogModels pins eligible recent entries only when unfiltered and groups by provider", () => {
+  const mk = (
+    provider: string,
+    model: string,
+    eligibility: ModelCatalog["entries"][number]["eligibility"] = "candidate",
+  ): ModelCatalog["entries"][number] => ({
+    provider,
+    model,
+    api: "openai-completions",
+    eligibility,
+    thinking: [{ level: "medium", selectable: true }],
+  });
+  const catalog = {
+    status: "complete" as const,
+    withheld: 0,
+    entries: [
+      mk("alpha", "m1"),
+      mk("alpha", "m2", "auth-unavailable"),
+      mk("beta", "m3"),
+      mk("gamma", "m4"),
+    ],
+  };
+
+  const unfiltered = groupCatalogModels(catalog, "", [
+    "beta/m3/openai-completions",
+    "alpha/m2/openai-completions",
+    "missing/x/openai-completions",
+  ]);
+  expect(unfiltered.recentEntries.map((e) => e.model)).toEqual(["m3"]);
+  expect(unfiltered.groups.map(([provider]) => provider)).toEqual([
+    "alpha",
+    "beta",
+    "gamma",
+  ]);
+
+  const filtered = groupCatalogModels(catalog, "beta", [
+    "beta/m3/openai-completions",
+  ]);
+  expect(filtered.recentEntries).toEqual([]);
+  expect(
+    filtered.groups.map(([p, rows]) => [p, rows.map((r) => r.model)]),
+  ).toEqual([["beta", ["m3"]]]);
+});
+
+it("AppNotificationAction keeps notification opt-in state local to its leaf", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+  });
+  const MockNotification = Object.assign(vi.fn(), {
+    permission: "granted" as NotificationPermission,
+    requestPermission: vi.fn(async () => "granted" as NotificationPermission),
+  });
+  vi.stubGlobal("Notification", MockNotification);
+
+  let parentRenders = 0;
+  let buttonEl: Record<string, unknown> | undefined;
+  const attrs = new Map<string, string>();
+  function Parent() {
+    parentRenders++;
+    return (
+      <AppNotificationAction
+        signInRequired={false}
+        busy={false}
+        projectLabel="cadence"
+      />
+    );
+  }
+
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const makeNode = (
+    ownerDocument: Record<string, unknown>,
+    tag: string,
+  ): Record<string, unknown> => {
+    const node = Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      style: {},
+      setAttribute(name: string, value: string) {
+        if (tag === "button") attrs.set(name, String(value));
+      },
+      removeAttribute(name: string) {
+        if (tag === "button") attrs.delete(name);
+      },
+      appendChild(child: unknown) {
+        return child;
+      },
+      insertBefore(child: unknown) {
+        return child;
+      },
+      removeChild(child: unknown) {
+        return child;
+      },
+      ownerDocument,
+    }) as unknown as Record<string, unknown>;
+    if (tag === "button") buttonEl = node;
+    return node;
+  };
+  const doc = Object.assign(new EventTarget(), {
+    nodeType: 9,
+    documentElement: {},
+    title: "",
+    createElement(tag: string) {
+      return makeNode(doc, tag);
+    },
+    createElementNS(_ns: string, tag: string) {
+      return makeNode(doc, tag);
+    },
+    createTextNode(text: string) {
+      return { nodeType: 3, nodeValue: text, ownerDocument: doc };
+    },
+  }) as unknown as Record<string, unknown>;
+  vi.stubGlobal("document", doc);
+  const container = makeNode(doc, "div");
+  const root = createRoot(container as unknown as HTMLElement);
+
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Parent />
+        </LocaleProvider>,
+      ),
+    );
+    expect(parentRenders).toBe(1);
+    expect(buttonEl).toBeDefined();
+    expect(attrs.get("aria-pressed")).toBe("false");
+
+    const propsKey = Object.keys(buttonEl ?? {}).find((key) =>
+      key.startsWith("__reactProps$"),
+    );
+    expect(propsKey).toBeDefined();
+    const buttonProps = (buttonEl?.[propsKey as string] ?? {}) as {
+      onClick?: () => void;
+    };
+    await act(async () => {
+      buttonProps.onClick?.();
+    });
+    expect(storage.get("cadence-notifications")).toBe("1");
+    expect(attrs.get("aria-pressed")).toBe("true");
+    // Toggling notifications must never re-render the parent shell.
+    expect(parentRenders).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("lazyComponent preserves child mount identity and internal state across parent re-renders after async resolution", async () => {
+  let mounts = 0;
+  let unmounts = 0;
+  let observedLabel = "";
+  let observedDraft = "";
+  let setChildDraft!: (next: string) => void;
+
+  function Target({ label }: { label: string }) {
+    const [draft, setDraft] = useState("initial");
+    setChildDraft = setDraft;
+    observedLabel = label;
+    observedDraft = draft;
+    useEffect(() => {
+      mounts++;
+      return () => {
+        unmounts++;
+      };
+    }, []);
+    return null;
+  }
+
+  let resolveLoad!: (component: typeof Target) => void;
+  const LazyTarget = lazyComponent<{ label: string }>(
+    () =>
+      new Promise((resolve) => {
+        resolveLoad = resolve;
+      }),
+  );
+
+  const root = headlessRoot();
+  try {
+    await act(async () => {
+      root.render(<LazyTarget label="v1" />);
+    });
+    expect(mounts).toBe(0);
+    expect(unmounts).toBe(0);
+
+    await act(async () => {
+      resolveLoad(Target);
+    });
+    expect(mounts).toBe(1);
+    expect(unmounts).toBe(0);
+    expect(observedLabel).toBe("v1");
+    expect(observedDraft).toBe("initial");
+
+    await act(async () => {
+      setChildDraft("user-typed");
+    });
+    expect(observedDraft).toBe("user-typed");
+
+    // Parent re-render with updated props after `loaded` is populated must
+    // update in place without unmounting or resetting child state.
+    await act(async () => {
+      root.render(<LazyTarget label="v2" />);
+    });
+    expect(mounts).toBe(1);
+    expect(unmounts).toBe(0);
+    expect(observedLabel).toBe("v2");
+    expect(observedDraft).toBe("user-typed");
+  } finally {
+    await act(async () => root.unmount());
+  }
+  expect(unmounts).toBe(1);
 });

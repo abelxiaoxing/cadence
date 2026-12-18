@@ -4,10 +4,8 @@ import { Children, isValidElement, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { DraftImage } from "../../web/src/components/workspace/ChatImages";
-import {
-  FilePreviewText,
-  hostPath,
-} from "../../web/src/components/workspace/FilesPanel";
+import { hostPath } from "../../web/src/components/workspace/FilesPanel";
+import { FilePreviewText } from "../../web/src/components/workspace/files/FilePreview";
 import {
   ImageLightbox,
   ZOOM_MAX,

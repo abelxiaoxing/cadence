@@ -16,7 +16,7 @@ import {
   type CanCancelWorkflow,
   cancelWorkflow,
   workflowLive,
-} from "../components/workspace/WorkflowPanel";
+} from "../components/workspace/workflow/workflow-helpers";
 import { useT } from "../i18n/locale";
 import type { useAppConnection } from "./use-app-connection";
 import type { useAppNavigation } from "./use-app-navigation";
