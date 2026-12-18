@@ -95,17 +95,22 @@ export function useChatReaders({
     max: number;
   } | null>(null);
 
+  const readSelectedRef = useRef(readSelected);
+  readSelectedRef.current = readSelected;
+
   // History GETs do not borrow an execution attachment. Attribute a denial
-  // only to the project/conversation that issued this read.
+  // only to the project/conversation that issued this read. Keep `reader`
+  // referentially stable across `!projectObserved -> projectObserved` so
+  // `ConversationReader` is never torn down or flashed empty when readiness lands.
   const reader = useMemo<Pick<ServiceClient, "workbenchRead">>(
     () => ({
       async workbenchRead(request, signal) {
         const wait = abortScope([signal, access?.signal]);
         try {
-          if (wait.signal.aborted || readSelected?.() === false)
+          if (wait.signal.aborted || readSelectedRef.current?.() === false)
             return { kind: "error", error: publicError("stale") };
           const reply = await client.workbenchRead(request, wait.signal);
-          if (wait.signal.aborted || readSelected?.() === false)
+          if (wait.signal.aborted || readSelectedRef.current?.() === false)
             return { kind: "error", error: publicError("stale") };
           if (
             reply.kind === "ok" &&
@@ -122,7 +127,7 @@ export function useChatReaders({
         }
       },
     }),
-    [client, readSelected, access],
+    [client, access],
   );
 
   // Once a fresh empty conversation is confirmed clean (or while the owner WS
@@ -326,6 +331,28 @@ export function useChatReaders({
   );
 
   const observeConversation = conversation.refresh;
+  const contextRefresh = contextRead.refresh;
+  const workflowRefresh = workflow.refresh;
+  const prevReadSelected = useRef({ readSelected, available });
+  useEffect(() => {
+    const prev = prevReadSelected.current;
+    prevReadSelected.current = { readSelected, available };
+    // Explicit re-selection (e.g. clicking a failed conversation in the sidebar
+    // bumps `navTicket` and mints a new `readSelected`) recovers in place without
+    // tearing down the reader. Skip the initial `!available -> available` handoff
+    // where `setActive(true)` already starts the first authoritative read.
+    if (prev.available && available && prev.readSelected !== readSelected) {
+      observeConversation();
+      contextRefresh();
+      workflowRefresh();
+    }
+  }, [
+    readSelected,
+    available,
+    observeConversation,
+    contextRefresh,
+    workflowRefresh,
+  ]);
   useEffect(() => {
     // Readonly: the header shows a new name once the head read states it.
     if (observe) observeConversation();
@@ -571,6 +598,14 @@ export function useChatPresence({
     !runsError
       ? readers.readSelected
       : undefined;
+  const attention: "plan" | "design" | undefined =
+    state?.enabled && !running && !busy
+      ? state.design && !state.design.submitted
+        ? "design"
+        : proposal
+          ? "plan"
+          : undefined
+      : undefined;
   useLayoutEffect(() => {
     onActivityRef.current?.({
       id,
@@ -583,6 +618,7 @@ export function useChatPresence({
       ...(usage ? { context: usage } : {}),
       ...(cache ? { cache } : {}),
       ...(observedModel ? { model: observedModel } : {}),
+      ...(attention ? { attention } : {}),
     });
   }, [
     id,
@@ -596,6 +632,7 @@ export function useChatPresence({
     usage,
     cache,
     observedModel,
+    attention,
   ]);
 
   const settledIdle =

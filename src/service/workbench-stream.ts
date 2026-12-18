@@ -38,6 +38,12 @@ const LIVE_COALESCE_MS = 40;
 const LIVE_LARGE_COALESCE_MS = 80;
 const LIVE_LARGE_BYTES = 8 * 1024;
 const FS_WATCH_DEBOUNCE_MS = 150;
+const DIRTY_COALESCE_MS = 150;
+
+export interface DirtyScope {
+  runId?: string;
+  stepId?: string;
+}
 
 export class WorkbenchStreamHub implements WorkbenchStreamPort {
   private readonly watchers = new Set<WatcherEntry>();
@@ -46,6 +52,16 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
     {
       timer: ReturnType<typeof setTimeout>;
       build: () => ConversationLiveFrame | null;
+    }
+  >();
+  private readonly dirtyTimers = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      topics: Set<WorkbenchTopic>;
+      conversationId?: string;
+      runId?: string;
+      stepId?: string;
     }
   >();
   private fsWatcher: FSWatcher | undefined;
@@ -197,7 +213,11 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
     }
   }
 
-  emitDirty(topics: readonly WorkbenchTopic[], conversationId?: string): void {
+  emitDirty(
+    topics: readonly WorkbenchTopic[],
+    conversationId?: string,
+    scope?: DirtyScope,
+  ): void {
     if (this.closed || this.watchers.size === 0 || topics.length === 0) return;
     if (topics.includes("conversations")) this.ensureSessionWatch();
     let epoch: string;
@@ -211,6 +231,8 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
       epoch,
       topics: [...new Set(topics)],
       ...(conversationId !== undefined ? { conversationId } : {}),
+      ...(scope?.runId !== undefined ? { runId: scope.runId } : {}),
+      ...(scope?.stepId !== undefined ? { stepId: scope.stepId } : {}),
     };
     for (const watcher of this.watchers) {
       // Conversation-scoped topics only need to wake viewers watching that
@@ -231,10 +253,72 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
     }
   }
 
+  /** Coalesce burst dirty notifications (e.g. live workflow subagent transcript
+   * updates) on a 150ms window, flushing immediately on structural boundaries. */
+  scheduleDirty(
+    key: string,
+    topics: readonly WorkbenchTopic[],
+    options?: {
+      delayMs?: number;
+      immediate?: boolean;
+      conversationId?: string;
+      runId?: string;
+      stepId?: string;
+    },
+  ): void {
+    if (this.closed || this.watchers.size === 0 || topics.length === 0) return;
+    if (options?.immediate) {
+      const pending = this.dirtyTimers.get(key);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.dirtyTimers.delete(key);
+        for (const t of topics) pending.topics.add(t);
+        this.emitDirty([...pending.topics], options.conversationId, {
+          runId: options.runId,
+          stepId: options.stepId,
+        });
+      } else {
+        this.emitDirty(topics, options.conversationId, {
+          runId: options.runId,
+          stepId: options.stepId,
+        });
+      }
+      return;
+    }
+    const existing = this.dirtyTimers.get(key);
+    if (existing) {
+      for (const t of topics) existing.topics.add(t);
+      return;
+    }
+    const topicSet = new Set<WorkbenchTopic>(topics);
+    const delay = options?.delayMs ?? DIRTY_COALESCE_MS;
+    const timer = setTimeout(() => {
+      const entry = this.dirtyTimers.get(key);
+      this.dirtyTimers.delete(key);
+      if (!this.closed && entry) {
+        this.emitDirty([...entry.topics], entry.conversationId, {
+          runId: entry.runId,
+          stepId: entry.stepId,
+        });
+      }
+    }, delay);
+    timer.unref?.();
+    this.dirtyTimers.set(key, {
+      timer,
+      topics: topicSet,
+      conversationId: options?.conversationId,
+      runId: options?.runId,
+      stepId: options?.stepId,
+    });
+  }
+
   close(): void {
     this.closed = true;
     for (const pending of this.liveTimers.values()) clearTimeout(pending.timer);
     this.liveTimers.clear();
+    for (const pending of this.dirtyTimers.values())
+      clearTimeout(pending.timer);
+    this.dirtyTimers.clear();
     this.stopSessionWatch();
     this.watchers.clear();
   }

@@ -298,8 +298,11 @@ export function usePlanApproval({
   );
   const gap = hidden || !available || historicalBranch || pageHidden();
   const previousView = useRef({ gap, page, allocation });
+  const hadAvailable = useRef(available);
   useLayoutEffect(() => {
     const old = previousView.current;
+    const wasAvailable = hadAvailable.current;
+    if (available) hadAvailable.current = true;
     previousView.current = { gap, page, allocation };
     if (
       gap ||
@@ -317,9 +320,25 @@ export function usePlanApproval({
       );
       if (!validatingId.current) closePlan();
     }
-    if (!gap && (old.gap || allocation !== old.allocation || page !== old.page))
+    // Skip redundant refresh on the initial `!available -> available` transition
+    // (cached cross-project mount -> projectObserved): `useWorkbench` already
+    // starts its first authoritative read on that same frame.
+    if (
+      !gap &&
+      ((old.gap && wasAvailable) ||
+        allocation !== old.allocation ||
+        page !== old.page)
+    )
       workflowRefresh();
-  }, [gap, page, allocation, closePlan, workflowRefresh, workflowError]);
+  }, [
+    gap,
+    available,
+    page,
+    allocation,
+    closePlan,
+    workflowRefresh,
+    workflowError,
+  ]);
   useLayoutEffect(() => {
     if (!state || (!key && validatingId.current)) return;
     if (

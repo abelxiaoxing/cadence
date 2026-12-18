@@ -727,3 +727,46 @@ it("cadenceFilePolicy blocks Cadence private state, Pi credentials, symlink esca
     renameUserEntry(project, base, "moved-base", { policy }),
   ).rejects.toMatchObject({ code: "protected", status: 403 });
 });
+
+it("searchUserFiles supports BFS + fuzzy Top-K without polluting substring mode", async () => {
+  const project = makeRoot("cadence-fuzzy-");
+  mkdirSync(join(project, "dist"), { recursive: true });
+  mkdirSync(join(project, "src/components/workspace"), { recursive: true });
+  mkdirSync(join(project, "src/deep/nested/dir"), { recursive: true });
+  writeFileSync(join(project, "dist/ChatComposer.js"), "built\n");
+  writeFileSync(
+    join(project, "src/components/workspace/ChatComposer.tsx"),
+    "export {}\n",
+  );
+  // Create 120 noisy shallow files that match fuzzy subsequence "cc" so an early
+  // results.length < 100 cutoff would miss deeper exact/prefix matches.
+  for (let i = 0; i < 120; i++) {
+    writeFileSync(
+      join(project, `src/a_${i}_c_noise_${i}_c.ts`),
+      `export const n = ${i};\n`,
+    );
+  }
+  writeFileSync(join(project, "src/deep/nested/dir/cc.ts"), "export {}\n");
+
+  // Default substring mode does NOT match ordered subsequences like "cc" -> "ChatComposer".
+  const sub = await searchUserFiles(project, "cc", "", false);
+  expect(sub.results.map((r) => r.name)).toContain("cc.ts");
+  expect(sub.results.map((r) => r.name)).not.toContain("ChatComposer.tsx");
+
+  // Fuzzy mode finds both deep exact match (ranked ahead of noisy matches) and
+  // ranks source ChatComposer.tsx above dist/ChatComposer.js.
+  const fuzzy = await searchUserFiles(project, "cc", "", false, {
+    mode: "fuzzy",
+  });
+  expect(fuzzy.truncated).toBe(true);
+  expect(fuzzy.results.length).toBe(100);
+  expect(fuzzy.results[0]?.name).toBe("cc.ts");
+
+  const comp = await searchUserFiles(project, "chcomp", "", false, {
+    mode: "fuzzy",
+  });
+  expect(comp.truncated).toBe(false);
+  expect(comp.results[0]?.path).toBe(
+    "src/components/workspace/ChatComposer.tsx",
+  );
+});

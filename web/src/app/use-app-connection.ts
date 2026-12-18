@@ -20,6 +20,7 @@ import {
 } from "../../../src/service-contract.ts";
 import { type BrowserClient, browserClient } from "../client/browser";
 import type { PreparationProgress } from "../client/conversation-send";
+import type { GatewayStreamClient } from "../client/gateway-stream";
 import { refusedAccess } from "../client/observation-read";
 import { ObservationAccess } from "../client/observer";
 import { type CommandObservation, mergeObservation } from "../client/receipts";
@@ -27,7 +28,10 @@ import type { ModelAvailability } from "../client/use-model-catalog";
 import { useProjectObservation } from "../client/use-project-observation";
 import { useWorkspace } from "../client/use-workspace";
 import { ViewLifetime } from "../client/view-lifetime";
-import type { RunReader } from "../client/workflow-observation";
+import {
+  attachRunStream,
+  type RunReader,
+} from "../client/workflow-observation";
 import type { ViewerTicket } from "../components/workspace/ChatWorkspace";
 import { accessRevoked } from "../components/workspace/WorkspaceNotice";
 import { useT } from "../i18n/locale";
@@ -44,6 +48,7 @@ export function useAppConnection({
   project,
   projectAccess,
   entryObservation,
+  gatewayStream,
   onPrepareExecution,
   nav,
 }: {
@@ -51,6 +56,7 @@ export function useAppConnection({
   project?: ProjectEntry;
   projectAccess?: ObservationAccess;
   entryObservation?: { pending: boolean; error?: string; refresh(): void };
+  gatewayStream?: GatewayStreamClient;
   onPrepareExecution?(
     purpose: ExecutionPreparation,
     signal: AbortSignal,
@@ -75,6 +81,7 @@ export function useAppConnection({
     entryRevoked ? undefined : project?.id,
     project?.epoch,
     access,
+    gatewayStream,
   );
   const running = !!project && execution.readiness === "running";
   const independent = running && execution.association === "unassociated";
@@ -532,6 +539,10 @@ export function useAppConnection({
     };
   }, [access, api.client, readSelected, historyEligible]);
   useLayoutEffect(() => () => runReader.retire(), [runReader]);
+  const runStream = signInRequired ? undefined : workspace.stream;
+  useLayoutEffect(() => {
+    attachRunStream(runReader, runStream);
+  }, [runReader, runStream]);
   const connecting = initialViewer.current && !projectError && !viewerError;
   const modelAvailability: ModelAvailability = executionStopped
     ? {

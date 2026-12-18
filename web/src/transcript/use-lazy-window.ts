@@ -228,17 +228,84 @@ export function followResize(
   if (root && following) root.scrollTop = root.scrollHeight;
 }
 
-/** A non-windowed transcript (the subagent view) observes its whole body. */
+/** A non-windowed transcript (the subagent view) observes its whole body.
+ * Skips callbacks while `hidden` so a background parent view's 0px box never
+ * overwrites its saved scroll offset. */
 export function useFollowResize(
   scroll: RefObject<HTMLElement | null>,
   body: RefObject<HTMLElement | null>,
   following: RefObject<boolean>,
+  hidden = false,
 ) {
   useEffect(() => {
-    const observer = new ResizeObserver(() =>
-      followResize(scroll.current, following.current),
-    );
+    if (hidden) return;
+    const observer = new ResizeObserver(() => {
+      const el = scroll.current;
+      if (!el || el.clientHeight === 0) return;
+      followResize(el, following.current);
+    });
     if (body.current) observer.observe(body.current);
     return () => observer.disconnect();
-  }, [scroll, body, following]);
+  }, [scroll, body, following, hidden]);
+}
+
+/** Active upward wheel, downward touch drag or upward keyboard navigation
+ * releases bottom-follow immediately so high-frequency streaming never fights
+ * the reader. Frozen when `hidden` is true. */
+export function useActiveScrollRelease(
+  scroll: RefObject<HTMLElement | null>,
+  hidden: boolean,
+  onRelease: () => void,
+) {
+  const releaseRef = useRef(onRelease);
+  releaseRef.current = onRelease;
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el || hidden || typeof el.addEventListener !== "function") return;
+    let touchY: number | null = null;
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && el.scrollTop > 0) releaseRef.current();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      touchY = event.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY;
+      if (
+        touchY !== null &&
+        y !== undefined &&
+        y - touchY > 8 &&
+        el.scrollTop > 0
+      ) {
+        releaseRef.current();
+        touchY = y;
+      }
+    };
+    const onTouchEnd = () => {
+      touchY = null;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.key === "ArrowUp" ||
+          event.key === "PageUp" ||
+          event.key === "Home") &&
+        el.scrollTop > 0
+      )
+        releaseRef.current();
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    el.addEventListener("keydown", onKeyDown, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("keydown", onKeyDown);
+    };
+  }, [scroll, hidden]);
 }

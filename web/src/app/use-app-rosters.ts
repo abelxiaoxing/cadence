@@ -1,6 +1,7 @@
 /** Conversation/workflow activity rosters, directory selection, diagnostics, and mobile header state. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
+import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
 import {
   canonicalJson,
   type ModelSelector,
@@ -26,12 +27,14 @@ export function useAppRosters({
   project,
   observedDiscovery,
   entryObservation,
+  initialChatsHead,
 }: {
   conn: ReturnType<typeof useAppConnection>;
   nav: ReturnType<typeof useAppNavigation>;
   project?: ProjectEntry;
   observedDiscovery?: ActivityListProps;
   entryObservation?: { pending: boolean; error?: string; refresh(): void };
+  initialChatsHead?: ChatSummary[];
 }) {
   const { t } = useT();
   const {
@@ -73,6 +76,7 @@ export function useAppRosters({
     conversationAvailable,
     false,
     stream,
+    signInRequired || nav.detached ? undefined : initialChatsHead,
   );
   const observingRoster =
     workspace.attached &&
@@ -190,6 +194,7 @@ export function useAppRosters({
   const historyRoster = lastRoster.current;
   const showSidebar =
     conversationAvailable ||
+    (!nav.detached && !signInRequired && !!chats.entries?.length) ||
     !!historyRoster.chats?.length ||
     !!historyRoster.workflows?.runs.length;
   const activeWorkflowIds = useMemo(

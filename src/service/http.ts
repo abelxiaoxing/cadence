@@ -164,6 +164,8 @@ interface Viewer {
   };
   dirtyTopics?: Set<WorkbenchTopic>;
   dirtyConversationId?: string | null;
+  dirtyRunId?: string | null;
+  dirtyStepId?: string | null;
   pending: LiveEvent[];
   bytes: number;
   sentBytes: number;
@@ -1020,7 +1022,7 @@ export class ServiceHttpServer {
         if (!a.workbench) unavailable();
         return {
           kind: "ok",
-          value: await a.workbench.read(decodeWorkbenchRead(input)),
+          value: await a.workbench.read(decodeWorkbenchRead(input), signal),
         };
       case "workbenchCommand": {
         if (!a.workbench) unavailable();
@@ -1306,6 +1308,9 @@ export class ServiceHttpServer {
     }
     viewer.watchHandle = undefined;
     viewer.dirtyTopics?.clear();
+    viewer.dirtyConversationId = undefined;
+    viewer.dirtyRunId = undefined;
+    viewer.dirtyStepId = undefined;
     viewer.pending = [];
     viewer.bytes = 0;
     this.viewers.delete(viewer);
@@ -1354,15 +1359,24 @@ export class ServiceHttpServer {
     viewer: Viewer,
     topics: readonly WorkbenchTopic[],
     conversationId?: string,
+    runId?: string,
+    stepId?: string,
   ): void {
     let set = viewer.dirtyTopics;
     if (!set) {
       set = new Set();
       viewer.dirtyTopics = set;
     }
-    if (set.size === 0) viewer.dirtyConversationId = conversationId;
-    else if (viewer.dirtyConversationId !== conversationId)
-      viewer.dirtyConversationId = undefined;
+    if (set.size === 0) {
+      viewer.dirtyConversationId = conversationId;
+      viewer.dirtyRunId = runId;
+      viewer.dirtyStepId = stepId;
+    } else {
+      if (viewer.dirtyConversationId !== conversationId)
+        viewer.dirtyConversationId = undefined;
+      if (viewer.dirtyRunId !== runId) viewer.dirtyRunId = undefined;
+      if (viewer.dirtyStepId !== stepId) viewer.dirtyStepId = undefined;
+    }
     for (const topic of topics) set.add(topic);
   }
   private flushWorkbenchDirty(viewer: Viewer): void {
@@ -1374,13 +1388,19 @@ export class ServiceHttpServer {
       return;
     const topics = [...viewer.dirtyTopics];
     const conversationId = viewer.dirtyConversationId ?? undefined;
+    const runId = viewer.dirtyRunId ?? undefined;
+    const stepId = viewer.dirtyStepId ?? undefined;
     viewer.dirtyTopics.clear();
     viewer.dirtyConversationId = undefined;
+    viewer.dirtyRunId = undefined;
+    viewer.dirtyStepId = undefined;
     this.sendViewer(viewer, {
       kind: "workbench-dirty",
       epoch: this.options.auth.epoch,
       topics,
       ...(conversationId !== undefined ? { conversationId } : {}),
+      ...(runId !== undefined ? { runId } : {}),
+      ...(stepId !== undefined ? { stepId } : {}),
     });
   }
   private deliverWorkbenchEvent(
@@ -1395,6 +1415,8 @@ export class ServiceHttpServer {
         viewer,
         event.kind === "conversation-live" ? ["conversation"] : event.topics,
         event.conversationId,
+        event.kind === "workbench-dirty" ? event.runId : undefined,
+        event.kind === "workbench-dirty" ? event.stepId : undefined,
       );
       return;
     }

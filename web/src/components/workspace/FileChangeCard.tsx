@@ -5,35 +5,147 @@
  * call's recorded arguments. It says what the call asked for and is never
  * compared with the file. No split or raw view, fullscreen portal, open-file
  * bridge or streaming state. Copy uses the complete requested write body. */
-import { useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { FiAlertCircle, FiFileText } from "react-icons/fi";
 import { useT } from "../../i18n/locale";
-import type { DiffLine, FileDiffData } from "../../rich/file-diff";
+import {
+  getHighlighterRevision,
+  type HighlightSpan,
+  highlightCodeLines,
+  subscribeHighlighter,
+} from "../../rich/code-highlight";
+import type {
+  DiffLine,
+  DiffWordToken,
+  FileDiffData,
+} from "../../rich/file-diff";
 
 import { CopyButton } from "../rich/CopyButton";
+import {
+  resolvePreviewTarget,
+  useFilePreviewLink,
+} from "./file-preview-context";
 
 /** Lines rendered before the rest waits behind an explicit action: a recorded
  * `write` can hold megabytes. */
 export const DIFF_LINE_LIMIT = 400;
 
-function DiffLineRow({ line }: { line: DiffLine }) {
+interface MergedDiffSpan {
+  readonly text: string;
+  readonly syntaxClass?: string;
+  readonly diffClass?: string;
+}
+
+/** Intersect HAST syntax highlight spans with word-diff token spans purely
+ * via character ranges -> React `<span>` nodes (never `dangerouslySetInnerHTML`).
+ * Nests diff classes (`char-add`/`char-del`) inside syntax spans so existing
+ * word-diff selectors and tests remain exact. */
+function mergeSyntaxAndDiff(
+  syntaxSpans: readonly HighlightSpan[],
+  diffTokens: readonly DiffWordToken[],
+): MergedDiffSpan[] {
+  const out: MergedDiffSpan[] = [];
+  let sIdx = 0;
+  let sOff = 0;
+  let tIdx = 0;
+  let tOff = 0;
+  while (sIdx < syntaxSpans.length && tIdx < diffTokens.length) {
+    const s = syntaxSpans[sIdx];
+    const t = diffTokens[tIdx];
+    const sRem = s.text.length - sOff;
+    const tRem = t.text.length - tOff;
+    const take = Math.min(sRem, tRem);
+    if (take > 0) {
+      const piece = s.text.slice(sOff, sOff + take);
+      const diffClass = t.type === "same" ? undefined : `char-${t.type}`;
+      out.push({
+        text: piece,
+        ...(s.className ? { syntaxClass: s.className } : {}),
+        ...(diffClass ? { diffClass } : {}),
+      });
+    }
+    sOff += take;
+    tOff += take;
+    if (sOff >= s.text.length) {
+      sIdx++;
+      sOff = 0;
+    }
+    if (tOff >= t.text.length) {
+      tIdx++;
+      tOff = 0;
+    }
+  }
+  return out;
+}
+
+function DiffLineRow({
+  line,
+  syntaxSpans,
+}: {
+  line: DiffLine;
+  syntaxSpans?: readonly HighlightSpan[] | null;
+}) {
+  const merged: MergedDiffSpan[] | null =
+    syntaxSpans && syntaxSpans.length > 0
+      ? line.tokens?.length
+        ? mergeSyntaxAndDiff(syntaxSpans, line.tokens)
+        : syntaxSpans.map(
+            (s): MergedDiffSpan => ({
+              text: s.text,
+              ...(s.className ? { syntaxClass: s.className } : {}),
+            }),
+          )
+      : null;
   return (
     <div className={`diff-line-row ${line.type}`}>
       <span className="diff-gutter-sym">{line.type === "add" ? "+" : "-"}</span>
-      <span className="diff-line-content">
-        {line.tokens?.length
-          ? line.tokens.map((token, index) => (
-              <span
+      <span className="diff-line-content hljs">
+        {merged
+          ? merged.map((span, index) => {
+              if (span.syntaxClass) {
+                return (
+                  <span
+                    // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one recorded line never reorder
+                    key={index}
+                    className={span.syntaxClass}
+                  >
+                    {span.diffClass ? (
+                      <span className={span.diffClass}>{span.text}</span>
+                    ) : (
+                      span.text
+                    )}
+                  </span>
+                );
+              }
+              if (span.diffClass) {
+                return (
+                  <span
+                    // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one recorded line never reorder
+                    key={index}
+                    className={span.diffClass}
+                  >
+                    {span.text}
+                  </span>
+                );
+              }
+              return (
                 // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one recorded line never reorder
-                key={index}
-                className={
-                  token.type === "same" ? undefined : `char-${token.type}`
-                }
-              >
-                {token.text}
-              </span>
-            ))
-          : line.content || " "}
+                <span key={index}>{span.text}</span>
+              );
+            })
+          : line.tokens?.length
+            ? line.tokens.map((token, index) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one recorded line never reorder
+                  key={index}
+                  className={
+                    token.type === "same" ? undefined : `char-${token.type}`
+                  }
+                >
+                  {token.text}
+                </span>
+              ))
+            : line.content || " "}
       </span>
     </div>
   );
@@ -42,28 +154,73 @@ function DiffLineRow({ line }: { line: DiffLine }) {
 export function FileChangeCard({
   data,
   failed = false,
+  turnCwd,
 }: {
   data: FileDiffData;
   /** The call recorded an error: what follows was asked for, not applied. */
   failed?: boolean;
+  turnCwd?: string;
 }) {
   const { t } = useT();
+  const previewLink = useFilePreviewLink();
   const [all, setAll] = useState(false);
+  const hlRevision = useSyncExternalStore(
+    subscribeHighlighter,
+    getHighlighterRevision,
+    getHighlighterRevision,
+  );
+  const previewPath =
+    previewLink && data.filePath
+      ? resolvePreviewTarget(data.filePath, previewLink.baseCwd, turnCwd)
+      : null;
   const total = data.additions + data.deletions;
-  let room = all ? Number.POSITIVE_INFINITY : DIFF_LINE_LIMIT;
-  const shown = data.hunks.flatMap((hunk, index) => {
-    const lines = hunk.lines.slice(0, Math.max(room, 0));
-    room -= lines.length;
-    return lines.length > 0 ? [{ hunk, index, lines }] : [];
-  });
+  const shown = useMemo(() => {
+    let room = all ? Number.POSITIVE_INFINITY : DIFF_LINE_LIMIT;
+    return data.hunks.flatMap((hunk, index) => {
+      const lines = hunk.lines.slice(0, Math.max(room, 0));
+      room -= lines.length;
+      return lines.length > 0 ? [{ hunk, index, lines }] : [];
+    });
+  }, [data.hunks, all]);
+  // Highlight del lines and add lines separately per hunk so language context stays valid.
+  const syntaxByHunk = useMemo(() => {
+    void hlRevision;
+    if (data.language === "plaintext") return null;
+    return shown.map(({ lines }) => {
+      const delText = lines
+        .filter((l) => l.type === "del")
+        .map((l) => l.content)
+        .join("\n");
+      const addText = lines
+        .filter((l) => l.type === "add")
+        .map((l) => l.content)
+        .join("\n");
+      const delHl = delText ? highlightCodeLines(delText, data.language) : null;
+      const addHl = addText ? highlightCodeLines(addText, data.language) : null;
+      let d = 0;
+      let a = 0;
+      return lines.map((l) => (l.type === "del" ? delHl?.[d++] : addHl?.[a++]));
+    });
+  }, [hlRevision, data.language, shown]);
   return (
     <div className={`file-diff-card${failed ? " is-err" : ""}`}>
       <div className="file-diff-toolbar">
         <div className="file-diff-info">
           <FiFileText className="file-diff-file-icon" aria-hidden="true" />
-          <span className="file-diff-path" title={data.filePath}>
-            {data.filePath || t("No path recorded")}
-          </span>
+          {previewPath && previewLink ? (
+            <button
+              type="button"
+              className="file-diff-path file-diff-path-link"
+              title={`${data.filePath} · ${t("Open current file on disk (not a historical snapshot)")}`}
+              onClick={() => previewLink.open(data.filePath, turnCwd)}
+            >
+              {data.filePath}
+            </button>
+          ) : (
+            <span className="file-diff-path" title={data.filePath}>
+              {data.filePath || t("No path recorded")}
+            </span>
+          )}
           {data.language !== "plaintext" && (
             <span className="file-diff-lang">{data.language}</span>
           )}
@@ -104,7 +261,7 @@ export function FileChangeCard({
           <div className="diff-empty-tip">{t("No lines recorded.")}</div>
         ) : (
           <div className="diff-unified-view">
-            {shown.map(({ hunk, index, lines }) => (
+            {shown.map(({ hunk, index, lines }, hunkPos) => (
               <div className="diff-hunk-section" key={index}>
                 {data.hunks.length > 1 && (
                   <div className="diff-hunk-header">
@@ -122,8 +279,12 @@ export function FileChangeCard({
                   </div>
                 )}
                 {lines.map((line, at) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: recorded lines never reorder
-                  <DiffLineRow key={at} line={line} />
+                  <DiffLineRow
+                    // biome-ignore lint/suspicious/noArrayIndexKey: recorded lines never reorder
+                    key={at}
+                    line={line}
+                    syntaxSpans={syntaxByHunk?.[hunkPos]?.[at]}
+                  />
                 ))}
               </div>
             ))}

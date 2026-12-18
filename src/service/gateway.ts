@@ -91,6 +91,7 @@ import {
   type GatewayProject,
   GatewayStore,
 } from "./gateway-store.ts";
+import { GATEWAY_WS_PATH, GatewayStreamHub } from "./gateway-stream.ts";
 import { fixedHeaders } from "./http.ts";
 import {
   installation,
@@ -258,7 +259,7 @@ export async function createGateway(
       void handle(req, res);
     },
   );
-  server.maxConnections = 64;
+  server.maxConnections = 256;
   server.on("connection", (socket) => {
     connections.add(socket);
     socket.on("error", () => socket.destroy());
@@ -365,6 +366,16 @@ export async function createGateway(
     store.assert();
     if (!accepting) throw new ContractError("quarantine");
   };
+  const gatewayStream = new GatewayStreamHub({
+    epoch: () => auth.epoch,
+    stateHome: input.stateHome,
+    agentDir: input.agentDir,
+    activity,
+    assertCaller: (caller) => auth.current(caller),
+    assertHealthy: assert,
+    relays,
+  });
+  acquired.access.onRevoke(() => gatewayStream.closeViewers());
   let previewLedger: LiveLedger | undefined;
   const modelPreviews = new ModelPreviewProcesses({
     worker: new URL("./model-preview.mjs", hostUrl),
@@ -776,6 +787,7 @@ export async function createGateway(
           store.path(`commands/${id}.result.json`),
           encoded(project),
         );
+        gatewayStream.notifyDirty(["project", "activity"], project.id);
         return project;
       });
       inFlightPreparations.set(id, {
@@ -897,11 +909,13 @@ export async function createGateway(
       )
         viewer.rejected = true;
     }
+    gatewayStream.notifyDirty(["project", "activity"], b.project.id);
   }
   function stop(): void {
     if (stopping) return;
     accepting = false;
     shutdown.abort();
+    gatewayStream.close();
     activity.close();
     const previewsClosed = modelPreviews.close();
     void previewsClosed.catch(() => {});
@@ -1292,8 +1306,22 @@ export async function createGateway(
           );
           if (read.kind === "workflow-role-settings")
             assertRoleSource(project.id);
-          const retained = conversations.read(selected, read);
+          const abort = new AbortController();
+          const cancel = () => abort.abort();
+          const onClose = () => {
+            if (!res.writableEnded) abort.abort();
+          };
+          relays.add(cancel);
+          res.once("close", onClose);
+          let retained: Awaited<ReturnType<typeof conversations.read>>;
+          try {
+            retained = await conversations.read(selected, read, abort.signal);
+          } finally {
+            relays.delete(cancel);
+            res.off("close", onClose);
+          }
           if (retained) {
+            if (abort.signal.aborted) throw new ContractError("unavailable");
             auth.current(caller);
             assert();
             reply(
@@ -1725,7 +1753,9 @@ export async function createGateway(
           epoch = decodeId(o.epoch);
         auth.current(caller);
         effect = true;
-        reply(res, 200, { kind: "project", project: select(path, epoch) });
+        const selectedProject = select(path, epoch);
+        gatewayStream.notifyDirty(["project"], selectedProject.id);
+        reply(res, 200, { kind: "project", project: selectedProject });
         return;
       }
       const preparationPurpose =
@@ -1814,8 +1844,30 @@ export async function createGateway(
         assertRequestTarget(raw);
         if (boundary.headers.has("x-cadence-local"))
           throw new ContractError("forbidden");
-        const caller = auth.authenticate(boundary, randomUUID(), false, true),
-          t = target(raw);
+        const caller = auth.authenticate(boundary, randomUUID(), false, true);
+        if (raw === GATEWAY_WS_PATH && req.method === "GET") {
+          if (gatewayStream.isFull()) {
+            socket.end(
+              "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            );
+            return;
+          }
+          auth.current(caller);
+          assert();
+          if (socket.destroyed || socket.writableEnded || !socket.readable) {
+            socket.destroy();
+            return;
+          }
+          wss.handleUpgrade(req, socket, head, (client) => {
+            if (socket.destroyed || socket.writableEnded || !socket.readable) {
+              client.terminate();
+              return;
+            }
+            gatewayStream.attach(client, caller);
+          });
+          return;
+        }
+        const t = target(raw);
         if (req.method !== "GET" || !t) throw new ContractError("invalid");
         const url = new URL(t.tail, endpoint),
           attachment = decodeId(url.searchParams.get("attachment"));

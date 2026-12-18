@@ -9,6 +9,7 @@ import {
   decodeProjectAssociation,
   PROJECT_ASSOCIATION_HEADER,
 } from "../../../src/service/contracts/workbench.ts";
+import type { GatewayStreamClient } from "./gateway-stream";
 import {
   observationRead,
   observationRetryMs,
@@ -16,6 +17,8 @@ import {
 } from "./observation-read";
 import type { ObservationAccess } from "./observer";
 import { onPageVisible, pageHidden } from "./visibility";
+
+const STREAM_OBSERVATION_FALLBACK_MS = 30000;
 
 interface ProjectRead {
   value: ProjectObservation;
@@ -49,10 +52,12 @@ export function useProjectObservation(
   id: string | undefined,
   selectedEpoch: string | null | undefined,
   access: ObservationAccess,
+  stream?: GatewayStreamClient,
 ) {
   const [revision, setRevision] = useState(0);
   const nextRevision = useRef(0);
   const serial = useRef(0);
+  const nudgeRef = useRef<() => void>(undefined);
   const [state, setState] = useState<{
     id?: string;
     value?: ProjectObservation;
@@ -69,13 +74,17 @@ export function useProjectObservation(
     const current = () => !abort.signal.aborted && serial.current === version;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let paused = false;
+    let inFlight = false;
+    let queued = false;
     const stop = () => {
       abort.abort();
       paused = false;
+      queued = false;
       clearTimeout(timer);
     };
     const unsubscribe = access.subscribe(stop);
     const finish = (read?: ProjectRead, error?: string) => {
+      inFlight = false;
       if (!current()) return;
       if (error && refusedAccess(error)) {
         access.refuse("project", error);
@@ -106,11 +115,28 @@ export function useProjectObservation(
           ...result,
         };
       });
+      if (queued) {
+        queued = false;
+        if (pageHidden()) paused = true;
+        else void load();
+        return;
+      }
+      const delay =
+        !error && read?.value.status !== "unavailable" && stream?.connected
+          ? STREAM_OBSERVATION_FALLBACK_MS
+          : observationRetryMs;
       if (pageHidden()) paused = true;
-      else timer = setTimeout(() => void load(), observationRetryMs);
+      else timer = setTimeout(() => void load(), delay);
     };
     const load = async () => {
       if (!current()) return;
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      clearTimeout(timer);
+      timer = undefined;
       try {
         finish(
           await observationRead(
@@ -131,6 +157,30 @@ export function useProjectObservation(
         );
       }
     };
+    const triggerNudge = () => {
+      if (!current()) return;
+      if (pageHidden()) {
+        paused = true;
+        return;
+      }
+      paused = false;
+      void load();
+    };
+    nudgeRef.current = triggerNudge;
+    const stopWatch = stream?.watch(id);
+    const stopDirty = stream?.onDirty((event) => {
+      if (
+        event.topics.includes("project") &&
+        (!event.projectId || event.projectId === id)
+      )
+        triggerNudge();
+    });
+    let wasConnected = !!stream?.connected;
+    const stopStatus = stream?.onStatusChange((connected) => {
+      const dropped = wasConnected && !connected;
+      wasConnected = connected;
+      if (dropped) triggerNudge();
+    });
     const unsubscribeVisible = onPageVisible(() => {
       if (!paused || !current()) return;
       paused = false;
@@ -138,11 +188,21 @@ export function useProjectObservation(
     });
     void load();
     return () => {
+      nudgeRef.current = undefined;
+      stopStatus?.();
+      stopDirty?.();
+      stopWatch?.();
       unsubscribeVisible();
       unsubscribe();
       stop();
     };
-  }, [id, revision, selectedEpoch, access]);
+  }, [id, revision, selectedEpoch, access, stream]);
+  // Quiet event-driven refresh: never increments `revision`, so `fresh` and
+  // `actionsReady` stay intact while the updated authoritative HTTP read lands.
+  const nudge = useCallback(() => {
+    if (access.signal.aborted) return;
+    nudgeRef.current?.();
+  }, [access]);
   const refresh = useCallback(() => {
     if (access.signal.aborted) return nextRevision.current;
     ++serial.current;
@@ -185,6 +245,7 @@ export function useProjectObservation(
     association: fresh ? (selected.association ?? "unknown") : "unknown",
     readiness: projectReadiness(selected.value, selected.error, fresh),
     refresh,
+    nudge,
     prepared,
   };
 }

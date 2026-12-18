@@ -1304,3 +1304,85 @@ it("switching the right inspector's tabs keeps the open preview and reads nothin
     vi.unstubAllGlobals();
   }
 });
+
+it("entering edit mode without typing stays clean across quiet disk updates and preserves user edits once dirty", async () => {
+  const root = headlessRoot();
+  const onDirtyChange = vi.fn();
+  const onSave = vi.fn(async () => {});
+  let tree!: ReactNode;
+  function Probe({
+    text,
+    diskChanged = false,
+  }: {
+    text: string;
+    diskChanged?: boolean;
+  }) {
+    tree = FilePreview({
+      cwd: "/project",
+      path: "a.ts",
+      file: {
+        kind: "text",
+        path: "a.ts",
+        absPath: "/project/a.ts",
+        name: "a.ts",
+        text,
+        size: text.length,
+        limited: false,
+        editable: true,
+      },
+      loading: false,
+      error: null,
+      diskChanged,
+      onDirtyChange,
+      onSave,
+      onClose: () => {},
+    });
+    return null;
+  }
+  const draw = (text: string, diskChanged = false) =>
+    act(async () =>
+      root.render(<Probe text={text} diskChanged={diskChanged} />),
+    );
+  const findButton = (label: string) =>
+    elementsWhere<{
+      "aria-label"?: string;
+      disabled?: boolean;
+      onClick?: () => void;
+    }>(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === label,
+    )[0];
+  const findTextarea = () =>
+    elementsWhere<{
+      value?: string;
+      onChange?: (event: { target: { value: string } }) => void;
+    }>(tree, (el) => el.type === "textarea")[0];
+
+  try {
+    await draw("v1");
+    await act(async () => findButton("Edit file").props.onClick?.());
+    expect(findTextarea().props.value).toBe("v1");
+    expect(findButton("Save file").props.disabled).toBe(true);
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+
+    // Background disk sync updates originalText while user has not typed:
+    // editor follows "v2" immediately and never turns stale "v1" dirty.
+    await draw("v2");
+    expect(findTextarea().props.value).toBe("v2");
+    expect(findButton("Save file").props.disabled).toBe(true);
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+
+    // Once the user actually edits, dirty turns true and subsequent disk
+    // updates preserve the draft and show the disk-changed notice.
+    await act(async () =>
+      findTextarea().props.onChange?.({ target: { value: "v2-edited" } }),
+    );
+    expect(onDirtyChange).toHaveBeenCalledWith(true);
+    expect(findButton("Save file").props.disabled).toBe(false);
+    await draw("v3", true);
+    expect(findTextarea().props.value).toBe("v2-edited");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

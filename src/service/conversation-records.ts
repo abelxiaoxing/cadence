@@ -41,6 +41,7 @@ import {
   WAITING_INPUTS,
   type WorkbenchResult,
 } from "./contracts/workbench.ts";
+import type { SearchableSession } from "./conversation-search.ts";
 import { textReference } from "./conversation-text.ts";
 import type {
   Accepted,
@@ -873,6 +874,43 @@ export class ConversationRecords {
           ? { id: last.summary.id, updatedAt: Math.trunc(last.mtimeMs) }
           : null,
     };
+  }
+  /** Sessions eligible for `conversation-search`:
+   * - Single-conversation mode enforces `assertSupported(conversationId)` (rejecting
+   *   retired conversations while still permitting search inside an open archived
+   *   conversation) and returns only that session.
+   * - Cross-conversation mode excludes both retired and archived sessions,
+   *   matching `list()`'s visible history contract. */
+  searchableSessions(conversationId?: string): SearchableSession[] {
+    this.o.assertCurrent();
+    if (conversationId) {
+      this.assertSupported(conversationId);
+      const item = this.sessions.find(conversationId);
+      return item
+        ? [
+            {
+              id: item.summary.id,
+              title: summaryTitle(item.summary),
+              updatedAt: Math.max(0, Math.trunc(item.mtimeMs)),
+              path: item.path,
+            },
+          ]
+        : [];
+    }
+    const hidden = this.archivedSessions();
+    return this.sessions
+      .list()
+      .filter(
+        (row) =>
+          !hidden.has(row.summary.id) &&
+          !retiredConversation(this.o.coordination, row.summary.id),
+      )
+      .map((item) => ({
+        id: item.summary.id,
+        title: summaryTitle(item.summary),
+        updatedAt: Math.max(0, Math.trunc(item.mtimeMs)),
+        path: item.path,
+      }));
   }
   activeConversations(): WorkbenchResult & { kind: "conversation-active" } {
     this.o.assertCurrent();

@@ -54,6 +54,7 @@ export function useConversationHistory(
   enabled: boolean,
   archived = false,
   stream?: WorkbenchStreamClient,
+  initialEntries?: ChatSummary[],
 ) {
   const interval = archived
     ? 0
@@ -217,7 +218,7 @@ export function useConversationHistory(
     setWalk(until ? { index: 0, until } : null);
   }, []);
   const entries = useMemo(() => {
-    if (!head) return undefined;
+    if (!head) return !first.error ? initialEntries : undefined;
     // Pages overlap where a read lands mid-walk; each session shows once, at
     // its newest position.
     const seen = new Set<string>();
@@ -231,9 +232,9 @@ export function useConversationHistory(
       rows.push(chat);
     }
     return rows;
-  }, [head, older]);
+  }, [head, older, first.error, initialEntries]);
   const error = first.error ?? olderError;
-  const loading = enabled && !head && !first.error;
+  const loading = enabled && !head && !first.error && !initialEntries;
   const loadingMore = walk !== null;
   const hasMore = !!(older.at(-1)?.page ?? head)?.next;
   return useMemo(

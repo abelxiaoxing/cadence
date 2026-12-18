@@ -37,6 +37,15 @@ export interface CachedConversationEntry {
 
 export const CONVERSATION_CACHE_MAX_ENTRIES = 8;
 export const CONVERSATION_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+export const WORKBENCH_CACHE_MAX_ENTRIES = 16;
+export const WORKBENCH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+
+export interface ProjectDisplaySnapshot {
+  /** True once this project's `workspaceId` (possibly `null`) was observed in the current entry epoch. */
+  observedWorkspace: boolean;
+  workspaceId: string | null;
+  chatsHead?: ChatSummary[];
+}
 
 export function toCachedTurns(
   turns: readonly {
@@ -81,6 +90,10 @@ export class ConversationViewCache {
     private readonly maxEntries = CONVERSATION_CACHE_MAX_ENTRIES,
     private readonly maxBytes = CONVERSATION_CACHE_MAX_BYTES,
   ) {}
+
+  has(id: string, leaf: string | null): boolean {
+    return this.entries.has(cacheKey(id, leaf));
+  }
 
   get(id: string, leaf: string | null): CachedConversationEntry | undefined {
     const key = cacheKey(id, leaf);
@@ -145,5 +158,81 @@ export class ConversationViewCache {
 
   get size(): number {
     return this.entries.size;
+  }
+}
+
+/** Multi-project readonly display LRU cache owned by Workbench.
+ * Shares one bounded entry/byte pool across projects while exposing isolated
+ * per-project `ConversationViewCache`-compatible views, plus lightweight
+ * per-project sidebar head and workspaceId hints. Cleared synchronously on
+ * entry epoch change or any 401/403 access refusal. */
+export class WorkbenchViewCache {
+  private readonly store: ConversationViewCache;
+  private readonly projects = new Map<string, ProjectDisplaySnapshot>();
+  private readonly views = new Map<string, ConversationViewCache>();
+
+  constructor(
+    maxEntries = WORKBENCH_CACHE_MAX_ENTRIES,
+    maxBytes = WORKBENCH_CACHE_MAX_BYTES,
+  ) {
+    this.store = new ConversationViewCache(maxEntries, maxBytes);
+  }
+
+  scoped(projectId: string): ConversationViewCache {
+    const existing = this.views.get(projectId);
+    if (existing) return existing;
+    const prefix = `${projectId}\0`;
+    const store = this.store;
+    const view: ConversationViewCache = {
+      has: (id, leaf) => store.has(`${prefix}${id}`, leaf),
+      get: (id, leaf) => store.get(`${prefix}${id}`, leaf),
+      put: (id, leaf, input) => store.put(`${prefix}${id}`, leaf, input),
+      updateScroll: (id, leaf, scrollTop, stick, measuredHeights) =>
+        store.updateScroll(
+          `${prefix}${id}`,
+          leaf,
+          scrollTop,
+          stick,
+          measuredHeights,
+        ),
+      clear: () => this.clear(),
+      get size() {
+        return store.size;
+      },
+    } as ConversationViewCache;
+    this.views.set(projectId, view);
+    return view;
+  }
+
+  getProject(projectId: string): ProjectDisplaySnapshot | undefined {
+    return this.projects.get(projectId);
+  }
+
+  setProjectWorkspace(projectId: string, workspaceId: string | null): void {
+    const prev = this.projects.get(projectId);
+    if (prev?.observedWorkspace && prev.workspaceId === workspaceId) return;
+    this.projects.set(projectId, {
+      ...prev,
+      observedWorkspace: true,
+      workspaceId,
+    });
+  }
+
+  setProjectChats(projectId: string, chatsHead: ChatSummary[]): void {
+    const prev = this.projects.get(projectId);
+    this.projects.set(projectId, {
+      observedWorkspace: prev?.observedWorkspace ?? false,
+      workspaceId: prev?.workspaceId ?? null,
+      chatsHead,
+    });
+  }
+
+  clear(): void {
+    this.store.clear();
+    this.projects.clear();
+  }
+
+  get size(): number {
+    return this.store.size;
   }
 }

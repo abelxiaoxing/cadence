@@ -10,12 +10,17 @@ import { publicError, type Reply } from "../../src/service-contract.ts";
 import {
   ConversationViewCache,
   toCachedTurns,
+  WorkbenchViewCache,
 } from "../../web/src/client/conversation-cache";
 import {
   ConversationReader,
   LIVE_MS,
   STREAM_RECONCILE_MS,
 } from "../../web/src/client/conversation-reader";
+import {
+  attachRunStream,
+  watchRun,
+} from "../../web/src/client/workflow-observation";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -368,5 +373,113 @@ describe("ConversationReader live stream acceleration", () => {
     await flush();
     expect(headCalls).toBe(4);
     reader.close();
+  });
+
+  it("WorkbenchViewCache isolates project scopes, retains workspaceId hints, and clears synchronously", () => {
+    const wb = new WorkbenchViewCache();
+    const scopeA = wb.scoped("proj-a");
+    const scopeB = wb.scoped("proj-b");
+    const entry = {
+      summary: summary("c1"),
+      leaf: null,
+      pinned: false,
+      branches: 1,
+      runs: [],
+      count: 1,
+      first: 0,
+      turns: [],
+      scrollTop: 120,
+      stick: false,
+      measuredHeights: new Map(),
+    };
+    scopeA.put("c1", null, entry);
+    wb.setProjectWorkspace("proj-a", "ws-a");
+    wb.setProjectChats("proj-a", [summary("c1")]);
+
+    expect(scopeA.has("c1", null)).toBe(true);
+    expect(scopeB.has("c1", null)).toBe(false);
+    expect(wb.getProject("proj-a")?.observedWorkspace).toBe(true);
+    expect(wb.getProject("proj-a")?.workspaceId).toBe("ws-a");
+    expect(wb.getProject("proj-a")?.chatsHead).toHaveLength(1);
+
+    // Clearing any scoped view clears the entire multi-project pool synchronously.
+    scopeB.clear();
+    expect(scopeA.has("c1", null)).toBe(false);
+    expect(wb.getProject("proj-a")).toBeUndefined();
+    expect(wb.size).toBe(0);
+  });
+
+  it("RunScope backs off to 30s when stream is connected and refreshes immediately on matching workflow-active dirty", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const reader = {
+      async workbenchRead() {
+        reads++;
+        return {
+          kind: "ok" as const,
+          value: {
+            kind: "workflow" as const,
+            commandId: null,
+            response: {
+              type: "run" as const,
+              run: {
+                id: "run-1",
+                epoch: "ep-1",
+                goal: "Ship feature",
+                phase: "implementation",
+                status: "running",
+                steps: [],
+                notice: "",
+              } as never,
+            },
+          },
+        };
+      },
+    };
+    const listeners = new Set<(event: never) => void>();
+    const stream = {
+      connected: true,
+      sessionWatchActive: true,
+      onEvent(fn: (event: never) => void) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      watch: () => () => {},
+    };
+    attachRunStream(reader, stream);
+    const sub = watchRun(reader, "run-1", () => {});
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    await flush();
+    expect(reads).toBe(1);
+
+    // 1s live polling is backed off while stream is connected.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).toBe(1);
+
+    // Unrelated runId does not wake run-1.
+    for (const fn of listeners)
+      fn({
+        kind: "workbench-dirty",
+        epoch: "ep-1",
+        topics: ["workflow-active"],
+        runId: "run-other",
+      } as never);
+    await flush();
+    expect(reads).toBe(1);
+
+    // Matching runId wakes run-1 immediately.
+    for (const fn of listeners)
+      fn({
+        kind: "workbench-dirty",
+        epoch: "ep-1",
+        topics: ["workflow-active"],
+        runId: "run-1",
+      } as never);
+    await flush();
+    expect(reads).toBe(2);
+
+    sub.release();
   });
 });

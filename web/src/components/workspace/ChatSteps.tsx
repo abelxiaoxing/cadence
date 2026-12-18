@@ -2,7 +2,7 @@
  * HalfRingSpinner and Message. MIT (c) 2026 xing-shuyin. A card keeps its
  * recorded arguments and output, read only once opened; its glyph says what was
  * recorded for that call, never whether the work succeeded. */
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { IconType } from "react-icons";
 import {
   FiBookOpen,
@@ -12,6 +12,7 @@ import {
   FiCpu,
   FiEdit2,
   FiEdit3,
+  FiExternalLink,
   FiFileText,
   FiFolder,
   FiMinus,
@@ -29,12 +30,17 @@ import {
   unsettled,
 } from "../../client/conversation-reader";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
+import { hasAnsiEscape, parseAnsiSegments } from "../../rich/ansi";
 import { parseFileMutationArgs } from "../../rich/file-diff";
 import { CopyButton } from "../rich/CopyButton";
 import { Markdown } from "../rich/Markdown";
 import { CollapsibleHead } from "../transcript/CollapsibleHead";
 import { ChatImages } from "./ChatImages";
 import { FileChangeCard } from "./FileChangeCard";
+import {
+  resolvePreviewTarget,
+  useFilePreviewLink,
+} from "./file-preview-context";
 import { stepActive, useStepDetail } from "./turn-source";
 import "./trace-row.css";
 
@@ -194,18 +200,28 @@ function readableArgs(args: string): string {
   }
 }
 
+const PREVIEWABLE_FILE_TOOLS = new Set(["read", "edit", "write"]);
+
 export function ToolStep({
   turn,
   index,
   step,
+  forceOpen = false,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
+  forceOpen?: boolean;
 }) {
   const { t } = useT();
+  const previewLink = useFilePreviewLink();
   // Arguments and output are read only once the card is opened.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(forceOpen);
+  const [wrapOutput, setWrapOutput] = useState(false);
+  const [tallOutput, setTallOutput] = useState(false);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
   const detail = useStepDetail(turn, index, step, open);
   const [Icon, tone, label] = toolLook(step.name);
   const state = toolState(turn, index);
@@ -217,6 +233,11 @@ export function ToolStep({
     () => (args ? parseFileMutationArgs(step.name, args) : null),
     [step.name, args],
   );
+  const turnCwd = turn.header.execution?.cwd;
+  const previewPath =
+    previewLink && step.target && PREVIEWABLE_FILE_TOOLS.has(step.name)
+      ? resolvePreviewTarget(step.target, previewLink.baseCwd, turnCwd)
+      : null;
   const argumentText = args && !change ? (command ?? readableArgs(args)) : "";
   return (
     <div className={`toolcall ${state}${open ? " open" : ""}`}>
@@ -255,12 +276,31 @@ export function ToolStep({
           </>
         }
         after={
-          step.target && (
-            <CopyButton
-              text={step.target}
-              label={t("Copy tool summary")}
-              className="chead-copy"
-            />
+          (previewPath || step.target) && (
+            <>
+              {previewPath && previewLink && (
+                <button
+                  type="button"
+                  className="chead-copy toolcall-open-file"
+                  aria-label={t("Open current file: {path}", {
+                    path: step.target,
+                  })}
+                  title={t(
+                    "Open current file on disk (not a historical snapshot)",
+                  )}
+                  onClick={() => previewLink.open(step.target, turnCwd)}
+                >
+                  <FiExternalLink aria-hidden="true" />
+                </button>
+              )}
+              {step.target && (
+                <CopyButton
+                  text={step.target}
+                  label={t("Copy tool summary")}
+                  className="chead-copy"
+                />
+              )}
+            </>
           )
         }
       >
@@ -281,7 +321,11 @@ export function ToolStep({
               {detail.value.args && (
                 <div className="toolcall-args">
                   {change ? (
-                    <FileChangeCard data={change} failed={state === "err"} />
+                    <FileChangeCard
+                      data={change}
+                      failed={state === "err"}
+                      turnCwd={turnCwd}
+                    />
                   ) : (
                     <>
                       <div className="toolcall-output-label">
@@ -310,14 +354,56 @@ export function ToolStep({
               {detail.value.text && (
                 <div className="toolcall-output">
                   <div className="toolcall-output-label">
-                    {t(state === "err" ? "Error output" : "Output")} · {status}
-                    <CopyButton
-                      text={detail.value.text}
-                      label={t("Copy output")}
-                      className="output-copy"
-                    />
+                    <span>
+                      {t(state === "err" ? "Error output" : "Output")} ·{" "}
+                      {status}
+                    </span>
+                    <span className="toolcall-output-actions">
+                      <button
+                        type="button"
+                        className="ghost toolcall-output-btn"
+                        aria-pressed={wrapOutput}
+                        onClick={() => setWrapOutput((v) => !v)}
+                      >
+                        {t(wrapOutput ? "No wrap" : "Wrap")}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost toolcall-output-btn"
+                        aria-expanded={tallOutput}
+                        onClick={() => setTallOutput((v) => !v)}
+                      >
+                        {t(tallOutput ? "Compact height" : "Full height")}
+                      </button>
+                      <CopyButton
+                        text={detail.value.text}
+                        label={t("Copy output")}
+                        className="output-copy"
+                      />
+                    </span>
                   </div>
-                  <pre>{detail.value.text}</pre>
+                  <pre
+                    className={
+                      `${wrapOutput ? "is-wrapped" : ""}${tallOutput ? " is-expanded" : ""}`.trim() ||
+                      undefined
+                    }
+                  >
+                    {hasAnsiEscape(detail.value.text)
+                      ? parseAnsiSegments(detail.value.text).map((seg, i) =>
+                          seg.className ? (
+                            <span
+                              // biome-ignore lint/suspicious/noArrayIndexKey: parsed immutable ANSI segments
+                              key={i}
+                              className={seg.className}
+                            >
+                              {seg.text}
+                            </span>
+                          ) : (
+                            seg.text
+                          ),
+                        )
+                      : detail.value.text}
+                  </pre>
                 </div>
               )}
             </>
@@ -342,13 +428,18 @@ export function ThinkingStep({
   turn,
   index,
   step,
+  forceOpen = false,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
+  forceOpen?: boolean;
 }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(forceOpen);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
   const detail = useStepDetail(turn, index, step, open && step.parts > 0);
   const recording = stepActive(step) && unsettled(turn.header.status);
   const row = `thinking${recording ? " run" : ""}`;

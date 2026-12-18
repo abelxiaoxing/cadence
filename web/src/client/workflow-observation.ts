@@ -1,6 +1,7 @@
 import type { WorkflowRun } from "../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../types";
 import { refusedAccess } from "./observation-read";
+import type { WorkbenchStreamClient } from "./observer";
 import { onPageVisible, pageHidden } from "./visibility";
 
 export type RunReader = Pick<ServiceClient, "workbenchRead">;
@@ -12,8 +13,14 @@ type Entry = {
   controller?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   paused: boolean;
+  queued: boolean;
 };
 const scopes = new WeakMap<RunReader, RunScope>();
+const streams = new WeakMap<RunReader, WorkbenchStreamClient>();
+
+const RUN_LIVE_POLL_MS = 1000;
+const RUN_STREAM_FALLBACK_MS = 30000;
+const RUN_ERROR_POLL_MS = 10000;
 
 // Wire values are JSON trees. Do not retain a second serialized copy of the
 // entire history, or use a text length, page position or revision as equality.
@@ -58,11 +65,56 @@ class RunScope {
   private queue = new Set<Entry>();
   private active = 0;
   private denied = false;
+  private stream?: WorkbenchStreamClient;
+  private stopStream?: () => void;
+  private wasConnected = false;
   private visible = onPageVisible(() => {
     for (const entry of this.entries.values())
       if (entry.paused) this.schedule(entry);
   });
-  constructor(private reader: RunReader) {}
+  constructor(
+    private reader: RunReader,
+    stream?: WorkbenchStreamClient,
+  ) {
+    this.setStream(stream);
+  }
+  setStream(stream?: WorkbenchStreamClient) {
+    const prevConnected = this.wasConnected;
+    const nextConnected = !!stream?.connected;
+    this.wasConnected = nextConnected;
+    if (this.stream !== stream) {
+      this.stopStream?.();
+      this.stopStream = undefined;
+      this.stream = stream;
+      if (stream) {
+        this.stopStream = stream.onEvent((event) => {
+          if (
+            event.kind !== "workbench-dirty" ||
+            !event.topics.includes("workflow-active")
+          )
+            return;
+          for (const entry of this.entries.values()) {
+            if (!event.runId || event.runId === entry.id) {
+              if (entry.controller) entry.queued = true;
+              else this.schedule(entry);
+            }
+          }
+        });
+      }
+    }
+    // When WS drops, wake live entries instead of waiting out a 30s timer.
+    if (prevConnected && !nextConnected && !this.denied) {
+      for (const entry of this.entries.values()) {
+        const status = entry.value?.run?.status;
+        if (
+          (status === "running" || status === "queued") &&
+          !entry.controller
+        ) {
+          this.schedule(entry);
+        }
+      }
+    }
+  }
   private schedule(entry: Entry) {
     if (this.denied || entry.controller || !entry.listeners.size) return;
     clearTimeout(entry.timer);
@@ -95,6 +147,7 @@ class RunScope {
   }
   private retire(entry: Entry) {
     this.queue.delete(entry);
+    entry.queued = false;
     entry.controller?.abort();
     clearTimeout(entry.timer);
   }
@@ -134,17 +187,24 @@ class RunScope {
     if (!entry.listeners.size) return;
     const live = (value?: WorkflowRun) =>
       value?.status === "running" || value?.status === "queued";
-    if (live(previous) && next && !live(next)) this.schedule(entry);
-    else if (error || live(run))
-      entry.timer = setTimeout(
-        () => this.schedule(entry),
-        error ? 10000 : 1000,
-      );
+    if (entry.queued) {
+      entry.queued = false;
+      this.schedule(entry);
+    } else if (live(previous) && next && !live(next)) {
+      this.schedule(entry);
+    } else if (error || live(run)) {
+      const delay = error
+        ? RUN_ERROR_POLL_MS
+        : this.stream?.connected
+          ? RUN_STREAM_FALLBACK_MS
+          : RUN_LIVE_POLL_MS;
+      entry.timer = setTimeout(() => this.schedule(entry), delay);
+    }
   }
   subscribe(id: string, changed: () => void) {
     let entry = this.entries.get(id);
     if (!entry) {
-      entry = { id, listeners: new Set(), paused: false };
+      entry = { id, listeners: new Set(), paused: false, queued: false };
       this.entries.set(id, entry);
     }
     entry.listeners.add(changed);
@@ -159,6 +219,8 @@ class RunScope {
           this.entries.delete(id);
         }
         if (!this.entries.size) {
+          this.stopStream?.();
+          this.stopStream = undefined;
           this.visible();
           scopes.delete(this.reader);
         }
@@ -166,11 +228,23 @@ class RunScope {
     };
   }
 }
+/** Bind (or update) the workbench WS stream accelerating live runs for this
+ * scoped reader without changing `useWorkbench` call sites. */
+export function attachRunStream(
+  reader: RunReader,
+  stream?: WorkbenchStreamClient,
+) {
+  if (stream) streams.set(reader, stream);
+  else streams.delete(reader);
+  scopes.get(reader)?.setStream(stream);
+}
 export function watchRun(reader: RunReader, id: string, changed: () => void) {
   let scope = scopes.get(reader);
   if (!scope) {
-    scope = new RunScope(reader);
+    scope = new RunScope(reader, streams.get(reader));
     scopes.set(reader, scope);
+  } else {
+    scope.setStream(streams.get(reader));
   }
   return scope.subscribe(id, changed);
 }

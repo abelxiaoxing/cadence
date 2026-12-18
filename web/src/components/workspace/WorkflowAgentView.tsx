@@ -1,11 +1,13 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FiArrowDown, FiCpu } from "react-icons/fi";
 import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import type { WorkbenchStreamClient } from "../../client/observer";
 import { useWorkbench } from "../../client/use-workbench";
 import { useT } from "../../i18n/locale";
 import {
   followResize,
+  useActiveScrollRelease,
   useFollowResize,
 } from "../../transcript/use-lazy-window";
 import { Markdown } from "../rich/Markdown";
@@ -21,6 +23,7 @@ interface AgentViewProps {
   client: ServiceClient;
   reader?: import("../../client/workflow-observation").RunReader;
   viewer?: import("./chat/types").ViewerTicket;
+  workbenchStream?: WorkbenchStreamClient;
   hidden?: boolean;
   mobile?: boolean;
   canCancelWorkflow?: CanCancelWorkflow;
@@ -54,6 +57,7 @@ function AgentView({
   client,
   reader = client,
   viewer,
+  workbenchStream,
   hidden,
   mobile,
   agent,
@@ -63,6 +67,7 @@ function AgentView({
   canCancelWorkflow,
 }: AgentViewProps) {
   const { t, tx } = useT();
+  const streamConnected = !!workbenchStream?.connected;
 
   const page = useWorkbench(
     reader,
@@ -81,12 +86,13 @@ function AgentView({
   );
   const live =
     !!run && LIVE.includes(run.status) && !!step && LIVE.includes(step.status);
+  const liveInterval = streamConnected ? 30000 : 1000;
   const transcript = useWorkbench(
     reader,
     agent.stepId && (!run || step?.childRunId || archived)
       ? { kind: "workflow-transcript", id: agent.runId, stepId: agent.stepId }
       : null,
-    live || !run ? 1000 : 0,
+    live || !run ? liveInterval : 0,
   );
   const recorded =
     transcript.value?.kind === "workflow-transcript"
@@ -128,8 +134,33 @@ function AgentView({
       ? { kind: "workflow-detail", id: agent.runId, stepId: agent.stepId }
       : null,
     // Changing to zero performs one final read, including failure/cancellation.
-    detail && live ? 1000 : 0,
+    detail && live ? liveInterval : 0,
   );
+  const transcriptNudge = transcript.nudge;
+  const resultNudge = result.nudge;
+  useEffect(() => {
+    if (!workbenchStream || !agent.stepId) return;
+    return workbenchStream.onEvent((event) => {
+      if (event.kind !== "workbench-dirty") return;
+      const matchesRun = !event.runId || event.runId === agent.runId;
+      const matchesStep = !event.stepId || event.stepId === agent.stepId;
+      if (!matchesRun || !matchesStep) return;
+      if (
+        event.topics.includes("workflow-transcript") ||
+        event.topics.includes("workflow-active")
+      ) {
+        transcriptNudge();
+        if (detail) resultNudge();
+      }
+    });
+  }, [
+    workbenchStream,
+    agent.runId,
+    agent.stepId,
+    detail,
+    transcriptNudge,
+    resultNudge,
+  ]);
   const scroll = useRef<HTMLDivElement>(null),
     stick = useRef(false);
   const body = useRef<HTMLDivElement>(null);
@@ -141,6 +172,7 @@ function AgentView({
       scroll.current.scrollTop = lastTop.current;
   }, [hidden, agent.stepId]);
   useLayoutEffect(() => {
+    if (hidden) return;
     if (!started.current && (!agent.stepId || run)) {
       started.current = true;
       stick.current = !!agent.stepId && live;
@@ -151,9 +183,14 @@ function AgentView({
       lastTop.current = scroll.current?.scrollTop ?? 0;
     }
     if (run && !live) stick.current = false;
-  }, [agent.stepId, run, live]);
+  }, [hidden, agent.stepId, run, live]);
   // A fresh retained read can replace same-size text; it is not a resize.
-  useFollowResize(scroll, body, stick);
+  useFollowResize(scroll, body, stick, !!hidden);
+  useActiveScrollRelease(scroll, !!hidden, () => {
+    if (!stick.current) return;
+    stick.current = false;
+    setAway(true);
+  });
   return (
     <section
       hidden={hidden}
@@ -189,16 +226,24 @@ function AgentView({
         onScroll={(event) => {
           if (hidden) return;
           const el = event.currentTarget;
-          // A queued event for a follow write may arrive after more growth.
-          // Only travel back up through the boundary pauses following. Once
-          // paused, layout/scroll events cannot opt the reader back in.
-          if (
-            stick.current &&
-            el.scrollTop < lastTop.current &&
-            el.scrollHeight - el.scrollTop - el.clientHeight >= 80
+          if (el.clientHeight === 0) return;
+          const atBottom =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          // Only upward movement (or wheel/touch release) leaves follow mode;
+          // only explicit downward scrolling back into the bottom zone re-engages.
+          if (stick.current) {
+            if (el.scrollTop < lastTop.current && !atBottom) {
+              stick.current = false;
+              setAway(true);
+            }
+          } else if (
+            live &&
+            !current &&
+            el.scrollTop > lastTop.current &&
+            atBottom
           ) {
-            stick.current = false;
-            setAway(true);
+            stick.current = true;
+            setAway(false);
           }
           lastTop.current = el.scrollTop;
         }}

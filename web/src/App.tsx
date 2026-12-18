@@ -1,12 +1,24 @@
 /* Adapted from pi-web-ui App.tsx/LeftPanel/RightPanel three-pane composition,
  * responsive drawers and action-dialog families. MIT (c) 2026 xing-shuyin.
  * Cadence uses only its existing portable service client. No browser executor. */
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { FiBell, FiBellOff } from "react-icons/fi";
 import type {
   ExecutionPreparation,
   ProjectEntry,
 } from "../../src/service/contracts/gateway.ts";
 import type { ConversationLocation } from "../../src/service/contracts/models.ts";
+import type {
+  ChatSearchHit,
+  ChatSummary,
+} from "../../src/service/contracts/workbench.ts";
 import { AppHistoryContent } from "./app/AppHistoryContent";
 import { AppInspectorTabs, MemoAppInspector } from "./app/AppInspector";
 import { MemoAppSidebar } from "./app/AppSidebar";
@@ -17,17 +29,32 @@ import { useAppNavigation } from "./app/use-app-navigation";
 import { useAppRosters } from "./app/use-app-rosters";
 import { useFilePreview } from "./app/use-file-preview";
 import type { BrowserClient } from "./client/browser";
-import { ConversationViewCache } from "./client/conversation-cache";
+import {
+  ConversationViewCache,
+  type ProjectDisplaySnapshot,
+} from "./client/conversation-cache";
 import type { PreparationProgress } from "./client/conversation-send";
 import type { FolderDraft } from "./client/folder-draft";
+import type { GatewayStreamClient } from "./client/gateway-stream";
 import type { PreviewModels } from "./client/model-preview";
 import type { ObservationAccess } from "./client/observer";
+import { lastSegment } from "./client/user-files";
 import { ReceiptPanel } from "./components/actions/ReceiptPanel";
 import { ExportDialog } from "./components/history/ExportDialog";
 import { GlobalSearchModal } from "./components/history/GlobalSearchModal";
 import { SearchBar } from "./components/history/SearchBar";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { ChatWorkspace } from "./components/workspace/ChatWorkspace";
+import {
+  CommandPalette,
+  type PaletteAction,
+  type PaletteTab,
+} from "./components/workspace/CommandPalette";
+import type { PendingSearchJump } from "./components/workspace/chat/types";
+import {
+  registerFilePreviewLink,
+  resolvePreviewTarget,
+} from "./components/workspace/file-preview-context";
 import { FilePreviewLayer } from "./components/workspace/files/FilePreviewLayer";
 import { ProjectPicker } from "./components/workspace/ProjectPicker";
 import { WorkflowAgentView } from "./components/workspace/WorkflowAgentView";
@@ -37,12 +64,18 @@ import { historyUrl } from "./history/history-url";
 import { useT } from "./i18n/locale";
 import { AppShell } from "./layout/AppShell";
 import { SectionBoundary } from "./layout/SectionBoundary";
+import { chooseTheme, currentTheme, nextTheme } from "./layout/theme";
 
 export function App({
   api: provided,
   onOpenProject,
   entryObservation,
   projectAccess,
+  gatewayStream,
+  projectCache,
+  projectSnapshot,
+  onProjectWorkspace,
+  onProjectChats,
   homeFolder,
   entryCsrf,
   projectEntries,
@@ -59,6 +92,11 @@ export function App({
 }: {
   api?: BrowserClient;
   projectAccess?: ObservationAccess;
+  gatewayStream?: GatewayStreamClient;
+  projectCache?: ConversationViewCache;
+  projectSnapshot?: ProjectDisplaySnapshot;
+  onProjectWorkspace?(projectId: string, workspaceId: string | null): void;
+  onProjectChats?(projectId: string, entries: ChatSummary[]): void;
   entryObservation?: { pending: boolean; error?: string; refresh(): void };
   previewModels?: PreviewModels;
   initialDraft?: FolderDraft & { conversationId: string };
@@ -82,13 +120,31 @@ export function App({
   /** The workbench's service restart and upgrade; absent on a direct owner. */
   onOpenService?(): void;
 }) {
-  const { t } = useT();
+  const { t, locale, setLocale } = useT();
+  const [palette, setPalette] = useState<{ open: boolean; tab: PaletteTab }>({
+    open: false,
+    tab: "all",
+  });
+  const [chatSearchRequest, setChatSearchRequest] = useState(0);
+  const [chatExportRequest, setChatExportRequest] = useState(0);
+  const [notifyEnabled, setNotifyEnabled] = useState(() => {
+    try {
+      return localStorage.getItem("cadence-notifications") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const activeNotificationsRef = useRef(new Set<Notification>());
+  const [pendingSearchJump, setPendingSearchJump] =
+    useState<PendingSearchJump>();
+  const searchJumpTicketRef = useRef(0);
   const nav = useAppNavigation(onChooseFolder);
   const conn = useAppConnection({
     provided,
     project,
     projectAccess,
     entryObservation,
+    gatewayStream,
     onPrepareExecution,
     nav,
   });
@@ -98,19 +154,71 @@ export function App({
     project,
     observedDiscovery,
     entryObservation,
+    initialChatsHead: projectSnapshot?.chatsHead,
   });
   // One preview for the whole centre column, tied to the file panel's folder.
   const filesCwd = rosters.fileLocation?.cwd ?? rosters.workingFolder ?? "";
   const preview = useFilePreview({ baseCwd: filesCwd, csrf: entryCsrf });
-  // Project-scoped readonly display LRU cache: cleared synchronously on
-  // access revocation (401/403) or sign-in required; never grants authority.
-  const conversationCache = useMemo(() => new ConversationViewCache(), []);
+  // Project-scoped readonly display LRU cache (lifted to Workbench for instant
+  // cross-project switching; falls back to local cache on standalone direct owners).
+  // Cleared synchronously on access revocation (401/403) or sign-in required.
+  const localCache = useMemo(() => new ConversationViewCache(), []);
+  const conversationCache = projectCache ?? localCache;
   if (conn.signInRequired && conversationCache.size > 0)
     conversationCache.clear();
   useEffect(
     () => conn.access.subscribe(() => conversationCache.clear()),
     [conn.access, conversationCache],
   );
+  // Record readonly per-project workspaceId and sidebar head snapshots once observed.
+  const projectId = project?.id;
+  const observedWorkspaceId = conn.execution.value?.workspaceId ?? null;
+  useEffect(() => {
+    if (projectId && conn.projectObserved && !conn.signInRequired)
+      onProjectWorkspace?.(projectId, observedWorkspaceId);
+  }, [
+    projectId,
+    conn.projectObserved,
+    conn.signInRequired,
+    observedWorkspaceId,
+    onProjectWorkspace,
+  ]);
+  const liveChatEntries = rosters.chats.entries;
+  useEffect(() => {
+    if (
+      projectId &&
+      conn.conversationAvailable &&
+      !conn.signInRequired &&
+      !rosters.chats.loading &&
+      liveChatEntries
+    )
+      onProjectChats?.(projectId, liveChatEntries.slice(0, 50));
+  }, [
+    projectId,
+    conn.conversationAvailable,
+    conn.signInRequired,
+    rosters.chats.loading,
+    liveChatEntries,
+    onProjectChats,
+  ]);
+  // Quietly refresh FilesPanel and check open FilePreview only on turn or
+  // workflow settlement edges (never on 150ms streaming ticks).
+  const [filesSyncSeq, setFilesSyncSeq] = useState(0);
+  const isChatBusy = typeof rosters.activity?.replyClock === "number";
+  const activeWfIds = rosters.activeWorkflowIds;
+  const prevBusyRef = useRef<{ chat: boolean; wfIds: readonly string[] }>({
+    chat: isChatBusy,
+    wfIds: activeWfIds,
+  });
+  useEffect(() => {
+    const prev = prevBusyRef.current;
+    const chatSettled = prev.chat && !isChatBusy;
+    const wfSettled = prev.wfIds.some((id) => !activeWfIds.includes(id));
+    prevBusyRef.current = { chat: isChatBusy, wfIds: activeWfIds };
+    if (!chatSettled && !wfSettled) return;
+    if (previewRef.current.path !== null) previewRef.current.checkDiskChanged();
+    if (navRef.current.filesTab) setFilesSyncSeq((count) => count + 1);
+  }, [isChatBusy, activeWfIds]);
 
   const navRef = useRef(nav);
   navRef.current = nav;
@@ -213,6 +321,335 @@ export function App({
     [selectChat],
   );
 
+  const hasCachedChat = Boolean(
+    project &&
+      !conn.signInRequired &&
+      nav.chatId &&
+      projectSnapshot?.observedWorkspace &&
+      conversationCache.has(nav.chatId, nav.activitySelection.leaf ?? null),
+  );
+  const readyForChatMount =
+    !!nav.chatId &&
+    !!conn.draftNamespace &&
+    (!project || conn.projectObserved || hasCachedChat);
+
+  useEffect(() => {
+    if (!filesCwd) return registerFilePreviewLink(null);
+    return registerFilePreviewLink({
+      baseCwd: filesCwd,
+      open(rawPath: string, turnCwd?: string) {
+        const target = resolvePreviewTarget(rawPath, filesCwd, turnCwd);
+        if (!target) return;
+        previewRef.current.openFilePreview(target, "chat");
+        navRef.current.closeDrawer();
+      },
+    });
+  }, [filesCwd]);
+
+  const openMessageSearch = useCallback(() => {
+    setPalette({ open: true, tab: "messages" });
+  }, []);
+  const onSelectMessageHit = useCallback(
+    (hit: ChatSearchHit, query: string) => {
+      const ticket = ++searchJumpTicketRef.current;
+      setPendingSearchJump({
+        conversationId: hit.conversationId,
+        hit,
+        query,
+        ticket,
+      });
+      selectChat(hit.conversationId);
+      navRef.current.closeDrawer();
+    },
+    [selectChat],
+  );
+  const onSearchJumpConsumed = useCallback((ticket: number) => {
+    setPendingSearchJump((prev) =>
+      prev?.ticket === ticket ? undefined : prev,
+    );
+  }, []);
+  // Global keyboard shortcuts (explicitly never hijacks browser Ctrl/Cmd+F or
+  // macOS Ctrl+B cursor movement).
+  const paletteOpenRef = useRef(palette.open);
+  paletteOpenRef.current = palette.open;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const isMac =
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+    const isMod = (event: KeyboardEvent) =>
+      isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const isEditable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target.isContentEditable
+      );
+    };
+    const hasOtherModal = (): boolean =>
+      Boolean(
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]):not(.cmd-palette)',
+        ),
+      );
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (hasOtherModal()) return;
+      const key = event.key.toLowerCase();
+      if (isMod(event) && !event.altKey && !event.shiftKey && key === "k") {
+        event.preventDefault();
+        setPalette((prev) =>
+          prev.open ? { open: false, tab: "all" } : { open: true, tab: "all" },
+        );
+        return;
+      }
+      if (paletteOpenRef.current) return;
+      if (isMod(event) && !event.altKey && key === "b") {
+        event.preventDefault();
+        navRef.current.panels.toggle(event.shiftKey ? "right" : "left");
+        return;
+      }
+      if (
+        (event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.shiftKey &&
+          key === "n") ||
+        (isMod(event) && event.shiftKey && !event.altKey && key === "o")
+      ) {
+        event.preventDefault();
+        selectChat();
+        return;
+      }
+      if (
+        event.key === "/" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !previewRef.current.path &&
+        !navRef.current.panels.overlay &&
+        !navRef.current.searchOpen &&
+        !navRef.current.exportOpen &&
+        navRef.current.projectOpen === null &&
+        !isEditable(event.target) &&
+        !(typeof window !== "undefined" && window.getSelection()?.toString())
+      ) {
+        const textarea = document.querySelector<HTMLTextAreaElement>(
+          ".chat-composer textarea:not(:disabled)",
+        );
+        if (textarea) {
+          event.preventDefault();
+          textarea.focus({ preventScroll: true });
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [selectChat]);
+
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const items: PaletteAction[] = [
+      {
+        id: "new-chat",
+        label: t("New conversation"),
+        hint: "Alt+N",
+        run: () => selectChat(),
+      },
+      {
+        id: "search-messages",
+        label: t("Search all messages"),
+        run: () => setPalette({ open: true, tab: "messages" }),
+      },
+      {
+        id: "toggle-left",
+        label: t("Toggle conversation navigation"),
+        hint: "Mod+B",
+        run: () => navRef.current.panels.toggle("left"),
+      },
+      {
+        id: "toggle-right",
+        label: t("Toggle workspace panels"),
+        hint: "Mod+Shift+B",
+        run: () => navRef.current.panels.toggle("right"),
+      },
+      {
+        id: "theme",
+        label: t("Switch theme"),
+        run: () => chooseTheme(nextTheme(currentTheme())),
+      },
+      {
+        id: "locale",
+        label: locale === "zh" ? "Switch to English" : "切换到中文",
+        run: () => setLocale(locale === "zh" ? "en" : "zh"),
+      },
+      {
+        id: "refresh",
+        label: t("Refresh status"),
+        run: () => rostersRef.current.refreshConnection(),
+      },
+    ];
+    if (nav.chatId) {
+      items.unshift(
+        {
+          id: "find-in-chat",
+          label: t("Find in this conversation"),
+          run: () => setChatSearchRequest((n) => n + 1),
+        },
+        {
+          id: "export-markdown",
+          label: t("Export conversation as Markdown"),
+          run: () => setChatExportRequest((n) => n + 1),
+        },
+      );
+    }
+    if (conn.workspace.workspace || project) {
+      items.push({
+        id: "choose-folder",
+        label: t("Choose folder"),
+        run: openFolderPicker,
+      });
+    }
+    return items;
+  }, [
+    t,
+    locale,
+    setLocale,
+    selectChat,
+    openFolderPicker,
+    nav.chatId,
+    conn.workspace.workspace,
+    project,
+  ]);
+
+  // Dynamic tab title: project + conversation + glanceable attention/running state.
+  // Falls back to "Cadence task workspace" when idle without a selected view.
+  const projectLabel = project ? lastSegment(project.cwd) : "";
+  const attention = rosters.activity?.attention;
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const prefix = conn.signInRequired
+      ? `[${t("Sign-in required")}] `
+      : conn.projectError || conn.viewerError
+        ? `[${t("Error")}] `
+        : attention === "plan"
+          ? `[${t("Plan ready")}] `
+          : attention === "design"
+            ? `[${t("Choices")}] `
+            : rosters.mobileStatusDot === "busy"
+              ? "● "
+              : "";
+    const subject = nav.chatId
+      ? projectLabel
+        ? `${rosters.mobileTitle} · ${projectLabel}`
+        : rosters.mobileTitle
+      : projectLabel || "";
+    const nextTitle = subject
+      ? `${prefix}${subject} — Cadence`
+      : `${prefix}${t("Cadence task workspace")}`;
+    document.title = nextTitle;
+  }, [
+    t,
+    conn.signInRequired,
+    conn.projectError,
+    conn.viewerError,
+    attention,
+    rosters.mobileStatusDot,
+    rosters.mobileTitle,
+    nav.chatId,
+    projectLabel,
+  ]);
+
+  // Close any open desktop notifications immediately on 401/403 revocation.
+  useEffect(() => {
+    if (!conn.signInRequired) return;
+    for (const note of activeNotificationsRef.current) {
+      try {
+        note.close();
+      } catch {
+        /* Already closed. */
+      }
+    }
+    activeNotificationsRef.current.clear();
+  }, [conn.signInRequired]);
+
+  // Optional background desktop notifications (generic redacted copy only).
+  const prevNotifyStateRef = useRef<{
+    attention?: "plan" | "design";
+    busy: boolean;
+  }>({ attention, busy: rosters.mobileStatusDot === "busy" });
+  useEffect(() => {
+    const prev = prevNotifyStateRef.current;
+    const nowBusy = rosters.mobileStatusDot === "busy";
+    prevNotifyStateRef.current = { attention, busy: nowBusy };
+    if (
+      !notifyEnabled ||
+      conn.signInRequired ||
+      typeof document === "undefined" ||
+      !document.hidden ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    )
+      return;
+    let body: string | null = null;
+    if (attention === "plan" && prev.attention !== "plan")
+      body = t("A plan is ready for your approval.");
+    else if (attention === "design" && prev.attention !== "design")
+      body = t("Design choices are waiting for your input.");
+    else if (prev.busy && !nowBusy && !attention)
+      body = t("Background task finished.");
+    if (!body) return;
+    try {
+      const note = new Notification(
+        projectLabel ? `Cadence · ${projectLabel}` : "Cadence",
+        { body },
+      );
+      activeNotificationsRef.current.add(note);
+      note.onclick = () => {
+        window.focus();
+        note.close();
+      };
+      note.onclose = () => {
+        activeNotificationsRef.current.delete(note);
+      };
+    } catch {
+      /* Notification delivery is optional. */
+    }
+  }, [
+    notifyEnabled,
+    conn.signInRequired,
+    attention,
+    rosters.mobileStatusDot,
+    projectLabel,
+    t,
+  ]);
+
+  const toggleNotifications = useCallback(() => {
+    if (typeof Notification === "undefined") return;
+    if (notifyEnabled) {
+      setNotifyEnabled(false);
+      try {
+        localStorage.setItem("cadence-notifications", "0");
+      } catch {}
+      return;
+    }
+    const enable = () => {
+      setNotifyEnabled(true);
+      try {
+        localStorage.setItem("cadence-notifications", "1");
+      } catch {}
+    };
+    if (Notification.permission === "granted") {
+      enable();
+    } else if (Notification.permission !== "denied") {
+      void Notification.requestPermission().then((perm) => {
+        if (perm === "granted") enable();
+      });
+    }
+  }, [notifyEnabled]);
+
   if (nav.detached)
     return (
       <main className="entry">
@@ -243,6 +680,32 @@ export function App({
         panels={nav.panels}
         roleSettings={
           conn.actionsReady && <RoleEditor client={conn.api.client} />
+        }
+        moreActions={
+          typeof Notification !== "undefined" ? (
+            <button
+              type="button"
+              aria-pressed={notifyEnabled}
+              aria-label={t("Desktop notifications")}
+              onClick={toggleNotifications}
+            >
+              {notifyEnabled ? (
+                <FiBell aria-hidden="true" />
+              ) : (
+                <FiBellOff aria-hidden="true" />
+              )}
+              <span className="more-menu-text">
+                {t("Desktop notifications")}
+                <small>
+                  {t(
+                    notifyEnabled
+                      ? "Notify when a background tab needs attention."
+                      : "Off. Enable to alert when background work needs you.",
+                  )}
+                </small>
+              </span>
+            </button>
+          ) : undefined
         }
         mobileTitle={nav.agent?.label ?? rosters.mobileTitle}
         mobileBack={nav.agent ? nav.backFromAgent : undefined}
@@ -355,6 +818,7 @@ export function App({
             }
             chatId={nav.chatId}
             onSelectChat={selectChat}
+            onSearchMessages={openMessageSearch}
             actionCurrent={conn.ticket.current}
             historyActionsUnavailable={conn.historyActionsUnavailable}
             onConversationsChanged={onConversationsChanged}
@@ -388,21 +852,20 @@ export function App({
         }
         content={
           <>
-            {nav.chatId &&
-              (!conn.draftNamespace || (project && !conn.projectObserved)) && (
-                // The shell's own read frame before the transcript mounts: only
-                // the silhouettes are seen; the word is for readers of the page.
-                <div className="chat-reading-shell" role="status">
-                  <div className="chat-reading-skeleton" aria-hidden="true">
-                    <span className="chat-reading-bar user" />
-                    <span className="chat-reading-bar reply long" />
-                    <span className="chat-reading-bar reply short" />
-                  </div>
-                  <span className="visually-hidden">
-                    {t("Reading this conversation…")}
-                  </span>
+            {nav.chatId && !readyForChatMount && (
+              // The shell's own read frame before the transcript mounts: only
+              // the silhouettes are seen; the word is for readers of the page.
+              <div className="chat-reading-shell" role="status">
+                <div className="chat-reading-skeleton" aria-hidden="true">
+                  <span className="chat-reading-bar user" />
+                  <span className="chat-reading-bar reply long" />
+                  <span className="chat-reading-bar reply short" />
                 </div>
-              )}
+                <span className="visually-hidden">
+                  {t("Reading this conversation…")}
+                </span>
+              </div>
+            )}
             {!conn.signInRequired &&
               [nav.parentRun, nav.agent].map((agent) => {
                 if (!agent) return null;
@@ -427,6 +890,7 @@ export function App({
                       client={conn.api.client}
                       reader={conn.runReader}
                       viewer={conn.ticket}
+                      workbenchStream={conn.workspace.stream}
                       agent={agent}
                       hidden={agentHidden}
                       mobile={nav.panels.mobile}
@@ -438,85 +902,91 @@ export function App({
                   </SectionBoundary>
                 );
               })}
-            {nav.chatId &&
-              conn.draftNamespace &&
-              (!project || conn.projectObserved) && (
-                <ChatWorkspace
-                  key={`${project?.id ?? conn.draftNamespace}:${nav.chatId}:${nav.activitySelection.leaf ?? ""}`}
-                  client={conn.api.client}
-                  id={nav.chatId}
-                  mobile={nav.panels.mobile}
-                  workingFolder={rosters.workingFolder}
-                  onOpenFolder={
-                    conn.workspace.workspace || project
-                      ? openFolderPicker
-                      : undefined
-                  }
-                  freshNew={
-                    !!nav.chatId &&
-                    nav.freshChatId === nav.chatId &&
-                    !nav.activitySelection.selected &&
-                    !nav.activitySelection.leaf
-                  }
-                  focusRequest={nav.focusRequest}
-                  activitySelected={nav.activitySelection.selected}
-                  initialLeaf={nav.activitySelection.leaf}
-                  initialCwd={rosters.initialCwd}
-                  onLocation={nav.setChatLocation}
-                  onActivity={nav.setReported}
-                  hidden={!!nav.agent}
-                  onOpenAgent={nav.setAgent}
-                  activeWorkflowIds={rosters.activeWorkflowIds}
-                  onAgents={rosters.onAgents}
-                  onBranches={nav.setBranchView}
-                  onOpenBranches={nav.openBranches}
-                  workspaceId={conn.draftNamespace}
-                  directoryNamespaces={directoryNamespaces}
-                  legacyWorkspaceId={
-                    project
-                      ? (conn.execution.value?.workspaceId ?? undefined)
-                      : undefined
-                  }
-                  prepareForSend={conn.prepareSend}
-                  prepareForPlan={conn.preparePlan}
-                  actionsReady={conn.actionsReady}
-                  viewer={conn.ticket}
-                  access={conn.access}
-                  readSelected={conn.readSelected}
-                  runReader={conn.runReader}
-                  onDiagnostics={rosters.onDiagnostics}
-                  observe={nav.summaryChanges}
-                  available={conn.conversationAvailable}
-                  canInterrupt={conn.attached}
-                  canCancelWorkflow={rosters.canCancelWorkflow}
-                  enabled={
-                    conn.prepareSend
+            {readyForChatMount && nav.chatId && conn.draftNamespace && (
+              <ChatWorkspace
+                key={`${project?.id ?? conn.draftNamespace}:${nav.chatId}:${nav.activitySelection.leaf ?? ""}`}
+                client={conn.api.client}
+                id={nav.chatId}
+                mobile={nav.panels.mobile}
+                workingFolder={rosters.workingFolder}
+                onOpenFolder={
+                  conn.workspace.workspace || project
+                    ? openFolderPicker
+                    : undefined
+                }
+                freshNew={
+                  !!nav.chatId &&
+                  nav.freshChatId === nav.chatId &&
+                  !nav.activitySelection.selected &&
+                  !nav.activitySelection.leaf
+                }
+                focusRequest={nav.focusRequest}
+                searchRequest={chatSearchRequest}
+                exportRequest={chatExportRequest}
+                pendingSearchJump={pendingSearchJump}
+                onSearchJumpConsumed={onSearchJumpConsumed}
+                activitySelected={nav.activitySelection.selected}
+                initialLeaf={nav.activitySelection.leaf}
+                initialCwd={rosters.initialCwd}
+                onLocation={nav.setChatLocation}
+                onActivity={nav.setReported}
+                hidden={!!nav.agent}
+                onOpenAgent={nav.setAgent}
+                activeWorkflowIds={rosters.activeWorkflowIds}
+                onAgents={rosters.onAgents}
+                onBranches={nav.setBranchView}
+                onOpenBranches={nav.openBranches}
+                workspaceId={conn.draftNamespace}
+                directoryNamespaces={directoryNamespaces}
+                legacyWorkspaceId={
+                  project
+                    ? (conn.execution.value?.workspaceId ??
+                      projectSnapshot?.workspaceId ??
+                      undefined)
+                    : undefined
+                }
+                prepareForSend={conn.prepareSend}
+                prepareForPlan={conn.preparePlan}
+                actionsReady={
+                  !project || conn.projectObserved ? conn.actionsReady : false
+                }
+                viewer={conn.ticket}
+                access={conn.access}
+                readSelected={conn.readSelected}
+                runReader={conn.runReader}
+                onDiagnostics={rosters.onDiagnostics}
+                observe={nav.summaryChanges}
+                available={conn.conversationAvailable}
+                canInterrupt={conn.attached}
+                canCancelWorkflow={rosters.canCancelWorkflow}
+                enabled={
+                  !project || conn.projectObserved
+                    ? conn.prepareSend
                       ? conn.conversationAvailable && !conn.handoffs
                       : conn.actionsReady
-                  }
-                  modelAvailability={conn.modelAvailability}
-                  previewModels={
-                    conn.signInRequired ? undefined : previewModels
-                  }
-                  fallbackModel={rosters.fallbackModel}
-                  conversationCache={
-                    conn.signInRequired ? undefined : conversationCache
-                  }
-                  workbenchStream={
-                    conn.signInRequired ? undefined : conn.workspace.stream
-                  }
-                  initialDraft={
-                    initialDraft?.conversationId === nav.chatId
-                      ? initialDraft
-                      : undefined
-                  }
-                  onDraftApplied={onChatDraftApplied}
-                  onModelChanged={onModelChanged}
-                  onChanged={onChatChanged}
-                  reference={nav.reference}
-                  onReferenceUsed={nav.clearReference}
-                />
-              )}
+                    : false
+                }
+                modelAvailability={conn.modelAvailability}
+                previewModels={conn.signInRequired ? undefined : previewModels}
+                fallbackModel={rosters.fallbackModel}
+                conversationCache={
+                  conn.signInRequired ? undefined : conversationCache
+                }
+                workbenchStream={
+                  conn.signInRequired ? undefined : conn.workspace.stream
+                }
+                initialDraft={
+                  initialDraft?.conversationId === nav.chatId
+                    ? initialDraft
+                    : undefined
+                }
+                onDraftApplied={onChatDraftApplied}
+                onModelChanged={onModelChanged}
+                onChanged={onChatChanged}
+                reference={nav.reference}
+                onReferenceUsed={nav.clearReference}
+              />
+            )}
             <SectionBoundary
               area="history"
               hidden={!!nav.chatId || !!nav.agent}
@@ -585,7 +1055,7 @@ export function App({
               workingFolder={rosters.workingFolder}
               homeFolder={homeFolder}
               entryCsrf={entryCsrf}
-              observed={`${conn.execution.readiness}:${conn.execution.value?.epoch ?? ""}`}
+              observed={`${conn.execution.readiness}:${conn.execution.value?.epoch ?? ""}:${nav.filesTab ? filesSyncSeq : 0}`}
               preview={preview.panelPreview}
               onReferenceFile={onReferenceFile}
               seed={!nav.filesTab && !nav.branchesTab ? conn.seed : null}
@@ -679,6 +1149,43 @@ export function App({
                 ),
               );
           }}
+        />
+      )}
+      {palette.open && !conn.signInRequired && (
+        <CommandPalette
+          initialTab={palette.tab}
+          client={conn.api.client}
+          conversations={rosters.chats.entries ?? []}
+          projects={
+            projectEntries ??
+            (rosters.projects.value?.kind === "projects"
+              ? rosters.projects.value.entries
+              : [])
+          }
+          filesCwd={filesCwd || undefined}
+          actions={paletteActions}
+          onSelectConversation={(id) => {
+            selectChat(id);
+            nav.closeDrawer();
+          }}
+          onSelectProject={
+            onOpenProject
+              ? (path) => {
+                  nav.closeDrawer();
+                  void onOpenProject(path);
+                }
+              : undefined
+          }
+          onOpenFile={
+            filesCwd
+              ? (path) => {
+                  preview.openFilePreview(path, "chat");
+                  nav.closeDrawer();
+                }
+              : undefined
+          }
+          onSelectMessageHit={onSelectMessageHit}
+          onClose={() => setPalette({ open: false, tab: "all" })}
         />
       )}
       {nav.exportOpen && conn.searchSeed && (

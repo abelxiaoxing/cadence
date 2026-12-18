@@ -10,6 +10,7 @@ import {
   type ModelActivity,
   type ModelRetry,
   messageText,
+  utf8Bytes,
 } from "../../worker-public.ts";
 /** Finite, authenticated workbench API. Ordinary chat is not task admission. */
 import {
@@ -239,7 +240,29 @@ export function decodeEntryId(v: unknown): string {
   if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new ContractError("invalid");
   return s;
 }
-/** The conversation (Pi session) that started an active workflow, browser or terminal. */
+export const CONVERSATION_SEARCH_QUERY_BYTES = 200;
+export const CONVERSATION_SEARCH_MAX_HITS = 50;
+export const CONVERSATION_SEARCH_SNIPPET_BYTES = 320;
+export const CHAT_SEARCH_ROLES = [
+  "user",
+  "assistant",
+  "thinking",
+  "tool",
+] as const;
+export type ChatSearchRole = (typeof CHAT_SEARCH_ROLES)[number];
+export interface ChatSearchHit {
+  conversationId: string;
+  title: string;
+  updatedAt: number;
+  leaf: string | null;
+  turnId: string;
+  ordinal: number;
+  role: ChatSearchRole;
+  toolName?: string;
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+}
 export interface WorkflowLink {
   runId: string;
   conversationId: string;
@@ -335,6 +358,15 @@ export type WorkbenchRead =
       part: number;
     }
   | { kind: "conversation-tree"; id: string; leaf: string | null }
+  | {
+      kind: "conversation-search";
+      /** Strictly bounded by UTF-8 bytes (<= 200) so GET never flips to POST. */
+      query: string;
+      conversationId?: string;
+      leaf?: string | null;
+      includeTools?: boolean;
+      after?: ChatCursor | null;
+    }
   | {
       kind: "conversation-text";
       id: string;
@@ -907,6 +939,13 @@ export type WorkbenchResult =
       truncated: boolean;
     }
   | {
+      kind: "conversation-search";
+      hits: ChatSearchHit[];
+      scanned: number;
+      truncated: boolean;
+      next: ChatCursor | null;
+    }
+  | {
       kind: "conversation-turn";
       conversationId: string;
       leaf: string | null;
@@ -954,7 +993,10 @@ export type WorkbenchResult =
   | { kind: "accepted"; commandId: string }
   | { kind: "project"; commandId: string; path: string; link: string };
 export interface WorkbenchPort {
-  read(request: WorkbenchRead): WorkbenchResult | Promise<WorkbenchResult>;
+  read(
+    request: WorkbenchRead,
+    signal?: AbortSignal,
+  ): WorkbenchResult | Promise<WorkbenchResult>;
   command(
     request: WorkbenchCommand,
     caller?: {
@@ -1112,6 +1154,33 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
         id: decodeSessionId(o.id),
         leaf: nullable(o.leaf, decodeEntryId),
         known: nullable(o.known, decodeEntryId),
+      };
+    }
+    case "conversation-search": {
+      const hasConv = Object.hasOwn(v ?? {}, "conversationId");
+      const hasLeaf = Object.hasOwn(v ?? {}, "leaf");
+      const hasTools = Object.hasOwn(v ?? {}, "includeTools");
+      const hasAfter = Object.hasOwn(v ?? {}, "after");
+      const o = closed(v, [
+        "kind",
+        "query",
+        ...(hasConv ? ["conversationId"] : []),
+        ...(hasLeaf ? ["leaf"] : []),
+        ...(hasTools ? ["includeTools"] : []),
+        ...(hasAfter ? ["after"] : []),
+      ]);
+      const query = text(o.query, CONVERSATION_SEARCH_QUERY_BYTES, true).trim();
+      if (!query || utf8Bytes(query) > CONVERSATION_SEARCH_QUERY_BYTES)
+        throw new ContractError("invalid");
+      return {
+        kind,
+        query,
+        ...(hasConv
+          ? { conversationId: decodeSessionId(o.conversationId) }
+          : {}),
+        ...(hasLeaf ? { leaf: nullable(o.leaf, decodeEntryId) } : {}),
+        ...(hasTools ? { includeTools: bool(o.includeTools) } : {}),
+        ...(hasAfter ? { after: nullable(o.after, decodeChatCursor) } : {}),
       };
     }
     case "file-part": {
@@ -1987,6 +2056,53 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
     )
       throw new ContractError("invalid");
     return { kind: k, entries, next };
+  }
+  if (k === "conversation-search") {
+    const o = closed(v, ["kind", "hits", "scanned", "truncated", "next"]);
+    const hits = list(o.hits, CONVERSATION_SEARCH_MAX_HITS, (entry) => {
+      const hasTool =
+        entry !== null &&
+        typeof entry === "object" &&
+        Object.hasOwn(entry, "toolName");
+      const h = closed(entry, [
+        "conversationId",
+        "title",
+        "updatedAt",
+        "leaf",
+        "turnId",
+        "ordinal",
+        "role",
+        ...(hasTool ? ["toolName"] : []),
+        "snippet",
+        "matchStart",
+        "matchEnd",
+      ]);
+      const snippet = text(h.snippet, CONVERSATION_SEARCH_SNIPPET_BYTES, true);
+      if (utf8Bytes(snippet) > CONVERSATION_SEARCH_SNIPPET_BYTES)
+        throw new ContractError("invalid");
+      const matchStart = integer(h.matchStart, 0, snippet.length);
+      const matchEnd = integer(h.matchEnd, matchStart, snippet.length);
+      return {
+        conversationId: decodeSessionId(h.conversationId),
+        title: text(h.title, 200, true),
+        updatedAt: integer(h.updatedAt, 0),
+        leaf: nullable(h.leaf, decodeEntryId),
+        turnId: text(h.turnId, 160, true),
+        ordinal: integer(h.ordinal, 0),
+        role: oneOf(h.role, CHAT_SEARCH_ROLES),
+        ...(hasTool ? { toolName: text(h.toolName, 128, true) } : {}),
+        snippet,
+        matchStart,
+        matchEnd,
+      };
+    });
+    return {
+      kind: k,
+      hits,
+      scanned: integer(o.scanned, 0),
+      truncated: bool(o.truncated),
+      next: nullable(o.next, decodeChatCursor),
+    };
   }
   if (k === "workflow-active") {
     const linked =

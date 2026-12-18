@@ -203,8 +203,15 @@ export interface WorkflowOptions {
   checkEnvironment?: Readonly<NodeJS.ProcessEnv>;
   /** Admission of shell steps by what the host can take; defaults to its own. */
   hostCapacity?: HostCapacity;
-  /** Optional dirty notification fired after workflow state or report persists. */
-  onWorkflowChanged?(conversationId?: string): void;
+  /** Optional dirty notification fired after workflow state, report, or live
+   * transcript updates. */
+  onWorkflowChanged?(change?: {
+    conversationId?: string;
+    runId?: string;
+    stepId?: string;
+    immediate?: boolean;
+    transcriptOnly?: boolean;
+  }): void;
   secrets(): readonly string[];
 }
 

@@ -168,6 +168,7 @@ export function TaskSidebar({
   conversationId,
   onConversation,
   onNewConversation,
+  onSearchMessages,
   actionsUnavailable = "",
   actionCurrent = () => !actionsUnavailable,
   onConversationsChanged,
@@ -226,6 +227,7 @@ export function TaskSidebar({
   conversationId?: string | null;
   onConversation?: (id: string) => void;
   onNewConversation?: () => void;
+  onSearchMessages?: () => void;
   /** Why rename and archive cannot be requested now (they need a live
    * authenticated execution owner); empty when they can. */
   actionsUnavailable?: string;
@@ -698,6 +700,18 @@ export function TaskSidebar({
               )}
               {count && <span className="lp-count">{count}</span>}
             </button>
+            {onSearchMessages && (
+              <button
+                type="button"
+                className="lp-section-action"
+                disabled={signInRequired || awaitingHistory}
+                title={t("Search all messages")}
+                aria-label={t("Search all messages")}
+                onClick={onSearchMessages}
+              >
+                <FiSearch aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               className="lp-section-action"

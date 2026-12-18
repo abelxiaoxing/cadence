@@ -577,8 +577,10 @@ export async function handleUserFilesHttp(
       const q = url.searchParams.get("q") ?? "";
       const scope = url.searchParams.get("scope") ?? "";
       const hidden = url.searchParams.get("hidden") === "1";
+      const mode =
+        url.searchParams.get("mode") === "fuzzy" ? "fuzzy" : "substring";
       const result = await limiter.run("search", requestSignal, () =>
-        searchUserFiles(cwd, q, scope, hidden, op),
+        searchUserFiles(cwd, q, scope, hidden, { ...op, mode }),
       );
       ctx.assertCurrent();
       jsonReply(res, 200, { kind: "ok", value: result });

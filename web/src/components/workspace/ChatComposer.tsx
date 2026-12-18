@@ -26,6 +26,7 @@ import {
   FiImage,
   FiList,
   FiSquare,
+  FiTerminal,
   FiX,
 } from "react-icons/fi";
 import { IMAGE_TYPES } from "../../../../src/image-content.ts";
@@ -36,6 +37,7 @@ import { useWorkbench } from "../../client/use-workbench";
 import {
   applyMention,
   matchAtToken,
+  matchSlashToken,
   mentionEntries,
   mentionQuery,
   mentionReadable,
@@ -152,10 +154,15 @@ export interface ChatComposerProps {
   /** Prompts are recalled per checkout. */
   historyScope: string;
   /** The conversation folder's listing; readable once its context (the
-   * location) is observed. */
+   * location) is observed. Optional `search` accelerates cross-directory fuzzy
+   * `@` completion when typing a non-empty keyword without trailing `/`. */
   files: {
     client: Pick<ServiceClient, "workbenchRead">;
     location?: ConversationLocation;
+    search?(
+      query: string,
+      signal: AbortSignal,
+    ): Promise<{ entries: FileEntry[]; limited: boolean }>;
   };
   /** The composer's height changed: the transcript may keep its end in view. */
   onResized?(): void;
@@ -313,14 +320,14 @@ export function ChatComposer({
     onDraft(text, origin);
   };
 
-  // ---- `@` popup: a path reference from the folder's bounded listing. ----
+  // ---- `@` popup: directory browsing or cross-subdirectory fuzzy search. ----
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(-1);
   // Completion is offered for what was typed here: a path the Files pane
   // inserted, a recalled prompt or a message put back to be rewritten opens
   // nothing until it is typed in.
   const [typed, setTyped] = useState<string | null>(null);
-  const { location } = files;
+  const { location, search: searchFiles } = files;
   const token =
     location && focused && !locked && typed === value
       ? matchAtToken(value, caret)
@@ -330,12 +337,84 @@ export function ChatComposer({
     token !== null &&
     token.start !== dismissed &&
     mentionReadable(query.folder);
+  const useFuzzySearch = Boolean(
+    open &&
+      searchFiles &&
+      token &&
+      token.query.length > 0 &&
+      !token.query.endsWith("/") &&
+      !token.query.endsWith("\\"),
+  );
   const listing = useWorkbench(
     files.client,
-    open && location ? { kind: "files", path: query.folder, location } : null,
+    open && !useFuzzySearch && location
+      ? { kind: "files", path: query.folder, location }
+      : null,
   );
+  const [fuzzyState, setFuzzyState] = useState<{
+    query: string;
+    entries: FileEntry[];
+    limited: boolean;
+    loading: boolean;
+    error?: string;
+  }>({ query: "", entries: [], limited: false, loading: false });
+  const fuzzyQuery = useFuzzySearch && token ? token.query : "";
+  useEffect(() => {
+    if (!fuzzyQuery || !searchFiles) {
+      setFuzzyState((prev) =>
+        prev.query || prev.entries.length || prev.loading || prev.error
+          ? { query: "", entries: [], limited: false, loading: false }
+          : prev,
+      );
+      return;
+    }
+    const abort = new AbortController();
+    setFuzzyState((prev) => ({
+      ...prev,
+      query: fuzzyQuery,
+      loading: true,
+      error: undefined,
+    }));
+    const timer = setTimeout(() => {
+      void searchFiles(fuzzyQuery, abort.signal)
+        .then((res) => {
+          if (abort.signal.aborted) return;
+          setFuzzyState({
+            query: fuzzyQuery,
+            entries: res.entries,
+            limited: res.limited,
+            loading: false,
+          });
+        })
+        .catch(() => {
+          if (abort.signal.aborted) return;
+          setFuzzyState({
+            query: fuzzyQuery,
+            entries: [],
+            limited: false,
+            loading: false,
+            error: "unavailable",
+          });
+        });
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [fuzzyQuery, searchFiles]);
   const listed = listing.value?.kind === "files" ? listing.value : undefined;
-  const entries = listed ? mentionEntries(listed.entries, query.name) : [];
+  const entries = useFuzzySearch
+    ? fuzzyState.query === fuzzyQuery
+      ? fuzzyState.entries
+      : []
+    : listed
+      ? mentionEntries(listed.entries, query.name)
+      : [];
+  const mentionLoading = useFuzzySearch ? fuzzyState.loading : !listed;
+  const mentionError = useFuzzySearch ? fuzzyState.error : listing.error;
+  const mentionLimited = useFuzzySearch
+    ? fuzzyState.limited
+    : !!listed?.limited;
   const [picked, setPicked] = useState(0);
   const tokenKey = token ? `${token.start}:${token.query}` : "";
   useEffect(() => {
@@ -359,6 +438,69 @@ export function ChatComposer({
     else onDraft(next.text);
   };
 
+  // ---- `/` popup: explicit Cadence composer directives only. ----
+  const [slashDismissed, setSlashDismissed] = useState(-1);
+  const slashToken =
+    !open && focused && !locked && typed === value
+      ? matchSlashToken(value, caret)
+      : null;
+  const slashCommands = [
+    {
+      id: "cadence" as const,
+      command: "/cadence",
+      description: t(
+        "Turn on Cadence mode on your next message: agree on a plan before implementation.",
+      ),
+      visible: !cadence.active,
+    },
+    {
+      id: "cadence-exit" as const,
+      command: "/cadence exit",
+      description: t("Exit Cadence mode on your next message."),
+      visible: cadence.active && !cadence.disabled,
+    },
+  ].filter(
+    (item) =>
+      item.visible &&
+      (!slashToken?.query ||
+        item.command.slice(1).toLowerCase().includes(slashToken.query)),
+  );
+  const slashOpen =
+    slashToken !== null &&
+    slashToken.start !== slashDismissed &&
+    slashCommands.length > 0;
+  const [slashPicked, setSlashPicked] = useState(0);
+  const slashKey = slashToken ? `${slashToken.start}:${slashToken.query}` : "";
+  useEffect(() => {
+    void slashKey;
+    setSlashPicked(0);
+    if (!slashKey) setSlashDismissed(-1);
+  }, [slashKey]);
+  const slashAt = Math.min(slashPicked, slashCommands.length - 1);
+  const slashRow = slashCommands[slashAt];
+  const acceptSlash = (item: (typeof slashCommands)[number]) => {
+    if (!slashToken) return;
+    const rest = value.slice(caret);
+    if (item.id === "cadence") {
+      const inserted = "/cadence ";
+      const nextText =
+        value.slice(0, slashToken.start) + inserted + rest.replace(/^ /, "");
+      const nextCursor = slashToken.start + inserted.length;
+      caretTo.current = nextCursor;
+      setTyped(nextText);
+      if (folded) commit(editPastes(folded, nextText, nextCursor));
+      else onDraft(nextText);
+      return;
+    }
+    // Toggle Cadence mode off for the next message and clear the typed slash token.
+    const nextText = value.slice(0, slashToken.start) + rest.replace(/^ /, "");
+    caretTo.current = slashToken.start;
+    setTyped(nextText);
+    if (folded) commit(editPastes(folded, nextText, slashToken.start));
+    else onDraft(nextText);
+    if (cadence.active && cadence.armed && !cadence.disabled) cadence.onClick();
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (locked || event.nativeEvent.isComposing) return;
     if (open) {
@@ -377,6 +519,28 @@ export function ChatComposer({
         if (event.key === "Enter" || event.key === "Tab") {
           event.preventDefault();
           accept(row);
+          return;
+        }
+      }
+    }
+    if (slashOpen && slashToken) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashDismissed(slashToken.start);
+        return;
+      }
+      if (slashRow) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          setSlashPicked(
+            (slashAt + step + slashCommands.length) % slashCommands.length,
+          );
+          return;
+        }
+        if (event.key === "Enter" || event.key === "Tab") {
+          event.preventDefault();
+          acceptSlash(slashRow);
           return;
         }
       }
@@ -619,17 +783,19 @@ export function ChatComposer({
           <div className="mention-list">
             <div className="mention-menu-hint">
               <span className="mention-menu-folder">
-                {query.folder
-                  ? `@${query.folder}`
-                  : t("Files in the conversation folder")}
+                {useFuzzySearch
+                  ? t("Matching files across folders")
+                  : query.folder
+                    ? `@${query.folder}`
+                    : t("Files in the conversation folder")}
               </span>
               <span>{t("Enter inserts the path · Esc closes")}</span>
             </div>
-            {listing.error ? (
+            {mentionError ? (
               <p className="mention-menu-note" role="alert">
-                {describeError(t, listing.error)}
+                {describeError(t, mentionError)}
               </p>
-            ) : !listed ? (
+            ) : mentionLoading ? (
               <p className="mention-menu-note">{t("Reading files…")}</p>
             ) : entries.length === 0 ? (
               <p className="mention-menu-note">{t("No matching files")}</p>
@@ -658,11 +824,44 @@ export function ChatComposer({
                 )}
               </button>
             ))}
-            {listed?.limited && (
+            {mentionLimited && (
               <p className="mention-menu-note">
                 {t("Bounded listing; narrow the directory to see more.")}
               </p>
             )}
+          </div>
+        </div>
+      )}
+      {slashOpen && (
+        <div
+          className="mention-menu slash-menu"
+          role="listbox"
+          aria-label={t("Composer commands")}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <div className="mention-list">
+            <div className="mention-menu-hint">
+              <span className="mention-menu-folder">
+                {t("Cadence commands")}
+              </span>
+              <span>{t("Enter or Tab applies · Esc closes")}</span>
+            </div>
+            {slashCommands.map((item, index) => (
+              <button
+                type="button"
+                role="option"
+                key={item.id}
+                className={`mention-item${item === slashRow ? " active" : ""}`}
+                aria-selected={item === slashRow}
+                tabIndex={-1}
+                onMouseEnter={() => setSlashPicked(index)}
+                onClick={() => acceptSlash(item)}
+              >
+                <FiTerminal aria-hidden="true" />
+                <span className="mention-name">{item.command}</span>
+                <span className="mention-path">{item.description}</span>
+              </button>
+            ))}
           </div>
         </div>
       )}

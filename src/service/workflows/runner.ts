@@ -607,13 +607,15 @@ export class WorkflowRunner {
               }
             }
             const previousPage = transcript.transcript?.pages;
-            if (recorder.accept(frame))
-              writer.refresh(
+            if (recorder.accept(frame)) {
+              const immediate =
                 previousPage !== transcript.transcript?.pages ||
-                  event.kind === "worker-failure" ||
-                  ((event.kind === "tool-start" || event.kind === "tool-end") &&
-                    event.name === "cadence_report"),
-              );
+                event.kind === "worker-failure" ||
+                ((event.kind === "tool-start" || event.kind === "tool-end") &&
+                  event.name === "cadence_report");
+              writer.refresh(immediate);
+              this.store.notifyTranscript(live, step.id, immediate);
+            }
           },
         }),
       );

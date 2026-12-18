@@ -1,7 +1,14 @@
 /** A file's text, image or binary view and its source editor: the content of
  * the centre preview layer. A Markdown file opens rendered and can be shown
  * as numbered source instead; editing is always on the source. */
-import { memo, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { FiDownload, FiEdit2, FiFile, FiSave, FiX } from "react-icons/fi";
 import {
   fileErrorMessage,
@@ -12,13 +19,29 @@ import {
 } from "../../../client/user-files";
 import { useT } from "../../../i18n/locale";
 import { notify } from "../../../layout/toasts";
-import { fencedCode } from "../../../rich/code-fence";
+import {
+  getHighlighterRevision,
+  type HighlightSpan,
+  highlightCodeLines,
+  subscribeHighlighter,
+} from "../../../rich/code-highlight";
 import { detectLanguage } from "../../../rich/file-diff";
+import { CopyButton } from "../../rich/CopyButton";
 import { Markdown } from "../../rich/Markdown";
 
-/** A previewed file's text through the Markdown code renderer: numbered
- * lines, a copy action and the bundled highlighter for a known extension.
- * Memoized, so a panel re-render never highlights the same text again. */
+const CHUNK_HIGHLIGHT_LINES = 400;
+
+function splitRawLines(text: string): string[] {
+  if (!text) return [];
+  const lines = text.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+/** A previewed file's text rendered directly via the bundled HastEmitter
+ * highlighter (bypassing full Markdown parsing): numbered lines, copy action,
+ * exact `.codeblock`/`.code-line` DOM contract, and chunked highlighting for
+ * large files (>400 lines) so the main thread stays responsive. */
 export const FilePreviewText = memo(function FilePreviewText({
   path,
   text,
@@ -26,7 +49,134 @@ export const FilePreviewText = memo(function FilePreviewText({
   path: string;
   text: string;
 }) {
-  return <Markdown text={fencedCode(text, detectLanguage(path))} />;
+  const { locale } = useT();
+  const hlRevision = useSyncExternalStore(
+    subscribeHighlighter,
+    getHighlighterRevision,
+    getHighlighterRevision,
+  );
+  const language = detectLanguage(path);
+  const rawLines = useMemo(() => splitRawLines(text), [text]);
+  const isLarge = rawLines.length > CHUNK_HIGHLIGHT_LINES;
+  const [expanded, setExpanded] = useState(true);
+
+  // Small files (<=400 lines, including SSR) highlight synchronously in one pass.
+  const syncHighlighted = useMemo(() => {
+    void hlRevision;
+    if (isLarge || language === "plaintext") return null;
+    return highlightCodeLines(text, language);
+  }, [hlRevision, isLarge, language, text]);
+
+  // Large files highlight the first 400 lines synchronously, then progressively
+  // fill subsequent chunks on animation frames so initial paint stays instant.
+  const [chunkedLines, setChunkedLines] = useState<
+    (HighlightSpan[] | null)[] | null
+  >(null);
+  const initialChunk = useMemo(() => {
+    void hlRevision;
+    if (!isLarge || language === "plaintext") return null;
+    const head = rawLines.slice(0, CHUNK_HIGHLIGHT_LINES).join("\n");
+    return highlightCodeLines(head, language);
+  }, [hlRevision, isLarge, language, rawLines]);
+
+  useEffect(() => {
+    if (!isLarge || language === "plaintext") {
+      setChunkedLines(null);
+      return;
+    }
+    const total = rawLines.length;
+    const acc: (HighlightSpan[] | null)[] = new Array(total).fill(null);
+    if (initialChunk) {
+      for (let i = 0; i < initialChunk.length && i < total; i++)
+        acc[i] = initialChunk[i];
+    }
+    setChunkedLines([...acc]);
+    let offset = CHUNK_HIGHLIGHT_LINES;
+    let raf = 0;
+    let canceled = false;
+    const step = () => {
+      if (canceled || offset >= total) return;
+      const end = Math.min(offset + CHUNK_HIGHLIGHT_LINES, total);
+      const slice = rawLines.slice(offset, end).join("\n");
+      const highlighted = highlightCodeLines(slice, language);
+      if (highlighted) {
+        for (let i = 0; i < highlighted.length && offset + i < total; i++)
+          acc[offset + i] = highlighted[i];
+        setChunkedLines([...acc]);
+      }
+      offset = end;
+      if (offset < total) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      canceled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [isLarge, language, rawLines, initialChunk]);
+
+  const multi = rawLines.length > 1;
+  const numWidth = multi
+    ? `${String(rawLines.length).length + 1}ch`
+    : undefined;
+  const captionLabel =
+    language !== "plaintext" ? language : locale === "zh" ? "代码" : "Code";
+
+  return (
+    <div className="md">
+      <div className="codeblock">
+        <div data-field-chrome="" className="code-caption">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((shown) => !shown)}
+          >
+            <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+            {captionLabel}
+          </button>
+          <CopyButton text={text} className="output-copy" />
+        </div>
+        <pre hidden={!expanded}>
+          {rawLines.map((line, i) => {
+            const spans = isLarge
+              ? (chunkedLines?.[i] ??
+                (i < CHUNK_HIGHLIGHT_LINES ? initialChunk?.[i] : null))
+              : syncHighlighted?.[i];
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: verbatim file lines are addressed by 1-based line number
+              <div className="code-line" key={i}>
+                {multi && (
+                  <span
+                    data-field-chrome=""
+                    className="code-num"
+                    style={numWidth ? { width: numWidth } : undefined}
+                  >
+                    {i + 1}
+                  </span>
+                )}
+                <code className="code-line-body hljs">
+                  {spans && spans.length > 0
+                    ? spans.map((span, j) =>
+                        span.className ? (
+                          <span
+                            // biome-ignore lint/suspicious/noArrayIndexKey: immutable token spans within one line
+                            key={j}
+                            className={span.className}
+                          >
+                            {span.text}
+                          </span>
+                        ) : (
+                          span.text
+                        ),
+                      )
+                    : line}
+                </code>
+              </div>
+            );
+          })}
+        </pre>
+      </div>
+    </div>
+  );
 });
 
 /** Text files named as Markdown open rendered. Only the extension decides. */
@@ -44,6 +194,9 @@ export function FilePreview({
   downloadUrl,
   pendingSwitch,
   pendingClose,
+  diskChanged,
+  onDismissDiskChanged,
+  onReloadFromDisk,
   onDirtyChange,
   onConfirmSwitch,
   onCancelSwitch,
@@ -61,6 +214,10 @@ export function FilePreview({
   pendingSwitch?: string | null;
   /** A requested close waits for these edits to be kept or discarded. */
   pendingClose?: boolean;
+  /** File changed on disk while unsaved edits are active. */
+  diskChanged?: boolean;
+  onDismissDiskChanged?(): void;
+  onReloadFromDisk?(): void;
   onDirtyChange?(dirty: boolean): void;
   onConfirmSwitch?(): void;
   /** Nothing waits for these edits any more: keep editing. */
@@ -70,7 +227,9 @@ export function FilePreview({
 }) {
   const { t } = useT();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  // `null` means the editor has not diverged from `originalText`, so a quiet
+  // disk refresh while clean stays synced without flipping `dirty` to true.
+  const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // Kept across editing, so saving returns to the view that was showing.
@@ -89,8 +248,13 @@ export function FilePreview({
 
   const currentFile = file && file.path === path ? file : undefined;
   const originalText = currentFile?.kind === "text" ? currentFile.text : "";
-  const dirty = editing && draft !== originalText;
+  const editorValue = draft ?? originalText;
+  const dirty = editing && draft !== null && draft !== originalText;
   const markdown = path !== null && isMarkdownPath(path);
+
+  const updateDraft = (next: string) => {
+    setDraft(next === originalText ? null : next);
+  };
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -99,12 +263,24 @@ export function FilePreview({
 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
+  // Leave clean edit mode if the disk file disappears or stops being editable.
+  useEffect(() => {
+    if (
+      editing &&
+      !dirty &&
+      (currentFile?.kind !== "text" || !currentFile.editable)
+    ) {
+      setEditing(false);
+      setDraft(null);
+    }
+  }, [editing, dirty, currentFile]);
+
   // Reset edit state and invalidate any in-flight save when switching files.
   useEffect(() => {
     void path;
     ++saveTokenRef.current;
     setEditing(false);
-    setDraft("");
+    setDraft(null);
     setSaving(false);
     setConfirmDiscard(false);
     setView("rendered");
@@ -112,7 +288,7 @@ export function FilePreview({
 
   const enterEdit = () => {
     if (currentFile?.kind !== "text" || !currentFile.editable) return;
-    setDraft(currentFile.text);
+    setDraft(null);
     setEditing(true);
     setConfirmDiscard(false);
   };
@@ -126,6 +302,7 @@ export function FilePreview({
       return;
     }
     setEditing(false);
+    setDraft(null);
     setConfirmDiscard(false);
   };
 
@@ -135,7 +312,7 @@ export function FilePreview({
     const token = ++saveTokenRef.current;
     setSaving(true);
     try {
-      await onSave(targetPath, draft);
+      await onSave(targetPath, editorValue);
       if (
         !mountedRef.current ||
         saveTokenRef.current !== token ||
@@ -143,6 +320,7 @@ export function FilePreview({
       )
         return;
       setEditing(false);
+      setDraft(null);
       setConfirmDiscard(false);
     } catch (err: unknown) {
       if (!mountedRef.current) return;
@@ -263,6 +441,38 @@ export function FilePreview({
         )}
       </header>
 
+      {diskChanged &&
+        editing &&
+        !confirmDiscard &&
+        !pendingSwitch &&
+        !pendingClose && (
+          <div className="file-unsaved-bar" role="status">
+            <span>{t("File changed on disk.")}</span>
+            <button
+              type="button"
+              className="crumb"
+              disabled={saving}
+              onClick={() => onDismissDiskChanged?.()}
+            >
+              {t("Keep editing")}
+            </button>
+            <button
+              type="button"
+              className="crumb danger"
+              disabled={saving}
+              onClick={() => {
+                if (saving) return;
+                setEditing(false);
+                setDraft(null);
+                setConfirmDiscard(false);
+                onReloadFromDisk?.();
+              }}
+            >
+              {t("Reload from disk")}
+            </button>
+          </div>
+        )}
+
       {(confirmDiscard || pendingSwitch || pendingClose) && (
         <div className="file-unsaved-bar" role="alert">
           <span>{t("Discard unsaved changes?")}</span>
@@ -284,6 +494,7 @@ export function FilePreview({
             onClick={() => {
               if (saving) return;
               setEditing(false);
+              setDraft(null);
               setConfirmDiscard(false);
               if (pendingSwitch && onConfirmSwitch) onConfirmSwitch();
               else if (pendingClose) onClose();
@@ -304,10 +515,10 @@ export function FilePreview({
             // biome-ignore lint/a11y/noAutofocus: explicit edit action
             autoFocus
             spellCheck={false}
-            value={draft}
+            value={editorValue}
             aria-label={t("Edit file")}
             disabled={saving}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => updateDraft(event.target.value)}
             onKeyDown={(event) => {
               if (
                 (event.ctrlKey || event.metaKey) &&
@@ -319,6 +530,58 @@ export function FilePreview({
                 event.preventDefault();
                 event.stopPropagation();
                 requestCancelEdit();
+              } else if (event.key === "Tab") {
+                event.preventDefault();
+                const ta = event.currentTarget;
+                const start = ta.selectionStart;
+                const end = ta.selectionEnd;
+                const value = ta.value;
+                if (event.shiftKey) {
+                  // Unindent selected line(s) by up to 2 leading spaces.
+                  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+                  const block = value.slice(lineStart, end);
+                  const lines = block.split("\n");
+                  let removedFirst = 0;
+                  let removedTotal = 0;
+                  const unindented = lines
+                    .map((ln, idx) => {
+                      const cut = ln.startsWith("  ")
+                        ? 2
+                        : ln.startsWith("\t") || ln.startsWith(" ")
+                          ? 1
+                          : 0;
+                      if (idx === 0) removedFirst = cut;
+                      removedTotal += cut;
+                      return ln.slice(cut);
+                    })
+                    .join("\n");
+                  if (removedTotal === 0) return;
+                  const nextText =
+                    value.slice(0, lineStart) + unindented + value.slice(end);
+                  updateDraft(nextText);
+                  const nextStart = Math.max(lineStart, start - removedFirst);
+                  const nextEnd = Math.max(nextStart, end - removedTotal);
+                  requestAnimationFrame(() =>
+                    ta.setSelectionRange(nextStart, nextEnd),
+                  );
+                } else if (start === end) {
+                  const nextText = `${value.slice(0, start)}  ${value.slice(end)}`;
+                  updateDraft(nextText);
+                  requestAnimationFrame(() =>
+                    ta.setSelectionRange(start + 2, start + 2),
+                  );
+                } else {
+                  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+                  const block = value.slice(lineStart, end);
+                  const lines = block.split("\n");
+                  const indented = lines.map((ln) => `  ${ln}`).join("\n");
+                  const nextText =
+                    value.slice(0, lineStart) + indented + value.slice(end);
+                  updateDraft(nextText);
+                  requestAnimationFrame(() =>
+                    ta.setSelectionRange(start + 2, end + lines.length * 2),
+                  );
+                }
               }
             }}
           />

@@ -654,9 +654,29 @@ export class WorkflowStore {
   /** Notify attached workbench WS watchers after workflow state persists. */
   notifyChanged(live: Live): void {
     try {
-      this.o.onWorkflowChanged?.(live.execution.version.conversation?.id);
+      this.o.onWorkflowChanged?.({
+        conversationId: live.execution.version.conversation?.id,
+        runId: live.run.id,
+        immediate: true,
+      });
     } catch {
       /* Notification must never fail workflow persistence. */
+    }
+  }
+
+  /** Notify attached workbench WS watchers after an in-memory subagent
+   * transcript step changes (coalesced at 150ms by WorkbenchStreamHub). */
+  notifyTranscript(live: Live, stepId: string, immediate = false): void {
+    try {
+      this.o.onWorkflowChanged?.({
+        conversationId: live.execution.version.conversation?.id,
+        runId: live.run.id,
+        stepId,
+        immediate,
+        transcriptOnly: true,
+      });
+    } catch {
+      /* Notification must never fail worker capture. */
     }
   }
 

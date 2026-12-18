@@ -309,3 +309,91 @@ export function rehypeCodeHighlight() {
     visitPreCode(tree);
   };
 }
+
+export interface HighlightSpan {
+  readonly text: string;
+  readonly className?: string;
+}
+
+function flattenHastToLines(
+  nodes: readonly HastNode[],
+  inheritedClass: string | undefined,
+  lines: HighlightSpan[][],
+): void {
+  for (const node of nodes) {
+    if (node.type === "text" && "value" in node) {
+      const value = node.value;
+      let start = 0;
+      for (;;) {
+        const nl = value.indexOf("\n", start);
+        const segment = nl < 0 ? value.slice(start) : value.slice(start, nl);
+        if (segment) {
+          const line = lines[lines.length - 1];
+          const prev = line[line.length - 1];
+          if (prev && prev.className === inheritedClass) {
+            line[line.length - 1] = {
+              text: prev.text + segment,
+              ...(inheritedClass ? { className: inheritedClass } : {}),
+            };
+          } else {
+            line.push(
+              inheritedClass
+                ? { text: segment, className: inheritedClass }
+                : { text: segment },
+            );
+          }
+        }
+        if (nl < 0) break;
+        lines.push([]);
+        start = nl + 1;
+      }
+      continue;
+    }
+    if ("children" in node && Array.isArray(node.children)) {
+      const cls =
+        node.type === "element" &&
+        "properties" in node &&
+        Array.isArray(node.properties.className)
+          ? node.properties.className.map(String).join(" ")
+          : undefined;
+      const combined =
+        inheritedClass && cls
+          ? `${inheritedClass} ${cls}`
+          : (cls ?? inheritedClass);
+      flattenHastToLines(node.children, combined, lines);
+    }
+  }
+}
+
+/** Highlight code directly via the bundled HastEmitter into per-line React-safe
+ * spans (never HTML strings). Returns `null` for plaintext or unavailable
+ * grammars (and kicks off one lazy load for extra languages in the browser). */
+export function highlightCodeLines(
+  text: string,
+  language: string,
+): HighlightSpan[][] | null {
+  const lang = language.toLowerCase();
+  if (!lang || lang === "plaintext" || lang === "text") return null;
+  if (!highlighter.getLanguage(lang)) {
+    if (isExtraLanguage(lang) && typeof window !== "undefined")
+      void loadExtraLanguages();
+    return null;
+  }
+  let result: ReturnType<typeof highlighter.highlight>;
+  try {
+    result = highlighter.highlight(text, {
+      language: lang,
+      ignoreIllegals: true,
+    });
+  } catch {
+    return null;
+  }
+  const emitter = result._emitter;
+  if (!(emitter instanceof HastEmitter)) return null;
+  const lines: HighlightSpan[][] = [[]];
+  flattenHastToLines(emitter.root.children, undefined, lines);
+  // Drop the trailing empty element after a final newline so line count matches
+  // `splitCodeLines` / `FilePreviewText` verbatim.
+  if (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
+  return lines;
+}

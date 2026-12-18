@@ -98,3 +98,39 @@ export function applyMention(
     cursor: token.start + inserted.length,
   };
 }
+
+/** True only for paths that remain strictly inside the conversation folder. */
+export function isProjectRelativePath(path: string): boolean {
+  if (!path || path === "@root") return false;
+  if (path.startsWith("/") || path.startsWith("~")) return false;
+  if (/^[A-Za-z]:(?:[\\/]|$)/.test(path)) return false;
+  const parts = path.replaceAll("\\", "/").split("/");
+  return !parts.some((segment) => segment === "..");
+}
+
+export interface SlashToken {
+  start: number;
+  query: string;
+}
+
+/** Leading `/command` token at the start of the draft (allowing leading spaces),
+ * up to the caret, with no whitespace inside the command name. */
+export function matchSlashToken(
+  text: string,
+  cursor: number,
+): SlashToken | null {
+  const src = typeof text === "string" ? text : "";
+  const cur = Math.max(
+    0,
+    Math.min(
+      typeof cursor === "number" && Number.isFinite(cursor)
+        ? Math.floor(cursor)
+        : 0,
+      src.length,
+    ),
+  );
+  const before = src.slice(0, cur);
+  const match = /^([ \t]*)\/([^\s/]*)$/.exec(before);
+  if (!match) return null;
+  return { start: match[1].length, query: match[2].toLowerCase() };
+}

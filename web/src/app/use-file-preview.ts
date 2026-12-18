@@ -57,15 +57,20 @@ export function useFilePreview({
   const [open, setOpen] = useState(() => ({
     cwd: baseCwd,
     path: null as string | null,
+    source: "tree" as "tree" | "chat",
   }));
   const path = open.cwd === baseCwd ? open.path : null;
+  const openerSource = open.cwd === baseCwd ? open.source : "tree";
   const pathRef = useRef(path);
   pathRef.current = path;
 
   const [file, setFile] = useState<UserFileReadResult>();
+  const fileRef = useRef(file);
+  fileRef.current = file;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  const [diskChanged, setDiskChanged] = useState(false);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const pendingPathRef = useRef(pendingPath);
   pendingPathRef.current = pendingPath;
@@ -81,18 +86,23 @@ export function useFilePreview({
     prevCwd.current = baseCwd;
     dirtyRef.current = false;
     setDirty(false);
+    setDiskChanged(false);
     setPendingPath(null);
     setPendingClose(false);
   }, [baseCwd]);
 
-  const show = useCallback((filePath: string) => {
-    setOpen({ cwd: cwdRef.current, path: filePath });
-    setFile(undefined);
-    setLoading(true);
-    setError(null);
-    setPendingPath(null);
-    setPendingClose(false);
-  }, []);
+  const show = useCallback(
+    (filePath: string, source: "tree" | "chat" = "tree") => {
+      setOpen({ cwd: cwdRef.current, path: filePath, source });
+      setFile(undefined);
+      setLoading(true);
+      setError(null);
+      setDiskChanged(false);
+      setPendingPath(null);
+      setPendingClose(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     void version;
@@ -131,8 +141,9 @@ export function useFilePreview({
     }
   }, []);
 
+  const pendingSourceRef = useRef<"tree" | "chat">("tree");
   const openFilePreview = useCallback(
-    (filePath: string) => {
+    (filePath: string, source: "tree" | "chat" = "tree") => {
       if (pathRef.current === filePath) {
         setPendingPath(null);
         setPendingClose(false);
@@ -142,11 +153,12 @@ export function useFilePreview({
       }
       if (dirtyRef.current) {
         // The preview asks whether to discard the open edits first.
+        pendingSourceRef.current = source;
         setPendingPath(filePath);
         setPendingClose(false);
         return;
       }
-      show(filePath);
+      show(filePath, source);
     },
     [show],
   );
@@ -156,7 +168,7 @@ export function useFilePreview({
     if (next === null) return;
     dirtyRef.current = false;
     setDirty(false);
-    show(next);
+    show(next, pendingSourceRef.current);
   }, [show]);
 
   const cancelPendingSwitch = useCallback(() => {
@@ -165,9 +177,10 @@ export function useFilePreview({
   }, []);
 
   const closePreview = useCallback(() => {
-    setOpen({ cwd: cwdRef.current, path: null });
+    setOpen({ cwd: cwdRef.current, path: null, source: "tree" });
     dirtyRef.current = false;
     setDirty(false);
+    setDiskChanged(false);
     setPendingPath(null);
     setPendingClose(false);
   }, []);
@@ -187,6 +200,77 @@ export function useFilePreview({
 
   const refresh = useCallback(() => {
     if (!dirtyRef.current) setVersion((count) => count + 1);
+  }, []);
+
+  const diskCheckAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => diskCheckAbortRef.current?.abort(), []);
+
+  /** Quietly sync the open preview after a turn or workflow settles.
+   * Readonly previews update in place without flashing loading state; active
+   * edits compare against disk in the background and raise `diskChanged`
+   * without overwriting `file` state or invalidating `dirty`. */
+  const checkDiskChanged = useCallback(() => {
+    const targetCwd = cwdRef.current;
+    const targetPath = pathRef.current;
+    if (!targetCwd || targetPath === null) return;
+    diskCheckAbortRef.current?.abort();
+    const abort = new AbortController();
+    diskCheckAbortRef.current = abort;
+    void client
+      .read(targetCwd, targetPath, abort.signal)
+      .then((next) => {
+        if (
+          abort.signal.aborted ||
+          !mountedRef.current ||
+          cwdRef.current !== targetCwd ||
+          pathRef.current !== targetPath
+        )
+          return;
+        const current = fileRef.current;
+        const changed =
+          !current ||
+          current.kind !== next.kind ||
+          current.size !== next.size ||
+          (current.kind === "text" &&
+            next.kind === "text" &&
+            current.text !== next.text);
+        if (!changed) return;
+        if (dirtyRef.current) {
+          setDiskChanged(true);
+        } else {
+          setFile(next);
+          setError(null);
+          setDiskChanged(false);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (
+          abort.signal.aborted ||
+          !mountedRef.current ||
+          cwdRef.current !== targetCwd ||
+          pathRef.current !== targetPath
+        )
+          return;
+        if (!dirtyRef.current) {
+          setFile(undefined);
+          setError(
+            fileErrorMessage(cause, tRef.current("Failed to read file")),
+          );
+        }
+      });
+  }, [client]);
+
+  const dismissDiskChanged = useCallback(() => {
+    setDiskChanged(false);
+  }, []);
+
+  const reloadFromDisk = useCallback(() => {
+    dirtyRef.current = false;
+    setDirty(false);
+    setDiskChanged(false);
+    setPendingPath(null);
+    setPendingClose(false);
+    setVersion((count) => count + 1);
   }, []);
 
   const isDirtyUnder = useCallback((base: string, isDir: boolean) => {
@@ -247,6 +331,7 @@ export function useFilePreview({
         );
         dirtyRef.current = false;
         setDirty(false);
+        setDiskChanged(false);
         setPendingPath(null);
         setPendingClose(false);
         setVersion((count) => count + 1);
@@ -291,10 +376,14 @@ export function useFilePreview({
     () => ({
       /** The open file's path inside the folder; null while closed. */
       path,
+      /** Whether opened from the file tree or from a chat/diff link. */
+      openerSource,
       file,
       loading,
       error,
       dirty,
+      /** True when the open file changed on disk while unsaved edits exist. */
+      diskChanged,
       /** Another file requested while the open one has unsaved edits. */
       pendingPath,
       /** A close or reference requested while the open file has unsaved edits. */
@@ -312,6 +401,9 @@ export function useFilePreview({
       closePreview,
       /** Reads the open file again unless it has unsaved edits. */
       refresh,
+      checkDiskChanged,
+      dismissDiskChanged,
+      reloadFromDisk,
       /** True while a file at or under `base` has unsaved edits. */
       isDirtyUnder,
       remapPath: remapOpenPath,
@@ -320,10 +412,12 @@ export function useFilePreview({
     }),
     [
       path,
+      openerSource,
       file,
       loading,
       error,
       dirty,
+      diskChanged,
       pendingPath,
       pendingClose,
       saved,
@@ -336,6 +430,9 @@ export function useFilePreview({
       requestClose,
       closePreview,
       refresh,
+      checkDiskChanged,
+      dismissDiskChanged,
+      reloadFromDisk,
       isDirtyUnder,
       remapOpenPath,
       dropPath,

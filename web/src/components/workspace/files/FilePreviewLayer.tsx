@@ -28,12 +28,16 @@ export function FilePreviewLayer({
   /** The app-level preview's state and actions (app/use-file-preview.ts). */
   preview: {
     file?: UserFileReadResult;
+    openerSource?: "tree" | "chat";
     loading: boolean;
     error: string | null;
+    diskChanged?: boolean;
     pendingPath: string | null;
     pendingClose: boolean;
     rawUrl(path: string, download?: boolean): string;
     handleDirtyChange(dirty: boolean): void;
+    dismissDiskChanged?(): void;
+    reloadFromDisk?(): void;
     confirmPendingSwitch(): void;
     cancelPendingSwitch(): void;
     /** Closes, or returns false after asking to confirm discarding edits. */
@@ -45,6 +49,8 @@ export function FilePreviewLayer({
   const layer = useRef<HTMLElement>(null);
   const pathRef = useRef(path);
   pathRef.current = path;
+  const sourceRef = useRef(preview.openerSource ?? "tree");
+  sourceRef.current = preview.openerSource ?? "tree";
 
   // Focus enters the layer, leaving the chat that has just become inert.
   useLayoutEffect(() => {
@@ -54,13 +60,16 @@ export function FilePreviewLayer({
     control(layer.current?.querySelector(".file-preview-close"))?.focus({
       preventScroll: true,
     });
-    // Closing hands focus back to the row that opened the file, or else to
-    // whatever had focus before, as the drawers do.
+    // Closing hands focus back to the originating control: chat links return
+    // directly to the chat trigger rather than jumping into the file tree.
     return () => {
-      const row = fileRow(pathRef.current);
-      (row ?? (opener?.isConnected ? opener : null))?.focus({
-        preventScroll: true,
-      });
+      const target =
+        sourceRef.current === "chat"
+          ? opener?.isConnected
+            ? opener
+            : fileRow(pathRef.current)
+          : (fileRow(pathRef.current) ?? (opener?.isConnected ? opener : null));
+      target?.focus({ preventScroll: true });
     };
   }, []);
 
@@ -85,6 +94,9 @@ export function FilePreviewLayer({
         downloadUrl={preview.rawUrl(path, true)}
         pendingSwitch={preview.pendingPath}
         pendingClose={preview.pendingClose}
+        diskChanged={preview.diskChanged}
+        onDismissDiskChanged={preview.dismissDiskChanged}
+        onReloadFromDisk={preview.reloadFromDisk}
         onDirtyChange={preview.handleDirtyChange}
         onConfirmSwitch={preview.confirmPendingSwitch}
         onCancelSwitch={preview.cancelPendingSwitch}

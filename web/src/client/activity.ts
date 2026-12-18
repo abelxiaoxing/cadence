@@ -2,8 +2,12 @@ import {
   type ActivityDiscovery,
   decodeActivityDiscovery,
 } from "../../../src/service/contracts/activity.ts";
+import type { GatewayStreamClient } from "./gateway-stream";
 import { observationRead, refusedAccess } from "./observation-read";
 import { onPageVisible, pageHidden } from "./visibility";
+
+const ACTIVITY_POLL_MS = 3000;
+const ACTIVITY_STREAM_FALLBACK_MS = 30000;
 
 export async function readActivity(
   signal: AbortSignal,
@@ -42,13 +46,18 @@ export function observeActivity(
   publish: (value: ActivityDiscovery | undefined, error: string) => void,
   invalidateEntry: (refusal?: string) => void,
   read = readActivity,
+  stream?: GatewayStreamClient,
 ) {
   const abort = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let paused = false;
+  let inFlight = false;
+  let queued = false;
   let latest: ActivityDiscovery | undefined;
   let announcedEpoch: string | undefined;
   let lastKey: string | undefined;
+  const pollMs = () =>
+    stream?.connected ? ACTIVITY_STREAM_FALLBACK_MS : ACTIVITY_POLL_MS;
   const emit = (next: ActivityDiscovery | undefined, error: string) => {
     // Discovery and row observation times drive expiry, not the displayed state.
     const key = JSON.stringify(
@@ -60,6 +69,14 @@ export function observeActivity(
     publish(next, error);
   };
   const tick = async () => {
+    if (abort.signal.aborted) return;
+    if (inFlight) {
+      queued = true;
+      return;
+    }
+    inFlight = true;
+    clearTimeout(timer);
+    timer = undefined;
     try {
       const next = await read(abort.signal);
       if (abort.signal.aborted) return;
@@ -88,12 +105,38 @@ export function observeActivity(
       if (latest) latest = staleActivity(latest, Date.now());
       emit(latest, code);
     } finally {
+      inFlight = false;
       if (!abort.signal.aborted) {
-        if (pageHidden()) paused = true;
-        else timer = setTimeout(tick, 3000);
+        if (queued) {
+          queued = false;
+          if (pageHidden()) paused = true;
+          else void tick();
+        } else if (pageHidden()) {
+          paused = true;
+        } else {
+          timer = setTimeout(() => void tick(), pollMs());
+        }
       }
     }
   };
+  const nudge = () => {
+    if (abort.signal.aborted) return;
+    if (pageHidden()) {
+      paused = true;
+      return;
+    }
+    paused = false;
+    void tick();
+  };
+  const unsubscribeDirty = stream?.onDirty((event) => {
+    if (event.topics.includes("activity")) nudge();
+  });
+  let wasConnected = !!stream?.connected;
+  const unsubscribeStatus = stream?.onStatusChange((connected) => {
+    const dropped = wasConnected && !connected;
+    wasConnected = connected;
+    if (dropped) nudge();
+  });
   const unsubscribeVisible = onPageVisible(() => {
     if (!paused || abort.signal.aborted) return;
     paused = false;
@@ -101,9 +144,12 @@ export function observeActivity(
   });
   void tick();
   return () => {
+    unsubscribeStatus?.();
+    unsubscribeDirty?.();
     unsubscribeVisible();
     abort.abort();
     paused = false;
+    queued = false;
     clearTimeout(timer);
   };
 }

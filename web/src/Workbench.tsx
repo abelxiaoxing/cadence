@@ -7,7 +7,10 @@ import type {
   WorkbenchEntry,
 } from "../../src/service/contracts/gateway.ts";
 import type { ConversationLocation } from "../../src/service/contracts/models.ts";
-import { decodeWorkbenchResult } from "../../src/service/contracts/workbench.ts";
+import {
+  type ChatSummary,
+  decodeWorkbenchResult,
+} from "../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../src/service-client.ts";
 import {
   ContractError,
@@ -16,6 +19,7 @@ import {
 } from "../../src/service-contract.ts";
 import { App } from "./App";
 import { browserClient } from "./client/browser";
+import { WorkbenchViewCache } from "./client/conversation-cache";
 import type { PreparationProgress } from "./client/conversation-send";
 import {
   bindFolderDraft,
@@ -24,6 +28,7 @@ import {
   readFolderDraft,
   rememberFolderDraft,
 } from "./client/folder-draft";
+import { useGatewayStream } from "./client/gateway-stream";
 import {
   projectReadable,
   rememberedProject,
@@ -105,10 +110,36 @@ export function Workbench() {
   )
     selectedAccess.current = { selected, access: new ObservationAccess() };
   const { access } = selectedAccess.current;
+  // Cross-project readonly display cache (conversations + lightweight sidebar/workspaceId
+  // snapshots). Cleared synchronously on entry epoch change or any 401/403 refusal.
+  const [workbenchCache] = useState(() => new WorkbenchViewCache());
+  const lastCacheEpoch = useRef<string | undefined>(undefined);
+  if (lastCacheEpoch.current !== entry?.epoch) {
+    if (lastCacheEpoch.current !== undefined) workbenchCache.clear();
+    lastCacheEpoch.current = entry?.epoch;
+  }
+  useEffect(
+    () => access.subscribe(() => workbenchCache.clear()),
+    [access, workbenchCache],
+  );
+  const onProjectWorkspace = useCallback(
+    (projectId: string, workspaceId: string | null) => {
+      if (!refusal.current)
+        workbenchCache.setProjectWorkspace(projectId, workspaceId);
+    },
+    [workbenchCache],
+  );
+  const onProjectChats = useCallback(
+    (projectId: string, entries: ChatSummary[]) => {
+      if (!refusal.current) workbenchCache.setProjectChats(projectId, entries);
+    },
+    [workbenchCache],
+  );
   const refuseEntry = useCallback(
     (code: string, restoring?: string) => {
       if (refusal.current) return;
       refusal.current = code;
+      workbenchCache.clear();
       retire();
       navigation.current?.abort();
       selectedAccess.current?.access.refuse("entry", code);
@@ -119,7 +150,7 @@ export function Workbench() {
         restoring,
       });
     },
-    [retire],
+    [retire, workbenchCache],
   );
   const refreshEntry = useCallback(() => {
     if (refusal.current) return;
@@ -208,9 +239,15 @@ export function Workbench() {
     },
     [refreshEntry, refuseEntry],
   );
+  const gatewayStream = useGatewayStream(
+    revoked ? undefined : entry?.epoch,
+    revoked,
+    invalidateEntry,
+  );
   const activities = useActivity(
     revoked ? undefined : entry?.epoch,
     invalidateEntry,
+    gatewayStream,
   );
   useEffect(() => {
     refreshEntry();
@@ -485,6 +522,13 @@ export function Workbench() {
           key={`${entry.epoch}:${project.id}`}
           entryObservation={entryObservation}
           projectAccess={access}
+          gatewayStream={gatewayStream}
+          projectCache={revoked ? undefined : workbenchCache.scoped(project.id)}
+          projectSnapshot={
+            revoked ? undefined : workbenchCache.getProject(project.id)
+          }
+          onProjectWorkspace={onProjectWorkspace}
+          onProjectChats={onProjectChats}
           api={api}
           project={project}
           previewModels={previewModels}

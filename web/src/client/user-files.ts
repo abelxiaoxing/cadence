@@ -5,6 +5,7 @@ import type {
   UserFileListing,
   UserFileReadResult,
   UserFileSearchHit,
+  UserFileSearchMode,
   UserFileSearchResult,
 } from "../../../src/service/user-files.ts";
 
@@ -13,6 +14,7 @@ export type {
   UserFileListing,
   UserFileReadResult,
   UserFileSearchHit,
+  UserFileSearchMode,
   UserFileSearchResult,
 };
 
@@ -39,6 +41,7 @@ export interface UserFilesClient {
     scope: string,
     includeHidden: boolean,
     signal?: AbortSignal,
+    mode?: UserFileSearchMode,
   ): Promise<UserFileSearchResult>;
   read(
     cwd: string,
@@ -199,10 +202,16 @@ export function createUserFilesClient(
   return {
     meta: fetchMeta,
     list: (cwd, path, signal) => getJson("list", { cwd, path }, signal),
-    search: (cwd, q, scope, includeHidden, signal) =>
+    search: (cwd, q, scope, includeHidden, signal, mode) =>
       getJson(
         "search",
-        { cwd, q, scope, hidden: includeHidden ? "1" : "0" },
+        {
+          cwd,
+          q,
+          scope,
+          hidden: includeHidden ? "1" : "0",
+          ...(mode === "fuzzy" ? { mode: "fuzzy" } : {}),
+        },
         signal,
       ),
     read: (cwd, path, signal) => getJson("read", { cwd, path }, signal),

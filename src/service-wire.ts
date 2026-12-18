@@ -5,6 +5,7 @@ import {
   list,
   nullable,
   oneOf,
+  text,
 } from "./service/contracts/core.ts";
 import { decodeSessionId } from "./service/contracts/models.ts";
 import {
@@ -383,6 +384,7 @@ export const WORKBENCH_TOPICS = [
   "conversations",
   "conversation-active",
   "workflow-active",
+  "workflow-transcript",
   "conversation",
   "context",
   "cadence",
@@ -404,6 +406,8 @@ export interface WorkbenchDirtyFrame {
   epoch: string;
   topics: WorkbenchTopic[];
   conversationId?: string;
+  runId?: string;
+  stepId?: string;
 }
 export interface PongFrame {
   kind: "pong";
@@ -484,6 +488,8 @@ export function decodeSocketOutput(value: unknown): SocketOutput {
       ...(Object.hasOwn(value ?? {}, "conversationId")
         ? ["conversationId"]
         : []),
+      ...(Object.hasOwn(value ?? {}, "runId") ? ["runId"] : []),
+      ...(Object.hasOwn(value ?? {}, "stepId") ? ["stepId"] : []),
     ]);
     return {
       kind,
@@ -494,6 +500,8 @@ export function decodeSocketOutput(value: unknown): SocketOutput {
       ...(o.conversationId !== undefined
         ? { conversationId: decodeSessionId(o.conversationId) }
         : {}),
+      ...(o.runId !== undefined ? { runId: decodeId(o.runId) } : {}),
+      ...(o.stepId !== undefined ? { stepId: text(o.stepId, 160, true) } : {}),
     };
   }
   if (kind === "conversation-live") {

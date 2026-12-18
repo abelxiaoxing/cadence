@@ -36,7 +36,7 @@ import {
   WorkflowLine,
 } from "../WorkflowPanel";
 import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
-import type { Target } from "./types";
+import type { SearchRevealTarget, Target } from "./types";
 
 interface TranscriptRowsProps {
   t: Translator["t"];
@@ -64,6 +64,7 @@ interface TranscriptRowsProps {
   onEdit(turnId: string): void;
   onVersion(turnId: string, step: -1 | 1): void;
   anchored: SendAnchor | null;
+  searchReveal?: SearchRevealTarget | null;
 }
 
 export interface ChatTranscriptProps {
@@ -154,6 +155,7 @@ export function useTranscriptRows({
   onEdit,
   onVersion,
   anchored,
+  searchReveal,
 }: TranscriptRowsProps) {
   return useMemo(() => {
     const workflowLine = (run: WorkflowRun) => (
@@ -231,6 +233,11 @@ export function useTranscriptRows({
                   versions={forks?.length ?? 0}
                   onVersion={onVersion}
                   off={offBranch(anchored, turn.ordinal)}
+                  searchReveal={
+                    searchReveal && searchReveal.ordinal === turn.ordinal
+                      ? searchReveal
+                      : undefined
+                  }
                 />
               </SectionBoundary>
             </LazyMount>
@@ -274,6 +281,7 @@ export function useTranscriptRows({
     onEdit,
     onVersion,
     anchored,
+    searchReveal,
   ]);
 }
 
@@ -329,7 +337,7 @@ export function ChatTranscript({
             )}
           </p>
         )}
-        {!available && !observed && (
+        {!available && !observed && !summary && history.rows.length === 0 && (
           <p role="status" className="panel-hint">
             {t("Conversation content has not been read yet.")}
           </p>

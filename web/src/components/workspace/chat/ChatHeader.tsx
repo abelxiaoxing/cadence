@@ -1,5 +1,5 @@
 /** Conversation header with title, status badges, and branch actions. */
-import { FiMessageSquare } from "react-icons/fi";
+import { FiDownload, FiMessageSquare, FiSearch } from "react-icons/fi";
 import type { ChatSummary } from "../../../../../src/service/contracts/workbench.ts";
 import type { Translator } from "../../../i18n/locale";
 import { ConversationTreeIcon } from "../BranchesPanel";
@@ -15,6 +15,9 @@ export interface ChatHeaderProps {
   archived?: boolean;
   branches: number;
   pinned: boolean;
+  onOpenSearch?(): void;
+  onExportMarkdown?(): void;
+  exporting?: boolean;
   onOpenBranches?(): void;
   onShowLatest(): void;
 }
@@ -30,6 +33,9 @@ export function ChatHeader({
   archived,
   branches,
   pinned,
+  onOpenSearch,
+  onExportMarkdown,
+  exporting = false,
   onOpenBranches,
   onShowLatest,
 }: ChatHeaderProps) {
@@ -39,6 +45,7 @@ export function ChatHeader({
     !!archived ||
     (!!onOpenBranches && (branches > 1 || pinned)) ||
     pinned;
+  const hasHeaderActions = !!onOpenSearch || !!onExportMarkdown;
 
   return (
     <header
@@ -96,6 +103,33 @@ export function ChatHeader({
           {pinned && (
             <button type="button" className="ghost" onClick={onShowLatest}>
               {t("Show the latest")}
+            </button>
+          )}
+        </div>
+      )}
+      {hasHeaderActions && (
+        <div className="conversation-actions">
+          {onOpenSearch && (
+            <button
+              type="button"
+              className="ghost icon"
+              aria-label={t("Find in this conversation")}
+              title={t("Find in this conversation")}
+              onClick={onOpenSearch}
+            >
+              <FiSearch aria-hidden="true" />
+            </button>
+          )}
+          {onExportMarkdown && (
+            <button
+              type="button"
+              className="ghost icon"
+              disabled={exporting}
+              aria-label={t("Export Markdown")}
+              title={t("Export conversation as Markdown")}
+              onClick={onExportMarkdown}
+            >
+              <FiDownload aria-hidden="true" />
             </button>
           )}
         </div>

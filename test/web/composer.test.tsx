@@ -25,9 +25,12 @@ import {
   DesignCard,
   designKeys,
 } from "../../web/src/components/workspace/DesignCard";
+import { resolvePreviewTarget } from "../../web/src/components/workspace/file-preview-context";
 import {
   applyMention,
+  isProjectRelativePath,
   matchAtToken,
+  matchSlashToken,
   mentionEntries,
   mentionQuery,
   mentionReadable,
@@ -665,4 +668,63 @@ it("touch-only mobile keyboards insert newlines on Enter instead of submitting",
   });
   expect(preventDefault).toHaveBeenCalledOnce();
   expect(onSend).toHaveBeenCalledOnce();
+});
+
+it("matches leading slash tokens, rejects out-of-project mention paths, and maps worktree preview paths onto baseCwd", () => {
+  expect(matchSlashToken("/cad", 4)).toEqual({ start: 0, query: "cad" });
+  expect(matchSlashToken("  /c", 4)).toEqual({ start: 2, query: "c" });
+  expect(matchSlashToken("/cadence go", 11)).toBeNull();
+  expect(matchSlashToken("hi /cad", 7)).toBeNull();
+
+  expect(isProjectRelativePath("web/src/App.tsx")).toBe(true);
+  expect(isProjectRelativePath("/etc/passwd")).toBe(false);
+  expect(isProjectRelativePath("../outside.ts")).toBe(false);
+  expect(isProjectRelativePath("~/.ssh/id_rsa")).toBe(false);
+
+  // Isolated worktree paths map cleanly back onto the checkout root:
+  // 1) Explicit turnCwd match
+  expect(
+    resolvePreviewTarget(
+      "/home/user/.local/state/cadence-worktrees-v1/abc/run1/integration/src/index.ts",
+      "/home/user/repo",
+      "/home/user/.local/state/cadence-worktrees-v1/abc/run1/integration",
+    ),
+  ).toBe("src/index.ts");
+  expect(
+    resolvePreviewTarget(
+      "src/index.ts",
+      "/home/user/repo",
+      "/home/user/.local/state/cadence-worktrees-v1/abc/run1/integration",
+    ),
+  ).toBe("src/index.ts");
+  // 2) Fallback regex without turnCwd (Subagent WorkflowAgentView turns):
+  //    real 3-layer integration/merge and 4-layer tasks/<id> layouts
+  expect(
+    resolvePreviewTarget(
+      "/home/user/.local/state/cadence-worktrees-v1/projHash/run1/integration/src/service/http.ts",
+      "/home/user/repo",
+    ),
+  ).toBe("src/service/http.ts");
+  expect(
+    resolvePreviewTarget(
+      "/home/user/.local/state/cadence-worktrees-v1/projHash/run1/merge-1234/web/src/App.tsx",
+      "/home/user/repo",
+    ),
+  ).toBe("web/src/App.tsx");
+  expect(
+    resolvePreviewTarget(
+      "/home/user/.local/state/cadence-worktrees-v1/projHash/run1/tasks/t1/src/index.ts",
+      "/home/user/repo",
+    ),
+  ).toBe("src/index.ts");
+  // Private service state and credential paths are refused up front.
+  expect(
+    resolvePreviewTarget(
+      "/home/user/.local/state/cadence-assistant-v1/state.json",
+      "/home/user/repo",
+    ),
+  ).toBeNull();
+  expect(
+    resolvePreviewTarget("/home/user/.pi/agent/auth.json", "/home/user/repo"),
+  ).toBeNull();
 });

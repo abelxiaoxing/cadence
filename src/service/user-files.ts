@@ -48,6 +48,16 @@ const MAX_SEARCH_VISITED = 20_000;
 const MAX_SEARCH_DEPTH = 20;
 const MAX_SEARCH_MS = 2500;
 const SEARCH_SKIP_DIRS = new Set(["node_modules", ".git"]);
+const FUZZY_DEFER_DIRS = new Set([
+  "dist",
+  "build",
+  "target",
+  "out",
+  "coverage",
+  ".next",
+]);
+
+export type UserFileSearchMode = "substring" | "fuzzy";
 
 /** Bounded internal fan-out so heavy directory operations do not exhaust FDs
  * or starve other libuv threadpool consumers (Pi sessions, DNS, history). */
@@ -109,6 +119,8 @@ export interface UserFileOpOptions {
   onProgress?: () => void;
   /** Optional policy blocking access to Cadence private state and credentials. */
   policy?: UserFileAccessPolicy;
+  /** Matching mode for `searchUserFiles` (`"substring"` default, `"fuzzy"` for `@`/palette). */
+  mode?: UserFileSearchMode;
 }
 
 export interface CopyUserEntryOptions extends UserFileOpOptions {
@@ -791,6 +803,127 @@ export async function listUserFiles(
   }
 }
 
+/** Zero-allocation ordered character check to reject ~99% of non-matching
+ * paths in nanoseconds before allocating or computing boundary scores. */
+function hasOrderedChars(haystack: string, needle: string): boolean {
+  let pos = 0;
+  for (let i = 0; i < needle.length; i++) {
+    const found = haystack.indexOf(needle[i], pos);
+    if (found < 0) return false;
+    pos = found + 1;
+  }
+  return true;
+}
+
+function isWordBoundary(text: string, index: number): boolean {
+  if (index <= 0) return true;
+  const prev = text.charCodeAt(index - 1);
+  // '/', '-', '_', '.', ' '
+  return (
+    prev === 47 || prev === 45 || prev === 95 || prev === 46 || prev === 32
+  );
+}
+
+/** Score a subsequence match in `[100, 320]`: rewards word boundaries,
+ * consecutive runs, and compact spans. Caller already verified `hasOrderedChars`. */
+function fuzzySubsequenceScore(haystack: string, needle: string): number {
+  let score = 120;
+  let pos = 0;
+  let prev = -2;
+  let first = -1;
+  for (let i = 0; i < needle.length; i++) {
+    const ch = needle[i];
+    // Prefer a word-boundary hit when available near current position.
+    let found = haystack.indexOf(ch, pos);
+    if (found < 0) return 0;
+    if (!isWordBoundary(haystack, found)) {
+      let scan = found + 1;
+      while (scan < haystack.length) {
+        const next = haystack.indexOf(ch, scan);
+        if (next < 0) break;
+        if (isWordBoundary(haystack, next)) {
+          // Ensure remaining needle still fits after the boundary match.
+          if (hasOrderedChars(haystack.slice(next + 1), needle.slice(i + 1))) {
+            found = next;
+          }
+          break;
+        }
+        scan = next + 1;
+      }
+    }
+    if (first < 0) first = found;
+    if (found === prev + 1) score += 16;
+    if (isWordBoundary(haystack, found)) score += 14;
+    prev = found;
+    pos = found + 1;
+  }
+  const span = prev - first + 1;
+  const compactness = Math.max(0, 30 - (span - needle.length) * 2);
+  return Math.min(320, score + compactness);
+}
+
+function scoreSearchMatch(
+  nameLower: string,
+  relLower: string,
+  q: string,
+  depth: number,
+  fuzzy: boolean,
+  inDeferredDir: boolean,
+): { tier: number; score: number } | null {
+  const penalty = depth * 3 + (inDeferredDir ? 60 : 0);
+  if (nameLower === q) return { tier: 0, score: 1000 - penalty };
+  if (nameLower.startsWith(q)) {
+    const extra = Math.min(60, nameLower.length - q.length);
+    return { tier: 0, score: 900 - extra - penalty };
+  }
+  const nameAt = nameLower.indexOf(q);
+  if (nameAt >= 0) {
+    const boundaryBonus = isWordBoundary(nameLower, nameAt) ? 30 : 0;
+    return {
+      tier: 1,
+      score: 650 + boundaryBonus - Math.min(50, nameAt) - penalty,
+    };
+  }
+  const relAt = relLower.indexOf(q);
+  if (relAt >= 0) {
+    const boundaryBonus = isWordBoundary(relLower, relAt) ? 20 : 0;
+    return {
+      tier: 2,
+      score: 450 + boundaryBonus - Math.min(60, relAt) - penalty,
+    };
+  }
+  if (!fuzzy) return null;
+  if (hasOrderedChars(nameLower, q)) {
+    return {
+      tier: 3,
+      score: fuzzySubsequenceScore(nameLower, q) + 40 - penalty,
+    };
+  }
+  if (hasOrderedChars(relLower, q)) {
+    return {
+      tier: 3,
+      score: fuzzySubsequenceScore(relLower, q) - penalty,
+    };
+  }
+  return null;
+}
+
+interface ScoredHit {
+  hit: UserFileSearchHit;
+  tier: number;
+  score: number;
+  depth: number;
+}
+
+function compareScoredHits(a: ScoredHit, b: ScoredHit): number {
+  if (a.score !== b.score) return b.score - a.score;
+  if (a.depth !== b.depth) return a.depth - b.depth;
+  return NAME_COLLATOR.compare(
+    a.hit.relPath ?? a.hit.path,
+    b.hit.relPath ?? b.hit.path,
+  );
+}
+
 export async function searchUserFiles(
   cwd: string,
   query: string,
@@ -813,22 +946,47 @@ export async function searchUserFiles(
   }
 
   const q = rawQuery.replaceAll("\\", "/").toLowerCase();
-  const results: UserFileSearchHit[] = [];
+  const fuzzy = options?.mode === "fuzzy" && q.length > 1;
+  const candidates: ScoredHit[] = [];
   const seen = new Set<string>();
   const start = performance.now();
   let visited = 0;
-  let truncated = false;
+  let totalMatched = 0;
+  let topTierCount = 0;
+  let budgetTruncated = false;
 
   const addHit = (
     absPath: string,
     name: string,
     relPath: string,
     directory: boolean,
+    tier: number,
+    score: number,
+    depth: number,
   ) => {
     const wire = toWirePath(cwd, absPath);
     if (seen.has(wire)) return;
     seen.add(wire);
-    results.push({ name, path: wire, relPath, directory });
+    totalMatched++;
+    if (tier === 0) topTierCount++;
+    const entry: ScoredHit = {
+      hit: { name, path: wire, relPath, directory },
+      tier,
+      score,
+      depth,
+    };
+    if (candidates.length < MAX_SEARCH_RESULTS) {
+      candidates.push(entry);
+      return;
+    }
+    // Keep Top-K candidates: replace the current worst entry if `entry` beats it.
+    let worstIdx = 0;
+    for (let i = 1; i < candidates.length; i++) {
+      if (compareScoredHits(candidates[i], candidates[worstIdx]) > 0)
+        worstIdx = i;
+    }
+    if (compareScoredHits(entry, candidates[worstIdx]) < 0)
+      candidates[worstIdx] = entry;
   };
 
   // Direct path match when query explicitly looks like a path (not `.` or `..`)
@@ -859,6 +1017,9 @@ export async function searchUserFiles(
             basename(directAbs) || directAbs,
             relPath,
             st.isDirectory(),
+            0,
+            1100,
+            0,
           );
         }
       }
@@ -869,24 +1030,31 @@ export async function searchUserFiles(
   }
 
   const budgetLeft = () =>
-    results.length < MAX_SEARCH_RESULTS &&
+    topTierCount < MAX_SEARCH_RESULTS &&
     visited < MAX_SEARCH_VISITED &&
     performance.now() - start < MAX_SEARCH_MS;
 
   const budget = createTurnBudget(options);
-  const stack: Array<{ dirAbs: string; relFromScope: string; depth: number }> =
-    [{ dirAbs: walkAbs, relFromScope: "", depth: 0 }];
+  // BFS queue with `head++` cursor: shallow source files are explored first
+  // without O(n) Array.shift overhead.
+  const queue: Array<{
+    dirAbs: string;
+    relFromScope: string;
+    depth: number;
+    deferred: boolean;
+  }> = [{ dirAbs: walkAbs, relFromScope: "", depth: 0, deferred: false }];
+  let head = 0;
 
-  while (stack.length > 0) {
+  while (head < queue.length) {
     throwIfAborted(options?.signal);
-    const frame = stack.pop();
-    if (!frame) break;
     if (!budgetLeft()) {
-      truncated = true;
+      budgetTruncated = true;
       break;
     }
+    const frame = queue[head++];
+    if (!frame) break;
     if (frame.depth > MAX_SEARCH_DEPTH) {
-      truncated = true;
+      budgetTruncated = true;
       continue;
     }
     let dirents: Dirent[];
@@ -897,18 +1065,15 @@ export async function searchUserFiles(
     }
     options?.onProgress?.();
 
-    const nextDirs: Array<{
-      dirAbs: string;
-      relFromScope: string;
-      depth: number;
-    }> = [];
+    const regularDirs: typeof queue = [];
+    const deferredDirs: typeof queue = [];
     let exhausted = false;
 
     for (const d of dirents) {
       await budget.tick();
       visited++;
       if (!budgetLeft()) {
-        truncated = true;
+        budgetTruncated = true;
         exhausted = true;
         break;
       }
@@ -935,10 +1100,17 @@ export async function searchUserFiles(
       const childRel = frame.relFromScope
         ? `${frame.relFromScope}/${name}`
         : name;
-      if (
-        name.toLowerCase().includes(q) ||
-        childRel.toLowerCase().includes(q)
-      ) {
+      const childDeferred =
+        frame.deferred || (fuzzy && isDir && FUZZY_DEFER_DIRS.has(name));
+      const matched = scoreSearchMatch(
+        name.toLowerCase(),
+        childRel.toLowerCase(),
+        q,
+        frame.depth,
+        fuzzy,
+        childDeferred,
+      );
+      if (matched) {
         let hitIsDir = isDir;
         if (isSymlink) {
           // Don't recurse infinitely into directory symlinks during search,
@@ -949,24 +1121,38 @@ export async function searchUserFiles(
             hitIsDir = false;
           }
         }
-        addHit(childAbs, name, childRel, hitIsDir);
+        addHit(
+          childAbs,
+          name,
+          childRel,
+          hitIsDir,
+          matched.tier,
+          matched.score,
+          frame.depth,
+        );
       }
       if (isDir && !isSymlink) {
-        nextDirs.push({
+        const nextFrame = {
           dirAbs: childAbs,
           relFromScope: childRel,
           depth: frame.depth + 1,
-        });
+          deferred: childDeferred,
+        };
+        if (fuzzy && childDeferred) deferredDirs.push(nextFrame);
+        else regularDirs.push(nextFrame);
       }
     }
 
     if (exhausted) break;
-    for (let i = nextDirs.length - 1; i >= 0; i--) {
-      stack.push(nextDirs[i]);
-    }
+    for (const dir of regularDirs) queue.push(dir);
+    for (const dir of deferredDirs) queue.push(dir);
   }
 
-  return { results, truncated };
+  candidates.sort(compareScoredHits);
+  return {
+    results: candidates.map((entry) => entry.hit),
+    truncated: totalMatched > MAX_SEARCH_RESULTS || budgetTruncated,
+  };
 }
 
 export async function readUserFile(

@@ -37,6 +37,7 @@ const DISCOVERY_BYTES = 256 * 1024;
 export class ActivityDiscoveryReader {
   private pending?: Promise<ActivityDiscovery>;
   private cached?: ActivityDiscovery;
+  private refreshQueued = false;
   private offset = 0;
   private nativeOffset = 0;
   private closed = false;
@@ -70,6 +71,25 @@ export class ActivityDiscoveryReader {
     this.observation = new AbortController();
     this.kept.clear();
     this.cached = undefined;
+    this.refreshQueued = false;
+  }
+  /** Drop only the short 3s read cache without clearing retained `kept` entries
+   * or aborting an in-flight sweep. Used by event-driven dirty refreshes. */
+  markStale(): void {
+    this.cached = undefined;
+    if (this.pending) this.refreshQueued = true;
+  }
+  refresh(): Promise<ActivityDiscovery> {
+    if (this.closed) return Promise.reject(new Error("unavailable"));
+    if (this.pending) {
+      this.refreshQueued = true;
+      return this.pending.then(
+        () => this.read(),
+        () => this.read(),
+      );
+    }
+    this.cached = undefined;
+    return this.read();
   }
   close(): void {
     this.closed = true;
@@ -86,7 +106,12 @@ export class ActivityDiscoveryReader {
       .then((value) => {
         if (this.closed || generation !== this.generation)
           throw new Error("unavailable");
-        this.cached = value;
+        if (this.refreshQueued) {
+          this.refreshQueued = false;
+          this.cached = undefined;
+        } else {
+          this.cached = value;
+        }
         return value;
       })
       .finally(() => {
