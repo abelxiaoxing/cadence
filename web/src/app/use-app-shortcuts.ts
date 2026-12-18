@@ -29,15 +29,69 @@ function hasOtherModal(): boolean {
   );
 }
 
+export function isApplePlatform(
+  platform?: string,
+  userAgent?: string,
+): boolean {
+  const useNavigator =
+    platform === undefined &&
+    userAgent === undefined &&
+    typeof navigator !== "undefined";
+  const source = useNavigator
+    ? navigator.platform || navigator.userAgent
+    : platform || userAgent || "";
+  return /Mac|iPhone|iPad|iPod/i.test(source);
+}
+
+export function formatShortcutHint(
+  shortcut: string,
+  apple = isApplePlatform(),
+): string {
+  const parts = shortcut.split("+").filter(Boolean);
+  if (!parts.length) return shortcut;
+  if (!apple) {
+    return parts
+      .map((part) => (part.toLowerCase() === "mod" ? "Ctrl" : part))
+      .join("+");
+  }
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  let meta = false;
+  const keys: string[] = [];
+  for (const part of parts) {
+    switch (part.toLowerCase()) {
+      case "ctrl":
+      case "control":
+        ctrl = true;
+        break;
+      case "alt":
+      case "option":
+        alt = true;
+        break;
+      case "shift":
+        shift = true;
+        break;
+      case "mod":
+      case "meta":
+      case "cmd":
+      case "command":
+        meta = true;
+        break;
+      default:
+        keys.push(part);
+    }
+  }
+  return `${ctrl ? "⌃" : ""}${alt ? "⌥" : ""}${shift ? "⇧" : ""}${meta ? "⌘" : ""}${keys.join("")}`;
+}
+
 export function useAppShortcuts(handlers: AppShortcutHandlers): void {
   const ref = useRef(handlers);
   ref.current = handlers;
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const isMac =
-      typeof navigator !== "undefined" &&
-      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+    const isMac = isApplePlatform();
     const isMod = (event: KeyboardEvent) =>
       isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 

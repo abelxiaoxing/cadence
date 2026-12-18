@@ -1,0 +1,668 @@
+import {
+  act,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  useState,
+} from "react";
+import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ChatSummary } from "../../src/service/contracts/workbench.ts";
+import { useAppPalette } from "../../web/src/app/use-app-palette";
+import {
+  formatShortcutHint,
+  isApplePlatform,
+} from "../../web/src/app/use-app-shortcuts";
+import {
+  CommandPalette,
+  type PaletteAction,
+  type PaletteTab,
+} from "../../web/src/components/workspace/CommandPalette";
+import { ChatSearchBar } from "../../web/src/components/workspace/chat/ChatSearchBar";
+import { useChatTools } from "../../web/src/components/workspace/chat/use-chat-tools";
+import { LocaleProvider } from "../../web/src/i18n/locale";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function headlessRoot() {
+  vi.stubGlobal("HTMLElement", class FakeElement {});
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", {
+    documentElement: { dataset: {} },
+    title: "",
+    activeElement: null,
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  return createRoot(container as unknown as HTMLElement);
+}
+
+function elementsWhere(
+  node: ReactNode,
+  match: (element: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>>[] {
+  if (Array.isArray(node))
+    return node.flatMap((child) => elementsWhere(child, match));
+  if (!isValidElement<Record<string, unknown>>(node)) return [];
+  return [
+    ...(match(node) ? [node] : []),
+    ...elementsWhere(node.props.children as ReactNode, match),
+  ];
+}
+
+function stubClient() {
+  return {
+    workbenchRead: vi.fn(async () => ({
+      kind: "ok" as const,
+      value: {
+        kind: "conversation-search" as const,
+        hits: [],
+        scanned: 0,
+        truncated: false,
+        next: null,
+      },
+    })),
+  };
+}
+
+function sampleChat(id: string, title: string): ChatSummary {
+  return {
+    id,
+    title,
+    leaf: null,
+    status: "completed",
+    updatedAt: 2,
+    origin: "webui",
+  };
+}
+
+it("formats shortcut hints by platform without exposing Mod literals or leaking host UA", () => {
+  vi.stubGlobal("navigator", {
+    platform: "MacIntel",
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  });
+  expect(isApplePlatform()).toBe(true);
+  expect(isApplePlatform("MacIntel")).toBe(true);
+  expect(isApplePlatform("", "Mozilla/5.0 (iPhone)")).toBe(true);
+  expect(isApplePlatform("")).toBe(false);
+  expect(isApplePlatform("Linux x86_64")).toBe(false);
+  expect(isApplePlatform("Win32")).toBe(false);
+
+  expect(formatShortcutHint("Mod+B", true)).toBe("⌘B");
+  expect(formatShortcutHint("Mod+Shift+B", true)).toBe("⇧⌘B");
+  expect(formatShortcutHint("Mod+Shift+O", true)).toBe("⇧⌘O");
+  expect(formatShortcutHint("Alt+N", true)).toBe("⌥N");
+
+  expect(formatShortcutHint("Mod+B", false)).toBe("Ctrl+B");
+  expect(formatShortcutHint("Mod+Shift+B", false)).toBe("Ctrl+Shift+B");
+  expect(formatShortcutHint("Mod+Shift+O", false)).toBe("Ctrl+Shift+O");
+  expect(formatShortcutHint("Alt+N", false)).toBe("Alt+N");
+
+  vi.stubGlobal("navigator", undefined);
+  expect(isApplePlatform()).toBe(false);
+  expect(formatShortcutHint("Mod+B")).toBe("Ctrl+B");
+});
+
+it("useAppPalette gates chat actions, closes drawers, localizes shortcut hints, and preserves stable callbacks", async () => {
+  vi.stubGlobal("navigator", {
+    platform: "MacIntel",
+    userAgent: "Mozilla/5.0 (Macintosh)",
+  });
+  const onCloseDrawer = vi.fn();
+  const selectChat = vi.fn();
+  const openFolderPicker = vi.fn();
+  const onTogglePanel = vi.fn();
+  const onRefresh = vi.fn();
+  let state!: ReturnType<typeof useAppPalette>;
+
+  function Probe({
+    canSearchChat,
+    canExportChat,
+  }: {
+    canSearchChat: boolean;
+    canExportChat: boolean;
+  }) {
+    state = useAppPalette({
+      canSearchChat,
+      canExportChat,
+      canChooseFolder: true,
+      selectChat,
+      openFolderPicker,
+      onTogglePanel,
+      onRefresh,
+      onCloseDrawer,
+    });
+    return null;
+  }
+
+  const root = headlessRoot();
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe canSearchChat={false} canExportChat={false} />
+        </LocaleProvider>,
+      ),
+    );
+    const firstRefs = {
+      openPalette: state.openPalette,
+      openMessageSearch: state.openMessageSearch,
+      openChatSearch: state.openChatSearch,
+      exportChatMarkdown: state.exportChatMarkdown,
+      setPaletteTab: state.setPaletteTab,
+      closePalette: state.closePalette,
+    };
+    const idsEmpty = state.paletteActions.map((a) => a.id);
+    expect(idsEmpty).not.toContain("find-in-chat");
+    expect(idsEmpty).not.toContain("export-markdown");
+    expect(
+      state.paletteActions.find((a) => a.id === "search-messages")?.switchTab,
+    ).toBe("messages");
+    expect(state.paletteActions.find((a) => a.id === "new-chat")?.hint).toBe(
+      "⇧⌘O",
+    );
+    expect(state.paletteActions.find((a) => a.id === "toggle-left")?.hint).toBe(
+      "⌘B",
+    );
+    expect(
+      state.paletteActions.find((a) => a.id === "toggle-right")?.hint,
+    ).toBe("⇧⌘B");
+    for (const action of state.paletteActions) {
+      expect(action.hint ?? "").not.toContain("Mod+");
+    }
+
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe canSearchChat={true} canExportChat={false} />
+        </LocaleProvider>,
+      ),
+    );
+    expect(state.paletteActions.map((a) => a.id)).toContain("find-in-chat");
+    expect(state.paletteActions.map((a) => a.id)).not.toContain(
+      "export-markdown",
+    );
+
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe canSearchChat={true} canExportChat={true} />
+        </LocaleProvider>,
+      ),
+    );
+    expect(state.paletteActions.slice(0, 2).map((a) => a.id)).toEqual([
+      "find-in-chat",
+      "export-markdown",
+    ]);
+
+    // Stable callback identities across re-renders (preserves MemoAppSidebar).
+    expect(state.openPalette).toBe(firstRefs.openPalette);
+    expect(state.openMessageSearch).toBe(firstRefs.openMessageSearch);
+    expect(state.openChatSearch).toBe(firstRefs.openChatSearch);
+    expect(state.exportChatMarkdown).toBe(firstRefs.exportChatMarkdown);
+    expect(state.setPaletteTab).toBe(firstRefs.setPaletteTab);
+    expect(state.closePalette).toBe(firstRefs.closePalette);
+
+    // Every drawer-crossing action closes mobile drawers.
+    await act(async () => state.openMessageSearch());
+    expect(state.palette).toEqual({ open: true, tab: "messages" });
+    await act(async () => state.setPaletteTab("all"));
+    expect(state.palette).toEqual({ open: true, tab: "all" });
+    await act(async () => state.openPalette());
+    expect(state.palette).toEqual({ open: true, tab: "all" });
+    await act(async () => state.openChatSearch());
+    expect(state.chatSearchRequest).toBe(1);
+    await act(async () => state.exportChatMarkdown());
+    expect(state.chatExportRequest).toBe(1);
+    expect(onCloseDrawer).toHaveBeenCalledTimes(4);
+
+    // setPaletteTab is a no-op once closed.
+    await act(async () => state.closePalette());
+    await act(async () => state.setPaletteTab("messages"));
+    expect(state.palette).toEqual({ open: false, tab: "all" });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("switchTab actions keep the palette open, switch to Messages even after returning from Messages, and clear command filter text", async () => {
+  const client = stubClient();
+  const onClose = vi.fn();
+  const actions: PaletteAction[] = [
+    {
+      id: "search-messages",
+      label: "Search all messages",
+      switchTab: "messages",
+    },
+    { id: "refresh", label: "Refresh status", run: vi.fn() },
+  ];
+  let tree!: ReactNode;
+  let currentTab: PaletteTab = "all";
+
+  function Harness({ startTab }: { startTab: PaletteTab }) {
+    const [tab, setTab] = useState<PaletteTab>(startTab);
+    currentTab = tab;
+    tree = CommandPalette({
+      tab,
+      onTabChange: setTab,
+      client,
+      actions,
+      onSelectConversation: vi.fn(),
+      onSelectMessageHit: vi.fn(),
+      onClose,
+    });
+    return null;
+  }
+
+  const root = headlessRoot();
+  try {
+    // 1. Open on All, type a command filter, click Search all messages -> switches to Messages and clears query.
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness startTab="all" />
+        </LocaleProvider>,
+      ),
+    );
+    const getInput = () => elementsWhere(tree, (el) => el.type === "input")[0];
+    const getOptions = () =>
+      elementsWhere(tree, (el) => el.props.role === "option");
+    const getTabs = () => elementsWhere(tree, (el) => el.props.role === "tab");
+
+    await act(async () => {
+      const onChange = getInput()?.props.onChange as (event: {
+        target: { value: string };
+      }) => void;
+      onChange({ target: { value: "search" } });
+    });
+    expect(getInput()?.props.value).toBe("search");
+    expect(getOptions()).toHaveLength(1);
+
+    await act(async () => {
+      const onClick = getOptions()[0]?.props.onClick as () => void;
+      onClick();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(currentTab).toBe("messages");
+    expect(getInput()?.props.value).toBe("");
+    expect(
+      getTabs().find((tab) => tab.props.children === "Messages")?.props[
+        "aria-selected"
+      ],
+    ).toBe(true);
+
+    // 2. Manual tab switch from Messages -> All preserves typed query.
+    await act(async () => {
+      const onChange = getInput()?.props.onChange as (event: {
+        target: { value: string };
+      }) => void;
+      onChange({ target: { value: "authToken" } });
+    });
+    await act(async () => {
+      const allTab = getTabs().find((tab) => tab.props.children === "All");
+      if (!allTab) throw new Error("expected All tab");
+      (allTab.props.onClick as () => void)();
+    });
+    expect(currentTab).toBe("all");
+    expect(getInput()?.props.value).toBe("authToken");
+
+    // 3. Clearing filter and pressing Enter on Search all messages after returning from Messages still switches back.
+    await act(async () => {
+      const onChange = getInput()?.props.onChange as (event: {
+        target: { value: string };
+      }) => void;
+      onChange({ target: { value: "" } });
+    });
+    const getDialog = () =>
+      elementsWhere(tree, (el) => el.props.role === "dialog")[0];
+    await act(async () => {
+      const onKeyDown = getDialog()?.props.onKeyDown as (event: {
+        key: string;
+        ctrlKey?: boolean;
+        metaKey?: boolean;
+        shiftKey?: boolean;
+        preventDefault(): void;
+        stopPropagation(): void;
+      }) => void;
+      onKeyDown({
+        key: "Enter",
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(currentTab).toBe("messages");
+
+    // 4. Tab key cycles controlled tabs via selectTab while preserving query.
+    await act(async () => {
+      const onChange = getInput()?.props.onChange as (event: {
+        target: { value: string };
+      }) => void;
+      onChange({ target: { value: "keepMe" } });
+    });
+    await act(async () => {
+      const onKeyDown = getDialog()?.props.onKeyDown as (event: {
+        key: string;
+        ctrlKey?: boolean;
+        metaKey?: boolean;
+        shiftKey?: boolean;
+        preventDefault(): void;
+        stopPropagation(): void;
+      }) => void;
+      onKeyDown({
+        key: "Tab",
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      });
+    });
+    expect(currentTab).toBe("all");
+    expect(getInput()?.props.value).toBe("keepMe");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("renders localized section headings on the All tab while keeping option indices contiguous", () => {
+  const client = stubClient();
+  const actions: PaletteAction[] = [
+    { id: "toggle-left", label: "Toggle nav", hint: "⌘B", run: () => {} },
+  ];
+  const conversations = [
+    sampleChat("c1", "First chat"),
+    sampleChat("c2", "Second chat"),
+  ];
+  const projects = [
+    { path: "/work/current", current: true },
+    { path: "/work/other", current: false },
+  ];
+
+  const htmlEn = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <CommandPalette
+        initialTab="all"
+        client={client}
+        actions={actions}
+        conversations={conversations}
+        projects={projects}
+        onSelectConversation={() => {}}
+        onSelectProject={() => {}}
+        onSelectMessageHit={() => {}}
+        onClose={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(htmlEn).toContain(
+    '<div class="cmd-palette-group" role="presentation">Actions</div>',
+  );
+  expect(htmlEn).toContain(
+    '<div class="cmd-palette-group" role="presentation">Conversations</div>',
+  );
+  expect(htmlEn).toContain(
+    '<div class="cmd-palette-group" role="presentation">Projects</div>',
+  );
+  expect(htmlEn).not.toContain(
+    '<div class="cmd-palette-group" role="presentation">Files</div>',
+  );
+  expect(htmlEn).toContain('<kbd class="cmd-palette-kbd">⌘B</kbd>');
+  const indices = [...htmlEn.matchAll(/data-palette-index="(\d+)"/g)].map((m) =>
+    Number(m[1]),
+  );
+  expect(indices).toEqual([0, 1, 2, 3]);
+
+  const htmlZh = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <CommandPalette
+        initialTab="all"
+        client={client}
+        actions={actions}
+        conversations={conversations}
+        projects={projects}
+        onSelectConversation={() => {}}
+        onSelectProject={() => {}}
+        onSelectMessageHit={() => {}}
+        onClose={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(htmlZh).toContain(
+    '<div class="cmd-palette-group" role="presentation">操作</div>',
+  );
+  expect(htmlZh).toContain(
+    '<div class="cmd-palette-group" role="presentation">对话</div>',
+  );
+  expect(htmlZh).toContain(
+    '<div class="cmd-palette-group" role="presentation">项目</div>',
+  );
+
+  // Single-category tabs omit group headings.
+  const htmlMessages = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <CommandPalette
+        initialTab="messages"
+        client={client}
+        actions={actions}
+        conversations={conversations}
+        onSelectConversation={() => {}}
+        onSelectMessageHit={() => {}}
+        onClose={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(htmlMessages).not.toContain("cmd-palette-group");
+});
+
+it("restores focus on palette close only when the opener is visible and not hidden or inert", async () => {
+  const client = stubClient();
+  class FakeHTMLElement {
+    isConnected = true;
+    hiddenOrInert = false;
+    rects: number[] = [1];
+    focus = vi.fn();
+    closest(selector: string) {
+      return this.hiddenOrInert && selector.includes("[inert]") ? this : null;
+    }
+    getClientRects() {
+      return this.rects;
+    }
+  }
+
+  const runCase = async (configure: (el: FakeHTMLElement) => void) => {
+    const opener = new FakeHTMLElement();
+    const root = headlessRoot();
+    vi.stubGlobal("HTMLElement", FakeHTMLElement);
+    vi.stubGlobal("document", {
+      documentElement: { dataset: {} },
+      title: "",
+      activeElement: opener,
+    });
+    function MountedPalette() {
+      CommandPalette({
+        initialTab: "all",
+        client,
+        onSelectConversation: () => {},
+        onSelectMessageHit: () => {},
+        onClose: () => {},
+      });
+      return null;
+    }
+    try {
+      await act(async () =>
+        root.render(
+          <LocaleProvider initial="en">
+            <MountedPalette />
+          </LocaleProvider>,
+        ),
+      );
+      configure(opener);
+      await act(async () =>
+        root.render(<LocaleProvider initial="en">{null}</LocaleProvider>),
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+    return opener.focus;
+  };
+
+  // Visible opener receives focus back.
+  expect(await runCase(() => {})).toHaveBeenCalledWith({ preventScroll: true });
+  // Opener inside a collapsed drawer ([inert]) or details sheet ([hidden]) is skipped.
+  expect(
+    await runCase((el) => {
+      el.hiddenOrInert = true;
+    }),
+  ).not.toHaveBeenCalled();
+  // Opener with empty client rects (display: none) is skipped.
+  expect(
+    await runCase((el) => {
+      el.rects = [];
+    }),
+  ).not.toHaveBeenCalled();
+});
+
+it("ChatSearchBar refocuses and selects its input when focusRequest increments while already open", async () => {
+  const client = stubClient();
+  const focus = vi.fn();
+  const select = vi.fn();
+  let tree!: ReactNode;
+
+  function Probe({ focusRequest }: { focusRequest: number }) {
+    tree = ChatSearchBar({
+      client,
+      conversationId: "c1",
+      leaf: null,
+      focusRequest,
+      onSelectHit: vi.fn(),
+      onClose: vi.fn(),
+    });
+    return null;
+  }
+
+  const root = headlessRoot();
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe focusRequest={1} />
+        </LocaleProvider>,
+      ),
+    );
+    const input = elementsWhere(tree, (el) => el.type === "input")[0];
+    const refObj = input?.props.ref as {
+      current: { focus: typeof focus; select: typeof select } | null;
+    };
+    refObj.current = { focus, select };
+
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe focusRequest={2} />
+        </LocaleProvider>,
+      ),
+    );
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(select).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("useChatTools ignores searchRequest and exportRequest while on centerEntry or empty history", async () => {
+  const client = stubClient();
+  const alive = { current: true };
+  let tools!: ReturnType<typeof useChatTools>;
+
+  function Probe({
+    centerEntry,
+    count,
+    searchRequest,
+    exportRequest,
+  }: {
+    centerEntry: boolean;
+    count: number;
+    searchRequest: number;
+    exportRequest: number;
+  }) {
+    tools = useChatTools({
+      id: "c1",
+      branch: null,
+      available: true,
+      centerEntry,
+      hidden: false,
+      alive,
+      reader: client,
+      count,
+      turns: [],
+      searchRequest,
+      exportRequest,
+      showFrom: () => {},
+      setJump: () => {},
+    });
+    return null;
+  }
+
+  const root = headlessRoot();
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe
+            centerEntry={true}
+            count={0}
+            searchRequest={0}
+            exportRequest={0}
+          />
+        </LocaleProvider>,
+      ),
+    );
+    expect(tools.searchOpen).toBe(false);
+
+    // On centerEntry (e.g. unsent new conversation with a draft), requests stay ignored.
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe
+            centerEntry={true}
+            count={0}
+            searchRequest={1}
+            exportRequest={1}
+          />
+        </LocaleProvider>,
+      ),
+    );
+    expect(tools.searchOpen).toBe(false);
+    expect(tools.exportingMd).toBe(false);
+    expect(client.workbenchRead).not.toHaveBeenCalled();
+
+    // Once history exists (centerEntry: false), searchRequest opens the search bar.
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe
+            centerEntry={false}
+            count={1}
+            searchRequest={2}
+            exportRequest={1}
+          />
+        </LocaleProvider>,
+      ),
+    );
+    expect(tools.searchOpen).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

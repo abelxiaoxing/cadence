@@ -2587,6 +2587,15 @@ div.chead[role="button"]:focus-visible,
   flex-direction: column;
   gap: 2px;
 }
+.cmd-palette-group {
+  padding: 8px 10px 4px;
+  font-size: var(--workspace-meta-size);
+  font-weight: 600;
+  color: var(--text-faint);
+}
+.cmd-palette-group:first-child {
+  padding-top: 4px;
+}
 .cmd-palette-row {
   width: 100%;
   display: flex;
@@ -2634,6 +2643,18 @@ div.chead[role="button"]:focus-visible,
   font-size: var(--workspace-meta-size);
   color: var(--text-dim, var(--workspace-meta-fg));
   overflow-wrap: anywhere;
+}
+.cmd-palette-kbd {
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--workspace-meta-fg);
+  font: var(--workspace-meta-size) var(--mono);
+  white-space: nowrap;
 }
 .cmd-palette-mark {
   background: var(--accent-soft);

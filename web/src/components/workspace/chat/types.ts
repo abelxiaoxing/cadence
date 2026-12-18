@@ -91,6 +91,8 @@ export interface ConversationActivity {
   replyClock: ReplyClock;
   /** True while awaiting the initial head read within READING_GRACE_MS. */
   reading?: boolean;
+  /** True while this conversation shows the centered new-conversation entry. */
+  centerEntry?: boolean;
   /** True while this conversation is an untouched empty new conversation. */
   empty?: boolean;
   /** The branch's context size as of its last completed model response;

@@ -679,3 +679,143 @@ it("global z-index tokens preserve monotone stacking order within each stacking 
   ).toBeLessThan(z(".notices"));
   expect(z(".notices")).toBe(z(".ctx-menu"));
 });
+
+it("mobile details sheet exposes palette, in-chat search, and export actions, closing the sheet and drawers on click", async () => {
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  vi.stubGlobal("window", {
+    innerWidth: 390,
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+
+  // FolderSetup omits conversation/palette actions so the mobile Actions section stays absent.
+  const setupHtml = renderToStaticMarkup(
+    <FolderSetup ready onChooseFolder={() => {}} onRefresh={() => {}} />,
+  );
+  expect(setupHtml).not.toContain("<h3>Actions</h3>");
+
+  // Responsive stylesheet hides redundant header actions on phones and aligns palette/search inputs.
+  expect(
+    declaration(
+      "@media (max-width: 900px) / .chat-workspace > .conversation-header > .conversation-actions",
+      "display",
+    ),
+  ).toBe("none");
+  expect(
+    declaration(
+      "@media (max-width: 900px) / .cmd-palette-head input",
+      "font-size",
+    ),
+  ).toBe("16px");
+  expect(
+    declaration(
+      "@media (max-width: 900px) / .chat-search-input-wrap input",
+      "font-size",
+    ),
+  ).toBe("16px");
+  expect(
+    declaration("@media (max-width: 900px) / .cmd-palette-layer", "top"),
+  ).toBe("var(--app-offset-top, 0px)");
+  expect(
+    declaration("@media (max-width: 900px) / .cmd-palette-layer", "height"),
+  ).toBe("var(--app-height, 100dvh)");
+
+  const closeDrawer = vi.fn();
+  const onOpenPalette = vi.fn();
+  const onFindInChat = vi.fn();
+  const onExportMarkdown = vi.fn();
+  const mobilePanels = {
+    ...workspaceLayout(390, DEFAULT_LAYOUT),
+    overlay: null,
+    navigation: true,
+    inspector: false,
+    className: "",
+    closeDrawer,
+    setDrawer: () => {},
+    toggle: () => {},
+    resize: () => {},
+  };
+  const chrome = {
+    panels: mobilePanels,
+    navigation: <nav>nav</nav>,
+    inspector: <aside>files</aside>,
+    status: <span>ok</span>,
+    folder: <span>/project</span>,
+    onRefresh: () => {},
+    onOpenPalette,
+    onFindInChat,
+    onExportMarkdown,
+    content: <div>chat</div>,
+  };
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("document", {
+    documentElement: { dataset: {} },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  let tree!: ReactNode;
+  function Probe() {
+    tree = AppShell(chrome);
+    return null;
+  }
+  const sheetOf = () =>
+    elementsWhere(
+      tree,
+      (el) =>
+        typeof el.props.className === "string" &&
+        el.props.className.includes("mobile-details-sheet"),
+    )[0];
+  const openSheet = async () => {
+    const trigger = elementsWhere(
+      tree,
+      (el) => el.props.className === "mobile-title-trigger",
+    )[0];
+    if (!trigger) throw new Error("expected mobile-title-trigger");
+    await act(async () => {
+      (trigger.props.onClick as () => void)();
+    });
+    expect(sheetOf()?.props.hidden).toBe(false);
+  };
+  const clickSheetAction = async (label: string) => {
+    const btn = elementsWhere(
+      sheetOf(),
+      (el) =>
+        el.type === "button" &&
+        elementsWhere(el, (child) => child.props.children === label).length > 0,
+    )[0];
+    expect(btn, label).toBeDefined();
+    if (!btn) throw new Error(`missing action ${label}`);
+    await act(async () => {
+      (btn.props.onClick as () => void)();
+    });
+    expect(sheetOf()?.props.hidden).toBe(true);
+  };
+
+  try {
+    await act(async () => root.render(<Probe />));
+    await openSheet();
+    await clickSheetAction("Command palette");
+    expect(onOpenPalette).toHaveBeenCalledTimes(1);
+
+    await openSheet();
+    await clickSheetAction("Find in this conversation");
+    expect(onFindInChat).toHaveBeenCalledTimes(1);
+
+    await openSheet();
+    await clickSheetAction("Export conversation as Markdown");
+    expect(onExportMarkdown).toHaveBeenCalledTimes(1);
+
+    // Three sheet opens + three action clicks each close any open drawer.
+    expect(closeDrawer).toHaveBeenCalledTimes(6);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

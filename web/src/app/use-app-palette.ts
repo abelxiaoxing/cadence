@@ -9,9 +9,11 @@ import type {
 import type { PendingSearchJump } from "../components/workspace/chat/types";
 import { useT } from "../i18n/locale";
 import { chooseTheme, currentTheme, nextTheme } from "../layout/theme";
+import { formatShortcutHint, isApplePlatform } from "./use-app-shortcuts";
 
 export function useAppPalette({
-  chatId,
+  canSearchChat,
+  canExportChat,
   canChooseFolder,
   selectChat,
   openFolderPicker,
@@ -19,7 +21,8 @@ export function useAppPalette({
   onRefresh,
   onCloseDrawer,
 }: {
-  chatId: string | null;
+  canSearchChat: boolean;
+  canExportChat: boolean;
   canChooseFolder: boolean;
   selectChat(id?: string): void;
   openFolderPicker(): void;
@@ -41,6 +44,10 @@ export function useAppPalette({
   const actionsRef = useRef({ onTogglePanel, onRefresh, onCloseDrawer });
   actionsRef.current = { onTogglePanel, onRefresh, onCloseDrawer };
 
+  const openPalette = useCallback(() => {
+    actionsRef.current.onCloseDrawer();
+    setPalette({ open: true, tab: "all" });
+  }, []);
   const togglePalette = useCallback(() => {
     setPalette((prev) =>
       prev.open ? { open: false, tab: "all" } : { open: true, tab: "all" },
@@ -49,8 +56,20 @@ export function useAppPalette({
   const closePalette = useCallback(() => {
     setPalette({ open: false, tab: "all" });
   }, []);
+  const setPaletteTab = useCallback((tab: PaletteTab) => {
+    setPalette((prev) => (prev.open ? { ...prev, tab } : prev));
+  }, []);
   const openMessageSearch = useCallback(() => {
+    actionsRef.current.onCloseDrawer();
     setPalette({ open: true, tab: "messages" });
+  }, []);
+  const openChatSearch = useCallback(() => {
+    actionsRef.current.onCloseDrawer();
+    setChatSearchRequest((n) => n + 1);
+  }, []);
+  const exportChatMarkdown = useCallback(() => {
+    actionsRef.current.onCloseDrawer();
+    setChatExportRequest((n) => n + 1);
   }, []);
   const onSelectMessageHit = useCallback(
     (hit: ChatSearchHit, query: string) => {
@@ -73,28 +92,29 @@ export function useAppPalette({
   }, []);
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
+    const apple = isApplePlatform();
     const items: PaletteAction[] = [
       {
         id: "new-chat",
         label: t("New conversation"),
-        hint: "Alt+N",
+        hint: formatShortcutHint(apple ? "Mod+Shift+O" : "Alt+N", apple),
         run: () => selectChat(),
       },
       {
         id: "search-messages",
         label: t("Search all messages"),
-        run: () => setPalette({ open: true, tab: "messages" }),
+        switchTab: "messages",
       },
       {
         id: "toggle-left",
         label: t("Toggle conversation navigation"),
-        hint: "Mod+B",
+        hint: formatShortcutHint("Mod+B", apple),
         run: () => actionsRef.current.onTogglePanel("left"),
       },
       {
         id: "toggle-right",
         label: t("Toggle workspace panels"),
-        hint: "Mod+Shift+B",
+        hint: formatShortcutHint("Mod+Shift+B", apple),
         run: () => actionsRef.current.onTogglePanel("right"),
       },
       {
@@ -113,20 +133,22 @@ export function useAppPalette({
         run: () => actionsRef.current.onRefresh(),
       },
     ];
-    if (chatId) {
-      items.unshift(
-        {
-          id: "find-in-chat",
-          label: t("Find in this conversation"),
-          run: () => setChatSearchRequest((n) => n + 1),
-        },
-        {
-          id: "export-markdown",
-          label: t("Export conversation as Markdown"),
-          run: () => setChatExportRequest((n) => n + 1),
-        },
-      );
+    const chatItems: PaletteAction[] = [];
+    if (canSearchChat) {
+      chatItems.push({
+        id: "find-in-chat",
+        label: t("Find in this conversation"),
+        run: openChatSearch,
+      });
     }
+    if (canExportChat) {
+      chatItems.push({
+        id: "export-markdown",
+        label: t("Export conversation as Markdown"),
+        run: exportChatMarkdown,
+      });
+    }
+    if (chatItems.length) items.unshift(...chatItems);
     if (canChooseFolder) {
       items.push({
         id: "choose-folder",
@@ -141,7 +163,10 @@ export function useAppPalette({
     setLocale,
     selectChat,
     openFolderPicker,
-    chatId,
+    openChatSearch,
+    exportChatMarkdown,
+    canSearchChat,
+    canExportChat,
     canChooseFolder,
   ]);
 
@@ -151,9 +176,13 @@ export function useAppPalette({
     chatSearchRequest,
     chatExportRequest,
     pendingSearchJump,
+    openPalette,
     togglePalette,
     closePalette,
+    setPaletteTab,
     openMessageSearch,
+    openChatSearch,
+    exportChatMarkdown,
     onSelectMessageHit,
     onSearchJumpConsumed,
   };

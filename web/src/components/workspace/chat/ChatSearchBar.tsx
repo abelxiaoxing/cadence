@@ -31,6 +31,7 @@ export function ChatSearchBar({
   conversationId,
   leaf,
   initialQuery = "",
+  focusRequest = 0,
   onSelectHit,
   onClose,
 }: {
@@ -38,6 +39,7 @@ export function ChatSearchBar({
   conversationId: string;
   leaf: string | null;
   initialQuery?: string;
+  focusRequest?: number;
   onSelectHit(hit: ChatSearchHit, query: string): void;
   onClose(): void;
 }) {
@@ -54,9 +56,10 @@ export function ChatSearchBar({
   selectRef.current = onSelectHit;
 
   useEffect(() => {
+    void focusRequest;
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
-  }, []);
+  }, [focusRequest]);
 
   const bounded = clampUtf8Query(query);
   useEffect(() => {

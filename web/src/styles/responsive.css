@@ -194,8 +194,19 @@
   :where(input, textarea, select) {
     font-size: 16px;
   }
-  .session-rename-input {
+  .session-rename-input,
+  .chat-search-input-wrap input,
+  .cmd-palette-head input {
     font-size: 16px;
+  }
+  .cmd-palette-layer {
+    top: var(--app-offset-top, 0px);
+    bottom: auto;
+    height: var(--app-height, 100dvh);
+    padding: max(12px, env(safe-area-inset-top)) 10px 12px;
+  }
+  .cmd-palette {
+    max-height: 100%;
   }
   .fp-toc-layout {
     flex-direction: column;
@@ -509,6 +520,9 @@
   }
   .chat-workspace > .conversation-header > .conversation-branch {
     max-width: 100%;
+  }
+  .chat-workspace > .conversation-header > .conversation-actions {
+    display: none;
   }
   .composer-dock {
     --capsule-radius: 20px;

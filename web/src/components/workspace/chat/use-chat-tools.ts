@@ -25,6 +25,7 @@ export function useChatTools({
   branch,
   title,
   available,
+  centerEntry,
   hidden,
   alive,
   reader,
@@ -42,6 +43,7 @@ export function useChatTools({
   branch: string | null;
   title?: string;
   available: boolean;
+  centerEntry: boolean;
   hidden: boolean;
   alive: RefObject<boolean>;
   reader: Pick<ServiceClient, "workbenchRead">;
@@ -66,9 +68,9 @@ export function useChatTools({
   useEffect(() => {
     if (searchRequest !== lastSearchRequest.current) {
       lastSearchRequest.current = searchRequest;
-      if (!hidden) setSearchOpen(true);
+      if (!hidden && available && !centerEntry) setSearchOpen(true);
     }
-  }, [searchRequest, hidden]);
+  }, [searchRequest, hidden, available, centerEntry]);
 
   const handleSelectSearchHit = useCallback(
     (hit: ChatSearchHit, query: string) => {
@@ -103,7 +105,7 @@ export function useChatTools({
 
   const [exportingMd, setExportingMd] = useState(false);
   const handleExportMarkdown = useCallback(() => {
-    if (!available || exportingMd) return;
+    if (!available || centerEntry || exportingMd || count <= 0) return;
     setExportingMd(true);
     const controller = new AbortController();
     void exportConversationMarkdown({
@@ -127,6 +129,7 @@ export function useChatTools({
       });
   }, [
     available,
+    centerEntry,
     exportingMd,
     reader,
     id,

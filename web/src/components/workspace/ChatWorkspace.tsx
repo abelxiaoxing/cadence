@@ -683,6 +683,7 @@ export function ChatWorkspace({
     branch,
     title: summary?.title,
     available,
+    centerEntry: presence.centerEntry,
     hidden,
     alive,
     reader: readers.reader,
@@ -868,6 +869,7 @@ export function ChatWorkspace({
           conversationId={id}
           leaf={branch}
           initialQuery={chatTools.searchInitialQuery}
+          focusRequest={searchRequest}
           onSelectHit={chatTools.handleSelectSearchHit}
           onClose={chatTools.closeSearch}
         />

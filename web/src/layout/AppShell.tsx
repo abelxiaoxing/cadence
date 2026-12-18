@@ -11,6 +11,8 @@ import {
 import {
   FiChevronDown,
   FiChevronRight,
+  FiCommand,
+  FiDownload,
   FiFolder,
   FiGlobe,
   FiLogOut,
@@ -19,6 +21,7 @@ import {
   FiMoon,
   FiMoreHorizontal,
   FiRefreshCw,
+  FiSearch,
   FiServer,
   FiSidebar,
   FiSun,
@@ -66,6 +69,9 @@ export function AppShell({
   onRefresh,
   onDisconnect,
   onOpenService,
+  onOpenPalette,
+  onFindInChat,
+  onExportMarkdown,
   roleSettings,
   moreActions,
   content,
@@ -90,6 +96,9 @@ export function AppShell({
   onRefresh(): void;
   onDisconnect?(): void;
   onOpenService?(): void;
+  onOpenPalette?(): void;
+  onFindInChat?(): void;
+  onExportMarkdown?(): void;
   roleSettings?: ReactNode;
   moreActions?: ReactNode;
   content: ReactNode;
@@ -484,6 +493,52 @@ export function AppShell({
                   <h3>{t("Working folder")}</h3>
                   <div className="mobile-details-folder" ref={mobileFolderBox}>
                     {folder}
+                  </div>
+                </div>
+              )}
+              {(onOpenPalette || onFindInChat || onExportMarkdown) && (
+                <div className="mobile-details-section">
+                  <h3>{t("Actions")}</h3>
+                  <div className="mobile-details-actions">
+                    {onOpenPalette && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailsOpen(false);
+                          closeDrawer();
+                          onOpenPalette();
+                        }}
+                      >
+                        <FiCommand aria-hidden="true" />
+                        <span>{t("Command palette")}</span>
+                      </button>
+                    )}
+                    {onFindInChat && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailsOpen(false);
+                          closeDrawer();
+                          onFindInChat();
+                        }}
+                      >
+                        <FiSearch aria-hidden="true" />
+                        <span>{t("Find in this conversation")}</span>
+                      </button>
+                    )}
+                    {onExportMarkdown && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailsOpen(false);
+                          closeDrawer();
+                          onExportMarkdown();
+                        }}
+                      >
+                        <FiDownload aria-hidden="true" />
+                        <span>{t("Export conversation as Markdown")}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

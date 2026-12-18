@@ -257,8 +257,23 @@ export function App({
     [selectChat],
   );
 
+  const readyForChatMount =
+    !!nav.chatId &&
+    !!conn.draftNamespace &&
+    (!project || conn.projectObserved || hasCachedChat);
+  const canSearchChat =
+    !conn.signInRequired &&
+    readyForChatMount &&
+    !!nav.chatId &&
+    !nav.agent &&
+    conn.conversationAvailable &&
+    !!rosters.activity &&
+    !rosters.activity.centerEntry;
+  const canExportChat = canSearchChat && (rosters.activity?.turns ?? 0) > 0;
+
   const paletteState = useAppPalette({
-    chatId: nav.chatId,
+    canSearchChat,
+    canExportChat,
     canChooseFolder: Boolean(conn.workspace.workspace || project),
     selectChat,
     openFolderPicker,
@@ -291,11 +306,6 @@ export function App({
     chatId: nav.chatId,
     projectLabel,
   });
-
-  const readyForChatMount =
-    !!nav.chatId &&
-    !!conn.draftNamespace &&
-    (!project || conn.projectObserved || hasCachedChat);
 
   if (nav.detached)
     return (
@@ -340,6 +350,13 @@ export function App({
         mobileBack={nav.agent ? nav.backFromAgent : undefined}
         mobileStatusDot={rosters.mobileStatusDot}
         onOpenService={onOpenService}
+        onOpenPalette={
+          !conn.signInRequired ? paletteState.openPalette : undefined
+        }
+        onFindInChat={canSearchChat ? paletteState.openChatSearch : undefined}
+        onExportMarkdown={
+          canExportChat ? paletteState.exportChatMarkdown : undefined
+        }
         onRefresh={rosters.refreshConnection}
         onDisconnect={nav.disconnect}
         overlay={
@@ -783,7 +800,8 @@ export function App({
       )}
       {paletteState.palette.open && !conn.signInRequired && (
         <CommandPalette
-          initialTab={paletteState.palette.tab}
+          tab={paletteState.palette.tab}
+          onTabChange={paletteState.setPaletteTab}
           client={conn.api.client}
           conversations={rosters.chats.entries ?? []}
           projects={

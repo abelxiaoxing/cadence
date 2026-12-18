@@ -1,7 +1,15 @@
 /** Global readonly command palette (Mod+K): switch conversations, search all
  * conversation content, switch projects, fuzzy-open workspace files, and run
  * shell-only actions. Never sends messages, approves plans, or stops runs. */
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   FiCommand,
   FiFile,
@@ -18,7 +26,7 @@ import type {
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import { createUserFilesClient, lastSegment } from "../../client/user-files";
 import { isProjectRelativePath } from "../../composer/at-mention";
-import { describeError, useT } from "../../i18n/locale";
+import { describeError, type MessageKey, useT } from "../../i18n/locale";
 import { clampUtf8Query } from "./chat/ChatSearchBar";
 
 export type PaletteTab = "all" | "files" | "messages";
@@ -27,7 +35,9 @@ export interface PaletteAction {
   id: string;
   label: string;
   hint?: string;
-  run(): void;
+  /** Keep the palette open and switch to this tab instead of closing. */
+  switchTab?: PaletteTab;
+  run?(): void;
 }
 
 interface PaletteRow {
@@ -35,9 +45,19 @@ interface PaletteRow {
   kind: "conversation" | "project" | "file" | "action" | "message";
   title: string;
   subtitle?: string;
+  shortcut?: string;
   snippet?: ReactNode;
   run(): void;
 }
+
+const GROUP_LABELS: Readonly<
+  Record<Exclude<PaletteRow["kind"], "message">, MessageKey>
+> = {
+  action: "Actions",
+  conversation: "Conversations",
+  project: "Projects",
+  file: "Files",
+};
 
 function renderSnippet(hit: ChatSearchHit): ReactNode {
   const { snippet, matchStart, matchEnd } = hit;
@@ -54,7 +74,9 @@ function renderSnippet(hit: ChatSearchHit): ReactNode {
 }
 
 export function CommandPalette({
+  tab: controlledTab,
   initialTab = "all",
+  onTabChange,
   client,
   conversations = [],
   projects = [],
@@ -66,7 +88,9 @@ export function CommandPalette({
   onSelectMessageHit,
   onClose,
 }: {
+  tab?: PaletteTab;
   initialTab?: PaletteTab;
+  onTabChange?(tab: PaletteTab): void;
   client: Pick<ServiceClient, "workbenchRead">;
   conversations?: readonly ChatSummary[];
   projects?: readonly { path: string; current: boolean }[];
@@ -79,14 +103,23 @@ export function CommandPalette({
   onClose(): void;
 }) {
   const { t } = useT();
-  const [tab, setTab] = useState<PaletteTab>(initialTab);
+  const [localTab, setLocalTab] = useState<PaletteTab>(initialTab);
+  const tab = controlledTab ?? localTab;
+  const selectTab = useCallback(
+    (next: PaletteTab) => {
+      if (onTabChange) onTabChange(next);
+      else setLocalTab(next);
+    },
+    [onTabChange],
+  );
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const userFiles = useMemo(() => createUserFilesClient(), []);
 
-  // Restore prior focus when palette closes.
+  // Restore prior focus when palette closes, skipping hidden/inert openers
+  // (e.g. a collapsed mobile drawer or details sheet).
   useEffect(() => {
     const opener =
       document.activeElement instanceof HTMLElement
@@ -94,7 +127,14 @@ export function CommandPalette({
         : null;
     inputRef.current?.focus({ preventScroll: true });
     return () => {
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      if (
+        opener?.isConnected &&
+        !opener.closest?.("[hidden], [inert]") &&
+        (typeof opener.getClientRects !== "function" ||
+          opener.getClientRects().length > 0)
+      ) {
+        opener.focus({ preventScroll: true });
+      }
     };
   }, []);
 
@@ -353,10 +393,17 @@ export function CommandPalette({
           key: `act:${action.id}`,
           kind: "action",
           title: action.label,
-          subtitle: action.hint,
+          shortcut: action.hint,
           run: () => {
+            if (action.switchTab) {
+              selectTab(action.switchTab);
+              setQuery("");
+              inputRef.current?.focus({ preventScroll: true });
+              action.run?.();
+              return;
+            }
             onClose();
-            action.run();
+            action.run?.();
           },
         });
       }
@@ -422,6 +469,7 @@ export function CommandPalette({
     msgState.hits,
     boundedMessageQuery,
     onClose,
+    selectTab,
     onSelectConversation,
     onSelectProject,
     onOpenFile,
@@ -492,7 +540,7 @@ export function CommandPalette({
               tabs[
                 (cur + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length
               ];
-            setTab(next.id);
+            selectTab(next.id);
             return;
           }
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -541,7 +589,7 @@ export function CommandPalette({
               role="tab"
               aria-selected={tab === item.id}
               className={`cmd-palette-tab${tab === item.id ? " active" : ""}`}
-              onClick={() => setTab(item.id)}
+              onClick={() => selectTab(item.id)}
             >
               {item.label}
             </button>
@@ -569,29 +617,44 @@ export function CommandPalette({
               {t("Type text to search across conversations in this project.")}
             </p>
           )}
-          {rows.map((row, index) => (
-            <button
-              key={row.key}
-              type="button"
-              role="option"
-              data-palette-index={index}
-              aria-selected={index === activeIdx}
-              className={`cmd-palette-row${index === activeIdx ? " active" : ""}`}
-              onMouseEnter={() => setPicked(index)}
-              onClick={row.run}
-            >
-              <span className="cmd-palette-icon">{iconFor(row.kind)}</span>
-              <span className="cmd-palette-main">
-                <span className="cmd-palette-title">{row.title}</span>
-                {row.subtitle && (
-                  <span className="cmd-palette-sub">{row.subtitle}</span>
+          {rows.map((row, index) => {
+            const showHeading =
+              tab === "all" &&
+              row.kind !== "message" &&
+              (index === 0 || rows[index - 1].kind !== row.kind);
+            return (
+              <Fragment key={row.key}>
+                {showHeading && row.kind !== "message" && (
+                  <div className="cmd-palette-group" role="presentation">
+                    {t(GROUP_LABELS[row.kind])}
+                  </div>
                 )}
-                {row.snippet && (
-                  <span className="cmd-palette-snippet">{row.snippet}</span>
-                )}
-              </span>
-            </button>
-          ))}
+                <button
+                  type="button"
+                  role="option"
+                  data-palette-index={index}
+                  aria-selected={index === activeIdx}
+                  className={`cmd-palette-row${index === activeIdx ? " active" : ""}`}
+                  onMouseEnter={() => setPicked(index)}
+                  onClick={row.run}
+                >
+                  <span className="cmd-palette-icon">{iconFor(row.kind)}</span>
+                  <span className="cmd-palette-main">
+                    <span className="cmd-palette-title">{row.title}</span>
+                    {row.subtitle && (
+                      <span className="cmd-palette-sub">{row.subtitle}</span>
+                    )}
+                    {row.snippet && (
+                      <span className="cmd-palette-snippet">{row.snippet}</span>
+                    )}
+                  </span>
+                  {row.shortcut && (
+                    <kbd className="cmd-palette-kbd">{row.shortcut}</kbd>
+                  )}
+                </button>
+              </Fragment>
+            );
+          })}
           {!rows.length &&
             trimmed &&
             !(tab === "files" && fileHits.loading) &&
