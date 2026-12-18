@@ -63,4 +63,4 @@ In the browser require a recorded execution stage together with local delivery o
 A backup ref describes carried work; neither acceptance nor cancellation overrides Git facts.
 Only evidence for the final candidate authorizes landing, never a stage label, model report or completed step count.
 
-Anchors: `src/service/contracts/workflow.ts#deliveryStages`, `src/service/workflows.ts#implement`, `web/src/components/workspace/WorkflowPanel.tsx#workflowStages`, `web/src/components/workspace/WorkflowPanel.tsx#WorkflowOutcome`, `test/web/workflow.test.tsx`
+Anchors: `src/service/contracts/workflow.ts#deliveryStages`, `src/service/workflows.ts#implement`, `web/src/components/workspace/workflow/WorkflowLine.tsx#workflowStages`, `web/src/components/workspace/workflow/WorkflowLine.tsx#WorkflowOutcome`, `test/web/workflow.test.tsx`

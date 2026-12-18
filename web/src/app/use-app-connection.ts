@@ -14,8 +14,8 @@ import type {
 } from "../../../src/service/contracts/gateway.ts";
 import type { ConversationLocation } from "../../../src/service/contracts/models.ts";
 import {
+  type ActiveRuns,
   canonicalJson,
-  compareSequence,
   publicError,
 } from "../../../src/service-contract.ts";
 import { type BrowserClient, browserClient } from "../client/browser";
@@ -25,15 +25,19 @@ import { ObservationAccess } from "../client/observer";
 import { type CommandObservation, mergeObservation } from "../client/receipts";
 import type { ModelAvailability } from "../client/use-model-catalog";
 import { useProjectObservation } from "../client/use-project-observation";
-import { useRetainedTaskWorkspace } from "../client/use-retained-task-workspace";
 import { useWorkspace } from "../client/use-workspace";
 import { ViewLifetime } from "../client/view-lifetime";
 import type { RunReader } from "../client/workflow-observation";
 import type { ViewerTicket } from "../components/workspace/ChatWorkspace";
 import { accessRevoked } from "../components/workspace/WorkspaceNotice";
 import { useT } from "../i18n/locale";
-import type { ListRequest, ReadCursor } from "../types";
 import type { useAppNavigation } from "./use-app-navigation";
+import { useLegacyTaskConnection } from "./use-legacy-task-connection";
+
+export const EMPTY_ACTIVE_RUNS: readonly Extract<
+  ActiveRuns,
+  { status: "complete" }
+>["runs"][number][] = Object.freeze([]);
 
 export function useAppConnection({
   provided,
@@ -55,7 +59,7 @@ export function useAppConnection({
   ): Promise<string>;
   nav: ReturnType<typeof useAppNavigation>;
 }) {
-  const { t, tx } = useT();
+  const { t } = useT();
   const [api] = useState(() => provided ?? browserClient(project?.id));
   const [localAccess] = useState(() => new ObservationAccess());
   const access = projectAccess ?? localAccess;
@@ -180,25 +184,35 @@ export function useAppConnection({
     !signInRequired &&
     !!(workspace.workspace || projectObserved);
 
-  const retained = useRetainedTaskWorkspace(
-    independent && !nav.detached && !signInRequired ? project?.id : undefined,
-    nav.taskId,
-    execution.value?.workspaceId,
-    execution.value?.epoch,
+  const {
+    retained,
+    viewerHistoryWorkspace,
+    historyClient,
+    historyKey,
+    taskObservation,
+    historyError,
+    snapshotSeq,
+    historyPlaceholder,
+    seed,
+    searchSeed,
+    runs,
+  } = useLegacyTaskConnection({
+    api,
+    project,
     access,
-  );
-  const viewerHistoryWorkspace =
-    observeExecution &&
-    !wrongWorkspace &&
-    !signInRequired &&
-    (!project || workspace.workspace?.epoch === executionEpoch)
-      ? workspace.workspace
-      : undefined;
-  const historyWorkspace = independent
-    ? retained.history?.workspace
-    : viewerHistoryWorkspace;
-  const historyClient = retained.history?.client ?? api.client;
-  const historyKey = `${independent ? "retained" : "viewer"}:${project?.id ?? "direct"}:${historyWorkspace?.epoch ?? ""}:${historyWorkspace?.storeId ?? ""}`;
+    nav,
+    execution,
+    workspace,
+    independent,
+    executionEpoch,
+    observeExecution,
+    wrongWorkspace,
+    signInRequired,
+    executionStopped,
+    entryError,
+    projectError,
+    viewerError,
+  });
 
   const chatWorkspace = useRef<string | null>(null);
   // On a direct owner the authenticated active roster already names the
@@ -212,18 +226,6 @@ export function useAppConnection({
   const draftNamespace = project
     ? `checkout:${project.path}`
     : chatWorkspace.current;
-
-  // Scope/epoch selection can change before the previous observer's cleanup.
-  // Never borrow another task's snapshot (including just its watermark).
-  const candidate = workspace.observation?.snapshot;
-  const taskObservation =
-    candidate?.scope.kind === "task" &&
-    candidate.scope.id === nav.taskId &&
-    candidate.storeId === viewerHistoryWorkspace?.storeId &&
-    candidate.epoch === workspace.epoch &&
-    (!project || candidate.epoch === executionEpoch)
-      ? workspace.observation
-      : undefined;
 
   const [receipts, setReceipts] = useState<CommandObservation[]>([]);
   const [canceling, setCanceling] = useState(new Set<string>());
@@ -257,77 +259,11 @@ export function useAppConnection({
   });
   nav.lifetime.current.select(viewIdentity);
 
-  // A deep link may pin an older commit but cannot invent a watermark or
-  // borrow an anchor from a different store/scope.
-  const historical = retained.history?.workspace;
-  const anchorMismatch =
-    historical &&
-    ((nav.selectedSnapshot &&
-      compareSequence(nav.selectedSnapshot, historical.committedSeq) > 0) ||
-      (nav.detail &&
-        (nav.detail.storeId !== historical.storeId ||
-          nav.detail.scope.kind !== nav.scope?.kind ||
-          nav.detail.scope.id !== nav.scope?.id ||
-          compareSequence(nav.detail.snapshotSeq, historical.committedSeq) >
-            0)));
-  const historyError =
-    retained.error ??
-    (anchorMismatch
-      ? "History anchor does not match the selected workspace"
-      : undefined);
-  const snapshotSeq =
-    historyWorkspace && !anchorMismatch
-      ? (nav.selectedSnapshot ??
-        taskObservation?.snapshot.committedSeq ??
-        historyWorkspace.committedSeq)
-      : undefined;
-  const storeId = historyWorkspace?.storeId;
-  const unavailableReason =
-    historyError ??
-    entryError ??
-    projectError ??
-    viewerError ??
-    (signInRequired
-      ? "Sign-in required"
-      : executionStopped
-        ? execution.readiness === "stopped"
-          ? "Execution stopped"
-          : "Execution not started"
-        : undefined);
-  const historyPlaceholder = unavailableReason
-    ? t("History unavailable: {reason}.", {
-        reason: tx(unavailableReason),
-      })
-    : t("Reading history…");
-  const seed: ListRequest | null =
-    nav.scope && storeId && snapshotSeq
-      ? {
-          storeId,
-          scope: nav.scope,
-          snapshotSeq,
-          reader: "messages",
-          after: null,
-          limit: 50,
-        }
-      : null;
-  const searchSeed: ReadCursor | null =
-    nav.scope && storeId && snapshotSeq
-      ? {
-          storeId,
-          scope: nav.scope,
-          snapshotSeq,
-          query: null,
-          recordId: null,
-          recordVersion: null,
-          field: null,
-          offset: 0,
-        }
-      : null;
-  const runs = taskObservation?.snapshot.runs ?? [];
   const resultTicket = nav.lifetime.current.ticket();
   const renderedSignal = workspace.allocationSignal;
   const roster = workspace.activeRuns;
-  const activeRuns = roster?.status === "complete" ? roster.runs : [];
+  const activeRuns =
+    roster?.status === "complete" ? roster.runs : EMPTY_ACTIVE_RUNS;
 
   // A matching HTTP workspace is not a current task subscription. In
   // particular, render-time scope/epoch changes precede observer cleanup.
@@ -404,7 +340,7 @@ export function useAppConnection({
       ticket.current()
     )
       request.accept(ticket);
-  });
+  }, [ticket]);
 
   const preparation = (purpose: ExecutionPreparation) =>
     onPrepareExecution && !signInRequired

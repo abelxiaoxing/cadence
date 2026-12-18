@@ -16,8 +16,6 @@ import {
   FiArchive,
   FiChevronDown,
   FiChevronRight,
-  FiCpu,
-  FiMessageSquare,
   FiSearch,
   FiSquare,
   FiX,
@@ -29,23 +27,15 @@ import { unsettled } from "../../client/conversation-reader";
 import { refusedAccess } from "../../client/observation-read";
 import { useConversationHistory } from "../../client/use-conversation-history";
 import type { RetainedTaskHistory } from "../../client/use-retained-task-workspace";
-import { usePage } from "../../history/use-page";
-import { type MessageKey, useT } from "../../i18n/locale";
-import { buildNavigationRows } from "../../navigation/assignment-rows";
-import {
-  groupByTime,
-  matchesFilter,
-  type TimeGroupKey,
-} from "../../navigation/time-groups";
+import { useT } from "../../i18n/locale";
+import { groupByTime, matchesFilter } from "../../navigation/time-groups";
 import type {
   ActiveRuns,
-  ListRequest,
   RunProjection,
   Scope,
   ServiceClient,
   WorkspaceBootstrap,
 } from "../../types";
-import { PageControls } from "../history/PageControls";
 import {
   ActivityList,
   type ActivityListProps,
@@ -60,157 +50,16 @@ import {
   ConversationRow,
   useConversationCommands,
 } from "./ConversationRow";
+import { renderChatHistoryGroups } from "./sidebar/ChatHistoryGroups";
+import {
+  ConversationTree,
+  type OpenScope,
+  useLegacyTaskSidebar,
+} from "./sidebar/use-legacy-task-sidebar";
 import type { CanCancelWorkflow } from "./WorkflowPanel";
 import "./history-activity.css";
 
-type OpenScope = (scope: Scope, snapshot?: string, label?: string) => void;
-const TIME_GROUPS: Readonly<Record<TimeGroupKey, MessageKey>> = {
-  today: "Today",
-  yesterday: "Yesterday",
-  earlier: "Earlier",
-};
-
-export function ConversationTree({
-  runs,
-  scope,
-  snapshot,
-  onScope,
-}: {
-  runs: RunProjection[];
-  scope: Scope | null;
-  snapshot?: string;
-  onScope: OpenScope;
-}) {
-  const { t, tx } = useT();
-  const [collapsed, setCollapsed] = useState(new Set<string>());
-  const rows = buildNavigationRows(
-    runs.map((r) => ({
-      id: r.childRunId ?? r.runId,
-      parentId: r.childRunId ? r.runId : null,
-      label: r.childRunId
-        ? (r.assignmentId ?? t("Subagent"))
-        : tx(r.admission.kind),
-      active: r.lifecycle !== "settled",
-      failed: r.outcome === "failed",
-      unknown: r.outcome === "unknown",
-    })),
-    collapsed,
-  );
-  return (
-    <nav className="conversation-tree" aria-label={t("Runs and assignments")}>
-      {rows.map((row) => {
-        const projection = runs.find(
-          (r) => (r.childRunId ?? r.runId) === row.c.id,
-        );
-        const kind = projection?.childRunId ? "child" : "run";
-        // Historical lifecycle is not the current active roster. Preserve the
-        // recorded outcome (including canceled/partial/unknown), never infer PASS.
-        const state = projection?.outcome ?? projection?.lifecycle ?? "unknown";
-        const selected = scope?.kind === kind && scope.id === row.c.id;
-        return (
-          <div
-            className="ep-row"
-            key={row.c.id}
-            style={{ paddingInlineStart: `${row.depth * 14}px` }}
-          >
-            {row.hasKids ? (
-              <button
-                type="button"
-                className="ep-toggle"
-                aria-label={t("Toggle assignments")}
-                aria-expanded={!row.isCollapsed}
-                onClick={() =>
-                  setCollapsed((previous) => {
-                    const next = new Set(previous);
-                    if (next.has(row.c.id)) next.delete(row.c.id);
-                    else next.add(row.c.id);
-                    return next;
-                  })
-                }
-              >
-                {row.isCollapsed ? (
-                  <FiChevronRight aria-hidden="true" />
-                ) : (
-                  <FiChevronDown aria-hidden="true" />
-                )}
-              </button>
-            ) : (
-              <span className="ep-toggle-spacer" aria-hidden="true" />
-            )}
-            <button
-              type="button"
-              className={`session-item${selected ? " active" : ""}`}
-              aria-current={selected ? "true" : undefined}
-              title={`${row.c.label} · ${row.c.id}`}
-              onClick={() =>
-                onScope({ kind, id: row.c.id }, snapshot, row.c.label)
-              }
-            >
-              <span className="session-icon">
-                {kind === "child" ? (
-                  <FiCpu aria-hidden="true" />
-                ) : (
-                  <FiMessageSquare aria-hidden="true" />
-                )}
-              </span>
-              <span className="session-info">
-                <span className="session-title">{row.c.label}</span>
-                {kind === "child" && (
-                  <span className="session-sub">{t("Subagent")}</span>
-                )}
-                {row.isCollapsed && (
-                  <span className="session-sub session-outcome">
-                    {`${t("{count} descendants", { count: row.descendantCount })}${row.hasFailure ? t(" / failed child") : ""}${row.hasUnknown ? t(" / unknown child") : ""}`}
-                  </span>
-                )}
-              </span>
-              <span className={`ep-state ${state}`}>{tx(state)}</span>
-            </button>
-          </div>
-        );
-      })}
-    </nav>
-  );
-}
-
-function RetainedConversations({
-  pager,
-  scope,
-  onScope,
-  exclude,
-}: {
-  pager: ReturnType<typeof usePage>;
-  exclude: string[];
-  scope: Scope | null;
-  onScope: OpenScope;
-}) {
-  const { t } = useT();
-  const page = pager.page;
-  return (
-    <div className="retained-conversations">
-      {page && !("kind" in page) && (
-        <>
-          <ConversationTree
-            runs={page.records.flatMap((r) =>
-              r.kind === "run" && !exclude.includes(r.projection.runId)
-                ? [r.projection]
-                : [],
-            )}
-            scope={scope}
-            snapshot={page.request.snapshotSeq ?? undefined}
-            onScope={onScope}
-          />
-          {page.records.length === 0 && (
-            <p className="panel-hint">
-              {t("No recorded conversations on this page.")}
-            </p>
-          )}
-        </>
-      )}
-      <PageControls pager={pager} compact />
-    </div>
-  );
-}
+export { ConversationTree };
 
 /** History keeps its last local session and unattributed work across incomplete reads.
  * Only this display projection is extended, never the gateway feed or a roster
@@ -345,7 +194,7 @@ export function TaskSidebar({
   commandScope?: string;
   taskId: string | null;
   scope: Scope | null;
-  runs: RunProjection[];
+  runs: readonly RunProjection[];
   snapshot?: string;
   activeRuns?: ActiveRuns;
   activeRunsFallback?: readonly Extract<
@@ -419,61 +268,30 @@ export function TaskSidebar({
     },
     effectiveCommandScope,
   );
-  const historyWorkspace =
-    signInRequired || awaitingHistory
-      ? undefined
-      : (retained?.workspace ?? workspace);
-  const historyClient = retained?.client ?? client;
-  const request: ListRequest | null = historyWorkspace
-    ? {
-        reader: "tasks",
-        storeId: historyWorkspace.storeId,
-        scope: { kind: "workspace", id: historyWorkspace.workspaceId },
-        snapshotSeq: retained?.workspace.committedSeq ?? null,
-        after: null,
-        limit: 50,
-      }
-    : null;
-  const tasks = usePage(historyClient, request);
-  // Keep the retained read/Back stack in one stable owner when the selected task
-  // moves from the running group into history, or a section is folded.
-  const conversationPager = usePage(
-    historyClient,
-    taskId && request && historyWorkspace
-      ? {
-          ...request,
-          reader: "runs",
-          scope: { kind: "task", id: taskId },
-          snapshotSeq: snapshot ?? historyWorkspace.committedSeq,
-        }
-      : null,
-  );
-  const records =
-    tasks.page && !("kind" in tasks.page)
-      ? tasks.page.records.flatMap((r) => (r.kind === "task" ? [r] : []))
-      : [];
-  const active =
-    !executionStopped && activeRuns?.status === "complete"
-      ? activeRuns.runs
-      : [];
-  const history = records.filter(
-    (r) => !active.some((a) => a.taskId === r.owner.taskId),
-  );
-  const conversations = taskId && (
-    <section
-      className="task-conversations"
-      aria-label={t("Task conversations")}
-    >
-      <h3>{t("Task conversations")}</h3>
-      <RetainedConversations
-        key={taskId}
-        pager={conversationPager}
-        scope={scope}
-        onScope={onScope}
-        exclude={active.map((run) => run.runId)}
-      />
-    </section>
-  );
+
+  const legacy = useLegacyTaskSidebar({
+    client,
+    workspace,
+    retained,
+    signInRequired,
+    awaitingHistory,
+    executionStopped,
+    historyOpen,
+    archivedOpen,
+    filter,
+    taskId,
+    scope,
+    runs,
+    snapshot,
+    activeRuns,
+    activeRunsFallback,
+    canCancel,
+    canceling,
+    onCancel,
+    onTask,
+    onScope,
+  });
+
   const [stopping, setStopping] = useState<Set<string>>(() => new Set());
   const [stoppingScope, setStoppingScope] = useState(effectiveCommandScope);
   const stoppingGen = useRef(0);
@@ -750,7 +568,6 @@ export function TaskSidebar({
   const shownChats = pastChats.filter((chat) =>
     matchesFilter(chat.title, filter),
   );
-  const shownTasks = history.filter((r) => matchesFilter(r.goal, filter));
   const timeGroups = groupByTime(shownChats, (chat) => chat.updatedAt);
   const todayChats = timeGroups.find((g) => g.key === "today")?.items ?? [];
   const yesterdayChats =
@@ -771,35 +588,31 @@ export function TaskSidebar({
     if (!earlierExpanded || !hasMore || loadingMore || failed) return;
     loadMore?.();
   }, [earlierExpanded, hasMore, loadingMore, failed, loadMore]);
-  const page = tasks.page && !("kind" in tasks.page) ? tasks.page : undefined;
   const countKnown =
     activityKnown &&
     (!discovery ||
       (!discovery.error && discovery.value?.completeness === "complete")) &&
     (archivedOpen
       ? !!archived.entries && !archived.error
-      : !!listedChats && (!historyWorkspace || (!!page && !tasks.error)));
+      : !!listedChats && legacy.tasksCountKnown);
   const total = archivedOpen
     ? (archived.entries ?? []).length
-    : pastChats.length +
-      history.length +
-      new Set(active.map((run) => run.taskId)).size;
+    : pastChats.length + legacy.historyCount + legacy.activeTaskCount;
   const partial = archivedOpen
-    ? archived.hasMore ||
-      tasks.canPrevious ||
-      !!page?.next ||
-      chatHistoryPartial
-    : tasks.canPrevious || !!page?.next || chatHistoryPartial;
+    ? archived.hasMore || legacy.tasksPartial || chatHistoryPartial
+    : legacy.tasksPartial || chatHistoryPartial;
   const count = countKnown
     ? `${(archivedOpen ? 0 : pinned.size) + total}${partial ? "+" : ""}`
     : "";
-  const collapsedActive = pinned.size + unlinkedCount + active.length;
+  const collapsedActive = pinned.size + unlinkedCount + legacy.activeRunCount;
   const collapsedLive =
-    orderedPinned.some(isPinnedLive) || unlinkedCurrent || active.length > 0;
+    orderedPinned.some(isPinnedLive) ||
+    unlinkedCurrent ||
+    legacy.activeRunCount > 0;
   const hasFilterable =
     !signInRequired &&
     !awaitingHistory &&
-    (pinned.size > 0 || pastChats.length > 0 || history.length > 0);
+    (pinned.size > 0 || pastChats.length > 0 || legacy.historyCount > 0);
   const degradedReasons = signInRequired
     ? []
     : awaitingHistory
@@ -824,7 +637,6 @@ export function TaskSidebar({
             !chatActivityKnown &&
             t("Conversation activity unavailable."),
         ].filter((item): item is string => typeof item === "string");
-  const showTaskPager = !!historyWorkspace;
   return (
     <aside className="panel panel-left lp-panel">
       {!signInRequired && discovery && (
@@ -834,33 +646,7 @@ export function TaskSidebar({
           awaitingHistory={awaitingHistory}
         />
       )}
-      {!signInRequired && awaitingHistory && activeRunsFallback.length > 0 && (
-        <section
-          className="run-strip"
-          aria-label={t("Execution and cancellation")}
-        >
-          {activeRunsFallback.map((r) => (
-            <div className="run-strip-row" key={r.runId}>
-              <span className="status-dot busy" aria-hidden="true" />
-              <span className="run-strip-label">
-                {tx(r.kind)} {r.runId} · {tx(r.stage)}
-              </span>
-              <button type="button" onClick={() => onTask(r.taskId)}>
-                {t("Open active task")}
-              </button>
-              <button
-                type="button"
-                className="danger"
-                disabled={!canCancel || canceling.has(r.runId)}
-                onClick={() => onCancel(r.runId)}
-              >
-                <FiSquare aria-hidden="true" />
-                {t("Cancel run — request stop")}
-              </button>
-            </div>
-          ))}
-        </section>
-      )}
+      {legacy.runStripSlot}
       <ConversationActions
         disabled={signInRequired || awaitingHistory}
         onConversation={onNewConversation}
@@ -1016,127 +802,23 @@ export function TaskSidebar({
                     {unlinkedReports.map(reportRow)}
                   </details>
                 )}
-                {active.map((run) => {
-                  const title = records.find(
-                    (r) => r.owner.taskId === run.taskId,
-                  )?.goal;
-                  return (
-                    <div key={run.runId} className="conversation-group">
-                      <button
-                        type="button"
-                        className={`session-item${taskId === run.taskId && scope?.kind === "task" ? " active" : ""}`}
-                        onClick={() => onTask(run.taskId, title)}
-                        title={run.runId}
-                      >
-                        <span
-                          className="status-dot live"
-                          role="img"
-                          aria-label={t("Working")}
-                        />
-                        <span className="session-info">
-                          <span className="session-title">
-                            {title ??
-                              t("Task {id}", { id: run.taskId.slice(0, 8) })}
-                          </span>
-                          <span className="session-sub">
-                            {tx(run.kind)} · {run.runId.slice(0, 8)}
-                          </span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="conversation-stop"
-                        disabled={!canCancel || canceling.has(run.runId)}
-                        onClick={() => onCancel(run.runId)}
-                      >
-                        <FiSquare aria-hidden="true" />
-                        {t("Cancel run — request stop")}
-                      </button>
-                      {taskId === run.taskId && (
-                        <ConversationTree
-                          runs={runs.filter((r) => r.runId === run.runId)}
-                          scope={scope}
-                          onScope={onScope}
-                        />
-                      )}
-                    </div>
-                  );
+                {legacy.activeRunsSlot}
+                {renderChatHistoryGroups({
+                  t,
+                  shownPinned,
+                  todayChats,
+                  yesterdayChats,
+                  earlierChats,
+                  earlierExpanded,
+                  loadingMore,
+                  summaries,
+                  renderRow: chatRow,
+                  onToggleEarlier: () => setEarlierOpen((open) => !open),
                 })}
-                {(shownPinned.length > 0 || todayChats.length > 0) && (
-                  <div className="lp-time-group" key="today">
-                    <h3 className="lp-time-label">{t(TIME_GROUPS.today)}</h3>
-                    {shownPinned.map((id) => chatRow(id, summaries.get(id)))}
-                    {todayChats.map((chat) => chatRow(chat.id, chat))}
-                  </div>
-                )}
-                {yesterdayChats.length > 0 && (
-                  <div className="lp-time-group" key="yesterday">
-                    <h3 className="lp-time-label">
-                      {t(TIME_GROUPS.yesterday)}
-                    </h3>
-                    {yesterdayChats.map((chat) => chatRow(chat.id, chat))}
-                  </div>
-                )}
-                {(earlierChats.length > 0 ||
-                  (earlierExpanded && loadingMore)) && (
-                  <div className="lp-time-group" key="earlier">
-                    <button
-                      type="button"
-                      className="lp-time-label lp-time-toggle"
-                      aria-expanded={earlierExpanded}
-                      onClick={() => setEarlierOpen((open) => !open)}
-                    >
-                      {earlierExpanded ? (
-                        <FiChevronDown aria-hidden="true" />
-                      ) : (
-                        <FiChevronRight aria-hidden="true" />
-                      )}
-                      <span>{t(TIME_GROUPS.earlier)}</span>
-                      <span className="lp-time-count">
-                        {earlierChats.length}
-                      </span>
-                    </button>
-                    {earlierExpanded &&
-                      earlierChats.map((chat) => chatRow(chat.id, chat))}
-                    {earlierExpanded && loadingMore && (
-                      <p className="panel-hint" role="status">
-                        {t("Loading older conversations…")}
-                      </p>
-                    )}
-                  </div>
-                )}
-                {shownTasks.length > 0 && (
-                  <h3 className="lp-time-label">{t("Tasks")}</h3>
-                )}
-                {shownTasks.map((r) => (
-                  <div key={r.owner.taskId}>
-                    <button
-                      type="button"
-                      className={`session-item${r.owner.taskId === taskId && scope?.kind === "task" ? " active" : ""}`}
-                      aria-current={
-                        r.owner.taskId === taskId && scope?.kind === "task"
-                          ? "true"
-                          : undefined
-                      }
-                      title={r.goal}
-                      onClick={() => onTask(r.owner.taskId, r.goal)}
-                    >
-                      <span className="session-icon">
-                        <FiMessageSquare aria-hidden="true" />
-                      </span>
-                      <span className="session-info">
-                        <span className="session-title">{r.goal}</span>
-                        <span className="session-sub">
-                          {t("Task {id}", { id: r.owner.taskId.slice(0, 8) })}
-                        </span>
-                      </span>
-                    </button>
-                    {r.owner.taskId === taskId && conversations}
-                  </div>
-                ))}
+                {legacy.recordedTasksSlot}
                 {shownPinned.length === 0 &&
                   shownChats.length === 0 &&
-                  shownTasks.length === 0 &&
+                  legacy.shownTasksCount === 0 &&
                   hasFilterable &&
                   // While a page is still being read its own line says so; the
                   // statement is for pages that remain unread and are not searched.
@@ -1148,28 +830,21 @@ export function TaskSidebar({
                     </p>
                   )}
                 {countKnown &&
-                  (!historyWorkspace || !!page) &&
-                  history.length === 0 &&
+                  legacy.tasksPageLoaded &&
+                  legacy.historyCount === 0 &&
                   pastChats.length === 0 &&
                   !pinned.size &&
                   !unlinkedCount &&
-                  !active.length &&
+                  !legacy.activeRunCount &&
                   !chatHistoryPartial && (
                     <p className="panel-hint">{t("No conversations yet.")}</p>
                   )}
                 {chatHistoryControls}
-                {showTaskPager && (
-                  <PageControls pager={tasks} compact hideRefresh />
-                )}
+                {legacy.pagerSlot}
               </>
             )}
           </nav>
-          {!signInRequired &&
-            !awaitingHistory &&
-            historyOpen &&
-            !archivedOpen &&
-            !shownTasks.some((r) => r.owner.taskId === taskId) &&
-            conversations}
+          {legacy.orphanConversationsSlot}
         </div>
       </section>
     </aside>

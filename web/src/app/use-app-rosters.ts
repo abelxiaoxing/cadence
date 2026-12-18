@@ -1,7 +1,10 @@
 /** Conversation/workflow activity rosters, directory selection, diagnostics, and mobile header state. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
-import type { ModelSelector } from "../../../src/service-contract.ts";
+import {
+  canonicalJson,
+  type ModelSelector,
+} from "../../../src/service-contract.ts";
 import { useConversationHistory } from "../client/use-conversation-history";
 import { useWorkbench } from "../client/use-workbench";
 import type { ActivityListProps } from "../components/workspace/ActivityList";
@@ -275,7 +278,13 @@ export function useAppRosters({
   }>();
   const onAgents = useCallback(
     (agents: ConversationAgents) => {
-      if (readSelected()) setAgentReport({ key: chatKey, agents });
+      if (!readSelected()) return;
+      setAgentReport((prev) =>
+        prev?.key === chatKey &&
+        canonicalJson(prev.agents) === canonicalJson(agents)
+          ? prev
+          : { key: chatKey, agents },
+      );
     },
     [chatKey, readSelected],
   );
@@ -288,9 +297,36 @@ export function useAppRosters({
     key: string;
     diagnostics: ChatDiagnostics;
   }>();
+  const latestRetryRef = useRef<{ key: string; retry: () => void } | undefined>(
+    undefined,
+  );
   const onDiagnostics = useCallback(
     (diagnostics: ChatDiagnostics) => {
-      if (readSelected()) setReport({ key: chatKey, diagnostics });
+      if (!readSelected()) return;
+      // Always refresh the active mounted workspace's retry handle before
+      // value-deduping diagnostics so Disconnect -> Reconnect to the same
+      // chatKey never keeps an unmounted workspace's stale retry closure.
+      latestRetryRef.current = { key: chatKey, retry: diagnostics.retry };
+      setReport((prev) =>
+        prev?.key === chatKey &&
+        prev.diagnostics.context === diagnostics.context &&
+        prev.diagnostics.head === diagnostics.head &&
+        prev.diagnostics.prepareOnly === diagnostics.prepareOnly &&
+        prev.diagnostics.workflow === diagnostics.workflow &&
+        prev.diagnostics.runs === diagnostics.runs
+          ? prev
+          : {
+              key: chatKey,
+              diagnostics: {
+                ...diagnostics,
+                retry: () => {
+                  if (latestRetryRef.current?.key === chatKey) {
+                    latestRetryRef.current.retry();
+                  }
+                },
+              },
+            },
+      );
     },
     [chatKey, readSelected],
   );

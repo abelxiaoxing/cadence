@@ -91,7 +91,7 @@ export function AppSidebar({
   retainedHistory?: RetainedTaskHistory;
   taskId: string | null;
   scope: Scope | null;
-  runs: RunProjection[];
+  runs: readonly RunProjection[];
   taskObservation?: { snapshot: { committedSeq: string } };
   chats: Pick<
     ReturnType<typeof useConversationHistory>,

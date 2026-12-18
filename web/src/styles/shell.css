@@ -122,7 +122,7 @@
 /* ---- Topbar (pi .topbar / .topbar-flow / .brand / .chip / .tb-tab) ---- */
 .topbar {
   position: relative;
-  z-index: 50;
+  z-index: var(--z-chrome);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -281,7 +281,7 @@
   position: fixed;
   top: 52px;
   left: 50%;
-  z-index: 80;
+  z-index: var(--z-floating-top);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -506,7 +506,7 @@
 }
 .statusbar {
   position: relative;
-  z-index: 50;
+  z-index: var(--z-chrome);
   flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
@@ -947,7 +947,7 @@ button.status-cwd:disabled {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 60;
+  z-index: var(--z-topbar-menu);
   width: 180px;
   padding: 5px;
   border-radius: 10px;
@@ -999,7 +999,7 @@ button.status-cwd:disabled {
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.09s ease;
-  z-index: 40;
+  z-index: var(--z-tooltip);
 }
 .chip[data-tip]:hover::after,
 .chip[data-tip]:focus-visible::after,
@@ -1252,7 +1252,7 @@ button.status-cwd:disabled {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 60;
+  z-index: var(--z-topbar-menu);
   width: 260px;
   padding: 5px;
   border-radius: 14px;
@@ -1364,4 +1364,24 @@ button.status-cwd:disabled {
 .connection-details button {
   margin-top: 6px;
   font-size: inherit;
+}
+.section-boundary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--notice-err-border);
+  border-radius: 10px;
+  background: var(--notice-err-bg);
+  color: var(--text);
+  font-size: var(--workspace-item-size);
+}
+.section-boundary-message {
+  margin: 0;
+}
+.section-boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

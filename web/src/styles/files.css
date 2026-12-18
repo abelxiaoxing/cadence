@@ -806,10 +806,10 @@ button.file-item:hover:not(:disabled),
 .file-preview-layer {
   position: absolute;
   inset: 0;
-  /* Above the transcript's floating rail (15) and jump status (16); below the
-   * drawer scrim (19) and a narrow window's file drawer (20), which stays on
+  /* Above the transcript's floating rail and jump status; below the
+   * drawer scrim and a narrow window's file drawer, which stays on
    * top and clickable. */
-  z-index: 18;
+  z-index: var(--z-file-preview);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1210,7 +1210,7 @@ button.file-item:hover:not(:disabled),
 /* Floating right-click context menu (adapted from pi-web-ui .ctx-menu). */
 .ctx-menu {
   position: fixed;
-  z-index: 80;
+  z-index: var(--z-floating-top);
   min-width: 184px;
   max-width: 280px;
   max-height: calc(100vh - 16px);

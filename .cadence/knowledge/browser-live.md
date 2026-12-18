@@ -43,3 +43,17 @@ Transcript scroll uses upward wheel/touch release with downward-only hysteresis 
 `PrismStage` writes rim CSS variables directly onto its 3 glass hosts, `useLatency` lives in `AppStatusBar`, and drawers animate bidirectionally with `.panel-resizing` drag suppression inside `.layout { overflow-x: clip }`.
 
 Anchors: `web/src/components/workspace/chat/ChatTranscript.tsx#ChatTranscript`, `web/src/components/workspace/chat/use-chat-scroll.ts#useChatScroll`, `web/src/optics/PrismStage.tsx#PrismStage`, `web/src/layout/AppShell.tsx#AppShell`
+
+### Local fault boundaries and memo-stable shell slices
+
+`SectionBoundary` isolates turn, preview, agent, inspector and legacy history faults with zero extra DOM wrapper while healthy, suppresses fallback when `hidden`, and reuses `.file-preview-layer` for preview escape recovery.
+`MemoAppSidebar` and `MemoAppInspector` keep memo stability via frozen `EMPTY_RUNS`/`EMPTY_ACTIVE_RUNS`, narrow `panelPreview`, tab-gated `branchView`/`seed`, memoized `discovery`, and deduplicated `onAgents`/`onDiagnostics`.
+
+Anchors: `web/src/layout/SectionBoundary.tsx#SectionBoundary`, `web/src/app/use-file-preview.ts#useFilePreview`, `test/web/section-boundary.test.tsx`, `test/web/memo-stability.test.tsx`
+
+### Synchronous Send admission, ordered retire and pure plan fences
+
+`useChatSend` separates synchronous `beginSend` admission (clearing `waitingSend` synchronously on resume and excluding design submits from `canPrepareOnly`) from `runSendPipeline`; branch switches retire synchronously in strict order (`sendState.retire()` before `wf.retire()` and `presence.retire()`).
+`plan-grant-fence` derives deadline drift purely during render and latches on `useLayoutEffect`, checking both render-derived and committed drift across `invalidated()` and async `authorized()`.
+
+Anchors: `web/src/components/workspace/chat/use-chat-send.ts#beginSend`, `web/src/components/workspace/chat/send-pipeline.ts#runSendPipeline`, `web/src/components/workspace/chat/plan-grant-fence.ts#nextDeadlineFence`, `test/web/send-pipeline-and-fence.test.tsx`

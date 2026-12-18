@@ -683,7 +683,7 @@ div.chead[role="button"]:focus-visible,
   bottom: 10px;
   right: 14px;
   width: 24px;
-  z-index: 15;
+  z-index: var(--z-question-rail);
   border-radius: 12px;
   background: transparent;
   display: flex;
@@ -2218,7 +2218,7 @@ div.chead[role="button"]:focus-visible,
   position: absolute;
   top: 10px;
   left: 50%;
-  z-index: 16;
+  z-index: var(--z-jump-status);
   display: flex;
   align-items: center;
   justify-content: center;

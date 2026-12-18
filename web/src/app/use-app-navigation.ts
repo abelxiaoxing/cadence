@@ -1,4 +1,4 @@
-/** App-level navigation, route synchronization, view lifetime, and modal state. */
+/** App-level navigation, discriminated route state, view lifetime, and modal state. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConversationLocation } from "../../../src/service/contracts/models.ts";
 import {
@@ -14,22 +14,88 @@ import { historyUrl, readHistoryUrl } from "../history/history-url";
 import { usePanelLayout } from "../layout/use-panel-layout";
 import type { ReadCursor, Scope, SearchHit } from "../types";
 
+export type ActiveRoute =
+  | {
+      kind: "chat";
+      chatId: string;
+      /** Minted by an explicit "New conversation" click in this tab. */
+      fresh: boolean;
+      activityHash: string;
+    }
+  | {
+      kind: "legacy-task";
+      taskId: string;
+      scope: Scope;
+      snapshotSeq?: string;
+      taskTitle: string;
+      scopeTitle: string;
+      tab: string;
+      detail?: ReadCursor;
+      hit?: SearchHit;
+    };
+
+function initialRoute(): ActiveRoute {
+  const initial = readHistoryUrl();
+  if (initial) {
+    return {
+      kind: "legacy-task",
+      taskId: initial.taskId,
+      scope: initial.scope ?? { kind: "task", id: initial.taskId },
+      snapshotSeq: initial.snapshotSeq,
+      taskTitle: "",
+      scopeTitle: "",
+      tab: "messages",
+      detail: initial.cursor,
+      hit: undefined,
+    };
+  }
+  return {
+    kind: "chat",
+    chatId: chatFromLocation() ?? crypto.randomUUID(),
+    fresh: false,
+    activityHash: typeof window === "undefined" ? "" : window.location.hash,
+  };
+}
+
 export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
-  const [activityHash, setActivityHash] = useState(() =>
-    typeof window === "undefined" ? "" : window.location.hash,
-  );
   const [detached, setDetached] = useState(false);
-  const [initial] = useState(readHistoryUrl);
-  const [taskId, setTaskId] = useState<string | null>(initial?.taskId ?? null);
-  const [chatId, setChatId] = useState<string | null>(() =>
-    initial ? null : (chatFromLocation() ?? crypto.randomUUID()),
-  );
-  // Tracks a conversation ID minted by an explicit "New conversation" click in
-  // this tab (never URL/history/refresh navigation), so entry renders directly
-  // in the centered new-conversation layout while background reads verify it.
-  const [freshChatId, setFreshChatId] = useState<string | null>(null);
+  const [route, setRoute] = useState<ActiveRoute>(initialRoute);
   const [focusRequest, setFocusRequest] = useState(0);
+
+  const chatId = route.kind === "chat" ? route.chatId : null;
+  const freshChatId =
+    route.kind === "chat" && route.fresh ? route.chatId : null;
+  const activityHash = route.kind === "chat" ? route.activityHash : "";
   const activitySelection = activityRoute(activityHash, chatId ?? "");
+
+  const taskId = route.kind === "legacy-task" ? route.taskId : null;
+  const scope = route.kind === "legacy-task" ? route.scope : null;
+  const selectedSnapshot =
+    route.kind === "legacy-task" ? route.snapshotSeq : undefined;
+  const taskTitle = route.kind === "legacy-task" ? route.taskTitle : "";
+  const scopeTitle = route.kind === "legacy-task" ? route.scopeTitle : "";
+  const tab = route.kind === "legacy-task" ? route.tab : "messages";
+  const detail = route.kind === "legacy-task" ? route.detail : undefined;
+  const hit = route.kind === "legacy-task" ? route.hit : undefined;
+
+  const setTab = useCallback((nextTab: string) => {
+    setRoute((current) =>
+      current.kind === "legacy-task" ? { ...current, tab: nextTab } : current,
+    );
+  }, []);
+  const setDetail = useCallback((nextDetail: ReadCursor | undefined) => {
+    setRoute((current) =>
+      current.kind === "legacy-task"
+        ? { ...current, detail: nextDetail }
+        : current,
+    );
+  }, []);
+  const setHit = useCallback((nextHit: SearchHit | undefined) => {
+    setRoute((current) =>
+      current.kind === "legacy-task" ? { ...current, hit: nextHit } : current,
+    );
+  }, []);
+
   // A workflow subagent (or run) shown in the main area over the current view.
   const [agent, showAgent] = useState<WorkflowAgent | null>(null);
   const [parentRun, setParentRun] = useState<WorkflowAgent | null>(null);
@@ -59,8 +125,8 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       });
   };
   const [projectOpen, setProjectOpen] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<"files" | "branches" | "task">(
-    initial ? "task" : "files",
+  const [rightTab, setRightTab] = useState<"files" | "branches" | "task">(() =>
+    route.kind === "legacy-task" ? "task" : "files",
   );
   // The open conversation's session tree, for the Branches tab; another
   // conversation's is never shown for this one.
@@ -73,6 +139,8 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   // Counts renames and archives of the open conversation requested from the
   // sidebar, so its head is read again rather than on its next idle poll.
   const [summaryChanges, setSummaryChanges] = useState(0);
+  // Retained across views (including legacy task views) so the inspector and
+  // folder picker keep the active directory context.
   const [newConversationCwd, setNewConversationCwd] = useState<
     string | undefined
   >(() => {
@@ -86,19 +154,8 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   });
   const [filesConversationId] = useState(() => crypto.randomUUID());
   const clearReference = useCallback(() => setReference(undefined), []);
-  const [scope, setScope] = useState<Scope | null>(
-    initial ? (initial.scope ?? { kind: "task", id: initial.taskId }) : null,
-  );
-  const [selectedSnapshot, setSelectedSnapshot] = useState<string | undefined>(
-    initial?.snapshotSeq,
-  );
-  const [taskTitle, setTaskTitle] = useState("");
-  const [scopeTitle, setScopeTitle] = useState("");
-  const [tab, setTab] = useState("messages");
   const [searchOpen, setSearchOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [hit, setHit] = useState<SearchHit>();
-  const [detail, setDetail] = useState<ReadCursor | undefined>(initial?.cursor);
   const [error, setError] = useState("");
 
   const panels = usePanelLayout();
@@ -171,7 +228,7 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       return;
     }
     const id = selected ?? crypto.randomUUID();
-    const route = activityRoute(location.hash, id);
+    const targetRoute = activityRoute(location.hash, id);
     // Reopening the visible, healthy history row is only a drawer action.
     // Keep the exact reader ticket (including project and access), draft,
     // scroll and in-flight reads. Activity and agent views still navigate.
@@ -183,18 +240,19 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       !agent &&
       !detached &&
       !activitySelection.selected &&
-      !route.selected &&
+      !targetRoute.selected &&
       chatFromLocation() === id &&
       reported?.id === id &&
-      reported.selection?.leaf === route.leaf &&
+      reported.selection?.leaf === targetRoute.leaf &&
       reported.selection.current()
     ) {
       closeDrawer();
       return;
     }
-    const hash = branchHash(`#chat=${id}`, id === chatId ? route.leaf : null);
-    setActivityHash(hash);
-    setFreshChatId(selected ? null : id);
+    const hash = branchHash(
+      `#chat=${id}`,
+      id === chatId ? targetRoute.leaf : null,
+    );
     if (!selected) {
       setNewConversationCwd(nextCwd);
       setFocusRequest((count) => count + 1);
@@ -202,15 +260,12 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
     setAgent(null);
     if (id !== chatId) setReference(undefined);
     departView();
-    setChatId(id);
-    setTaskId(null);
-    setScope(null);
-    setTaskTitle("");
-    setScopeTitle("");
-    setHit(undefined);
-    setDetail(undefined);
-    setSelectedSnapshot(undefined);
-    setTab("messages");
+    setRoute({
+      kind: "chat",
+      chatId: id,
+      fresh: !selected,
+      activityHash: hash,
+    });
     // History details belongs to a task; starting a fresh conversation also
     // returns from the empty Tree tab to Files (Tree remains clickable).
     setRightTab((current) =>
@@ -236,38 +291,40 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   }, [chatId]);
 
   const selectTask = (id: string, title?: string) => {
-    setFreshChatId(null);
     setAgent(null);
-    setChatId(null);
     setRightTab("task");
-    setTaskTitle(title ?? "");
-    setScopeTitle("");
-    setSelectedSnapshot(undefined);
     departView();
-    setTaskId(id);
-    setScope({ kind: "task", id });
-    setHit(undefined);
-    setDetail(undefined);
-    setTab("messages");
+    setRoute({
+      kind: "legacy-task",
+      taskId: id,
+      scope: { kind: "task", id },
+      snapshotSeq: undefined,
+      taskTitle: title ?? "",
+      scopeTitle: "",
+      tab: "messages",
+      detail: undefined,
+      hit: undefined,
+    });
     closeDrawer();
     history.replaceState(null, "", historyUrl(id));
   };
 
   useEffect(() => {
     const navigate = () => {
-      setFreshChatId(null);
       const target = readHistoryUrl();
       if (!target) {
         const chat = chatFromLocation();
         if (chat) {
-          setActivityHash(window.location.hash);
           const cwd = history.state?.cadenceCwd;
           if (typeof cwd === "string") setNewConversationCwd(cwd);
           setReference(undefined);
           setAgent(null);
-          setChatId(chat);
-          setTaskId(null);
-          setScope(null);
+          setRoute({
+            kind: "chat",
+            chatId: chat,
+            fresh: false,
+            activityHash: window.location.hash,
+          });
           setRightTab((current) => (current === "task" ? "files" : current));
           departView();
           closeDrawer();
@@ -275,19 +332,21 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
         return;
       }
       setAgent(null);
-      setChatId(null);
       setRightTab("task");
       // Same-document links/back navigation observe the exact new task too.
       // Changing a hash never refreshes a grant or replays an action.
       departView();
-      setSelectedSnapshot(target.snapshotSeq);
-      setTaskTitle("");
-      setScopeTitle("");
-      setTaskId(target.taskId);
-      setScope(target.scope ?? { kind: "task", id: target.taskId });
-      setHit(undefined);
-      setDetail(target.cursor);
-      setTab("messages");
+      setRoute({
+        kind: "legacy-task",
+        taskId: target.taskId,
+        scope: target.scope ?? { kind: "task", id: target.taskId },
+        snapshotSeq: target.snapshotSeq,
+        taskTitle: "",
+        scopeTitle: "",
+        tab: "messages",
+        detail: target.cursor,
+        hit: undefined,
+      });
       closeDrawer();
     };
     window.addEventListener("hashchange", navigate);
@@ -300,13 +359,20 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
 
   const selectScope = (value: Scope, snapshot?: string, label?: string) => {
     setAgent(null);
-    setSelectedSnapshot(snapshot);
-    setScopeTitle(label ?? "");
     departView();
-    setScope(value);
-    setHit(undefined);
-    setDetail(undefined);
-    setTab("messages");
+    setRoute((current) =>
+      current.kind === "legacy-task"
+        ? {
+            ...current,
+            scope: value,
+            snapshotSeq: snapshot,
+            scopeTitle: label ?? "",
+            tab: "messages",
+            detail: undefined,
+            hit: undefined,
+          }
+        : current,
+    );
     closeDrawer();
     if (taskId)
       history.replaceState(
@@ -329,6 +395,7 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
   };
 
   return {
+    route,
     activitySelection,
     detached,
     setDetached,

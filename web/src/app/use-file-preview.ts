@@ -11,6 +11,7 @@ import {
   type UserFilesClient,
 } from "../client/user-files";
 import {
+  type FilesPanelPreview,
   matchesPathOrDescendant,
   remapPath,
 } from "../components/workspace/files/use-files-panel";
@@ -263,6 +264,29 @@ export function useFilePreview({
     [client],
   );
 
+  // Narrow, memo-stable view for FilesPanel / MemoAppInspector so reading or
+  // editing file contents in the centre preview never re-renders the file tree.
+  const panelPreview = useMemo<FilesPanelPreview>(
+    () => ({
+      path,
+      saved,
+      openFilePreview,
+      refresh,
+      isDirtyUnder,
+      remapPath: remapOpenPath,
+      dropPath,
+    }),
+    [
+      path,
+      saved,
+      openFilePreview,
+      refresh,
+      isDirtyUnder,
+      remapOpenPath,
+      dropPath,
+    ],
+  );
+
   return useMemo(
     () => ({
       /** The open file's path inside the folder; null while closed. */
@@ -277,6 +301,8 @@ export function useFilePreview({
       pendingClose,
       /** Counts preview saves; the file list reads again when it changes. */
       saved,
+      /** Narrow memo-stable handle for MemoAppInspector / FilesPanel. */
+      panelPreview,
       rawUrl,
       handleDirtyChange,
       openFilePreview,
@@ -301,6 +327,7 @@ export function useFilePreview({
       pendingPath,
       pendingClose,
       saved,
+      panelPreview,
       rawUrl,
       handleDirtyChange,
       openFilePreview,

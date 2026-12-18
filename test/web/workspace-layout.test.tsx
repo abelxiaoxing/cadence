@@ -610,15 +610,15 @@ it("the centre overlay is positioned inside the column, under the narrow inspect
   expect(declaration(".main-content", "display")).toBe("contents");
   expect(declaration(".file-preview-layer", "position")).toBe("absolute");
   expect(declaration(".file-preview-layer", "inset")).toBe("0");
-  const layer = Number(declaration(".file-preview-layer", "z-index"));
+  const layer = Number(ruleValue(".file-preview-layer", "z-index"));
   const scrim = Number(
-    declaration(
+    ruleValue(
       "@media (min-width: 901px) / .inspector-overlay .drawer-backdrop.on",
       "z-index",
     ),
   );
   const drawer = Number(
-    declaration(
+    ruleValue(
       "@media (min-width: 901px) / .inspector-overlay .drawer-right",
       "z-index",
     ),
@@ -627,4 +627,55 @@ it("the centre overlay is positioned inside the column, under the narrow inspect
   // The narrow window's file drawer stays on top of the preview and clickable.
   expect(scrim).toBeGreaterThan(layer);
   expect(drawer).toBeGreaterThan(scrim);
+});
+
+it("global z-index tokens preserve monotone stacking order within each stacking context", () => {
+  const z = (selector: string) => {
+    const value = Number(ruleValue(selector, "z-index"));
+    expect(Number.isFinite(value), selector).toBe(true);
+    return value;
+  };
+  // Centre column & overlay drawer stacking context.
+  expect(z(".qn-rail")).toBeLessThan(z(".chat-jump-status"));
+  expect(z(".chat-jump-status")).toBeLessThan(z(".file-preview-layer"));
+  expect(z(".file-preview-layer")).toBeLessThan(
+    z("@media (min-width: 901px) / .inspector-overlay .drawer-backdrop.on"),
+  );
+  expect(
+    z("@media (min-width: 901px) / .inspector-overlay .drawer-backdrop.on"),
+  ).toBeLessThan(
+    z("@media (min-width: 901px) / .inspector-overlay .drawer-right"),
+  );
+  expect(z(".file-preview-layer")).toBeLessThan(
+    z("@media (max-width: 900px) / .drawer-backdrop.persistent"),
+  );
+  expect(
+    z("@media (max-width: 900px) / .drawer-backdrop.persistent"),
+  ).toBeLessThan(z("@media (max-width: 900px) / .panel-drawer"));
+
+  // Local composer-dock stacking context.
+  expect(z(".mention-menu")).toBeLessThan(z(".model-popover"));
+
+  // Local topbar stacking context.
+  expect(z(".chip[data-tip]::after")).toBeLessThan(z(".view-menu-items"));
+  expect(z(".view-menu-items")).toBe(z(".more-menu-items"));
+
+  // Viewport chrome and fixed overlays.
+  expect(z(".topbar")).toBe(z(".statusbar"));
+  expect(z(".topbar")).toBeLessThan(
+    z("@media (max-width: 900px) / .mobile-details-backdrop"),
+  );
+  expect(
+    z("@media (max-width: 900px) / .mobile-details-backdrop"),
+  ).toBeLessThan(z("@media (max-width: 900px) / .mobile-details-sheet"));
+  expect(z("@media (max-width: 900px) / .mobile-details-sheet")).toBeLessThan(
+    z("@media (max-width: 900px) / .model-popover-backdrop"),
+  );
+  expect(z("@media (max-width: 900px) / .model-popover-backdrop")).toBeLessThan(
+    z("@media (max-width: 900px) / .composer-dock:has(.model-popover)"),
+  );
+  expect(
+    z("@media (max-width: 900px) / .composer-dock:has(.model-popover)"),
+  ).toBeLessThan(z(".notices"));
+  expect(z(".notices")).toBe(z(".ctx-menu"));
 });

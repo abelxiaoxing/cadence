@@ -183,6 +183,21 @@
   --tl-tool-bash: var(--tl-palette-6);
   --tl-model-thinking: var(--tl-palette-3);
   --tl-model-text: var(--tl-model);
+  --z-sash: 10;
+  --z-question-rail: 15;
+  --z-jump-status: 16;
+  --z-file-preview: 18;
+  --z-drawer-scrim: 19;
+  --z-drawer: 20;
+  --z-mention-menu: 30;
+  --z-tooltip: 40;
+  --z-chrome: 50;
+  --z-topbar-menu: 60;
+  --z-mobile-sheet-scrim: 65;
+  --z-mobile-sheet: 66;
+  --z-model-popover-scrim: 69;
+  --z-model-popover: 70;
+  --z-floating-top: 80;
 }
 :root[data-theme="light"] {
   color-scheme: light;

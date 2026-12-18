@@ -53,7 +53,8 @@ it("every Chinese catalog key is referenced by current production sources", () =
     "src/sdk-worker.mjs",
     "src/session-rename.mjs",
   ]);
-  const literals = new Set<string>();
+  const remaining = new Set(Object.keys(zh));
+  const files: [string, string][] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === "dist" || entry.name === "node_modules") continue;
@@ -66,27 +67,48 @@ it("every Chinese catalog key is referenced by current production sources", () =
         continue;
       const rel = path.relative(root, full).replaceAll("\\", "/");
       if (rel === "web/src/i18n/zh.ts" || generated.has(rel)) continue;
-      const sf = ts.createSourceFile(
-        rel,
-        readFileSync(full, "utf8"),
-        ts.ScriptTarget.Latest,
-        false,
-      );
-      const visit = (node: ts.Node) => {
-        if (
-          ts.isStringLiteral(node) ||
-          ts.isNoSubstitutionTemplateLiteral(node)
-        )
-          literals.add(node.text);
-        ts.forEachChild(node, visit);
-      };
-      visit(sf);
+      files.push([rel, full]);
     }
   };
   walk(path.join(root, "web/src"));
   walk(path.join(root, "src"));
-  const orphan = Object.keys(zh).filter((key) => !literals.has(key));
-  expect(orphan).toEqual([]);
+  const parse = (rel: string, text: string) => {
+    const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, false);
+    const visit = (node: ts.Node) => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+        remaining.delete(node.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  };
+  // Pass 1: parse only files containing a quoted remaining key verbatim.
+  // Pass 2: if anything remains (escaped literals or real orphans), parse all
+  // skipped files so AST verification semantics stay 100% identical.
+  const skipped: [string, string][] = [];
+  for (const [rel, full] of files) {
+    if (remaining.size === 0) break;
+    const text = readFileSync(full, "utf8");
+    let hit = false;
+    for (const key of remaining) {
+      if (
+        text.includes(`"${key}"`) ||
+        text.includes(`'${key}'`) ||
+        text.includes(`\`${key}\``)
+      ) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) parse(rel, text);
+    else skipped.push([rel, text]);
+  }
+  if (remaining.size > 0) {
+    for (const [rel, text] of skipped) {
+      if (remaining.size === 0) break;
+      parse(rel, text);
+    }
+  }
+  expect([...remaining]).toEqual([]);
 });
 it.each(["zh", "en"] as const)(
   "a single design choice in %s has a named disclosure, not navigation or implied consent",

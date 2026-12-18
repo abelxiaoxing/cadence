@@ -48,7 +48,7 @@ Only the local final-answer save receipt on the same view can trigger design Sen
 Capture its revision before preparation retires that viewer; dispatch with this Send's returned ticket.
 Unlike routine composer progress, the design card's wait for the plan stays visible.
 
-Anchors: `web/src/components/workspace/chat/use-chat-workflow.ts#editDesign`, `web/src/components/workspace/chat/use-chat-send.ts#designRequest.current()`, `web/src/app/use-app-connection.ts#preparation("send")`
+Anchors: `web/src/components/workspace/chat/use-design-session.ts#editDesign`, `web/src/components/workspace/chat/use-design-auto-send.ts#designRequest.current()`, `web/src/app/use-app-connection.ts#preparation("send")`
 
 ### Design Send and recovered commands do not own the composer draft
 
@@ -91,7 +91,7 @@ Recheck the displayed plan, conversation, leaf, model, context, design certifica
 Initial deadline publication is not a changed agreement.
 The composer tracks discussion origin only, so restored approval text cannot turn into a message or a different reply's input.
 
-Anchors: `web/src/components/workspace/chat/use-chat-workflow.ts#authorized`, `web/src/components/workspace/chat/use-chat-draft.ts#belongsToDiscussion`, `web/src/client/workflow-entry.ts#approveWorkflow`, `test/web/current-plan-entry.test.tsx`
+Anchors: `web/src/components/workspace/chat/use-plan-approval.ts#authorized`, `web/src/components/workspace/chat/use-chat-draft.ts#belongsToDiscussion`, `web/src/client/workflow-entry.ts#approveWorkflow`, `test/web/current-plan-entry.test.tsx`
 
 ## Activity and Agent Panel
 

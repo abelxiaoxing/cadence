@@ -309,41 +309,73 @@ export function Workbench() {
     },
     [navigate, adoptEntry],
   );
-  const discovery: ActivityListProps | undefined =
-    entry && !revoked
-      ? {
-          value: activities.value,
-          error: activities.error,
-          opening: !!opening,
-          project: entry.projects.find((p) => p.id === selected)?.path,
-          onOpen: (path, activity) => {
-            navigation.current?.abort();
-            if (!project) claimSetup();
-            const abort = new AbortController();
-            navigation.current = abort;
-            setOpening(activity.cwd);
-            setOpenError("");
-            void selectActivity(path, activity, abort.signal)
-              .then((selected) => {
-                if (abort.signal.aborted) return;
-                adoptEntry(selected.entry);
-                navigate(selected.project, activity);
-              })
-              .catch((error: unknown) => {
-                if (!abort.signal.aborted)
-                  setOpenError(
-                    describeError(
-                      t,
-                      error instanceof Error ? error.message : "unavailable",
-                    ),
-                  );
-              })
-              .finally(() => {
-                if (navigation.current === abort) setOpening(null);
-              });
-          },
-        }
-      : undefined;
+  const selectedProjectPath = entry?.projects.find(
+    (p) => p.id === selected,
+  )?.path;
+  const hasSelectedProject =
+    !holdingSetup && !!entry?.projects.some((p) => p.id === selected);
+  const discoveryActionsRef = useRef({
+    hasSelectedProject,
+    claimSetup,
+    adoptEntry,
+    navigate,
+    t,
+  });
+  discoveryActionsRef.current = {
+    hasSelectedProject,
+    claimSetup,
+    adoptEntry,
+    navigate,
+    t,
+  };
+  const onOpenActivity = useCallback((path: string, activity: Activity) => {
+    const actions = discoveryActionsRef.current;
+    navigation.current?.abort();
+    if (!actions.hasSelectedProject) actions.claimSetup();
+    const abort = new AbortController();
+    navigation.current = abort;
+    setOpening(activity.cwd);
+    setOpenError("");
+    void selectActivity(path, activity, abort.signal)
+      .then((chosen) => {
+        if (abort.signal.aborted) return;
+        discoveryActionsRef.current.adoptEntry(chosen.entry);
+        discoveryActionsRef.current.navigate(chosen.project, activity);
+      })
+      .catch((error: unknown) => {
+        if (!abort.signal.aborted)
+          setOpenError(
+            describeError(
+              discoveryActionsRef.current.t,
+              error instanceof Error ? error.message : "unavailable",
+            ),
+          );
+      })
+      .finally(() => {
+        if (navigation.current === abort) setOpening(null);
+      });
+  }, []);
+  const discovery = useMemo<ActivityListProps | undefined>(
+    () =>
+      entry && !revoked
+        ? {
+            value: activities.value,
+            error: activities.error,
+            opening: !!opening,
+            project: selectedProjectPath,
+            onOpen: onOpenActivity,
+          }
+        : undefined,
+    [
+      entry,
+      revoked,
+      activities.value,
+      activities.error,
+      opening,
+      selectedProjectPath,
+      onOpenActivity,
+    ],
+  );
   const prepareExecution = async (
     purpose: ExecutionPreparation,
     signal: AbortSignal,

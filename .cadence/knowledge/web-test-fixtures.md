@@ -73,4 +73,4 @@ Count calls by request kind; the safety roster and historical pages are separate
 Measure Markdown mounts and JSX construction independently of elapsed labels.
 These counts are not display latency.
 
-Anchors: `test/web/chat-interaction-work.test.tsx#longRun`, `web/src/client/workflow-observation.ts#watchRun`, `web/src/components/workspace/WorkflowPanel.tsx#ElapsedClock`
+Anchors: `test/web/chat-interaction-work.test.tsx#longRun`, `web/src/client/workflow-observation.ts#watchRun`, `web/src/components/workspace/workflow/WorkflowLine.tsx#ElapsedClock`

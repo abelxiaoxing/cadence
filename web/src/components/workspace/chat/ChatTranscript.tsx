@@ -17,6 +17,7 @@ import {
 } from "../../../client/conversation-anchor";
 import type { LoadedTurn } from "../../../client/conversation-reader";
 import { describeError, type Translator } from "../../../i18n/locale";
+import { SectionBoundary } from "../../../layout/SectionBoundary";
 import { workflowAgentLabel } from "../../../navigation/workflow-assignments";
 import type {
   useLazyWindow,
@@ -203,30 +204,35 @@ export function useTranscriptRows({
               {/* An earlier settled turn offers its end as the place to
                   continue from; a message may be rewritten where the
                   entry it continued is known. */}
-              <ChatTurnView
-                key={traceBranch}
-                reading={reading}
-                expandedSteps={expandedTraces?.get(renderId)}
-                onExpandSteps={onExpandSteps}
-                turn={turn}
-                onContinue={
-                  canAnchor && turn.header.entry && turn.ordinal < count - 1
-                    ? onContinue
-                    : undefined
-                }
-                onEdit={
-                  canAnchor &&
-                  editHead(turn, rows[position - 1]?.turn) !== undefined
-                    ? onEdit
-                    : undefined
-                }
-                version={
-                  forks ? forks.findIndex((node) => node.id === rowId) + 1 : 0
-                }
-                versions={forks?.length ?? 0}
-                onVersion={onVersion}
-                off={offBranch(anchored, turn.ordinal)}
-              />
+              <SectionBoundary
+                area="turn"
+                resetKey={`${renderId}:${turn.header.status}:${traceBranch}`}
+              >
+                <ChatTurnView
+                  key={traceBranch}
+                  reading={reading}
+                  expandedSteps={expandedTraces?.get(renderId)}
+                  onExpandSteps={onExpandSteps}
+                  turn={turn}
+                  onContinue={
+                    canAnchor && turn.header.entry && turn.ordinal < count - 1
+                      ? onContinue
+                      : undefined
+                  }
+                  onEdit={
+                    canAnchor &&
+                    editHead(turn, rows[position - 1]?.turn) !== undefined
+                      ? onEdit
+                      : undefined
+                  }
+                  version={
+                    forks ? forks.findIndex((node) => node.id === rowId) + 1 : 0
+                  }
+                  versions={forks?.length ?? 0}
+                  onVersion={onVersion}
+                  off={offBranch(anchored, turn.ordinal)}
+                />
+              </SectionBoundary>
             </LazyMount>
             {/* Workflows that started in this turn. */}
             {placed.after.get(rowId)?.map(workflowLine)}

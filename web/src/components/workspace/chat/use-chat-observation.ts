@@ -1,6 +1,7 @@
 /** Conversation/context/model/cadence-mode observation hooks and activity/diagnostic projections. */
 import {
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -639,6 +640,10 @@ export function useChatPresence({
     !centerEntry &&
     (!hasDisplaySnapshot || (turns.length === 0 && conversation.count > 0));
 
+  const retire = useCallback(() => {
+    wasEmpty.current = false;
+  }, []);
+
   return {
     headError,
     hasRecord,
@@ -650,5 +655,6 @@ export function useChatPresence({
     readingShown,
     slowReading,
     showTranscriptReading,
+    retire,
   };
 }

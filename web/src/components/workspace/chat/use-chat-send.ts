@@ -1,4 +1,5 @@
-/** Send submission, model-wait resume, live reply steering/withdrawal, and interrupt actions. */
+/** Send state, synchronous admission (`beginSend`), pipeline orchestration,
+ * model-wait resume, design auto-send, and live reply steering/interrupts. */
 import {
   type Dispatch,
   type RefObject,
@@ -10,57 +11,25 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  designMessage,
-  reviseDesign,
-} from "../../../../../src/service/contracts/design.ts";
+import type { ConversationContext } from "../../../../../src/service/contracts/models.ts";
 import type {
-  ConversationContext,
-  ConversationLocation,
-} from "../../../../../src/service/contracts/models.ts";
-import {
-  type CadenceConversation,
-  type ChatPending,
-  type ChatSummary,
-  DESIGN_MESSAGE_BYTES,
+  CadenceConversation,
+  ChatSummary,
 } from "../../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
 import {
   MAX_USER_INPUT_TEXT_CHARS,
   messageCharacters,
-  separateMessage,
 } from "../../../../../src/worker-public.ts";
 import { sendHead } from "../../../client/conversation-anchor";
 import {
-  type InputMode,
-  inputCommand,
-  inputOutcome,
-  inputRefusal,
-  wholePendingText,
-  withdrawCommand,
-} from "../../../client/conversation-inputs";
-import {
-  assertSendModel,
   captureSend,
-  chooseWaitingModel,
-  dispatchSend,
-  installSendModel,
   modelWaitDisposition,
   type PendingSend,
-  type PreparationStage,
-  preparationEffect,
-  restoreModelPlan,
   selector,
-  sendCommand,
   sendFailureMessage,
-  unsentMessage,
-  uploadMessage,
-  waitForPreparation,
-  waitingModelSend,
-  withSendModel,
 } from "../../../client/conversation-send";
-import { uploadImages } from "../../../client/images";
 import type { useConversation } from "../../../client/use-conversation";
 import type {
   ModelAvailability,
@@ -69,10 +38,9 @@ import type {
 import { cadenceInput } from "../../../client/use-workbench";
 import { cadenceApproval, cadenceExit } from "../../../client/workflow-entry";
 import { pushPromptHistory } from "../../../composer/prompt-history";
-import { describeError, useT } from "../../../i18n/locale";
+import { useT } from "../../../i18n/locale";
 import { dismissToasts, notify } from "../../../layout/toasts";
 import type { useSendAnchor } from "../use-send-anchor";
-
 import {
   advance,
   dispatched,
@@ -83,21 +51,24 @@ import {
   type SendEcho,
   type SendEvent,
   type SendOperation,
-  saveDetachedRefusal,
   viewOwns,
 } from "./send-lifecycle";
-import type { ChatActsRef, PrepareChat, ViewerTicket } from "./types";
+import {
+  runPrepareOnlyPipeline,
+  runSendPipeline,
+  type SendPipelineContext,
+} from "./send-pipeline";
+import type {
+  ChatActsRef,
+  PrepareChat,
+  ReplyClock,
+  ViewerTicket,
+} from "./types";
 import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
 import type { DesignRequest } from "./use-chat-workflow";
-
-function liveInputOutcome(
-  reply: Awaited<ReturnType<ServiceClient["workbenchCommand"]>>,
-) {
-  // ServiceClient correlates commandId; only the input receipt settles this action.
-  return reply.kind === "ok" && reply.value.kind !== "accepted"
-    ? { kind: "unknown" as const, code: "unavailable" }
-    : inputOutcome(reply);
-}
+import { useDesignAutoSend } from "./use-design-auto-send";
+import { useLiveTurnInput } from "./use-live-turn-input";
+import { useModelWait } from "./use-model-wait";
 
 /** A receipt and a displayed row are distinct. Recheck each on its own
  * observation inputs, not on draft edits while the Send is in flight. */
@@ -159,11 +130,11 @@ export function useChatSendState(id: string, draftKey: string) {
   );
   useEffect(
     () =>
-      observeDetachedRefusal(draftKey, (id, code) => {
+      observeDetachedRefusal(draftKey, (commandId, code) => {
         if (
           now.current.active
-            ? apply({ type: "none", id })
-            : now.current.receipt?.id !== id
+            ? apply({ type: "none", id: commandId })
+            : now.current.receipt?.id !== commandId
         )
           refuse(t(sendFailureMessage("none"), { code }));
       }),
@@ -184,6 +155,20 @@ export function useChatSendState(id: string, draftKey: string) {
   const departure = useRef(new AbortController());
   const renderedBranch = departure.current.signal;
   const [preparing, setPreparing] = useState(false);
+
+  // Strict synchronous retirement order: bump generation before aborting so any
+  // synchronous abort listener already sees the invalidated generation. Never
+  // dispatches `navigate` here (followSend calls retire without navigating).
+  const retire = useCallback(() => {
+    ++sendGeneration.current;
+    departure.current.abort();
+    departure.current = new AbortController();
+    waitingSend.current = null;
+    setResume(false);
+    setModelCloseSignal((n) => n + 1);
+    setBusy(false);
+    setPreparing(false);
+  }, []);
 
   return {
     busy,
@@ -213,6 +198,7 @@ export function useChatSendState(id: string, draftKey: string) {
     renderedBranch,
     preparing,
     setPreparing,
+    retire,
   };
 }
 
@@ -291,16 +277,12 @@ export function useChatSend({
   acts: ChatActsRef;
   sendState: ReturnType<typeof useChatSendState>;
   designRequest?: DesignRequest;
-  /** What the composer shows. A draft hidden behind its own echo or
-   * undelivered row is never what a Send, a steer or a queue dispatches. */
   draft: string;
-  /** The draft as one identity: unchanged only while nothing edits it. */
   draftEntry: DraftEntry;
   setDraft(update: string | ((text: string) => string)): void;
   setEntry(
     edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry,
   ): void;
-  /** The composer's shown images, for the same reason as `draft`. */
   imageFiles: readonly File[];
   removeImages(files: readonly File[]): void;
   sentImages: RefObject<readonly File[]>;
@@ -321,7 +303,7 @@ export function useChatSend({
   running: boolean;
   liveRun?: { commandId: string; epoch: string };
   lastTurn?: ReturnType<typeof useConversation>["turns"][number]["header"];
-  replyClock: number | "idle" | "unavailable";
+  replyClock: ReplyClock;
   context?: ConversationContext;
   contextRefresh(): void;
   workflowRefresh(): void;
@@ -370,8 +352,7 @@ export function useChatSend({
     setPreparing,
   } = sendState;
   const { turns } = conversation;
-  // A model-picker continuation keeps the original Send's display evidence,
-  // just as it keeps the original text, head, revision and command identity.
+
   // A successful prepare can replace the owner/reader before dispatch. Reread
   // the mounted conversation, not the retired reader captured by the click.
   const refreshAfterSend = useRef(() => {});
@@ -383,74 +364,6 @@ export function useChatSend({
     };
   }, [workflowRefresh, conversation.refresh, onChanged]);
 
-  const waitingId = awaitingModel ? lifecycle.active?.commandId : undefined;
-  const clearModelWait = useCallback(() => {
-    if (
-      !waitingId ||
-      waitingSend.current?.command.commandId !== waitingId ||
-      !apply({ type: "cancel", id: waitingId })
-    )
-      return;
-    waitingSend.current = null;
-    setResume(false);
-  }, [waitingId, waitingSend, apply, setResume]);
-
-  const modelReread = modelRead.reread;
-  const openModels = useCallback(
-    (open: boolean, reason?: "chosen") => {
-      if (open) modelReread(true, { background: true });
-      else if (!open && reason !== "chosen") clearModelWait();
-    },
-    [modelReread, clearModelWait],
-  );
-
-  const chosenModel = useCallback(
-    (choice: ModelSelector, installed: boolean) => {
-      if (
-        !alive.current ||
-        renderedBranch.aborted ||
-        viewer?.allocation?.aborted ||
-        now.current.active?.commandId !== waitingId
-      )
-        return;
-      setDraftModel(installed ? null : choice);
-      const waiting = waitingSend.current;
-      if (!awaitingModel || !waiting) return;
-      if (
-        modelWaitDisposition(waiting, latestAvailability.current) === "cancel"
-      ) {
-        clearModelWait();
-        refuse(
-          t(
-            "The connection changed; your model and draft are kept. Send again when ready.",
-          ),
-        );
-        return;
-      }
-      waitingSend.current = chooseWaitingModel(waiting, choice, installed);
-      clearError();
-      setResume(true);
-    },
-    [
-      alive,
-      renderedBranch,
-      viewer,
-      now,
-      waitingId,
-      setDraftModel,
-      waitingSend,
-      awaitingModel,
-      latestAvailability,
-      clearModelWait,
-      refuse,
-      t,
-      clearError,
-      setResume,
-    ],
-  );
-
-  // Settlement belongs to the dispatched ID, not to a branch generation or
-  // to whichever Promise finished last. Consume the captured draft only once.
   const confirm = useCallback(
     (commandId: string) => {
       const op = now.current.active;
@@ -464,10 +377,6 @@ export function useChatSend({
         if (op.entry && op.rememberPrompt && (!op.anchorTurn || op.follow))
           pushPromptHistory(workspaceId, text);
       }
-      // An anchor owns a parked draft; releasing it is the only writer of that
-      // draft. Navigation may have released it already, even before a reload.
-      // A design override never captured the composer. Neither can a
-      // recovered operation prove which draft entry belonged to its Send.
       if (op.entry && (!op.anchorTurn || op.source === "cadence-exit")) {
         if (op.source !== "cadence-exit") removeImages(sentImages.current);
         setEntry((entry) => (entry === op.entry ? { text: "" } : entry));
@@ -497,9 +406,6 @@ export function useChatSend({
       apply({ type: "observe", id: displayedUnresolved });
   }, [pending, matchedPending, displayedUnresolved, apply, confirm]);
 
-  // Each read settles what the conversation itself shows: a followed Send's
-  // turn or attempt, and the moment this tab's echo of a message yields to
-  // that message's own row.
   const { echo, reads } = lifecycle;
   const { summary: readSummary, attempt, error: readError } = conversation;
   const mode = cadenceKnown ? state : undefined;
@@ -517,25 +423,62 @@ export function useChatSend({
     if (echo && ownsEcho) apply({ type: "echo-retired", id: echo.commandId });
   });
 
-  const tooLong = (text: string) => {
-    if (text.length <= MAX_USER_INPUT_TEXT_CHARS) return false;
-    const actual = messageCharacters(text);
-    if (actual <= MAX_USER_INPUT_TEXT_CHARS) return false;
-    refuse(
-      t(
-        "Message too long: {actual} characters, maximum {max}. Not sent; draft kept.",
-        { actual, max: MAX_USER_INPUT_TEXT_CHARS },
-      ),
-    );
-    return true;
-  };
-  const uploadFailure = () =>
-    refuse(t("Message upload failed. Nothing was sent; your draft is kept."));
-  const send = async (
-    override?: string,
-    retained?: PendingSend,
-    submitDesign = false,
-  ) => {
+  const tooLong = useCallback(
+    (text: string) => {
+      if (text.length <= MAX_USER_INPUT_TEXT_CHARS) return false;
+      const actual = messageCharacters(text);
+      if (actual <= MAX_USER_INPUT_TEXT_CHARS) return false;
+      refuse(
+        t(
+          "Message too long: {actual} characters, maximum {max}. Not sent; draft kept.",
+          { actual, max: MAX_USER_INPUT_TEXT_CHARS },
+        ),
+      );
+      return true;
+    },
+    [refuse, t],
+  );
+
+  const resumeSendRef = useRef<(waiting: PendingSend) => string | null>(
+    () => null,
+  );
+  const submitDesignRef = useRef<(text: string) => string | null>(() => null);
+
+  const waitingId = awaitingModel ? lifecycle.active?.commandId : undefined;
+  const { clearModelWait, openModels, chosenModel } = useModelWait({
+    alive,
+    renderedBranch,
+    viewer,
+    now,
+    apply,
+    toastKey,
+    clearError,
+    refuse,
+    awaitingModel,
+    waitingId,
+    resume,
+    setResume,
+    waitingSend,
+    availability,
+    latestAvailability,
+    canResume,
+    running,
+    modelReread: modelRead.reread,
+    setDraftModel,
+    resumeSend: resumeSendRef,
+  });
+
+  /** Synchronous send admission: validates gates, captures or resumes the send
+   * operation, clears waitingSend synchronously on resume, launches the async
+   * pipeline, and synchronously returns the admitted commandId (or null). */
+  const beginSend = (options?: {
+    override?: string;
+    retained?: PendingSend;
+    submitDesign?: boolean;
+  }): string | null => {
+    const override = options?.override;
+    const retained = options?.retained;
+    const submitDesign = options?.submitDesign ?? false;
     if (
       !alive.current ||
       renderedBranch.aborted ||
@@ -543,10 +486,10 @@ export function useChatSend({
       (now.current.active &&
         now.current.active.commandId !== retained?.command.commandId)
     )
-      return;
+      return null;
     const fromComposer = !retained && !submitDesign && override === undefined;
     const message = retained?.text ?? override ?? (fromComposer ? draft : "");
-    if (tooLong(message)) return;
+    if (tooLong(message)) return null;
     const images = retained?.images ?? (fromComposer ? imageFiles : []);
     const slash =
       !submitDesign && cadenceInput(message, "chat").mode === "cadence";
@@ -570,765 +513,258 @@ export function useChatSend({
     const phrase = fromComposer && !images.length && cadenceApproval(message);
     if (phrase && (!belongsToDiscussion() || (cadence && !exitingOrdinary))) {
       refusePhrase(exitingOrdinary);
-      return;
+      return null;
     }
+    const prepareOnly = !retained && !submitDesign && canPrepareOnly;
     if (
-      (!(retained ? canResume : exiting ? canExit : canSend) &&
-        !canPrepareOnly) ||
+      (!(retained ? canResume : exiting ? canExit : canSend) && !prepareOnly) ||
       running ||
-      // A rewritten message waits for its own images.
       (attaching && !retained) ||
       (!message.trim() && !images.length)
     )
-      return;
+      return null;
     if (
       retained &&
       (!canResume ||
         modelWaitDisposition(retained, latestAvailability.current) !== "ready")
     )
-      return;
+      return null;
     if (exiting && images.length) {
       refuse(t("Remove images before exiting Cadence."));
-      return;
+      return null;
     }
-
-    if (!canPrepareOnly && (cadence || entering) && !cadenceKnown) {
+    if (!prepareOnly && (cadence || entering) && !cadenceKnown) {
       refuse(
         t(
           "Cadence state unavailable; refresh the conversation before sending.",
         ),
       );
-      return;
+      return null;
     }
-    if ((!prepareForSend || retained) && viewer && !viewer.current()) return;
+    if ((!prepareForSend || retained) && viewer && !viewer.current())
+      return null;
     if (retained && waitingViewer.current?.allocation !== viewer?.allocation)
-      return;
-    let commandId: string | undefined;
-    const generation = sendGeneration.current;
-    const current = () =>
-      alive.current &&
-      sendGeneration.current === generation &&
-      (!commandId || now.current.active?.commandId === commandId);
-    let authority = viewer;
-    // Preparation deliberately retires the click's allocation. Once the
-    // exact design revision is captured, use Send's returned authority just
-    // like any other Send; never borrow an unrelated render's viewer.
-    const admissible = () => current() && (!authority || authority.current());
-    const check = (epoch?: string) => {
-      if (!admissible() || (epoch && authority && authority.epoch !== epoch))
-        throw new Error("stale");
-    };
-    let preparation: PreparationStage = "not-dispatched";
-    const dispatch = async (command: ReturnType<typeof sendCommand>) => {
-      const id = command.commandId;
-      closePlan();
-      const receipt =
-        command.kind === "cadence-send"
-          ? planSent(
-              id,
-              command.model.epoch,
-              authority?.allocation,
-              command.intent === "design",
-            )
-          : undefined;
-      const reply = await dispatchSend(client, command, (pendingId) => {
-        // dispatchSend validates the final reply. Its pending('') is not an
-        // independent settlement and must never clear a newer operation.
-        if (pendingId && !apply({ type: "dispatch", id: pendingId }))
-          throw new Error("stale");
-      });
-      if (!alive.current) {
-        if (reply.kind === "error" && reply.error.effect === "none")
-          saveDetachedRefusal(sendState.draftKey, id, reply.error.code);
-        return;
-      }
-      if (reply.kind === "ok") receipt?.(true);
-      else if (reply.error.effect === "none") receipt?.(false);
-      if (now.current.active?.commandId !== id) return;
-      if (reply.kind === "error") {
-        const error = t(sendFailureMessage(reply.error.effect), {
-          code: reply.error.code,
-        });
-        if (reply.error.effect === "none") {
-          if (apply({ type: "none", id })) refuse(error);
-        } else apply({ type: "unknown", id, error });
-      } else confirm(id);
-      refreshAfterSend.current();
-    };
-    const prepare = async (location?: ConversationLocation) => {
-      if (!prepareForSend) return;
-      setPreparing(true);
-      await waitForPreparation(
-        async (...args) => {
-          authority = (await prepareForSend(...args)) || undefined;
-          if (viewer && !authority) throw new Error("stale");
-        },
-        departure.current.signal,
-        location,
-        (stage) => {
-          preparation = stage;
-        },
-      );
-      if (current()) {
-        setPreparing(false);
-        setModelReads((n) => n + 1);
-      }
-    };
-    try {
-      if (canPrepareOnly) {
-        commandId = crypto.randomUUID(); // A preparation only, never a wire command.
-        if (
-          !apply({
-            type: "begin",
-            operation: {
-              commandId,
-              source: "prepare",
-              view: conversation.pinned ? conversation.leaf : null,
-              follow: false,
-              phase: "preparing",
-              consumesModel: false,
-              rememberPrompt: false,
-              resolving: false,
-            },
-          })
-        )
-          return;
-        clearError();
-        await prepare(context ? { id, cwd: context.cwd } : undefined);
-        if (!current()) return;
+      return null;
+
+    const pipelineCtx: SendPipelineContext = {
+      client,
+      draftKey: sendState.draftKey,
+      t,
+      viewer,
+      prepareForSend,
+      alive,
+      now,
+      sendGeneration,
+      generation: sendGeneration.current,
+      departureSignal: departure.current.signal,
+      latestAvailability,
+      waitingSend,
+      waitingViewer,
+      sentImages,
+      sentDraft,
+      apply,
+      confirm,
+      refuse,
+      setError,
+      setPreparing,
+      setModelReads,
+      closePlan,
+      planSent,
+      openModels,
+      signalModelOpen: () => setModelOpenSignal((n) => n + 1),
+      clearModelWait,
+      refreshAfterSend: () => refreshAfterSend.current(),
+      refreshPrepareOnly: () => {
         conversation.refresh();
         contextRefresh();
         workflowRefresh();
         onChanged();
-        setError(
-          t(
-            "Execution was prepared, but the conversation was unreadable, so this message was not sent. Review it and send again.",
-          ),
-        );
-        return;
-      }
-      let intent =
-        retained ??
-        captureSend({
-          id,
-          // The anchor when one is set, else the end of the branch shown.
-          // Leaving Cadence is no message: it never starts a branch.
-          head: exiting
-            ? conversation.leaf
-            : sendHead(anchor, conversation.leaf),
-          text: message,
-          images,
-          revision: state?.revision ?? 0,
-          location: context ? { id, cwd: context.cwd } : undefined,
-          installModel: !!draftModel,
-          model:
-            draftModel ??
-            (modelRead.catalog?.selected
-              ? selector(modelRead.catalog.selected)
-              : (modelRead.catalog?.remembered ??
-                context?.model ??
-                modelRead.preview?.remembered ??
-                undefined)),
-          intent: submitDesign
-            ? "design"
-            : exiting
-              ? "exit"
-              : exitingOrdinary
-                ? "exit-ordinary"
-                : cadence
-                  ? "message"
-                  : entering
-                    ? "enter"
-                    : "ordinary",
-        });
-      commandId = intent.command.commandId;
-      // The message stands in the transcript at once. Leaving Cadence is no
-      // message and echoes nothing.
-      const text = intent.command.kind === "cadence-exit" ? undefined : message;
-      const operation: SendOperation = {
-        commandId,
-        text,
-        // Only the composer's own draft hides behind its message. An override
-        // (the design card's message) was never that draft: whatever is written
-        // in the composer stays there, untouched, for the whole Send.
-        ...(fromComposer ? { entry: draftEntry } : {}),
-        source:
-          intent.command.kind === "send" && anchor?.kind === "edit"
-            ? "edit"
-            : intent.command.kind,
-        phase: "preparing",
-        view: conversation.pinned ? conversation.leaf : null,
-        follow: !exiting,
-        anchorTurn: anchor?.turnId,
-        exitRevision:
-          intent.command.kind === "send"
-            ? intent.command.exitRevision
-            : undefined,
-        rememberPrompt: fromComposer,
-        consumesModel: !exiting,
-        resolving: false,
-      };
-      if (
-        !apply(
-          retained
-            ? { type: "resume", id: commandId }
-            : { type: "begin", operation },
-        )
-      )
-        return;
-      clearError();
-      if (retained) {
-        waitingSend.current = null;
-        if (
-          modelWaitDisposition(retained, latestAvailability.current) !== "ready"
-        )
-          throw new Error("stale");
-      } else {
-        await prepare(intent.location);
-      }
-      if (!current()) return;
-      check();
-      if (intent.command.kind === "cadence-exit") {
-        const command = sendCommand(intent);
-        sentDraft.current = message;
-        await dispatch(command);
-        return;
-      }
-      const chooseFirst = (epoch?: string) => {
-        const observedAvail = latestAvailability.current;
-        const prepared =
-          epoch ??
-          (observedAvail.status === "ready" ? observedAvail.epoch : undefined);
-        if (
-          prepared &&
-          modelWaitDisposition(
-            waitingModelSend(intent, prepared),
-            observedAvail,
-          ) !== "cancel"
-        ) {
-          waitingViewer.current = authority;
-          waitingSend.current = waitingModelSend(intent, prepared);
-          apply({ type: "model", id: intent.command.commandId });
-        } else {
-          clearModelWait();
-          refuse(
-            t(
-              "The connection changed; your model and draft are kept. Send again when ready.",
-            ),
-          );
-        }
-        openModels(true);
-        setModelOpenSignal((n) => n + 1);
-      };
-      let catalog = await client.models(undefined, intent.location);
-      if (!current()) return;
-      check(catalog.kind === "ok" ? catalog.value.version.epoch : undefined);
-      if (
-        intent.preparedEpoch &&
-        catalog.kind === "ok" &&
-        catalog.value.version.epoch !== intent.preparedEpoch
-      )
-        throw new Error("stale");
-      const offered =
-        catalog.kind === "ok"
-          ? (catalog.value.selected ?? catalog.value.remembered)
-          : null;
-      if (!intent.model && offered) intent = withSendModel(intent, offered);
-      if (intent.installModel && catalog.kind === "ok") {
-        catalog = {
-          kind: "ok",
-          value: await installSendModel(
-            client,
-            intent,
-            catalog.value,
-            admissible,
-          ),
-        };
-        if (!current()) return;
-        setModelReads((n) => n + 1);
-      }
-      // Restore only this Send's exact displayed choice, never a newer global
-      // default or another conversation's selection.
-      const restoreChoice =
-        intent.model ??
-        (catalog.kind === "ok" ? catalog.value.remembered : null);
-      if (catalog.kind === "ok" && !catalog.value.selected && restoreChoice) {
-        check(catalog.value.version.epoch);
-        // The saved choice may have been narrowed or removed since it was
-        // stored: align a stale level to the model's nearest selectable one,
-        // or fall back to the picker instead of surfacing a raw error code.
-        const plan = restoreModelPlan(catalog.value, restoreChoice);
-        if (plan.kind === "picker") {
-          setError(
-            t(
-              "Your saved model is no longer available. Choose a model to send this message.",
-            ),
-          );
-          chooseFirst(catalog.value.version.epoch);
-          return;
-        }
-        const restored = await client.workbenchCommand({
-          kind: "restore-model",
-          commandId: crypto.randomUUID(),
-          epoch: catalog.value.version.epoch,
-          ...(intent.location
-            ? {
-                location: intent.location,
-                expected: catalog.value.version,
-                choice: plan.choice,
-              }
-            : {}),
-        });
-        if (!current()) return;
-        if (restored.kind === "error") {
-          setError(
-            t(
-              "The saved model could not be restored ({code}). Choose a model to continue.",
-              { code: restored.error.code },
-            ),
-          );
-          chooseFirst(catalog.value.version.epoch);
-          return;
-        }
-        catalog = await client.models(undefined, intent.location);
-        if (!current()) return;
-        setModelReads((n) => n + 1);
-      }
-      if (catalog.kind !== "ok" || !catalog.value.selected) {
-        chooseFirst(
-          catalog.kind === "ok" ? catalog.value.version.epoch : undefined,
-        );
-        return;
-      }
-      check(catalog.value.version.epoch);
-      assertSendModel(intent, catalog.value.selected);
-      let command = sendCommand(intent, catalog.value.version);
-      if (intent.images.length) {
-        const selected = catalog.value.selected;
-        if (
-          !catalog.value.entries.some(
-            (m) =>
-              m.provider === selected?.provider &&
-              m.model === selected?.model &&
-              m.images,
-          )
-        ) {
-          refuse(
-            t(
-              "The selected model does not support images. Choose a vision model or remove the images.",
-            ),
-          );
-          return;
-        }
-      }
-      if (command.kind !== "cadence-exit" && separateMessage(command.text)) {
-        try {
-          command = await uploadMessage(client, command, admissible);
-        } catch {
-          if (current()) uploadFailure();
-          return;
-        }
-        check(catalog.value.version.epoch);
-      }
-      if (intent.images.length) {
-        if (command.kind === "cadence-exit") throw new Error("invalid");
-        command = await uploadImages(
-          client,
-          command,
-          intent.images,
-          admissible,
-        );
-        if (!current()) return;
-      }
-      check(catalog.value.version.epoch);
-      sentImages.current = intent.images;
-      sentDraft.current = message;
+      },
+    };
 
-      await dispatch(command);
-    } catch (err) {
-      const code = err instanceof Error ? err.message : "unavailable";
-      if (
-        alive.current &&
-        commandId &&
-        now.current.active?.commandId === commandId &&
-        now.current.active.phase === "dispatched"
-      ) {
-        apply({
-          type: "unknown",
-          id: commandId,
-          error: t(sendFailureMessage(), { code }),
-        });
-      } else if (current()) {
-        const effect = preparationEffect(err);
-        const text = t(unsentMessage(preparation, effect), { code });
-        // A pre-dispatch failure or reliable no-effect refusal changed nothing.
-        if (preparation === "not-dispatched" || effect === "none") refuse(text);
-        else setError(text);
-      }
-    } finally {
-      if (current() && commandId && now.current.active?.phase === "preparing") {
-        apply({ type: "cancel", id: commandId });
-        setPreparing(false);
-      }
-    }
-  };
-  const sendLatest = useRef(send);
-  sendLatest.current = send;
-
-  // Consume only the local completion receipt, in the render that can bind
-  // Send to its new conversation revision. Never queue it for a later view.
-  const consumed = useRef<DesignRequest>(undefined);
-  const [designAttempt, setDesignAttempt] = useState<{
-    request: DesignRequest;
-    command: string;
-    failed: boolean;
-  }>();
-  useEffect(() => {
-    if (!designRequest || consumed.current === designRequest) return;
-    consumed.current = designRequest;
-    let command = "";
-    const operation = () => now.current.active;
-    if (
-      designRequest.current() &&
-      designRequest.revision === state?.revision &&
-      canSend &&
-      !operation()
-    ) {
-      const { draft } = designRequest;
-      void sendLatest.current(
-        designMessage(
-          reviseDesign(draft, draft.answers, true),
-          DESIGN_MESSAGE_BYTES,
-        ),
-        undefined,
-        true,
-      );
-      command = operation()?.commandId ?? "";
-    }
-    setDesignAttempt({ request: designRequest, command, failed: !command });
-  }, [designRequest, state?.revision, canSend, now]);
-  const requestHere =
-    !!designRequest &&
-    state?.design?.id === designRequest.draft.id &&
-    state.design.revision === designRequest.draft.revision &&
-    !state.design.submitted;
-  const designCommand = designAttempt?.command;
-  const refusedDesign = lifecycle.undelivered.some(
-    (row) => row.commandId === designCommand && row.undelivered === "failed",
-  );
-  // Put back may retire the refusal row, but a later unrelated receipt is
-  // never evidence that this request failed. Remember only positive evidence.
-  useEffect(() => {
-    if (refusedDesign && designAttempt && !designAttempt.failed)
-      setDesignAttempt({ ...designAttempt, failed: true });
-  }, [refusedDesign, designAttempt]);
-  const designFailed =
-    requestHere &&
-    !!designAttempt &&
-    designAttempt.request === designRequest &&
-    (designAttempt.failed || refusedDesign);
-  const designStatus = !requestHere
-    ? undefined
-    : designFailed
-      ? t("Plan request not sent. Choose an answer to try again.")
-      : lifecycle.active?.phase === "unknown" &&
-          lifecycle.active.commandId === designCommand
-        ? lifecycle.active.error
-        : awaitingModel && lifecycle.active?.commandId === designCommand
-          ? t("Choose a model; your message is sent right after.")
-          : t("Requesting your plan…");
-
-  // Preview and installed choices share the same original continuation. Stop
-  // or an epoch change retires it; a model click never starts another owner.
-  useEffect(() => {
-    const waiting = waitingSend.current;
-    if (!waiting || waiting.command.commandId !== waitingId) return;
-    const disposition = modelWaitDisposition(waiting, availability);
-    if (disposition === "cancel") {
-      clearModelWait();
-      notify(
-        "error",
-        t(
-          "The connection changed; your model and draft are kept. Send again when ready.",
-        ),
-        toastKey,
-      );
-    } else if (resume && disposition === "ready" && canResume && !running) {
-      setResume(false);
-      void sendLatest.current(undefined, waiting);
-      // A stale viewer/allocation can refuse the continuation before capture.
-      // It must not leave a phantom model wait or authorize a later Send.
-      if (waitingSend.current === waiting) clearModelWait();
-    }
-  }, [
-    resume,
-    waitingId,
-    canResume,
-    running,
-    availability,
-    t,
-    toastKey,
-    waitingSend,
-    clearModelWait,
-    setResume,
-  ]);
-
-  // Never a late surprise: if sending stays impossible, the message waits.
-  useEffect(() => {
-    if (!resume) return;
-    const waiting = waitingSend.current;
-    const timer = setTimeout(() => {
-      if (waiting === waitingSend.current) clearModelWait();
-    }, 10000);
-    return () => clearTimeout(timer);
-  }, [resume, clearModelWait, waitingSend]);
-
-  // ---- Messages into the reply that is running ----
-  const flow =
-    typeof replyClock === "number" &&
-    summary?.status === "running" &&
-    turns.at(-1)?.ordinal === conversation.count - 1 &&
-    lastTurn?.status === "running" &&
-    (lastTurn.activity?.kind === "tool" ||
-      lastTurn.activity?.kind === "thinking");
-
-  // The whole text of messages this tab sent, which the head read may clip.
-  const sentInputs = useRef(new Map<string, string>());
-  // Only this reply's queued inputs can still be withdrawn into the editor.
-  const replyId = liveRun && JSON.stringify([liveRun.commandId, liveRun.epoch]);
-  useEffect(() => {
-    if (replyId) sentInputs.current.clear();
-  }, [replyId]);
-  const inputBlock = inputRefusal({
-    images: imageFiles.length,
-    modeChange: cadence !== nextCadence,
-    anchored: !!anchor,
-    waiting: conversation.pending.length,
-  });
-  const turn = useRef(liveRun);
-  turn.current = liveRun;
-  const pendingInputs = useRef(conversation.pending);
-  pendingInputs.current = conversation.pending;
-
-  const turnCurrent = () =>
-    !!liveRun &&
-    alive.current &&
-    !renderedBranch.aborted &&
-    canInterrupt &&
-    (!viewer || viewer.attached(liveRun.epoch)) &&
-    turn.current?.commandId === liveRun.commandId &&
-    turn.current?.epoch === liveRun.epoch;
-  const inputCurrent = () =>
-    turnCurrent() && actionsReady && (!viewer || viewer.current());
-  const inputBusy = useRef(false);
-  const canInput =
-    inputCurrent() && !busy && !pending && !attaching && !inputBusy.current;
-
-  const sendInput = async (mode: InputMode) => {
-    if (
-      !liveRun ||
-      !canInput ||
-      inputBusy.current ||
-      !inputCurrent() ||
-      inputBlock ||
-      !draft.trim()
-    )
-      return;
-    if (cadenceApproval(draft) && !belongsToDiscussion()) {
-      refusePhrase();
-      return;
-    }
-    const text = draft;
-    if (tooLong(text)) return;
-    const generation = sendGeneration.current;
-    clearError();
-    inputBusy.current = true;
-    setBusy(true);
-    try {
-      let command = inputCommand(id, liveRun, mode, text);
-      if (separateMessage(text)) {
-        const current = () =>
-          inputCurrent() && generation === sendGeneration.current;
-        try {
-          command = await uploadMessage(client, command, current);
-        } catch {
-          if (alive.current && generation === sendGeneration.current)
-            uploadFailure();
-          return;
-        }
-        if (!current()) return;
-      }
-      const reply = await client.workbenchCommand(command);
-      const outcome = liveInputOutcome(reply);
-      if (!alive.current || sendGeneration.current !== generation) return;
-      if (outcome.kind === "accepted") {
-        if (!renderedBranch.aborted)
-          apply({ type: "input-received", id: command.commandId });
-        sentInputs.current.set(command.commandId, text);
-        pushPromptHistory(workspaceId, text);
-        setDraft("");
-      } else if (outcome.kind === "refused")
-        refuse(
-          t(
-            "The running reply did not take the message ({reason}). Your text stays here.",
-            { reason: describeError(t, outcome.code) },
-          ),
-        );
-      // Unknown: the text stays, and the next read shows whether it waits.
-      else setError(outcome.code);
-      conversation.refresh();
-    } catch {
-      if (alive.current && sendGeneration.current === generation) {
-        setError("unavailable");
-        conversation.refresh();
-      }
-    } finally {
-      inputBusy.current = false;
-      if (alive.current && sendGeneration.current === generation)
-        setBusy(false);
-    }
-  };
-
-  const withdrawInput = async (waiting: ChatPending, recall: boolean) => {
-    if (
-      !liveRun ||
-      busy ||
-      inputBusy.current ||
-      !inputCurrent() ||
-      !pendingInputs.current.some(
-        (item) => item.commandId === waiting.commandId,
-      )
-    )
-      return;
-    const generation = sendGeneration.current;
-    inputBusy.current = true;
-    setBusy(true);
-    const whole =
-      sentInputs.current.get(waiting.commandId) ??
-      (wholePendingText(waiting.text) ? waiting.text : undefined);
-    try {
-      const command = withdrawCommand(id, liveRun, waiting.commandId);
-      const reply = await client.workbenchCommand(command);
-      const outcome = liveInputOutcome(reply);
-      if (!alive.current || sendGeneration.current !== generation) return;
-      if (outcome.kind === "accepted") {
-        sentInputs.current.delete(waiting.commandId);
-        // The source belongs to the live reply we withdrew from, not the one
-        // on screen when its receipt arrives. Never overwrite a newer draft.
-        if (recall && whole !== undefined && !renderedBranch.aborted)
-          setEntry((prior) =>
-            prior.text === ""
-              ? { text: whole, source: discussionSource }
-              : prior,
-          );
-      } else if (outcome.kind === "refused")
-        refuse(
-          outcome.code === "conflict"
-            ? t(
-                "That message has already been handed to the model and can no longer be withdrawn.",
-              )
-            : t("The message was not withdrawn ({reason}).", {
-                reason: describeError(t, outcome.code),
-              }),
-        );
-      else setError(outcome.code);
-      conversation.refresh();
-    } catch {
-      if (alive.current && sendGeneration.current === generation) {
-        setError("unavailable");
-        conversation.refresh();
-      }
-    } finally {
-      inputBusy.current = false;
-      if (alive.current && sendGeneration.current === generation)
-        setBusy(false);
-    }
-  };
-
-  const restoreUndelivered = useCallback(
-    (text: string) => {
-      appendDiscussion(text);
-      textarea.current?.focus();
-    },
-    [appendDiscussion, textarea],
-  );
-
-  const interrupt = async () => {
-    const live = summary?.live;
-    if (!live || busy || inputBusy.current || !turnCurrent()) return;
-    const generation = sendGeneration.current;
-    inputBusy.current = true;
-    setBusy(true);
-    try {
+    if (prepareOnly) {
       const commandId = crypto.randomUUID();
-      const result = await client.workbenchCommand({
-        kind: "interrupt",
+      if (
+        !apply({
+          type: "begin",
+          operation: {
+            commandId,
+            source: "prepare",
+            view: conversation.pinned ? conversation.leaf : null,
+            follow: false,
+            phase: "preparing",
+            consumesModel: false,
+            rememberPrompt: false,
+            resolving: false,
+          },
+        })
+      )
+        return null;
+      clearError();
+      void runPrepareOnlyPipeline(
+        pipelineCtx,
         commandId,
-        conversationId: id,
-        turnId: live.commandId,
-        epoch: live.epoch,
-      });
-      if (!alive.current || sendGeneration.current !== generation) return;
-      if (result.kind === "error") setError(result.error.code);
-      conversation.refresh();
-    } catch {
-      if (alive.current && sendGeneration.current === generation) {
-        setError("unavailable");
-        conversation.refresh();
-      }
-    } finally {
-      inputBusy.current = false;
-      if (alive.current && sendGeneration.current === generation)
-        setBusy(false);
+        context ? { id, cwd: context.cwd } : undefined,
+      );
+      return commandId;
     }
+
+    const intent =
+      retained ??
+      captureSend({
+        id,
+        head: exiting ? conversation.leaf : sendHead(anchor, conversation.leaf),
+        text: message,
+        images,
+        revision: state?.revision ?? 0,
+        location: context ? { id, cwd: context.cwd } : undefined,
+        installModel: !!draftModel,
+        model:
+          draftModel ??
+          (modelRead.catalog?.selected
+            ? selector(modelRead.catalog.selected)
+            : (modelRead.catalog?.remembered ??
+              context?.model ??
+              modelRead.preview?.remembered ??
+              undefined)),
+        intent: submitDesign
+          ? "design"
+          : exiting
+            ? "exit"
+            : exitingOrdinary
+              ? "exit-ordinary"
+              : cadence
+                ? "message"
+                : entering
+                  ? "enter"
+                  : "ordinary",
+      });
+    const commandId = intent.command.commandId;
+    const text = intent.command.kind === "cadence-exit" ? undefined : message;
+    const operation: SendOperation = {
+      commandId,
+      text,
+      ...(fromComposer ? { entry: draftEntry } : {}),
+      source:
+        intent.command.kind === "send" && anchor?.kind === "edit"
+          ? "edit"
+          : intent.command.kind,
+      phase: "preparing",
+      view: conversation.pinned ? conversation.leaf : null,
+      follow: !exiting,
+      anchorTurn: anchor?.turnId,
+      exitRevision:
+        intent.command.kind === "send"
+          ? intent.command.exitRevision
+          : undefined,
+      rememberPrompt: fromComposer,
+      consumesModel: !exiting,
+      resolving: false,
+    };
+    if (
+      !apply(
+        retained
+          ? { type: "resume", id: commandId }
+          : { type: "begin", operation },
+      )
+    )
+      return null;
+    clearError();
+    if (retained) {
+      // Clear synchronously before returning so model-wait resume's fallback
+      // check sees the slot was consumed and does not cancel the resumed op.
+      waitingSend.current = null;
+      if (
+        modelWaitDisposition(retained, latestAvailability.current) !== "ready"
+      ) {
+        apply({ type: "cancel", id: commandId });
+        return null;
+      }
+    }
+    void runSendPipeline(pipelineCtx, intent, message, !!retained);
+    return commandId;
   };
 
-  const liveInputStatus =
-    !running || !draft.trim()
-      ? undefined
-      : inputBlock
-        ? t(
-            inputBlock === "images"
-              ? "A steer carries no images; remove them or wait for the reply to end."
-              : inputBlock === "mode"
-                ? "A steer does not switch the mode; send this after the reply ends."
-                : inputBlock === "full"
-                  ? "Eight messages already wait for this reply. Withdraw one, or wait."
-                  : "A steer continues this reply instead of starting a new entry.",
-          )
-        : !canInput
-          ? t("Cannot steer or queue: {reason}", {
-              reason:
-                waitingReason ??
-                (attaching
-                  ? t("Reading the message's images…")
-                  : t("Action context unavailable; refresh to read it again.")),
-            })
-          : undefined;
+  resumeSendRef.current = (waiting) => beginSend({ retained: waiting });
+  submitDesignRef.current = (text) =>
+    beginSend({ override: text, submitDesign: true });
 
-  const recallable = useCallback(
-    (waiting: ChatPending) =>
-      sentInputs.current.has(waiting.commandId) ||
-      wholePendingText(waiting.text),
-    [],
-  );
+  const send = (
+    override?: string,
+    retained?: PendingSend,
+    submitDesign = false,
+  ) => {
+    void beginSend({ override, retained, submitDesign });
+  };
+
+  const { designFailed, designStatus } = useDesignAutoSend({
+    designRequest,
+    state,
+    canSend,
+    now,
+    lifecycle,
+    awaitingModel,
+    refuse,
+    submitDesignMessage: submitDesignRef,
+  });
+
+  const liveInput = useLiveTurnInput({
+    client,
+    id,
+    workspaceId,
+    actionsReady,
+    canInterrupt,
+    viewer,
+    alive,
+    renderedBranch,
+    sendGeneration,
+    busy,
+    pending,
+    setBusy,
+    setError,
+    clearError,
+    refuse,
+    apply,
+    draft,
+    setDraft,
+    setEntry,
+    imageFiles,
+    anchor,
+    attaching,
+    belongsToDiscussion,
+    refusePhrase,
+    discussionSource,
+    appendDiscussion,
+    textarea,
+    conversation,
+    summary,
+    running,
+    liveRun,
+    lastTurn,
+    replyClock,
+    cadence,
+    nextCadence,
+    waitingReason,
+    tooLong,
+  });
 
   return {
     send,
+    beginSend,
     designFailed,
     designStatus,
-    sendInput,
-    withdrawInput,
-    restoreUndelivered,
-    interrupt,
+    sendInput: liveInput.sendInput,
+    withdrawInput: liveInput.withdrawInput,
+    restoreUndelivered: liveInput.restoreUndelivered,
+    interrupt: liveInput.interrupt,
     openModels,
     chosenModel,
-    flow,
-    inputBlock,
-    turnCurrent,
-    inputCurrent,
-    canInput,
-    liveInputStatus,
-    recallable,
+    flow: liveInput.flow,
+    inputBlock: liveInput.inputBlock,
+    turnCurrent: liveInput.turnCurrent,
+    inputCurrent: liveInput.inputCurrent,
+    canInput: liveInput.canInput,
+    liveInputStatus: liveInput.liveInputStatus,
+    recallable: liveInput.recallable,
   };
 }

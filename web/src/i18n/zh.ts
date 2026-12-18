@@ -1401,4 +1401,6 @@ export const zh = {
   "Keep editing": "继续编辑",
   Discard: "放弃修改",
   "Binary file ({size})": "二进制文件（{size}）",
+  "This section could not be displayed.": "此区域暂时无法显示。",
+  "Try again": "重试",
 } satisfies Record<string, string>;

@@ -36,6 +36,7 @@ import { WorkingFolderButton } from "./components/workspace/WorkingFolderButton"
 import { historyUrl } from "./history/history-url";
 import { useT } from "./i18n/locale";
 import { AppShell } from "./layout/AppShell";
+import { SectionBoundary } from "./layout/SectionBoundary";
 
 export function App({
   api: provided,
@@ -111,17 +112,20 @@ export function App({
     [conn.access, conversationCache],
   );
 
-  const latestRef = useRef({
-    nav,
-    conn,
-    rosters,
-    preview,
-    onDraftApplied,
-  });
-  latestRef.current = { nav, conn, rosters, preview, onDraftApplied };
+  const navRef = useRef(nav);
+  navRef.current = nav;
+  const connRef = useRef(conn);
+  connRef.current = conn;
+  const rostersRef = useRef(rosters);
+  rostersRef.current = rosters;
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const onDraftAppliedRef = useRef(onDraftApplied);
+  onDraftAppliedRef.current = onDraftApplied;
 
   const selectChat = useCallback((selected?: string) => {
-    const { nav: n, rosters: r } = latestRef.current;
+    const n = navRef.current;
+    const r = rostersRef.current;
     n.selectChat(selected, {
       workingFolder: r.workingFolder,
       initialCwd: r.initialCwd,
@@ -129,19 +133,18 @@ export function App({
     });
   }, []);
   const openFolderPicker = useCallback(() => {
-    const { nav: n, rosters: r } = latestRef.current;
-    n.openFolderPicker(r.workingFolder);
+    navRef.current.openFolderPicker(rostersRef.current.workingFolder);
   }, []);
   const onConversationsChanged = useCallback((id: string) => {
     // The lists and the open conversation's head say what is
     // recorded; nothing here is changed ahead of those reads.
-    const { nav: n, rosters: r } = latestRef.current;
-    r.chats.refresh();
+    rostersRef.current.chats.refresh();
+    const n = navRef.current;
     if (id === n.chatId) n.setSummaryChanges((count) => count + 1);
   }, []);
   const onSelectWorkflow = useCallback(
     (run: { id: string; goal: string }, conversationId: string | null) => {
-      const { nav: n } = latestRef.current;
+      const n = navRef.current;
       if (conversationId) selectChat(conversationId);
       n.setAgent({ runId: run.id, stepId: null, label: run.goal });
       n.closeDrawer();
@@ -150,8 +153,8 @@ export function App({
   );
   const onOpenChatAgent = useCallback(
     (next: { runId: string; stepId: string | null; label: string }) => {
-      const { nav: n, conn: c } = latestRef.current;
-      if (c.readSelected()) {
+      if (connRef.current.readSelected()) {
+        const n = navRef.current;
         n.setAgent(next);
         n.closeDrawer();
       }
@@ -159,7 +162,7 @@ export function App({
     [],
   );
   const onSelectTask = useCallback((id: string, title?: string) => {
-    latestRef.current.nav.selectTask(id, title);
+    navRef.current.selectTask(id, title);
   }, []);
   const onSelectScope = useCallback(
     (
@@ -167,16 +170,16 @@ export function App({
       snapshot?: string,
       label?: string,
     ) => {
-      latestRef.current.nav.selectScope(value, snapshot, label);
+      navRef.current.selectScope(value, snapshot, label);
     },
     [],
   );
   const onCancelRun = useCallback((runId: string) => {
-    latestRef.current.conn.cancel(runId);
+    connRef.current.cancel(runId);
   }, []);
   const onChatDraftApplied = useCallback(() => {
-    const { nav: n, onDraftApplied: apply } = latestRef.current;
-    if (n.chatId) apply?.(n.chatId);
+    const chatId = navRef.current.chatId;
+    if (chatId) onDraftAppliedRef.current?.(chatId);
   }, []);
   const onModelChanged = useCallback(() => {
     // Conversation model choices are scoped to ConversationContexts
@@ -184,17 +187,18 @@ export function App({
     // never tear down the project/workspace observation on switch.
   }, []);
   const onChatChanged = useCallback(() => {
-    const { conn: c, rosters: r } = latestRef.current;
-    r.chats.refresh();
+    rostersRef.current.chats.refresh();
+    const c = connRef.current;
     c.actions.current.depart();
     c.workspace.refresh();
   }, []);
   const onReferenceFile = useCallback(
     (path: string) => {
-      const { nav: n, rosters: r, preview: p } = latestRef.current;
+      const n = navRef.current;
+      const r = rostersRef.current;
       // A reference sends the reader back to the composer: the preview
       // closes first, unless its unsaved edits still need a decision.
-      if (!p.requestClose()) return;
+      if (!previewRef.current.requestClose()) return;
       if (!n.chatId) selectChat(n.filesConversationId);
       const isAbs = path.startsWith("/") || /^[A-Za-z]:(?:[\\/]|$)/.test(path);
       // A reference opened from a legacy view may enter a conversation
@@ -248,11 +252,18 @@ export function App({
         onDisconnect={nav.disconnect}
         overlay={
           preview.path ? (
-            <FilePreviewLayer
-              path={preview.path}
-              cwd={filesCwd}
-              preview={preview}
-            />
+            <SectionBoundary
+              area="preview"
+              resetKey={preview.path}
+              onEscape={preview.closePreview}
+              escapeLabel={t("Close preview")}
+            >
+              <FilePreviewLayer
+                path={preview.path}
+                cwd={filesCwd}
+                preview={preview}
+              />
+            </SectionBoundary>
           ) : undefined
         }
         inspectorLabel={
@@ -393,32 +404,40 @@ export function App({
                 </div>
               )}
             {!conn.signInRequired &&
-              [nav.parentRun, nav.agent].map(
-                (agent) =>
-                  agent && (
+              [nav.parentRun, nav.agent].map((agent) => {
+                if (!agent) return null;
+                const agentHidden = agent === nav.parentRun;
+                const agentBackLabel = nav.parentRun
+                  ? t("Back to workflow")
+                  : nav.chatId
+                    ? t("Back to conversation")
+                    : nav.taskId
+                      ? t("Back to task")
+                      : t("Back");
+                return (
+                  <SectionBoundary
+                    key={`${agent.runId}:${agent.stepId ?? ""}`}
+                    area="agent"
+                    hidden={agentHidden}
+                    resetKey={`${agent.runId}:${agent.stepId ?? ""}`}
+                    onEscape={nav.backFromAgent}
+                    escapeLabel={agentBackLabel}
+                  >
                     <WorkflowAgentView
-                      key={`${agent.runId}:${agent.stepId ?? ""}`}
                       client={conn.api.client}
                       reader={conn.runReader}
                       viewer={conn.ticket}
                       agent={agent}
-                      hidden={agent === nav.parentRun}
+                      hidden={agentHidden}
                       mobile={nav.panels.mobile}
                       canCancelWorkflow={rosters.canCancelWorkflow}
-                      backLabel={
-                        nav.parentRun
-                          ? t("Back to workflow")
-                          : nav.chatId
-                            ? t("Back to conversation")
-                            : nav.taskId
-                              ? t("Back to task")
-                              : t("Back")
-                      }
+                      backLabel={agentBackLabel}
                       onBack={nav.backFromAgent}
                       onOpenAgent={nav.openChild}
                     />
-                  ),
-              )}
+                  </SectionBoundary>
+                );
+              })}
             {nav.chatId &&
               conn.draftNamespace &&
               (!project || conn.projectObserved) && (
@@ -498,28 +517,34 @@ export function App({
                   onReferenceUsed={nav.clearReference}
                 />
               )}
-            <AppHistoryContent
-              historyClient={conn.historyClient}
-              historyKey={conn.historyKey}
-              chatId={nav.chatId}
-              agentOpen={!!nav.agent}
-              scope={nav.scope}
-              taskId={nav.taskId}
-              taskTitle={nav.taskTitle}
-              scopeTitle={nav.scopeTitle}
-              snapshotSeq={conn.snapshotSeq}
-              selectedSnapshot={nav.selectedSnapshot}
-              historyPlaceholder={conn.historyPlaceholder}
-              seed={conn.seed}
-              detail={nav.detail}
-              hit={nav.hit}
-              tab={nav.tab}
-              runs={conn.runs}
-              hasTaskObservation={!!conn.taskObservation}
-              onSelectTask={nav.selectTask}
-              onSelectScope={nav.selectScope}
-              onOpenSearch={() => nav.setSearchOpen(true)}
-            />
+            <SectionBoundary
+              area="history"
+              hidden={!!nav.chatId || !!nav.agent}
+              resetKey={`${conn.historyKey}:${nav.scope?.id ?? ""}:${nav.tab}`}
+            >
+              <AppHistoryContent
+                historyClient={conn.historyClient}
+                historyKey={conn.historyKey}
+                chatId={nav.chatId}
+                agentOpen={!!nav.agent}
+                scope={nav.scope}
+                taskId={nav.taskId}
+                taskTitle={nav.taskTitle}
+                scopeTitle={nav.scopeTitle}
+                snapshotSeq={conn.snapshotSeq}
+                selectedSnapshot={nav.selectedSnapshot}
+                historyPlaceholder={conn.historyPlaceholder}
+                seed={conn.seed}
+                detail={nav.detail}
+                hit={nav.hit}
+                tab={nav.tab}
+                runs={conn.runs}
+                hasTaskObservation={!!conn.taskObservation}
+                onSelectTask={nav.selectTask}
+                onSelectScope={nav.selectScope}
+                onOpenSearch={() => nav.setSearchOpen(true)}
+              />
+            </SectionBoundary>
             {conn.workspace.workspace && conn.receipts.length > 0 && (
               <div className="receipt-dock">
                 {conn.receipts.map((receipt) => (
@@ -546,25 +571,30 @@ export function App({
           />
         }
         inspector={
-          <MemoAppInspector
-            branchesTab={nav.branchesTab}
-            filesTab={nav.filesTab}
-            chatId={nav.chatId}
-            branchView={nav.branchView}
-            closeDrawer={nav.closeDrawer}
-            fileLocation={rosters.fileLocation}
-            workingFolder={rosters.workingFolder}
-            homeFolder={homeFolder}
-            entryCsrf={entryCsrf}
-            observed={`${conn.execution.readiness}:${conn.execution.value?.epoch ?? ""}`}
-            preview={preview}
-            onReferenceFile={onReferenceFile}
-            seed={conn.seed}
-            historyKey={conn.historyKey}
-            taskId={nav.taskId}
-            historyClient={conn.historyClient}
-            historyPlaceholder={conn.historyPlaceholder}
-          />
+          <SectionBoundary
+            area="inspector"
+            resetKey={`${nav.rightTab}:${filesCwd}`}
+          >
+            <MemoAppInspector
+              branchesTab={nav.branchesTab}
+              filesTab={nav.filesTab}
+              chatId={nav.chatId}
+              branchView={nav.branchesTab ? nav.branchView : undefined}
+              closeDrawer={nav.closeDrawer}
+              fileLocation={rosters.fileLocation}
+              workingFolder={rosters.workingFolder}
+              homeFolder={homeFolder}
+              entryCsrf={entryCsrf}
+              observed={`${conn.execution.readiness}:${conn.execution.value?.epoch ?? ""}`}
+              preview={preview.panelPreview}
+              onReferenceFile={onReferenceFile}
+              seed={!nav.filesTab && !nav.branchesTab ? conn.seed : null}
+              historyKey={conn.historyKey}
+              taskId={nav.taskId}
+              historyClient={conn.historyClient}
+              historyPlaceholder={conn.historyPlaceholder}
+            />
+          </SectionBoundary>
         }
         status={
           <AppStatusBar

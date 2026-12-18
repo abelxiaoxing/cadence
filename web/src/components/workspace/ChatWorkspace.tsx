@@ -11,7 +11,6 @@ import { draftKey as selectDraftKey } from "../../client/conversation-send";
 import { cadenceInput } from "../../client/use-workbench";
 import { cadenceExit } from "../../client/workflow-entry";
 import { useT } from "../../i18n/locale";
-import { composerMode, modeHints } from "./CadenceModeButton";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
 import { OrdinarySendFeedback } from "./ChatWelcome";
@@ -19,6 +18,10 @@ import "./conversation-entry.css";
 import { ChatComposerDock } from "./chat/ChatComposerDock";
 import { ChatHeader } from "./chat/ChatHeader";
 import { ChatTranscript, useTranscriptRows } from "./chat/ChatTranscript";
+import {
+  deriveComposerState,
+  deriveWaitingAndImageLock,
+} from "./chat/derive-composer-state";
 import { projectSend, type SendEcho } from "./chat/send-lifecycle";
 import {
   type ChatActs,
@@ -249,11 +252,6 @@ export function ChatWorkspace({
       : cadence
         ? effectivePendingMode !== "exit"
         : effectivePendingMode === "enter";
-  const modeFacts = {
-    active: cadence,
-    armed: nextCadence,
-    known: cadenceKnown,
-  };
 
   const canResume =
     enabled &&
@@ -417,28 +415,19 @@ export function ChatWorkspace({
   // One screen-reader region announces a receipt as it arrives; a recovered
   // one is history, not an event. Nothing flashes over the conversation.
   const receiptId = receipt?.audience === "history" ? undefined : receipt?.id;
-  const waitingReason = sendInFlight
-    ? t(sendState.preparing ? "Preparing execution for this Send…" : "Sending…")
-    : unconfirmedCommandId
-      ? t("The last Send is not yet confirmed. No message is resent.")
-      : sendState.awaitingModel
-        ? t("Choose a model; your message is sent right after.")
-        : sendState.busy
-          ? t("Working…")
-          : undefined;
-
-  const imageLockReason = running
-    ? t("Wait for the current reply to finish before adding images.")
-    : draftState.sendAnchor.attaching
-      ? t("Reading the message's images…")
-      : (waitingReason ??
-        (draftHidden
-          ? t(
-              "Put the undelivered message back in the message box before adding images.",
-            )
-          : sendState.pending
-            ? t("Action context unavailable; refresh to read it again.")
-            : undefined));
+  const waitingAndImageLock = deriveWaitingAndImageLock({
+    t,
+    running: !!running,
+    attaching: draftState.sendAnchor.attaching,
+    sendInFlight,
+    preparing: sendState.preparing,
+    unconfirmedCommandId,
+    awaitingModel: sendState.awaitingModel,
+    busy: sendState.busy,
+    pending: sendState.pending,
+    draftHidden,
+  });
+  const { waitingReason, imageLockReason } = waitingAndImageLock;
 
   const editing = useDraftEditing({
     id,
@@ -459,20 +448,12 @@ export function ChatWorkspace({
     clearError: sendState.clearError,
   });
 
+  // Strict synchronous retirement order: sendState increments sendGeneration
+  // and fires departure.abort() BEFORE workflow/presence clear their own state.
   const retireBranchControls = () => {
-    ++sendState.sendGeneration.current;
-    sendState.departure.current.abort();
-    sendState.departure.current = new AbortController();
-    sendState.waitingSend.current = null;
-    wf.decisionBusy.current = false;
-    wf.setApprovalInFlight(false);
-    wf.setRevalidating(false);
-    wf.setValidation(undefined);
-    presence.wasEmpty.current = false;
-    sendState.setResume(false);
-    sendState.setModelCloseSignal((n) => n + 1);
-    sendState.setBusy(false);
-    sendState.setPreparing(false);
+    sendState.retire();
+    wf.retire();
+    presence.retire();
   };
 
   const branching = useChatBranching({
@@ -566,20 +547,45 @@ export function ChatWorkspace({
     onChanged,
   });
 
-  // Freshly minted new conversations and brief initial switches avoid flashing
-  // "unavailable" during the initial read; history switches stay disabled and
-  // Send strictly requires observed mode/context confirmation.
-  const graceMode =
-    presence.waitingInitialRead && !presence.readingShown && !cadenceKnown;
-  const displayModeFacts =
-    (presence.freshEntry || graceMode) && !cadenceKnown
-      ? { ...modeFacts, known: true }
-      : modeFacts;
-  const displayModeState = composerMode(displayModeFacts);
-  const displayModeHint =
-    displayModeState === "leaving" && phraseExit
-      ? "Your next message exits Cadence mode."
-      : modeHints[displayModeState];
+  const composerState = deriveComposerState({
+    t,
+    available,
+    actionsReady,
+    running: !!running,
+    liveRun,
+    cadence,
+    cadenceKnown,
+    nextCadence,
+    phraseExit,
+    effectivePendingMode,
+    canSend,
+    canPrepareOnly,
+    canExit,
+    sendInFlight,
+    preparing: sendState.preparing,
+    unconfirmedCommandId,
+    awaitingModel: sendState.awaitingModel,
+    busy: sendState.busy,
+    pending: sendState.pending,
+    routineSend,
+    matchedPending,
+    draftHidden,
+    shownDraft,
+    shownImagesCount: shownImages.length,
+    attaching: draftState.sendAnchor.attaching,
+    waitingInitialRead: presence.waitingInitialRead,
+    readingShown: presence.readingShown,
+    freshEntry: presence.freshEntry,
+    contextError: contextRead.error,
+    modelError: modelRead.error,
+    modelLoading: modelRead.loading,
+    availability,
+    fallbackModel,
+    canInput: sendCtrl.canInput,
+    inputBlock: sendCtrl.inputBlock,
+    liveInputStatus: sendCtrl.liveInputStatus,
+    precomputed: waitingAndImageLock,
+  });
 
   // Handlers capture this exact render's viewer, state, proposal, and liveRun
   // directly (never redirected through a mutable ref to a later render).
@@ -819,72 +825,7 @@ export function ChatWorkspace({
     anchored: branching.anchored,
   });
 
-  const quietInitialRead =
-    presence.waitingInitialRead &&
-    (!presence.readingShown ||
-      (presence.freshEntry &&
-        shownDraft.trim() === "" &&
-        shownImages.length === 0));
-  // A Send on its way, or another input action in flight, is routine: it is
-  // announced to readers of the page and locks the controls. The row under
-  // the composer is for what the user still has to do.
   const routine = routineSend || sendState.busy;
-  const composerStatus =
-    routine || matchedPending
-      ? undefined
-      : running
-        ? sendCtrl.liveInputStatus
-        : canPrepareOnly || canSend
-          ? undefined
-          : (waitingReason ??
-            (quietInitialRead
-              ? undefined
-              : t(
-                  "Sending is unavailable until the conversation is read; your draft stays here.",
-                )));
-
-  const cadenceDisabledReason = !displayModeFacts.known
-    ? t("Cadence state unavailable")
-    : graceMode && !presence.freshEntry
-      ? undefined
-      : running && !(cadenceKnown && effectivePendingMode !== null)
-        ? t("Wait for the current reply before changing mode.")
-        : waitingReason;
-
-  const cadenceDisabled =
-    !displayModeFacts.known ||
-    (graceMode && !presence.freshEntry) ||
-    (!!running && !(cadenceKnown && effectivePendingMode !== null)) ||
-    sendState.busy ||
-    !!sendState.pending ||
-    sendState.awaitingModel;
-
-  const pendingModelPlaceholder =
-    available &&
-    !contextRead.error &&
-    !modelRead.error &&
-    !presence.readingShown &&
-    (presence.waitingInitialRead || modelRead.loading)
-      ? fallbackModel
-      : null;
-
-  const modelLocked =
-    !!running ||
-    sendState.busy ||
-    !!sendState.pending ||
-    (availability.status === "ready" && !actionsReady);
-  const modelLockReason = running
-    ? undefined
-    : (waitingReason ??
-      t("Action context unavailable; refresh to read it again."));
-
-  const composerHint =
-    liveRun && sendCtrl.canInput && !sendCtrl.inputBlock && shownDraft.trim()
-      ? t("Enter steers this reply · Alt+Enter queues behind it")
-      : displayModeHint
-        ? t(displayModeHint)
-        : "";
-
   const composerProps: Omit<ChatComposerProps, "anchor"> = {
     flow: sendCtrl.flow,
     inputRef: scrollState.textarea,
@@ -897,14 +838,14 @@ export function ChatWorkspace({
     imageLockReason,
     onAddImages: editing.addImages,
     onRemoveImage: (file) => draftState.imageDraft.remove([file]),
-    status: composerStatus,
+    status: composerState.composerStatus,
     announcement: routine ? waitingReason : undefined,
     cadence: {
-      active: displayModeFacts.active,
-      armed: displayModeFacts.armed,
-      known: displayModeFacts.known,
-      disabledReason: cadenceDisabledReason,
-      disabled: cadenceDisabled,
+      active: composerState.displayModeFacts.active,
+      armed: composerState.displayModeFacts.armed,
+      known: composerState.displayModeFacts.known,
+      disabledReason: composerState.cadenceDisabledReason,
+      disabled: composerState.cadenceDisabled,
       onClick: handleToggleMode,
     },
     model: {
@@ -918,12 +859,12 @@ export function ChatWorkspace({
       },
       lastModel: context?.model,
       draftModel: draftState.draftModel,
-      pendingModel: pendingModelPlaceholder,
+      pendingModel: composerState.pendingModelPlaceholder,
       onPreviewChoice: previewModels
         ? (choice) => sendCtrl.chosenModel(choice, false)
         : undefined,
-      locked: modelLocked,
-      lockReason: modelLockReason,
+      locked: composerState.modelLocked,
+      lockReason: composerState.modelLockReason,
       openSignal: sendState.modelOpenSignal,
       closeSignal: sendState.modelCloseSignal,
       onOpenChange: sendCtrl.openModels,
@@ -931,17 +872,14 @@ export function ChatWorkspace({
       onChosen: (choice) => sendCtrl.chosenModel(choice, true),
       awaitingSend: sendState.awaitingModel,
     },
-    hint: composerHint,
+    hint: composerState.composerHint,
     running: !!running,
     canStop: !sendState.busy && sendCtrl.turnCurrent(),
     stopBlocked:
       waitingReason ??
       t("Action context unavailable; refresh to read it again."),
     onStop: () => void sendCtrl.interrupt(),
-    canSend:
-      ((phraseExit ? canExit : canSend) || canPrepareOnly) &&
-      !draftState.sendAnchor.attaching &&
-      (!!shownDraft.trim() || shownImages.length > 0),
+    canSend: composerState.canSendButton,
     onSend: () => void sendCtrl.send(),
     input: liveRun
       ? {

@@ -106,7 +106,7 @@ type DockProps = {
     }
   | {
       kind: "task";
-      runs: RunProjection[];
+      runs: readonly RunProjection[];
       onOpen(childId: string, label: string): void;
     }
 );
