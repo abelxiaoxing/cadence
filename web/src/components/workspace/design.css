@@ -260,7 +260,12 @@
 .design-custom textarea {
   flex: 1;
   min-width: 0;
+  field-sizing: content;
+  max-height: 180px;
   resize: vertical;
+}
+.design-custom > .design-note {
+  flex-basis: 100%;
 }
 .design-custom textarea:not(:focus) {
   border-color: var(--control-fg);

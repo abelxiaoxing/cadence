@@ -35,6 +35,7 @@ export function FilePreviewLayer({
     targetLineTicket?: number;
     targetAnchor?: string | null;
     targetAnchorTicket?: number;
+    autoEditTicket?: number;
     loading: boolean;
     error: string | null;
     diskChanged?: boolean;
@@ -112,6 +113,7 @@ export function FilePreviewLayer({
         targetLineTicket={preview.targetLineTicket}
         targetAnchor={preview.targetAnchor}
         targetAnchorTicket={preview.targetAnchorTicket}
+        autoEditTicket={preview.autoEditTicket}
         loading={preview.loading}
         error={preview.error}
         file={preview.file}

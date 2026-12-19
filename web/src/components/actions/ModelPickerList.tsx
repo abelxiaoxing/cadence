@@ -25,6 +25,7 @@ export function renderModelPickerList({
   groups,
   current,
   activeExpandedKey,
+  firstFilteredKey,
   selectionEnabled,
   pending,
   locked,
@@ -41,6 +42,7 @@ export function renderModelPickerList({
   groups: readonly [string, readonly ModelCandidate[]][];
   current: ModelSelector | null;
   activeExpandedKey: string | null;
+  firstFilteredKey?: string | null;
   selectionEnabled: boolean;
   pending: boolean;
   locked: boolean;
@@ -59,10 +61,12 @@ export function renderModelPickerList({
     const isCurrent = sameModel(entry, current);
     const canThink = hasThinkingChoices(entry);
     const isExpanded = canThink && activeExpandedKey === expandKey;
+    const isFirstMatch =
+      !isRecent && !!firstFilteredKey && firstFilteredKey === key;
     return (
       <div
         key={expandKey}
-        className={`model-item${isCurrent ? " current" : ""}${isExpanded ? " expanded" : ""}`}
+        className={`model-item${isCurrent ? " current" : ""}${isExpanded ? " expanded" : ""}${isFirstMatch ? " first-match" : ""}`}
       >
         <button
           type="button"
@@ -107,6 +111,7 @@ export function renderModelPickerList({
               <button
                 key={level.level}
                 type="button"
+                data-thinking-level={level.level}
                 aria-label={t("Thinking level: {level}", {
                   level: t(LEVEL_LABELS[level.level]),
                 })}

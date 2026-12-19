@@ -2036,3 +2036,205 @@ it("FilePreview save returns focus from body/preview without stealing focus from
     vi.unstubAllGlobals();
   }
 });
+
+it("opens a newly created editable text file straight into edit mode via autoEditTicket", async () => {
+  const doc = {
+    documentElement: {},
+    title: "",
+    body: { tagName: "BODY" },
+    activeElement: null as unknown,
+  };
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = headlessRoot();
+  let tree: ReactNode;
+  function Probe({
+    autoEditTicket,
+    editable,
+  }: {
+    autoEditTicket: number;
+    editable: boolean;
+  }) {
+    tree = FilePreview({
+      path: "src/fresh.ts",
+      cwd: "/project",
+      autoEditTicket,
+      loading: false,
+      file: {
+        kind: "text",
+        path: "src/fresh.ts",
+        absPath: "/project/src/fresh.ts",
+        name: "fresh.ts",
+        text: "",
+        size: 0,
+        limited: false,
+        editable,
+      },
+      onSave: async () => {},
+      onClose: () => {},
+    });
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe autoEditTicket={1} editable={true} />
+        </LocaleProvider>,
+      ),
+    );
+    const editors = elementsWhere(tree, (el) => el.type === "textarea");
+    expect(editors).toHaveLength(1);
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe autoEditTicket={2} editable={false} />
+        </LocaleProvider>,
+      ),
+    );
+    const editorsWhenReadOnly = elementsWhere(
+      tree,
+      (el) => el.type === "textarea",
+    );
+    expect(editorsWhenReadOnly).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("FilePreview image zoom keys scale the preview when clear, but yield to defaultPrevented and open modals", async () => {
+  const listeners = new Set<(event: KeyboardEvent) => void>();
+  let openModal: unknown = null;
+  const root = headlessRoot();
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+    addEventListener: (type: string, cb: (event: KeyboardEvent) => void) => {
+      if (type === "keydown") listeners.add(cb);
+    },
+    removeEventListener: (type: string, cb: (event: KeyboardEvent) => void) => {
+      if (type === "keydown") listeners.delete(cb);
+    },
+  });
+  vi.stubGlobal("document", {
+    documentElement: {},
+    title: "",
+    body: { tagName: "BODY" },
+    activeElement: null,
+    querySelector: (selector: string) =>
+      selector.includes("dialog[open]") ? openModal : null,
+  });
+  let tree: ReactNode = null;
+  function Probe() {
+    tree = FilePreview({
+      path: "img/shot.png",
+      cwd: "/project",
+      loading: false,
+      rawUrl: "/raw/shot.png",
+      file: {
+        kind: "image",
+        path: "img/shot.png",
+        absPath: "/project/img/shot.png",
+        name: "shot.png",
+        size: 1024,
+        mimeType: "image/png",
+      },
+      onClose: () => {},
+    });
+    return null;
+  }
+  const dispatch = async (
+    key: string,
+    extra: Partial<{ defaultPrevented: boolean }> = {},
+  ) => {
+    const preventDefault = vi.fn();
+    const event = {
+      key,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 0,
+      target: { closest: () => null },
+      preventDefault,
+      ...extra,
+    } as unknown as KeyboardEvent;
+    await act(async () => {
+      for (const cb of listeners) cb(event);
+    });
+    return preventDefault;
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+    const imgWrapper = elementsWhere(
+      tree,
+      (el) => typeof el.type === "function",
+    ).find((el) => (el.type as { name?: string }).name === "FilePreviewImage");
+    expect(imgWrapper).toBeDefined();
+    let imgTree: ReactNode = null;
+    function ImgProbe() {
+      const ImgComp = imgWrapper?.type as (
+        p: Record<string, unknown>,
+      ) => ReactNode;
+      imgTree = ImgComp(imgWrapper?.props ?? {});
+      return null;
+    }
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <ImgProbe />
+        </LocaleProvider>,
+      ),
+    );
+    const [img] = elementsWhere<{
+      onLoad?: (e: {
+        currentTarget: { naturalWidth: number; naturalHeight: number };
+      }) => void;
+      style?: { width?: number };
+    }>(imgTree, (el) => el.type === "img");
+    await act(async () => {
+      img.props.onLoad?.({
+        currentTarget: { naturalWidth: 200, naturalHeight: 100 },
+      });
+    });
+
+    // 1. Open modal dialog blocks preview zoom keys.
+    openModal = {};
+    expect(await dispatch("1")).not.toHaveBeenCalled();
+
+    // 2. Already defaultPrevented event is ignored even without an open modal.
+    openModal = null;
+    expect(
+      await dispatch("1", { defaultPrevented: true }),
+    ).not.toHaveBeenCalled();
+
+    // 3. Normal key press scales to actual size (100%) and 0 resets to fit.
+    expect(await dispatch("1")).toHaveBeenCalledTimes(1);
+    const [zoomedImg] = elementsWhere<{ style?: { width?: number } }>(
+      imgTree,
+      (el) => el.type === "img",
+    );
+    expect(zoomedImg.props.style?.width).toBe(200);
+    expect(await dispatch("0")).toHaveBeenCalledTimes(1);
+    const [fitImg] = elementsWhere<{ style?: { width?: number } }>(
+      imgTree,
+      (el) => el.type === "img",
+    );
+    expect(fitImg.props.style).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

@@ -11,6 +11,7 @@ import {
 import type { ChatSearchHit } from "../../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import {
+  type ConversationExportStats,
   exportConversationMarkdown,
   triggerMarkdownDownload,
 } from "../../../client/conversation-export";
@@ -162,6 +163,10 @@ export function useChatTools({
     const controller = new AbortController();
     exportAbortRef.current = controller;
     setExportingMd(true);
+    let exportStats: ConversationExportStats = {
+      truncatedSteps: 0,
+      incompleteTurns: 0,
+    };
     void exportConversationMarkdown({
       client: reader,
       conversationId: id,
@@ -170,11 +175,23 @@ export function useChatTools({
       count,
       loadedTurns: turns,
       signal: controller.signal,
+      onStats: (stats) => {
+        exportStats = stats;
+      },
     })
       .then((markdown) => {
         if (controller.signal.aborted || !alive.current) return;
         triggerMarkdownDownload(title || id, markdown);
-        notify("info", t("Exported conversation as Markdown"));
+        const partial =
+          exportStats.truncatedSteps > 0 || exportStats.incompleteTurns > 0;
+        notify(
+          "info",
+          t(
+            partial
+              ? "Exported conversation as Markdown (some long content was truncated)"
+              : "Exported conversation as Markdown",
+          ),
+        );
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || !alive.current) return;

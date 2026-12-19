@@ -84,6 +84,45 @@ export function useChatScroll({
   const [away, setAway] = useState(
     initialScroll ? !initialScroll.stick : false,
   );
+  const [hasNewWhileAway, setHasNewWhileAway] = useState(false);
+  const lastTurn = turns[turns.length - 1];
+  const lastStep = lastTurn?.steps[lastTurn.steps.length - 1];
+  const tailSnap = useMemo(
+    () => ({
+      count: conversation.count,
+      turnId: lastTurn?.header.id ?? "",
+      status: lastTurn?.header.status ?? "",
+      steps: lastTurn?.steps.length ?? 0,
+      tailLen: lastStep?.text.length ?? 0,
+      pinned: conversation.pinned,
+    }),
+    [
+      conversation.count,
+      conversation.pinned,
+      lastTurn?.header.id,
+      lastTurn?.header.status,
+      lastTurn?.steps.length,
+      lastStep?.text.length,
+    ],
+  );
+  const seenTailRef = useRef(tailSnap);
+  useEffect(() => {
+    const prev = seenTailRef.current;
+    seenTailRef.current = tailSnap;
+    if (!away || tailSnap.count === 0 || prev.pinned !== tailSnap.pinned) {
+      setHasNewWhileAway(false);
+      return;
+    }
+    const grew =
+      tailSnap.count > prev.count ||
+      (tailSnap.turnId !== "" &&
+        tailSnap.turnId === prev.turnId &&
+        (tailSnap.steps > prev.steps ||
+          tailSnap.tailLen > prev.tailLen ||
+          (prev.status !== tailSnap.status &&
+            (prev.status === "running" || prev.status === "starting"))));
+    if (grew) setHasNewWhileAway(true);
+  }, [away, tailSnap]);
   const restored = useRef(false);
   // A scroll event for our own write can arrive after the row has grown
   // again (opening placeholder → loaded detail), before its resize observer.
@@ -321,6 +360,7 @@ export function useChatScroll({
     keepEnd(true);
     setActiveTurn(null);
     setAway(false);
+    setHasNewWhileAway(false);
   }, [keepEnd]);
 
   return {
@@ -328,6 +368,7 @@ export function useChatScroll({
     scroll,
     dock,
     away,
+    hasNewWhileAway,
     keepEnd,
     rows,
     lazy,

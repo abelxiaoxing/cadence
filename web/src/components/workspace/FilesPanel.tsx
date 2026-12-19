@@ -115,7 +115,7 @@ export function FilesPanel({
         onDismissUpload={state.upload.dismissUpload}
       />
 
-      {state.clipboard && state.canMutateHere && (
+      {state.clipboard && (
         <div className="files-clipboard-bar" role="status">
           <FiClipboard aria-hidden="true" />
           <span className="files-clipboard-label" title={state.clipboard.src}>
@@ -123,13 +123,18 @@ export function FilesPanel({
               name: lastSegment(state.clipboard.src),
             })}
           </span>
-          <button
-            type="button"
-            className="crumb active"
-            onClick={() => state.pasteClipboard(state.currentPath)}
-          >
-            {t("Paste here")}
-          </button>
+          {state.canMutateHere && (
+            <button
+              type="button"
+              className="crumb active"
+              disabled={state.copyBusy}
+              aria-busy={state.copyBusy || undefined}
+              title={state.currentPath || baseCwd || undefined}
+              onClick={() => state.pasteClipboard(state.currentPath)}
+            >
+              {t("Paste here")}
+            </button>
+          )}
           <button
             type="button"
             className="crumb"

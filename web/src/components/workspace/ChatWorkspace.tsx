@@ -821,8 +821,10 @@ export function ChatWorkspace({
 
   const dragDepthRef = useRef(0);
   const [fileDragOver, setFileDragOver] = useState(false);
+  const isFileDrag = (dataTransfer: DataTransfer | null) =>
+    !!dataTransfer && dataTransfer.types.includes("Files");
   const isImageFileDrag = (dataTransfer: DataTransfer | null) => {
-    if (!dataTransfer || !dataTransfer.types.includes("Files")) return false;
+    if (!isFileDrag(dataTransfer) || !dataTransfer) return false;
     const items = Array.from(dataTransfer.items ?? []);
     if (items.length === 0) return true;
     return items.some(
@@ -851,9 +853,16 @@ export function ChatWorkspace({
         setFileDragOver(true);
       }}
       onDragOver={(event) => {
-        if (composerProps.imagesLocked || !isImageFileDrag(event.dataTransfer))
-          return;
+        if (!isFileDrag(event.dataTransfer)) return;
         event.preventDefault();
+        if (
+          composerProps.imagesLocked ||
+          !isImageFileDrag(event.dataTransfer)
+        ) {
+          event.dataTransfer.dropEffect = "none";
+          return;
+        }
+        event.dataTransfer.dropEffect = "copy";
       }}
       onDragLeave={(event) => {
         if (!isImageFileDrag(event.dataTransfer)) return;
@@ -864,12 +873,10 @@ export function ChatWorkspace({
       onDropCapture={clearFileDrag}
       onDrop={(event) => {
         clearFileDrag();
-        if (
-          composerProps.imagesLocked ||
-          !event.dataTransfer.types.includes("Files")
-        )
-          return;
+        if (!isFileDrag(event.dataTransfer)) return;
         event.preventDefault();
+        if (composerProps.imagesLocked || !isImageFileDrag(event.dataTransfer))
+          return;
         editing.addImages(Array.from(event.dataTransfer.files));
       }}
       data-entry={deriveWorkspaceEntryAttribute({
@@ -951,6 +958,7 @@ export function ChatWorkspace({
         onPutBack={putBack}
         away={scrollState.away}
         running={running}
+        hasNew={scrollState.hasNewWhileAway}
         attempt={conversation.attempt}
         pendingInputs={conversation.pending}
         undelivered={conversation.undelivered}

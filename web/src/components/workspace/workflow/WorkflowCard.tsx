@@ -145,6 +145,7 @@ function WorkflowCardView({
   }, [older]);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const [issuesOnly, setIssuesOnly] = useState(false);
+  const pendingScrollRef = useRef<string | null>(null);
   const [diagnostics, showDiagnostics] = useState(false);
   const [git, showGit] = useState(false);
   const [environment, showEnvironment] = useState(false);
@@ -206,6 +207,14 @@ function WorkflowCardView({
   );
   const canFilterIssues = steps.length > 5 && issueSteps.length > 0;
   const visibleSteps = canFilterIssues && issuesOnly ? issueSteps : steps;
+  useEffect(() => {
+    const targetId = pendingScrollRef.current;
+    if (!targetId || !visibleSteps.some((step) => step.id === targetId)) return;
+    const node = rows.current.get(targetId);
+    if (!node) return;
+    pendingScrollRef.current = null;
+    node.scrollIntoView?.({ block: "center" });
+  }, [visibleSteps]);
   return (
     <article className="workflow-card" aria-label={t("Workflow progress")}>
       <header>
@@ -386,11 +395,17 @@ function WorkflowCardView({
             {current && (
               <button
                 type="button"
-                onClick={() =>
-                  rows.current
-                    .get(current.id)
-                    ?.scrollIntoView({ block: "center" })
-                }
+                onClick={() => {
+                  const node = rows.current.get(current.id);
+                  if (node) {
+                    node.scrollIntoView?.({ block: "center" });
+                    return;
+                  }
+                  if (issuesOnly) {
+                    pendingScrollRef.current = current.id;
+                    setIssuesOnly(false);
+                  }
+                }}
               >
                 {t("Go to active step")}
               </button>
@@ -401,6 +416,9 @@ function WorkflowCardView({
                   type="button"
                   className="ghost"
                   aria-pressed={issuesOnly}
+                  title={
+                    cursor ? t("Filters currently loaded steps") : undefined
+                  }
                   onClick={() => setIssuesOnly((prev) => !prev)}
                 >
                   {t("Issues only ({count})", { count: issueSteps.length })}
@@ -411,7 +429,7 @@ function WorkflowCardView({
                   onClick={() =>
                     rows.current
                       .get(issueSteps[0].id)
-                      ?.scrollIntoView({ block: "center" })
+                      ?.scrollIntoView?.({ block: "center" })
                   }
                 >
                   {t("Go to first issue")}

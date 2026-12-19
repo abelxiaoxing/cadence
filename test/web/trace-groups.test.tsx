@@ -324,3 +324,35 @@ it("counts actual read, search and command calls, and labels coordinator tools w
     expect(card).not.toContain("toolcall-body");
   }
 });
+
+it("offers Expand/Collapse all steps only when a turn has multiple collapsible trace groups", () => {
+  const singleGroup = render([prose("Intro"), ...tools(3, "a"), prose("Done")]);
+  expect(singleGroup).not.toContain("展开全部步骤");
+
+  const multiGroup = render([
+    prose("Step 1"),
+    ...tools(3, "a"),
+    prose("Step 2"),
+    ...tools(3, "b"),
+    prose("Done"),
+  ]);
+  expect(multiGroup).toContain("展开全部步骤");
+  expect(multiGroup).not.toContain("toolcall-body");
+
+  const allOpen = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <ChatTurnView
+        turn={source([
+          prose("Step 1"),
+          ...tools(3, "a"),
+          prose("Step 2"),
+          ...tools(3, "b"),
+          prose("Done"),
+        ])}
+        expandedSteps={new Set(["legacy:a-0", "legacy:b-0"])}
+      />
+    </LocaleProvider>,
+  );
+  expect(allOpen).toContain("Collapse all steps");
+  expect(allOpen).not.toContain("toolcall-body");
+});

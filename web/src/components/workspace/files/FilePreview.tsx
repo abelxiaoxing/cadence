@@ -32,7 +32,11 @@ import {
 import { CopyButton } from "../../rich/CopyButton";
 import { Markdown } from "../../rich/Markdown";
 import { findAnchorTarget } from "../../rich/markdown-anchors";
-import { ImageZoomControls, zoomStep } from "../ImageLightbox";
+import {
+  handleImageZoomKey,
+  ImageZoomControls,
+  zoomStep,
+} from "../ImageLightbox";
 import { FilePreviewText } from "./FilePreviewText";
 
 export { FilePreviewText };
@@ -57,13 +61,50 @@ function FilePreviewImage({
     setSize({ width: 0, height: 0 });
     setZoom(null);
     setFailed(false);
+    const img = imageRef.current;
+    if (img?.complete && img.naturalWidth > 0) {
+      setSize({ width: img.naturalWidth, height: img.naturalHeight });
+    }
   }, [rawUrl]);
 
-  const changeZoom = (factor: number) => {
-    if (!size.width) return;
-    const fitted = (imageRef.current?.clientWidth || size.width) / size.width;
-    setZoom((current) => zoomStep(current ?? fitted, factor));
-  };
+  const changeZoom = useCallback(
+    (factor: number) => {
+      if (!size.width) return;
+      const fitted = (imageRef.current?.clientWidth || size.width) / size.width;
+      setZoom((current) => zoomStep(current ?? fitted, factor));
+    },
+    [size.width],
+  );
+
+  useEffect(() => {
+    if (
+      !size.width ||
+      typeof window === "undefined" ||
+      typeof window.addEventListener !== "function"
+    )
+      return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isComposingEvent(event)) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest?.(
+          'input, textarea, select, [contenteditable], dialog[open], [role="dialog"][aria-modal="true"]',
+        )
+      )
+        return;
+      if (
+        typeof document !== "undefined" &&
+        typeof document.querySelector === "function" &&
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"]',
+        )
+      )
+        return;
+      handleImageZoomKey(event, true, changeZoom, setZoom);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [size.width, changeZoom]);
 
   return (
     <>
@@ -81,6 +122,10 @@ function FilePreviewImage({
                 ? undefined
                 : { width: size.width * zoom, height: size.height * zoom }
             }
+            onDoubleClick={() => {
+              if (!size.width) return;
+              setZoom((current) => (current === null ? 1 : null));
+            }}
             onLoad={(event) =>
               setSize({
                 width: event.currentTarget.naturalWidth,
@@ -154,6 +199,7 @@ export function FilePreview({
   targetLineTicket = 0,
   targetAnchor = null,
   targetAnchorTicket = 0,
+  autoEditTicket = 0,
   loading,
   error,
   file,
@@ -177,6 +223,8 @@ export function FilePreview({
   targetLineTicket?: number;
   targetAnchor?: string | null;
   targetAnchorTicket?: number;
+  /** Monotonic ticket asking an editable text file to open straight into edit mode. */
+  autoEditTicket?: number;
   loading: boolean;
   error?: string | null;
   file?: UserFileReadResult;
@@ -223,6 +271,7 @@ export function FilePreview({
   const renderedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingEditLineRef = useRef<number | null>(null);
+  const consumedAutoEditRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -343,6 +392,31 @@ export function FilePreview({
     view,
     currentFile,
   ]);
+
+  // Open a newly created editable text file directly into edit mode once loaded.
+  useEffect(() => {
+    if (
+      !autoEditTicket ||
+      consumedAutoEditRef.current === autoEditTicket ||
+      !currentFile
+    )
+      return;
+    consumedAutoEditRef.current = autoEditTicket;
+    if (currentFile.kind === "text" && currentFile.editable && onSave) {
+      setDraft(null);
+      setEditing(true);
+      setConfirmDiscard(false);
+    }
+  }, [autoEditTicket, currentFile, onSave]);
+
+  useEffect(() => {
+    void path;
+    if (!editing) return;
+    const ta = textareaRef.current;
+    if (ta && document.activeElement !== ta) {
+      ta.focus({ preventScroll: true });
+    }
+  }, [editing, path]);
 
   const enterEdit = () => {
     if (currentFile?.kind !== "text" || !currentFile.editable) return;

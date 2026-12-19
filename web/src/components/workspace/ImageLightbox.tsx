@@ -20,6 +20,43 @@ export const ZOOM_MAX = 4;
 export const zoomStep = (current: number, factor: number) =>
   Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, current * factor));
 
+/** Shared keyboard zoom handler (+/= zoom in, - zoom out, 0 fit, 1 actual size). */
+export function handleImageZoomKey(
+  event: {
+    key: string;
+    altKey: boolean;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    preventDefault(): void;
+  },
+  hasSize: boolean,
+  changeZoom: (factor: number) => void,
+  setZoom: (next: number | null) => void,
+): boolean {
+  if (event.altKey || event.ctrlKey || event.metaKey || !hasSize) return false;
+  if (event.key === "+" || event.key === "=") {
+    event.preventDefault();
+    changeZoom(1.25);
+    return true;
+  }
+  if (event.key === "-") {
+    event.preventDefault();
+    changeZoom(1 / 1.25);
+    return true;
+  }
+  if (event.key === "0") {
+    event.preventDefault();
+    setZoom(null);
+    return true;
+  }
+  if (event.key === "1") {
+    event.preventDefault();
+    setZoom(1);
+    return true;
+  }
+  return false;
+}
+
 export function ImageZoomControls({
   size,
   zoom,
@@ -142,8 +179,15 @@ export function ImageLightbox({
         if (event.target === event.currentTarget) onClose();
       }}
       onKeyDown={(event) => {
-        // Escape is the dialog's own cancel; nothing else to handle here.
-        if (event.key === "Escape") event.stopPropagation();
+        // Escape is the dialog's own cancel; zoom keys scale the image in place
+        // and stay contained inside the modal dialog.
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          return;
+        }
+        if (handleImageZoomKey(event, size.width > 0, changeZoom, setZoom)) {
+          event.stopPropagation();
+        }
       }}
     >
       <div className="img-lightbox-panel">
@@ -173,6 +217,10 @@ export function ImageLightbox({
                   ? undefined
                   : { width: size.width * zoom, height: size.height * zoom }
               }
+              onDoubleClick={() => {
+                if (!size.width) return;
+                setZoom((current) => (current === null ? 1 : null));
+              }}
               onLoad={(event) =>
                 setSize({
                   width: event.currentTarget.naturalWidth,

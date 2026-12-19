@@ -62,6 +62,7 @@ export function useFilePreview({
     lineTicket: 0,
     anchor: null as string | null,
     anchorTicket: 0,
+    autoEditTicket: 0,
   }));
   const path = open.cwd === baseCwd ? open.path : null;
   const openerSource = open.cwd === baseCwd ? open.source : "tree";
@@ -69,6 +70,8 @@ export function useFilePreview({
   const targetLineTicket = open.cwd === baseCwd ? open.lineTicket : 0;
   const targetAnchor = open.cwd === baseCwd ? open.anchor : null;
   const targetAnchorTicket = open.cwd === baseCwd ? open.anchorTicket : 0;
+  const autoEditTicket = open.cwd === baseCwd ? open.autoEditTicket : 0;
+  const nextAutoEditRef = useRef(0);
   const pathRef = useRef(path);
   pathRef.current = path;
 
@@ -124,8 +127,10 @@ export function useFilePreview({
       source: "tree" | "chat" = "tree",
       line: number | null = null,
       anchor: string | null = null,
+      autoEdit = false,
     ) => {
       suppressFocusRestoreRef.current = false;
+      const editTicket = autoEdit ? ++nextAutoEditRef.current : 0;
       setOpen((prev) => ({
         cwd: cwdRef.current,
         path: filePath,
@@ -134,6 +139,7 @@ export function useFilePreview({
         lineTicket: prev.lineTicket + 1,
         anchor,
         anchorTicket: prev.anchorTicket + 1,
+        autoEditTicket: editTicket,
       }));
       setFile(undefined);
       setLoading(true);
@@ -185,17 +191,23 @@ export function useFilePreview({
   const pendingSourceRef = useRef<"tree" | "chat">("tree");
   const pendingLineRef = useRef<number | null>(null);
   const pendingAnchorRef = useRef<string | null>(null);
+  const pendingAutoEditRef = useRef(false);
   const openFilePreview = useCallback(
     (
       filePath: string,
       source: "tree" | "chat" = "tree",
       line: number | null = null,
       anchor: string | null = null,
+      autoEdit = false,
     ) => {
       if (pathRef.current === filePath) {
         setPendingPath(null);
         setPendingClose(false);
-        if (line !== null) {
+        if (autoEdit) {
+          suppressFocusRestoreRef.current = false;
+          const editTicket = ++nextAutoEditRef.current;
+          setOpen((prev) => ({ ...prev, autoEditTicket: editTicket }));
+        } else if (line !== null) {
           suppressFocusRestoreRef.current = false;
           setOpen((prev) => ({
             ...prev,
@@ -221,13 +233,19 @@ export function useFilePreview({
         pendingSourceRef.current = source;
         pendingLineRef.current = line;
         pendingAnchorRef.current = anchor;
+        pendingAutoEditRef.current = autoEdit;
         setPendingPath(filePath);
         setPendingClose(false);
         return;
       }
-      show(filePath, source, line, anchor);
+      show(filePath, source, line, anchor, autoEdit);
     },
     [show],
+  );
+
+  const openFileForEdit = useCallback(
+    (filePath: string) => openFilePreview(filePath, "tree", null, null, true),
+    [openFilePreview],
   );
 
   const confirmPendingSwitch = useCallback(() => {
@@ -235,17 +253,21 @@ export function useFilePreview({
     if (next === null) return;
     dirtyRef.current = false;
     setDirty(false);
+    const autoEdit = pendingAutoEditRef.current;
+    pendingAutoEditRef.current = false;
     show(
       next,
       pendingSourceRef.current,
       pendingLineRef.current,
       pendingAnchorRef.current,
+      autoEdit,
     );
   }, [show]);
 
   const cancelPendingSwitch = useCallback(() => {
     pendingLineRef.current = null;
     pendingAnchorRef.current = null;
+    pendingAutoEditRef.current = false;
     setPendingPath(null);
     setPendingClose(false);
   }, []);
@@ -254,6 +276,7 @@ export function useFilePreview({
     suppressFocusRestoreRef.current = options?.restoreFocus === false;
     pendingLineRef.current = null;
     pendingAnchorRef.current = null;
+    pendingAutoEditRef.current = false;
     setOpen((prev) => ({
       cwd: cwdRef.current,
       path: null,
@@ -262,6 +285,7 @@ export function useFilePreview({
       lineTicket: prev.lineTicket,
       anchor: null,
       anchorTicket: prev.anchorTicket,
+      autoEditTicket: 0,
     }));
     dirtyRef.current = false;
     setDirty(false);
@@ -456,6 +480,7 @@ export function useFilePreview({
       path,
       saved,
       openFilePreview,
+      openFileForEdit,
       refresh,
       isDirtyUnder,
       remapPath: remapOpenPath,
@@ -465,6 +490,7 @@ export function useFilePreview({
       path,
       saved,
       openFilePreview,
+      openFileForEdit,
       refresh,
       isDirtyUnder,
       remapOpenPath,
@@ -483,6 +509,7 @@ export function useFilePreview({
       targetLineTicket,
       targetAnchor,
       targetAnchorTicket,
+      autoEditTicket,
       file,
       loading,
       error,
@@ -500,6 +527,7 @@ export function useFilePreview({
       rawUrl,
       handleDirtyChange,
       openFilePreview,
+      openFileForEdit,
       confirmPendingSwitch,
       cancelPendingSwitch,
       requestClose,
@@ -523,6 +551,7 @@ export function useFilePreview({
       targetLineTicket,
       targetAnchor,
       targetAnchorTicket,
+      autoEditTicket,
       file,
       loading,
       error,
@@ -535,6 +564,7 @@ export function useFilePreview({
       rawUrl,
       handleDirtyChange,
       openFilePreview,
+      openFileForEdit,
       confirmPendingSwitch,
       cancelPendingSwitch,
       requestClose,

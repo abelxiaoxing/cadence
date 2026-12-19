@@ -208,18 +208,20 @@ export function ToolStep({
   index,
   step,
   forceOpen = false,
+  forceOpenTicket = 0,
   searchQuery,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
   forceOpen?: boolean;
+  forceOpenTicket?: number;
   searchQuery?: string;
 }) {
   const { t } = useT();
   const previewLink = useFilePreviewLink();
   // Arguments and output are read only once the card is opened.
-  const [open, setOpen] = useState(forceOpen);
+  const [open, setOpen] = useState(forceOpen || forceOpenTicket > 0);
   const [wrapOutput, setWrapOutput] = useState(false);
   const [tallOutput, setTallOutput] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -230,8 +232,8 @@ export function ToolStep({
   };
   const [outputLimit, setOutputLimit] = useState(TOOL_OUTPUT_LINE_LIMIT);
   useEffect(() => {
-    if (forceOpen) setOpen(true);
-  }, [forceOpen]);
+    if (forceOpen || forceOpenTicket > 0) setOpen(true);
+  }, [forceOpen, forceOpenTicket]);
   const detail = useStepDetail(turn, index, step, open);
   const outputView = useMemo(() => {
     const raw = detail.value?.text ?? "";
@@ -521,18 +523,20 @@ export function ThinkingStep({
   index,
   step,
   forceOpen = false,
+  forceOpenTicket = 0,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
   forceOpen?: boolean;
+  forceOpenTicket?: number;
   searchQuery?: string;
 }) {
   const { t } = useT();
-  const [open, setOpen] = useState(forceOpen);
+  const [open, setOpen] = useState(forceOpen || forceOpenTicket > 0);
   useEffect(() => {
-    if (forceOpen) setOpen(true);
-  }, [forceOpen]);
+    if (forceOpen || forceOpenTicket > 0) setOpen(true);
+  }, [forceOpen, forceOpenTicket]);
   const detail = useStepDetail(turn, index, step, open && step.parts > 0);
   const recording = stepActive(step) && unsettled(turn.header.status);
   const row = `thinking${recording ? " run" : ""}`;

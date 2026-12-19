@@ -104,11 +104,45 @@
 .plan-binding p {
   margin-block: 0.35em;
 }
+[data-plan-proposal] .plan-outcome-discuss {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  margin-inline-start: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--workspace-meta-size);
+  line-height: 1.4;
+  vertical-align: baseline;
+  @media (pointer: coarse) {
+    min-height: 28px;
+    padding: 2px 9px;
+  }
+}
+[data-plan-proposal] .plan-outcome-discuss:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
 [data-plan-proposal] footer button {
   max-inline-size: 100%;
   margin: 12px 0 0;
   white-space: normal;
   scroll-margin-block: 1em;
+}
+[data-plan-proposal] footer kbd {
+  margin-inline-start: 4px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elev2);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.85em;
+  line-height: 1.2;
 }
 [data-plan-proposal] code,
 [data-plan-proposal] pre {

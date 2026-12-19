@@ -1,4 +1,5 @@
-import { isValidElement, type ReactNode } from "react";
+import { act, isValidElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type {
@@ -591,4 +592,205 @@ it("ModelPicker popover ignores Escape during IME composition including keyCode 
     stopPropagation: vi.fn(),
   });
   expect(onOpenChange).not.toHaveBeenCalled();
+});
+
+it("offers a separate quick-thinking trigger button when ready with multiple thinking levels, and keeps inline span when locked", () => {
+  const readyHtml = picker(ready, read(catalog()), { open: false });
+  expect(readyHtml).toContain("model-thinking-trigger");
+  expect(readyHtml).toContain('aria-haspopup="menu"');
+  expect(readyHtml).toContain('aria-label="Change thinking level: Low"');
+  // Single-thinking or locked model keeps the static inline span inside model-trigger.
+  const lockedHtml = picker(ready, read(catalog()), {
+    open: false,
+    locked: true,
+  });
+  expect(lockedHtml).not.toContain("model-thinking-trigger");
+  expect(lockedHtml).toContain('<span class="model-trigger-level"');
+  const singleCat = catalog();
+  singleCat.entries = [entry(["off"])];
+  const singleHtml = picker(ready, read(singleCat), { open: false });
+  expect(singleHtml).not.toContain("model-thinking-trigger");
+});
+
+it("marks thinking pills with data-thinking-level and expands the Recent copy first when current model is recent", () => {
+  const storage = new Map<string, string>([
+    ["cadence:recent-models", JSON.stringify(["local/m/openai-completions"])],
+  ]);
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+  });
+  try {
+    const multiCat = catalog();
+    multiCat.entries = [
+      entry(["off", "low", "high"], "m", "local"),
+      entry(["off", "low"], "m2", "local"),
+      entry(["off", "low"], "m3", "local"),
+      entry(["off", "low"], "m4", "local"),
+    ];
+    const html = picker(ready, read(multiCat), { open: true });
+    expect(html).toContain('data-thinking-level="low"');
+    const recentEnd = html.indexOf("</fieldset>");
+    const recentSlice = html.slice(0, recentEnd);
+    expect(recentSlice).toContain("model-group-recent");
+    expect(recentSlice).toContain('class="model-item current expanded"');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the quick-thinking trigger focusable during chooseModel and restores focus to it on completion", async () => {
+  const doc = Object.assign(new EventTarget(), {
+    documentElement: {},
+    title: "",
+    activeElement: null as unknown,
+  });
+  const host = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: doc,
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+  const focusTrigger = vi.fn();
+  const focusThinking = vi.fn();
+  const liveCat = catalog();
+  let resolveChoice!: (reply: Reply<ModelChoiceState>) => void;
+  const chooseModel = vi.fn(
+    () =>
+      new Promise<Reply<ModelChoiceState>>((resolve) => {
+        resolveChoice = resolve;
+      }),
+  );
+  const client = { chooseModel };
+  const catalogRead = read(liveCat);
+  const onChanged = vi.fn();
+  const onChosen = vi.fn();
+  let tree: ReactNode = null;
+  function Probe() {
+    tree = ModelPicker({
+      client,
+      availability: ready,
+      read: catalogRead,
+      locked: false,
+      onOpenChange: () => {},
+      onChanged,
+      onChosen,
+    });
+    return null;
+  }
+  const findAll = (
+    node: ReactNode,
+    pred: (el: {
+      type: unknown;
+      props: Record<string, unknown>;
+      ref?: { current?: unknown };
+    }) => boolean,
+    out: {
+      type: unknown;
+      props: Record<string, unknown>;
+      ref?: { current?: unknown };
+    }[] = [],
+  ) => {
+    if (Array.isArray(node)) {
+      for (const item of node) findAll(item, pred, out);
+      return out;
+    }
+    if (!node || typeof node !== "object" || !("type" in node)) return out;
+    const el = node as {
+      type: unknown;
+      props: Record<string, unknown>;
+      ref?: { current?: unknown };
+    };
+    if (pred(el)) out.push(el);
+    findAll(el.props.children as ReactNode, pred, out);
+    return out;
+  };
+  const bindRefs = () => {
+    const [mainBtn] = findAll(
+      tree,
+      (el) =>
+        el.type === "button" &&
+        typeof el.props.className === "string" &&
+        el.props.className.includes("model-trigger"),
+    );
+    const mainRef = (mainBtn?.props.ref ?? mainBtn?.ref) as
+      | { current?: unknown }
+      | undefined;
+    if (mainRef) mainRef.current = { focus: focusTrigger };
+    const [thinkBtn] = findAll(
+      tree,
+      (el) =>
+        el.type === "button" &&
+        typeof el.props.className === "string" &&
+        el.props.className.includes("model-thinking-trigger"),
+    );
+    const thinkRef = (thinkBtn?.props.ref ?? thinkBtn?.ref) as
+      | { current?: unknown }
+      | undefined;
+    if (thinkRef) thinkRef.current = { focus: focusThinking };
+    return thinkBtn;
+  };
+  const root = createRoot(host as unknown as Element);
+  try {
+    await act(async () => {
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      );
+    });
+    const thinkBtn = bindRefs();
+    expect(thinkBtn?.props.disabled).toBeUndefined();
+    await act(async () => {
+      (thinkBtn?.props.onClick as (() => void) | undefined)?.();
+    });
+    bindRefs();
+    const [highPill] = findAll(
+      tree,
+      (el) =>
+        el.type === "button" &&
+        el.props.role === "menuitemradio" &&
+        el.props["data-thinking-level"] === "high",
+    );
+    expect(highPill).toBeDefined();
+    await act(async () => {
+      (highPill.props.onClick as (() => void) | undefined)?.();
+    });
+    const pendingThinkBtn = bindRefs();
+    // Must stay focusable (aria-busy, not disabled) while the switch is in flight.
+    expect(pendingThinkBtn?.props.disabled).toBeUndefined();
+    expect(pendingThinkBtn?.props["aria-busy"]).toBe(true);
+    await act(async () => {
+      resolveChoice({
+        kind: "ok",
+        value: {
+          version: { ...liveCat.version, configRev: 2 },
+          selected: {
+            provider: "local",
+            model: "m",
+            api: "openai-completions",
+            thinking: "high",
+            sourceSelectionId: "sel-high",
+          },
+        },
+      });
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChosen).toHaveBeenCalledTimes(1);
+    expect(focusThinking).toHaveBeenCalledWith({ preventScroll: true });
+    expect(focusTrigger).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

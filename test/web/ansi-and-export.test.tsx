@@ -552,7 +552,8 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
         );
       });
       expect(treeHolder.current?.props?.className).toBe("chat-workspace");
-      // Non-image file drags do not show the image-drop overlay.
+      // Non-image file drags do not show the image-drop overlay, and dragOver
+      // still prevents default with dropEffect="none" so dropping cannot navigate the tab.
       await act(async () => {
         treeHolder.current?.props?.onDragEnter?.({
           dataTransfer: {
@@ -562,6 +563,21 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
         });
       });
       expect(treeHolder.current?.props?.className).toBe("chat-workspace");
+      const nonImageOver = {
+        preventDefault: vi.fn(),
+        dataTransfer: {
+          types: ["Files"],
+          items: [{ kind: "file", type: "application/pdf" }],
+          dropEffect: "",
+        },
+      };
+      (
+        treeHolder.current?.props as {
+          onDragOver?: (event: typeof nonImageOver) => void;
+        }
+      )?.onDragOver?.(nonImageOver);
+      expect(nonImageOver.preventDefault).toHaveBeenCalledTimes(1);
+      expect(nonImageOver.dataTransfer.dropEffect).toBe("none");
       await act(async () => {
         treeHolder.current?.props?.onDragEnter?.({
           dataTransfer: { types: ["Files"] },
@@ -654,5 +670,266 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
     });
     expect(workbenchRead).toHaveBeenCalledTimes(2);
     expect(markdown).toContain("Part-A Part-B-full");
+  });
+
+  it("pages unloaded turns beyond STEP_READ, uses global step indices for conversation-step, and marks truncated outputs", async () => {
+    const allSteps = [
+      {
+        id: "u0",
+        renderId: "ru0",
+        role: "user" as const,
+        text: "Original user prompt at step 0",
+        clipped: false,
+        name: "",
+        target: "",
+        error: false,
+        parts: 1,
+      },
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: `t${idx + 1}`,
+        role: "tool" as const,
+        name: "read",
+        target: `file-${idx + 1}.ts`,
+        text: idx === 0 ? "clipped-tool-preview" : "",
+        clipped: idx === 0,
+        error: false,
+        parts: 1,
+      })),
+      {
+        id: "a25",
+        renderId: "ra25",
+        role: "assistant" as const,
+        text: "Clipped final ",
+        clipped: true,
+        name: "",
+        target: "",
+        error: false,
+        parts: 2,
+      },
+    ];
+    const header = {
+      id: "turn-long",
+      status: "completed" as const,
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+      steps: allSteps.length,
+      stable: allSteps.length,
+      entry: "e-long",
+      parent: null,
+      at: 1,
+    };
+    const requestedStepIndices: number[] = [];
+    const workbenchRead = vi.fn(
+      async (req: {
+        kind: string;
+        before?: number | null;
+        step?: number;
+        part?: number;
+      }) => {
+        if (req.kind === "conversation-turn") {
+          const end = req.before ?? allSteps.length;
+          const start = Math.max(0, end - 24);
+          return {
+            kind: "ok" as const,
+            value: {
+              kind: "conversation-turn" as const,
+              conversationId: "c-long",
+              leaf: null,
+              ordinal: 0,
+              start,
+              turn: header,
+              steps: allSteps.slice(start, end),
+            },
+          };
+        }
+        if (req.kind === "conversation-step") {
+          requestedStepIndices.push(req.step ?? -1);
+          return {
+            kind: "ok" as const,
+            value: {
+              kind: "conversation-step" as const,
+              conversationId: "c-long",
+              leaf: null,
+              turnId: "turn-long",
+              step: req.step ?? -1,
+              part: req.part ?? 0,
+              item: {
+                id: "a25",
+                renderId: "ra25",
+                role: "assistant" as const,
+                text: req.part === 0 ? "Clipped final " : "answer complete!",
+                args: "",
+                name: "",
+                target: "",
+                error: false,
+              },
+            },
+          };
+        }
+        return {
+          kind: "error" as const,
+          error: {
+            code: "unavailable" as const,
+            effect: "none" as const,
+            recovery: "observe" as const,
+          },
+        };
+      },
+    );
+    let reportedStats = { truncatedSteps: 0, incompleteTurns: 0 };
+    const markdown = await exportConversationMarkdown({
+      client: { workbenchRead },
+      conversationId: "c-long",
+      leaf: null,
+      title: "Long turn",
+      count: 1,
+      loadedTurns: [],
+      onStats: (stats) => {
+        reportedStats = stats;
+      },
+    });
+    expect(markdown).toContain("Original user prompt at step 0");
+    expect(markdown).toContain("Clipped final answer complete!");
+    expect(markdown).toContain("Tool output truncated in export.");
+    expect(requestedStepIndices).toEqual([25, 25]);
+    expect(reportedStats).toEqual({ truncatedSteps: 1, incompleteTurns: 0 });
+  });
+
+  it("does not report clipped non-exported thinking steps as truncated, and flags mismatched page headers as incomplete", async () => {
+    const workbenchRead = vi.fn(
+      async (req: { kind: string; before?: number | null }) => {
+        if (req.kind === "conversation-turn") {
+          if (req.before === null) {
+            return {
+              kind: "ok" as const,
+              value: {
+                kind: "conversation-turn" as const,
+                conversationId: "c-meta",
+                leaf: "leaf-a",
+                ordinal: 1,
+                start: 2,
+                turn: {
+                  id: "t1",
+                  status: "completed" as const,
+                  notice: "",
+                  omitted: { thinking: false, media: false, other: false },
+                  steps: 4,
+                  stable: 4,
+                  entry: "e1",
+                  parent: null,
+                  at: 2,
+                },
+                steps: [
+                  {
+                    id: "a1",
+                    role: "assistant" as const,
+                    text: "Tail answer",
+                    clipped: false,
+                    name: "",
+                    target: "",
+                    error: false,
+                    parts: 1,
+                  },
+                ],
+              },
+            };
+          }
+          // Simulate a mid-export branch shift where the older page reports a different step count.
+          return {
+            kind: "ok" as const,
+            value: {
+              kind: "conversation-turn" as const,
+              conversationId: "c-meta",
+              leaf: "leaf-a",
+              ordinal: 1,
+              start: 0,
+              turn: {
+                id: "t1",
+                status: "completed" as const,
+                notice: "",
+                omitted: { thinking: false, media: false, other: false },
+                steps: 99,
+                stable: 99,
+                entry: "e1",
+                parent: null,
+                at: 2,
+              },
+              steps: [],
+            },
+          };
+        }
+        return {
+          kind: "error" as const,
+          error: {
+            code: "unavailable" as const,
+            effect: "none" as const,
+            recovery: "observe" as const,
+          },
+        };
+      },
+    );
+    let stats = { truncatedSteps: -1, incompleteTurns: -1 };
+    const markdown = await exportConversationMarkdown({
+      client: { workbenchRead },
+      conversationId: "c-meta",
+      leaf: "leaf-a",
+      title: "Thinking and mismatch",
+      count: 2,
+      loadedTurns: [
+        {
+          ordinal: 0,
+          header: {
+            id: "t0",
+            status: "completed",
+            notice: "",
+            omitted: { thinking: false, media: false, other: false },
+            steps: 3,
+            stable: 3,
+            entry: "e0",
+            parent: null,
+            at: 1,
+          },
+          steps: [
+            {
+              id: "u0",
+              role: "user",
+              text: "Hello",
+              clipped: false,
+              name: "",
+              target: "",
+              error: false,
+              parts: 1,
+            },
+            {
+              id: "th0",
+              role: "thinking",
+              text: "very long clipped thinking...",
+              clipped: true,
+              name: "",
+              target: "",
+              error: false,
+              parts: 4,
+            },
+            {
+              id: "a0",
+              role: "assistant",
+              text: "Complete reply",
+              clipped: false,
+              name: "",
+              target: "",
+              error: false,
+              parts: 1,
+            },
+          ],
+        },
+      ],
+      onStats: (next) => {
+        stats = next;
+      },
+    });
+    expect(markdown).toContain("Complete reply");
+    expect(markdown).toContain("Earlier steps in this turn could not be read");
+    expect(markdown).not.toContain("very long clipped thinking");
+    expect(stats).toEqual({ truncatedSteps: 0, incompleteTurns: 1 });
   });
 });

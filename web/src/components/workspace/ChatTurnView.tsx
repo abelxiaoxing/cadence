@@ -111,7 +111,11 @@ export const ChatTurnView = memo(function ChatTurnView({
   const { t, tx, locale } = useT();
   const { header } = turn;
   const { user, replies } = turnParts(turn.steps);
-  const [revealedStepKey, setRevealedStepKey] = useState<string | null>(null);
+  const [revealedStep, setRevealedStep] = useState<{
+    key: string;
+    ticket: number;
+  } | null>(null);
+  const revealTicketRef = useRef(0);
   // A whole-reply copy takes the answer's text parts in recorded order: no tool
   // card, and no failed or incomplete attempt (its own labelled block).
   const answer = replies.filter(
@@ -211,7 +215,10 @@ export const ChatTurnView = memo(function ChatTurnView({
         setKept((prior) =>
           prior.has(match.key) ? prior : new Set(prior).add(match.key),
         );
-        setRevealedStepKey(match.key);
+        setRevealedStep({
+          key: match.key,
+          ticket: ++revealTicketRef.current,
+        });
       }
     }
     let clearHighlight = () => {};
@@ -358,9 +365,12 @@ export const ChatTurnView = memo(function ChatTurnView({
             turn={turn}
             index={index}
             step={step}
-            forceOpen={revealedStepKey === key}
+            forceOpen={revealedStep?.key === key}
+            forceOpenTicket={
+              revealedStep?.key === key ? revealedStep.ticket : 0
+            }
             searchQuery={
-              revealedStepKey === key ? searchReveal?.query : undefined
+              revealedStep?.key === key ? searchReveal?.query : undefined
             }
           />
         </div>
@@ -394,7 +404,10 @@ export const ChatTurnView = memo(function ChatTurnView({
     setKept((prior) =>
       prior.has(stepKey) ? prior : new Set(prior).add(stepKey),
     );
-    setRevealedStepKey(stepKey);
+    setRevealedStep({
+      key: stepKey,
+      ticket: ++revealTicketRef.current,
+    });
     requestAnimationFrame(() => {
       const el = replyBody.current?.querySelector(
         `[data-step-key="${escapeAttrSelector(stepKey)}"]`,
@@ -405,7 +418,41 @@ export const ChatTurnView = memo(function ChatTurnView({
       });
     });
   }, []);
-  const timeline = traceGroups(turn, replies).flatMap((entry) => {
+  const timelineEntries = traceGroups(turn, replies);
+  const groupedEntries = timelineEntries.filter(
+    (entry): entry is Exclude<typeof entry, IndexedStep> => !("step" in entry),
+  );
+  const allGroupsExpanded =
+    groupedEntries.length > 0 &&
+    groupedEntries.every(({ members }) =>
+      members.some(({ key }) => kept.has(key) || expandedSteps?.has(key)),
+    );
+  const toggleAllGroups = () => {
+    const keys = groupedEntries.flatMap(({ members }) =>
+      members.map(({ key }) => key),
+    );
+    const update = (prior?: ReadonlySet<string>) => {
+      const next = new Set(prior);
+      for (const key of keys) {
+        if (allGroupsExpanded) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    };
+    if (onExpandSteps)
+      onExpandSteps(turn.renderId ?? header.id, update(expandedSteps));
+    if (!onExpandSteps || allGroupsExpanded) setKept(update);
+    if (allGroupsExpanded) setInView(update);
+  };
+  const toggleAllStepsAction = groupedEntries.length > 1 && (
+    <MessageAction
+      icon={<FiLayers aria-hidden="true" />}
+      label={t(allGroupsExpanded ? "Collapse all steps" : "Expand all steps")}
+      showLabel
+      onClick={toggleAllGroups}
+    />
+  );
+  const timeline = timelineEntries.flatMap((entry) => {
     if ("step" in entry) return [renderPart(entry)];
     const { members, count, errors } = entry;
     const open = members.some(
@@ -565,14 +612,16 @@ export const ChatTurnView = memo(function ChatTurnView({
               </button>
             )}
             {user.length === 0 && time}
-            {!live && (answer.length > 0 || continueAction) && (
-              <MessageActions label={t("Message actions")}>
-                {answer.length > 0 && (
-                  <CopyMessageAction turn={turn} parts={answer} />
-                )}
-                {continueAction}
-              </MessageActions>
-            )}
+            {!live &&
+              (answer.length > 0 || continueAction || toggleAllStepsAction) && (
+                <MessageActions label={t("Message actions")}>
+                  {toggleAllStepsAction}
+                  {answer.length > 0 && (
+                    <CopyMessageAction turn={turn} parts={answer} />
+                  )}
+                  {continueAction}
+                </MessageActions>
+              )}
           </div>
           {execution && context && (
             <p className="msg-context">

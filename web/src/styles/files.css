@@ -1252,6 +1252,7 @@ button.file-item:hover:not(:disabled),
 .file-preview-image-wrap.is-zoomed .file-preview-image {
   max-width: none;
   max-height: none;
+  cursor: zoom-out;
 }
 .files-clipboard-bar {
   display: flex;
@@ -1278,6 +1279,7 @@ button.file-item:hover:not(:disabled),
   max-height: 100%;
   object-fit: contain;
   border-radius: 4px;
+  cursor: zoom-in;
 }
 .file-preview-binary {
   flex: 1;

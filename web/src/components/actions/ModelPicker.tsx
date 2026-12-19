@@ -35,6 +35,7 @@ import {
   hasThinkingChoices,
   LEVEL_LABELS,
   type Level,
+  MODEL_ERRORS,
   nearestLevel,
   readRecentModelKeys,
   rememberRecentModelKey,
@@ -112,6 +113,7 @@ export function ModelPicker({
   const catalog = liveCatalog ?? preview;
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
+  const [thinkingOpen, setThinkingOpen] = useState(false);
   const lastOpenSignal = useRef(openSignal);
   const lastCloseSignal = useRef(closeSignal);
   const [error, setError] = useState("");
@@ -122,7 +124,9 @@ export function ModelPicker({
   const [recentKeys, setRecentKeys] = useState<string[]>(readRecentModelKeys);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const thinkingTrigger = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
+  const thinkingPopover = useRef<HTMLDivElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const changeOpen = useRef(onOpenChange);
@@ -130,6 +134,7 @@ export function ModelPicker({
 
   const setOpen = useCallback(
     (next: boolean, reason?: "chosen") => {
+      if (next) setThinkingOpen(false);
       if (controlledOpen === undefined) setInternalOpen(next);
       if (reason) changeOpen.current(next, reason);
       else changeOpen.current(next);
@@ -139,6 +144,7 @@ export function ModelPicker({
   useEffect(() => {
     if (openSignal !== lastOpenSignal.current) {
       lastOpenSignal.current = openSignal;
+      setThinkingOpen(false);
       if (controlledOpen === undefined) {
         setError("");
         setInternalOpen(true);
@@ -148,6 +154,7 @@ export function ModelPicker({
   useEffect(() => {
     if (closeSignal !== lastCloseSignal.current) {
       lastCloseSignal.current = closeSignal;
+      setThinkingOpen(false);
       if (controlledOpen === undefined) {
         setInternalOpen(false);
         setExpandedKey(null);
@@ -162,17 +169,37 @@ export function ModelPicker({
     void attachment;
     setError("");
     setExpandedKey(null);
+    setThinkingOpen(false);
   }, [client, epoch, attachment]);
+
+  useEffect(() => {
+    if (open || locked) setThinkingOpen(false);
+  }, [open, locked]);
+
+  const closeThinking = useCallback((focus = true) => {
+    setThinkingOpen(false);
+    setError("");
+    if (focus) thinkingTrigger.current?.focus({ preventScroll: true });
+  }, []);
 
   const close = useCallback(
     (focus = true, reason?: "chosen") => {
-      setOpen(false, reason);
+      const wasThinking = thinkingOpen;
+      setThinkingOpen(false);
+      if (open || reason) setOpen(false, reason);
       setExpandedKey(null);
       setFilter("");
       setError("");
-      if (focus) trigger.current?.focus({ preventScroll: true });
+      if (focus) {
+        (wasThinking
+          ? (thinkingTrigger.current ?? trigger.current)
+          : trigger.current
+        )?.focus({
+          preventScroll: true,
+        });
+      }
     },
-    [setOpen],
+    [open, thinkingOpen, setOpen],
   );
   useEffect(() => {
     if (!open) {
@@ -198,6 +225,19 @@ export function ModelPicker({
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open, close]);
+  useEffect(() => {
+    if (!thinkingOpen) return;
+    const panel = thinkingPopover.current;
+    const currentBtn = panel?.querySelector<HTMLButtonElement>(
+      'button[aria-checked="true"]:not(:disabled), button:not(:disabled)',
+    );
+    (currentBtn ?? panel)?.focus({ preventScroll: true });
+    const outside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) closeThinking(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [thinkingOpen, closeThinking]);
 
   const selected = liveCatalog?.selected ?? null;
   const current: ModelSelector | null =
@@ -214,6 +254,17 @@ export function ModelPicker({
   const currentEntry = catalog?.entries.find((entry) =>
     sameModel(entry, current),
   );
+  const currentInRecent =
+    !!currentEntry &&
+    recentEntries.some((entry) => entryKey(entry) === entryKey(currentEntry));
+  const firstFilteredCandidate = trimmedFilter
+    ? groups
+        .flatMap(([, entries]) => entries)
+        .find((entry) => entry.eligibility === "candidate")
+    : undefined;
+  const firstFilteredKey = firstFilteredCandidate
+    ? entryKey(firstFilteredCandidate)
+    : null;
   const expandedBaseKey = expandedKey?.startsWith("recent:")
     ? expandedKey.slice("recent:".length)
     : expandedKey;
@@ -226,7 +277,9 @@ export function ModelPicker({
     )
       ? expandedKey
       : currentEntry && hasThinkingChoices(currentEntry)
-        ? entryKey(currentEntry)
+        ? currentInRecent
+          ? `recent:${entryKey(currentEntry)}`
+          : entryKey(currentEntry)
         : null;
   const selectionEnabled =
     (ready || !!preview) &&
@@ -341,23 +394,25 @@ export function ModelPicker({
       !pending &&
       !locked
     ) {
-      const first = groups
-        .flatMap(([, entries]) => entries)
-        .find((entry) => entry.eligibility === "candidate");
+      const first = firstFilteredCandidate;
       if (!first) return;
       event.preventDefault();
       const key = entryKey(first);
+      const preferred = nearestLevel(first, current?.thinking ?? "medium");
       if (hasThinkingChoices(first) && activeExpandedKey !== key) {
         setExpandedKey(key);
-        requestAnimationFrame(() =>
-          list.current
-            ?.querySelector<HTMLButtonElement>(
+        requestAnimationFrame(() => {
+          const target =
+            list.current?.querySelector<HTMLButtonElement>(
+              `.model-thinking button[data-thinking-level="${preferred}"]:not(:disabled)`,
+            ) ??
+            list.current?.querySelector<HTMLButtonElement>(
               ".model-thinking button:not(:disabled)",
-            )
-            ?.focus(),
-        );
+            );
+          target?.focus();
+        });
       } else {
-        void choose(first, nearestLevel(first, current?.thinking ?? "medium"));
+        void choose(first, preferred);
       }
       return;
     }
@@ -442,6 +497,48 @@ export function ModelPicker({
         ? label(visualPlaceholder)
         : statusText;
   const hasReadError = (ready || !!onPreviewChoice) && !!catalogError;
+  const canQuickThink =
+    selectionEnabled &&
+    !locked &&
+    !!shown &&
+    !!currentEntry &&
+    currentEntry.eligibility === "candidate" &&
+    hasThinkingChoices(currentEntry);
+
+  const onThinkingMenuKey = (event: KeyboardEvent) => {
+    if (isComposingEvent(event)) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      event.preventDefault();
+      closeThinking(true);
+      return;
+    }
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "ArrowDown"
+    )
+      return;
+    const pills = [
+      ...(thinkingPopover.current?.querySelectorAll<HTMLButtonElement>(
+        "button[role=menuitemradio]:not(:disabled)",
+      ) ?? []),
+    ];
+    if (!pills.length) return;
+    event.preventDefault();
+    const active = document.activeElement as HTMLButtonElement | null;
+    const at = active ? pills.indexOf(active) : -1;
+    const step =
+      event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+    const next =
+      at < 0
+        ? step > 0
+          ? 0
+          : pills.length - 1
+        : (at + step + pills.length) % pills.length;
+    pills[next]?.focus();
+  };
 
   return (
     <div className="model-picker" ref={root}>
@@ -469,6 +566,7 @@ export function ModelPicker({
         onClick={() => {
           if (open) close();
           else {
+            setThinkingOpen(false);
             setError("");
             setOpen(true);
           }
@@ -486,11 +584,95 @@ export function ModelPicker({
                   statusText
                 ))))}
         </span>
-        <span className="model-trigger-level" title={t("Thinking")}>
-          {t("Thinking")} · {shown ? t(LEVEL_LABELS[shown.thinking]) : "—"}
-        </span>
+        {!canQuickThink && (
+          <span className="model-trigger-level" title={t("Thinking")}>
+            {t("Thinking")} · {shown ? t(LEVEL_LABELS[shown.thinking]) : "—"}
+          </span>
+        )}
         <FiChevronDown aria-hidden="true" />
       </button>
+      {canQuickThink && currentEntry && shown && (
+        <button
+          ref={thinkingTrigger}
+          type="button"
+          className="model-trigger-level model-thinking-trigger"
+          aria-label={`${t("Change thinking level")}: ${t(LEVEL_LABELS[shown.thinking])}`}
+          aria-haspopup="menu"
+          aria-expanded={thinkingOpen}
+          aria-busy={pending || undefined}
+          title={t("Change thinking level")}
+          onClick={() => {
+            if (pending) return;
+            if (thinkingOpen) closeThinking();
+            else {
+              if (open) setOpen(false);
+              setError("");
+              setThinkingOpen(true);
+            }
+          }}
+        >
+          {t("Thinking")} · {t(LEVEL_LABELS[shown.thinking])}
+        </button>
+      )}
+      {thinkingOpen && !open && canQuickThink && currentEntry && shown && (
+        <>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("Close")}
+            className="model-popover-backdrop"
+            onClick={() => closeThinking(false)}
+          />
+          <div
+            ref={thinkingPopover}
+            tabIndex={-1}
+            className="model-popover model-thinking-popover"
+            role="menu"
+            aria-label={t("Thinking")}
+            onKeyDown={onThinkingMenuKey}
+          >
+            <div className="model-thinking">
+              <span className="model-thinking-label" aria-hidden="true">
+                {t("Thinking")}
+              </span>
+              {currentEntry.thinking.map((level) => {
+                const isSelected = shown.thinking === level.level;
+                const key = entryKey(currentEntry);
+                return (
+                  <button
+                    key={level.level}
+                    type="button"
+                    role="menuitemradio"
+                    data-thinking-level={level.level}
+                    aria-checked={isSelected}
+                    aria-busy={
+                      switchingChoice === `${key}:${level.level}` || undefined
+                    }
+                    disabled={!level.selectable || pending || locked}
+                    onClick={() => void choose(currentEntry, level.level)}
+                  >
+                    {t(LEVEL_LABELS[level.level])}
+                  </button>
+                );
+              })}
+            </div>
+            {(error || pending) && (
+              <div className="model-popover-notes">
+                {error && (
+                  <p role="alert">
+                    {MODEL_ERRORS[error]
+                      ? t(MODEL_ERRORS[error])
+                      : t("The model was not changed ({code}).", {
+                          code: error,
+                        })}
+                  </p>
+                )}
+                {pending && <p role="status">{t("Switching model…")}</p>}
+              </div>
+            )}
+          </div>
+        </>
+      )}
       {open && (
         <>
           <button
@@ -556,6 +738,7 @@ export function ModelPicker({
                   groups,
                   current,
                   activeExpandedKey,
+                  firstFilteredKey,
                   selectionEnabled,
                   pending,
                   locked,

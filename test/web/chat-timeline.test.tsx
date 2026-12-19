@@ -4329,3 +4329,106 @@ it("binds inline model confirmation to the displayed run and role revision", asy
     }),
   );
 });
+
+it("RoleEditor localizes thinking options, defaults new model selections to nearestLevel, and offers a filter above 12 models", async () => {
+  const client = new ServiceClient(transport());
+  const entries = Array.from({ length: 14 }, (_, idx) => ({
+    provider: idx < 7 ? "alpha" : "beta",
+    model: `model-${idx}`,
+    api: "openai-responses" as const,
+    eligibility: "candidate" as const,
+    thinking: [
+      { level: "off" as const, selectable: true },
+      { level: "medium" as const, selectable: true },
+      { level: "high" as const, selectable: true },
+    ],
+  }));
+  const version = {
+    epoch: "ep-filter",
+    accessGeneration: 1,
+    configRev: 1,
+    catalogId: "cat-filter",
+  };
+  vi.spyOn(client, "models").mockResolvedValue({
+    kind: "ok",
+    value: {
+      version,
+      selected: null,
+      remembered: null,
+      status: "complete",
+      withheld: 0,
+      entries,
+    },
+  });
+  const run: WorkflowRun = {
+    id: "run-filter",
+    epoch: "ep-filter",
+    goal: "g",
+    phase: "implementing",
+    status: "running",
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+    steps: [],
+    execution: {
+      cwd: "/w",
+      checkoutRoot: "/w",
+      version,
+      model: {
+        provider: "alpha",
+        model: "model-0",
+        api: "openai-responses",
+        thinking: "high",
+        sourceSelectionId: "sel-filter",
+      },
+    },
+  };
+  const details = () => render(() => RoleEditor({ run, client }));
+  workspace.t = (key: string) =>
+    key === "High" ? "高" : key === "Off" ? "关闭" : key;
+  details().props.onToggle({ currentTarget: { open: true } });
+  const form = () => {
+    const el = Children.toArray(details().props.children)[1] as ReactElement<
+      Record<string, unknown>
+    >;
+    return child("role-filter", () => {
+      const body = (el.type as (props: unknown) => ReactNode)(el.props);
+      commit();
+      return body;
+    });
+  };
+  form();
+  await settle();
+  const filterInputs = elements<{
+    type?: string;
+    onChange(e: { target: { value: string } }): void;
+  }>(form(), "input").filter((el) => el.props.type === "search");
+  expect(filterInputs).toHaveLength(1);
+  // Picking another model inherits the run's nearest thinking level ("high"), not "off".
+  elements<{ onChange(e: { target: { value: string } }): void }>(
+    form(),
+    "select",
+  )[1].props.onChange({
+    target: { value: "beta\0model-10\0openai-responses" },
+  });
+  const thinkingSelect = elements<{ value: string; children: ReactNode }>(
+    form(),
+    "select",
+  )[2];
+  expect(JSON.parse(thinkingSelect.props.value).thinking).toBe("high");
+  const optionLabels = elements<{ children: string }>(
+    thinkingSelect,
+    "option",
+  ).map((o) => o.props.children);
+  expect(optionLabels).toContain("高");
+  expect(optionLabels).toContain("关闭");
+  // Unmatched model search shows a disabled empty-state option.
+  filterInputs[0].props.onChange({ target: { value: "does-not-exist" } });
+  const emptyOptions = elements<{ disabled?: boolean; children: string }>(
+    elements(form(), "select")[1],
+    "option",
+  ).filter(
+    (o) => o.props.disabled && o.props.children === "No matching models",
+  );
+  expect(emptyOptions).toHaveLength(1);
+});

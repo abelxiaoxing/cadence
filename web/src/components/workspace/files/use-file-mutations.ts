@@ -58,6 +58,8 @@ export interface FilesPanelPreview {
   /** Counts preview saves; the listing reads again when it changes. */
   saved: number;
   openFilePreview(path: string): void;
+  /** Opens a newly created text file directly into edit mode when editable. */
+  openFileForEdit?(path: string): void;
   /** Reads the open file again unless it has unsaved edits. */
   refresh(): void;
   /** True while a file at or under `base` has unsaved edits. */
@@ -218,6 +220,7 @@ export function useFileMutations({
     cut: boolean;
   } | null>(null);
   const copyBusyRef = useRef(false);
+  const [copyBusy, setCopyBusy] = useState(false);
 
   const prevBaseCwdRef = useRef(baseCwd);
   useEffect(() => {
@@ -342,7 +345,10 @@ export function useFileMutations({
             { name: created.name },
           ),
         );
-        if (kind === "file") preview?.openFilePreview(created.path);
+        if (kind === "file") {
+          if (preview?.openFileForEdit) preview.openFileForEdit(created.path);
+          else preview?.openFilePreview(created.path);
+        }
       })
       .catch((error: unknown) => {
         if (!mountedRef.current || cwdRef.current !== targetCwd) return;
@@ -419,6 +425,7 @@ export function useFileMutations({
       }
       const targetCwd = baseCwd;
       copyBusyRef.current = true;
+      setCopyBusy(true);
       void client
         .copy(targetCwd, src, destDir, move)
         .then((res) => {
@@ -448,6 +455,7 @@ export function useFileMutations({
         })
         .finally(() => {
           copyBusyRef.current = false;
+          if (mountedRef.current) setCopyBusy(false);
         });
     },
     [baseCwd, client, mountedRef, cwdRef, bumpList, t, preview],
@@ -577,6 +585,7 @@ export function useFileMutations({
 
   return {
     clipboard,
+    copyBusy,
     clearClipboard,
     pasteClipboard,
     creating,

@@ -10,8 +10,10 @@ import {
 } from "../../../../src/service/contracts/models.ts";
 import type { WorkflowRun } from "../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import { nearestSelectableThinkingLevel } from "../../../../src/service-contract.ts";
 import { useWorkbench } from "../../client/use-workbench";
 import { describeError, useT } from "../../i18n/locale";
+import { LEVEL_LABELS } from "../actions/model-picker-helpers";
 
 export function RoleSummary({
   roles,
@@ -122,6 +124,7 @@ function EditorForm({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState("");
+  const [modelFilter, setModelFilter] = useState("");
   useEffect(() => {
     const abort = new AbortController();
     setCatalog(null);
@@ -285,6 +288,30 @@ function EditorForm({
   const selectedModelGroup = choice
     ? choiceGroups.byKey.get(selectedModelKey)
     : undefined;
+  const trimmedModelFilter = modelFilter.trim().toLowerCase();
+  const { filteredGroups, hasFilterMatches } = useMemo(() => {
+    if (!trimmedModelFilter)
+      return { filteredGroups: choiceGroups.groups, hasFilterMatches: true };
+    const out: typeof choiceGroups.groups = [];
+    let matched = false;
+    for (const [provider, models] of choiceGroups.groups) {
+      const kept = models.filter((item) => {
+        const hit = `${item.provider}/${item.model}`
+          .toLowerCase()
+          .includes(trimmedModelFilter);
+        if (hit) matched = true;
+        return hit || item.key === selectedModelKey;
+      });
+      if (kept.length > 0) out.push([provider, kept]);
+    }
+    return { filteredGroups: out, hasFilterMatches: matched };
+  }, [choiceGroups.groups, trimmedModelFilter, selectedModelKey]);
+  const preferredThinking =
+    choice?.thinking ??
+    previous?.selected?.thinking ??
+    values?.roles[role]?.thinking ??
+    run?.execution?.model?.thinking ??
+    "medium";
   return (
     <section>
       {values && (
@@ -317,6 +344,18 @@ function EditorForm({
           ))}
         </select>
       </label>
+      {choiceGroups.byKey.size > 12 && (
+        <label>
+          {t("Filter models…")}{" "}
+          <input
+            type="search"
+            value={modelFilter}
+            placeholder={t("Filter models…")}
+            aria-label={t("Filter models…")}
+            onChange={(e) => setModelFilter(e.target.value)}
+          />
+        </label>
+      )}
       <label>
         {t("Model")}{" "}
         <select
@@ -328,15 +367,31 @@ function EditorForm({
               return;
             }
             const group = choiceGroups.byKey.get(next);
-            const first = group?.levels[0];
-            setSelected(first ? JSON.stringify(first) : "");
+            const wanted =
+              group &&
+              nearestSelectableThinkingLevel(
+                group.levels.map((item) => ({
+                  level: item.thinking,
+                  selectable: true,
+                })),
+                preferredThinking,
+              );
+            const picked =
+              group?.levels.find((item) => item.thinking === wanted) ??
+              group?.levels[0];
+            setSelected(picked ? JSON.stringify(picked) : "");
           }}
         >
           <option disabled value="">
             {t("Choose a model")}
           </option>
           <option value="inherit">{t("Use the conversation model")}</option>
-          {choiceGroups.groups.map(([provider, models]) => (
+          {trimmedModelFilter && !hasFilterMatches && (
+            <option disabled value="__empty__">
+              {t("No matching models")}
+            </option>
+          )}
+          {filteredGroups.map(([provider, models]) => (
             <optgroup key={provider} label={provider}>
               {models.map((item) => (
                 <option key={item.key} value={item.key}>
@@ -356,7 +411,7 @@ function EditorForm({
           >
             {selectedModelGroup.levels.map((level) => (
               <option key={JSON.stringify(level)} value={JSON.stringify(level)}>
-                {level.thinking}
+                {t(LEVEL_LABELS[level.thinking])}
               </option>
             ))}
           </select>

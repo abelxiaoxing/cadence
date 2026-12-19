@@ -498,7 +498,31 @@
  * searchable panel, thinking level apart from the model ---- */
 .model-picker {
   position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
+}
+.model-thinking-trigger {
+  flex: none;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  line-height: 1.5;
+  transition: none;
+}
+.model-thinking-trigger:hover:not(:disabled) {
+  border-color: var(--border-soft);
+  background: var(--bg-elev2);
+  color: var(--text);
+}
+.model-thinking-trigger[aria-expanded="true"] {
+  border-color: var(--border-soft);
+  background: var(--bg-elev2);
+  color: var(--text);
 }
 .model-trigger {
   max-width: 260px;
@@ -550,6 +574,10 @@
   max-height: min(440px, 60vh);
   border-radius: 14px;
   overflow: hidden;
+}
+.model-thinking-popover {
+  width: max-content;
+  max-width: min(340px, calc(100vw - 24px));
 }
 .model-popover:focus {
   outline: none;
@@ -620,7 +648,8 @@
 .model-item.current.expanded {
   border-color: color-mix(in srgb, var(--accent) 22%, transparent);
 }
-.model-item.expanded:not(.current) {
+.model-item.expanded:not(.current),
+.model-item.first-match:not(.current) {
   border-color: var(--border-soft);
   background: var(--bg-elev2);
 }
@@ -710,6 +739,9 @@
   padding: 2px 10px 9px;
   border: 0;
 }
+.model-thinking-popover > .model-thinking {
+  padding: 9px 10px;
+}
 .model-thinking-label {
   margin-right: 2px;
   color: var(--text-faint);
@@ -727,12 +759,16 @@
 .model-thinking button:disabled {
   opacity: 1;
 }
-.model-thinking button:hover:not(:disabled):not([aria-pressed="true"]) {
+.model-thinking
+  button:hover:not(:disabled):not([aria-pressed="true"]):not(
+    [aria-checked="true"]
+  ) {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--workspace-item-fg);
 }
 .model-thinking button[aria-pressed="true"],
+.model-thinking button[aria-checked="true"],
 .model-thinking button[aria-busy="true"] {
   border-color: var(--accent-strong);
   background: var(--accent-soft);
@@ -1039,6 +1075,7 @@
   max-height: var(--lb-image-max-h);
   object-fit: contain;
   border-radius: 10px;
+  cursor: zoom-in;
 }
 .img-lightbox-image-zoomed {
   display: block;
@@ -1049,6 +1086,7 @@
 .img-lightbox-image-zoomed img {
   max-width: none;
   max-height: none;
+  cursor: zoom-out;
 }
 .img-lightbox-image > p {
   margin: 0;

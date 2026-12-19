@@ -92,6 +92,7 @@ export interface ChatTranscriptProps {
   onPutBack(commandId: string): void;
   away: boolean;
   running?: boolean;
+  hasNew?: boolean;
   attempt?: ChatAttempt | null;
   pendingInputs: readonly ChatPending[];
   undelivered: readonly ChatAttempt[];
@@ -306,6 +307,7 @@ export function ChatTranscript({
   onPutBack,
   away,
   running = false,
+  hasNew = false,
   attempt,
   pendingInputs,
   undelivered,
@@ -498,11 +500,21 @@ export function ChatTranscript({
         <button
           type="button"
           className={`scroll-bottom${running ? " is-live" : ""}`}
+          data-unread={!running && hasNew ? "true" : undefined}
           onClick={onScrollToLatest}
         >
-          {running && <span className="scroll-bottom-dot" aria-hidden="true" />}
+          {(running || hasNew) && (
+            <span
+              className={`scroll-bottom-dot${running ? "" : " is-static"}`}
+              aria-hidden="true"
+            />
+          )}
           <FiArrowDown aria-hidden="true" />
-          {running ? t("Latest messages · Replying") : t("Latest messages")}
+          {running
+            ? t("Latest messages · Replying")
+            : hasNew
+              ? t("Latest messages · New reply")
+              : t("Latest messages")}
         </button>
       )}
       {/* A jump to a turn not shown yet reads back to it first: a ring at

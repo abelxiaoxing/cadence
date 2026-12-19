@@ -489,3 +489,21 @@ it("deduplicates identical cwd and checkoutRoot, marks custom role bindings on o
   );
   expect(revalidated.summary).not.toContain("Previous runtime policy");
 });
+
+it("ships compact inline styles for PlanCard outcome discuss buttons, footer kbd hints, and auto-sizing DesignCard textareas", () => {
+  const planCss = readFileSync(
+    new URL(
+      "../../web/src/components/workspace/plan-proposal.css",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  expect(planCss).toContain("[data-plan-proposal] .plan-outcome-discuss");
+  expect(planCss).toContain("min-height: 22px");
+  expect(planCss).toContain("[data-plan-proposal] footer kbd");
+  const designCss = readFileSync(
+    new URL("../../web/src/components/workspace/design.css", import.meta.url),
+    "utf8",
+  );
+  expect(designCss).toContain("field-sizing: content");
+});

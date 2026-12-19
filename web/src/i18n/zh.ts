@@ -1510,4 +1510,11 @@ export const zh = {
   "Filter archived…": "筛选已归档…",
   "No matching archived conversations.": "没有匹配的已归档对话。",
   "Collapse code": "收起代码",
+  "Exported conversation as Markdown (some long content was truncated)":
+    "已导出对话为 Markdown（部分超长内容已截断）",
+  "Change thinking level": "切换思考强度",
+  "Filters currently loaded steps": "仅筛选当前已加载的步骤",
+  "Latest messages · New reply": "最新消息 · 有新回复",
+  "Expand all steps": "展开全部步骤",
+  "Collapse all steps": "收起全部步骤",
 } satisfies Record<string, string>;

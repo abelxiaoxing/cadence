@@ -22,7 +22,7 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
   const { t } = useT();
   const previewLink = useFilePreviewLink();
   const [filesOpen, setFilesOpen] = useState(false);
-  const [cursorByPath, setCursorByPath] = useState<
+  const [lastShownByPath, setLastShownByPath] = useState<
     Readonly<Record<string, number>>
   >({});
 
@@ -125,18 +125,21 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
                   className="ghost turn-files-locate"
                   onClick={() => {
                     const total = item.stepKeys.length;
-                    const idx = (cursorByPath[item.path] ?? 0) % total;
+                    const prev = lastShownByPath[item.path];
+                    const idx = prev === undefined ? 0 : (prev + 1) % total;
                     onLocateStep(item.stepKeys[idx]);
                     if (total > 1) {
-                      setCursorByPath((prev) => ({
-                        ...prev,
-                        [item.path]: (idx + 1) % total,
+                      setLastShownByPath((map) => ({
+                        ...map,
+                        [item.path]: idx,
                       }));
                     }
                   }}
                 >
                   {item.stepKeys.length > 1
-                    ? `${t("View change")} (${((cursorByPath[item.path] ?? 0) % item.stepKeys.length) + 1}/${item.stepKeys.length})`
+                    ? lastShownByPath[item.path] === undefined
+                      ? `${t("View change")} (${item.stepKeys.length})`
+                      : `${t("View change")} (${(lastShownByPath[item.path] % item.stepKeys.length) + 1}/${item.stepKeys.length})`
                     : t("View change")}
                 </button>
               </li>
