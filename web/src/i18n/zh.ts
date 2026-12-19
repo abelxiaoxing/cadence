@@ -1445,6 +1445,7 @@ export const zh = {
   "No matching models": "没有匹配的模型",
   "Export Markdown": "导出 Markdown",
   "Export conversation as Markdown": "将当前对话导出为 Markdown",
+  "Export failed: {error}": "导出失败：{error}",
   Error: "错误",
   "Plan ready": "待审批",
   Choices: "待选择",
@@ -1460,4 +1461,9 @@ export const zh = {
   "Binary file ({size})": "二进制文件（{size}）",
   "This section could not be displayed.": "此区域暂时无法显示。",
   "Try again": "重试",
+  "Enable syntax highlighting": "启用语法高亮",
+  "Show {count} more lines": "再显示 {count} 行",
+  "Keyboard shortcuts": "快捷键速查",
+  "Focus message box": "聚焦输入框",
+  "Drop images to attach": "松开以附加图片",
 } satisfies Record<string, string>;

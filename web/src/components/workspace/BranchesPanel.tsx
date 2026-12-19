@@ -328,6 +328,48 @@ export function BranchesPanel({
                 : " is-linear"
           }`}
           aria-busy={view?.loading || undefined}
+          onKeyDown={(event) => {
+            if (
+              event.altKey ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey
+            )
+              return;
+            if (
+              event.key !== "ArrowDown" &&
+              event.key !== "ArrowUp" &&
+              event.key !== "Home" &&
+              event.key !== "End"
+            )
+              return;
+            const target = event.target as HTMLElement | null;
+            if (!target) return;
+            const rows = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                "button.branch-row",
+              ),
+            );
+            if (!rows.length) return;
+            const current =
+              target.closest<HTMLButtonElement>("button.branch-row");
+            const idx = current ? rows.indexOf(current) : -1;
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? rows.length - 1
+                  : idx < 0
+                    ? event.key === "ArrowDown"
+                      ? 0
+                      : rows.length - 1
+                    : (idx +
+                        (event.key === "ArrowDown" ? 1 : -1) +
+                        rows.length) %
+                      rows.length;
+            event.preventDefault();
+            rows[next]?.focus();
+          }}
         >
           {query
             ? filtered.map((node) => {

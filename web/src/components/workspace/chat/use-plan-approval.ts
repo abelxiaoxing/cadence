@@ -40,6 +40,15 @@ import {
 } from "../../../client/workflow-entry";
 import { useT } from "../../../i18n/locale";
 import {
+  buildPlanFactsSnapshot,
+  buildPlanIntentSnapshot,
+  canAutoOpenPlan,
+  isPlanFromSend,
+  type LocalPlanSend,
+  planReadingKey,
+  resolvePlanApprovalHintKey,
+} from "./plan-approval-helpers";
+import {
   type DeadlineFence,
   EMPTY_DEADLINE_FENCE,
   fenceDrifted,
@@ -196,22 +205,14 @@ export function usePlanApproval({
 
   // Only this view's last dispatch (not a live frame, poll or recovered Send)
   // can introduce a proposal. It confers no authority to start it.
-  const [local, setLocal] = useState<{
-    turn: string;
-    epoch: string;
-    allocation?: AbortSignal;
-    design: boolean;
-    accepted: boolean;
-    prior?: string;
-    page: number;
-  }>();
+  const [local, setLocal] = useState<LocalPlanSend>();
   const planSent = (
     turn: string,
     sentEpoch: string,
     sentAllocation: AbortSignal | undefined,
     design: boolean,
   ) => {
-    const sent = {
+    const sent: LocalPlanSend = {
       turn,
       epoch: sentEpoch,
       allocation: sentAllocation,
@@ -230,42 +231,40 @@ export function usePlanApproval({
           : current,
       );
   };
-  const fromSend =
-    !!local &&
-    local.turn === state?.head &&
-    local.prior !== proposal?.id &&
-    local.page === page &&
-    local.allocation === allocation &&
-    !allocation?.aborted &&
-    local.epoch === epoch &&
-    (local.accepted || conversation.commands.includes(local.turn)) &&
-    currentChat &&
-    (!running || summary?.live?.commandId === local.turn) &&
-    (!state?.design || (!!inlineProposal && local.design));
-  const canOpen =
-    !!proposal &&
-    !proposal.revalidatedFrom &&
-    !isArchivedPlan(proposal.plan) &&
-    latest &&
-    !unreadable &&
-    !workflowError &&
-    !anchor &&
-    !attaching &&
-    !pinned &&
-    fromSend &&
-    (local?.design || !composing);
+  const fromSend = isPlanFromSend({
+    local,
+    state,
+    proposal,
+    inlineProposal,
+    page,
+    allocation,
+    epoch,
+    commands: conversation.commands,
+    currentChat,
+    running,
+    summary,
+  });
+  const canOpen = canAutoOpenPlan({
+    proposal,
+    latest,
+    unreadable,
+    workflowError,
+    anchor,
+    attaching,
+    pinned,
+    fromSend,
+    localDesign: local?.design,
+    composing,
+  });
 
   // Revalidation replaces the action binding, not the reading component.
-  const key = readableProposal
-    ? JSON.stringify([
-        id,
-        state?.head,
-        readableProposal.id,
-        readableProposal.digest,
-        !!inlineProposal,
-        pinned,
-      ])
-    : undefined;
+  const key = planReadingKey({
+    id,
+    head: state?.head,
+    proposal: readableProposal,
+    inlineProposal,
+    pinned,
+  });
   const [reading, setReading] = useState<{
     key?: string;
     id?: string;
@@ -449,33 +448,19 @@ export function usePlanApproval({
     (!!prepareForPlan || actionsReady) &&
     !!(draftModel ?? context?.model);
 
-  const approvalHint = historicalBranch
-    ? t("Show the latest path before acting on the current plan.")
-    : revalidating
-      ? t("Validating the plan; nothing is approved yet.")
-      : validationPending
-        ? t("Reading the validated plan…")
-        : modelPending
-          ? t("Validate the plan with this model before approving it.")
-          : summary?.status === "unknown"
-            ? t(
-                "The latest turn's outcome is unknown; approval waits until it is confirmed.",
-              )
-            : !actionsReady
-              ? t(
-                  "Read the current execution state before approving this plan.",
-                )
-              : !cadenceKnown
-                ? t("Cadence state unavailable")
-                : running
-                  ? t("Wait for the current reply before approving this plan.")
-                  : approving
-                    ? t("Confirming plan approval…")
-                    : !canSend
-                      ? t(
-                          "Read the current conversation context before approving this plan.",
-                        )
-                      : undefined;
+  const approvalHintKey = resolvePlanApprovalHintKey({
+    historicalBranch,
+    revalidating,
+    validationPending,
+    modelPending,
+    summaryStatus: summary?.status,
+    actionsReady,
+    cadenceKnown,
+    running,
+    approving,
+    canSend,
+  });
+  const approvalHint = approvalHintKey ? t(approvalHintKey) : undefined;
 
   // Reconcile a pending/restored approval once no approval command is in
   // flight and the live owner is reachable, so an unaccepted attempt never
@@ -567,50 +552,38 @@ export function usePlanApproval({
   // The identity changes on a round trip too. Never authorize by proposal
   // alone or by a React object's identity. Busy, edits and folds are not inputs.
   const [decision, advanceDecision] = useReducer((n: number) => n + 1, 0);
-  const facts = JSON.stringify([
+  const facts = buildPlanFactsSnapshot({
     workspaceId,
     id,
-    state?.revision ?? null,
-    state?.head ?? null,
-    proposal?.id ?? null,
-    proposal?.digest ?? null,
-    proposal?.observation ?? null,
-    proposal?.epoch ?? null,
-    proposal?.model ?? null,
-    proposal?.cwd ?? null,
-    proposal?.checkoutRoot ?? null,
+    state,
+    proposal,
     leaf,
-    summary?.leaf ?? null,
+    summary,
     pinned,
-    anchor ?? null,
+    anchor,
     attaching,
-    context ?? null,
+    context,
     draftModel,
-    modelRead.catalog?.version ?? null,
+    catalogVersion: modelRead.catalog?.version,
     approvalAction,
-    sendGeneration.current,
+    sendGeneration: sendGeneration.current,
     decision,
     page,
-    version ?? null,
-    epoch ?? null,
-    viewer?.epoch ?? null,
+    version,
+    epoch,
+    viewerEpoch: viewer?.epoch,
     planApprovable,
     cadenceKnown,
     actionsReady,
-    !!workflowError,
-    !!conversation.error,
+    hasWorkflowError: !!workflowError,
+    hasConversationError: !!conversation.error,
     activeImplementation,
-    !!inlineProposal,
+    hasInlineProposal: !!inlineProposal,
     currentChat,
-    summary?.status,
-    modelRead.error ?? null,
-    modelRead.catalog?.selected ?? null,
-    state?.design?.id,
-    state?.design?.revision,
-    proposal?.roleModels,
-    proposal?.delivery,
-    submission ? { ...submission, grantExpiresAt: null } : null,
-  ]);
+    modelError: modelRead.error,
+    catalogSelected: modelRead.catalog?.selected,
+    submission,
+  });
   const identity = useMemo(
     () => ({ facts, client, reader, allocation, renderedBranch }),
     [facts, client, reader, allocation, renderedBranch],
@@ -644,7 +617,7 @@ export function usePlanApproval({
 
   // Restoration may replace the owner and attachment. The initiating view,
   // folder, branch and choice cannot change along with them.
-  const intent = JSON.stringify([
+  const intent = buildPlanIntentSnapshot({
     workspaceId,
     id,
     leaf,
@@ -653,9 +626,9 @@ export function usePlanApproval({
     attaching,
     hidden,
     page,
-    context?.cwd,
+    cwd: context?.cwd,
     draftModel,
-  ]);
+  });
   const latestIntent = useRef(intent);
   latestIntent.current = intent;
 

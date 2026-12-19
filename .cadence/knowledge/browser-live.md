@@ -60,20 +60,23 @@ Anchors: `web/src/components/workspace/chat/use-chat-send.ts#beginSend`, `web/sr
 
 ### Gateway dirty WS and workflow transcript coalescing
 
-`GatewayStreamHub` serves `/workbench/v1/events` with `pong` + `gateway-dirty` (`activity`/`project`) only, keeping zero timers/watchers with no viewers, ignoring `registry.lock`/`pending-*`, and calling `ActivityDiscoveryReader.refresh()` without clearing `kept`; `useProjectObservation.nudge()` refreshes without bumping `revision`.
-`WorkflowRunner` coalesces `workflow-transcript` dirty frames (`runId`/`stepId`, widened on overflow) at 150ms for `RunScope` and `WorkflowAgentView` (30s backoff).
+`GatewayStreamHub` serves `/workbench/v1/events` (`pong` + `gateway-dirty`), keeping zero timers with no viewers and calling `ActivityDiscoveryReader.refresh()` without clearing `kept`.
+Gateway and owner WS clients probe bounded slow retries (`5s -> 15s -> 30s`) after a transient initial close, resting until visibility or refresh.
+`WorkflowRunner` coalesces `workflow-transcript` dirty frames at 150ms for `RunScope`, `WorkflowAgentView` and `WorkflowCard` (30s backoff).
 
-Anchors: `src/service/gateway-stream.ts#GatewayStreamHub`, `web/src/client/gateway-stream.ts#useGatewayStream`, `web/src/client/workflow-observation.ts#attachRunStream`, `test/gateway-stream.test.ts`
+Anchors: `src/service/gateway-stream.ts#GatewayStreamHub`, `web/src/client/gateway-stream.ts#useGatewayStream`, `web/src/client/observer.ts#WorkspaceObserver`, `web/src/components/workspace/workflow/WorkflowCard.tsx`, `test/gateway-stream.test.ts`
 
 ### Streaming conversation search and BFS/fuzzy file lookup
 
-`conversation-search` streams Pi JSONL asynchronously via `fs/promises` outside `PiSessions`'s hot cache, enforces `utf8Bytes(query) <= 200` (staying GET on cold projects), snapshots `secrets` once, skips inline base64 images, redacts before matching, and bounds concurrency (`LIMITS.searchReaders = 2`) with `assertCurrent()`.
-`searchUserFiles` uses BFS (`head++`) with `mode: "substring" | "fuzzy"` (`"substring"` for `FilesPanel`, Top-100 `"fuzzy"` for `@` and Command Palette).
+`conversation-search` streams Pi JSONL via `fs/promises`, enforces `utf8Bytes(query) <= 200`, skips inline base64 images, redacts before matching, emits `ChatStep.id`-aligned `stepId`, and bounds concurrency (`LIMITS.searchReaders = 2`).
+`searchUserFiles` uses BFS (`"substring"` for `FilesPanel`, Top-100 `"fuzzy"` for `@` and Command Palette).
 
-Anchors: `src/service/conversation-search.ts#searchConversations`, `src/service/user-files.ts#searchUserFiles`, `web/src/components/workspace/CommandPalette.tsx#CommandPalette`, `test/conversation-search.test.ts`
+Anchors: `src/service/conversation-search.ts#searchConversations`, `src/service/user-files.ts#searchUserFiles`, `web/src/components/workspace/CommandPalette.tsx#CommandPalette`, `web/src/rich/search-highlight.ts#applySearchHighlight`, `test/conversation-search.test.ts`
 
-### Workspace reading: highlighting, ANSI and Markdown export
+### Workspace reading: highlighting, ANSI, Brotli and Markdown export
 
-`FilePreviewText` highlights via `highlightCodeLines` in 400-line chunks, `FileChangeCard` intersects HAST syntax and word-diff spans without `dangerouslySetInnerHTML`, `ToolStep` renders SGR-only ANSI with wrap/height toggles and preview links, and `ChatHeader` exports Markdown via `fencedCode` without hijacking native `Ctrl/Cmd+F`.
+`FilePreviewText` renders memoized 400-line chunks (`content-visibility: auto`) with 3-tier highlighting (`<= 400L/32KiB` sync SSR, `<= 4000L/128KiB` next-frame full highlight, larger opt-in).
+`ToolStep`, `RetainedStepResult` and `FileChangeCard` progressively disclose >400-line outputs; `Markdown` drops unused `rehype-raw`/`rehype-sanitize`/`remark-breaks` and supports opt-in relative file links.
+`prepareStaticAsset` pre-compresses `gzip` and Brotli (`quality = 5`) into a digest cache; `start.js` hydrates saved theme safely.
 
-Anchors: `web/src/rich/code-highlight.ts#highlightCodeLines`, `web/src/rich/ansi.ts#parseAnsiSegments`, `web/src/client/conversation-export.ts#exportConversationMarkdown`, `test/web/ansi-and-export.test.tsx`
+Anchors: `web/src/components/workspace/files/FilePreviewText.tsx`, `src/service/http.ts#prepareStaticAsset`, `web/src/start.js`, `test/web/assets.test.tsx`

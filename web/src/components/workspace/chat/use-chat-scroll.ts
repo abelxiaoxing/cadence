@@ -10,7 +10,10 @@ import {
 import type { CadenceConversation } from "../../../../../src/service/contracts/workbench.ts";
 import type { ConversationView } from "../../../client/conversation-reader";
 import type { HeightEntry } from "../../../transcript/lazy-window";
-import { useLazyWindow } from "../../../transcript/use-lazy-window";
+import {
+  useActiveScrollRelease,
+  useLazyWindow,
+} from "../../../transcript/use-lazy-window";
 import { followLatest, followsLatest } from "./types";
 
 const NATIVE_ANCHORING =
@@ -240,6 +243,8 @@ export function useChatScroll({
       const row = getElement(jump.id);
       if (!row || !scroll.current) return;
       stick.current = false;
+      followedTop.current = null;
+      setAway(true);
       row.scrollIntoView({ block: "start" });
       row.classList.remove("msg-flash");
       void row.offsetWidth;
@@ -282,61 +287,12 @@ export function useChatScroll({
   // immediately releases follow mode so 25fps streaming never fights the user.
   // Combined with downward-only re-engagement hysteresis in handleScroll, a
   // small upward scroll inside the 80px bottom zone stays unlocked.
-  useEffect(() => {
-    const el = scroll.current;
-    if (!el || hidden || typeof el.addEventListener !== "function") return;
-    let touchY: number | null = null;
-    const release = () => {
-      if (!stick.current) return;
-      stick.current = false;
-      followedTop.current = null;
-      setAway(true);
-    };
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0 && el.scrollTop > 0) release();
-    };
-    const onTouchStart = (event: TouchEvent) => {
-      touchY = event.touches[0]?.clientY ?? null;
-    };
-    const onTouchMove = (event: TouchEvent) => {
-      const y = event.touches[0]?.clientY;
-      if (
-        touchY !== null &&
-        y !== undefined &&
-        y - touchY > 8 &&
-        el.scrollTop > 0
-      ) {
-        release();
-        touchY = y;
-      }
-    };
-    const onTouchEnd = () => {
-      touchY = null;
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        (event.key === "ArrowUp" ||
-          event.key === "PageUp" ||
-          event.key === "Home") &&
-        el.scrollTop > 0
-      )
-        release();
-    };
-    el.addEventListener("wheel", onWheel, { passive: true });
-    el.addEventListener("touchstart", onTouchStart, { passive: true });
-    el.addEventListener("touchmove", onTouchMove, { passive: true });
-    el.addEventListener("touchend", onTouchEnd, { passive: true });
-    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
-    el.addEventListener("keydown", onKeyDown, { passive: true });
-    return () => {
-      el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("touchstart", onTouchStart);
-      el.removeEventListener("touchmove", onTouchMove);
-      el.removeEventListener("touchend", onTouchEnd);
-      el.removeEventListener("touchcancel", onTouchEnd);
-      el.removeEventListener("keydown", onKeyDown);
-    };
-  }, [hidden]);
+  useActiveScrollRelease(scroll, hidden, () => {
+    if (!stick.current) return;
+    stick.current = false;
+    followedTop.current = null;
+    setAway(true);
+  });
 
   const scheduleSweep = lazy.scheduleSweep;
   const handleScroll = useCallback(() => {

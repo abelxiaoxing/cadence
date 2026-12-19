@@ -121,6 +121,46 @@ export function FilesPanel({
         ref={state.listRef}
         className="file-list"
         aria-label={t("File list")}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+            return;
+          const target = event.target as HTMLElement | null;
+          if (
+            !target ||
+            target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA"
+          )
+            return;
+          if (
+            event.key !== "ArrowDown" &&
+            event.key !== "ArrowUp" &&
+            event.key !== "Home" &&
+            event.key !== "End"
+          )
+            return;
+          const rows = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>(
+              "button.file-main, button.file-item.dir",
+            ),
+          );
+          if (!rows.length) return;
+          const idx = rows.indexOf(
+            target.closest<HTMLButtonElement>(
+              "button.file-main, button.file-item.dir",
+            ) ?? (target as HTMLButtonElement),
+          );
+          let next = 0;
+          if (event.key === "Home") next = 0;
+          else if (event.key === "End") next = rows.length - 1;
+          else if (idx < 0)
+            next = event.key === "ArrowDown" ? 0 : rows.length - 1;
+          else
+            next =
+              (idx + (event.key === "ArrowDown" ? 1 : -1) + rows.length) %
+              rows.length;
+          event.preventDefault();
+          rows[next]?.focus();
+        }}
         onContextMenu={(event) => {
           const row = (event.target as Element | null)?.closest(
             ".file-item",

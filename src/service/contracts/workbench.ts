@@ -258,6 +258,7 @@ export interface ChatSearchHit {
   turnId: string;
   ordinal: number;
   role: ChatSearchRole;
+  stepId?: string;
   toolName?: string;
   snippet: string;
   matchStart: number;
@@ -2060,6 +2061,10 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
   if (k === "conversation-search") {
     const o = closed(v, ["kind", "hits", "scanned", "truncated", "next"]);
     const hits = list(o.hits, CONVERSATION_SEARCH_MAX_HITS, (entry) => {
+      const hasStepId =
+        entry !== null &&
+        typeof entry === "object" &&
+        Object.hasOwn(entry, "stepId");
       const hasTool =
         entry !== null &&
         typeof entry === "object" &&
@@ -2072,6 +2077,7 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
         "turnId",
         "ordinal",
         "role",
+        ...(hasStepId ? ["stepId"] : []),
         ...(hasTool ? ["toolName"] : []),
         "snippet",
         "matchStart",
@@ -2090,6 +2096,7 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
         turnId: text(h.turnId, 160, true),
         ordinal: integer(h.ordinal, 0),
         role: oneOf(h.role, CHAT_SEARCH_ROLES),
+        ...(hasStepId ? { stepId: text(h.stepId, 128, true) } : {}),
         ...(hasTool ? { toolName: text(h.toolName, 128, true) } : {}),
         snippet,
         matchStart,

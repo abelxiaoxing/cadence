@@ -73,22 +73,19 @@ it("adapts nested tree/collapse; unknown and failed stay independent of active",
 it("exports exactly the existing dependency decoder", () =>
   expect(dependency).toBe(workerDependency));
 it("refuses unsafe links, images and HTML styles but retains code and math", () => {
-  for (const rawHtml of [false, true]) {
-    const html = renderToStaticMarkup(
-      <Markdown
-        rawHtml={rawHtml}
-        text={
-          '<script>alert(1)</script><img src="https://evil.test/x" onerror="alert(2)"><span style="background:url(https://evil.test/y)">text</span>\n\n![secret](https://evil.test/image)\n\n[bad](javascript:alert(1))\n\n```js\nconst x = "<evil>";\n```\n\n$x^2$'
-        }
-      />,
-    );
-    expect(html).not.toMatch(
-      /<script|<img|onerror=|background:url|href="javascript/,
-    );
-    expect(html).toContain("Image omitted");
-    expect(html).toContain("&lt;evil&gt;");
-    expect(html).toContain("katex");
-  }
+  const html = renderToStaticMarkup(
+    <Markdown
+      text={
+        '<script>alert(1)</script><img src="https://evil.test/x" onerror="alert(2)"><span style="background:url(https://evil.test/y)">text</span>\n\n![secret](https://evil.test/image)\n\n[bad](javascript:alert(1))\n\n```js\nconst x = "<evil>";\n```\n\n$x^2$'
+      }
+    />,
+  );
+  expect(html).not.toMatch(
+    /<script|<img|onerror=|background:url|href="javascript/,
+  );
+  expect(html).toContain("Image omitted");
+  expect(html).toContain("&lt;evil&gt;");
+  expect(html).toContain("katex");
   for (const link of [
     "javascript:evil()",
     "https://user:secret@host/",

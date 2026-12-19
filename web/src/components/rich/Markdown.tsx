@@ -2,17 +2,17 @@
  * Copyright (c) 2026 xing-shuyin. MIT; see licenses/pi-web-ui-MIT.txt.
  * Cadence removes plugin fences, file-path access and automatic external resources. */
 import {
+  createContext,
   type JSX,
   memo,
   type ReactNode,
+  useContext,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import ReactMarkdown from "react-markdown";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize from "rehype-sanitize";
-import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import type { PluggableList } from "unified";
@@ -31,15 +31,31 @@ import {
   subscribeKatex,
 } from "../../rich/math-katex";
 import remarkBackslashMath from "../../rich/remark-backslash-math";
+import {
+  parseProjectRelativeFileHref,
+  resolvePreviewTarget,
+  useFilePreviewLink,
+} from "../workspace/file-preview-context";
 import { CopyButton } from "./CopyButton";
 
+const MarkdownLinkContext = createContext<{
+  projectLinks: boolean;
+  turnCwd?: string;
+}>({ projectLinks: false });
+
+const MARKDOWN_COMPONENTS = {
+  pre: PlainCodeBlock,
+  a: MdLink,
+  img: ({ alt }: { alt?: string }) => (
+    <span className="omission">
+      <span data-field-chrome="">[Image omitted: </span>
+      {alt || <span data-field-chrome="">external/media content</span>}
+      <span data-field-chrome="">]</span>
+    </span>
+  ),
+};
+
 const remarkPlugins = [remarkGfm, remarkMath, remarkBackslashMath];
-const remarkPluginsHardBreaks = [
-  remarkGfm,
-  remarkBreaks,
-  remarkMath,
-  remarkBackslashMath,
-];
 const rehypePlugins: PluggableList = [
   [
     rehypeMathKatex,
@@ -53,7 +69,7 @@ const rehypePlugins: PluggableList = [
   ],
   rehypeCodeHighlight,
 ];
-/** Even explicit raw HTML is sanitized before math/highlighting. No resource loading. */
+/** Raw HTML stays skipped and untrusted embeds are disallowed; no remote resource loading. */
 export function safeLink(href: string): string | undefined {
   if (href.startsWith("#") && ![...href].some((c) => c.charCodeAt(0) <= 32))
     return href;
@@ -73,12 +89,14 @@ export function safeLink(href: string): string | undefined {
 }
 export function MarkdownBody({
   text,
-  rawHtml = false,
-  hardBreaks = false,
+  projectLinks = false,
+  turnCwd,
 }: {
   text: string;
-  rawHtml?: boolean;
-  hardBreaks?: boolean;
+  /** Opt-in: resolve strictly project-relative file links (with optional line)
+   * into the central read-only FilePreview via `useFilePreviewLink()`. */
+  projectLinks?: boolean;
+  turnCwd?: string;
 }) {
   useSyncExternalStore(
     subscribeHighlighter,
@@ -86,19 +104,21 @@ export function MarkdownBody({
     getHighlighterRevision,
   );
   useSyncExternalStore(subscribeKatex, getKatexRevision, getKatexRevision);
-  return (
+  const linkCtx = useMemo(
+    () => ({ projectLinks, turnCwd }),
+    [projectLinks, turnCwd],
+  );
+  const body = (
     <ReactMarkdown
-      remarkPlugins={hardBreaks ? remarkPluginsHardBreaks : remarkPlugins}
+      remarkPlugins={remarkPlugins}
       remarkRehypeOptions={{
         footnoteLabelProperties: {
           className: ["sr-only"],
           dataFieldChrome: "",
         },
       }}
-      rehypePlugins={
-        rawHtml ? [rehypeRaw, rehypeSanitize, ...rehypePlugins] : rehypePlugins
-      }
-      skipHtml={!rawHtml}
+      rehypePlugins={rehypePlugins}
+      skipHtml
       disallowedElements={[
         "iframe",
         "object",
@@ -111,26 +131,23 @@ export function MarkdownBody({
         "form",
         "input",
       ]}
-      components={{
-        pre: PlainCodeBlock,
-        a: MdLink,
-        img: ({ alt }) => (
-          <span className="omission">
-            <span data-field-chrome="">[Image omitted: </span>
-            {alt || <span data-field-chrome="">external/media content</span>}
-            <span data-field-chrome="">]</span>
-          </span>
-        ),
-      }}
+      components={MARKDOWN_COMPONENTS}
     >
       {text}
     </ReactMarkdown>
   );
+  return projectLinks ? (
+    <MarkdownLinkContext.Provider value={linkCtx}>
+      {body}
+    </MarkdownLinkContext.Provider>
+  ) : (
+    body
+  );
 }
 export const Markdown = memo(function Markdown(props: {
   text: string;
-  rawHtml?: boolean;
-  hardBreaks?: boolean;
+  projectLinks?: boolean;
+  turnCwd?: string;
 }) {
   return (
     <div className="md">
@@ -139,22 +156,49 @@ export const Markdown = memo(function Markdown(props: {
   );
 });
 function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
+  const { t } = useT();
+  const { projectLinks, turnCwd } = useContext(MarkdownLinkContext);
+  const previewLink = useFilePreviewLink();
   const target = href && safeLink(href);
-  return target ? (
-    <a
-      data-field-chrome={
-        "data-footnote-ref" in props || "data-footnote-backref" in props
-          ? ""
-          : undefined
-      }
-      href={target}
-      target={target.startsWith("#") ? undefined : "_blank"}
-      rel="noreferrer noopener"
-      referrerPolicy="no-referrer"
-    >
-      {children}
-    </a>
-  ) : (
+  if (target) {
+    return (
+      <a
+        data-field-chrome={
+          "data-footnote-ref" in props || "data-footnote-backref" in props
+            ? ""
+            : undefined
+        }
+        href={target}
+        target={target.startsWith("#") ? undefined : "_blank"}
+        rel="noreferrer noopener"
+        referrerPolicy="no-referrer"
+      >
+        {children}
+      </a>
+    );
+  }
+  if (projectLinks && href && previewLink) {
+    const parsed = parseProjectRelativeFileHref(href);
+    const resolved =
+      parsed && resolvePreviewTarget(parsed.path, previewLink.baseCwd, turnCwd);
+    if (parsed && resolved) {
+      const displayTarget =
+        parsed.line !== undefined
+          ? `${parsed.path}:${parsed.line}`
+          : parsed.path;
+      return (
+        <button
+          type="button"
+          className="md-file-link"
+          title={`${displayTarget} · ${t("Open current file on disk (not a historical snapshot)")}`}
+          onClick={() => previewLink.open(parsed.path, turnCwd, parsed.line)}
+        >
+          {children}
+        </button>
+      );
+    }
+  }
+  return (
     <span>
       {children}
       <span data-field-chrome=""> [link unavailable]</span>
@@ -188,8 +232,9 @@ function PlainCodeBlock({
           (children.props as { className?: string }).className ?? "",
         ).match(/(?:^|\s)language-([^\s]+)/)?.[1]
       : undefined;
-  const { locale } = useT();
+  const { t, locale } = useT();
   const [expanded, setExpanded] = useState(true);
+  const [wrap, setWrap] = useState(false);
   let offset = 0;
   const lines = splitCodeLines(inner).map((nodes) => {
     const key = `code-offset:${offset}`;
@@ -198,6 +243,9 @@ function PlainCodeBlock({
   });
   const multi = lines.length > 1;
   const numWidth = multi ? `${String(lines.length).length + 1}ch` : undefined;
+  const preClassName = [props.className, wrap ? "is-wrapped" : ""]
+    .filter(Boolean)
+    .join(" ");
   return (
     <div className="codeblock">
       <div data-field-chrome="" className="code-caption">
@@ -210,9 +258,18 @@ function PlainCodeBlock({
           {language || (locale === "zh" ? "代码" : "Code")}
         </button>
         <CopyButton text={codeText(children)} className="output-copy" />
+        <button
+          type="button"
+          className="ghost code-caption-btn"
+          aria-pressed={wrap}
+          onClick={() => setWrap((v) => !v)}
+        >
+          {t(wrap ? "No wrap" : "Wrap")}
+        </button>
       </div>
       <pre
         {...props}
+        className={preClassName || undefined}
         hidden={!expanded}
         ref={
           expanded

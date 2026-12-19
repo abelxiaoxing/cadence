@@ -1032,3 +1032,35 @@ it("ordinary chat mode does not emit unchanged states on every 1s timer tick", a
   await vi.advanceTimersByTimeAsync(10_000);
   expect(s.states.length).toBe(settledCount);
 });
+
+it("probes workbench WS with bounded slow retries after a transient initial close instead of giving up permanently", async () => {
+  const s = await setup();
+  let attempts = 0;
+  let onMessage: ((msg: unknown) => void) | undefined;
+  let onStatus: ((status: "stale" | "closed") => void) | undefined;
+  s.transport.openWorkbenchStream = vi.fn((msg, status) => {
+    attempts++;
+    onMessage = msg;
+    onStatus = status;
+    return { watch: vi.fn(), close: vi.fn() };
+  });
+  vi.useFakeTimers();
+  s.select(null);
+  const stopListen = s.observer.onWorkbenchEvent(() => {});
+  try {
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    // Transient disconnect before first pong schedules slow retry (5s).
+    onStatus?.("closed");
+    expect(s.state()?.streamConnected).toBe(false);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(attempts).toBe(2);
+    // Recovering on retry restores streamConnected.
+    onMessage?.({ kind: "pong", epoch: s.f.epoch, watch: true });
+    expect(s.state()?.streamConnected).toBe(true);
+    expect(s.state()?.sessionWatchActive).toBe(true);
+  } finally {
+    stopListen();
+  }
+});

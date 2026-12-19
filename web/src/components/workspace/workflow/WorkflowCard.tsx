@@ -1,6 +1,13 @@
 /** Standalone full workflow detail card, step paging, attempt summary, and
  * step heading components. */
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { modelLabel } from "../../../../../src/service/contracts/models.ts";
 import {
   hasReviewHistory,
@@ -10,6 +17,7 @@ import {
   workflowDiagnostics,
 } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
+import type { WorkbenchStreamClient } from "../../../client/observer";
 import { useWorkbench } from "../../../client/use-workbench";
 import type { RunReader } from "../../../client/workflow-observation";
 import { useT } from "../../../i18n/locale";
@@ -38,6 +46,7 @@ type WorkflowCardProps = {
   viewer?: ViewerTicket;
   reader?: RunReader;
   client: ServiceClient;
+  workbenchStream?: WorkbenchStreamClient;
   canCancelWorkflow?: CanCancelWorkflow;
   id: string;
   onChanged?(): void;
@@ -64,12 +73,14 @@ function WorkflowCardView({
   client,
   reader = client,
   viewer,
+  workbenchStream,
   id,
   onChanged,
   onOpenAgent,
   canCancelWorkflow,
 }: WorkflowCardProps) {
   const { t, tx } = useT();
+  const streamConnected = !!workbenchStream?.connected;
 
   const [before, setBefore] = useState<number | undefined>();
   // Archived steps are immutable, but their run's status and Stop affordance
@@ -138,15 +149,32 @@ function WorkflowCardView({
   const [environment, showEnvironment] = useState(false);
   const [tasks, showTasks] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
+  const detailLive = Boolean(
+    run &&
+      workflowLive(run) &&
+      detail &&
+      run.steps.some((s) => s.id === detail && s.status === "running"),
+  );
   const result = useWorkbench(
     reader,
     run && detail ? { kind: "workflow-detail", id, stepId: detail } : null,
-    run &&
-      workflowLive(run) &&
-      run.steps.some((s) => s.id === detail && s.status === "running")
-      ? 1000
-      : 0,
+    detailLive ? (streamConnected ? 30000 : 1000) : 0,
   );
+  const resultNudge = result.nudge;
+  useEffect(() => {
+    if (!workbenchStream || !detail) return;
+    return workbenchStream.onEvent((event) => {
+      if (event.kind !== "workbench-dirty") return;
+      const matchesRun = !event.runId || event.runId === id;
+      const matchesStep = !event.stepId || event.stepId === detail;
+      if (!matchesRun || !matchesStep) return;
+      if (
+        event.topics.includes("workflow-transcript") ||
+        event.topics.includes("workflow-active")
+      )
+        resultNudge();
+    });
+  }, [workbenchStream, id, detail, resultNudge]);
   const active = run && workflowLive(run);
   const { busy, error, stop } = useWorkflowStop(
     client,

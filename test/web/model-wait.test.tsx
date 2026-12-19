@@ -156,6 +156,7 @@ vi.mock("../../web/src/client/use-model-catalog", () => ({
 }));
 vi.mock("../../web/src/transcript/use-lazy-window", () => ({
   useLazyWindow: () => ({ hidden: new Set() }),
+  useActiveScrollRelease: () => {},
 }));
 vi.mock("../../web/src/client/use-workflow-runs", () => ({
   useWorkflowRuns: () => ({ runs: new Map(), unreadable: new Set() }),

@@ -29,6 +29,8 @@ export function FilePreviewLayer({
   preview: {
     file?: UserFileReadResult;
     openerSource?: "tree" | "chat";
+    targetLine?: number | null;
+    targetLineTicket?: number;
     loading: boolean;
     error: string | null;
     diskChanged?: boolean;
@@ -87,6 +89,8 @@ export function FilePreviewLayer({
       <FilePreview
         path={path}
         cwd={cwd}
+        targetLine={preview.targetLine}
+        targetLineTicket={preview.targetLineTicket}
         loading={preview.loading}
         error={preview.error}
         file={preview.file}

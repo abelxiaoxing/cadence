@@ -8,8 +8,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts";
 import { draftKey as selectDraftKey } from "../../client/conversation-send";
-import { cadenceInput } from "../../client/use-workbench";
-import { cadenceExit } from "../../client/workflow-entry";
 import { useT } from "../../i18n/locale";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
@@ -49,6 +47,12 @@ import {
 } from "./chat/use-chat-send";
 import { useChatTools } from "./chat/use-chat-tools";
 import { useChatWorkflow } from "./chat/use-chat-workflow";
+import {
+  deriveWorkspaceEntryAttribute,
+  deriveWorkspaceModeAndSend,
+  nextSyncedContextRange,
+  resolveModeToggleOutcome,
+} from "./chat/workspace-capabilities";
 
 export type { ChatSummary };
 export {
@@ -234,58 +238,37 @@ export function ChatWorkspace({
   const received =
     sendState.received || echo?.commandId || unsent[0]?.commandId || "";
 
-  const effectivePendingMode =
-    cadenceKnown &&
-    ((cadence && draftState.pendingMode === "enter") ||
-      (!cadence && draftState.pendingMode === "exit"))
-      ? null
-      : draftState.pendingMode;
-  const slashCadence = cadenceInput(shownDraft, "chat").mode === "cadence";
-  const phraseExit = cadence && cadenceExit(shownDraft);
-  const nextCadence = slashCadence
-    ? true
-    : phraseExit
-      ? false
-      : cadence
-        ? effectivePendingMode !== "exit"
-        : effectivePendingMode === "enter";
-
-  const canResume =
-    enabled &&
-    !(activitySelected && !conversation.summary) &&
-    contextKnown &&
-    observed &&
-    !conversation.error &&
-    modeObserved &&
-    !(cadence && (workflow.error || state?.notice)) &&
-    !sendState.busy &&
-    !sendState.pending;
-  const canSend = canResume && !sendState.awaitingModel;
-
-  // A failed read must not strand a half-started owner behind an unreadable
-  // conversation. Explicit Send may prepare it, but cannot infer or rebase the
-  // missing head: the user reviews the restored context and sends again.
-  const canPrepareOnly =
-    !!prepareForSend &&
-    enabled &&
-    (!!conversation.error || !!contextRead.error) &&
-    conversation.error !== "retired-conversation" &&
-    contextRead.error !== "retired-conversation" &&
-    !state?.notice &&
-    !running &&
-    !sendState.busy &&
-    !sendState.pending &&
-    !sendState.awaitingModel;
-
-  const canExit =
-    (actionsReady || !!prepareForSend) &&
-    contextKnown &&
-    observed &&
-    cadenceKnown &&
-    !conversation.error &&
-    !sendState.busy &&
-    !sendState.pending &&
-    !running;
+  const {
+    effectivePendingMode,
+    slashCadence,
+    phraseExit,
+    nextCadence,
+    canResume,
+    canSend,
+    canPrepareOnly,
+    canExit,
+  } = deriveWorkspaceModeAndSend({
+    shownDraft,
+    cadence,
+    cadenceKnown,
+    pendingMode: draftState.pendingMode,
+    enabled,
+    actionsReady,
+    hasPrepareForSend: !!prepareForSend,
+    activitySelected,
+    summary: conversation.summary,
+    contextKnown,
+    observed,
+    conversationError: conversation.error,
+    contextError: contextRead.error,
+    modeObserved,
+    workflowError: workflow.error,
+    stateNotice: state?.notice,
+    running: !!running,
+    busy: sendState.busy,
+    pending: sendState.pending,
+    awaitingModel: sendState.awaitingModel,
+  });
 
   const wf = useChatWorkflow({
     client,
@@ -587,31 +570,26 @@ export function ChatWorkspace({
   // Handlers capture this exact render's viewer, state, proposal, and liveRun
   // directly (never redirected through a mutable ref to a later render).
   const handleToggleMode = () => {
-    if (running) {
-      if (cadenceKnown && effectivePendingMode !== null)
-        draftState.setPendingMode(null);
-      return;
-    }
-    if (slashCadence) {
+    const outcome = resolveModeToggleOutcome({
+      running: !!running,
+      cadenceKnown,
+      effectivePendingMode,
+      slashCadence,
+      phraseExit,
+      cadence,
+    });
+    if (outcome.kind === "clear") {
       draftState.setPendingMode(null);
-      sendState.refuse(
-        t("Remove the /cadence prefix to send as an ordinary message."),
-      );
       return;
     }
-    if (phraseExit) {
+    if (outcome.kind === "noop") return;
+    if (outcome.kind === "refuse") {
       draftState.setPendingMode(null);
-      sendState.refuse(t("Edit the exit command to stay in Cadence mode."));
-      return;
-    }
-    if (cadence) {
-      draftState.setPendingMode((current) =>
-        current === "exit" ? null : "exit",
-      );
+      sendState.refuse(t(outcome.message));
       return;
     }
     draftState.setPendingMode((current) =>
-      current === "enter" ? null : "enter",
+      current === outcome.target ? null : outcome.target,
     );
   };
 
@@ -625,27 +603,14 @@ export function ChatWorkspace({
       version.conversation?.id === id &&
       version.configRev >= 1
     ) {
-      const targetRev = version.configRev - 1;
-      readers.setSyncedContext((prev) => {
-        const base =
-          prev && prev.epoch === version.epoch
-            ? prev
-            : {
-                epoch: version.epoch,
-                from: readers.observedContextRev,
-                min:
-                  typeof readers.observedContextRev === "number"
-                    ? readers.observedContextRev
-                    : targetRev,
-                max: targetRev,
-              };
-        return {
-          epoch: version.epoch,
-          from: base.from,
-          min: Math.min(base.min, targetRev),
-          max: Math.max(base.max, targetRev),
-        };
-      });
+      readers.setSyncedContext((prev) =>
+        nextSyncedContextRange(
+          prev,
+          version.epoch,
+          readers.observedContextRev,
+          version.configRev,
+        ),
+      );
     }
     contextRead.refresh();
     onModelChanged();
@@ -814,18 +779,61 @@ export function ChatWorkspace({
     scrollState.textarea.current?.focus();
   };
 
+  const dragDepthRef = useRef(0);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const clearFileDrag = () => {
+    dragDepthRef.current = 0;
+    setFileDragOver(false);
+  };
+  useEffect(() => {
+    if (composerProps.imagesLocked && fileDragOver) {
+      dragDepthRef.current = 0;
+      setFileDragOver(false);
+    }
+  }, [composerProps.imagesLocked, fileDragOver]);
+
   return (
     <section
-      className="chat-workspace"
-      data-entry={
-        presence.centerEntry
-          ? "new"
-          : received
-            ? "received"
-            : presence.hasRecord
-              ? "history"
-              : "unobserved"
-      }
+      className={`chat-workspace${fileDragOver ? " is-file-dragover" : ""}`}
+      onDragEnter={(event) => {
+        if (
+          composerProps.imagesLocked ||
+          !event.dataTransfer.types.includes("Files")
+        )
+          return;
+        dragDepthRef.current++;
+        setFileDragOver(true);
+      }}
+      onDragOver={(event) => {
+        if (
+          composerProps.imagesLocked ||
+          !event.dataTransfer.types.includes("Files")
+        )
+          return;
+        event.preventDefault();
+      }}
+      onDragLeave={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setFileDragOver(false);
+      }}
+      onDragEnd={clearFileDrag}
+      onDropCapture={clearFileDrag}
+      onDrop={(event) => {
+        clearFileDrag();
+        if (
+          composerProps.imagesLocked ||
+          !event.dataTransfer.types.includes("Files")
+        )
+          return;
+        event.preventDefault();
+        editing.addImages(Array.from(event.dataTransfer.files));
+      }}
+      data-entry={deriveWorkspaceEntryAttribute({
+        centerEntry: presence.centerEntry,
+        received,
+        hasRecord: presence.hasRecord,
+      })}
       hidden={hidden}
       aria-label={
         !cadenceKnown
@@ -835,6 +843,11 @@ export function ChatWorkspace({
             : t("Ordinary conversation")
       }
     >
+      {fileDragOver && (
+        <div className="chat-drop-overlay" aria-hidden="true">
+          <span>{t("Drop images to attach")}</span>
+        </div>
+      )}
       {!hidden && <OrdinarySendFeedback key={id} receipt={receiptId} />}
       {showHeader && (
         <ChatHeader

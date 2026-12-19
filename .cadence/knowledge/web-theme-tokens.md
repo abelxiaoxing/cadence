@@ -50,7 +50,7 @@ Anchors: `test/web/workspace-style-checks.ts#declaration`, `test/web/theme.test.
 `.file-preview-layer` (`--z-file-preview`: 18) covers the question rail (`--z-question-rail`: 15) and jump status (`--z-jump-status`: 16) of the chat it replaces, while the drawer scrim (`--z-drawer-scrim`: 19) and inspector drawer (`--z-drawer`: 20) stay over it so a narrow window's file tree remains clickable.
 Global layer tokens (`--z-*`) live in `optical-tokens.css` and are asserted per stacking context via `ruleValue` in `workspace-layout.test.tsx`; local intra-component stacking indices (`-1`, `1..6`) stay literal.
 
-Anchors: `web/src/optical-tokens.css#--z-file-preview`, `web/src/styles/files.css#.file-preview-layer`, `web/src/styles/transcript.css#.qn-rail`, `web/src/styles/transcript.css#.chat-jump-status`, `test/web/workspace-layout.test.tsx#global z-index tokens preserve monotone stacking order within each stacking context`
+Anchors: `web/src/optical-tokens.css#--z-file-preview`, `web/src/styles/files.css#.file-preview-layer`, `web/src/styles/transcript-rail.css#.qn-rail`, `web/src/styles/transcript.css#.chat-jump-status`, `test/web/workspace-layout.test.tsx#global z-index tokens preserve monotone stacking order within each stacking context`
 
 ### Inline decisions and scrolling records
 

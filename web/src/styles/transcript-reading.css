@@ -1,0 +1,411 @@
+/* Retained transcript, toolcall cards, field reader, Markdown, and codeblock chrome. */
+/* ---- Transcript (pi .messages / .msg / .msg-meta / .msg-body) ---- */
+.transcript {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.transcript > .empty-note {
+  padding: 16px var(--chat-inset);
+}
+.messages-wrap {
+  container-type: inline-size;
+  container-name: msgs;
+
+  margin-bottom: calc(-1 * var(--composer-strip));
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.messages {
+  padding-inline: max(0px, calc(var(--chat-inset) - var(--msgs-gutter, 0px)));
+
+  scrollbar-gutter: stable both-edges;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-block: 16px 64px;
+  overflow-anchor: auto;
+}
+.msg {
+  margin: 0;
+
+  scroll-margin-top: 84px;
+
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
+  display: block;
+  padding: 6px 0 14px;
+}
+.msg-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 4px;
+  min-width: 0;
+}
+.msg-role {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--text-dim);
+}
+.msg-tool-result .msg-role {
+  color: var(--skill-blue);
+}
+.msg-state {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.msg-time {
+  margin-left: auto;
+  align-self: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.msg-body {
+  min-width: 0;
+}
+.msg-user .msg-body {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--bubble-face);
+}
+.msg-tool-result .msg-body {
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--card-bg, var(--bg-elev));
+}
+.msg-ident {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+.msg-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.msg-text {
+  position: relative;
+  color: var(--text-body);
+
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  margin-top: 8px;
+}
+.msg-inspect {
+  flex: none;
+  min-height: 24px;
+  padding: 1px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+.msg-inspect:hover:not(:disabled),
+.msg-inspect[aria-expanded="true"] {
+  border-color: transparent;
+  background: var(--bg-elev2);
+  color: var(--text);
+}
+.msg-inspect > svg {
+  width: 13px;
+  height: 13px;
+}
+.scroll-bottom {
+  white-space: nowrap;
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 0;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elev2);
+  color: var(--text-dim);
+  font-size: 12px;
+  box-shadow: 0 6px 20px var(--shadow-2);
+}
+.scroll-bottom:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--bg-elev2);
+  color: var(--text);
+}
+.tools-body > * {
+  margin-inline: var(--chat-inset);
+}
+
+/* ---- Tool calls (pi .toolcall card; head is a real button) ---- */
+.tools-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.tools-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 0 32px;
+}
+.chead-main {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+}
+.chead-main:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+}
+.chead-main:where(:hover) .chead-toggle {
+  color: var(--text);
+  background: var(--bg-elev2);
+}
+.chead-title.toolcall-name {
+  flex: 0 1 auto;
+  min-width: 5ch;
+  max-width: none;
+}
+.toolcall.err {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+.toolcall .chead {
+  flex-wrap: wrap;
+}
+.toolcall-badge {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+  color: var(--workspace-meta-fg);
+  white-space: nowrap;
+}
+.toolcall-badge.ok {
+  border-color: color-mix(in srgb, var(--green) 40%, transparent);
+  background: var(--green-soft);
+  color: var(--green);
+}
+.toolcall-badge.err {
+  border-color: color-mix(in srgb, var(--red) 40%, transparent);
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+.toolcall-badge.pending {
+  border-color: color-mix(in srgb, var(--amber) 40%, transparent);
+  color: var(--amber-text);
+}
+.toolcall .toolcall-path {
+  flex: 1 1 0;
+  max-width: none;
+  margin: 0;
+  padding-left: 4px;
+}
+.toolcall-body > p {
+  margin: 8px 0 4px;
+}
+.toolcall-body > p,
+.thinking-body > :is(.inspector-note, .banner-notice) {
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+}
+.toolcall-body > p:not(.banner-notice),
+.thinking-body > .inspector-note {
+  color: var(--workspace-meta-fg);
+}
+.toolcall-output-label {
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  margin-bottom: 4px;
+  font-size: var(--workspace-meta-size);
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--workspace-meta-fg);
+}
+
+/* ---- Retained field / content reader ---- */
+.detail-pane {
+  min-width: 0;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--card-bg, var(--bg-elev));
+}
+.msg-user .detail-pane {
+  background: transparent;
+  border: 0;
+}
+.detail-identity {
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+.detail-identity code {
+  color: var(--text-dim);
+}
+.detail-text {
+  max-height: 60dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: 10px 12px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.toolbar > button {
+  min-height: 26px;
+  padding: 1px 9px;
+  font-size: 12px;
+}
+/* In-field find (pi .search-bar pill, kept in flow beside the retained field). */
+.search-bar.toolbar {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 4px 6px;
+  padding: 3px 6px 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev2);
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+.search-bar.toolbar > label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+.search-bar input {
+  width: 180px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+}
+.search-bar.toolbar > button {
+  min-height: 24px;
+  border-color: transparent;
+  background: transparent;
+}
+.md {
+  min-width: 0;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.md :is(h1, h2, h3, h4, h5, h6, strong) {
+  color: var(--text-primary);
+}
+/* Fenced code can sit inside numbered rows under pre, not just directly in pre. */
+:where(.msg-text, .md, .fp-markdown) code:not(:where(pre code)) {
+  padding: 0.08em 0.34em;
+  border-radius: 0.35em;
+  background: var(--inline-code-bg);
+  color: var(--code-text);
+  font-family: var(--mono);
+  font-size: 0.92em;
+  box-decoration-break: clone;
+}
+.md table {
+  display: block;
+  overflow: auto;
+}
+.md pre {
+  white-space: pre;
+}
+.md img {
+  display: none;
+}
+.codeblock {
+  margin: 10px 0;
+  position: relative;
+}
+.code-line {
+  align-items: flex-start;
+  min-width: 0;
+  padding: 0 14px;
+  display: flex;
+}
+.code-num {
+  /* Its inline width counts digits: padding must not eat into it. */
+  box-sizing: content-box;
+  user-select: none;
+  color: var(--text-faint);
+  padding-inline: 6px;
+}
+.code-line-body {
+  flex: 1;
+}
+.rtr-list {
+  min-height: 100px;
+}
+.retained-conversations .page-controls {
+  padding: 4px 6px;
+}
+.message-field .field-details {
+  margin: 0 0 8px;
+  font-size: 10.5px;
+}
+.message-field .field-details > summary {
+  color: var(--text-faint);
+}
+.message-field .coverage-details {
+  margin-bottom: 8px;
+}
+.message-field [data-retained-field] {
+  font-size: 14px;
+}
+.message-field [data-retained-field] > :first-child {
+  margin-top: 0;
+}
+.message-inspection {
+  margin-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 8px;
+}
+.msg-inspect {
+  margin-left: auto;
+}
+.msg .detail-pane.message-field {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}

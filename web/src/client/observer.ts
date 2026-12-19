@@ -15,6 +15,8 @@ import { refusedAccess } from "./observation-read";
 import { reloadIfBuildChanged } from "./project-route";
 import { onPageVisible, pageHidden } from "./visibility";
 
+const WB_INITIAL_PROBE_DELAYS_MS = [5_000, 15_000, 30_000] as const;
+
 export type WorkbenchPushEvent = ConversationLiveFrame | WorkbenchDirtyFrame;
 
 export interface WorkbenchStreamClient {
@@ -182,7 +184,8 @@ export class WorkspaceObserver {
     let wbRetry: ReturnType<typeof setTimeout> | undefined;
     let wbBackoff = 2000;
     let wbEverConfirmed = false;
-    let wbUnsupported = false;
+    let wbInitialProbesFailed = 0;
+    let wbProbePaused = false;
     let timer: ReturnType<typeof setInterval> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let abort = new AbortController();
@@ -273,7 +276,7 @@ export class WorkspaceObserver {
         scope ||
         !state.attached ||
         wbStream ||
-        wbUnsupported ||
+        wbProbePaused ||
         !this.wantsWorkbenchStream() ||
         !this.api.transport.openWorkbenchStream
       )
@@ -302,6 +305,8 @@ export class WorkspaceObserver {
             }
             sawPong = true;
             wbEverConfirmed = true;
+            wbInitialProbesFailed = 0;
+            wbProbePaused = false;
             wbBackoff = 2000;
             state.streamConnected = true;
             state.sessionWatchActive = !!message.watch;
@@ -340,10 +345,25 @@ export class WorkspaceObserver {
             state.sessionWatchActive = false;
             emit();
             // If the owner closed before confirming a single pong on this
-            // attachment (e.g. older owner or non-workbench server), stop
-            // retrying sockets for this attachment and keep HTTP polling.
+            // attachment (e.g. transient restart/proxy blip or older owner),
+            // probe a bounded number of times with slow backoff, then rest
+            // until the tab becomes visible again or explicit refresh runs.
             if (!sawPong && !wbEverConfirmed) {
-              wbUnsupported = true;
+              const delay = WB_INITIAL_PROBE_DELAYS_MS[wbInitialProbesFailed];
+              wbInitialProbesFailed++;
+              if (
+                delay !== undefined &&
+                current() &&
+                !blocked &&
+                !scope &&
+                state.attached &&
+                this.wantsWorkbenchStream()
+              ) {
+                clearTimeout(wbRetry);
+                wbRetry = setTimeout(connectWorkbenchStream, delay);
+              } else {
+                wbProbePaused = true;
+              }
               return;
             }
             if (
@@ -374,7 +394,8 @@ export class WorkspaceObserver {
       stopSocket = undefined;
       stopWorkbenchStream();
       wbEverConfirmed = false;
-      wbUnsupported = false;
+      wbInitialProbesFailed = 0;
+      wbProbePaused = false;
       state = {
         ...state,
         attached: false,
@@ -736,10 +757,22 @@ export class WorkspaceObserver {
       state.actions = false;
       emit();
       if (!state.attached) reconnect();
-      else void poll();
+      else {
+        if (wbProbePaused) {
+          wbProbePaused = false;
+          wbInitialProbesFailed = WB_INITIAL_PROBE_DELAYS_MS.length;
+          connectWorkbenchStream();
+        }
+        void poll();
+      }
     };
     stopVisible = onPageVisible(() => {
       if (!current() || blocked) return;
+      if (wbProbePaused && state.attached) {
+        wbProbePaused = false;
+        wbInitialProbesFailed = WB_INITIAL_PROBE_DELAYS_MS.length;
+        connectWorkbenchStream();
+      }
       if (
         Date.now() - lastPoll >= (failed ? 2000 : 30000) ||
         (scope && tracker.needsPoll(Date.now()))

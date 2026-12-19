@@ -216,8 +216,10 @@ export function useComposerMenus({
     setSlashPicked(0);
     if (!slashKey) setSlashDismissed(-1);
   }, [slashKey]);
+  const slashListId = `${listId}-slash`;
   const slashAt = Math.min(slashPicked, slashCommands.length - 1);
   const slashRow = slashCommands[slashAt];
+  const slashRowId = slashRow ? `${slashListId}-${slashAt}` : undefined;
   const acceptSlash = (item: ComposerSlashCommand) => {
     if (!slashToken) return;
     const rest = value.slice(caret);
@@ -262,10 +264,12 @@ export function useComposerMenus({
     },
     slash: {
       token: slashToken,
+      listId: slashListId,
       open: slashOpen,
       commands: slashCommands,
       at: slashAt,
       row: slashRow,
+      rowId: slashRowId,
       setPicked: setSlashPicked,
       dismiss: () => {
         if (slashToken) setSlashDismissed(slashToken.start);

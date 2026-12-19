@@ -666,3 +666,127 @@ it("useChatTools ignores searchRequest and exportRequest while on centerEntry or
     await act(async () => root.unmount());
   }
 });
+
+it("keeps Search older conversations keyboard-reachable as a palette option and opens the shortcuts cheat sheet", async () => {
+  const client = {
+    workbenchRead: vi.fn(async () => ({
+      kind: "ok" as const,
+      value: {
+        kind: "conversation-search" as const,
+        hits: [
+          {
+            conversationId: "c1",
+            title: "Older hit",
+            updatedAt: 10,
+            leaf: null,
+            turnId: "t1",
+            ordinal: 0,
+            role: "assistant" as const,
+            snippet: "matched needle",
+            matchStart: 8,
+            matchEnd: 14,
+          },
+        ],
+        scanned: 1,
+        truncated: true,
+        next: { id: "c1", updatedAt: 10 },
+      },
+    })),
+  };
+  const onClose = vi.fn();
+  const actions: PaletteAction[] = [
+    { id: "shortcuts", label: "Keyboard shortcuts", showShortcuts: true },
+  ];
+  let tree!: ReactNode;
+  function Harness({ tab }: { tab: PaletteTab }) {
+    tree = CommandPalette({
+      initialTab: tab,
+      client,
+      actions,
+      onSelectConversation: vi.fn(),
+      onSelectMessageHit: vi.fn(),
+      onClose,
+    });
+    return null;
+  }
+
+  vi.useFakeTimers();
+  const root = headlessRoot();
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness tab="messages" />
+        </LocaleProvider>,
+      ),
+    );
+    const input = elementsWhere(tree, (el) => el.type === "input")[0];
+    expect(input).toBeDefined();
+    await act(async () => {
+      const onChange = input?.props.onChange as (event: {
+        target: { value: string };
+      }) => void;
+      onChange({ target: { value: "needle" } });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    const options = elementsWhere(tree, (el) => el.props.role === "option");
+    expect(options).toHaveLength(2);
+    expect(
+      elementsWhere(
+        options[1],
+        (el) => el.props.className === "cmd-palette-title",
+      )[0]?.props.children,
+    ).toBe("Search older conversations");
+
+    // Shortcuts cheat sheet opens inline without closing the palette, and Escape returns to the list.
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness key="shortcuts" tab="all" />
+        </LocaleProvider>,
+      ),
+    );
+    const shortcutOpt = elementsWhere(
+      tree,
+      (el) => el.props.role === "option",
+    )[0];
+    expect(shortcutOpt).toBeDefined();
+    await act(async () => {
+      const onClick = shortcutOpt?.props.onClick as () => void;
+      onClick();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      elementsWhere(
+        tree,
+        (el) => el.props.className === "cmd-palette-shortcuts",
+      ),
+    ).toHaveLength(1);
+    const dialog = elementsWhere(tree, (el) => el.props.role === "dialog")[0];
+    expect(dialog).toBeDefined();
+    await act(async () => {
+      const onKeyDown = dialog?.props.onKeyDown as (event: {
+        key: string;
+        preventDefault(): void;
+        stopPropagation(): void;
+      }) => void;
+      onKeyDown({
+        key: "Escape",
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      elementsWhere(
+        tree,
+        (el) => el.props.className === "cmd-palette-shortcuts",
+      ),
+    ).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});

@@ -5,6 +5,9 @@
  * reads with 30s fallback while connected and seamless fallback on disconnect. */
 import { useEffect, useRef } from "react";
 import { LIMITS } from "../../../src/worker-public.ts";
+import { onPageVisible } from "./visibility";
+
+const INITIAL_PROBE_DELAYS_MS = [5_000, 15_000, 30_000] as const;
 
 export type GatewayTopic = "activity" | "project";
 
@@ -144,7 +147,9 @@ export function useGatewayStream(
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let backoff = 2000;
     let everConfirmed = false;
+    let initialProbesFailed = 0;
     let unsupported = false;
+    let probePaused = false;
     let lastReply = 0;
 
     const sendWatch = (projectId: string | null) => {
@@ -222,6 +227,8 @@ export function useGatewayStream(
         if (message.kind === "pong") {
           sawPong = true;
           everConfirmed = true;
+          initialProbesFailed = 0;
+          probePaused = false;
           backoff = 2000;
           publishConnected(true);
           return;
@@ -240,8 +247,17 @@ export function useGatewayStream(
         if (disposed) return;
         publishConnected(false);
         if (!sawPong && !everConfirmed) {
-          // Older gateway or capacity refusal: stop retrying sockets and keep HTTP polling.
-          unsupported = true;
+          // Transient outage / restart / proxy 502 on initial handshake: probe
+          // a bounded number of times with slow backoff, then rest until the
+          // tab becomes visible again so older gateways are never hammered.
+          const delay = INITIAL_PROBE_DELAYS_MS[initialProbesFailed];
+          initialProbesFailed++;
+          if (delay !== undefined) {
+            clearTimeout(retryTimer);
+            retryTimer = setTimeout(connect, delay);
+          } else {
+            probePaused = true;
+          }
           return;
         }
         scheduleReconnect();
@@ -266,9 +282,17 @@ export function useGatewayStream(
       retryTimer = setTimeout(connect, delay);
     };
 
+    const stopVisible = onPageVisible(() => {
+      if (disposed || unsupported || socket || !probePaused) return;
+      probePaused = false;
+      initialProbesFailed = INITIAL_PROBE_DELAYS_MS.length;
+      connect();
+    });
+
     connect();
     return () => {
       disposed = true;
+      stopVisible();
       sendWatchRef.current = () => {};
       clearTimeout(retryTimer);
       stopSocket();

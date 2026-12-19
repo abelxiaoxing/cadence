@@ -1,0 +1,582 @@
+/* Question rail, legacy history dialogs, export, and diff foundations. */
+/* The question rail (pi .qn-rail / .qn-bar / .qn-list, b627452c): one bar per
+ * user message at the transcript's edge. Cadence: it opens on focus as well as
+ * hover, the active bar is longer as well as tinted, and no per-message tag. */
+.qn-rail {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  right: 14px;
+  width: 24px;
+  z-index: var(--z-question-rail);
+  border-radius: 12px;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 0;
+  gap: var(--rail-gap, 27px);
+}
+
+.qn-rail::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 216px;
+  pointer-events: none;
+}
+
+.qn-rail:hover::before,
+.qn-rail:focus-within::before {
+  pointer-events: auto;
+}
+
+.qn-bar {
+  position: relative;
+  flex-shrink: 0;
+  width: 10px;
+  height: 3px;
+  min-height: 0;
+  border: none;
+  border-radius: 2px;
+  background: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background 0.12s,
+    width 0.12s;
+}
+
+/* A larger target than the 3px bar itself. */
+.qn-bar::after {
+  content: "";
+  position: absolute;
+  inset: -3px -5px;
+}
+
+.qn-bar:hover,
+.qn-bar:focus-visible {
+  background: var(--text-primary);
+}
+
+.qn-bar.active {
+  width: 16px;
+  background: var(--accent);
+}
+
+.qn-bar[aria-busy="true"] {
+  background: var(--amber);
+}
+
+.qn-bar-text {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 210px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-dim);
+  background: var(--bg-elev2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 9px;
+  pointer-events: auto;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    visibility 0s;
+}
+
+.qn-rail:hover .qn-bar-text,
+.qn-rail:focus-within .qn-bar-text {
+  visibility: visible;
+  opacity: 1;
+}
+
+.qn-bar:hover .qn-bar-text,
+.qn-bar:focus-visible .qn-bar-text {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.qn-bar.active .qn-bar-text {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.qn-rail.many .qn-bar-text {
+  display: none;
+}
+
+.qn-list {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 0;
+  bottom: 0;
+  width: 230px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--bg-elev2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 30px var(--shadow-2);
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    visibility 0s;
+}
+
+.qn-rail.many:hover .qn-list,
+.qn-rail.many:focus-within .qn-list {
+  pointer-events: auto;
+  visibility: visible;
+  opacity: 1;
+}
+
+.qn-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+
+.qn-list-item:hover,
+.qn-list-item:focus-visible {
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.qn-list-item.active {
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.qn-list-idx {
+  flex-shrink: 0;
+  min-width: 17px;
+  height: 17px;
+  line-height: 17px;
+  text-align: center;
+  border-radius: 5px;
+  background: var(--bg-elev3);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--mono);
+}
+
+.qn-list-item.active .qn-list-idx {
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+
+.qn-list-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes qn-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+
+  100% {
+    background-color: transparent;
+  }
+}
+
+.msg-flash {
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .msg-flash {
+    animation: qn-flash 1.6s ease-out;
+  }
+}
+
+.chead-copy > svg,
+.msg-text-copy > svg,
+.copy-btn > svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.chead-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  font-size: 14px;
+}
+
+.chead-icon > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.chead-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-text.single {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.msg-text.single .msg-text-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.msg-text.single .msg-text-copy {
+  position: static;
+  transform: none;
+}
+
+.toolcall-body {
+  border-top: 1px solid var(--border-soft);
+  padding: var(--card-body-pad, 4px 14px 12px);
+}
+
+.toolcall-path {
+  flex: 0 12 auto;
+  min-width: 0;
+  max-width: min(58ch, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolcall-timeout {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.toolcall-cmd {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(60ch, 40vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.toolcall-agent {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(30ch, 24vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.toolcall-open {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toolcall-open:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.toolcall-query {
+  font-size: 11px;
+  color: var(--text-dim);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolcall-output {
+  margin-top: 8px;
+}
+
+.toolcall-output pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--code-bg);
+  border: 1px solid var(--code-border, var(--border-soft));
+  border-radius: 6px;
+  padding: var(--code-pad, 8px 10px);
+  white-space: pre;
+  word-break: normal;
+}
+
+.toolcall.err .toolcall-output pre {
+  color: var(--err-text);
+}
+
+.toolcall-images {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px 4px;
+}
+
+.toolcall-image {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+  line-height: 0;
+}
+
+.toolcall-image img {
+  max-width: 280px;
+  max-height: 160px;
+  border-radius: 7px;
+}
+
+.toolcall-waiting {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.msg-user + .msg-assistant .msg-body > .thinking:first-child,
+.msg-user + .msg-assistant .msg-body > .toolcall:first-child {
+  margin-top: 4px;
+}
+
+.main.main-minimal-empty .messages-wrap {
+  flex: 1 1 0%;
+  min-height: 0;
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+.main:has(.goalbar-collapsed):not(:has(.dialog-inline)) .scroll-bottom {
+  bottom: calc(32px + var(--composer-strip));
+}
+
+.main:has(.dialog-inline) .scroll-bottom {
+  display: none;
+}
+
+.dialog-option .md,
+.dialog-body .md {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dialog-option .md p,
+.dialog-body .md p {
+  margin: 0;
+}
+
+.dialog-inline .question-head,
+.dialog-inline .question-head .md {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.question-option .set-row-name .md {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.dialog-inline .md {
+  font-size: 13px;
+  line-height: 1.55;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.dialog-inline .md table,
+.dialog-inline .md pre,
+.dialog-inline .md .codeblock {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.dialog-inline .md p,
+.dialog-inline .md ul,
+.dialog-inline .md ol,
+.dialog-inline .md blockquote,
+.dialog-inline .md table,
+.dialog-inline .md .codeblock {
+  margin: 0.45em 0;
+}
+
+.dialog-inline .md > :first-child {
+  margin-top: 0;
+}
+
+.dialog-inline .md > :last-child {
+  margin-bottom: 0;
+}
+
+.dialog-inline .md ul,
+.dialog-inline .md ol {
+  padding-left: 1.5em;
+}
+
+.dialog-inline .md li {
+  margin: 0.15em 0;
+}
+
+.dialog-inline .md strong,
+.dialog-inline .md b {
+  color: var(--text);
+  font-weight: 720;
+}
+
+.dialog-inline .md a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.question-desc-tip .md {
+  font-size: 12px;
+  line-height: 1.55;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.question-desc-tip .md > :first-child {
+  margin-top: 0;
+}
+
+.question-desc-tip .md > :last-child {
+  margin-bottom: 0;
+}
+
+.question-desc-tip .md p,
+.question-desc-tip .md ul,
+.question-desc-tip .md ol,
+.question-desc-tip .md blockquote,
+.question-desc-tip .md table,
+.question-desc-tip .md .codeblock {
+  margin: 0.45em 0;
+}
+
+.question-desc-tip .md ul,
+.question-desc-tip .md ol {
+  padding-left: 1.5em;
+}
+
+.question-desc-tip .md li {
+  margin: 0.15em 0;
+}
+
+.question-desc-tip .md table,
+.question-desc-tip .md pre,
+.question-desc-tip .md .codeblock {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.messages-wrap.messages-exporting .messages {
+  padding-inline-end: max(
+    0px,
+    calc(var(--chat-inset) - var(--msgs-gutter, 0px) + min(380px, 42%))
+  );
+}
+
+.messages-exporting .msg,
+.messages-exporting .msg-collapsed {
+  position: relative;
+  padding-left: 28px;
+}
+
+.saveimg-card-md > .msg {
+  padding: 0;
+  margin: 0;
+}
+
+.saveimg-card-md > .msg + .msg {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+.tab-body.transcript-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.transcript > .page-controls,
+.tools-list > .page-controls {
+  margin: 0;
+  padding: 6px var(--chat-inset);
+}
+
+.omission {
+  color: var(--amber-text);
+}

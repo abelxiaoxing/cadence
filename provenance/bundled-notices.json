@@ -1,7 +1,7 @@
 {
   "schema": "cadence-bundled-notices/1",
   "noticeFile": "licenses/bundled-web.txt",
-  "noticeSha256": "71648ac18371fd9e165039872d175bb0e348d109f440237a343d5bf86a2077ff",
+  "noticeSha256": "662c73cebd03642260f7df16531ffa5ec614dbbd63cff76ff29f153e1a1081a7",
   "families": [
     {
       "name": "@ungap/structured-clone",
@@ -98,30 +98,6 @@
       "notices": [5]
     },
     {
-      "name": "entities",
-      "version": "6.0.1",
-      "artifactSha256": "a4de957ab0852f6c91eae59a6000ced5a25a04f0b6e1c3062fbad732a6b5479d",
-      "gitHead": "9f7ca4c7b759151add244744deb2b99932f6048c",
-      "modules": [
-        {
-          "path": "node_modules/entities/dist/esm/decode-codepoint.js",
-          "sha256": "5d8ee93923d609724c69c8c356147176af5226585d4f343c87a5eec6590ebca9",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/entities/dist/esm/decode.js",
-          "sha256": "8af227bae5682a686bf9e9a6547af8c388274f41cb857ff39592fe74fc848d25",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/entities/dist/esm/generated/decode-data-html.js",
-          "sha256": "b035b71d6969983297e39df1a06d760f2a8000a0f98444c4fe845fe1155da451",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [6]
-    },
-    {
       "name": "escape-string-regexp",
       "version": "5.0.0",
       "artifactSha256": "c8b662afe8aa2b852ecc27d766e584a502f8351fbbd890611f2509bf083d28e6",
@@ -133,7 +109,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [7]
+      "notices": [6]
     },
     {
       "name": "estree-util-is-identifier-name",
@@ -147,7 +123,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [8]
+      "notices": [7]
     },
     {
       "name": "extend",
@@ -161,7 +137,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [9]
+      "notices": [8]
     },
     {
       "name": "hast-util-from-dom",
@@ -175,7 +151,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [10]
+      "notices": [9]
     },
     {
       "name": "hast-util-from-html-isomorphic",
@@ -189,21 +165,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [11]
-    },
-    {
-      "name": "hast-util-from-parse5",
-      "version": "8.0.3",
-      "artifactSha256": "085c56c1024d3b9cfd93d23cae61a20fca479e1d2a5a4cb8f6cc678c27bc306a",
-      "gitHead": "6fd23c9a4b53a6bce106ebc842de6f1727792954",
-      "modules": [
-        {
-          "path": "node_modules/hast-util-from-parse5/lib/index.js",
-          "sha256": "aef04d0f8bcba4d5ce63cda7346e282c227f3f07c7e2de6bb0cb1b460a2a8848",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [12]
+      "notices": [10]
     },
     {
       "name": "hast-util-is-element",
@@ -217,7 +179,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [13]
+      "notices": [11]
     },
     {
       "name": "hast-util-parse-selector",
@@ -228,43 +190,10 @@
         {
           "path": "node_modules/hast-util-parse-selector/lib/index.js",
           "sha256": "76d02635547a5cbc5eb94c18c0010336b0dac306e4e39cfa48364c089f3919e4",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [14]
-    },
-    {
-      "name": "hast-util-raw",
-      "version": "9.1.0",
-      "artifactSha256": "66ceb754010844391f2506e903cfb05e5df643e5ab24e7fe0602095b51fa744b",
-      "gitHead": "af321ba0baebc1b73f5b4780842acbd064050169",
-      "modules": [
-        {
-          "path": "node_modules/hast-util-raw/lib/index.js",
-          "sha256": "698aac181c16471751ced74ddf67e8e2322fc92492bf99056372132ea8a53d72",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [15]
-    },
-    {
-      "name": "hast-util-sanitize",
-      "version": "5.0.2",
-      "artifactSha256": "517144c05a2fb9b6bd92a34f1ce2c78dc42cb6345bb2b59756b8d0563ad32d9e",
-      "gitHead": "7f30d9e6261583efc544ff6a93ba54ca6e53e1b5",
-      "modules": [
-        {
-          "path": "node_modules/hast-util-sanitize/lib/index.js",
-          "sha256": "bf0d6b218d113488b9242d43d4c982f737f74ee0491dbfa1da79bbc19c046012",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/hast-util-sanitize/lib/schema.js",
-          "sha256": "9878ed37c530f4301a19a21754b9ba941960b8601539e8f36ecafa59b92b23e8",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [16]
+      "notices": [12]
     },
     {
       "name": "hast-util-to-jsx-runtime",
@@ -278,21 +207,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [17]
-    },
-    {
-      "name": "hast-util-to-parse5",
-      "version": "8.0.1",
-      "artifactSha256": "c1c99f978faf4016ee77ac601aab9e3ab52f718daa03982bb01ef28d6d15501e",
-      "gitHead": "cba581a04ae64a103c53cf651db790cf495ba4d4",
-      "modules": [
-        {
-          "path": "node_modules/hast-util-to-parse5/lib/index.js",
-          "sha256": "b2f5275dd01eb42a400fcc515ef8a9cc410a92e1b462f09451feaa4ece20b8f2",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [18]
+      "notices": [13]
     },
     {
       "name": "hast-util-to-text",
@@ -306,7 +221,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [19]
+      "notices": [14]
     },
     {
       "name": "hast-util-whitespace",
@@ -320,7 +235,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [20]
+      "notices": [15]
     },
     {
       "name": "hastscript",
@@ -331,20 +246,20 @@
         {
           "path": "node_modules/hastscript/lib/create-h.js",
           "sha256": "6496dd7cca2c50351ccdc474cb2c8d788ee89325dc8cde54de81e0df4a45267a",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         },
         {
           "path": "node_modules/hastscript/lib/index.js",
           "sha256": "54e6abdaf206033fcff422b71e7c8087e27bd09f29f72bdd4ceabeb84e4ea647",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         },
         {
           "path": "node_modules/hastscript/lib/svg-case-sensitive-tag-names.js",
           "sha256": "32f46483617509daf5cd801d1ceb732338d0fe2f418d3bb7ad05987fbbbb4c92",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [21]
+      "notices": [16]
     },
     {
       "name": "highlight.js",
@@ -516,7 +431,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [22]
+      "notices": [17]
     },
     {
       "name": "html-url-attributes",
@@ -530,21 +445,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [23]
-    },
-    {
-      "name": "html-void-elements",
-      "version": "3.0.0",
-      "artifactSha256": "301b6ef51a58d296bb3f837c4840211025a7e541f304d4a379e6062e45373530",
-      "gitHead": "b5781f3cfbea9942deb6edca24b54ad6cf2ab4fd",
-      "modules": [
-        {
-          "path": "node_modules/html-void-elements/index.js",
-          "sha256": "f9211e17693f8dfdab3613ac49f83d2b16c6868354244a253ab87b870f7cb037",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [24]
+      "notices": [18]
     },
     {
       "name": "inline-style-parser",
@@ -558,7 +459,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [25]
+      "notices": [19]
     },
     {
       "name": "is-plain-obj",
@@ -572,7 +473,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [26]
+      "notices": [20]
     },
     {
       "name": "katex",
@@ -586,7 +487,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [27]
+      "notices": [21]
     },
     {
       "name": "longest-streak",
@@ -600,7 +501,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [28]
+      "notices": [22]
     },
     {
       "name": "markdown-table",
@@ -614,7 +515,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [29]
+      "notices": [23]
     },
     {
       "name": "mdast-util-find-and-replace",
@@ -628,7 +529,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [30]
+      "notices": [24]
     },
     {
       "name": "mdast-util-from-markdown",
@@ -642,7 +543,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [31]
+      "notices": [25]
     },
     {
       "name": "mdast-util-gfm",
@@ -656,7 +557,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [32]
+      "notices": [26]
     },
     {
       "name": "mdast-util-gfm-autolink-literal",
@@ -670,7 +571,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [33]
+      "notices": [27]
     },
     {
       "name": "mdast-util-gfm-footnote",
@@ -684,7 +585,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [34]
+      "notices": [28]
     },
     {
       "name": "mdast-util-gfm-strikethrough",
@@ -698,7 +599,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [35]
+      "notices": [29]
     },
     {
       "name": "mdast-util-gfm-table",
@@ -712,7 +613,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [36]
+      "notices": [30]
     },
     {
       "name": "mdast-util-gfm-task-list-item",
@@ -726,7 +627,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [37]
+      "notices": [31]
     },
     {
       "name": "mdast-util-math",
@@ -740,21 +641,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [38]
-    },
-    {
-      "name": "mdast-util-newline-to-break",
-      "version": "2.0.0",
-      "artifactSha256": "1b6027e3c8ac5803b563b75a5359d41f68e6b438c427c8b1b5fdf156924604f1",
-      "gitHead": "15c71344dae935541f4c2cf617ed18591a2dbd9d",
-      "modules": [
-        {
-          "path": "node_modules/mdast-util-newline-to-break/lib/index.js",
-          "sha256": "412eb32771875fc087f7e86a22860285aa27323151aa8b93acdc6c801db93698",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [39]
+      "notices": [32]
     },
     {
       "name": "mdast-util-phrasing",
@@ -768,7 +655,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [40]
+      "notices": [33]
     },
     {
       "name": "mdast-util-to-hast",
@@ -917,7 +804,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [41]
+      "notices": [34]
     },
     {
       "name": "mdast-util-to-markdown",
@@ -1101,7 +988,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [42]
+      "notices": [35]
     },
     {
       "name": "mdast-util-to-string",
@@ -1115,7 +1002,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [43]
+      "notices": [36]
     },
     {
       "name": "micromark",
@@ -1169,7 +1056,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [44]
+      "notices": [37]
     },
     {
       "name": "micromark-core-commonmark",
@@ -1293,7 +1180,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [45]
+      "notices": [38]
     },
     {
       "name": "micromark-extension-gfm",
@@ -1307,7 +1194,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [46]
+      "notices": [39]
     },
     {
       "name": "micromark-extension-gfm-autolink-literal",
@@ -1321,7 +1208,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [47]
+      "notices": [40]
     },
     {
       "name": "micromark-extension-gfm-footnote",
@@ -1335,7 +1222,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [48]
+      "notices": [41]
     },
     {
       "name": "micromark-extension-gfm-strikethrough",
@@ -1349,7 +1236,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [49]
+      "notices": [42]
     },
     {
       "name": "micromark-extension-gfm-table",
@@ -1373,7 +1260,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [50]
+      "notices": [43]
     },
     {
       "name": "micromark-extension-gfm-task-list-item",
@@ -1387,7 +1274,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [51]
+      "notices": [44]
     },
     {
       "name": "micromark-extension-math",
@@ -1411,7 +1298,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [52]
+      "notices": [45]
     },
     {
       "name": "micromark-factory-destination",
@@ -1425,7 +1312,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [53]
+      "notices": [46]
     },
     {
       "name": "micromark-factory-label",
@@ -1439,7 +1326,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [54]
+      "notices": [47]
     },
     {
       "name": "micromark-factory-space",
@@ -1453,7 +1340,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [55]
+      "notices": [48]
     },
     {
       "name": "micromark-factory-title",
@@ -1467,7 +1354,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [56]
+      "notices": [49]
     },
     {
       "name": "micromark-factory-whitespace",
@@ -1481,7 +1368,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [57]
+      "notices": [50]
     },
     {
       "name": "micromark-util-character",
@@ -1495,7 +1382,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [58]
+      "notices": [51]
     },
     {
       "name": "micromark-util-chunked",
@@ -1509,7 +1396,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [59]
+      "notices": [52]
     },
     {
       "name": "micromark-util-classify-character",
@@ -1523,7 +1410,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [60]
+      "notices": [53]
     },
     {
       "name": "micromark-util-combine-extensions",
@@ -1537,7 +1424,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [61]
+      "notices": [54]
     },
     {
       "name": "micromark-util-decode-numeric-character-reference",
@@ -1551,7 +1438,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [62]
+      "notices": [55]
     },
     {
       "name": "micromark-util-decode-string",
@@ -1565,7 +1452,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [63]
+      "notices": [56]
     },
     {
       "name": "micromark-util-edit-map",
@@ -1579,7 +1466,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [64]
+      "notices": [57]
     },
     {
       "name": "micromark-util-html-tag-name",
@@ -1593,7 +1480,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [65]
+      "notices": [58]
     },
     {
       "name": "micromark-util-normalize-identifier",
@@ -1607,7 +1494,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [66]
+      "notices": [59]
     },
     {
       "name": "micromark-util-resolve-all",
@@ -1621,7 +1508,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [67]
+      "notices": [60]
     },
     {
       "name": "micromark-util-sanitize-uri",
@@ -1635,7 +1522,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [68]
+      "notices": [61]
     },
     {
       "name": "micromark-util-subtokenize",
@@ -1654,81 +1541,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [69]
-    },
-    {
-      "name": "parse5",
-      "version": "7.3.0",
-      "artifactSha256": "9316ca7af41da9e85071b62b9605aa0a6aaeb0463f833c29e7a331e7898f0420",
-      "gitHead": "d34155ca54783a382f6b5ecc1803c770553c19e6",
-      "modules": [
-        {
-          "path": "node_modules/parse5/dist/common/doctype.js",
-          "sha256": "855d8cd764782cdc73003a9847d03ed261c5158f6a6901e563ccd4d3b92c8b16",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/common/error-codes.js",
-          "sha256": "b38ae5ac4f2a31ce2e1cfeca35cf7b89cc66736cd5be068cc433a3ccaca78be2",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/common/foreign-content.js",
-          "sha256": "129a84a9d04b6050b6896de45a70e1ee468434e19bdd6486e3aef3405d137cac",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/common/html.js",
-          "sha256": "e6cf93f387be70ddcd4f2bec67fbeb53161094f6306d834de461ec888a9dab76",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/common/token.js",
-          "sha256": "52dac9efba3a637771818d633a5cf1df30c7913d05ff23235150c88319ea035a",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/common/unicode.js",
-          "sha256": "69a0a52be895d2bcf88850beead4a098c5305c0b5669d1e8a0fe26f621ea25c6",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/parser/formatting-element-list.js",
-          "sha256": "a6e04b000b228a0bf7eba4e5462b343ec1e13dbfbe40bce913ade646bbde4461",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/parser/index.js",
-          "sha256": "23eb8e0f6b45abc36132c08f067899e0e615acbe9069762ba7780a66db78e65d",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/parser/open-element-stack.js",
-          "sha256": "fe4b609a572c9aa06fbd45ac53632b3ad565168903f4126a6f98d5a9d1f42999",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/serializer/index.js",
-          "sha256": "bb11a62d05d463bf756814d89227ea889733d3808fe7ebe27cb4f607ed85a4c7",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/tokenizer/index.js",
-          "sha256": "738969a05c4e7d3c0ce566225e742d730d248db82972a84e517828cd97bc3bb4",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/tokenizer/preprocessor.js",
-          "sha256": "12199175a31eb461dcecefa10ce2536c69ab92cdd2a1f67da3ea20b214599ac1",
-          "assets": ["assets/markdown.js"]
-        },
-        {
-          "path": "node_modules/parse5/dist/tree-adapters/default.js",
-          "sha256": "14b6408b0abb1c041e645644f977db34da280239be8a59a2eb3c9e282e89b7c4",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [70]
+      "notices": [62]
     },
     {
       "name": "property-information",
@@ -1827,7 +1640,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [71]
+      "notices": [63]
     },
     {
       "name": "react",
@@ -1856,7 +1669,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [72]
+      "notices": [64]
     },
     {
       "name": "react-dom",
@@ -1885,7 +1698,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [73]
+      "notices": [65]
     },
     {
       "name": "react-icons",
@@ -1909,7 +1722,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [74]
+      "notices": [66]
     },
     {
       "name": "react-markdown",
@@ -1923,7 +1736,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [75]
+      "notices": [67]
     },
     {
       "name": "rehype-katex",
@@ -1937,49 +1750,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [76]
-    },
-    {
-      "name": "rehype-raw",
-      "version": "7.0.0",
-      "artifactSha256": "59f9d5a4ae9894bf1afb0397c686f71301c4504b209866fbf7a6c898b0742b12",
-      "gitHead": "b34629920abbb5484409778412cdad3f94ff9b1f",
-      "modules": [
-        {
-          "path": "node_modules/rehype-raw/lib/index.js",
-          "sha256": "65cd9ff08b722b9a89a6e89d09c5e2038bcd577ec446c11d17e445509002dc97",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [77]
-    },
-    {
-      "name": "rehype-sanitize",
-      "version": "6.0.0",
-      "artifactSha256": "09fb2b59a6960f2c89cc12abe56c55cc9611bc7f575082dfacb11ffc406a66de",
-      "gitHead": "566a856d8b626c3d016f610048bdaf327464e467",
-      "modules": [
-        {
-          "path": "node_modules/rehype-sanitize/lib/index.js",
-          "sha256": "d49253b1f2d8be32483f6527ef7d3362a976b019a173e186baf616351c3fefee",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [78]
-    },
-    {
-      "name": "remark-breaks",
-      "version": "4.0.0",
-      "artifactSha256": "bccf6161a50ed008fe5c8405bee6c7e9bb5ae7709afb3568f65789374dd9fb94",
-      "gitHead": "71f4ff3ca9f08b685dccf2fdb9882d8bbaea3388",
-      "modules": [
-        {
-          "path": "node_modules/remark-breaks/lib/index.js",
-          "sha256": "7c00668d4a90ac284d3dfc68c18d36d724d4dd54e3e65a48f6f32d54ae293496",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [79]
+      "notices": [68]
     },
     {
       "name": "remark-gfm",
@@ -1993,7 +1764,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [80]
+      "notices": [69]
     },
     {
       "name": "remark-math",
@@ -2007,7 +1778,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [81]
+      "notices": [70]
     },
     {
       "name": "remark-parse",
@@ -2021,7 +1792,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [82]
+      "notices": [71]
     },
     {
       "name": "remark-rehype",
@@ -2035,7 +1806,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [83]
+      "notices": [72]
     },
     {
       "name": "scheduler",
@@ -2054,7 +1825,7 @@
           "assets": ["assets/react.js"]
         }
       ],
-      "notices": [84]
+      "notices": [73]
     },
     {
       "name": "space-separated-tokens",
@@ -2068,7 +1839,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [85]
+      "notices": [74]
     },
     {
       "name": "style-to-js",
@@ -2087,7 +1858,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [86]
+      "notices": [75]
     },
     {
       "name": "style-to-object",
@@ -2101,7 +1872,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [87]
+      "notices": [76]
     },
     {
       "name": "trim-lines",
@@ -2115,7 +1886,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [88]
+      "notices": [77]
     },
     {
       "name": "trough",
@@ -2129,7 +1900,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [89]
+      "notices": [78]
     },
     {
       "name": "unified",
@@ -2148,7 +1919,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [90]
+      "notices": [79]
     },
     {
       "name": "unist-util-find-after",
@@ -2162,7 +1933,7 @@
           "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [91]
+      "notices": [80]
     },
     {
       "name": "unist-util-is",
@@ -2176,7 +1947,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [92]
+      "notices": [81]
     },
     {
       "name": "unist-util-position",
@@ -2190,7 +1961,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [93]
+      "notices": [82]
     },
     {
       "name": "unist-util-stringify-position",
@@ -2204,7 +1975,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [94]
+      "notices": [83]
     },
     {
       "name": "unist-util-visit",
@@ -2218,7 +1989,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [95]
+      "notices": [84]
     },
     {
       "name": "unist-util-visit-parents",
@@ -2237,7 +2008,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [96]
+      "notices": [85]
     },
     {
       "name": "vfile",
@@ -2271,21 +2042,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [97]
-    },
-    {
-      "name": "vfile-location",
-      "version": "5.0.3",
-      "artifactSha256": "8b8cf426e26395482ca8c4485dc3f98e29628711c69b5f3dc2673ed00940ce58",
-      "gitHead": "8d5d41dca227bc2d6535d3d293b31287d5d7953f",
-      "modules": [
-        {
-          "path": "node_modules/vfile-location/lib/index.js",
-          "sha256": "ad96f58fd35cb42e76f5085d18c17a09a7d28b3825bbeeaaad9e486d9a23a594",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [98]
+      "notices": [86]
     },
     {
       "name": "vfile-message",
@@ -2299,7 +2056,7 @@
           "assets": ["assets/markdown.js"]
         }
       ],
-      "notices": [99]
+      "notices": [87]
     },
     {
       "name": "vis-timeline",
@@ -2313,7 +2070,7 @@
           "assets": ["assets/vis-timeline.js"]
         }
       ],
-      "notices": [100, 101, 102]
+      "notices": [88, 89, 90]
     },
     {
       "name": "web-namespaces",
@@ -2324,24 +2081,10 @@
         {
           "path": "node_modules/web-namespaces/index.js",
           "sha256": "8f72a63a66820c0e4656958f8ba33be2635a87a74ad5cc0734507eabf9770743",
-          "assets": ["assets/markdown.js"]
+          "assets": ["assets/katex.js"]
         }
       ],
-      "notices": [103]
-    },
-    {
-      "name": "zwitch",
-      "version": "2.0.4",
-      "artifactSha256": "2c162e000f5fb5a816987d6f8ad7aad295203f777a5992d514ae4660778a51a4",
-      "gitHead": "7a4992d2fd34772bf7caf3f755ba9a767cf79771",
-      "modules": [
-        {
-          "path": "node_modules/zwitch/index.js",
-          "sha256": "81f592d700aff8042238e7cab8e03c002e689117ecf15844ed753e08825a2873",
-          "assets": ["assets/markdown.js"]
-        }
-      ],
-      "notices": [104]
+      "notices": [91]
     }
   ],
   "embeddedVis": [
@@ -2350,91 +2093,91 @@
       "version": "7.29.7",
       "artifactSha256": "27c8652c26dc2af304860834bdd410318d989b895e74b222cc65f2f72fe3b5d3",
       "matched": 55,
-      "notices": [105]
+      "notices": [92]
     },
     {
       "name": "@egjs/hammerjs",
       "version": "2.0.17",
       "artifactSha256": "d931dbb173f8028d1fe3167cd8049f4064bf268d55e9f6d374d8cea289b84cfd",
       "matched": 1,
-      "notices": [106]
+      "notices": [93]
     },
     {
       "name": "component-emitter",
       "version": "1.3.1",
       "artifactSha256": "f65c306d4a782baa8535616a4593104806fa2d0c2957d3a605366c37cd0db3c9",
       "matched": 1,
-      "notices": [107]
+      "notices": [94]
     },
     {
       "name": "core-js-pure",
       "version": "3.49.0",
       "artifactSha256": "44caa460ded23a03f172325478898b302f462c5bc5b8f8a2e3b3b10617f070b1",
       "matched": 416,
-      "notices": [108]
+      "notices": [95]
     },
     {
       "name": "cssfilter",
       "version": "0.0.10",
       "artifactSha256": "a4fdecba1f39d632846559741df519e1386fc7a2f2342071e65ac4d24a324d4f",
       "matched": 5,
-      "notices": [109]
+      "notices": [96]
     },
     {
       "name": "keycharm",
       "version": "0.4.0",
       "artifactSha256": "1dd82923d5c1d0b507d1e4e579171a4a94afe0fdfee8354062c6594b700a043b",
       "matched": 1,
-      "notices": [110, 111]
+      "notices": [97, 98]
     },
     {
       "name": "moment",
       "version": "2.30.1",
       "artifactSha256": "52219a9fee5e1faade4c72536c173c54cedd5e2619272dd0c251a30aeafcde8c",
       "matched": 11,
-      "notices": [112]
+      "notices": [99]
     },
     {
       "name": "propagating-hammerjs",
       "version": "3.0.0",
       "artifactSha256": "5a62b559ddced660af5e128b69aca61f02cf54922e09e7d3cdd97d6973f712d7",
       "matched": 1,
-      "notices": [113]
+      "notices": [100]
     },
     {
       "name": "style-inject",
       "version": "0.3.0",
       "artifactSha256": "bb015cc38bdc388fc8ead1b20311c3a351d4c4cb9595a5daa49494823adf6db8",
       "matched": 1,
-      "notices": [114]
+      "notices": [101]
     },
     {
       "name": "uuid",
       "version": "14.0.1",
       "artifactSha256": "e062c57ed120ea135478f305da04802bf69eab23fbc0ca2bae6989b6855390c4",
       "matched": 3,
-      "notices": [115]
+      "notices": [102]
     },
     {
       "name": "vis-data",
       "version": "8.0.4",
       "artifactSha256": "c74d9af6c12881436a88f2602315b6dd94084da50ee503477e1345e801df0d0c",
       "matched": 1,
-      "notices": [116, 117]
+      "notices": [103, 104]
     },
     {
       "name": "vis-util",
       "version": "6.0.0",
       "artifactSha256": "fa0b0f72a9724724310948ee8eec92be5c2de54384a85dc6140e939ab41a5e03",
       "matched": 1,
-      "notices": [118, 119]
+      "notices": [105, 106]
     },
     {
       "name": "xss",
       "version": "1.0.15",
       "artifactSha256": "2574486d507bcc7585d2e9dbd717a9710484972a8ea60b1baa3cd57bf57aa439",
       "matched": 5,
-      "notices": [120]
+      "notices": [107]
     }
   ],
   "fonts": [
@@ -2601,23 +2344,13 @@
       "bytes": 1099
     },
     {
-      "label": "entities@6.0.1 / package/LICENSE",
-      "source": {
-        "artifactSha256": "a4de957ab0852f6c91eae59a6000ced5a25a04f0b6e1c3062fbad732a6b5479d",
-        "member": "package/LICENSE"
-      },
-      "sha256": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164",
-      "offset": 6628,
-      "bytes": 1260
-    },
-    {
       "label": "escape-string-regexp@5.0.0 / package/license",
       "source": {
         "artifactSha256": "c8b662afe8aa2b852ecc27d766e584a502f8351fbbd890611f2509bf083d28e6",
         "member": "package/license"
       },
       "sha256": "5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3",
-      "offset": 7947,
+      "offset": 6640,
       "bytes": 1117
     },
     {
@@ -2627,7 +2360,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 9133,
+      "offset": 7826,
       "bytes": 1099
     },
     {
@@ -2637,7 +2370,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "97af7428f93afbab9bf79cd09254da1357161794f4255eb1b4599f04dd2d2e7c",
-      "offset": 10277,
+      "offset": 8970,
       "bytes": 1081
     },
     {
@@ -2647,7 +2380,7 @@
         "member": "package/license"
       },
       "sha256": "c01b44788e1829e81cb20d621c93c07a08ea010063118b956739f2ab050d17ca",
-      "offset": 11415,
+      "offset": 10108,
       "bytes": 760
     },
     {
@@ -2657,18 +2390,8 @@
         "member": "package/license"
       },
       "sha256": "fb5678944a6345b1d30a8fe006aef2be2f6bb1c22431a7cc92674fb0944a7578",
-      "offset": 12244,
+      "offset": 10937,
       "bytes": 1101
-    },
-    {
-      "label": "hast-util-from-parse5@8.0.3 / package/license",
-      "source": {
-        "artifactSha256": "085c56c1024d3b9cfd93d23cae61a20fca479e1d2a5a4cb8f6cc678c27bc306a",
-        "member": "package/license"
-      },
-      "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 13405,
-      "bytes": 1094
     },
     {
       "label": "hast-util-is-element@3.0.0 / package/license",
@@ -2677,7 +2400,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 14558,
+      "offset": 12097,
       "bytes": 1099
     },
     {
@@ -2687,28 +2410,8 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 15720,
+      "offset": 13259,
       "bytes": 1099
-    },
-    {
-      "label": "hast-util-raw@9.1.0 / package/license",
-      "source": {
-        "artifactSha256": "66ceb754010844391f2506e903cfb05e5df643e5ab24e7fe0602095b51fa744b",
-        "member": "package/license"
-      },
-      "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 16871,
-      "bytes": 1094
-    },
-    {
-      "label": "hast-util-sanitize@5.0.2 / package/license",
-      "source": {
-        "artifactSha256": "517144c05a2fb9b6bd92a34f1ce2c78dc42cb6345bb2b59756b8d0563ad32d9e",
-        "member": "package/license"
-      },
-      "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 18022,
-      "bytes": 1094
     },
     {
       "label": "hast-util-to-jsx-runtime@2.3.6 / package/license",
@@ -2717,17 +2420,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 19179,
-      "bytes": 1094
-    },
-    {
-      "label": "hast-util-to-parse5@8.0.1 / package/license",
-      "source": {
-        "artifactSha256": "c1c99f978faf4016ee77ac601aab9e3ab52f718daa03982bb01ef28d6d15501e",
-        "member": "package/license"
-      },
-      "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 20331,
+      "offset": 14421,
       "bytes": 1094
     },
     {
@@ -2737,7 +2430,7 @@
         "member": "package/license"
       },
       "sha256": "691115fe0234b1f05cb52a9c4aded367e389784a6501af824e85a7e54ca47d38",
-      "offset": 21481,
+      "offset": 15571,
       "bytes": 1099
     },
     {
@@ -2747,7 +2440,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 22639,
+      "offset": 16729,
       "bytes": 1099
     },
     {
@@ -2757,7 +2450,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 23787,
+      "offset": 17877,
       "bytes": 1094
     },
     {
@@ -2767,7 +2460,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
-      "offset": 24934,
+      "offset": 19024,
       "bytes": 1514
     },
     {
@@ -2777,18 +2470,8 @@
         "member": "package/license"
       },
       "sha256": "e18cf5173e928f808f0cd208097fee8fbec9d28fc0255213938e4c559e29ff58",
-      "offset": 26506,
+      "offset": 20596,
       "bytes": 1070
-    },
-    {
-      "label": "html-void-elements@3.0.0 / package/license",
-      "source": {
-        "artifactSha256": "301b6ef51a58d296bb3f837c4840211025a7e541f304d4a379e6062e45373530",
-        "member": "package/license"
-      },
-      "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 27633,
-      "bytes": 1099
     },
     {
       "label": "inline-style-parser@0.2.7 / package/LICENSE",
@@ -2797,7 +2480,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "395c95f20598da653ff1eb1cb9d74947c7fac689697147f1d192fd0242a0e635",
-      "offset": 28790,
+      "offset": 21724,
       "bytes": 1098
     },
     {
@@ -2807,7 +2490,7 @@
         "member": "package/license"
       },
       "sha256": "5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3",
-      "offset": 29939,
+      "offset": 22873,
       "bytes": 1117
     },
     {
@@ -2817,7 +2500,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
-      "offset": 31102,
+      "offset": 24036,
       "bytes": 1107
     },
     {
@@ -2827,7 +2510,7 @@
         "member": "package/license"
       },
       "sha256": "9f084fac69d8cf1e6ce983ba5a3499c7695ed74a26ec625c38f0fd19fddd5e10",
-      "offset": 32262,
+      "offset": 25196,
       "bytes": 1106
     },
     {
@@ -2837,7 +2520,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 33421,
+      "offset": 26355,
       "bytes": 1094
     },
     {
@@ -2847,7 +2530,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 34581,
+      "offset": 27515,
       "bytes": 1094
     },
     {
@@ -2857,7 +2540,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 35738,
+      "offset": 28672,
       "bytes": 1094
     },
     {
@@ -2867,7 +2550,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 36885,
+      "offset": 29819,
       "bytes": 1094
     },
     {
@@ -2877,7 +2560,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 38049,
+      "offset": 30983,
       "bytes": 1099
     },
     {
@@ -2887,7 +2570,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 39210,
+      "offset": 32144,
       "bytes": 1094
     },
     {
@@ -2897,7 +2580,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 40371,
+      "offset": 33305,
       "bytes": 1094
     },
     {
@@ -2907,7 +2590,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 41524,
+      "offset": 34458,
       "bytes": 1099
     },
     {
@@ -2917,7 +2600,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 42691,
+      "offset": 35625,
       "bytes": 1099
     },
     {
@@ -2927,17 +2610,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 43844,
-      "bytes": 1099
-    },
-    {
-      "label": "mdast-util-newline-to-break@2.0.0 / package/license",
-      "source": {
-        "artifactSha256": "1b6027e3c8ac5803b563b75a5359d41f68e6b438c427c8b1b5fdf156924604f1",
-        "member": "package/license"
-      },
-      "sha256": "d8fc337aaf98fc7a0f5498edc18b47a9df8cdfcc1a0f013519105905722c7a4c",
-      "offset": 45009,
+      "offset": 36778,
       "bytes": 1099
     },
     {
@@ -2947,7 +2620,7 @@
         "member": "package/license"
       },
       "sha256": "b6d1a4e1831b177acc96f22a817d4f0f4c18419355badc3125754445fc69e3a7",
-      "offset": 46166,
+      "offset": 37935,
       "bytes": 1150
     },
     {
@@ -2957,7 +2630,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 47374,
+      "offset": 39143,
       "bytes": 1099
     },
     {
@@ -2967,7 +2640,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 48534,
+      "offset": 40303,
       "bytes": 1094
     },
     {
@@ -2977,7 +2650,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 49687,
+      "offset": 41456,
       "bytes": 1099
     },
     {
@@ -2987,7 +2660,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 50834,
+      "offset": 42603,
       "bytes": 1094
     },
     {
@@ -2997,7 +2670,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 51992,
+      "offset": 43761,
       "bytes": 1094
     },
     {
@@ -3007,7 +2680,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 53148,
+      "offset": 44917,
       "bytes": 1099
     },
     {
@@ -3017,7 +2690,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 54326,
+      "offset": 46095,
       "bytes": 1099
     },
     {
@@ -3027,7 +2700,7 @@
         "member": "package/license"
       },
       "sha256": "807a88522a850092aece49486207c17c313c4d5708ac276524840fe1caa0b0fa",
-      "offset": 55496,
+      "offset": 47265,
       "bytes": 1099
     },
     {
@@ -3037,7 +2710,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 56671,
+      "offset": 48440,
       "bytes": 1099
     },
     {
@@ -3047,7 +2720,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 57838,
+      "offset": 49607,
       "bytes": 1094
     },
     {
@@ -3057,7 +2730,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 59009,
+      "offset": 50778,
       "bytes": 1099
     },
     {
@@ -3067,7 +2740,7 @@
         "member": "package/license"
       },
       "sha256": "536804b3adbff17dbbb9ed0d2bf9655b78f07640278581e37e3d7475282d5e61",
-      "offset": 60171,
+      "offset": 51940,
       "bytes": 1099
     },
     {
@@ -3077,7 +2750,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 61338,
+      "offset": 53107,
       "bytes": 1094
     },
     {
@@ -3087,7 +2760,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 62494,
+      "offset": 54263,
       "bytes": 1094
     },
     {
@@ -3097,7 +2770,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 63650,
+      "offset": 55419,
       "bytes": 1094
     },
     {
@@ -3107,7 +2780,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 64806,
+      "offset": 56575,
       "bytes": 1094
     },
     {
@@ -3117,7 +2790,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 65967,
+      "offset": 57736,
       "bytes": 1094
     },
     {
@@ -3127,7 +2800,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 67124,
+      "offset": 58893,
       "bytes": 1094
     },
     {
@@ -3137,7 +2810,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 68279,
+      "offset": 60048,
       "bytes": 1094
     },
     {
@@ -3147,7 +2820,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 69445,
+      "offset": 61214,
       "bytes": 1094
     },
     {
@@ -3157,7 +2830,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 70611,
+      "offset": 62380,
       "bytes": 1094
     },
     {
@@ -3167,7 +2840,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 71793,
+      "offset": 63562,
       "bytes": 1094
     },
     {
@@ -3177,7 +2850,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 72954,
+      "offset": 64723,
       "bytes": 1094
     },
     {
@@ -3187,7 +2860,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 74110,
+      "offset": 65879,
       "bytes": 1094
     },
     {
@@ -3197,7 +2870,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 75271,
+      "offset": 67040,
       "bytes": 1094
     },
     {
@@ -3207,7 +2880,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 76439,
+      "offset": 68208,
       "bytes": 1094
     },
     {
@@ -3217,7 +2890,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 77598,
+      "offset": 69367,
       "bytes": 1094
     },
     {
@@ -3227,7 +2900,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 78758,
+      "offset": 70527,
       "bytes": 1094
     },
     {
@@ -3237,18 +2910,8 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 79917,
+      "offset": 71686,
       "bytes": 1094
-    },
-    {
-      "label": "parse5@7.3.0 / package/LICENSE",
-      "source": {
-        "artifactSha256": "9316ca7af41da9e85071b62b9605aa0a6aaeb0463f833c29e7a331e7898f0420",
-        "member": "package/LICENSE"
-      },
-      "sha256": "8c535800331e1e4439835555b3f9edc7fe9dee2fab0d8bbbd5a982e8b8343d4d",
-      "offset": 81056,
-      "bytes": 1109
     },
     {
       "label": "property-information@7.2.0 / package/license",
@@ -3257,7 +2920,7 @@
         "member": "package/license"
       },
       "sha256": "5d0698266086f217bb11ea0499d33453e401fe479fb9126ad04e625e63d3557b",
-      "offset": 82224,
+      "offset": 72839,
       "bytes": 1101
     },
     {
@@ -3267,7 +2930,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
-      "offset": 83370,
+      "offset": 73985,
       "bytes": 1088
     },
     {
@@ -3277,7 +2940,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
-      "offset": 84507,
+      "offset": 75122,
       "bytes": 1088
     },
     {
@@ -3287,7 +2950,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "a0c1e5484fb4c79e2a683834253864e640e1ca57cb57b807bd5bddb72bbbf74f",
-      "offset": 85645,
+      "offset": 76260,
       "bytes": 4807
     },
     {
@@ -3297,7 +2960,7 @@
         "member": "package/license"
       },
       "sha256": "f6196c64e144f9a6fa9154c3a80bc8b89615a9567934b83a8951879f06ba2aef",
-      "offset": 90506,
+      "offset": 81121,
       "bytes": 1079
     },
     {
@@ -3307,38 +2970,8 @@
         "path": "/tmp/cadence-w1-provision-ar5oshfh/licenses/rehype-katex-7.0.1.full-license.txt"
       },
       "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9",
-      "offset": 91637,
+      "offset": 82252,
       "bytes": 1098
-    },
-    {
-      "label": "rehype-raw@7.0.0 / package/license",
-      "source": {
-        "artifactSha256": "59f9d5a4ae9894bf1afb0397c686f71301c4504b209866fbf7a6c898b0742b12",
-        "member": "package/license"
-      },
-      "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 92784,
-      "bytes": 1099
-    },
-    {
-      "label": "rehype-sanitize@6.0.0 / package/license",
-      "source": {
-        "artifactSha256": "09fb2b59a6960f2c89cc12abe56c55cc9611bc7f575082dfacb11ffc406a66de",
-        "member": "package/license"
-      },
-      "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 93937,
-      "bytes": 1099
-    },
-    {
-      "label": "remark-breaks@4.0.0 / package/license",
-      "source": {
-        "artifactSha256": "bccf6161a50ed008fe5c8405bee6c7e9bb5ae7709afb3568f65789374dd9fb94",
-        "member": "package/license"
-      },
-      "sha256": "d8fc337aaf98fc7a0f5498edc18b47a9df8cdfcc1a0f013519105905722c7a4c",
-      "offset": 95088,
-      "bytes": 1099
     },
     {
       "label": "remark-gfm@4.0.1 / package/license",
@@ -3347,7 +2980,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 96236,
+      "offset": 83399,
       "bytes": 1094
     },
     {
@@ -3357,7 +2990,7 @@
         "path": "/tmp/cadence-w1-provision-ar5oshfh/licenses/remark-math-6.0.0.full-license.txt"
       },
       "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9",
-      "offset": 97381,
+      "offset": 84544,
       "bytes": 1098
     },
     {
@@ -3367,7 +3000,7 @@
         "member": "package/license"
       },
       "sha256": "413654b0a78b98661dce96d2aff2e4d075603d220b8483e28b1aa010ccc138b4",
-      "offset": 98531,
+      "offset": 85694,
       "bytes": 1099
     },
     {
@@ -3377,7 +3010,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 99683,
+      "offset": 86846,
       "bytes": 1094
     },
     {
@@ -3387,7 +3020,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
-      "offset": 100826,
+      "offset": 87989,
       "bytes": 1088
     },
     {
@@ -3397,7 +3030,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 101975,
+      "offset": 89138,
       "bytes": 1099
     },
     {
@@ -3407,7 +3040,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "bbb380e5c1a717079378d6ea4d33c8a5a81655d4612b749f882e34e46712aab5",
-      "offset": 103125,
+      "offset": 90288,
       "bytes": 1110
     },
     {
@@ -3417,7 +3050,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "896c9fd6b5fc48ac31800b9d29a6e3ffcb0c2d534ed077ebfa5c2fa388cc38b7",
-      "offset": 104290,
+      "offset": 91453,
       "bytes": 1110
     },
     {
@@ -3427,7 +3060,7 @@
         "member": "package/license"
       },
       "sha256": "9f084fac69d8cf1e6ce983ba5a3499c7695ed74a26ec625c38f0fd19fddd5e10",
-      "offset": 105449,
+      "offset": 92612,
       "bytes": 1106
     },
     {
@@ -3437,7 +3070,7 @@
         "member": "package/license"
       },
       "sha256": "6c03fd41cfd7c92d8aa8a2fa521b94b2683f059123281dcf921ddea9216b6254",
-      "offset": 106600,
+      "offset": 93763,
       "bytes": 1099
     },
     {
@@ -3447,7 +3080,7 @@
         "member": "package/license"
       },
       "sha256": "05811400116ed61f1a7693b78fe8ca6598c155a12f3978e609db4df648a4cb3d",
-      "offset": 107746,
+      "offset": 94909,
       "bytes": 1099
     },
     {
@@ -3457,7 +3090,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 108905,
+      "offset": 96068,
       "bytes": 1099
     },
     {
@@ -3467,7 +3100,7 @@
         "member": "package/license"
       },
       "sha256": "82974dbf2639d13edab95c32ed9cb6c0867ede272cd2e07ce47ce8548fe55c05",
-      "offset": 110056,
+      "offset": 97219,
       "bytes": 1099
     },
     {
@@ -3477,7 +3110,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 111213,
+      "offset": 98376,
       "bytes": 1099
     },
     {
@@ -3487,7 +3120,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 112380,
+      "offset": 99543,
       "bytes": 1099
     },
     {
@@ -3497,7 +3130,7 @@
         "member": "package/license"
       },
       "sha256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
-      "offset": 113534,
+      "offset": 100697,
       "bytes": 1099
     },
     {
@@ -3507,7 +3140,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 114696,
+      "offset": 101859,
       "bytes": 1099
     },
     {
@@ -3517,17 +3150,7 @@
         "member": "package/license"
       },
       "sha256": "05811400116ed61f1a7693b78fe8ca6598c155a12f3978e609db4df648a4cb3d",
-      "offset": 115839,
-      "bytes": 1099
-    },
-    {
-      "label": "vfile-location@5.0.3 / package/license",
-      "source": {
-        "artifactSha256": "8b8cf426e26395482ca8c4485dc3f98e29628711c69b5f3dc2673ed00940ce58",
-        "member": "package/license"
-      },
-      "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 116991,
+      "offset": 103002,
       "bytes": 1099
     },
     {
@@ -3537,7 +3160,7 @@
         "member": "package/license"
       },
       "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-      "offset": 118142,
+      "offset": 104153,
       "bytes": 1094
     },
     {
@@ -3547,7 +3170,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "535036cac87eaf62b4460a592c2d12e349d6b1135f0203e77eab1b23ad08bc55",
-      "offset": 119290,
+      "offset": 105301,
       "bytes": 315
     },
     {
@@ -3557,7 +3180,7 @@
         "member": "package/LICENSE.Apache-2.0.txt"
       },
       "sha256": "1509904280a272780fd69c04b858f512cf216f8e3464a0dd98d8f34416feced9",
-      "offset": 119671,
+      "offset": 105682,
       "bytes": 10171
     },
     {
@@ -3567,7 +3190,7 @@
         "member": "package/LICENSE.MIT.txt"
       },
       "sha256": "507e7e91e0a385c9de0464889068fada0620e327d23f1d64605a7d046490ec97",
-      "offset": 129901,
+      "offset": 115912,
       "bytes": 1145
     },
     {
@@ -3577,17 +3200,7 @@
         "member": "package/license"
       },
       "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 131099,
-      "bytes": 1099
-    },
-    {
-      "label": "zwitch@2.0.4 / package/license",
-      "source": {
-        "artifactSha256": "2c162e000f5fb5a816987d6f8ad7aad295203f777a5992d514ae4660778a51a4",
-        "member": "package/license"
-      },
-      "sha256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
-      "offset": 132243,
+      "offset": 117110,
       "bytes": 1099
     },
     {
@@ -3597,7 +3210,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "117da2af0d4ce0fe1c8e19b5cff9dcd806adf973d328d27b11d4448c4ff24f76",
-      "offset": 133417,
+      "offset": 118284,
       "bytes": 1106
     },
     {
@@ -3607,7 +3220,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "68e3fbc87924b2ca7f6a10d52be2ee83e86f7d2f28e74f343795e8f9e58f3ec1",
-      "offset": 134593,
+      "offset": 119460,
       "bytes": 1143
     },
     {
@@ -3617,7 +3230,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "0f0b408b8b871d983e767528c6dc51e0ad7efaa022890c449fe2b2e1ee24dbb7",
-      "offset": 135805,
+      "offset": 120672,
       "bytes": 1104
     },
     {
@@ -3627,7 +3240,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "b87653fff2d44426ab5cd4723cee3b1364dc8d35a0acdf098c54689543123bf8",
-      "offset": 136974,
+      "offset": 121841,
       "bytes": 1134
     },
     {
@@ -3637,7 +3250,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "6b16a2f12f0ebe66e6940b7cc7fc0100bde0e5738b1f2007d6147950019dbe56",
-      "offset": 138170,
+      "offset": 123037,
       "bytes": 1074
     },
     {
@@ -3647,7 +3260,7 @@
         "member": "package/LICENSE-MIT"
       },
       "sha256": "7909cb1efaa8bd800a6d33d73cb9538bfe56a7da61c1fd8b4afb9ddd557ec044",
-      "offset": 139308,
+      "offset": 124175,
       "bytes": 1102
     },
     {
@@ -3657,7 +3270,7 @@
         "member": "package/LICENSE-APACHE-2.0"
       },
       "sha256": "7a1da246f5e03ea6f987021848a3ff9d9e9a86a54adf96a216f2ee57a9a762d6",
-      "offset": 140481,
+      "offset": 125348,
       "bytes": 10347
     },
     {
@@ -3667,7 +3280,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "8f38f320bbf5eb84c08e08676f7ee1d2204ebe5797f6a090d077329cf212fca3",
-      "offset": 150887,
+      "offset": 135754,
       "bytes": 1075
     },
     {
@@ -3677,7 +3290,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "ac9579e0acfe1f27d342adb5c61fe3dafe7bff388e0200d6d3f951a3e37f42dd",
-      "offset": 152034,
+      "offset": 136901,
       "bytes": 1084
     },
     {
@@ -3687,7 +3300,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "4043c740a6b6749d1f706cacae941ddfaff6f882b66fce5df99b7f36176ae112",
-      "offset": 153182,
+      "offset": 138049,
       "bytes": 1091
     },
     {
@@ -3697,7 +3310,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332",
-      "offset": 154333,
+      "offset": 139200,
       "bytes": 1109
     },
     {
@@ -3707,7 +3320,7 @@
         "member": "package/LICENSE-MIT"
       },
       "sha256": "1f65085e54c036645082257618db2c7b787e68c3b02485e214ecd09e0834ee8f",
-      "offset": 155506,
+      "offset": 140373,
       "bytes": 1084
     },
     {
@@ -3717,7 +3330,7 @@
         "member": "package/LICENSE-APACHE-2.0"
       },
       "sha256": "1509904280a272780fd69c04b858f512cf216f8e3464a0dd98d8f34416feced9",
-      "offset": 156661,
+      "offset": 141528,
       "bytes": 10171
     },
     {
@@ -3727,7 +3340,7 @@
         "member": "package/LICENSE-MIT"
       },
       "sha256": "b88d2c1898485a909bfd92d1a2a676c266db5384d7153f3bdb80caebb7038351",
-      "offset": 166896,
+      "offset": 151763,
       "bytes": 1121
     },
     {
@@ -3737,7 +3350,7 @@
         "member": "package/LICENSE-APACHE-2.0"
       },
       "sha256": "1509904280a272780fd69c04b858f512cf216f8e3464a0dd98d8f34416feced9",
-      "offset": 168088,
+      "offset": 152955,
       "bytes": 10171
     },
     {
@@ -3747,7 +3360,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "93dbf94b858812876168fbd4de2da2251ad21d9856a09347ecdbb0aaa56a6e89",
-      "offset": 178315,
+      "offset": 163182,
       "bytes": 1127
     },
     {
@@ -3757,7 +3370,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee",
-      "offset": 179488,
+      "offset": 164355,
       "bytes": 1082
     },
     {
@@ -3767,7 +3380,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "8b70dc6bc125ed6de8dbd8374f5dfd11c6ebcf0f6c55a5251d169a57faf361ae",
-      "offset": 180619,
+      "offset": 165486,
       "bytes": 7990
     },
     {
@@ -3777,7 +3390,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "1d361a8f8e8ce6e68457dcd93fb56e162e6baa3bbb7e7573a290d44399f6b57e",
-      "offset": 188639,
+      "offset": 173506,
       "bytes": 4599
     },
     {
@@ -3787,7 +3400,7 @@
         "provisioning": "cadence-w1-provision-ar5oshfh"
       },
       "sha256": "6a5c4c6839081b0308ff7544e3801146974e7e3a6826ea13e5b1868618b315bd",
-      "offset": 193289,
+      "offset": 178156,
       "bytes": 789
     },
     {
@@ -3797,7 +3410,7 @@
         "member": "package/LICENSE.md"
       },
       "sha256": "387dd7baa307083401a27c58c362c30832f5ba1dba84f10cc22c33401523f45c",
-      "offset": 194140,
+      "offset": 179007,
       "bytes": 112425
     },
     {
@@ -3807,7 +3420,7 @@
         "member": "package/LICENSE"
       },
       "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734",
-      "offset": 306629,
+      "offset": 291496,
       "bytes": 1302
     }
   ],
@@ -3816,7 +3429,7 @@
       "name": "vite",
       "version": "8.3.0",
       "artifactSha256": "8341c0e40cf1700c68998ce5e7b1c715b9f89d700abf6c41f5d8af067a270a72",
-      "notices": [125],
+      "notices": [112],
       "modules": [
         {
           "id": "\u0000vite/modulepreload-polyfill.js",
@@ -3832,7 +3445,7 @@
       "name": "rolldown",
       "version": "1.2.14",
       "artifactSha256": "9c142fca1d5bfb9c9a6b58a3da16db75d9d30f3e6f8778d94a75b976c806e53d",
-      "notices": [126],
+      "notices": [113],
       "modules": [
         {
           "id": "\u0000rolldown/runtime.js",

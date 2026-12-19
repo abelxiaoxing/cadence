@@ -8,7 +8,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Socket } from "node:net";
-import { gzipSync, constants as zlib } from "node:zlib";
+import { brotliCompressSync, gzipSync, constants as zlib } from "node:zlib";
 import { type WebSocket, WebSocketServer } from "ws";
 import { PUBLIC_PWA_PATHS } from "../service-assets.ts";
 import {
@@ -217,19 +217,33 @@ function send(
     response.end(gzipSync(body, { level: zlib.Z_BEST_SPEED }));
   } else response.end(body);
 }
-/** Whether a request accepts a gzip body (a zero quality refuses it). */
-export function acceptsGzip(header: string | undefined): boolean {
+/** Whether a request accepts a given content encoding (a zero quality refuses it). */
+export function acceptsEncoding(
+  header: string | undefined,
+  encoding: string,
+): boolean {
+  const target = encoding.toLowerCase();
   return (header ?? "").split(",").some((entry) => {
     const [name, ...params] = entry.split(";").map((p) => p.trim());
     const q = params.find((p) => p.toLowerCase().startsWith("q="));
-    return name.toLowerCase() === "gzip" && (!q || Number(q.slice(2)) > 0);
+    return name.toLowerCase() === target && (!q || Number(q.slice(2)) > 0);
   });
+}
+/** Whether a request accepts a gzip body (a zero quality refuses it). */
+export function acceptsGzip(header: string | undefined): boolean {
+  return acceptsEncoding(header, "gzip");
+}
+/** Whether a request accepts a Brotli body (a zero quality refuses it). */
+export function acceptsBrotli(header: string | undefined): boolean {
+  return acceptsEncoding(header, "br");
 }
 
 export interface PreparedStaticAsset extends StaticAsset {
   readonly etag: string;
   readonly gzipBytes?: Uint8Array;
   readonly etagGzip?: string;
+  readonly brBytes?: Uint8Array;
+  readonly etagBr?: string;
 }
 
 export type StaticAssetKind = "app" | "start" | "pwa" | "versioned";
@@ -242,9 +256,16 @@ const COMPRESSIBLE_STATIC_MIME: ReadonlySet<StaticAsset["contentType"]> =
     "image/svg+xml",
   ]);
 const STATIC_GZIP_MIN_BYTES = 512;
+const STATIC_BROTLI_QUALITY = 5;
+const STATIC_COMPRESSION_CACHE_MAX = 64;
+const staticCompressionCache = new Map<
+  string,
+  { readonly gzipBytes?: Uint8Array; readonly brBytes?: Uint8Array }
+>();
 
-/** Precompute immutable strong ETag and optional gzip representation once at
- * startup so static asset serving incurs zero per-request compression CPU. */
+/** Precompute immutable strong ETag and optional gzip/Brotli representations
+ * once per asset digest so static serving incurs zero per-request compression
+ * CPU and repeated owner/gateway startups in the same process reuse bytes. */
 export function prepareStaticAsset(asset: StaticAsset): PreparedStaticAsset {
   const bytes = Uint8Array.from(asset.bytes);
   const digest = createHash("sha256").update(bytes).digest("hex");
@@ -254,14 +275,41 @@ export function prepareStaticAsset(asset: StaticAsset): PreparedStaticAsset {
     COMPRESSIBLE_STATIC_MIME.has(asset.contentType) &&
     bytes.byteLength >= STATIC_GZIP_MIN_BYTES
   ) {
-    const compressed = gzipSync(bytes, { level: zlib.Z_BEST_COMPRESSION });
-    if (compressed.byteLength < bytes.byteLength) {
+    let cached = staticCompressionCache.get(digest);
+    if (!cached) {
+      const gzip = gzipSync(bytes, { level: zlib.Z_BEST_COMPRESSION });
+      const br = brotliCompressSync(bytes, {
+        params: {
+          [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT,
+          [zlib.BROTLI_PARAM_QUALITY]: STATIC_BROTLI_QUALITY,
+          [zlib.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
+        },
+      });
+      cached = {
+        ...(gzip.byteLength < bytes.byteLength
+          ? { gzipBytes: Uint8Array.from(gzip) }
+          : {}),
+        ...(br.byteLength < bytes.byteLength
+          ? { brBytes: Uint8Array.from(br) }
+          : {}),
+      };
+      if (staticCompressionCache.size >= STATIC_COMPRESSION_CACHE_MAX) {
+        const oldest = staticCompressionCache.keys().next().value;
+        if (oldest !== undefined) staticCompressionCache.delete(oldest);
+      }
+      staticCompressionCache.set(digest, cached);
+    }
+    if (cached.gzipBytes || cached.brBytes) {
       return {
         ...asset,
         bytes,
         etag,
-        gzipBytes: Uint8Array.from(compressed),
-        etagGzip: `"${digest}-gzip"`,
+        ...(cached.gzipBytes
+          ? { gzipBytes: cached.gzipBytes, etagGzip: `"${digest}-gzip"` }
+          : {}),
+        ...(cached.brBytes
+          ? { brBytes: cached.brBytes, etagBr: `"${digest}-br"` }
+          : {}),
       };
     }
   }
@@ -269,7 +317,7 @@ export function prepareStaticAsset(asset: StaticAsset): PreparedStaticAsset {
 }
 
 /** Match `If-None-Match` (comma-separated tags, weak `W/` prefix, or `*`)
- * strictly against the selected representation's ETag so gzip and identity
+ * strictly against the selected representation's ETag so br, gzip and identity
  * representations never cross-validate each other. */
 export function matchesIfNoneMatch(
   header: string | undefined,
@@ -289,8 +337,8 @@ export function matchesIfNoneMatch(
   return false;
 }
 
-/** Write a prepared static asset with representation-aware gzip, ETag/304,
- * and strict per-kind caching headers (shared by Owner and Gateway). */
+/** Write a prepared static asset with representation-aware Brotli/gzip,
+ * ETag/304, and strict per-kind caching headers (shared by Owner and Gateway). */
 export function writeStaticAsset(
   res: ServerResponse,
   boundary: RequestBoundary,
@@ -305,13 +353,18 @@ export function writeStaticAsset(
     res.end(asset.bytes);
     return;
   }
+  const acceptEncoding = boundary.headers.get("accept-encoding");
+  const hasBr = Boolean(asset.brBytes && asset.etagBr);
   const hasGzip = Boolean(asset.gzipBytes && asset.etagGzip);
-  const useGzip =
-    hasGzip && acceptsGzip(boundary.headers.get("accept-encoding"));
-  if (hasGzip) res.setHeader("Vary", "Accept-Encoding");
+  const useBr = hasBr && acceptsBrotli(acceptEncoding);
+  const useGzip = !useBr && hasGzip && acceptsGzip(acceptEncoding);
+  if (hasBr || hasGzip) res.setHeader("Vary", "Accept-Encoding");
   if (kind === "start") {
     // Keep /assets/start.js strictly non-cached (no-store from fixedHeaders).
-    if (useGzip && asset.gzipBytes) {
+    if (useBr && asset.brBytes) {
+      res.setHeader("Content-Encoding", "br");
+      res.end(asset.brBytes);
+    } else if (useGzip && asset.gzipBytes) {
       res.setHeader("Content-Encoding", "gzip");
       res.end(asset.gzipBytes);
     } else {
@@ -330,14 +383,22 @@ export function writeStaticAsset(
     res.removeHeader("Pragma");
     res.removeHeader("Expires");
   }
-  const selectedEtag = useGzip && asset.etagGzip ? asset.etagGzip : asset.etag;
+  const selectedEtag =
+    useBr && asset.etagBr
+      ? asset.etagBr
+      : useGzip && asset.etagGzip
+        ? asset.etagGzip
+        : asset.etag;
   res.setHeader("ETag", selectedEtag);
   if (matchesIfNoneMatch(boundary.headers.get("if-none-match"), selectedEtag)) {
     res.statusCode = 304;
     res.end();
     return;
   }
-  if (useGzip && asset.gzipBytes) {
+  if (useBr && asset.brBytes) {
+    res.setHeader("Content-Encoding", "br");
+    res.end(asset.brBytes);
+  } else if (useGzip && asset.gzipBytes) {
     res.setHeader("Content-Encoding", "gzip");
     res.end(asset.gzipBytes);
   } else {

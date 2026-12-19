@@ -260,19 +260,27 @@ function AgentView({
           )}
           {/* A whole workflow's card heads itself with its goal and state. */}
           {run && agent.stepId && (
-            <button
-              type="button"
-              onClick={() =>
-                onOpenAgent({ runId: run.id, stepId: null, label: run.goal })
-              }
-            >
-              {t("Open workflow details")}
-            </button>
+            <div className="workflow-agent-nav">
+              <button
+                type="button"
+                className="ghost"
+                onClick={() =>
+                  onOpenAgent({ runId: run.id, stepId: null, label: run.goal })
+                }
+              >
+                {t("Open workflow details")}
+              </button>
+            </div>
           )}
           {mobile && step && (
-            <p>
-              {tx(step.kind)} · {tx(step.status)}
-              {step.model && ` · ${modelLabel(step.model)}`}
+            <p className="workflow-agent-mobile-meta">
+              <span className={`ep-state ${step.status}`}>
+                {tx(step.status)}
+              </span>
+              <span>
+                {tx(step.kind)}
+                {step.model && ` · ${modelLabel(step.model)}`}
+              </span>
             </p>
           )}
           {run && agent.stepId && (
@@ -285,6 +293,7 @@ function AgentView({
               client={client}
               reader={reader}
               viewer={viewer}
+              workbenchStream={workbenchStream}
               id={agent.runId}
               canCancelWorkflow={hidden ? undefined : canCancelWorkflow}
               onOpenAgent={onOpenAgent}

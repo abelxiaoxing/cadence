@@ -370,4 +370,92 @@ describe("conversation-search contract and bypass streaming scanner", () => {
     }
     expect(retiredError).toMatchObject({ code: "retired-conversation" });
   });
+
+  it("emits ChatStep.id-aligned stepId for toolCall, toolResult, and thinking blocks preserving raw content indices", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cadence-search-stepid-"));
+    dirs.push(dir);
+    const id = randomUUID();
+    const path = writeSession(dir, id, [
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-01T00:00:00Z",
+        message: { role: "user", content: "Inspect step ids" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-01T00:00:01Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "image", mimeType: "image/png", data: "AAAA" },
+            { type: "thinking", thinking: "unique-think-marker" },
+            {
+              type: "toolCall",
+              id: "call_bash_2",
+              name: "bash",
+              arguments: { command: "echo unique-call-marker" },
+            },
+            {
+              type: "toolCall",
+              name: "read",
+              arguments: { path: "unique-noid-marker.ts" },
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        id: "tr1",
+        parentId: "a1",
+        timestamp: "2026-12-01T00:00:02Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call_bash_2",
+          toolName: "bash",
+          content: [{ type: "text", text: "unique-result-marker" }],
+        },
+      },
+    ]);
+    const sessions = [{ id, title: "Step IDs", updatedAt: 1000, path }];
+
+    const think = await searchConversations({
+      sessions,
+      query: "unique-think-marker",
+      secrets: [],
+      assertCurrent: () => {},
+    });
+    expect(think.hits).toHaveLength(1);
+    expect(think.hits[0]?.stepId).toBe("a1:1");
+
+    const call = await searchConversations({
+      sessions,
+      query: "unique-call-marker",
+      secrets: [],
+      assertCurrent: () => {},
+    });
+    expect(call.hits).toHaveLength(1);
+    expect(call.hits[0]?.stepId).toBe("call_bash_2");
+
+    const noId = await searchConversations({
+      sessions,
+      query: "unique-noid-marker",
+      secrets: [],
+      assertCurrent: () => {},
+    });
+    expect(noId.hits).toHaveLength(1);
+    expect(noId.hits[0]?.stepId).toBe("a1:3");
+
+    const res = await searchConversations({
+      sessions,
+      query: "unique-result-marker",
+      secrets: [],
+      assertCurrent: () => {},
+    });
+    expect(res.hits).toHaveLength(1);
+    expect(res.hits[0]?.stepId).toBe("call_bash_2");
+  });
 });

@@ -57,7 +57,11 @@ export function useAppCacheSync({
   filesTab: boolean;
   previewPath: string | null;
   onCheckDiskChanged(): void;
-  onOpenFilePreview(path: string, source?: "tree" | "chat"): void;
+  onOpenFilePreview(
+    path: string,
+    source?: "tree" | "chat",
+    line?: number | null,
+  ): void;
   onCloseDrawer(): void;
 }) {
   // Project-scoped readonly display LRU cache (lifted to Workbench for instant
@@ -137,10 +141,10 @@ export function useAppCacheSync({
     if (!filesCwd) return registerFilePreviewLink(null);
     return registerFilePreviewLink({
       baseCwd: filesCwd,
-      open(rawPath: string, turnCwd?: string) {
+      open(rawPath: string, turnCwd?: string, line?: number) {
         const target = resolvePreviewTarget(rawPath, filesCwd, turnCwd);
         if (!target) return;
-        syncHandlesRef.current.onOpenFilePreview(target, "chat");
+        syncHandlesRef.current.onOpenFilePreview(target, "chat", line ?? null);
         syncHandlesRef.current.onCloseDrawer();
       },
     });

@@ -132,6 +132,11 @@ export function useAppPalette({
         label: t("Refresh status"),
         run: () => actionsRef.current.onRefresh(),
       },
+      {
+        id: "shortcuts",
+        label: t("Keyboard shortcuts"),
+        showShortcuts: true,
+      },
     ];
     const chatItems: PaletteAction[] = [];
     if (canSearchChat) {

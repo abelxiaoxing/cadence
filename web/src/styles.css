@@ -6,7 +6,11 @@
 @import "./styles/base.css";
 @import "./styles/shell.css";
 @import "./styles/layout.css";
+@import "./styles/transcript-legacy.css";
+@import "./styles/transcript-rail.css";
+@import "./styles/transcript-reading.css";
 @import "./styles/transcript.css";
+@import "./styles/transcript-tools.css";
 @import "./styles/composer.css";
 @import "./styles/files.css";
 @import "./styles/workflow.css";

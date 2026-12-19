@@ -1,0 +1,675 @@
+/* Conversation transcript, turns, Markdown, code blocks, traces, tool cards, diffs, and question rail. */
+
+.main:has(.goalbar) .messages-wrap,
+.main:has(.dialog-inline) .messages-wrap {
+  margin-bottom: 0;
+}
+
+.main:has(.goalbar) .scroll-bottom,
+.main:has(.dialog-inline) .scroll-bottom {
+  bottom: 4px;
+}
+
+.messages.anchor-live {
+  overflow-anchor: auto;
+}
+
+.msg-lazy-ph {
+  margin: 0;
+  box-sizing: border-box;
+  contain: layout style;
+}
+
+.chat-echo-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chead-copy.copied,
+.msg-text-copy.copied {
+  color: var(--green);
+}
+
+:where(.msg:hover) .msg-action,
+.msg-action:where(:focus-visible) {
+  opacity: 1;
+}
+
+.md :is(p, li, blockquote, td, th) {
+  line-height: var(--reading-leading);
+}
+
+.md > pre,
+.msg-text pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.msg-text p {
+  margin: 6px 0;
+}
+
+.msg-text p:first-child {
+  margin-top: 0;
+}
+
+.msg-text p:last-child {
+  margin-bottom: 0;
+}
+
+.msg-text ul,
+.msg-text ol {
+  padding-left: 22px;
+  margin: 6px 0;
+}
+
+.msg-text li {
+  margin: 2px 0;
+}
+
+.msg-text blockquote {
+  margin: 8px 0;
+  padding: 2px 14px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-dim);
+}
+
+.msg-text table {
+  border-collapse: collapse;
+  margin: 8px 0;
+
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.msg-text th,
+.msg-text td {
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+}
+
+:is(.msg-text, .md) a[href] {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  overflow-wrap: anywhere;
+}
+
+.msg-text .katex {
+  font-size: 1.05em;
+}
+
+.codeblock pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 0;
+  overflow-x: auto;
+  margin: 0;
+}
+
+.code-line .code-num {
+  flex: 0 0 auto;
+  text-align: right;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  user-select: none;
+  padding-right: 12px;
+}
+
+.codeblock code.code-line-body {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  flex: 1;
+  min-width: 0;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      opacity 0.15s ease,
+      color 0.15s ease;
+  }
+}
+
+.codeblock:hover .copy-btn {
+  opacity: 0.55;
+}
+
+.copy-btn:hover,
+.copy-btn:focus-visible {
+  opacity: 1;
+  color: var(--text);
+  background: transparent;
+}
+
+.mermaid-block-error .codeblock {
+  margin: 6px 0 0;
+}
+
+.mermaid-block:hover .copy-btn {
+  opacity: 0.55;
+}
+
+.toolcall-icon {
+  color: var(--text-dim);
+}
+
+.toolcall-icon.tc-tone-exec {
+  color: var(--term-bright-green);
+}
+
+.toolcall-icon.tc-tone-read {
+  color: var(--term-bright-blue);
+}
+
+.toolcall-icon.tc-tone-edit {
+  color: var(--amber);
+}
+
+.toolcall-icon.tc-tone-search {
+  color: var(--term-bright-cyan);
+}
+
+.toolcall-icon.tc-tone-code {
+  color: var(--term-bright-magenta);
+}
+
+.toolcall-icon.tc-tone-agent {
+  color: var(--term-bright-red);
+}
+
+.toolcall-icon.tc-tone-ui {
+  color: var(--accent);
+}
+
+.chead-icon.thinking-icon,
+.chead-icon.toolcall-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  font-size: 14px;
+}
+
+/* Keep the small workflow state off the grain and hover tint of its card. */
+
+.toolcall,
+.thinking {
+  margin: 8px 0;
+}
+.toolcall {
+  overflow: hidden;
+}
+
+.thinking-icon {
+  color: var(--accent);
+}
+
+.thinking-body {
+  padding: var(--card-body-pad, 4px 14px 12px);
+  padding-block: 6px 8px;
+  color: var(--text-dim);
+  font-style: italic;
+  font-size: 13px;
+  line-height: var(--reading-leading);
+  white-space: pre-wrap;
+
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  border-top: 1px solid var(--border-soft);
+}
+
+/* Raw arguments, output and the folded command share a reading size. Set it
+   on the code element itself, not its parent (inline code normally shrinks). */
+.toolcall-name,
+.toolcall-path,
+.termline code,
+.toolcall-args pre,
+.toolcall-output pre,
+.file-diff-card {
+  font-family: var(--mono);
+  font-size: var(--workspace-item-size);
+  line-height: 1.5;
+  color: var(--workspace-item-fg);
+}
+
+.toolcall-name {
+  font-weight: 600;
+}
+
+.toolcall-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 28px;
+  font-size: 14px;
+  color: var(--text-faint);
+}
+
+.toolcall-status > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.toolcall-name + .toolcall-status {
+  margin-left: -4px;
+}
+
+.toolcall.run .toolcall-status {
+  color: var(--amber);
+}
+
+.toolcall.run .toolcall-status > svg {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: toolcall-spin 1s linear infinite;
+  }
+}
+
+.toolcall.ok .toolcall-status {
+  color: var(--tool-success);
+}
+
+.toolcall.err .toolcall-status {
+  color: var(--red);
+}
+
+.toolcall-spacer {
+  flex: 1;
+}
+
+.toolcall-kill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--red);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  border-radius: 9px;
+  cursor: pointer;
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      background 0.15s,
+      color 0.15s,
+      border-color 0.15s;
+  }
+}
+
+.toolcall-kill:hover {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--on-accent);
+}
+
+.file-diff-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--code-border, var(--border-soft));
+  border-radius: 6px;
+  background: var(--bg-elev);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.file-diff-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.file-diff-file-icon {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.file-diff-path {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-diff-lang {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--bg-elev3);
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.file-diff-stat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--workspace-meta-size);
+  flex-shrink: 0;
+}
+
+.file-diff-stat-badge .add {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.file-diff-stat-badge .del {
+  color: var(--red-text);
+  font-weight: 600;
+}
+
+.file-diff-body {
+  max-height: 480px;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.diff-unified-view {
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: 100%;
+}
+
+.diff-line-row {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  line-height: 1.45;
+}
+
+.diff-line-row.add {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.diff-line-row.del {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+
+.diff-gutter-sym {
+  flex-shrink: 0;
+  width: 22px;
+  text-align: center;
+  user-select: none;
+  font-weight: 600;
+}
+
+.diff-line-content {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px 0 0;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  tab-size: 4;
+  -moz-tab-size: 4;
+}
+
+.diff-hunk-section {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.diff-hunk-section:last-child {
+  border-bottom: none;
+}
+
+.diff-hunk-header {
+  padding: 0;
+  background: var(--accent-soft);
+  font-size: var(--workspace-meta-size);
+  font-weight: 600;
+  user-select: none;
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  width: 100%;
+}
+
+.diff-hunk-header .diff-hunk-text {
+  position: sticky;
+  left: 0;
+  display: inline-block;
+  padding: 2px 10px;
+  color: var(--accent-text);
+  z-index: 5;
+}
+
+.char-add {
+  background: var(--word-add-bg);
+  border-radius: 2px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.char-del {
+  background: var(--word-del-bg);
+  border-radius: 2px;
+  padding: 0 2px;
+  text-decoration: line-through;
+  font-weight: 600;
+}
+
+.diff-empty-tip {
+  padding: 16px;
+  text-align: center;
+  color: var(--workspace-meta-fg);
+  font-size: var(--workspace-meta-size);
+}
+
+.chead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 2px 8px 2px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+
+  position: relative;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+div.chead[role="button"] {
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+div.chead[role="button"]:hover {
+  background: var(--bg-elev2);
+}
+
+div.chead[role="button"]:focus-visible,
+.chead-toggle:focus-visible,
+.chead-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.chead-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chead-toggle:hover {
+  color: var(--text);
+  background: var(--bg-elev2);
+}
+
+.chead-copy,
+.msg-text-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      color 0.15s ease,
+      background 0.15s ease;
+  }
+}
+
+.chead-copy:hover,
+.msg-text-copy:hover {
+  color: var(--text);
+  background: transparent;
+}
+
+.chead-toggle > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.msg-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.msg-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 16px;
+  cursor: pointer;
+  border-radius: 8px;
+  opacity: 0;
+  flex: none;
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      opacity 0.15s ease,
+      color 0.15s ease,
+      background 0.15s ease,
+      transform 0.1s ease;
+  }
+}
+
+.msg-action > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.msg-action:hover {
+  color: var(--text);
+  background: var(--bg-elev2);
+}
+
+.msg-action:active {
+  transform: scale(0.92);
+}
+
+.msg-user .msg-actions {
+  margin-top: 2px;
+}
+
+.msg-user .msg-action {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  border-radius: 6px;
+}
+
+.msg-user .msg-action > svg {
+  width: 14px;
+  height: 14px;
+}

@@ -3,15 +3,24 @@
 import { Children, isValidElement, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { Markdown } from "../../web/src/components/rich/Markdown";
 import { DraftImage } from "../../web/src/components/workspace/ChatImages";
 import { hostPath } from "../../web/src/components/workspace/FilesPanel";
-import { FilePreviewText } from "../../web/src/components/workspace/files/FilePreview";
+import {
+  parseProjectRelativeFileHref,
+  registerFilePreviewLink,
+} from "../../web/src/components/workspace/file-preview-context";
+import {
+  FilePreview,
+  FilePreviewText,
+} from "../../web/src/components/workspace/files/FilePreview";
 import {
   ImageLightbox,
   ZOOM_MAX,
   ZOOM_MIN,
   zoomStep,
 } from "../../web/src/components/workspace/ImageLightbox";
+import { RetainedStepResult } from "../../web/src/components/workspace/RetainedStepResult";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import { fencedCode } from "../../web/src/rich/code-fence";
 import { pngBytes } from "../helpers/images.ts";
@@ -161,4 +170,110 @@ it("copies a file's host path with the host's separator style", () => {
   expect(hostPath("C:\\work\\project", "src/a.ts")).toBe(
     "C:\\work\\project\\src\\a.ts",
   );
+});
+
+it("chunks large FilePreviewText with opt-in highlighting above 4,000 lines and switches Markdown preview to source on targetLine", () => {
+  const big = Array.from(
+    { length: 4050 },
+    (_, i) => `const x${i} = ${i};`,
+  ).join("\n");
+  const bigHtml = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <FilePreviewText path="src/big.ts" text={big} />
+    </LocaleProvider>,
+  );
+  expect(bigHtml).toContain("Enable syntax highlighting");
+  expect(bigHtml).toContain("code-chunk-lazy");
+  expect(bigHtml).not.toContain("hljs-keyword");
+
+  const mdText = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join(
+    "\n",
+  );
+  const mdWithLine = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <FilePreview
+        path="README.md"
+        cwd="/repo"
+        targetLine={15}
+        loading={false}
+        file={{
+          path: "README.md",
+          absPath: "/repo/README.md",
+          name: "README.md",
+          kind: "text",
+          size: mdText.length,
+          text: mdText,
+          limited: false,
+          editable: true,
+        }}
+        onClose={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(mdWithLine).toContain(
+    'class="code-line is-target-line" data-line="15"',
+  );
+  expect(mdWithLine).not.toContain("file-preview-rendered");
+});
+
+it("parses only strictly project-relative Markdown file hrefs and requires opt-in projectLinks", () => {
+  expect(parseProjectRelativeFileHref("src/App.tsx")).toEqual({
+    path: "src/App.tsx",
+  });
+  expect(parseProjectRelativeFileHref("./README.md#L15")).toEqual({
+    path: "README.md",
+    line: 15,
+  });
+  expect(parseProjectRelativeFileHref("web/src/App.tsx:42:3")).toEqual({
+    path: "web/src/App.tsx",
+    line: 42,
+  });
+  for (const bad of [
+    "/etc/passwd",
+    "C:\\Windows\\win.ini",
+    "../secret.txt",
+    "src/../secret.txt",
+    "https://example.com/a.ts",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "cadence-assistant-v1/state.json",
+    "auth.json",
+    "#heading",
+    "bareword",
+  ]) {
+    expect(parseProjectRelativeFileHref(bad)).toBeNull();
+  }
+
+  const open = vi.fn();
+  const stop = registerFilePreviewLink({ baseCwd: "/repo", open });
+  try {
+    // SSR always treats file preview links as unavailable (getServerSnapshot = null).
+    const ssrHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">
+        <Markdown projectLinks text="See [App](web/src/App.tsx#L10)" />
+      </LocaleProvider>,
+    );
+    expect(ssrHtml).toContain("[link unavailable]");
+    expect(ssrHtml).not.toContain("md-file-link");
+  } finally {
+    stop();
+  }
+});
+
+it("progressively limits RetainedStepResult output past 400 lines while keeping full copy text", () => {
+  const longText = Array.from({ length: 950 }, (_, i) => `row-${i + 1}`).join(
+    "\n",
+  );
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <RetainedStepResult
+        file={{ kind: "file", path: "out.log", text: longText, limited: false }}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain("row-400");
+  expect(html).not.toContain("row-401");
+  expect(html).toContain("Showing the first 400 of 950 lines.");
+  expect(html).toContain("Show 400 more lines");
+  expect(html).toContain("Show all lines");
 });

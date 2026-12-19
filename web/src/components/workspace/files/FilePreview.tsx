@@ -25,6 +25,8 @@ export function isMarkdownPath(path: string): boolean {
 export function FilePreview({
   path,
   cwd,
+  targetLine = null,
+  targetLineTicket = 0,
   loading,
   error,
   file,
@@ -43,6 +45,8 @@ export function FilePreview({
 }: {
   path: string | null;
   cwd?: string;
+  targetLine?: number | null;
+  targetLineTicket?: number;
   loading: boolean;
   error?: string | null;
   file?: UserFileReadResult;
@@ -71,10 +75,16 @@ export function FilePreview({
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // Kept across editing, so saving returns to the view that was showing.
-  const [view, setView] = useState<"rendered" | "source">("rendered");
+  // When opening a Markdown file at a specific line number, start in source
+  // view so the `.code-line` target exists and scrolls into view.
+  const [view, setView] = useState<"rendered" | "source">(() =>
+    targetLine !== null ? "source" : "rendered",
+  );
   const mountedRef = useRef(true);
   const pathRef = useRef(path);
   pathRef.current = path;
+  const targetLineRef = useRef(targetLine);
+  targetLineRef.current = targetLine;
   const saveTokenRef = useRef(0);
 
   useEffect(() => {
@@ -121,8 +131,15 @@ export function FilePreview({
     setDraft(null);
     setSaving(false);
     setConfirmDiscard(false);
-    setView("rendered");
+    setView(targetLineRef.current !== null ? "source" : "rendered");
   }, [path]);
+
+  // Jumping to a specific line in an already-open Markdown file switches to
+  // source view so the numbered line can scroll into view.
+  useEffect(() => {
+    void targetLineTicket;
+    if (targetLine !== null) setView("source");
+  }, [targetLine, targetLineTicket]);
 
   const enterEdit = () => {
     if (currentFile?.kind !== "text" || !currentFile.editable) return;
@@ -434,7 +451,12 @@ export function FilePreview({
           </div>
         ) : (
           <>
-            <FilePreviewText path={currentFile.path} text={currentFile.text} />
+            <FilePreviewText
+              path={currentFile.path}
+              text={currentFile.text}
+              targetLine={targetLine}
+              targetLineTicket={targetLineTicket}
+            />
             {currentFile.limited && (
               <p className="inspector-note">
                 {t("Preview truncated; this is not the whole file.")}

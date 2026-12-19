@@ -22,6 +22,10 @@ import {
 import { modelActivityLabel } from "../../../../src/worker-public.ts";
 import { type TurnSource, unsettled } from "../../client/conversation-reader";
 import { useT } from "../../i18n/locale";
+import {
+  applySearchHighlightResult,
+  clearSearchHighlight,
+} from "../../rich/search-highlight";
 import { StreamMarkdown } from "../StreamMarkdown";
 import { CollapsibleHead } from "../transcript/CollapsibleHead";
 import {
@@ -168,24 +172,39 @@ export const ChatTurnView = memo(function ChatTurnView({
   const [focusedHead, setFocusedHead] = useState<string>();
   const replyBody = useRef<HTMLDivElement>(null);
   const turnSectionRef = useRef<HTMLElement>(null);
-  // Expand matching folded trace/tool step when an in-chat search jumps here.
+  const repliesRef = useRef(replies);
+  repliesRef.current = replies;
+  const searchRevealRef = useRef(searchReveal);
+  searchRevealRef.current = searchReveal;
+  const searchTicket = searchReveal?.ticket;
+  // Expand matching folded trace/tool step once per search ticket (primitive
+  // dependency keeps React StrictMode double-effects & unmount cleanup exact)
+  // and re-apply highlights if async step details arrive after the initial 60ms.
   useEffect(() => {
-    if (!searchReveal) return;
-    const q = searchReveal.query.toLowerCase();
+    const reveal = searchRevealRef.current;
+    if (searchTicket === undefined || !reveal) {
+      clearSearchHighlight();
+      return;
+    }
+    const currentReplies = repliesRef.current;
+    const q = reveal.query.toLowerCase();
     let targetKey: string | null = null;
-    if (searchReveal.role === "tool" || searchReveal.role === "thinking") {
+    if (reveal.role === "tool" || reveal.role === "thinking") {
       const match =
-        replies.find(
+        (reveal.stepId
+          ? currentReplies.find(({ step }) => step.id === reveal.stepId)
+          : undefined) ??
+        currentReplies.find(
           ({ step }) =>
-            step.role === searchReveal.role &&
-            (!searchReveal.toolName || step.name === searchReveal.toolName) &&
+            step.role === reveal.role &&
+            (!reveal.toolName || step.name === reveal.toolName) &&
             (step.text.toLowerCase().includes(q) ||
               step.target.toLowerCase().includes(q)),
         ) ??
-        replies.find(
+        currentReplies.find(
           ({ step }) =>
-            step.role === searchReveal.role &&
-            (!searchReveal.toolName || step.name === searchReveal.toolName),
+            step.role === reveal.role &&
+            (!reveal.toolName || step.name === reveal.toolName),
         );
       if (match) {
         targetKey = match.key;
@@ -195,17 +214,48 @@ export const ChatTurnView = memo(function ChatTurnView({
         setRevealedStepKey(match.key);
       }
     }
+    let clearHighlight = () => {};
+    let observer: MutationObserver | null = null;
     const timer = setTimeout(() => {
       const el =
         (targetKey
-          ? replyBody.current?.querySelector(
+          ? replyBody.current?.querySelector<HTMLElement>(
               `[data-step-key="${escapeAttrSelector(targetKey)}"]`,
             )
           : null) ?? turnSectionRef.current;
       el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      const targetRoot = el ?? turnSectionRef.current;
+      const initial = applySearchHighlightResult(targetRoot, reveal.query);
+      clearHighlight = initial.clear;
+      // Async `useStepDetail` loads can resolve past 60ms; observe the target
+      // subtree until a match renders, then disconnect immediately.
+      if (
+        initial.count === 0 &&
+        targetRoot &&
+        typeof MutationObserver !== "undefined"
+      ) {
+        observer = new MutationObserver(() => {
+          const next = applySearchHighlightResult(targetRoot, reveal.query);
+          clearHighlight = next.clear;
+          if (next.count > 0) {
+            observer?.disconnect();
+            observer = null;
+          }
+        });
+        observer.observe(targetRoot, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      }
     }, 60);
-    return () => clearTimeout(timer);
-  }, [searchReveal, replies]);
+    return () => {
+      clearTimeout(timer);
+      observer?.disconnect();
+      observer = null;
+      clearHighlight();
+    };
+  }, [searchTicket]);
   const [inView, setInView] = useState<ReadonlySet<string>>(() => new Set());
   const observerRef = useRef<IntersectionObserver | null>(null);
   const observedRef = useRef<Set<Element>>(new Set());
@@ -309,6 +359,9 @@ export const ChatTurnView = memo(function ChatTurnView({
             index={index}
             step={step}
             forceOpen={revealedStepKey === key}
+            searchQuery={
+              revealedStepKey === key ? searchReveal?.query : undefined
+            }
           />
         </div>
       );
@@ -329,6 +382,8 @@ export const ChatTurnView = memo(function ChatTurnView({
             <StreamMarkdown
               text={text}
               streaming={live && step.state === "streaming"}
+              projectLinks
+              turnCwd={execution?.cwd}
             />
           )}
         />

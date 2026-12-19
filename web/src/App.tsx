@@ -16,6 +16,12 @@ import {
 import { MemoAppSidebar } from "./app/AppSidebar";
 import { AppStatusBar } from "./app/AppStatusBar";
 import {
+  deriveAppShellCapabilities,
+  preloadCommandPalette,
+  preloadProjectPicker,
+  preloadServiceDialog,
+} from "./app/app-capabilities";
+import {
   LazyAppHistoryContent as AppHistoryContent,
   LazyAppToolbar as AppToolbar,
   LazyCommandPalette as CommandPalette,
@@ -257,23 +263,41 @@ export function App({
     [selectChat],
   );
 
-  const readyForChatMount =
-    !!nav.chatId &&
-    !!conn.draftNamespace &&
-    (!project || conn.projectObserved || hasCachedChat);
-  const canSearchChat =
-    !conn.signInRequired &&
-    readyForChatMount &&
-    !!nav.chatId &&
-    !nav.agent &&
-    conn.conversationAvailable &&
-    !!rosters.activity &&
-    !rosters.activity.centerEntry;
-  const canExportChat = canSearchChat && (rosters.activity?.turns ?? 0) > 0;
+  const caps = deriveAppShellCapabilities({
+    hasProject: !!project,
+    projectObserved: conn.projectObserved,
+    hasCachedChat,
+    chatId: nav.chatId,
+    draftNamespace: conn.draftNamespace,
+    signInRequired: conn.signInRequired,
+    hasAgent: !!nav.agent,
+    conversationAvailable: conn.conversationAvailable,
+    hasActivity: !!rosters.activity,
+    activityCenterEntry: rosters.activity?.centerEntry,
+    activityTurns: rosters.activity?.turns,
+    hasActiveRunsProjection: !!conn.workspace.activeRuns,
+    projectError: conn.projectError,
+    viewerError: conn.viewerError,
+    wrongWorkspace: conn.wrongWorkspace,
+    independent: conn.independent,
+    executionStopped: conn.executionStopped,
+    chatActivityKind: rosters.chatActivity.value?.kind,
+    chatActivityError: rosters.chatActivity.error,
+    chatActivityLoading: rosters.chatActivity.loading,
+    hasBackgroundWorkflows: !!rosters.background,
+    workflowActivityError: rosters.workflowActivity.error,
+    workflowActivityLoading: rosters.workflowActivity.loading,
+    actionsReady: conn.actionsReady,
+    hasPrepareSend: !!conn.prepareSend,
+    handoffs: !!conn.handoffs,
+    hasWorkspace: !!conn.workspace.workspace,
+    executionReadiness: conn.execution.readiness,
+    executionStatus: conn.execution.value?.status,
+  });
 
   const paletteState = useAppPalette({
-    canSearchChat,
-    canExportChat,
+    canSearchChat: caps.canSearchChat,
+    canExportChat: caps.canExportChat,
     canChooseFolder: Boolean(conn.workspace.workspace || project),
     selectChat,
     openFolderPicker,
@@ -335,6 +359,7 @@ export function App({
     <>
       <AppShell
         panels={nav.panels}
+        modalOpen={paletteState.palette.open && !conn.signInRequired}
         roleSettings={
           conn.actionsReady && <RoleEditor client={conn.api.client} />
         }
@@ -350,12 +375,18 @@ export function App({
         mobileBack={nav.agent ? nav.backFromAgent : undefined}
         mobileStatusDot={rosters.mobileStatusDot}
         onOpenService={onOpenService}
+        onPreloadService={onOpenService ? preloadServiceDialog : undefined}
         onOpenPalette={
           !conn.signInRequired ? paletteState.openPalette : undefined
         }
-        onFindInChat={canSearchChat ? paletteState.openChatSearch : undefined}
+        onPreloadPalette={
+          !conn.signInRequired ? preloadCommandPalette : undefined
+        }
+        onFindInChat={
+          caps.canSearchChat ? paletteState.openChatSearch : undefined
+        }
         onExportMarkdown={
-          canExportChat ? paletteState.exportChatMarkdown : undefined
+          caps.canExportChat ? paletteState.exportChatMarkdown : undefined
         }
         onRefresh={rosters.refreshConnection}
         onDisconnect={nav.disconnect}
@@ -426,14 +457,7 @@ export function App({
             discovery={rosters.discovery}
             activeRuns={conn.activeRuns}
             activeRunsProjection={conn.workspace.activeRuns}
-            activeRunsLoading={
-              !conn.workspace.activeRuns &&
-              !conn.projectError &&
-              !conn.viewerError &&
-              !conn.wrongWorkspace &&
-              !conn.independent &&
-              !conn.executionStopped
-            }
+            activeRunsLoading={caps.activeRunsLoading}
             attached={conn.attached}
             canceling={conn.canceling}
             onCancel={onCancelRun}
@@ -450,18 +474,8 @@ export function App({
             taskObservation={conn.taskObservation}
             chats={rosters.chats}
             historyRosterChats={rosters.historyRoster.chats}
-            chatActivityKnown={
-              rosters.chatActivity.value?.kind === "conversation-active" &&
-              !rosters.chatActivity.error &&
-              !conn.wrongWorkspace
-            }
-            chatActivityLoading={
-              rosters.chatActivity.loading &&
-              !rosters.chatActivity.error &&
-              !conn.wrongWorkspace &&
-              !conn.projectError &&
-              !conn.viewerError
-            }
+            chatActivityKnown={caps.chatActivityKnown}
+            chatActivityLoading={caps.chatActivityLoading}
             chatId={nav.chatId}
             onSelectChat={selectChat}
             onSearchMessages={paletteState.openMessageSearch}
@@ -469,18 +483,8 @@ export function App({
             historyActionsUnavailable={conn.historyActionsUnavailable}
             onConversationsChanged={onConversationsChanged}
             historyRosterWorkflows={rosters.historyRoster.workflows}
-            workflowError={
-              !rosters.background ||
-              !!rosters.workflowActivity.error ||
-              conn.wrongWorkspace
-            }
-            workflowLoading={
-              rosters.workflowActivity.loading &&
-              !rosters.workflowActivity.error &&
-              !conn.wrongWorkspace &&
-              !conn.projectError &&
-              !conn.viewerError
-            }
+            workflowError={caps.workflowError}
+            workflowLoading={caps.workflowLoading}
             agent={nav.agent}
             onSelectWorkflow={onSelectWorkflow}
             canCancelWorkflow={rosters.canCancelWorkflow}
@@ -498,7 +502,7 @@ export function App({
         }
         content={
           <>
-            {nav.chatId && !readyForChatMount && (
+            {nav.chatId && !caps.readyForChatMount && (
               // The shell's own read frame before the transcript mounts: only
               // the silhouettes are seen; the word is for readers of the page.
               <div className="chat-reading-shell" role="status">
@@ -548,7 +552,7 @@ export function App({
                   </SectionBoundary>
                 );
               })}
-            {readyForChatMount && nav.chatId && conn.draftNamespace && (
+            {caps.readyForChatMount && nav.chatId && conn.draftNamespace && (
               <ChatWorkspace
                 key={`${project?.id ?? conn.draftNamespace}:${nav.chatId}:${nav.activitySelection.leaf ?? ""}`}
                 client={conn.api.client}
@@ -593,9 +597,7 @@ export function App({
                 }
                 prepareForSend={conn.prepareSend}
                 prepareForPlan={conn.preparePlan}
-                actionsReady={
-                  !project || conn.projectObserved ? conn.actionsReady : false
-                }
+                actionsReady={caps.chatActionsReady}
                 viewer={conn.ticket}
                 access={conn.access}
                 readSelected={conn.readSelected}
@@ -605,13 +607,7 @@ export function App({
                 available={conn.conversationAvailable}
                 canInterrupt={conn.attached}
                 canCancelWorkflow={rosters.canCancelWorkflow}
-                enabled={
-                  !project || conn.projectObserved
-                    ? conn.prepareSend
-                      ? conn.conversationAvailable && !conn.handoffs
-                      : conn.actionsReady
-                    : false
-                }
+                enabled={caps.chatEnabled}
                 modelAvailability={conn.modelAvailability}
                 previewModels={conn.signInRequired ? undefined : previewModels}
                 fallbackModel={rosters.fallbackModel}
@@ -736,12 +732,7 @@ export function App({
             chatActivityError={rosters.chatActivity.error}
             workflowActivityError={rosters.workflowActivity.error}
             historyError={conn.historyError}
-            retained={
-              !!conn.workspace.workspace ||
-              (conn.execution.readiness === "stale" &&
-                !!conn.execution.value &&
-                conn.execution.value.status !== "unavailable")
-            }
+            retained={caps.retainedConnection}
             onRefresh={rosters.refreshConnection}
             activity={rosters.activity}
             draftNamespace={conn.draftNamespace}
@@ -752,6 +743,7 @@ export function App({
           (conn.workspace.workspace || project) && (
             <WorkingFolderButton
               path={rosters.workingFolder}
+              onPreload={preloadProjectPicker}
               onClick={openFolderPicker}
             />
           )

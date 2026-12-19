@@ -201,17 +201,20 @@ function readableArgs(args: string): string {
 }
 
 const PREVIEWABLE_FILE_TOOLS = new Set(["read", "edit", "write"]);
+export const TOOL_OUTPUT_LINE_LIMIT = 400;
 
 export function ToolStep({
   turn,
   index,
   step,
   forceOpen = false,
+  searchQuery,
 }: {
   turn: TurnSource;
   index: number;
   step: ChatStep;
   forceOpen?: boolean;
+  searchQuery?: string;
 }) {
   const { t } = useT();
   const previewLink = useFilePreviewLink();
@@ -219,10 +222,38 @@ export function ToolStep({
   const [open, setOpen] = useState(forceOpen);
   const [wrapOutput, setWrapOutput] = useState(false);
   const [tallOutput, setTallOutput] = useState(false);
+  const [outputLimit, setOutputLimit] = useState(TOOL_OUTPUT_LINE_LIMIT);
   useEffect(() => {
     if (forceOpen) setOpen(true);
   }, [forceOpen]);
   const detail = useStepDetail(turn, index, step, open);
+  const outputView = useMemo(() => {
+    const raw = detail.value?.text ?? "";
+    if (!raw) return null;
+    const lines = raw.split("\n");
+    const total = lines.length;
+    let effectiveLimit = outputLimit;
+    if (forceOpen && searchQuery && total > effectiveLimit) {
+      const needle = searchQuery.trim().toLowerCase();
+      if (needle) {
+        const hitIndex = lines.findIndex((line) =>
+          line.toLowerCase().includes(needle),
+        );
+        if (hitIndex >= effectiveLimit) {
+          effectiveLimit = Math.min(total, hitIndex + 21);
+        }
+      }
+    }
+    if (total <= effectiveLimit) {
+      return { text: raw, shown: total, total, truncated: false };
+    }
+    return {
+      text: lines.slice(0, effectiveLimit).join("\n"),
+      shown: effectiveLimit,
+      total,
+      truncated: true,
+    };
+  }, [detail.value?.text, outputLimit, forceOpen, searchQuery]);
   const [Icon, tone, label] = toolLook(step.name);
   const state = toolState(turn, index);
   const status = t(STATE_LABEL[state]);
@@ -351,7 +382,7 @@ export function ToolStep({
                   )}
                 </div>
               )}
-              {detail.value.text && (
+              {detail.value.text && outputView && (
                 <div className="toolcall-output">
                   <div className="toolcall-output-label">
                     <span>
@@ -388,8 +419,8 @@ export function ToolStep({
                       undefined
                     }
                   >
-                    {hasAnsiEscape(detail.value.text)
-                      ? parseAnsiSegments(detail.value.text).map((seg, i) =>
+                    {hasAnsiEscape(outputView.text)
+                      ? parseAnsiSegments(outputView.text).map((seg, i) =>
                           seg.className ? (
                             <span
                               // biome-ignore lint/suspicious/noArrayIndexKey: parsed immutable ANSI segments
@@ -402,8 +433,39 @@ export function ToolStep({
                             seg.text
                           ),
                         )
-                      : detail.value.text}
+                      : outputView.text}
                   </pre>
+                  {outputView.truncated && (
+                    <p className="file-diff-more">
+                      {t("Showing the first {shown} of {total} lines.", {
+                        shown: outputView.shown,
+                        total: outputView.total,
+                      })}{" "}
+                      {outputView.total - outputView.shown >
+                        TOOL_OUTPUT_LINE_LIMIT && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOutputLimit(
+                                (limit) => limit + TOOL_OUTPUT_LINE_LIMIT,
+                              )
+                            }
+                          >
+                            {t("Show {count} more lines", {
+                              count: TOOL_OUTPUT_LINE_LIMIT,
+                            })}
+                          </button>{" "}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setOutputLimit(Number.POSITIVE_INFINITY)}
+                      >
+                        {t("Show all lines")}
+                      </button>
+                    </p>
+                  )}
                 </div>
               )}
             </>
@@ -434,6 +496,7 @@ export function ThinkingStep({
   index: number;
   step: ChatStep;
   forceOpen?: boolean;
+  searchQuery?: string;
 }) {
   const { t } = useT();
   const [open, setOpen] = useState(forceOpen);

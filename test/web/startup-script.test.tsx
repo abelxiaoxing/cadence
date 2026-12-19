@@ -120,3 +120,38 @@ it("does not reload on an unchanged build, refused entry, lazy chunk or after mo
   await p.event("error");
   expect(p.fetch).not.toHaveBeenCalled();
 });
+it("applies a saved light or dark theme synchronously before mount without failing in minimal sandboxes", () => {
+  const runWithTheme = (saved: string | null) => {
+    const dataset: Record<string, string> = {};
+    runInNewContext(script, {
+      document: {
+        documentElement: { dataset },
+        addEventListener: () => {},
+        readyState: "loading",
+        getElementById: () => null,
+      },
+      HTMLScriptElement: class {},
+      location: { pathname: "/app", search: "", hash: "" },
+      URLSearchParams,
+      navigator: { language: "en" },
+      fetch: vi.fn(),
+      localStorage: {
+        getItem: (key: string) => (key === "cadence-theme" ? saved : null),
+      },
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+      AbortController,
+      setTimeout,
+      clearTimeout,
+    });
+    return dataset.theme;
+  };
+  expect(runWithTheme("dark")).toBe("dark");
+  expect(runWithTheme("light")).toBe("light");
+  expect(runWithTheme("system")).toBeUndefined();
+  expect(runWithTheme("bogus")).toBeUndefined();
+  expect(runWithTheme(null)).toBeUndefined();
+});

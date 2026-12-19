@@ -22,9 +22,9 @@ Anchors: `web/src/components/workspace/ChatWorkspace.tsx#ChatWorkspace`, `web/sr
 
 Move filtering, grouping, ordering, eligibility checks, height calculations and state projections into pure TypeScript modules without DOM or React dependencies whenever possible.
 Pure modules allow fast unit tests without mounting React roots and keep JSX components focused on markup, accessibility semantics and event wiring.
-Prefer colocated pure helpers (such as `derive-composer-state.ts`, `plan-grant-fence.ts` and `model-picker-helpers.ts`) over inline IIFEs inside render bodies.
+Prefer colocated pure helpers (`app-capabilities.ts`, `derive-composer-state.ts`, `workspace-capabilities.ts`, `plan-approval-helpers.ts`, `plan-grant-fence.ts`, `model-picker-helpers.ts`) over inline IIFEs inside render bodies.
 
-Anchors: `web/src/components/workspace/chat/derive-composer-state.ts#deriveComposerState`, `web/src/components/workspace/chat/plan-grant-fence.ts#nextDeadlineFence`, `web/src/components/actions/model-picker-helpers.ts#groupCatalogModels`, `test/web/send-pipeline-and-fence.test.tsx`
+Anchors: `web/src/app/app-capabilities.ts#deriveAppShellCapabilities`, `web/src/components/workspace/chat/workspace-capabilities.ts#deriveWorkspaceModeAndSend`, `web/src/components/workspace/chat/plan-approval-helpers.ts#resolvePlanApprovalHintKey`, `web/src/components/workspace/chat/plan-grant-fence.ts#nextDeadlineFence`, `test/web/send-pipeline-and-fence.test.tsx`
 
 ## Render Isolation and Stability
 

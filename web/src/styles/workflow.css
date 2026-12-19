@@ -683,6 +683,20 @@
   max-height: 60vh;
   overflow: auto;
 }
+.workflow-agent-nav {
+  max-width: var(--reading-width);
+  margin: 0 auto 10px;
+}
+.workflow-agent-mobile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  max-width: var(--reading-width);
+  margin: 0 auto 10px;
+  font-size: var(--workspace-meta-size);
+  color: var(--text-dim);
+}
 .workflow-agent-goal {
   max-width: var(--reading-width);
   margin: 0 auto 16px;

@@ -24,6 +24,10 @@ import type {
   ChatSummary,
 } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import {
+  formatShortcutHint,
+  isApplePlatform,
+} from "../../app/use-app-shortcuts";
 import { createUserFilesClient, lastSegment } from "../../client/user-files";
 import { isProjectRelativePath } from "../../composer/at-mention";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
@@ -37,6 +41,8 @@ export interface PaletteAction {
   hint?: string;
   /** Keep the palette open and switch to this tab instead of closing. */
   switchTab?: PaletteTab;
+  /** Keep the palette open and show the readonly keyboard shortcuts reference. */
+  showShortcuts?: boolean;
   run?(): void;
 }
 
@@ -114,6 +120,7 @@ export function CommandPalette({
   );
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const userFiles = useMemo(() => createUserFilesClient(), []);
@@ -294,7 +301,7 @@ export function CommandPalette({
 
   const moreAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => moreAbortRef.current?.abort(), []);
-  const loadOlderMessages = () => {
+  const loadOlderMessages = useCallback(() => {
     if (
       tab !== "messages" ||
       !msgState.next ||
@@ -345,7 +352,14 @@ export function CommandPalette({
           error: "unavailable",
         }));
       });
-  };
+  }, [
+    tab,
+    msgState.next,
+    msgState.loading,
+    msgState.loadingMore,
+    boundedMessageQuery,
+    client,
+  ]);
 
   const rows = useMemo<PaletteRow[]>(() => {
     const q = trimmed.toLowerCase();
@@ -363,6 +377,16 @@ export function CommandPalette({
             onClose();
             onSelectMessageHit(hit, boundedMessageQuery);
           },
+        });
+      }
+      if (msgState.truncated && msgState.next) {
+        out.push({
+          key: "msg:load-more",
+          kind: "action",
+          title: msgState.loadingMore
+            ? t("Searching…")
+            : t("Search older conversations"),
+          run: loadOlderMessages,
         });
       }
       return out;
@@ -395,6 +419,10 @@ export function CommandPalette({
           title: action.label,
           shortcut: action.hint,
           run: () => {
+            if (action.showShortcuts) {
+              setShortcutsOpen(true);
+              return;
+            }
             if (action.switchTab) {
               selectTab(action.switchTab);
               setQuery("");
@@ -467,6 +495,11 @@ export function CommandPalette({
     projects,
     fileHits.items,
     msgState.hits,
+    msgState.truncated,
+    msgState.next,
+    msgState.loadingMore,
+    loadOlderMessages,
+    t,
     boundedMessageQuery,
     onClose,
     selectTab,
@@ -475,6 +508,32 @@ export function CommandPalette({
     onOpenFile,
     onSelectMessageHit,
   ]);
+
+  const apple = isApplePlatform();
+  const shortcutItems: readonly { label: string; keys: string }[] = [
+    {
+      label: t("Command palette"),
+      keys: formatShortcutHint("Mod+K", apple),
+    },
+    {
+      label: t("New conversation"),
+      keys: formatShortcutHint(apple ? "Mod+Shift+O" : "Alt+N", apple),
+    },
+    {
+      label: t("Toggle conversation navigation"),
+      keys: formatShortcutHint("Mod+B", apple),
+    },
+    {
+      label: t("Toggle workspace panels"),
+      keys: formatShortcutHint("Mod+Shift+B", apple),
+    },
+    { label: t("Focus message box"), keys: "/" },
+    { label: t("Steer this reply"), keys: "Enter" },
+    {
+      label: t("Queue behind this reply"),
+      keys: formatShortcutHint("Alt+Enter", apple),
+    },
+  ];
 
   useEffect(() => {
     void tab;
@@ -530,9 +589,15 @@ export function CommandPalette({
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            onClose();
+            if (shortcutsOpen) {
+              setShortcutsOpen(false);
+              inputRef.current?.focus({ preventScroll: true });
+            } else {
+              onClose();
+            }
             return;
           }
+          if (shortcutsOpen) return;
           if (event.key === "Tab" && !event.ctrlKey && !event.metaKey) {
             event.preventDefault();
             const cur = tabs.findIndex((item) => item.id === tab);
@@ -581,102 +646,126 @@ export function CommandPalette({
             <FiX aria-hidden="true" />
           </button>
         </div>
-        <div className="cmd-palette-tabs" role="tablist">
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className={`cmd-palette-tab${tab === item.id ? " active" : ""}`}
-              onClick={() => selectTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <div className="cmd-palette-list" role="listbox" ref={listRef}>
-          {tab === "messages" && msgState.error && (
-            <p className="cmd-palette-note" role="alert">
-              {describeError(t, msgState.error)}
-            </p>
-          )}
-          {((tab === "files" && fileHits.loading) ||
-            (tab === "messages" && msgState.loading)) && (
-            <p className="cmd-palette-note" role="status">
-              {t("Searching…")}
-            </p>
-          )}
-          {tab === "files" && !trimmed && (
-            <p className="cmd-palette-note">
-              {t("Type a file name or path fragment to search.")}
-            </p>
-          )}
-          {tab === "messages" && !boundedMessageQuery && (
-            <p className="cmd-palette-note">
-              {t("Type text to search across conversations in this project.")}
-            </p>
-          )}
-          {rows.map((row, index) => {
-            const showHeading =
-              tab === "all" &&
-              row.kind !== "message" &&
-              (index === 0 || rows[index - 1].kind !== row.kind);
-            return (
-              <Fragment key={row.key}>
-                {showHeading && row.kind !== "message" && (
-                  <div className="cmd-palette-group" role="presentation">
-                    {t(GROUP_LABELS[row.kind])}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  role="option"
-                  data-palette-index={index}
-                  aria-selected={index === activeIdx}
-                  className={`cmd-palette-row${index === activeIdx ? " active" : ""}`}
-                  onMouseEnter={() => setPicked(index)}
-                  onClick={row.run}
-                >
-                  <span className="cmd-palette-icon">{iconFor(row.kind)}</span>
-                  <span className="cmd-palette-main">
-                    <span className="cmd-palette-title">{row.title}</span>
-                    {row.subtitle && (
-                      <span className="cmd-palette-sub">{row.subtitle}</span>
-                    )}
-                    {row.snippet && (
-                      <span className="cmd-palette-snippet">{row.snippet}</span>
-                    )}
-                  </span>
-                  {row.shortcut && (
-                    <kbd className="cmd-palette-kbd">{row.shortcut}</kbd>
-                  )}
-                </button>
-              </Fragment>
-            );
-          })}
-          {!rows.length &&
-            trimmed &&
-            !(tab === "files" && fileHits.loading) &&
-            !(tab === "messages" && msgState.loading) &&
-            !msgState.error && (
-              <p className="cmd-palette-note">{t("No matches")}</p>
-            )}
-          {tab === "messages" && msgState.truncated && msgState.next && (
-            <div className="cmd-palette-more">
+        {shortcutsOpen ? (
+          <div className="cmd-palette-shortcuts">
+            <div className="cmd-palette-shortcuts-head">
+              <strong>{t("Keyboard shortcuts")}</strong>
               <button
                 type="button"
                 className="ghost"
-                disabled={msgState.loadingMore}
-                onClick={loadOlderMessages}
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
               >
-                {msgState.loadingMore
-                  ? t("Searching…")
-                  : t("Search older conversations")}
+                {t("Back")}
               </button>
             </div>
-          )}
-        </div>
+            <dl className="cmd-palette-shortcuts-list">
+              {shortcutItems.map((item) => (
+                <div className="cmd-palette-shortcut-row" key={item.label}>
+                  <dt>{item.label}</dt>
+                  <dd>
+                    <kbd className="cmd-palette-kbd">{item.keys}</kbd>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ) : (
+          <>
+            <div className="cmd-palette-tabs" role="tablist">
+              {tabs.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  className={`cmd-palette-tab${tab === item.id ? " active" : ""}`}
+                  onClick={() => selectTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="cmd-palette-list" role="listbox" ref={listRef}>
+              {tab === "messages" && msgState.error && (
+                <p className="cmd-palette-note" role="alert">
+                  {describeError(t, msgState.error)}
+                </p>
+              )}
+              {((tab === "files" && fileHits.loading) ||
+                (tab === "messages" && msgState.loading)) && (
+                <p className="cmd-palette-note" role="status">
+                  {t("Searching…")}
+                </p>
+              )}
+              {tab === "files" && !trimmed && (
+                <p className="cmd-palette-note">
+                  {t("Type a file name or path fragment to search.")}
+                </p>
+              )}
+              {tab === "messages" && !boundedMessageQuery && (
+                <p className="cmd-palette-note">
+                  {t(
+                    "Type text to search across conversations in this project.",
+                  )}
+                </p>
+              )}
+              {rows.map((row, index) => {
+                const showHeading =
+                  tab === "all" &&
+                  row.kind !== "message" &&
+                  (index === 0 || rows[index - 1].kind !== row.kind);
+                return (
+                  <Fragment key={row.key}>
+                    {showHeading && row.kind !== "message" && (
+                      <div className="cmd-palette-group" role="presentation">
+                        {t(GROUP_LABELS[row.kind])}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="option"
+                      data-palette-index={index}
+                      aria-selected={index === activeIdx}
+                      className={`cmd-palette-row${index === activeIdx ? " active" : ""}`}
+                      onMouseEnter={() => setPicked(index)}
+                      onClick={row.run}
+                    >
+                      <span className="cmd-palette-icon">
+                        {iconFor(row.kind)}
+                      </span>
+                      <span className="cmd-palette-main">
+                        <span className="cmd-palette-title">{row.title}</span>
+                        {row.subtitle && (
+                          <span className="cmd-palette-sub">
+                            {row.subtitle}
+                          </span>
+                        )}
+                        {row.snippet && (
+                          <span className="cmd-palette-snippet">
+                            {row.snippet}
+                          </span>
+                        )}
+                      </span>
+                      {row.shortcut && (
+                        <kbd className="cmd-palette-kbd">{row.shortcut}</kbd>
+                      )}
+                    </button>
+                  </Fragment>
+                );
+              })}
+              {!rows.length &&
+                trimmed &&
+                !(tab === "files" && fileHits.loading) &&
+                !(tab === "messages" && msgState.loading) &&
+                !msgState.error && (
+                  <p className="cmd-palette-note">{t("No matches")}</p>
+                )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

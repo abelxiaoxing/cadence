@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   browserIdentity,
@@ -369,6 +369,58 @@ it("serves compiled flat fonts/JS/CSS behind auth with exact MIME and explicit C
   );
   expect(hit304.headers["content-encoding"]).toBeUndefined();
   expect(hit304.raw.byteLength).toBe(0);
+
+  // Brotli negotiation takes priority over gzip with its own isolated ETag.
+  const brCadence = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "gzip, br",
+    },
+  });
+  expect(brCadence.status).toBe(200);
+  expect(brCadence.headers["content-encoding"]).toBe("br");
+  expect(brCadence.headers.vary).toBe("Accept-Encoding");
+  const brEtag = brCadence.headers.etag as string;
+  expect(brEtag).toBe(`"${cadenceManifest.sha256}-br"`);
+  expect(
+    createHash("sha256")
+      .update(brotliDecompressSync(brCadence.raw))
+      .digest("hex"),
+  ).toBe(cadenceManifest.sha256);
+
+  // Cross-representation isolation: gzip ETag must not 304 a br request.
+  const brCross = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "br, gzip",
+      "if-none-match": gzipEtag,
+    },
+  });
+  expect(brCross.status).toBe(200);
+  expect(brCross.headers["content-encoding"]).toBe("br");
+  expect(brCross.headers.etag).toBe(brEtag);
+
+  // Matching br ETag returns 304; explicit br;q=0 falls back to gzip.
+  const br304 = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "br, gzip",
+      "if-none-match": brEtag,
+    },
+  });
+  expect(br304.status).toBe(304);
+  expect(br304.headers.etag).toBe(brEtag);
+  expect(br304.raw.byteLength).toBe(0);
+
+  const brRefused = await request(origin, cadenceUrl, {
+    headers: {
+      "x-cadence-local": f.local,
+      "accept-encoding": "br;q=0, gzip",
+    },
+  });
+  expect(brRefused.status).toBe(200);
+  expect(brRefused.headers["content-encoding"]).toBe("gzip");
+  expect(brRefused.headers.etag).toBe(gzipEtag);
 
   // Pre-compressed WOFF2 font is never double-gzipped.
   const fontRes = await request(

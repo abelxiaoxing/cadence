@@ -186,11 +186,13 @@ export function ComposerMentionMenu({
 }
 
 export function ComposerSlashMenu({
+  listId,
   commands,
   activeRow,
   onHover,
   onAccept,
 }: {
+  listId: string;
   commands: readonly ComposerSlashCommand[];
   activeRow?: ComposerSlashCommand;
   onHover(index: number): void;
@@ -200,6 +202,7 @@ export function ComposerSlashMenu({
   return (
     <div
       className="mention-menu slash-menu"
+      id={listId}
       role="listbox"
       aria-label={t("Composer commands")}
       onMouseDown={(event) => event.preventDefault()}
@@ -214,6 +217,7 @@ export function ComposerSlashMenu({
             type="button"
             role="option"
             key={item.id}
+            id={`${listId}-${index}`}
             className={`mention-item${item === activeRow ? " active" : ""}`}
             aria-selected={item === activeRow}
             tabIndex={-1}

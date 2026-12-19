@@ -163,7 +163,7 @@ export function FileChangeCard({
 }) {
   const { t } = useT();
   const previewLink = useFilePreviewLink();
-  const [all, setAll] = useState(false);
+  const [limit, setLimit] = useState(DIFF_LINE_LIMIT);
   const hlRevision = useSyncExternalStore(
     subscribeHighlighter,
     getHighlighterRevision,
@@ -175,13 +175,13 @@ export function FileChangeCard({
       : null;
   const total = data.additions + data.deletions;
   const shown = useMemo(() => {
-    let room = all ? Number.POSITIVE_INFINITY : DIFF_LINE_LIMIT;
+    let room = limit;
     return data.hunks.flatMap((hunk, index) => {
       const lines = hunk.lines.slice(0, Math.max(room, 0));
       room -= lines.length;
       return lines.length > 0 ? [{ hunk, index, lines }] : [];
     });
-  }, [data.hunks, all]);
+  }, [data.hunks, limit]);
   // Highlight del lines and add lines separately per hunk so language context stays valid.
   const syntaxByHunk = useMemo(() => {
     void hlRevision;
@@ -291,13 +291,26 @@ export function FileChangeCard({
           </div>
         )}
       </div>
-      {!all && total > DIFF_LINE_LIMIT && (
+      {total > limit && (
         <p className="file-diff-more">
           {t("Showing the first {shown} of {total} lines.", {
-            shown: DIFF_LINE_LIMIT,
+            shown: limit,
             total,
           })}{" "}
-          <button type="button" onClick={() => setAll(true)}>
+          {total - limit > DIFF_LINE_LIMIT && (
+            <>
+              <button
+                type="button"
+                onClick={() => setLimit((prev) => prev + DIFF_LINE_LIMIT)}
+              >
+                {t("Show {count} more lines", { count: DIFF_LINE_LIMIT })}
+              </button>{" "}
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setLimit(Number.POSITIVE_INFINITY)}
+          >
             {t("Show all lines")}
           </button>
         </p>

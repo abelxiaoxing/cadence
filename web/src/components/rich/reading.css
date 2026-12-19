@@ -26,7 +26,25 @@
 .code-caption > button:first-child {
   text-align: start;
   min-width: 0;
+  margin-right: auto;
   overflow-wrap: anywhere;
+}
+.code-caption-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.code-caption-btn {
+  padding: 1px 6px;
+  font-family: var(--sans);
+  font-size: var(--workspace-meta-size);
+}
+.code-caption > .output-copy {
+  order: 2;
+}
+.code-caption > .code-caption-btn {
+  order: 1;
 }
 .codeblock .code-caption + pre {
   border-radius: 0 0 9px 9px;
@@ -35,6 +53,35 @@
 .codeblock .code-line {
   width: max-content;
   min-width: 100%;
+}
+.codeblock pre.is-wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.codeblock pre.is-wrapped .code-line {
+  width: auto;
+}
+.code-chunk-lazy {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 8400px;
+}
+.code-line.is-target-line {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.md-file-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--workspace-link-fg);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.md-file-link:hover {
+  color: var(--link-hover);
 }
 .codeblock pre[hidden] {
   display: none;

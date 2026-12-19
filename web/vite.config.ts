@@ -115,7 +115,7 @@ export default defineConfig({
               includeDependenciesRecursively: false,
               test: (id) =>
                 !id.endsWith(".css") &&
-                /(?:web[\\/]src[\\/]rich[\\/]katex-plugin\.ts$|node_modules[\\/](?:katex|rehype-katex|hast-util-from-html-isomorphic|hast-util-from-dom|hast-util-to-text|hast-util-is-element|unist-util-find-after)[\\/])/.test(
+                /(?:web[\\/]src[\\/]rich[\\/]katex-plugin\.ts$|node_modules[\\/](?:katex|rehype-katex|hast-util-from-html-isomorphic|hast-util-from-dom|hast-util-to-text|hast-util-is-element|hast-util-parse-selector|hastscript|web-namespaces|unist-util-find-after)[\\/])/.test(
                   id,
                 ),
             },
@@ -129,7 +129,7 @@ export default defineConfig({
               priority: 25,
               test: (id) =>
                 !id.endsWith(".css") &&
-                /(?:web[\\/]src[\\/](?:rich[\\/](?:code-highlight|code-lines|math-katex|remark-backslash-math|use-copy-feedback)\.ts$|components[\\/]rich[\\/](?:CopyButton|Markdown)\.tsx$|layout[\\/]toasts\.ts$)|node_modules[\\/](?:react-markdown|remark-gfm|remark-math|remark-breaks|rehype-raw|rehype-sanitize|highlight\.js)[\\/])/.test(
+                /(?:web[\\/]src[\\/](?:rich[\\/](?:code-highlight|code-lines|math-katex|remark-backslash-math|use-copy-feedback)\.ts$|components[\\/]rich[\\/](?:CopyButton|Markdown)\.tsx$|layout[\\/]toasts\.ts$)|node_modules[\\/](?:react-markdown|remark-gfm|remark-math|highlight\.js)[\\/])/.test(
                   id,
                 ),
             },

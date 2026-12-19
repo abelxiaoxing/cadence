@@ -17,7 +17,8 @@ import {
 import type { LoadedTurn } from "../../../client/conversation-reader";
 import { createUserFilesClient } from "../../../client/user-files";
 import { isProjectRelativePath } from "../../../composer/at-mention";
-import { useT } from "../../../i18n/locale";
+import { describeError, useT } from "../../../i18n/locale";
+import { notify } from "../../../layout/toasts";
 import type { PendingSearchJump, SearchRevealTarget } from "./types";
 
 export function useChatTools({
@@ -63,6 +64,13 @@ export function useChatTools({
   const [searchReveal, setSearchReveal] = useState<SearchRevealTarget | null>(
     null,
   );
+  const [waitingJump, setWaitingJump] = useState<{
+    turnId: string;
+    ordinal: number;
+    ticket: number;
+  } | null>(null);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
   const searchTicketRef = useRef(0);
   const lastSearchRequest = useRef(searchRequest);
   useEffect(() => {
@@ -74,19 +82,43 @@ export function useChatTools({
 
   const handleSelectSearchHit = useCallback(
     (hit: ChatSearchHit, query: string) => {
+      const ticket = ++searchTicketRef.current;
       showFrom(hit.ordinal);
-      setJump({ id: hit.turnId });
       setSearchReveal({
-        ticket: ++searchTicketRef.current,
+        ticket,
         ordinal: hit.ordinal,
         turnId: hit.turnId,
         role: hit.role,
+        ...(hit.stepId ? { stepId: hit.stepId } : {}),
         toolName: hit.toolName,
         query,
       });
+      const loaded = turnsRef.current.find(
+        (turn) => turn.header.id === hit.turnId || turn.ordinal === hit.ordinal,
+      );
+      if (loaded) {
+        setWaitingJump(null);
+        setJump({ id: loaded.header.id });
+      } else {
+        setWaitingJump({ turnId: hit.turnId, ordinal: hit.ordinal, ticket });
+      }
     },
     [showFrom, setJump],
   );
+
+  // Wait for an unloaded earlier page to arrive before jumping so useChatScroll
+  // can pin the row, release follow mode (`stick`), and scroll reliably.
+  useEffect(() => {
+    if (!waitingJump) return;
+    const loaded = turns.find(
+      (turn) =>
+        turn.header.id === waitingJump.turnId ||
+        turn.ordinal === waitingJump.ordinal,
+    );
+    if (!loaded) return;
+    setWaitingJump(null);
+    setJump({ id: loaded.header.id });
+  }, [turns, waitingJump, setJump]);
 
   const consumedJumpRef = useRef(0);
   useEffect(() => {
@@ -104,10 +136,20 @@ export function useChatTools({
   }, [pendingSearchJump, id, handleSelectSearchHit, onSearchJumpConsumed]);
 
   const [exportingMd, setExportingMd] = useState(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+    },
+    [],
+  );
   const handleExportMarkdown = useCallback(() => {
     if (!available || centerEntry || exportingMd || count <= 0) return;
-    setExportingMd(true);
+    exportAbortRef.current?.abort();
     const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportingMd(true);
     void exportConversationMarkdown({
       client: reader,
       conversationId: id,
@@ -118,13 +160,20 @@ export function useChatTools({
       signal: controller.signal,
     })
       .then((markdown) => {
-        if (!alive.current) return;
+        if (controller.signal.aborted || !alive.current) return;
         triggerMarkdownDownload(title || id, markdown);
       })
-      .catch(() => {
-        /* Readonly export failure leaves conversation state untouched. */
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || !alive.current) return;
+        const code = err instanceof Error ? err.message : "unavailable";
+        notify(
+          "error",
+          t("Export failed: {error}", { error: describeError(t, code) }),
+        );
       })
       .finally(() => {
+        if (exportAbortRef.current === controller)
+          exportAbortRef.current = null;
         if (alive.current) setExportingMd(false);
       });
   }, [
@@ -180,6 +229,7 @@ export function useChatTools({
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchReveal(null);
+    setWaitingJump(null);
   }, []);
 
   const toggleSearch = useCallback(() => {

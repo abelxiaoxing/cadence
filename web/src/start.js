@@ -2,6 +2,22 @@
 // observe failure of its versioned module graph after a service replacement.
 // Never handle runtime exceptions, API failures, lazy chunks or user commands.
 (() => {
+  // Apply an explicitly saved theme override before stylesheet/module mount
+  // to prevent a flash of the opposite system color scheme. Guarded for
+  // restricted storage and minimal VM test sandboxes.
+  try {
+    if (
+      typeof localStorage !== "undefined" &&
+      document?.documentElement?.dataset
+    ) {
+      const savedTheme = localStorage.getItem("cadence-theme");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        document.documentElement.dataset.theme = savedTheme;
+      }
+    }
+  } catch {
+    /* storage or documentElement unavailable */
+  }
   const marker = "cadence:startup-reload";
   const entryBuild = (target) =>
     target instanceof HTMLScriptElement &&

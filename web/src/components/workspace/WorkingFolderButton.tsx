@@ -7,10 +7,12 @@ export function WorkingFolderButton({
   path,
   disabled = false,
   onClick,
+  onPreload,
 }: {
   path?: string;
   disabled?: boolean;
   onClick(): void;
+  onPreload?(): void;
 }) {
   const { t } = useT();
   const name =
@@ -25,6 +27,8 @@ export function WorkingFolderButton({
       title={path || t("Choose working folder")}
       aria-label={t("Switch working folder")}
       disabled={disabled}
+      onMouseEnter={onPreload}
+      onFocus={onPreload}
       onClick={onClick}
     >
       <FiFolder aria-hidden="true" />

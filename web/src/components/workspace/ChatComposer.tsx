@@ -328,6 +328,7 @@ export function ChatComposer({
       onDrop={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
+        event.stopPropagation();
         onAddImages(Array.from(event.dataTransfer.files));
       }}
       onSubmit={(event) => {
@@ -428,6 +429,7 @@ export function ChatComposer({
       )}
       {slash.open && (
         <ComposerSlashMenu
+          listId={slash.listId}
           commands={slash.commands}
           activeRow={slash.row}
           onHover={slash.setPicked}
@@ -442,9 +444,13 @@ export function ChatComposer({
         readOnly={locked && focused}
         aria-label={t("Message")}
         aria-description={status ?? announcement}
-        aria-autocomplete={files.location ? "list" : undefined}
-        aria-controls={mention.open ? listId : undefined}
-        aria-activedescendant={mention.open ? mention.rowId : undefined}
+        aria-autocomplete={files.location || slash.open ? "list" : undefined}
+        aria-controls={
+          mention.open ? listId : slash.open ? slash.listId : undefined
+        }
+        aria-activedescendant={
+          mention.open ? mention.rowId : slash.open ? slash.rowId : undefined
+        }
         value={value}
         placeholder={t("Message")}
         rows={1}

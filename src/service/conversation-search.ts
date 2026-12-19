@@ -64,6 +64,7 @@ interface ParsedEntry {
   display?: boolean;
   blocks: Array<{
     role: ChatSearchRole;
+    stepId?: string;
     toolName?: string;
     text: string;
   }>;
@@ -73,17 +74,31 @@ const own = (obj: Record<string, unknown>, key: string): unknown =>
   Object.hasOwn(obj, key) ? obj[key] : undefined;
 
 function extractTextParts(
+  entryId: string,
   content: unknown,
   role: "user" | "assistant" | "toolResult",
   includeTools: boolean,
   toolName?: string,
-): Array<{ role: ChatSearchRole; toolName?: string; text: string }> {
-  const out: Array<{ role: ChatSearchRole; toolName?: string; text: string }> =
-    [];
+  toolCallId?: string,
+): Array<{
+  role: ChatSearchRole;
+  stepId?: string;
+  toolName?: string;
+  text: string;
+}> {
+  const out: Array<{
+    role: ChatSearchRole;
+    stepId?: string;
+    toolName?: string;
+    text: string;
+  }> = [];
+  const resultStepId =
+    role === "toolResult" ? (toolCallId || entryId).slice(0, 128) : undefined;
   if (typeof content === "string") {
     if (content.trim()) {
       out.push({
         role: role === "toolResult" ? "tool" : role,
+        ...(resultStepId ? { stepId: resultStepId } : {}),
         ...(toolName ? { toolName } : {}),
         text: clipText(content, BLOCK_CAP_BYTES),
       });
@@ -91,7 +106,10 @@ function extractTextParts(
     return out;
   }
   if (!Array.isArray(content)) return out;
-  for (const part of content) {
+  // Preserve raw `content` array index to match `pi-sessions.ts` ChatStep.id
+  // (`${entry.id}:${rawContentIndex}` for thinking / un-ID'd tool calls).
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index];
     if (!part || typeof part !== "object" || Array.isArray(part)) continue;
     const block = part as Record<string, unknown>;
     const kind = own(block, "type");
@@ -102,6 +120,7 @@ function extractTextParts(
       if (typeof value === "string" && value.trim()) {
         out.push({
           role: role === "toolResult" ? "tool" : role,
+          ...(resultStepId ? { stepId: resultStepId } : {}),
           ...(toolName ? { toolName } : {}),
           text: clipText(value, BLOCK_CAP_BYTES),
         });
@@ -117,12 +136,17 @@ function extractTextParts(
       if (typeof value === "string" && value.trim()) {
         out.push({
           role: "thinking",
+          stepId: `${entryId}:${index}`.slice(0, 128),
           text: clipText(value, BLOCK_CAP_BYTES),
         });
       }
       continue;
     }
     if (kind === "toolCall" && role === "assistant" && includeTools) {
+      const rawId = own(block, "id");
+      const stepId = (
+        typeof rawId === "string" && rawId ? rawId : `${entryId}:${index}`
+      ).slice(0, 128);
       const name = own(block, "name");
       const args = own(block, "arguments");
       const nameStr = typeof name === "string" ? name.slice(0, 128) : undefined;
@@ -139,6 +163,7 @@ function extractTextParts(
       if (combined.trim()) {
         out.push({
           role: "tool",
+          stepId,
           ...(nameStr ? { toolName: nameStr } : {}),
           text: clipText(combined, ARGS_CAP_BYTES),
         });
@@ -179,9 +204,15 @@ function parseSearchLine(
     if (typeof role !== "string") return entry;
     entry.role = role;
     if (role === "user") {
-      entry.blocks = extractTextParts(own(m, "content"), "user", includeTools);
+      entry.blocks = extractTextParts(
+        id,
+        own(m, "content"),
+        "user",
+        includeTools,
+      );
     } else if (role === "assistant") {
       entry.blocks = extractTextParts(
+        id,
         own(m, "content"),
         "assistant",
         includeTools,
@@ -198,11 +229,18 @@ function parseSearchLine(
         typeof own(m, "toolName") === "string"
           ? String(own(m, "toolName")).slice(0, 128)
           : undefined;
+      const rawToolCallId = own(m, "toolCallId");
+      const toolCallId =
+        typeof rawToolCallId === "string" && rawToolCallId
+          ? rawToolCallId
+          : undefined;
       entry.blocks = extractTextParts(
+        id,
         own(m, "content"),
         "toolResult",
         includeTools,
         toolName,
+        toolCallId,
       );
     } else if (role === "bashExecution" && includeTools) {
       const cmd = own(m, "command");
@@ -216,6 +254,7 @@ function parseSearchLine(
       if (combined.trim()) {
         entry.blocks.push({
           role: "tool",
+          stepId: id.slice(0, 128),
           toolName: "bash",
           text: clipText(combined, BLOCK_CAP_BYTES),
         });
@@ -227,7 +266,7 @@ function parseSearchLine(
     entry.display = own(raw, "display") === true;
     if (entry.display) {
       const content = own(raw, "content");
-      entry.blocks = extractTextParts(content, "assistant", includeTools);
+      entry.blocks = extractTextParts(id, content, "assistant", includeTools);
     }
     return entry;
   }
@@ -533,6 +572,7 @@ export async function searchConversations(options: {
             turnId,
             ordinal,
             role: block.role,
+            ...(block.stepId ? { stepId: block.stepId } : {}),
             ...(block.toolName ? { toolName: block.toolName } : {}),
             snippet,
             matchStart,

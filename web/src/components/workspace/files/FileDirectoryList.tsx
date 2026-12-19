@@ -1,6 +1,7 @@
 /** Directory entry rows with inline rename, chat reference button, and context menu triggers. */
 import type { MouseEvent } from "react";
 import { FiFile, FiFolder, FiLink, FiMoreHorizontal } from "react-icons/fi";
+import { LazyFilePreviewLayer } from "../../../app/lazy-views";
 import {
   isHiddenName,
   isProtectedRootPath,
@@ -93,6 +94,16 @@ export function FileDirectoryList({
               className="file-main"
               aria-current={selected === entry.path ? "true" : undefined}
               title={entry.path}
+              onMouseEnter={
+                entry.directory
+                  ? undefined
+                  : () => void LazyFilePreviewLayer.preload()
+              }
+              onFocus={
+                entry.directory
+                  ? undefined
+                  : () => void LazyFilePreviewLayer.preload()
+              }
               onClick={() => {
                 if (entry.directory) onNavigate(entry.path);
                 else onOpenFile(entry.path);

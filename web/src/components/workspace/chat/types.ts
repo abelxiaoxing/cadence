@@ -160,6 +160,7 @@ export interface SearchRevealTarget {
   readonly ordinal: number;
   readonly turnId: string;
   readonly role: ChatSearchRole;
+  readonly stepId?: string;
   readonly toolName?: string;
   readonly query: string;
 }

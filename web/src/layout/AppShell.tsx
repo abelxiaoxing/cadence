@@ -69,13 +69,16 @@ export function AppShell({
   onRefresh,
   onDisconnect,
   onOpenService,
+  onPreloadService,
   onOpenPalette,
+  onPreloadPalette,
   onFindInChat,
   onExportMarkdown,
   roleSettings,
   moreActions,
   content,
   overlay,
+  modalOpen = false,
 }: {
   panels: Omit<PanelLayout, "preview"> & { preview?: PanelLayout["preview"] };
   navigation: ReactNode;
@@ -96,7 +99,9 @@ export function AppShell({
   onRefresh(): void;
   onDisconnect?(): void;
   onOpenService?(): void;
+  onPreloadService?(): void;
   onOpenPalette?(): void;
+  onPreloadPalette?(): void;
   onFindInChat?(): void;
   onExportMarkdown?(): void;
   roleSettings?: ReactNode;
@@ -106,6 +111,8 @@ export function AppShell({
    * mounted, but is inert and hidden from assistive technology until the
    * overlay goes away. */
   overlay?: ReactNode;
+  /** True while a sibling top-level modal (e.g. CommandPalette) covers the shell. */
+  modalOpen?: boolean;
 }) {
   const { t, locale, setLocale } = useT();
   const [theme, setTheme] = useState(currentTheme);
@@ -177,6 +184,7 @@ export function AppShell({
   return (
     <div
       className={`app${display.className}${mobile ? " is-mobile" : ""}${resizing ? " panel-resizing" : ""}`}
+      inert={modalOpen || undefined}
     >
       <header
         className={`topbar${mobile ? " mobile-topbar" : ""}`}
@@ -307,6 +315,8 @@ export function AppShell({
                     <button
                       type="button"
                       aria-label={t("Cadence service")}
+                      onMouseEnter={onPreloadService}
+                      onFocus={onPreloadService}
                       onClick={() => {
                         closeMore();
                         onOpenService();
@@ -503,6 +513,8 @@ export function AppShell({
                     {onOpenPalette && (
                       <button
                         type="button"
+                        onMouseEnter={onPreloadPalette}
+                        onFocus={onPreloadPalette}
                         onClick={() => {
                           setDetailsOpen(false);
                           closeDrawer();

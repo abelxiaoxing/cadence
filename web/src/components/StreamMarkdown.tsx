@@ -10,21 +10,40 @@ import { MarkdownBody } from "./rich/Markdown";
  * Unchanged prefixes do not reparse when a tool arrives or the reply ends.
  * Even an incomplete block uses the authoritative syntax/security pipeline:
  * execution state alone must not replace its renderer or its code controls. */
-const Segment = memo(function Segment({ text }: { text: string }) {
-  return <MarkdownBody text={text} />;
+const Segment = memo(function Segment({
+  text,
+  projectLinks,
+  turnCwd,
+}: {
+  text: string;
+  projectLinks?: boolean;
+  turnCwd?: string;
+}) {
+  return (
+    <MarkdownBody text={text} projectLinks={projectLinks} turnCwd={turnCwd} />
+  );
 });
 
 export const StreamMarkdown = memo(function StreamMarkdown({
   text,
+  projectLinks,
+  turnCwd,
 }: {
   text: string;
   streaming?: boolean;
+  projectLinks?: boolean;
+  turnCwd?: string;
 }) {
   const { segments } = useMemo(() => segmentStream(text), [text]);
   return (
     <div className="md">
       {segments.map((segment) => (
-        <Segment key={`stream-offset:${segment.start}`} text={segment.text} />
+        <Segment
+          key={`stream-offset:${segment.start}`}
+          text={segment.text}
+          projectLinks={projectLinks}
+          turnCwd={turnCwd}
+        />
       ))}
     </div>
   );
