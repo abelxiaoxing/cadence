@@ -21,6 +21,7 @@ export function FilePreviewLayer({
   path,
   cwd,
   preview,
+  onReference,
 }: {
   /** The open file's path inside `cwd`. */
   path: string;
@@ -31,6 +32,8 @@ export function FilePreviewLayer({
     openerSource?: "tree" | "chat";
     targetLine?: number | null;
     targetLineTicket?: number;
+    targetAnchor?: string | null;
+    targetAnchorTicket?: number;
     loading: boolean;
     error: string | null;
     diskChanged?: boolean;
@@ -47,6 +50,7 @@ export function FilePreviewLayer({
     closePreview(): void;
     savePreviewText(path: string, text: string): Promise<void>;
   };
+  onReference?(path: string): void;
 }) {
   const layer = useRef<HTMLElement>(null);
   const pathRef = useRef(path);
@@ -91,6 +95,8 @@ export function FilePreviewLayer({
         cwd={cwd}
         targetLine={preview.targetLine}
         targetLineTicket={preview.targetLineTicket}
+        targetAnchor={preview.targetAnchor}
+        targetAnchorTicket={preview.targetAnchorTicket}
         loading={preview.loading}
         error={preview.error}
         file={preview.file}
@@ -105,6 +111,7 @@ export function FilePreviewLayer({
         onConfirmSwitch={preview.confirmPendingSwitch}
         onCancelSwitch={preview.cancelPendingSwitch}
         onSave={preview.savePreviewText}
+        onReference={onReference}
         onClose={preview.closePreview}
       />
     </section>

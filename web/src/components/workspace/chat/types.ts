@@ -224,6 +224,8 @@ export interface ChatWorkspaceProps {
   mobile?: boolean;
   /** Current working folder path for the centered mobile welcome picker. */
   workingFolder?: string;
+  /** Known project folder paths for disambiguating duplicate folder names. */
+  knownProjectPaths?: readonly string[];
   /** Open the working folder picker from the mobile welcome view. */
   onOpenFolder?(): void;
   /** Observed execution availability, independent of the readable history. */

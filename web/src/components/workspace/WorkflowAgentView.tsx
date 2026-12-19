@@ -1,10 +1,18 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { FiArrowDown, FiCpu } from "react-icons/fi";
 import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import type { WorkbenchStreamClient } from "../../client/observer";
 import { useWorkbench } from "../../client/use-workbench";
 import { useT } from "../../i18n/locale";
+import { workflowAgentLabel } from "../../navigation/workflow-assignments";
 import {
   followResize,
   useActiveScrollRelease,
@@ -34,12 +42,21 @@ interface AgentViewProps {
   onOpenAgent(agent: WorkflowAgent): void;
 }
 
+const ESC_BLOCKING_OVERLAYS =
+  'dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]), [role="menu"], .ctx-menu, .file-preview-layer, details.more-menu[open], .panel-drawer.open, .mobile-details-sheet.open';
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(target.closest("input, textarea, select, [contenteditable]"));
+}
+
 /** Navigation retires the old polling, expanded detail and scroll lifetime. */
 export function WorkflowAgentView(props: AgentViewProps) {
   const binding = useRef({
     client: props.reader ?? props.client,
     generation: 0,
   });
+  const restoreFocusStep = useRef<string | null>(null);
   if (binding.current.client !== (props.reader ?? props.client))
     binding.current = {
       client: props.reader ?? props.client,
@@ -48,6 +65,7 @@ export function WorkflowAgentView(props: AgentViewProps) {
   return (
     <AgentView
       key={`${binding.current.generation}:${props.agent.runId}:${props.agent.stepId ?? ""}`}
+      restoreFocusStep={restoreFocusStep}
       {...props}
     />
   );
@@ -66,7 +84,8 @@ function AgentView({
   onBack,
   onOpenAgent,
   canCancelWorkflow,
-}: AgentViewProps) {
+  restoreFocusStep,
+}: AgentViewProps & { restoreFocusStep: RefObject<string | null> }) {
   const { t, tx } = useT();
   const streamConnected = !!workbenchStream?.connected;
 
@@ -82,6 +101,56 @@ function AgentView({
   const step = agent.stepId
     ? run?.steps.find((s) => s.id === agent.stepId)
     : undefined;
+  const siblingSteps = useMemo(
+    () => (run?.steps ?? []).filter((s) => Boolean(s.childRunId)),
+    [run?.steps],
+  );
+  const siblingsNavRef = useRef<HTMLElement>(null);
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+
+  useEffect(() => {
+    if (hidden || typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        isEditableElement(event.target)
+      )
+        return;
+      if (document.querySelector(ESC_BLOCKING_OVERLAYS)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onBackRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [hidden]);
+
+  useEffect(() => {
+    if (
+      hidden ||
+      !agent.stepId ||
+      siblingSteps.length < 2 ||
+      restoreFocusStep.current !== agent.stepId
+    )
+      return;
+    const nav = siblingsNavRef.current;
+    if (!nav) return;
+    const targetBtn = Array.from(
+      nav.querySelectorAll<HTMLButtonElement>("button[data-sibling-step]"),
+    ).find((btn) => btn.dataset.siblingStep === agent.stepId);
+    if (!targetBtn) return;
+    restoreFocusStep.current = null;
+    targetBtn.focus({ preventScroll: true });
+  }, [hidden, agent.stepId, siblingSteps, restoreFocusStep]);
   const archived = Boolean(
     agent.stepId && run && !step && (run.stepsBefore ?? 0) > 0,
   );
@@ -270,6 +339,42 @@ function AgentView({
               >
                 {t("Open workflow details")}
               </button>
+              {siblingSteps.length > 1 && (
+                <nav
+                  ref={siblingsNavRef}
+                  className="workflow-agent-siblings"
+                  aria-label={t("Subagents in this run")}
+                >
+                  {siblingSteps.map((sibling) => {
+                    const label = workflowAgentLabel(sibling.id);
+                    const currentSibling = sibling.id === agent.stepId;
+                    return (
+                      <button
+                        type="button"
+                        key={sibling.id}
+                        data-sibling-step={sibling.id}
+                        className={`ghost workflow-agent-sibling${currentSibling ? " active" : ""}`}
+                        aria-current={currentSibling ? "page" : undefined}
+                        onClick={() => {
+                          if (currentSibling) return;
+                          restoreFocusStep.current = sibling.id;
+                          onOpenAgent({
+                            runId: run.id,
+                            stepId: sibling.id,
+                            label,
+                          });
+                        }}
+                      >
+                        <span
+                          className={`agent-dot ${sibling.status}`}
+                          aria-hidden="true"
+                        />
+                        <span>{`${tx(sibling.kind)} · ${label}`}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              )}
             </div>
           )}
           {mobile && step && (
@@ -376,7 +481,11 @@ function AgentView({
               )}
               {step ? (
                 step.text ? (
-                  <Markdown text={step.text} />
+                  <Markdown
+                    text={step.text}
+                    projectLinks
+                    turnCwd={run?.execution?.cwd}
+                  />
                 ) : (
                   <p className="inspector-note">{t("No result yet.")}</p>
                 )

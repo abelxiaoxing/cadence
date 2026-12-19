@@ -35,6 +35,63 @@
   padding-inline-start: 1.3em;
   list-style: disc;
 }
+[data-plan-proposal] .plan-meta-line {
+  margin-block: 0.35em;
+  font-size: var(--workspace-meta-size);
+  color: var(--text-dim);
+}
+[data-plan-proposal] .role-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 6px 0;
+}
+[data-plan-proposal] .role-summary > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: var(--workspace-meta-size);
+  color: var(--text-dim);
+}
+[data-plan-proposal] .role-summary > div[data-role-binding="custom"] {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+[data-plan-proposal] .role-summary dt {
+  font-weight: 600;
+}
+[data-plan-proposal] .role-summary dt::after {
+  content: ":";
+}
+[data-plan-proposal] .role-summary dd {
+  margin: 0;
+}
+[data-plan-proposal] .plan-scope-elevated {
+  padding: 2px 6px;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 0 4px 4px 0;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+[data-plan-proposal] .plan-revalidation-diff {
+  margin-block: 0.6em;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--bg-elev2);
+}
+[data-plan-proposal] .plan-revalidation-diff > p {
+  margin: 0;
+}
+[data-plan-proposal] .plan-revalidation-fields {
+  margin-top: 4px;
+  font-size: var(--workspace-meta-size);
+  font-weight: 600;
+  color: var(--accent-text);
+}
 .plan-body > details {
   padding: 8px 10px;
   border: 1px solid var(--border-soft);

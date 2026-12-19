@@ -1,25 +1,25 @@
 import { FiFolder } from "react-icons/fi";
 import { useT } from "../../i18n/locale";
+import { shortestUniqueFolderLabel } from "../../navigation/folder-labels";
 
-/** The statusbar's folder chip (pi `status-cwd`): the folder's own name, with
+/** The statusbar's folder chip (pi `status-cwd`): the folder's own name (with
+ * the shortest unique parent prefix when known projects share a basename), and
  * the whole path as its hover title. */
 export function WorkingFolderButton({
   path,
+  knownPaths,
   disabled = false,
   onClick,
   onPreload,
 }: {
   path?: string;
+  knownPaths?: readonly string[];
   disabled?: boolean;
   onClick(): void;
   onPreload?(): void;
 }) {
   const { t } = useT();
-  const name =
-    path
-      ?.replace(/[\\/]+$/, "")
-      .split(/[\\/]/)
-      .pop() || path;
+  const label = path ? shortestUniqueFolderLabel(path, knownPaths ?? []) : null;
   return (
     <button
       type="button"
@@ -32,7 +32,13 @@ export function WorkingFolderButton({
       onClick={onClick}
     >
       <FiFolder aria-hidden="true" />
-      <span>{name || t("Choose working folder")}</span>
+      {label?.prefix && (
+        <span className="status-cwd-prefix">
+          {label.prefix}
+          {label.separator}
+        </span>
+      )}
+      <span>{label?.name || t("Choose working folder")}</span>
     </button>
   );
 }

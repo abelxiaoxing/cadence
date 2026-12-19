@@ -33,14 +33,17 @@ import {
 import remarkBackslashMath from "../../rich/remark-backslash-math";
 import {
   parseProjectRelativeFileHref,
+  resolveDocumentRelativeFileHref,
   resolvePreviewTarget,
   useFilePreviewLink,
 } from "../workspace/file-preview-context";
 import { CopyButton } from "./CopyButton";
+import { findAnchorTarget } from "./markdown-anchors";
 
 const MarkdownLinkContext = createContext<{
   projectLinks: boolean;
   turnCwd?: string;
+  hostFilePath?: string;
 }>({ projectLinks: false });
 
 const MARKDOWN_COMPONENTS = {
@@ -91,12 +94,16 @@ export function MarkdownBody({
   text,
   projectLinks = false,
   turnCwd,
+  hostFilePath,
 }: {
   text: string;
   /** Opt-in: resolve strictly project-relative file links (with optional line)
    * into the central read-only FilePreview via `useFilePreviewLink()`. */
   projectLinks?: boolean;
   turnCwd?: string;
+  /** Project-relative path of the rendered Markdown document itself (e.g.
+   * `docs/guide.md`), enabling project-bounded `..` and `#section` links. */
+  hostFilePath?: string;
 }) {
   useSyncExternalStore(
     subscribeHighlighter,
@@ -105,8 +112,8 @@ export function MarkdownBody({
   );
   useSyncExternalStore(subscribeKatex, getKatexRevision, getKatexRevision);
   const linkCtx = useMemo(
-    () => ({ projectLinks, turnCwd }),
-    [projectLinks, turnCwd],
+    () => ({ projectLinks, turnCwd, hostFilePath }),
+    [projectLinks, turnCwd, hostFilePath],
   );
   const body = (
     <ReactMarkdown
@@ -148,6 +155,7 @@ export const Markdown = memo(function Markdown(props: {
   text: string;
   projectLinks?: boolean;
   turnCwd?: string;
+  hostFilePath?: string;
 }) {
   return (
     <div className="md">
@@ -157,10 +165,12 @@ export const Markdown = memo(function Markdown(props: {
 });
 function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
   const { t } = useT();
-  const { projectLinks, turnCwd } = useContext(MarkdownLinkContext);
+  const { projectLinks, turnCwd, hostFilePath } =
+    useContext(MarkdownLinkContext);
   const previewLink = useFilePreviewLink();
   const target = href && safeLink(href);
   if (target) {
+    const isHash = target.startsWith("#");
     return (
       <a
         data-field-chrome={
@@ -169,29 +179,64 @@ function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
             : undefined
         }
         href={target}
-        target={target.startsWith("#") ? undefined : "_blank"}
+        target={isHash ? undefined : "_blank"}
         rel="noreferrer noopener"
         referrerPolicy="no-referrer"
+        onClick={
+          isHash
+            ? (event) => {
+                if (
+                  event.defaultPrevented ||
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                event.preventDefault();
+                const scope =
+                  event.currentTarget.closest<HTMLElement>(
+                    ".file-preview-rendered",
+                  ) ?? event.currentTarget.closest<HTMLElement>(".md");
+                if (!scope) return;
+                findAnchorTarget(scope, target)?.scrollIntoView?.({
+                  block: "start",
+                });
+              }
+            : undefined
+        }
       >
         {children}
       </a>
     );
   }
   if (projectLinks && href && previewLink) {
-    const parsed = parseProjectRelativeFileHref(href);
+    const parsed =
+      hostFilePath !== undefined
+        ? resolveDocumentRelativeFileHref(href, hostFilePath)
+        : parseProjectRelativeFileHref(href);
+    const anchor =
+      parsed && "anchor" in parsed && typeof parsed.anchor === "string"
+        ? parsed.anchor
+        : undefined;
     const resolved =
       parsed && resolvePreviewTarget(parsed.path, previewLink.baseCwd, turnCwd);
     if (parsed && resolved) {
       const displayTarget =
         parsed.line !== undefined
           ? `${parsed.path}:${parsed.line}`
-          : parsed.path;
+          : anchor
+            ? `${parsed.path}#${anchor}`
+            : parsed.path;
       return (
         <button
           type="button"
           className="md-file-link"
           title={`${displayTarget} · ${t("Open current file on disk (not a historical snapshot)")}`}
-          onClick={() => previewLink.open(parsed.path, turnCwd, parsed.line)}
+          onClick={() =>
+            previewLink.open(parsed.path, turnCwd, parsed.line, anchor)
+          }
         >
           {children}
         </button>

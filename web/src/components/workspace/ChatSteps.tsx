@@ -2,7 +2,7 @@
  * HalfRingSpinner and Message. MIT (c) 2026 xing-shuyin. A card keeps its
  * recorded arguments and output, read only once opened; its glyph says what was
  * recorded for that call, never whether the work succeeded. */
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { IconType } from "react-icons";
 import {
   FiBookOpen,
@@ -222,6 +222,12 @@ export function ToolStep({
   const [open, setOpen] = useState(forceOpen);
   const [wrapOutput, setWrapOutput] = useState(false);
   const [tallOutput, setTallOutput] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const scrollCardIntoView = () => {
+    requestAnimationFrame(() => {
+      cardRef.current?.scrollIntoView?.({ block: "nearest" });
+    });
+  };
   const [outputLimit, setOutputLimit] = useState(TOOL_OUTPUT_LINE_LIMIT);
   useEffect(() => {
     if (forceOpen) setOpen(true);
@@ -271,7 +277,7 @@ export function ToolStep({
       : null;
   const argumentText = args && !change ? (command ?? readableArgs(args)) : "";
   return (
-    <div className={`toolcall ${state}${open ? " open" : ""}`}>
+    <div ref={cardRef} className={`toolcall ${state}${open ? " open" : ""}`}>
       <CollapsibleHead
         open={open}
         onToggle={() => setOpen((shown) => !shown)}
@@ -465,6 +471,30 @@ export function ToolStep({
                         {t("Show all lines")}
                       </button>
                     </p>
+                  )}
+                  {tallOutput && outputView.shown > 20 && (
+                    <div className="toolcall-output-foot">
+                      <button
+                        type="button"
+                        className="ghost toolcall-output-btn"
+                        onClick={() => {
+                          setTallOutput(false);
+                          scrollCardIntoView();
+                        }}
+                      >
+                        {t("Compact height")}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost toolcall-output-btn"
+                        onClick={() => {
+                          setOpen(false);
+                          scrollCardIntoView();
+                        }}
+                      >
+                        {t("Collapse")}
+                      </button>
+                    </div>
                   )}
                 </div>
               )}

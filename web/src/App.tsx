@@ -1,7 +1,7 @@
 /* Adapted from pi-web-ui App.tsx/LeftPanel/RightPanel three-pane composition,
  * responsive drawers and action-dialog families. MIT (c) 2026 xing-shuyin.
  * Cadence uses only its existing portable service client. No browser executor. */
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useMemo, useRef } from "react";
 import type {
   ExecutionPreparation,
   ProjectEntry,
@@ -249,6 +249,7 @@ export function App({
       // A reference sends the reader back to the composer: the preview
       // closes first, unless its unsaved edits still need a decision.
       if (!previewRef.current.requestClose()) return;
+      if (n.agent) n.setAgent(null);
       if (!n.chatId) selectChat(n.filesConversationId);
       const isAbs = path.startsWith("/") || /^[A-Za-z]:(?:[\\/]|$)/.test(path);
       // A reference opened from a legacy view may enter a conversation
@@ -318,6 +319,25 @@ export function App({
     onTogglePanel: (side) => navRef.current.panels.toggle(side),
     onNewChat: () => selectChat(),
   });
+
+  const knownProjectEntries =
+    projectEntries ??
+    (rosters.projects.value?.kind === "projects"
+      ? rosters.projects.value.entries
+      : undefined);
+  const knownProjectPaths = useMemo(
+    () => knownProjectEntries?.map((entry) => entry.path) ?? [],
+    [knownProjectEntries],
+  );
+  const activeConversationIds = useMemo(
+    () =>
+      rosters.historyRoster.chats
+        ?.filter(
+          (chat) => chat.status === "running" || chat.status === "starting",
+        )
+        .map((chat) => chat.id) ?? [],
+    [rosters.historyRoster.chats],
+  );
 
   const projectLabel = project ? lastSegment(project.cwd) : "";
   const attention = rosters.activity?.attention;
@@ -402,6 +422,7 @@ export function App({
                 path={preview.path}
                 cwd={filesCwd}
                 preview={preview}
+                onReference={onReferenceFile}
               />
             </SectionBoundary>
           ) : undefined
@@ -559,6 +580,7 @@ export function App({
                 id={nav.chatId}
                 mobile={nav.panels.mobile}
                 workingFolder={rosters.workingFolder}
+                knownProjectPaths={knownProjectPaths}
                 onOpenFolder={
                   conn.workspace.workspace || project
                     ? openFolderPicker
@@ -743,6 +765,7 @@ export function App({
           (conn.workspace.workspace || project) && (
             <WorkingFolderButton
               path={rosters.workingFolder}
+              knownPaths={knownProjectPaths}
               onPreload={preloadProjectPicker}
               onClick={openFolderPicker}
             />
@@ -793,9 +816,12 @@ export function App({
       {paletteState.palette.open && !conn.signInRequired && (
         <CommandPalette
           tab={paletteState.palette.tab}
+          initialQuery={paletteState.paletteSeedQuery}
           onTabChange={paletteState.setPaletteTab}
           client={conn.api.client}
           conversations={rosters.chats.entries ?? []}
+          currentConversationId={nav.chatId}
+          activeConversationIds={activeConversationIds}
           projects={
             projectEntries ??
             (rosters.projects.value?.kind === "projects"

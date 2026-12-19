@@ -1,18 +1,28 @@
 /** A file's text, image or binary view and its source editor: the content of
  * the centre preview layer. A Markdown file opens rendered and can be shown
  * as numbered source instead; editing is always on the source. */
-import { useEffect, useRef, useState } from "react";
-import { FiDownload, FiEdit2, FiFile, FiSave, FiX } from "react-icons/fi";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  FiDownload,
+  FiEdit2,
+  FiFile,
+  FiLink,
+  FiSave,
+  FiX,
+} from "react-icons/fi";
 import {
   fileErrorMessage,
   formatFileSize,
   hostPath,
+  isAbsolutePath,
   lastSegment,
+  MACHINE_ROOT,
   type UserFileReadResult,
 } from "../../../client/user-files";
 import { useT } from "../../../i18n/locale";
 import { notify } from "../../../layout/toasts";
 import { Markdown } from "../../rich/Markdown";
+import { findAnchorTarget } from "../../rich/markdown-anchors";
 import { FilePreviewText } from "./FilePreviewText";
 
 export { FilePreviewText };
@@ -27,6 +37,8 @@ export function FilePreview({
   cwd,
   targetLine = null,
   targetLineTicket = 0,
+  targetAnchor = null,
+  targetAnchorTicket = 0,
   loading,
   error,
   file,
@@ -41,12 +53,15 @@ export function FilePreview({
   onConfirmSwitch,
   onCancelSwitch,
   onSave,
+  onReference,
   onClose,
 }: {
   path: string | null;
   cwd?: string;
   targetLine?: number | null;
   targetLineTicket?: number;
+  targetAnchor?: string | null;
+  targetAnchorTicket?: number;
   loading: boolean;
   error?: string | null;
   file?: UserFileReadResult;
@@ -65,6 +80,7 @@ export function FilePreview({
   /** Nothing waits for these edits any more: keep editing. */
   onCancelSwitch?(): void;
   onSave?(path: string, text: string): Promise<void>;
+  onReference?(path: string): void;
   onClose(): void;
 }) {
   const { t } = useT();
@@ -86,6 +102,7 @@ export function FilePreview({
   const targetLineRef = useRef(targetLine);
   targetLineRef.current = targetLine;
   const saveTokenRef = useRef(0);
+  const renderedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -141,6 +158,42 @@ export function FilePreview({
     if (targetLine !== null) setView("source");
   }, [targetLine, targetLineTicket]);
 
+  // Jumping to a `#section` anchor switches Markdown back to rendered view
+  // and scrolls to the matching local heading once the file text is mounted.
+  useEffect(() => {
+    void targetAnchorTicket;
+    if (targetAnchor && targetLine === null) setView("rendered");
+  }, [targetAnchor, targetAnchorTicket, targetLine]);
+
+  useEffect(() => {
+    void targetAnchorTicket;
+    if (
+      !targetAnchor ||
+      targetLine !== null ||
+      editing ||
+      !markdown ||
+      view !== "rendered" ||
+      currentFile?.kind !== "text"
+    )
+      return;
+    const raf = requestAnimationFrame(() => {
+      const container = renderedRef.current;
+      if (!container) return;
+      findAnchorTarget(container, targetAnchor)?.scrollIntoView?.({
+        block: "start",
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [
+    targetAnchor,
+    targetAnchorTicket,
+    targetLine,
+    editing,
+    markdown,
+    view,
+    currentFile,
+  ]);
+
   const enterEdit = () => {
     if (currentFile?.kind !== "text" || !currentFile.editable) return;
     setDraft(null);
@@ -194,6 +247,15 @@ export function FilePreview({
         setSaving(false);
     }
   };
+
+  const handleReferenceLine = useCallback(
+    (line: number) => {
+      const target = pathRef.current;
+      if (!target || target === MACHINE_ROOT || !onReference) return;
+      onReference(`${target}:${line}`);
+    },
+    [onReference],
+  );
 
   if (!path) return null;
   const titleName = lastSegment(path);
@@ -260,6 +322,23 @@ export function FilePreview({
                   {t("Source")}
                 </button>
               </div>
+            )}
+            {onReference && path !== MACHINE_ROOT && (
+              <button
+                type="button"
+                className="crumb file-preview-ref"
+                aria-label={t(
+                  "Reference {path} in the chat (the agent reads it when needed)",
+                  { path: titleName },
+                )}
+                title={t(
+                  "Reference {path} in the chat (the agent reads it when needed)",
+                  { path: titleName },
+                )}
+                onClick={() => onReference(path)}
+              >
+                <FiLink aria-hidden="true" />
+              </button>
             )}
             {canEdit && (
               <button
@@ -441,8 +520,20 @@ export function FilePreview({
             }}
           />
         ) : rendered ? (
-          <div className="file-preview-rendered">
-            <Markdown text={currentFile.text} />
+          <div className="file-preview-rendered" ref={renderedRef}>
+            <Markdown
+              text={currentFile.text}
+              projectLinks={
+                !isAbsolutePath(currentFile.path) &&
+                currentFile.path !== MACHINE_ROOT
+              }
+              hostFilePath={
+                !isAbsolutePath(currentFile.path) &&
+                currentFile.path !== MACHINE_ROOT
+                  ? currentFile.path
+                  : undefined
+              }
+            />
             {currentFile.limited && (
               <p className="inspector-note">
                 {t("Preview truncated; this is not the whole file.")}
@@ -456,6 +547,11 @@ export function FilePreview({
               text={currentFile.text}
               targetLine={targetLine}
               targetLineTicket={targetLineTicket}
+              onReferenceLine={
+                onReference && currentFile.path !== MACHINE_ROOT
+                  ? handleReferenceLine
+                  : undefined
+              }
             />
             {currentFile.limited && (
               <p className="inspector-note">

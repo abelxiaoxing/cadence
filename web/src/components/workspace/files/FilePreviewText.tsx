@@ -43,6 +43,8 @@ const FilePreviewChunk = memo(function FilePreviewChunk({
   numWidth,
   targetLine,
   lazy,
+  onReferenceLine,
+  lineLabel,
 }: {
   start: number;
   lines: readonly string[];
@@ -51,12 +53,15 @@ const FilePreviewChunk = memo(function FilePreviewChunk({
   numWidth?: string;
   targetLine: number | null;
   lazy: boolean;
+  onReferenceLine?(line: number): void;
+  lineLabel?(line: number): string;
 }) {
   return (
     <div className={lazy ? "code-chunk code-chunk-lazy" : "code-chunk"}>
       {lines.map((line, offset) => {
         const lineNo = start + offset + 1;
         const spans = highlighted?.[offset];
+        const refLabel = onReferenceLine ? lineLabel?.(lineNo) : undefined;
         return (
           <div
             className={
@@ -65,15 +70,29 @@ const FilePreviewChunk = memo(function FilePreviewChunk({
             data-line={lineNo}
             key={lineNo}
           >
-            {multi && (
-              <span
-                data-field-chrome=""
-                className="code-num"
-                style={numWidth ? { width: numWidth } : undefined}
-              >
-                {lineNo}
-              </span>
-            )}
+            {multi &&
+              (onReferenceLine ? (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-field-chrome=""
+                  className="code-num code-num-btn"
+                  style={numWidth ? { width: numWidth } : undefined}
+                  aria-label={refLabel}
+                  title={refLabel}
+                  onClick={() => onReferenceLine(lineNo)}
+                >
+                  {lineNo}
+                </button>
+              ) : (
+                <span
+                  data-field-chrome=""
+                  className="code-num"
+                  style={numWidth ? { width: numWidth } : undefined}
+                >
+                  {lineNo}
+                </span>
+              ))}
             <code className="code-line-body hljs">
               {spans && spans.length > 0
                 ? spans.map((span, j) =>
@@ -107,13 +126,22 @@ export const FilePreviewText = memo(function FilePreviewText({
   text,
   targetLine = null,
   targetLineTicket = 0,
+  onReferenceLine,
 }: {
   path: string;
   text: string;
   targetLine?: number | null;
   targetLineTicket?: number;
+  onReferenceLine?(line: number): void;
 }) {
   const { t, locale } = useT();
+  const lineLabel = useMemo(
+    () =>
+      onReferenceLine
+        ? (line: number) => t("Reference line {line} in the chat", { line })
+        : undefined,
+    [onReferenceLine, t],
+  );
   const hlRevision = useSyncExternalStore(
     subscribeHighlighter,
     getHighlighterRevision,
@@ -289,6 +317,8 @@ export const FilePreviewText = memo(function FilePreviewText({
                 numWidth={numWidth}
                 targetLine={containsTarget ? validTargetLine : null}
                 lazy={chunk.start > 0 && !containsTarget}
+                onReferenceLine={onReferenceLine}
+                lineLabel={lineLabel}
               />
             );
           })}

@@ -6,7 +6,7 @@ export type PreviewOpenerSource = "tree" | "chat";
 
 export interface FilePreviewLinkApi {
   baseCwd: string;
-  open(path: string, turnCwd?: string, line?: number): void;
+  open(path: string, turnCwd?: string, line?: number, anchor?: string): void;
 }
 
 let currentLink: FilePreviewLinkApi | null = null;
@@ -84,14 +84,29 @@ const KNOWN_EXTENSIONLESS_FILES = new Set([
   "vagrantfile",
 ]);
 
-/** Parse a strictly project-relative Markdown file href (with optional `#L12`,
- * `#L12-L20`, or `:12` / `:12:3` line anchor). Rejects schemes, absolute paths,
- * `..` traversal, private state paths, and non-file bare words. */
-export function parseProjectRelativeFileHref(
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+
+export interface ParsedProjectFileHref {
+  path: string;
+  line?: number;
+  anchor?: string;
+}
+
+function parseProjectFileHrefInternal(
   rawHref: string,
-): { path: string; line?: number } | null {
+  opts: { hostFilePath?: string; allowSectionAnchor?: boolean },
+): ParsedProjectFileHref | null {
   const trimmed = rawHref.trim();
-  if (!trimmed || trimmed.includes("\0") || /\s/.test(trimmed)) return null;
+  if (!trimmed || hasControlChar(trimmed)) return null;
   if (
     trimmed.startsWith("#") ||
     trimmed.startsWith("//") ||
@@ -101,14 +116,10 @@ export function parseProjectRelativeFileHref(
     trimmed.startsWith("?")
   )
     return null;
-  // Reject any URI scheme (http:, https:, javascript:, mailto:, file:, data:, etc.)
-  // and Windows drive prefixes (C:\ or C:/).
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:(?:\/\/|[\\/]|[^0-9])/.test(trimmed))
-    return null;
-  if (/^[A-Za-z]:[\\/]/.test(trimmed)) return null;
 
   let pathPart = trimmed;
   let line: number | undefined;
+  let anchor: string | undefined;
   const hashIdx = pathPart.indexOf("#");
   if (hashIdx >= 0) {
     const frag = pathPart.slice(hashIdx + 1);
@@ -118,12 +129,20 @@ export function parseProjectRelativeFileHref(
       const parsed = Number.parseInt(lineMatch[1], 10);
       if (parsed >= 1 && Number.isSafeInteger(parsed)) line = parsed;
     } else if (frag) {
-      return null;
+      if (!opts.allowSectionAnchor || hasControlChar(frag)) return null;
+      anchor = frag;
     }
   }
+  if (!pathPart || /\s/.test(pathPart)) return null;
   const queryIdx = pathPart.indexOf("?");
   if (queryIdx >= 0) return null;
-  if (line === undefined) {
+
+  // Reject raw URI schemes and Windows drive prefixes before stripping `:line`.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:(?:\/\/|[\\/]|[^0-9])/.test(pathPart))
+    return null;
+  if (/^[A-Za-z]:[\\/]/.test(pathPart)) return null;
+
+  if (line === undefined && anchor === undefined) {
     const colonMatch = /:(\d+)(?::\d+)?$/.exec(pathPart);
     if (colonMatch) {
       const parsed = Number.parseInt(colonMatch[1], 10);
@@ -140,12 +159,62 @@ export function parseProjectRelativeFileHref(
   } catch {
     return null;
   }
-  const norm = normPosix(decoded).replace(/^\.\//, "");
-  if (!norm || norm === "." || norm === "..") return null;
-  const segments = norm.split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) return null;
+
+  // Re-validate AFTER percent-decoding so `%3A`, `%5C`, `%2F`, `%00`, etc.
+  // cannot bypass scheme, drive, absolute-path, or control-char guards.
+  if (
+    !decoded ||
+    hasControlChar(decoded) ||
+    decoded.startsWith("#") ||
+    decoded.startsWith("//") ||
+    decoded.startsWith("/") ||
+    decoded.startsWith("\\") ||
+    decoded.startsWith("~") ||
+    decoded.startsWith("?") ||
+    DRIVE_PREFIX_RE.test(decoded) ||
+    URI_SCHEME_RE.test(decoded)
+  )
+    return null;
+
+  let norm: string;
+  if (opts.hostFilePath !== undefined) {
+    const normHost = normPosix(opts.hostFilePath).replace(/^\.\//, "");
+    if (
+      !normHost ||
+      isAbsPath(normHost) ||
+      normHost.startsWith("~") ||
+      hasControlChar(normHost)
+    )
+      return null;
+    const hostParts = normHost.split("/");
+    if (hostParts.some((seg) => !seg || seg === "." || seg === ".."))
+      return null;
+    const stack = hostParts.slice(0, -1);
+    const relNorm = normPosix(decoded);
+    if (!relNorm) return null;
+    for (const seg of relNorm.split("/")) {
+      if (!seg) return null;
+      if (seg === ".") continue;
+      if (seg === "..") {
+        if (stack.length === 0) return null;
+        stack.pop();
+        continue;
+      }
+      stack.push(seg);
+    }
+    if (stack.length === 0) return null;
+    norm = stack.join("/");
+  } else {
+    norm = normPosix(decoded).replace(/^\.\//, "");
+    if (!norm || norm === "." || norm === "..") return null;
+    const segments = norm.split("/");
+    if (segments.some((seg) => !seg || seg === "." || seg === ".."))
+      return null;
+  }
+
   if (PRIVATE_SEGMENT_RE.test(norm) || PRIVATE_FILE_RE.test(norm)) return null;
 
+  const segments = norm.split("/");
   const base = segments[segments.length - 1];
   const looksLikeFile =
     segments.length > 1 ||
@@ -153,7 +222,38 @@ export function parseProjectRelativeFileHref(
     KNOWN_EXTENSIONLESS_FILES.has(base.toLowerCase());
   if (!looksLikeFile) return null;
 
-  return line !== undefined ? { path: norm, line } : { path: norm };
+  return {
+    path: norm,
+    ...(line !== undefined ? { line } : {}),
+    ...(anchor !== undefined ? { anchor } : {}),
+  };
+}
+
+/** Parse a strictly project-relative Markdown file href (with optional `#L12`,
+ * `#L12-L20`, or `:12` / `:12:3` line anchor). Rejects schemes, absolute paths,
+ * `..` traversal, non-line section anchors, private state paths, and non-file
+ * bare words — both before and after percent-decoding. */
+export function parseProjectRelativeFileHref(
+  rawHref: string,
+): { path: string; line?: number } | null {
+  const parsed = parseProjectFileHrefInternal(rawHref, {});
+  if (!parsed) return null;
+  return parsed.line !== undefined
+    ? { path: parsed.path, line: parsed.line }
+    : { path: parsed.path };
+}
+
+/** Resolve a Markdown file href relative to a known project-relative document
+ * path (such as a previewed `.md` file), permitting lexically project-bounded
+ * `..` traversal and `#section` anchors in addition to `#L12` / `:12` lines. */
+export function resolveDocumentRelativeFileHref(
+  rawHref: string,
+  hostFilePath: string,
+): ParsedProjectFileHref | null {
+  return parseProjectFileHrefInternal(rawHref, {
+    hostFilePath,
+    allowSectionAnchor: true,
+  });
 }
 
 /** Resolve a recorded tool path (`step.target` or `FileChangeCard.filePath`)

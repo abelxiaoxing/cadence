@@ -61,6 +61,7 @@ export function useAppCacheSync({
     path: string,
     source?: "tree" | "chat",
     line?: number | null,
+    anchor?: string | null,
   ): void;
   onCloseDrawer(): void;
 }) {
@@ -141,10 +142,15 @@ export function useAppCacheSync({
     if (!filesCwd) return registerFilePreviewLink(null);
     return registerFilePreviewLink({
       baseCwd: filesCwd,
-      open(rawPath: string, turnCwd?: string, line?: number) {
+      open(rawPath: string, turnCwd?: string, line?: number, anchor?: string) {
         const target = resolvePreviewTarget(rawPath, filesCwd, turnCwd);
         if (!target) return;
-        syncHandlesRef.current.onOpenFilePreview(target, "chat", line ?? null);
+        syncHandlesRef.current.onOpenFilePreview(
+          target,
+          "chat",
+          line ?? null,
+          anchor ?? null,
+        );
         syncHandlesRef.current.onCloseDrawer();
       },
     });

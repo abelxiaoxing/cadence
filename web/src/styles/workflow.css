@@ -684,8 +684,31 @@
   overflow: auto;
 }
 .workflow-agent-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   max-width: var(--reading-width);
   margin: 0 auto 10px;
+}
+.workflow-agent-siblings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.workflow-agent-sibling {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: var(--workspace-meta-size);
+}
+.workflow-agent-sibling.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
 }
 .workflow-agent-mobile-meta {
   display: flex;

@@ -60,7 +60,14 @@ export function useChatTools({
 }) {
   const { t } = useT();
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [externalSearchJump, setExternalSearchJump] = useState<{
+    ticket: number;
+    query: string;
+    hit: ChatSearchHit;
+  } | null>(null);
   const [searchReveal, setSearchReveal] = useState<SearchRevealTarget | null>(
     null,
   );
@@ -130,6 +137,11 @@ export function useChatTools({
       return;
     consumedJumpRef.current = pendingSearchJump.ticket;
     setSearchInitialQuery(pendingSearchJump.query);
+    setExternalSearchJump({
+      ticket: pendingSearchJump.ticket,
+      query: pendingSearchJump.query,
+      hit: pendingSearchJump.hit,
+    });
     setSearchOpen(true);
     handleSelectSearchHit(pendingSearchJump.hit, pendingSearchJump.query);
     onSearchJumpConsumed?.(pendingSearchJump.ticket);
@@ -228,17 +240,21 @@ export function useChatTools({
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
+    setSearchInitialQuery("");
+    setExternalSearchJump(null);
     setSearchReveal(null);
     setWaitingJump(null);
   }, []);
 
   const toggleSearch = useCallback(() => {
-    setSearchOpen((shown) => !shown);
-  }, []);
+    if (searchOpenRef.current) closeSearch();
+    else setSearchOpen(true);
+  }, [closeSearch]);
 
   return {
     searchOpen,
     searchInitialQuery,
+    externalSearchJump,
     searchReveal,
     handleSelectSearchHit,
     closeSearch,

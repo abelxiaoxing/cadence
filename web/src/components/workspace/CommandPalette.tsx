@@ -31,7 +31,10 @@ import {
 import { createUserFilesClient, lastSegment } from "../../client/user-files";
 import { isProjectRelativePath } from "../../composer/at-mention";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
+import { rowTime } from "../../navigation/time-groups";
 import { clampUtf8Query } from "./chat/ChatSearchBar";
+
+const MAX_PALETTE_CONVERSATIONS = 40;
 
 export type PaletteTab = "all" | "files" | "messages";
 
@@ -53,6 +56,8 @@ interface PaletteRow {
   subtitle?: string;
   shortcut?: string;
   snippet?: ReactNode;
+  live?: boolean;
+  current?: boolean;
   run(): void;
 }
 
@@ -82,9 +87,12 @@ function renderSnippet(hit: ChatSearchHit): ReactNode {
 export function CommandPalette({
   tab: controlledTab,
   initialTab = "all",
+  initialQuery = "",
   onTabChange,
   client,
   conversations = [],
+  currentConversationId = null,
+  activeConversationIds = [],
   projects = [],
   filesCwd,
   actions = [],
@@ -96,9 +104,12 @@ export function CommandPalette({
 }: {
   tab?: PaletteTab;
   initialTab?: PaletteTab;
+  initialQuery?: string;
   onTabChange?(tab: PaletteTab): void;
   client: Pick<ServiceClient, "workbenchRead">;
   conversations?: readonly ChatSummary[];
+  currentConversationId?: string | null;
+  activeConversationIds?: readonly string[];
   projects?: readonly { path: string; current: boolean }[];
   filesCwd?: string;
   actions?: readonly PaletteAction[];
@@ -108,7 +119,12 @@ export function CommandPalette({
   onSelectMessageHit(hit: ChatSearchHit, query: string): void;
   onClose(): void;
 }) {
-  const { t } = useT();
+  const { t, locale } = useT();
+  const localeTag = locale === "zh" ? "zh-CN" : "en";
+  const activeSet = useMemo(
+    () => new Set(activeConversationIds),
+    [activeConversationIds],
+  );
   const [localTab, setLocalTab] = useState<PaletteTab>(initialTab);
   const tab = controlledTab ?? localTab;
   const selectTab = useCallback(
@@ -118,7 +134,7 @@ export function CommandPalette({
     },
     [onTabChange],
   );
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [picked, setPicked] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -436,19 +452,34 @@ export function CommandPalette({
         });
       }
     }
+    let addedConversations = 0;
     for (const chat of conversations) {
       if (!q || chat.title.toLowerCase().includes(q)) {
+        const isCurrent =
+          currentConversationId !== null && chat.id === currentConversationId;
+        const isLive =
+          activeSet.has(chat.id) ||
+          chat.status === "running" ||
+          chat.status === "starting";
+        const time =
+          chat.updatedAt && chat.updatedAt > 0
+            ? rowTime(chat.updatedAt, localeTag)
+            : undefined;
         out.push({
           key: `chat:${chat.id}`,
           kind: "conversation",
           title: chat.title,
+          subtitle: time,
+          live: isLive,
+          current: isCurrent,
           run: () => {
             onClose();
             onSelectConversation(chat.id);
           },
         });
+        addedConversations += 1;
+        if (addedConversations >= MAX_PALETTE_CONVERSATIONS) break;
       }
-      if (out.length >= 40) break;
     }
     if (onSelectProject) {
       for (const proj of projects) {
@@ -492,6 +523,9 @@ export function CommandPalette({
     trimmed,
     actions,
     conversations,
+    currentConversationId,
+    activeSet,
+    localeTag,
     projects,
     fileHits.items,
     msgState.hits,
@@ -737,7 +771,21 @@ export function CommandPalette({
                         {iconFor(row.kind)}
                       </span>
                       <span className="cmd-palette-main">
-                        <span className="cmd-palette-title">{row.title}</span>
+                        <span className="cmd-palette-title-row">
+                          {row.live && (
+                            <span
+                              className="status-dot live"
+                              role="img"
+                              aria-label={t("Working")}
+                            />
+                          )}
+                          <span className="cmd-palette-title">{row.title}</span>
+                          {row.current && (
+                            <span className="cmd-palette-badge">
+                              {t("Current")}
+                            </span>
+                          )}
+                        </span>
                         {row.subtitle && (
                           <span className="cmd-palette-sub">
                             {row.subtitle}

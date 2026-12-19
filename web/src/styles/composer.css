@@ -246,7 +246,15 @@
 .composer-anchor-quote::after {
   content: "”";
 }
-.composer-anchor > button {
+.composer-anchor > button,
+.composer-anchor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: var(--workspace-meta-size);
+}
+.composer-anchor-actions > button {
   flex: none;
   font-size: var(--workspace-meta-size);
 }
@@ -467,6 +475,7 @@
 }
 .composer-split > .composer-queue {
   border-radius: 16px 0 0 16px;
+  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .composer-split > .composer-steer {
   border-radius: 0 16px 16px 0;

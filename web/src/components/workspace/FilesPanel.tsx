@@ -15,7 +15,11 @@ import { useT } from "../../i18n/locale";
 import { ContextMenu } from "../ui/ContextMenu";
 import { FileDeleteDialog } from "./files/FileDeleteDialog";
 import { FileDirectoryList } from "./files/FileDirectoryList";
-import { findSearchNodeEntry, SearchTreeRows } from "./files/FileSearchTree";
+import {
+  findSearchNodeEntry,
+  findSearchNodeWithParent,
+  SearchTreeRows,
+} from "./files/FileSearchTree";
 import { FileToolbar } from "./files/FileToolbar";
 import {
   buildFileMenuItems,
@@ -131,6 +135,67 @@ export function FilesPanel({
             target.tagName === "TEXTAREA"
           )
             return;
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            const row = target.closest<HTMLElement>(".file-item");
+            if (!row) return;
+            const focusPath = (path: string) => {
+              const items = Array.from(
+                event.currentTarget.querySelectorAll<HTMLElement>(
+                  ".file-item[data-path]",
+                ),
+              );
+              const match = items.find((item) => item.dataset.path === path);
+              match
+                ?.querySelector<HTMLButtonElement>("button.file-main")
+                ?.focus();
+            };
+            if (state.trimmedSearch) {
+              const rowPath = row.dataset.path;
+              if (rowPath === undefined) return;
+              const found = findSearchNodeWithParent(state.searchTree, rowPath);
+              if (!found) return;
+              const { node, parent } = found;
+              if (event.key === "ArrowRight") {
+                if (!node.directory) return;
+                const isCollapsed = state.collapsedDirs.includes(node.path);
+                if (isCollapsed) {
+                  event.preventDefault();
+                  state.setCollapsedDirs((prev) =>
+                    prev.filter((p) => p !== node.path),
+                  );
+                } else if (node.children.length > 0) {
+                  event.preventDefault();
+                  focusPath(node.children[0].path);
+                }
+                return;
+              }
+              if (node.directory && !state.collapsedDirs.includes(node.path)) {
+                event.preventDefault();
+                state.setCollapsedDirs((prev) => [...prev, node.path]);
+              } else if (parent) {
+                event.preventDefault();
+                focusPath(parent.path);
+              }
+              return;
+            }
+            if (!target.closest("button.file-main, button.file-item.dir"))
+              return;
+            if (event.key === "ArrowRight") {
+              if (
+                row.dataset.type === "dir" &&
+                row.dataset.path !== undefined
+              ) {
+                event.preventDefault();
+                state.navigateTo(row.dataset.path);
+              }
+              return;
+            }
+            if (state.listing && state.listing.parent !== null) {
+              event.preventDefault();
+              state.navigateTo(state.listing.parent);
+            }
+            return;
+          }
           if (
             event.key !== "ArrowDown" &&
             event.key !== "ArrowUp" &&
@@ -144,11 +209,15 @@ export function FilesPanel({
             ),
           );
           if (!rows.length) return;
-          const idx = rows.indexOf(
+          const currentRowBtn =
             target.closest<HTMLButtonElement>(
               "button.file-main, button.file-item.dir",
-            ) ?? (target as HTMLButtonElement),
-          );
+            ) ??
+            target
+              .closest<HTMLElement>(".file-item")
+              ?.querySelector<HTMLButtonElement>("button.file-main") ??
+            (target as HTMLButtonElement);
+          const idx = rows.indexOf(currentRowBtn);
           let next = 0;
           if (event.key === "Home") next = 0;
           else if (event.key === "End") next = rows.length - 1;
@@ -288,6 +357,8 @@ export function FilesPanel({
                 }
                 onOpenDir={state.navigateTo}
                 onOpenFile={openFilePreview}
+                onReference={onReference}
+                onOpenButtonMenu={state.openButtonMenu}
                 onStartRename={state.startRename}
                 onRenameChange={state.setRenameDraft}
                 onRenameSubmit={state.submitRename}

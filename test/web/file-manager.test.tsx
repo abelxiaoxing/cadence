@@ -32,6 +32,10 @@ import {
 import { FileDirectoryList } from "../../web/src/components/workspace/files/FileDirectoryList";
 import { FilePreview } from "../../web/src/components/workspace/files/FilePreview";
 import { FilePreviewLayer } from "../../web/src/components/workspace/files/FilePreviewLayer";
+import {
+  findSearchNodeWithParent,
+  SearchTreeRows,
+} from "../../web/src/components/workspace/files/FileSearchTree";
 import { useFilesPanel } from "../../web/src/components/workspace/files/use-files-panel";
 import { LocaleProvider, translate } from "../../web/src/i18n/locale";
 
@@ -1385,4 +1389,47 @@ it("entering edit mode without typing stays clean across quiet disk updates and 
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("renders chat-reference and more-actions buttons on FileSearchTree rows and resolves nested parent nodes", () => {
+  const tree = buildSearchTree(
+    [
+      {
+        name: "app.ts",
+        path: "src/web/app.ts",
+        relPath: "src/web/app.ts",
+        directory: false,
+      },
+    ],
+    "",
+  );
+  const found = findSearchNodeWithParent(tree, "src/web/app.ts");
+  expect(found?.node.path).toBe("src/web/app.ts");
+  expect(found?.parent?.path).toBe("src/web");
+
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <SearchTreeRows
+        nodes={tree}
+        depth={0}
+        collapsed={[]}
+        selected={null}
+        cutSrc={null}
+        renaming={null}
+        renameDraft=""
+        renameBusy={false}
+        onToggle={() => {}}
+        onOpenDir={() => {}}
+        onOpenFile={() => {}}
+        onReference={() => {}}
+        onOpenButtonMenu={() => {}}
+        onStartRename={() => {}}
+        onRenameChange={() => {}}
+        onRenameSubmit={() => {}}
+        onRenameCancel={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain('class="file-attach ref"');
+  expect(html).toContain('class="file-attach more"');
 });

@@ -154,6 +154,17 @@
   flex: none;
   white-space: nowrap;
 }
+.design-jump-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.design-jump-answer {
+  font-size: var(--workspace-meta-size);
+  color: var(--text-dim);
+}
 .design-jump [data-answered] svg,
 .design-check,
 .design-back {

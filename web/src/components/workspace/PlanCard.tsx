@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { canonicalJson } from "../../../../src/service/contracts/core.ts";
 import {
   deliveryOutcomes,
   isArchivedPlan,
@@ -6,10 +7,51 @@ import {
   readableWorkflowPlan,
   type WorkflowProposal,
 } from "../../../../src/service/contracts/workflow.ts";
-import { useT } from "../../i18n/locale";
+import { type MessageKey, useT } from "../../i18n/locale";
 import { Markdown } from "../rich/Markdown";
 import { RoleSummary } from "./WorkflowRoleModels";
 import "./plan-proposal.css";
+
+function revalidationChangedFields(
+  prior: WorkflowProposal,
+  current: WorkflowProposal,
+): MessageKey[] {
+  const changed: MessageKey[] = [];
+  if (prior.cwd !== current.cwd) changed.push("Conversation folder");
+  if (
+    (prior.checkoutRoot ?? prior.cwd) !== (current.checkoutRoot ?? current.cwd)
+  )
+    changed.push("Checkout root");
+  if (
+    prior.delivery?.target?.checkoutRoot !==
+      current.delivery?.target?.checkoutRoot ||
+    prior.delivery?.policy !== current.delivery?.policy
+  )
+    changed.push("Delivery target");
+  if (
+    prior.delivery?.target?.branch !== current.delivery?.target?.branch ||
+    prior.display?.branch !== current.display?.branch
+  )
+    changed.push("Branch");
+  if (prior.display?.baseCommit !== current.display?.baseCommit)
+    changed.push("Base commit");
+  const hasDisplayModel =
+    prior.display?.model !== undefined || current.display?.model !== undefined;
+  if (
+    hasDisplayModel
+      ? prior.display?.model !== current.display?.model
+      : canonicalJson(prior.model) !== canonicalJson(current.model)
+  )
+    changed.push("Model");
+  if (
+    canonicalJson(prior.roleModels ?? null) !==
+    canonicalJson(current.roleModels ?? null)
+  )
+    changed.push("Workflow role models");
+  if (prior.display?.runtime !== current.display?.runtime)
+    changed.push("Runtime policy");
+  return changed;
+}
 
 /** Technical evidence for one immutable binding. The comparison shows fields,
  * not another copy of the agreement or another set of actions. */
@@ -92,7 +134,7 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
       )}
       <p>{t("Tools and checks run on the service host, not in a sandbox.")}</p>
       <ul>
-        <li>
+        <li className={!local ? "plan-scope-elevated" : undefined}>
           {t(
             !local
               ? "Edit the working copy directly; keep edits on failure. No commit or merge."
@@ -127,7 +169,13 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             <code>{JSON.stringify(plan.testFiles ?? plan.testFile)}</code>
           </li>
         )}
-        <li>
+        <li
+          className={
+            plan.policy?.installs || plan.setup.length
+              ? "plan-scope-elevated"
+              : undefined
+          }
+        >
           {t(
             plan.policy?.installs
               ? "Dependency installation is authorized under this agreement."
@@ -164,7 +212,7 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
               (command) => command.placement === place,
             );
             return commands.length ? (
-              <li key={place}>
+              <li key={place} className="plan-scope-elevated">
                 {t(
                   place === "candidate"
                     ? "Setup once in the isolated candidate: {names}."
@@ -178,7 +226,7 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
             ) : null;
           })
         ) : plan.setup.length ? (
-          <li>
+          <li className="plan-scope-elevated">
             {t("The listed setup runs in your working copy.")}
             {plan.setup.map((c) => (
               <pre key={c.name}>
@@ -233,6 +281,11 @@ export function PlanCard({
     validating || (action === "approve" ? !canApprove : !canValidate);
   const prior =
     previous?.id === proposal.revalidatedFrom ? previous : undefined;
+  const changedContextFields =
+    prior && prior.observation !== proposal.observation
+      ? revalidationChangedFields(prior, proposal)
+      : [];
+  const checkoutRoot = proposal.checkoutRoot ?? proposal.cwd;
   const status =
     action === "readonly"
       ? ((!archived ? approvalHint : undefined) ??
@@ -327,22 +380,39 @@ export function PlanCard({
         {plan.decisions.trim() && (
           <section>
             <h4>{t("Decisions and non-goals")}</h4>
-            <Markdown text={plan.decisions} />
+            <Markdown
+              text={plan.decisions}
+              projectLinks
+              turnCwd={proposal.checkoutRoot ?? proposal.cwd}
+            />
           </section>
         )}
         {plan.assumptions?.trim() && (
           <section>
             <h4>{t("Assumptions confirmed by approval")}</h4>
-            <Markdown text={plan.assumptions} />
+            <Markdown
+              text={plan.assumptions}
+              projectLinks
+              turnCwd={proposal.checkoutRoot ?? proposal.cwd}
+            />
           </section>
         )}
-        <p>
-          {t("Conversation folder:")} <code>{proposal.cwd}</code>
-        </p>
-        <p>
-          {t("Declared write paths use the checkout root:")}{" "}
-          <code>{proposal.checkoutRoot ?? proposal.cwd}</code>
-        </p>
+        {proposal.cwd === checkoutRoot ? (
+          <p className="plan-meta-line">
+            {t("Conversation folder and checkout root:")}{" "}
+            <code>{proposal.cwd}</code>
+          </p>
+        ) : (
+          <>
+            <p>
+              {t("Conversation folder:")} <code>{proposal.cwd}</code>
+            </p>
+            <p>
+              {t("Declared write paths use the checkout root:")}{" "}
+              <code>{checkoutRoot}</code>
+            </p>
+          </>
+        )}
         {proposal.display && (
           <>
             <p>{t("Model: {model}", { model: proposal.display.model })}</p>
@@ -375,11 +445,20 @@ export function PlanCard({
         <ApprovalScope proposal={proposal} />
 
         {prior && prior.observation !== proposal.observation && (
-          <p role="status">
-            {t(
-              "Repository or execution-environment evidence changed. Review the current context before confirming.",
+          <div className="plan-revalidation-diff" role="status">
+            <p>
+              {t(
+                "Repository or execution-environment evidence changed. Review the current context before confirming.",
+              )}
+            </p>
+            {changedContextFields.length > 0 && (
+              <p className="plan-revalidation-fields">
+                {t("Changed context: {fields}", {
+                  fields: changedContextFields.map((key) => t(key)).join(" · "),
+                })}
+              </p>
             )}
-          </p>
+          </div>
         )}
         <details>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: native summary activation includes Enter and Space. */}
@@ -393,7 +472,11 @@ export function PlanCard({
             <>
               <section>
                 <h4>{t("Proposed changes")}</h4>
-                <Markdown text={plan.design} />
+                <Markdown
+                  text={plan.design}
+                  projectLinks
+                  turnCwd={proposal.checkoutRoot ?? proposal.cwd}
+                />
               </section>
 
               <ProposalContext proposal={proposal} />

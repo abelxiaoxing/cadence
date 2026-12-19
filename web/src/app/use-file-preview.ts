@@ -60,11 +60,15 @@ export function useFilePreview({
     source: "tree" as "tree" | "chat",
     line: null as number | null,
     lineTicket: 0,
+    anchor: null as string | null,
+    anchorTicket: 0,
   }));
   const path = open.cwd === baseCwd ? open.path : null;
   const openerSource = open.cwd === baseCwd ? open.source : "tree";
   const targetLine = open.cwd === baseCwd ? open.line : null;
   const targetLineTicket = open.cwd === baseCwd ? open.lineTicket : 0;
+  const targetAnchor = open.cwd === baseCwd ? open.anchor : null;
+  const targetAnchorTicket = open.cwd === baseCwd ? open.anchorTicket : 0;
   const pathRef = useRef(path);
   pathRef.current = path;
 
@@ -100,6 +104,7 @@ export function useFilePreview({
       filePath: string,
       source: "tree" | "chat" = "tree",
       line: number | null = null,
+      anchor: string | null = null,
     ) => {
       setOpen((prev) => ({
         cwd: cwdRef.current,
@@ -107,6 +112,8 @@ export function useFilePreview({
         source,
         line,
         lineTicket: prev.lineTicket + 1,
+        anchor,
+        anchorTicket: prev.anchorTicket + 1,
       }));
       setFile(undefined);
       setLoading(true);
@@ -157,11 +164,13 @@ export function useFilePreview({
 
   const pendingSourceRef = useRef<"tree" | "chat">("tree");
   const pendingLineRef = useRef<number | null>(null);
+  const pendingAnchorRef = useRef<string | null>(null);
   const openFilePreview = useCallback(
     (
       filePath: string,
       source: "tree" | "chat" = "tree",
       line: number | null = null,
+      anchor: string | null = null,
     ) => {
       if (pathRef.current === filePath) {
         setPendingPath(null);
@@ -171,6 +180,14 @@ export function useFilePreview({
             ...prev,
             line,
             lineTicket: prev.lineTicket + 1,
+            anchor: null,
+          }));
+        } else if (anchor !== null) {
+          setOpen((prev) => ({
+            ...prev,
+            line: null,
+            anchor,
+            anchorTicket: prev.anchorTicket + 1,
           }));
         }
         // Reading the open file again would replace unsaved edits.
@@ -181,11 +198,12 @@ export function useFilePreview({
         // The preview asks whether to discard the open edits first.
         pendingSourceRef.current = source;
         pendingLineRef.current = line;
+        pendingAnchorRef.current = anchor;
         setPendingPath(filePath);
         setPendingClose(false);
         return;
       }
-      show(filePath, source, line);
+      show(filePath, source, line, anchor);
     },
     [show],
   );
@@ -195,23 +213,32 @@ export function useFilePreview({
     if (next === null) return;
     dirtyRef.current = false;
     setDirty(false);
-    show(next, pendingSourceRef.current, pendingLineRef.current);
+    show(
+      next,
+      pendingSourceRef.current,
+      pendingLineRef.current,
+      pendingAnchorRef.current,
+    );
   }, [show]);
 
   const cancelPendingSwitch = useCallback(() => {
     pendingLineRef.current = null;
+    pendingAnchorRef.current = null;
     setPendingPath(null);
     setPendingClose(false);
   }, []);
 
   const closePreview = useCallback(() => {
     pendingLineRef.current = null;
+    pendingAnchorRef.current = null;
     setOpen((prev) => ({
       cwd: cwdRef.current,
       path: null,
       source: "tree",
       line: null,
       lineTicket: prev.lineTicket,
+      anchor: null,
+      anchorTicket: prev.anchorTicket,
     }));
     dirtyRef.current = false;
     setDirty(false);
@@ -416,6 +443,8 @@ export function useFilePreview({
       /** Optional 1-based line target when opened from a chat/file reference. */
       targetLine,
       targetLineTicket,
+      targetAnchor,
+      targetAnchorTicket,
       file,
       loading,
       error,
@@ -453,6 +482,8 @@ export function useFilePreview({
       openerSource,
       targetLine,
       targetLineTicket,
+      targetAnchor,
+      targetAnchorTicket,
       file,
       loading,
       error,

@@ -291,3 +291,64 @@ it("retains transcript and step result access for archived steps when stepsBefor
     interval: 0,
   });
 });
+
+it("renders a sibling subagent switcher for runs with multiple childRunId steps while excluding non-subagent steps", () => {
+  const run: WorkflowRun = {
+    id: randomUUID(),
+    epoch: randomUUID(),
+    goal: "Multi-agent run",
+    status: "running",
+    phase: "implementing",
+    notice: "",
+    mergedCommit: null,
+    humanReviewed: false,
+    steps: [
+      {
+        id: "engineer-11111111-1111-1111-1111-111111111111",
+        childRunId: randomUUID(),
+        kind: "implementation",
+        status: "completed",
+        text: "done",
+        exitCode: 0,
+        truncated: false,
+      },
+      {
+        id: "check-tests",
+        kind: "check",
+        status: "completed",
+        text: "ok",
+        exitCode: 0,
+        truncated: false,
+      },
+      {
+        id: "verifier-22222222-2222-2222-2222-222222222222",
+        childRunId: randomUUID(),
+        kind: "review",
+        status: "running",
+        text: "",
+        exitCode: null,
+        truncated: false,
+      },
+    ],
+  };
+  observed.run = run;
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <WorkflowAgentView
+        client={new ServiceClient(transport())}
+        agent={{
+          runId: run.id,
+          stepId: run.steps[0].id,
+          label: "engineer",
+        }}
+        backLabel="Back"
+        onBack={() => {}}
+        onOpenAgent={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain('aria-label="Subagents in this run"');
+  expect(html).toContain("engineer");
+  expect(html).toContain("verifier");
+  expect(html).not.toContain("check-tests");
+});

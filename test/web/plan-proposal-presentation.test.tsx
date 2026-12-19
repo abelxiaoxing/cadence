@@ -446,3 +446,46 @@ it("keeps recorded prose intact under Chinese controls and the full English deli
     "托管依赖链接（1 项）：node_modules。每个选定的工作树使用独立副本",
   );
 });
+
+it("deduplicates identical cwd and checkoutRoot, marks custom role bindings on outer wrappers, and names changed revalidation fields without leaking prior runtime prose", () => {
+  const p = fixture();
+  p.cwd = "/fixture";
+  p.checkoutRoot = "/fixture";
+  p.roleModels = {
+    planning: {
+      requested: {
+        provider: "fixture",
+        model: "planner",
+        api: "openai-responses",
+        thinking: "high",
+      },
+      selected: {
+        provider: "fixture",
+        model: "planner",
+        api: "openai-responses",
+        thinking: "high",
+        sourceSelectionId: randomUUID(),
+      },
+    },
+  };
+  const sameRoot = card(p);
+  expect(sameRoot.summary).toContain("Conversation folder and checkout root:");
+  expect(sameRoot.summary).not.toContain(
+    "Declared write paths use the checkout root:",
+  );
+  expect(sameRoot.summary).toContain('data-role-binding="custom"');
+  expect(sameRoot.summary).toContain('data-role-binding="inherited"');
+
+  const prior = fixture();
+  const current = fixture();
+  current.revalidatedFrom = prior.id;
+  current.observation = "f".repeat(64);
+  if (!prior.display || !prior.delivery) throw Error("fixture");
+  prior.display.runtime = "Previous runtime policy";
+  prior.delivery.target.branch = "refs/heads/old-branch";
+  const revalidated = card(current, { previous: prior });
+  expect(revalidated.summary).toContain(
+    "Changed context: Branch · Runtime policy",
+  );
+  expect(revalidated.summary).not.toContain("Previous runtime policy");
+});

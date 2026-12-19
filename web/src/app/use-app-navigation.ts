@@ -112,7 +112,16 @@ export function useAppNavigation(onChooseFolder?: (cwd?: string) => void) {
       stepEntry.current = globalThis.document
         ?.activeElement as HTMLElement | null;
       setParentRun(agent);
-    } else setParentRun(null);
+    } else if (
+      !(
+        next.stepId &&
+        parentRun &&
+        !parentRun.stepId &&
+        parentRun.runId === next.runId
+      )
+    ) {
+      setParentRun(null);
+    }
     showAgent(next);
   };
   const backFromAgent = () => {

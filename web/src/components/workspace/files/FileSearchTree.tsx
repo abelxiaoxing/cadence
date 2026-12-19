@@ -1,18 +1,22 @@
 /** Recursive search tree view and entry lookup for FilesPanel. */
-import { Fragment } from "react";
+import { Fragment, type MouseEvent } from "react";
 import {
   FiChevronDown,
   FiChevronRight,
   FiFile,
   FiFolder,
+  FiLink,
+  FiMoreHorizontal,
 } from "react-icons/fi";
 import {
   isProtectedRootPath,
+  MACHINE_ROOT,
   renameSelectionRange,
   type SearchTreeNode,
   type UserFileEntry,
 } from "../../../client/user-files";
 import { useT } from "../../../i18n/locale";
+import type { FileMenuTarget } from "./file-menu";
 import { InlineNameForm } from "./InlineNameForm";
 
 export function findSearchNodeEntry(
@@ -35,6 +39,21 @@ export function findSearchNodeEntry(
   return null;
 }
 
+export function findSearchNodeWithParent(
+  nodes: readonly SearchTreeNode[],
+  targetPath: string,
+  parent: SearchTreeNode | null = null,
+): { node: SearchTreeNode; parent: SearchTreeNode | null } | null {
+  for (const node of nodes) {
+    if (node.path === targetPath) return { node, parent };
+    if (node.children.length > 0) {
+      const nested = findSearchNodeWithParent(node.children, targetPath, node);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 export function SearchTreeRows({
   nodes,
   depth,
@@ -47,6 +66,8 @@ export function SearchTreeRows({
   onToggle,
   onOpenDir,
   onOpenFile,
+  onReference,
+  onOpenButtonMenu,
   onStartRename,
   onRenameChange,
   onRenameSubmit,
@@ -63,6 +84,11 @@ export function SearchTreeRows({
   onToggle(path: string): void;
   onOpenDir(path: string): void;
   onOpenFile(path: string): void;
+  onReference?(path: string): void;
+  onOpenButtonMenu?(
+    event: MouseEvent<HTMLButtonElement>,
+    target: FileMenuTarget,
+  ): void;
   onStartRename(entry: UserFileEntry): void;
   onRenameChange(value: string): void;
   onRenameSubmit(): void;
@@ -134,6 +160,37 @@ export function SearchTreeRows({
                     {node.name}
                   </span>
                 </button>
+                {onReference && entry.path !== MACHINE_ROOT && (
+                  <button
+                    type="button"
+                    className="file-attach ref"
+                    aria-label={t("Link folder path {path} to the chat", {
+                      path: entry.name,
+                    })}
+                    title={t("Link folder path {path} to the chat", {
+                      path: entry.name,
+                    })}
+                    onClick={() => onReference(entry.path)}
+                  >
+                    <FiLink aria-hidden="true" />
+                  </button>
+                )}
+                {onOpenButtonMenu && (
+                  <button
+                    type="button"
+                    className="file-attach more"
+                    aria-label={t("More actions for {path}", {
+                      path: entry.name,
+                    })}
+                    title={t("More actions")}
+                    aria-haspopup="menu"
+                    onClick={(event) =>
+                      onOpenButtonMenu(event, { kind: "dir", entry })
+                    }
+                  >
+                    <FiMoreHorizontal aria-hidden="true" />
+                  </button>
+                )}
               </div>
             ) : (
               <div
@@ -161,6 +218,39 @@ export function SearchTreeRows({
                   <FiFile className="file-icon" aria-hidden="true" />
                   <span className="file-name">{node.name}</span>
                 </button>
+                {onReference && entry.path !== MACHINE_ROOT && (
+                  <button
+                    type="button"
+                    className="file-attach ref"
+                    aria-label={t(
+                      "Reference {path} in the chat (the agent reads it when needed)",
+                      { path: entry.name },
+                    )}
+                    title={t(
+                      "Reference {path} in the chat (the agent reads it when needed)",
+                      { path: entry.name },
+                    )}
+                    onClick={() => onReference(entry.path)}
+                  >
+                    <FiLink aria-hidden="true" />
+                  </button>
+                )}
+                {onOpenButtonMenu && (
+                  <button
+                    type="button"
+                    className="file-attach more"
+                    aria-label={t("More actions for {path}", {
+                      path: entry.name,
+                    })}
+                    title={t("More actions")}
+                    aria-haspopup="menu"
+                    onClick={(event) =>
+                      onOpenButtonMenu(event, { kind: "file", entry })
+                    }
+                  >
+                    <FiMoreHorizontal aria-hidden="true" />
+                  </button>
+                )}
               </div>
             )}
             {node.directory && !isCollapsed && (
@@ -176,6 +266,8 @@ export function SearchTreeRows({
                 onToggle={onToggle}
                 onOpenDir={onOpenDir}
                 onOpenFile={onOpenFile}
+                onReference={onReference}
+                onOpenButtonMenu={onOpenButtonMenu}
                 onStartRename={onStartRename}
                 onRenameChange={onRenameChange}
                 onRenameSubmit={onRenameSubmit}

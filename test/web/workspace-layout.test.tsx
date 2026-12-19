@@ -819,3 +819,24 @@ it("mobile details sheet exposes palette, in-chat search, and export actions, cl
     await act(async () => root.unmount());
   }
 });
+
+it("places folded paste pills across the full narrow-viewport composer grid and sizes coarse-pointer split controls to 36px", () => {
+  expect(
+    declaration(
+      "@media (max-width: 900px) / .chat-composer > .composer-pastes",
+      "grid-column",
+    ),
+  ).toBe("1 / -1");
+  expect(
+    declaration(
+      "@media (max-width: 900px) / .chat-composer > .composer-pastes",
+      "grid-row",
+    ),
+  ).toBe("4");
+  expect(
+    declaration(
+      "@media (pointer: coarse) / .composer-split > button",
+      "min-height",
+    ),
+  ).toBe("36px");
+});

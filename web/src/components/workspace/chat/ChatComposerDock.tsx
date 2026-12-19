@@ -8,6 +8,7 @@ import {
 } from "react-icons/fi";
 import type { SendAnchor } from "../../../client/conversation-anchor";
 import type { Translator } from "../../../i18n/locale";
+import { shortestUniqueFolderLabel } from "../../../navigation/folder-labels";
 import { ConversationTreeIcon } from "../BranchesPanel";
 import { ChatComposer, type ChatComposerProps } from "../ChatComposer";
 import { ChatWelcome } from "../ChatWelcome";
@@ -19,6 +20,7 @@ export interface ChatComposerDockProps {
   hidden: boolean;
   nextCadence: boolean;
   workingFolder?: string;
+  knownProjectPaths?: readonly string[];
   onOpenFolder?(): void;
   dockRef: RefObject<HTMLDivElement | null>;
   anchor: SendAnchor | null;
@@ -27,6 +29,7 @@ export interface ChatComposerDockProps {
   attaching: boolean;
   busy: boolean;
   pending: string;
+  onJumpToAnchor?(): void;
   onReleaseAnchor(): void;
   designCard?: ReactNode;
   composerProps: Omit<ChatComposerProps, "anchor">;
@@ -39,6 +42,7 @@ export function ChatComposerDock({
   hidden,
   nextCadence,
   workingFolder,
+  knownProjectPaths,
   onOpenFolder,
   dockRef,
   anchor,
@@ -47,10 +51,14 @@ export function ChatComposerDock({
   attaching,
   busy,
   pending,
+  onJumpToAnchor,
   onReleaseAnchor,
   designCard,
   composerProps,
 }: ChatComposerDockProps) {
+  const folderLabel = workingFolder
+    ? shortestUniqueFolderLabel(workingFolder, knownProjectPaths ?? [])
+    : null;
   const strip = anchor ? (
     <div className="composer-anchor">
       {anchor.kind === "edit" ? (
@@ -86,15 +94,22 @@ export function ChatComposerDock({
           </span>
         )}
       </div>
-      <button
-        type="button"
-        className="ghost"
-        title={t("Cancel and restore the draft that was here")}
-        disabled={busy || !!pending}
-        onClick={onReleaseAnchor}
-      >
-        {t("Cancel")}
-      </button>
+      <div className="composer-anchor-actions">
+        {onJumpToAnchor && (
+          <button type="button" className="ghost" onClick={onJumpToAnchor}>
+            {t("Jump to message")}
+          </button>
+        )}
+        <button
+          type="button"
+          className="ghost"
+          title={t("Cancel and restore the draft that was here")}
+          disabled={busy || !!pending}
+          onClick={onReleaseAnchor}
+        >
+          {t("Cancel")}
+        </button>
+      </div>
     </div>
   ) : pinned && !running ? (
     <div className="composer-anchor quiet">
@@ -131,12 +146,13 @@ export function ChatComposerDock({
               onClick={onOpenFolder}
             >
               <FiFolder aria-hidden="true" />
-              <span>
-                {workingFolder
-                  .replace(/[\\/]+$/, "")
-                  .split(/[\\/]/)
-                  .pop() || workingFolder}
-              </span>
+              {folderLabel?.prefix && (
+                <span className="status-cwd-prefix">
+                  {folderLabel.prefix}
+                  {folderLabel.separator}
+                </span>
+              )}
+              <span>{folderLabel?.name || workingFolder}</span>
               <FiChevronDown aria-hidden="true" />
             </button>
           )}

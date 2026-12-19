@@ -117,6 +117,7 @@ export function ChatWorkspace({
   onOpenBranches,
   mobile = false,
   workingFolder,
+  knownProjectPaths,
   onOpenFolder,
 }: ChatWorkspaceProps) {
   const { t, tx, locale } = useT();
@@ -641,6 +642,44 @@ export function ChatWorkspace({
     [editing.appendDiscussion, scrollState.textarea],
   );
 
+  const [waitingAnchorJump, setWaitingAnchorJump] = useState<string | null>(
+    null,
+  );
+  const anchorTurnId = draftState.sendAnchor.anchor?.turnId ?? null;
+  useEffect(() => {
+    if (waitingAnchorJump && anchorTurnId !== waitingAnchorJump)
+      setWaitingAnchorJump(null);
+  }, [waitingAnchorJump, anchorTurnId]);
+  useEffect(() => {
+    if (!waitingAnchorJump) return;
+    const loaded = conversation.turns.find(
+      (turn) => turn.header.id === waitingAnchorJump,
+    );
+    if (!loaded) return;
+    setWaitingAnchorJump(null);
+    scrollState.setJump({ id: loaded.header.id });
+  }, [conversation.turns, waitingAnchorJump, scrollState.setJump]);
+
+  const handleJumpToAnchor = useCallback(() => {
+    const held = draftState.sendAnchor.anchor;
+    if (!held) return;
+    const loaded = conversation.turns.find(
+      (turn) => turn.header.id === held.turnId,
+    );
+    if (loaded) {
+      setWaitingAnchorJump(null);
+      scrollState.setJump({ id: loaded.header.id });
+    } else {
+      conversation.showFrom(Math.max(0, held.from - 1));
+      setWaitingAnchorJump(held.turnId);
+    }
+  }, [
+    draftState.sendAnchor.anchor,
+    conversation.turns,
+    conversation.showFrom,
+    scrollState.setJump,
+  ]);
+
   const contextCwd =
     available && contextKnown && context ? context.cwd : undefined;
   const chatTools = useChatTools({
@@ -882,6 +921,7 @@ export function ChatWorkspace({
           conversationId={id}
           leaf={branch}
           initialQuery={chatTools.searchInitialQuery}
+          externalJump={chatTools.externalSearchJump}
           focusRequest={searchRequest}
           onSelectHit={chatTools.handleSelectSearchHit}
           onClose={chatTools.closeSearch}
@@ -938,6 +978,7 @@ export function ChatWorkspace({
         hidden={hidden}
         nextCadence={nextCadence}
         workingFolder={workingFolder}
+        knownProjectPaths={knownProjectPaths}
         onOpenFolder={onOpenFolder}
         dockRef={scrollState.dock}
         anchor={draftState.sendAnchor.anchor}
@@ -946,7 +987,11 @@ export function ChatWorkspace({
         attaching={draftState.sendAnchor.attaching}
         busy={sendState.busy}
         pending={sendState.pending}
+        onJumpToAnchor={
+          draftState.sendAnchor.anchor ? handleJumpToAnchor : undefined
+        }
         onReleaseAnchor={() => {
+          setWaitingAnchorJump(null);
           draftState.sendAnchor.release();
           scrollState.textarea.current?.focus();
         }}

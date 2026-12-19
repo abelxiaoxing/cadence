@@ -35,6 +35,7 @@ export function useAppPalette({
     open: false,
     tab: "all",
   });
+  const [paletteSeedQuery, setPaletteSeedQuery] = useState("");
   const [chatSearchRequest, setChatSearchRequest] = useState(0);
   const [chatExportRequest, setChatExportRequest] = useState(0);
   const [pendingSearchJump, setPendingSearchJump] =
@@ -46,21 +47,25 @@ export function useAppPalette({
 
   const openPalette = useCallback(() => {
     actionsRef.current.onCloseDrawer();
+    setPaletteSeedQuery("");
     setPalette({ open: true, tab: "all" });
   }, []);
   const togglePalette = useCallback(() => {
+    setPaletteSeedQuery("");
     setPalette((prev) =>
       prev.open ? { open: false, tab: "all" } : { open: true, tab: "all" },
     );
   }, []);
   const closePalette = useCallback(() => {
+    setPaletteSeedQuery("");
     setPalette({ open: false, tab: "all" });
   }, []);
   const setPaletteTab = useCallback((tab: PaletteTab) => {
     setPalette((prev) => (prev.open ? { ...prev, tab } : prev));
   }, []);
-  const openMessageSearch = useCallback(() => {
+  const openMessageSearch = useCallback((seedQuery?: string) => {
     actionsRef.current.onCloseDrawer();
+    setPaletteSeedQuery(typeof seedQuery === "string" ? seedQuery : "");
     setPalette({ open: true, tab: "messages" });
   }, []);
   const openChatSearch = useCallback(() => {
@@ -177,6 +182,7 @@ export function useAppPalette({
 
   return {
     palette,
+    paletteSeedQuery,
     paletteActions,
     chatSearchRequest,
     chatExportRequest,

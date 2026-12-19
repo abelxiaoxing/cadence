@@ -26,11 +26,36 @@ export function clampUtf8Query(raw: string): string {
   return out.trim();
 }
 
+export interface ExternalSearchJump {
+  ticket: number;
+  query: string;
+  hit: ChatSearchHit;
+}
+
+function findMatchingHitIndex(
+  hits: readonly ChatSearchHit[],
+  target: ChatSearchHit,
+): number {
+  const exact = hits.findIndex(
+    (h) =>
+      h.turnId === target.turnId &&
+      h.ordinal === target.ordinal &&
+      h.role === target.role &&
+      (h.stepId ?? "") === (target.stepId ?? "") &&
+      (h.toolName ?? "") === (target.toolName ?? ""),
+  );
+  if (exact >= 0) return exact;
+  return hits.findIndex(
+    (h) => h.turnId === target.turnId && h.ordinal === target.ordinal,
+  );
+}
+
 export function ChatSearchBar({
   client,
   conversationId,
   leaf,
   initialQuery = "",
+  externalJump = null,
   focusRequest = 0,
   onSelectHit,
   onClose,
@@ -39,21 +64,32 @@ export function ChatSearchBar({
   conversationId: string;
   leaf: string | null;
   initialQuery?: string;
+  externalJump?: ExternalSearchJump | null;
   focusRequest?: number;
   onSelectHit(hit: ChatSearchHit, query: string): void;
   onClose(): void;
 }) {
   const { t } = useT();
-  const [query, setQuery] = useState(initialQuery);
+  const [query, setQuery] = useState(externalJump?.query ?? initialQuery);
   const [includeTools, setIncludeTools] = useState(true);
   const [hits, setHits] = useState<ChatSearchHit[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState("");
+  const [searchNonce, setSearchNonce] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const selectRef = useRef(onSelectHit);
   selectRef.current = onSelectHit;
+  const pendingExternalRef = useRef<ExternalSearchJump | null>(
+    externalJump ? { ...externalJump } : null,
+  );
+  const handledTicketRef = useRef(externalJump?.ticket ?? 0);
+  const hitsRef = useRef(hits);
+  hitsRef.current = hits;
+  const boundedRef = useRef("");
+  const includeToolsRef = useRef(includeTools);
+  includeToolsRef.current = includeTools;
 
   useEffect(() => {
     void focusRequest;
@@ -62,8 +98,37 @@ export function ChatSearchBar({
   }, [focusRequest]);
 
   const bounded = clampUtf8Query(query);
+  boundedRef.current = bounded;
+
   useEffect(() => {
+    if (!externalJump || externalJump.ticket === handledTicketRef.current)
+      return;
+    handledTicketRef.current = externalJump.ticket;
+    const nextBounded = clampUtf8Query(externalJump.query);
+    if (
+      nextBounded === boundedRef.current &&
+      includeToolsRef.current &&
+      hitsRef.current.length > 0
+    ) {
+      const idx = findMatchingHitIndex(hitsRef.current, externalJump.hit);
+      if (idx >= 0) {
+        pendingExternalRef.current = null;
+        setActive(idx);
+        return;
+      }
+    }
+    pendingExternalRef.current = { ...externalJump };
+    const sameInputs =
+      nextBounded === boundedRef.current && includeToolsRef.current;
+    setQuery(externalJump.query);
+    setIncludeTools(true);
+    if (sameInputs) setSearchNonce((n) => n + 1);
+  }, [externalJump]);
+
+  useEffect(() => {
+    void searchNonce;
     if (!bounded) {
+      pendingExternalRef.current = null;
       setHits([]);
       setActive(0);
       setLoading(false);
@@ -92,13 +157,21 @@ export function ChatSearchBar({
             reply.kind === "ok" &&
             reply.value.kind === "conversation-search"
           ) {
-            setHits(reply.value.hits);
+            const nextHits = reply.value.hits;
+            setHits(nextHits);
             setTruncated(reply.value.truncated);
-            setActive(0);
             setLoading(false);
-            if (reply.value.hits[0])
-              selectRef.current(reply.value.hits[0], bounded);
+            const pending = pendingExternalRef.current;
+            if (pending && clampUtf8Query(pending.query) === bounded) {
+              pendingExternalRef.current = null;
+              const matched = findMatchingHitIndex(nextHits, pending.hit);
+              setActive(matched >= 0 ? matched : 0);
+            } else {
+              setActive(0);
+              if (nextHits[0]) selectRef.current(nextHits[0], bounded);
+            }
           } else {
+            pendingExternalRef.current = null;
             setHits([]);
             setTruncated(false);
             setLoading(false);
@@ -107,6 +180,7 @@ export function ChatSearchBar({
         })
         .catch(() => {
           if (abort.signal.aborted) return;
+          pendingExternalRef.current = null;
           setHits([]);
           setTruncated(false);
           setLoading(false);
@@ -117,7 +191,7 @@ export function ChatSearchBar({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [client, conversationId, leaf, bounded, includeTools]);
+  }, [client, conversationId, leaf, bounded, includeTools, searchNonce]);
 
   const step = (delta: number) => {
     if (!hits.length) return;
@@ -139,7 +213,10 @@ export function ChatSearchBar({
           value={query}
           placeholder={t("Find in this conversation…")}
           aria-label={t("Find in this conversation")}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            pendingExternalRef.current = null;
+            setQuery(event.target.value);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
@@ -156,7 +233,10 @@ export function ChatSearchBar({
         <input
           type="checkbox"
           checked={includeTools}
-          onChange={(event) => setIncludeTools(event.target.checked)}
+          onChange={(event) => {
+            pendingExternalRef.current = null;
+            setIncludeTools(event.target.checked);
+          }}
         />
         <span>{t("Tools")}</span>
       </label>

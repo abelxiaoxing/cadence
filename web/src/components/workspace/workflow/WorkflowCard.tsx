@@ -425,7 +425,11 @@ function WorkflowCardView({
                           {t("Exit code")}: {step.exitCode}
                         </p>
                       )}
-                      <Markdown text={step.text} />
+                      <Markdown
+                        text={step.text}
+                        projectLinks
+                        turnCwd={run.execution?.cwd}
+                      />
                       {step.childRunId && onOpenAgent && (
                         <button
                           type="button"

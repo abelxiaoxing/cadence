@@ -447,9 +447,13 @@ export function DesignCard({
             {jumping && count && (
               <div className="design-jump" id={`${bodyId}-jump`}>
                 {questions.map((row, i) => {
-                  const answered = draft.answers.some(
+                  const chosen = draft.answers.find(
                     (a) => a.question === row.id,
                   );
+                  const answered = Boolean(chosen);
+                  const chosenText = chosen
+                    ? answerText(row, chosen)
+                    : undefined;
                   return (
                     <button
                       type="button"
@@ -459,7 +463,16 @@ export function DesignCard({
                       onClick={() => jump(i)}
                     >
                       <span>{String(i + 1)}</span>
-                      {row.question}
+                      <span className="design-jump-body">
+                        <span className="design-jump-question">
+                          {row.question}
+                        </span>
+                        {chosenText && (
+                          <span className="design-jump-answer">
+                            {chosenText}
+                          </span>
+                        )}
+                      </span>
                       {answered && (
                         <>
                           <FiCheck aria-hidden="true" />
@@ -575,6 +588,22 @@ export function DesignCard({
                     value={typed}
                     ref={focusCustom}
                     onChange={(event) => setCustom(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        (event.metaKey || event.ctrlKey) &&
+                        !event.altKey &&
+                        !event.shiftKey &&
+                        !event.nativeEvent.isComposing &&
+                        event.nativeEvent.keyCode !== 229
+                      ) {
+                        const trimmed = typed.trim();
+                        if (!trimmed || locked || saving.current) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void choose({ question: q.id, other: trimmed });
+                      }
+                    }}
                   />
                 </label>
                 <button

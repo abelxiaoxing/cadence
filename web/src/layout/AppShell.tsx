@@ -7,6 +7,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   FiChevronDown,
@@ -27,6 +28,7 @@ import {
   FiSun,
   FiX,
 } from "react-icons/fi";
+import { formatShortcutHint } from "../app/use-app-shortcuts";
 import { type MessageKey, useT } from "../i18n/locale";
 import { Crystal } from "../optics/Crystal";
 import { ResizeHandle } from "./ResizeHandle";
@@ -35,6 +37,7 @@ import {
   chooseTheme,
   currentTheme,
   nextTheme,
+  subscribeTheme,
   type ThemeChoice,
 } from "./theme";
 import { useDrawerFocus } from "./use-drawer-focus";
@@ -115,13 +118,18 @@ export function AppShell({
   modalOpen?: boolean;
 }) {
   const { t, locale, setLocale } = useT();
-  const [theme, setTheme] = useState(currentTheme);
+  const theme = useSyncExternalStore(
+    subscribeTheme,
+    currentTheme,
+    currentTheme,
+  );
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [ThemeIcon, themeName] = THEMES[theme];
   const themeTip = t("Theme: {current}. Switch to {next}.", {
     current: t(themeName),
     next: t(THEMES[nextTheme(theme)][1]),
   });
+  const paletteHint = formatShortcutHint("Mod+K");
   // Keep drag frames local to the shell, not the app that owns preferences.
   const [left, previewLeft] = useState<number>();
   const [right, previewRight] = useState<number>();
@@ -174,9 +182,7 @@ export function AppShell({
   });
   useDrawerFocus(layout, drawer, !!drawer, closeDrawer);
   const toggleTheme = () => {
-    const next = nextTheme(theme);
-    chooseTheme(next);
-    setTheme(next);
+    chooseTheme(nextTheme(theme));
   };
   const toggleLocale = () => setLocale(locale === "zh" ? "en" : "zh");
   const titleText = mobileTitle || "Cadence";
@@ -254,6 +260,21 @@ export function AppShell({
             <span className="tb-spacer" aria-hidden="true" />
             <div className="tb-actions">
               {actions}
+              {onOpenPalette && (
+                <button
+                  type="button"
+                  className="chip chip-palette"
+                  aria-label={t("Command palette")}
+                  data-tip={`${t("Command palette")} (${paletteHint})`}
+                  onMouseEnter={onPreloadPalette}
+                  onFocus={onPreloadPalette}
+                  onClick={onOpenPalette}
+                >
+                  <FiSearch aria-hidden="true" />
+                  <span className="chip-palette-label">{t("Search…")}</span>
+                  <kbd className="chip-palette-kbd">{paletteHint}</kbd>
+                </button>
+              )}
               <button
                 type="button"
                 className="chip chip-lang"

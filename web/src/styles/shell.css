@@ -215,6 +215,29 @@
   height: 15px;
   color: inherit;
 }
+.chip-palette {
+  border-color: var(--border-soft);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  padding: 0 7px 0 8px;
+}
+.chip-palette:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--bg-elev2);
+  color: var(--text);
+}
+.chip-palette-label {
+  font-size: 12px;
+}
+.chip-palette-kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text-faint);
+  font: 11px var(--mono);
+  line-height: 1.2;
+}
 .tb-actions {
   display: flex;
   align-items: center;
@@ -720,6 +743,19 @@ button.status-cwd:disabled {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.status-cwd-prefix {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+}
+.status-cwd > span:not(.status-cwd-prefix),
+.mobile-welcome-folder > span:not(.status-cwd-prefix) {
+  flex: none;
+  max-width: 100%;
+}
 /* ---- Global search (pi .gs-* inside the dialog) ---- */
 .gs-modal {
   display: flex;
@@ -1175,6 +1211,10 @@ button.status-cwd:disabled {
   background: transparent;
   padding: 8px 12px;
 }
+.cwd-picker-list > button.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
 .cwd-picker-list > button span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1196,6 +1236,7 @@ button.status-cwd:disabled {
 .cwd-recent-list > button {
   flex: none;
   justify-content: flex-start;
+  gap: 6px;
   min-width: 0;
   border: 0;
   background: transparent;
@@ -1213,6 +1254,17 @@ button.status-cwd:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cwd-recent-name {
+  flex: none;
+  max-width: 60%;
+  font-weight: 500;
+}
+.cwd-recent-parent {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-faint);
+  font-size: var(--workspace-meta-size);
 }
 .legacy-migration {
   margin: 6px 0;

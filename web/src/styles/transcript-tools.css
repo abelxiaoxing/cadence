@@ -160,9 +160,44 @@
   flex-direction: column;
   gap: 2px;
 }
+.cmd-palette-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .cmd-palette-title {
   font-size: 13px;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmd-palette-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.lp-filter-fulltext {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font-size: var(--workspace-meta-size);
+  color: var(--accent-text);
+  text-align: left;
+}
+.lp-filter-fulltext > svg {
+  flex: none;
+}
+.lp-filter-fulltext > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -267,6 +302,12 @@
 }
 .toolcall-output pre.is-expanded {
   max-height: none;
+}
+.toolcall-output-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .ansi-bold {

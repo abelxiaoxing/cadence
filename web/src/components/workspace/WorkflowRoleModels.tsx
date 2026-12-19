@@ -24,7 +24,7 @@ export function RoleSummary({
 }) {
   const { t, tx } = useT();
   return (
-    <dl>
+    <dl className="role-summary">
       {(archived
         ? recordedRoles.filter(
             (role) =>
@@ -34,7 +34,7 @@ export function RoleSummary({
       ).map((role) => {
         const binding = roles?.[role];
         return (
-          <div key={role}>
+          <div key={role} data-role-binding={binding ? "custom" : "inherited"}>
             <dt>{tx(role)}</dt>
             <dd>
               {binding

@@ -34,6 +34,10 @@ import { WorkspaceConnection } from "../../web/src/components/workspace/Workspac
 import { LocaleProvider, translate } from "../../web/src/i18n/locale";
 import { CacheStatus } from "../../web/src/layout/CacheStatus";
 import { ConnectionStatus, ReplyStatus } from "../../web/src/layout/StatusItem";
+import {
+  shortestUniqueFolderLabel,
+  splitParentAndName,
+} from "../../web/src/navigation/folder-labels";
 
 import { runtimeTimeline, timelineResults } from "../helpers/runtime-timeline";
 import {
@@ -822,3 +826,49 @@ it.each(["en", "zh"] as const)(
     );
   },
 );
+
+it("disambiguates colliding project folder names by shortest unique suffix across POSIX and Windows paths", () => {
+  expect(
+    shortestUniqueFolderLabel("/work/cadence", [
+      "/work/cadence",
+      "/work/other",
+    ]),
+  ).toEqual({ prefix: "", name: "cadence", separator: "/" });
+  expect(
+    shortestUniqueFolderLabel("/work/a/foo/app", [
+      "/work/a/foo/app",
+      "/work/b/foo/app",
+    ]),
+  ).toEqual({ prefix: "a/foo", name: "app", separator: "/" });
+  expect(
+    shortestUniqueFolderLabel("C:\\work\\alpha\\web", [
+      "C:\\work\\alpha\\web",
+      "c:\\work\\beta\\WEB",
+    ]),
+  ).toEqual({ prefix: "alpha", name: "web", separator: "\\" });
+  expect(shortestUniqueFolderLabel("C:\\Work\\App", ["c:\\work\\app"])).toEqual(
+    { prefix: "", name: "App", separator: "\\" },
+  );
+  expect(splitParentAndName("C:\\app")).toEqual({
+    parent: "C:\\",
+    name: "app",
+    separator: "\\",
+  });
+  expect(splitParentAndName("/home/abel/cadence")).toEqual({
+    parent: "/home/abel",
+    name: "cadence",
+    separator: "/",
+  });
+
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <WorkingFolderButton
+        path="/work/a/web"
+        knownPaths={["/work/a/web", "/work/b/web"]}
+        onClick={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain('<span class="status-cwd-prefix">a/</span>');
+  expect(html).toContain("<span>web</span></button>");
+});

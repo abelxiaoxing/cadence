@@ -47,12 +47,23 @@ function syncThemeColor(choice: ThemeChoice): void {
     }
   }
 }
+const themeListeners = new Set<() => void>();
+
+/** Subscribe to theme changes applied via `applyTheme` or `chooseTheme`. */
+export function subscribeTheme(listener: () => void): () => void {
+  themeListeners.add(listener);
+  return () => {
+    themeListeners.delete(listener);
+  };
+}
+
 /** `data-theme` forces a scheme; without it the stylesheet follows the system. */
 export function applyTheme(choice: ThemeChoice): void {
   if (typeof document === "undefined") return;
   if (choice === "system") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = choice;
   syncThemeColor(choice);
+  for (const listener of themeListeners) listener();
 }
 /** What is applied now: it outlives blocked storage for as long as the page. */
 export function currentTheme(): ThemeChoice {

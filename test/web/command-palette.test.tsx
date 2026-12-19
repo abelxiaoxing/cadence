@@ -8,7 +8,10 @@ import {
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ChatSummary } from "../../src/service/contracts/workbench.ts";
+import type {
+  ChatSummary,
+  WorkbenchRead,
+} from "../../src/service/contracts/workbench.ts";
 import { useAppPalette } from "../../web/src/app/use-app-palette";
 import {
   formatShortcutHint,
@@ -22,6 +25,11 @@ import {
 import { ChatSearchBar } from "../../web/src/components/workspace/chat/ChatSearchBar";
 import { useChatTools } from "../../web/src/components/workspace/chat/use-chat-tools";
 import { LocaleProvider } from "../../web/src/i18n/locale";
+import {
+  chooseTheme,
+  currentTheme,
+  subscribeTheme,
+} from "../../web/src/layout/theme";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -789,4 +797,260 @@ it("keeps Search older conversations keyboard-reachable as a palette option and 
     vi.useRealTimers();
     await act(async () => root.unmount());
   }
+});
+
+it("notifies theme subscribers when chooseTheme updates the applied theme externally", () => {
+  const dataset: Record<string, string | undefined> = {};
+  vi.stubGlobal("document", {
+    documentElement: { dataset },
+    querySelectorAll: () => [],
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  });
+  const onChange = vi.fn();
+  const stop = subscribeTheme(onChange);
+  try {
+    chooseTheme("dark");
+    expect(currentTheme()).toBe("dark");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    chooseTheme("system");
+    expect(currentTheme()).toBe("system");
+    expect(onChange).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+  }
+});
+
+it("syncs ChatSearchBar query and active index on external jumps without resetting back to hits[0]", async () => {
+  const hitsA = [
+    {
+      conversationId: "c1",
+      title: "Chat",
+      updatedAt: 1,
+      leaf: null,
+      turnId: "t1",
+      ordinal: 0,
+      role: "assistant" as const,
+      snippet: "alpha hit",
+      matchStart: 0,
+      matchEnd: 5,
+    },
+  ];
+  const hitsB = [
+    {
+      conversationId: "c1",
+      title: "Chat",
+      updatedAt: 2,
+      leaf: null,
+      turnId: "t2",
+      ordinal: 1,
+      role: "assistant" as const,
+      snippet: "beta one",
+      matchStart: 0,
+      matchEnd: 4,
+    },
+    {
+      conversationId: "c1",
+      title: "Chat",
+      updatedAt: 3,
+      leaf: null,
+      turnId: "t3",
+      ordinal: 2,
+      role: "assistant" as const,
+      snippet: "beta two",
+      matchStart: 0,
+      matchEnd: 4,
+    },
+  ];
+  const client = {
+    workbenchRead: vi.fn(async (req: WorkbenchRead) => ({
+      kind: "ok" as const,
+      value: {
+        kind: "conversation-search" as const,
+        hits:
+          req.kind === "conversation-search" && req.query === "beta"
+            ? hitsB
+            : hitsA,
+        scanned: 2,
+        truncated: false,
+        next: null,
+      },
+    })),
+  };
+  const onSelectHit = vi.fn();
+  let tree!: ReactNode;
+  function Harness({
+    externalJump,
+  }: {
+    externalJump: {
+      ticket: number;
+      query: string;
+      hit: (typeof hitsB)[0];
+    } | null;
+  }) {
+    tree = ChatSearchBar({
+      client,
+      conversationId: "c1",
+      leaf: null,
+      initialQuery: "alpha",
+      externalJump,
+      onSelectHit,
+      onClose: () => {},
+    });
+    return null;
+  }
+
+  vi.useFakeTimers();
+  const root = headlessRoot();
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness externalJump={null} />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onSelectHit).toHaveBeenCalledTimes(1);
+    onSelectHit.mockClear();
+
+    // Jump from CommandPalette to the 2nd hit of query "beta" while already open on "alpha".
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness externalJump={{ ticket: 1, query: "beta", hit: hitsB[1] }} />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    const input = elementsWhere(
+      tree,
+      (el) => el.type === "input" && el.props.type === "search",
+    )[0];
+    expect(input?.props.value).toBe("beta");
+    const count = elementsWhere(
+      tree,
+      (el) => el.props.className === "chat-search-count",
+    )[0];
+    expect(count?.props.children).toBe("2 / 2");
+    // Must not override the external jump with hits[0].
+    expect(onSelectHit).not.toHaveBeenCalled();
+
+    // Jump again to the 1st hit of the same query "beta" with a new ticket.
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness externalJump={{ ticket: 2, query: "beta", hit: hitsB[0] }} />
+        </LocaleProvider>,
+      ),
+    );
+    const updatedCount = elementsWhere(
+      tree,
+      (el) => el.props.className === "chat-search-count",
+    )[0];
+    expect(updatedCount?.props.children).toBe("1 / 2");
+
+    // If a same-query external jump arrives after a failed/empty response, it
+    // still triggers a fresh fetch via searchNonce instead of stalling.
+    client.workbenchRead.mockResolvedValueOnce({
+      kind: "ok" as const,
+      value: {
+        kind: "conversation-search" as const,
+        hits: [],
+        scanned: 0,
+        truncated: false,
+        next: null,
+      },
+    });
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness
+            externalJump={{ ticket: 3, query: "gamma", hit: hitsB[1] }}
+          />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    client.workbenchRead.mockResolvedValueOnce({
+      kind: "ok" as const,
+      value: {
+        kind: "conversation-search" as const,
+        hits: hitsB,
+        scanned: 2,
+        truncated: false,
+        next: null,
+      },
+    });
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Harness
+            externalJump={{ ticket: 4, query: "gamma", hit: hitsB[1] }}
+          />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    const recoveredCount = elementsWhere(
+      tree,
+      (el) => el.props.className === "chat-search-count",
+    )[0];
+    expect(recoveredCount?.props.children).toBe("2 / 2");
+    expect(onSelectHit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    await act(async () => root.unmount());
+  }
+});
+
+it("seeds CommandPalette initialQuery and renders live and current conversation badges independently of actions", () => {
+  const conversations: ChatSummary[] = [
+    {
+      id: "c1",
+      title: "Active chat",
+      leaf: null,
+      updatedAt: Date.now() - 60_000,
+      status: "running",
+      origin: "webui",
+    },
+    {
+      id: "c2",
+      title: "Idle chat",
+      leaf: null,
+      updatedAt: Date.now() - 120_000,
+      status: "completed",
+      origin: "webui",
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <CommandPalette
+        initialTab="all"
+        initialQuery="Active"
+        client={{ workbenchRead: vi.fn() }}
+        conversations={conversations}
+        currentConversationId="c1"
+        activeConversationIds={["c1"]}
+        actions={[{ id: "a", label: "Action" }]}
+        onSelectConversation={() => {}}
+        onSelectMessageHit={() => {}}
+        onClose={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain('value="Active"');
+  expect(html).toContain('class="status-dot live"');
+  expect(html).toContain('class="cmd-palette-badge">Current<');
 });

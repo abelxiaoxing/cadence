@@ -224,7 +224,7 @@ export function TaskSidebar({
   conversationId?: string | null;
   onConversation?: (id: string) => void;
   onNewConversation?: () => void;
-  onSearchMessages?: () => void;
+  onSearchMessages?: (seedQuery?: string) => void;
   /** Why rename and archive cannot be requested now (they need a live
    * authenticated execution owner); empty when they can. */
   actionsUnavailable?: string;
@@ -496,7 +496,7 @@ export function TaskSidebar({
                 disabled={signInRequired || awaitingHistory}
                 title={t("Search all messages")}
                 aria-label={t("Search all messages")}
-                onClick={onSearchMessages}
+                onClick={() => onSearchMessages()}
               >
                 <FiSearch aria-hidden="true" />
               </button>
@@ -631,6 +631,37 @@ export function TaskSidebar({
                         "No listed conversation matches; pages not loaded are not searched.",
                       )}
                     </p>
+                  )}
+                {shownPinned.length === 0 &&
+                  shownChats.length === 0 &&
+                  legacy.shownTasksCount === 0 &&
+                  hasFilterable &&
+                  Boolean(filter.trim()) &&
+                  Boolean(historyMore) &&
+                  !hasMore &&
+                  !loadingMore && (
+                    <p className="panel-hint" role="status">
+                      {t("No matching conversations.")}
+                    </p>
+                  )}
+                {shownPinned.length === 0 &&
+                  shownChats.length === 0 &&
+                  legacy.shownTasksCount === 0 &&
+                  hasFilterable &&
+                  Boolean(filter.trim()) &&
+                  onSearchMessages && (
+                    <button
+                      type="button"
+                      className="ghost lp-filter-fulltext"
+                      onClick={() => onSearchMessages(filter.trim())}
+                    >
+                      <FiSearch aria-hidden="true" />
+                      <span>
+                        {t("Search all messages for “{query}”", {
+                          query: filter.trim(),
+                        })}
+                      </span>
+                    </button>
                   )}
                 {countKnown &&
                   legacy.tasksPageLoaded &&

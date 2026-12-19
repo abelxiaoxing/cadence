@@ -4,11 +4,13 @@ import { Children, isValidElement, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { Markdown } from "../../web/src/components/rich/Markdown";
+import { gfmSlugHeading } from "../../web/src/components/rich/markdown-anchors";
 import { DraftImage } from "../../web/src/components/workspace/ChatImages";
 import { hostPath } from "../../web/src/components/workspace/FilesPanel";
 import {
   parseProjectRelativeFileHref,
   registerFilePreviewLink,
+  resolveDocumentRelativeFileHref,
 } from "../../web/src/components/workspace/file-preview-context";
 import {
   FilePreview,
@@ -276,4 +278,84 @@ it("progressively limits RetainedStepResult output past 400 lines while keeping 
   expect(html).toContain("Showing the first 400 of 950 lines.");
   expect(html).toContain("Show 400 more lines");
   expect(html).toContain("Show all lines");
+});
+
+it("blocks percent-encoded drive, scheme, and control-char bypasses while resolving document-bounded relative links and anchors", () => {
+  for (const bypass of [
+    "C%3A%5CWindows%5Cwin.ini",
+    "C%3A/Windows/win.ini",
+    "C:123/foo.ts",
+    "foo%00bar.ts",
+    "foo%0Abar.ts",
+    "%2Fetc%2Fpasswd",
+    "javascript%3Aalert(1)",
+    "README.md#section-anchor",
+  ]) {
+    expect(parseProjectRelativeFileHref(bypass), bypass).toBeNull();
+  }
+
+  expect(
+    resolveDocumentRelativeFileHref("../README.md", "docs/guide.md"),
+  ).toEqual({
+    path: "README.md",
+  });
+  expect(
+    resolveDocumentRelativeFileHref(
+      "./remote-access.md#Explicit%20Personal%20HTTPS%20Access",
+      "docs/guide.md",
+    ),
+  ).toEqual({
+    path: "docs/remote-access.md",
+    anchor: "Explicit%20Personal%20HTTPS%20Access",
+  });
+  expect(
+    resolveDocumentRelativeFileHref("../src/App.tsx#L12-L20", "docs/guide.md"),
+  ).toEqual({
+    path: "src/App.tsx",
+    line: 12,
+  });
+  for (const badDocHref of [
+    "../../escape.md",
+    "../cadence-assistant-v1/state.json",
+    "C%3A%5CWindows%5Cwin.ini",
+    "foo%00bar.md",
+  ]) {
+    expect(
+      resolveDocumentRelativeFileHref(badDocHref, "docs/guide.md"),
+      badDocHref,
+    ).toBeNull();
+  }
+  expect(gfmSlugHeading("Port & Token")).toBe("port--token");
+  expect(gfmSlugHeading("Explicit Personal HTTPS Access")).toBe(
+    "explicit-personal-https-access",
+  );
+});
+
+it("exposes header and line-number chat reference controls in FilePreview when onReference is provided", () => {
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <FilePreview
+        path="src/app.ts"
+        cwd="/repo"
+        loading={false}
+        file={{
+          path: "src/app.ts",
+          absPath: "/repo/src/app.ts",
+          name: "app.ts",
+          kind: "text",
+          size: 20,
+          text: "const a = 1;\nconst b = 2;\n",
+          limited: false,
+          editable: true,
+        }}
+        onReference={() => {}}
+        onClose={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain('class="crumb file-preview-ref"');
+  expect(html).toContain(
+    'tabindex="-1" data-field-chrome="" class="code-num code-num-btn"',
+  );
+  expect(html).toContain('aria-label="Reference line 2 in the chat"');
 });

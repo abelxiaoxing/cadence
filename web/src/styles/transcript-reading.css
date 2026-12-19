@@ -371,6 +371,20 @@
   color: var(--text-faint);
   padding-inline: 6px;
 }
+.code-num-btn {
+  display: inline-block;
+  min-height: 0;
+  padding-block: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+.code-num-btn:hover,
+.code-num-btn:focus-visible {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
 .code-line-body {
   flex: 1;
 }

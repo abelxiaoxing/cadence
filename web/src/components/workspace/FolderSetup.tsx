@@ -150,6 +150,21 @@ export function FolderSetup({
                 onChange={(event) =>
                   onDraftChange?.({ ...draft, text: event.target.value })
                 }
+                onKeyDown={(event) => {
+                  if (
+                    ready &&
+                    !event.repeat &&
+                    event.key === "Enter" &&
+                    (event.metaKey || event.ctrlKey) &&
+                    !event.altKey &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing &&
+                    event.nativeEvent.keyCode !== 229
+                  ) {
+                    event.preventDefault();
+                    choose();
+                  }
+                }}
                 placeholder={t(
                   "Write a message. Choose a folder before sending…",
                 )}

@@ -3,7 +3,14 @@
  * SSH/profile copying, implicit mkdir, or directory-selection side effect.
  * Cadence revision: breadcrumb location, Enter-to-go path entry, a folder
  * filter and a named Open target; a recent project opens on one click. */
-import { Fragment, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   FiArrowUp,
   FiChevronRight,
@@ -15,6 +22,7 @@ import {
 import type { WorkbenchResult } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
+import { splitParentAndName } from "../../navigation/folder-labels";
 import { ActionDialog } from "../actions/ActionDialog";
 
 type Listing = Extract<WorkbenchResult, { kind: "files" | "directories" }>;
@@ -74,10 +82,12 @@ export function ProjectPicker({
   onOpen?(path: string): Promise<void>;
 }) {
   const { t } = useT();
+  const listId = useId();
   const [listing, setListing] = useState<Listing>();
   const [draft, setDraft] = useState(initial ?? current),
     [editing, setEditing] = useState(false),
-    [filter, setFilter] = useState("");
+    [filter, setFilter] = useState(""),
+    [activeRow, setActiveRow] = useState(-1);
   // The mount observation is outstanding until it settles: nothing to open yet.
   const [reading, setReading] = useState(true),
     [starting, setStarting] = useState(true),
@@ -87,7 +97,8 @@ export function ProjectPicker({
     reads = useRef<AbortController | undefined>(undefined),
     start = useRef(initial ?? current),
     input = useRef<HTMLInputElement>(null),
-    trail = useRef<HTMLElement>(null);
+    trail = useRef<HTMLElement>(null),
+    listRef = useRef<HTMLDivElement>(null);
   /** One fresh readonly observation; the latest wins and a failure keeps the
    * previous listing in view. It never opens or replays an Open. */
   const observe = async (path: string): Promise<Listing | undefined> => {
@@ -219,6 +230,58 @@ export function ProjectPicker({
     listing?.entries.filter((entry) =>
       entry.name.toLowerCase().includes(needle),
     ) ?? [];
+  const navigablePaths = [
+    ...(listing?.parent ? [listing.parent] : []),
+    ...shown.map((entry) => entry.path),
+  ];
+  const listingPath = listing?.path ?? "";
+  useEffect(() => {
+    void filter;
+    void listingPath;
+    setActiveRow(-1);
+  }, [filter, listingPath]);
+  useEffect(() => {
+    if (activeRow < 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-picker-index="${activeRow}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [activeRow]);
+  const handleListKeyDown = (event: KeyboardEvent) => {
+    if (
+      busy ||
+      !navigablePaths.length ||
+      event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveRow((prev) =>
+        prev < 0
+          ? event.key === "ArrowDown"
+            ? 0
+            : navigablePaths.length - 1
+          : (prev + step + navigablePaths.length) % navigablePaths.length,
+      );
+      return;
+    }
+    if (event.key === "Enter" && !event.repeat) {
+      const picked =
+        activeRow >= 0 && activeRow < navigablePaths.length
+          ? navigablePaths[activeRow]
+          : needle && shown.length === 1
+            ? shown[0].path
+            : null;
+      if (!picked) return;
+      event.preventDefault();
+      navigate(picked);
+    }
+  };
   const message =
     problem &&
     (problem.step === "read" && readProblems[problem.code]
@@ -240,21 +303,27 @@ export function ProjectPicker({
         <section className="cwd-recent" aria-label={t("Recent folders")}>
           <h3>{t("Recent folders")}</h3>
           <div className="cwd-recent-list">
-            {projects.map((project) => (
-              <button
-                type="button"
-                key={project.path}
-                title={t("Open {path}", { path: project.path })}
-                aria-current={project.current ? "true" : undefined}
-                disabled={busy}
-                onClick={() =>
-                  project.current ? onClose() : void open(project.path)
-                }
-              >
-                <FiFolder aria-hidden="true" />
-                <span>{project.path}</span>
-              </button>
-            ))}
+            {projects.map((project) => {
+              const { parent, name } = splitParentAndName(project.path);
+              return (
+                <button
+                  type="button"
+                  key={project.path}
+                  title={t("Open {path}", { path: project.path })}
+                  aria-current={project.current ? "true" : undefined}
+                  disabled={busy}
+                  onClick={() =>
+                    project.current ? onClose() : void open(project.path)
+                  }
+                >
+                  <FiFolder aria-hidden="true" />
+                  <span className="cwd-recent-name">{name}</span>
+                  {parent && (
+                    <span className="cwd-recent-parent">{parent}</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -357,16 +426,30 @@ export function ProjectPicker({
           <FiSearch aria-hidden="true" />
           <input
             aria-label={t("Filter folders")}
+            aria-controls={listId}
+            aria-activedescendant={
+              activeRow >= 0 && activeRow < navigablePaths.length
+                ? `${listId}-${activeRow}`
+                : undefined
+            }
             placeholder={t("Filter this folder…")}
             value={filter}
             disabled={busy}
             spellCheck={false}
             autoComplete="off"
             onChange={(event) => setFilter(event.target.value)}
+            onKeyDown={handleListKeyDown}
           />
         </label>
       )}
-      <div className="cwd-picker-list" aria-busy={reading || undefined}>
+      <div
+        id={listId}
+        ref={listRef}
+        role="listbox"
+        aria-label={t("Filter folders")}
+        className="cwd-picker-list"
+        aria-busy={reading || undefined}
+      >
         {reading && (
           <p role="status" className="cwd-picker-note">
             {t("Reading folder…")}
@@ -375,24 +458,41 @@ export function ProjectPicker({
         {listing?.parent && (
           <button
             type="button"
+            id={`${listId}-0`}
+            role="option"
+            aria-selected={activeRow === 0}
+            data-picker-index={0}
+            className={activeRow === 0 ? "active" : undefined}
             disabled={busy}
+            onMouseEnter={() => setActiveRow(0)}
+            onKeyDown={handleListKeyDown}
             onClick={() => navigate(listing.parent as string)}
           >
             <FiArrowUp />
             {t("Parent folder")}
           </button>
         )}
-        {shown.map((entry) => (
-          <button
-            type="button"
-            key={entry.path}
-            disabled={busy}
-            onClick={() => navigate(entry.path)}
-          >
-            <FiFolder />
-            <span>{entry.name}</span>
-          </button>
-        ))}
+        {shown.map((entry, idx) => {
+          const rowIndex = (listing?.parent ? 1 : 0) + idx;
+          return (
+            <button
+              type="button"
+              key={entry.path}
+              id={`${listId}-${rowIndex}`}
+              role="option"
+              aria-selected={activeRow === rowIndex}
+              data-picker-index={rowIndex}
+              className={activeRow === rowIndex ? "active" : undefined}
+              disabled={busy}
+              onMouseEnter={() => setActiveRow(rowIndex)}
+              onKeyDown={handleListKeyDown}
+              onClick={() => navigate(entry.path)}
+            >
+              <FiFolder />
+              <span>{entry.name}</span>
+            </button>
+          );
+        })}
         {listing && !reading && shown.length === 0 && (
           <p className="cwd-picker-note">
             {needle ? t("No matching folders.") : t("No subfolders.")}
