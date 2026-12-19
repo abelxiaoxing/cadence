@@ -13,6 +13,11 @@ export interface ExportableTurn {
   readonly ordinal: number;
   readonly header: ChatTurnHeader;
   readonly steps: readonly ChatStep[];
+  readonly detail?: (
+    step: number,
+    parts: number,
+    signal: AbortSignal,
+  ) => Promise<{ text: string; args: string }>;
 }
 
 function inlineCode(text: string): string {
@@ -69,8 +74,60 @@ export function formatConversationMarkdown(options: {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+async function readFullStepText(options: {
+  client: Pick<ServiceClient, "workbenchRead">;
+  conversationId: string;
+  leaf: string | null;
+  turn: ExportableTurn;
+  index: number;
+  step: ChatStep;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { client, conversationId, leaf, turn, index, step, signal } = options;
+  if (
+    !step.clipped ||
+    step.parts <= 0 ||
+    index >= turn.header.stable ||
+    (step.role !== "user" && step.role !== "assistant")
+  )
+    return step.text;
+  try {
+    if (turn.detail) {
+      const full = await turn.detail(
+        index,
+        step.parts,
+        signal ?? new AbortController().signal,
+      );
+      return full.text || step.text;
+    }
+    const parts: string[] = [];
+    for (let part = 0; part < step.parts; part++) {
+      if (signal?.aborted) throw new Error("aborted");
+      const reply = await client.workbenchRead(
+        {
+          kind: "conversation-step",
+          id: conversationId,
+          leaf,
+          turnId: turn.header.id,
+          step: index,
+          part,
+        },
+        signal,
+      );
+      if (reply.kind !== "ok" || reply.value.kind !== "conversation-step")
+        return step.text;
+      parts.push(reply.value.item.text);
+    }
+    return parts.join("") || step.text;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return step.text;
+  }
+}
+
 /** Collect all turns on the current branch (merging already-loaded turns with
- * readonly `conversation-turn` fetches for any unloaded earlier ordinals). */
+ * readonly `conversation-turn` fetches for any unloaded earlier ordinals, and
+ * completing clipped stable user/assistant steps via `conversation-step`). */
 export async function exportConversationMarkdown(options: {
   client: Pick<ServiceClient, "workbenchRead">;
   conversationId: string;
@@ -105,7 +162,37 @@ export async function exportConversationMarkdown(options: {
     }
   }
   const ordered = [...byOrdinal.values()].sort((a, b) => a.ordinal - b.ordinal);
-  return formatConversationMarkdown({ title: options.title, turns: ordered });
+  const expanded: ExportableTurn[] = [];
+  for (const turn of ordered) {
+    if (options.signal?.aborted) throw new Error("aborted");
+    const hasClipped = turn.steps.some(
+      (step, index) =>
+        step.clipped &&
+        step.parts > 0 &&
+        index < turn.header.stable &&
+        (step.role === "user" || step.role === "assistant"),
+    );
+    if (!hasClipped) {
+      expanded.push(turn);
+      continue;
+    }
+    const steps: ChatStep[] = [];
+    for (let index = 0; index < turn.steps.length; index++) {
+      const step = turn.steps[index];
+      const text = await readFullStepText({
+        client: options.client,
+        conversationId: options.conversationId,
+        leaf: options.leaf,
+        turn,
+        index,
+        step,
+        signal: options.signal,
+      });
+      steps.push(text === step.text ? step : { ...step, text, clipped: false });
+    }
+    expanded.push({ ...turn, steps });
+  }
+  return formatConversationMarkdown({ title: options.title, turns: expanded });
 }
 
 export function triggerMarkdownDownload(title: string, markdown: string): void {

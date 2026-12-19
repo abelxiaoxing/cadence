@@ -27,6 +27,7 @@ import type { ServiceClient } from "../../../../src/service-client.ts";
 import {
   formatShortcutHint,
   isApplePlatform,
+  isComposingEvent,
 } from "../../app/use-app-shortcuts";
 import { createUserFilesClient, lastSegment } from "../../client/user-files";
 import { isProjectRelativePath } from "../../composer/at-mention";
@@ -544,28 +545,86 @@ export function CommandPalette({
   ]);
 
   const apple = isApplePlatform();
-  const shortcutItems: readonly { label: string; keys: string }[] = [
+  const shortcutGroups: readonly {
+    label: string;
+    items: readonly { label: string; keys: string }[];
+  }[] = [
     {
-      label: t("Command palette"),
-      keys: formatShortcutHint("Mod+K", apple),
+      label: t("Global"),
+      items: [
+        {
+          label: t("Command palette"),
+          keys: formatShortcutHint("Mod+K", apple),
+        },
+        {
+          label: t("Find in this conversation"),
+          keys: formatShortcutHint("Mod+Shift+F", apple),
+        },
+        {
+          label: t("New conversation"),
+          keys: formatShortcutHint(apple ? "Mod+Shift+O" : "Alt+N", apple),
+        },
+        {
+          label: t("Toggle conversation navigation"),
+          keys: formatShortcutHint("Mod+B", apple),
+        },
+        {
+          label: t("Toggle workspace panels"),
+          keys: formatShortcutHint("Mod+Shift+B", apple),
+        },
+        { label: t("Focus message box"), keys: "/" },
+        { label: t("Steer this reply"), keys: "Enter" },
+        {
+          label: t("Queue behind this reply"),
+          keys: formatShortcutHint("Alt+Enter", apple),
+        },
+      ],
     },
     {
-      label: t("New conversation"),
-      keys: formatShortcutHint(apple ? "Mod+Shift+O" : "Alt+N", apple),
+      label: t("Editing & preview"),
+      items: [
+        {
+          label: t("Save file"),
+          keys: formatShortcutHint("Mod+S", apple),
+        },
+        {
+          label: t("Close preview"),
+          keys: "Esc",
+        },
+        {
+          label: t("Rename file or folder"),
+          keys: "F2",
+        },
+        {
+          label: t("Navigate files"),
+          keys: "↑ / ↓ / ← / →",
+        },
+        {
+          label: t("Recall earlier messages"),
+          keys: "↑ / ↓ / Esc",
+        },
+      ],
     },
     {
-      label: t("Toggle conversation navigation"),
-      keys: formatShortcutHint("Mod+B", apple),
-    },
-    {
-      label: t("Toggle workspace panels"),
-      keys: formatShortcutHint("Mod+Shift+B", apple),
-    },
-    { label: t("Focus message box"), keys: "/" },
-    { label: t("Steer this reply"), keys: "Enter" },
-    {
-      label: t("Queue behind this reply"),
-      keys: formatShortcutHint("Alt+Enter", apple),
+      label: t("Decision cards"),
+      items: [
+        {
+          label: t("Pick design option"),
+          keys: "1–9",
+        },
+        {
+          label: t("Switch design question"),
+          keys: "← / →",
+        },
+        {
+          label: t("Apply custom design answer"),
+          keys: formatShortcutHint("Mod+Enter", apple),
+        },
+        {
+          label: t("Close plan or pause choices"),
+          keys: "Esc",
+        },
+      ],
     },
   ];
 
@@ -620,6 +679,7 @@ export function CommandPalette({
         aria-modal="true"
         aria-label={t("Command palette")}
         onKeyDown={(event) => {
+          if (isComposingEvent(event)) return;
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -695,16 +755,26 @@ export function CommandPalette({
                 {t("Back")}
               </button>
             </div>
-            <dl className="cmd-palette-shortcuts-list">
-              {shortcutItems.map((item) => (
-                <div className="cmd-palette-shortcut-row" key={item.label}>
-                  <dt>{item.label}</dt>
-                  <dd>
-                    <kbd className="cmd-palette-kbd">{item.keys}</kbd>
-                  </dd>
-                </div>
+            <div className="cmd-palette-shortcuts-groups">
+              {shortcutGroups.map((group) => (
+                <section key={group.label}>
+                  <div className="cmd-palette-group">{group.label}</div>
+                  <dl className="cmd-palette-shortcuts-list">
+                    {group.items.map((item) => (
+                      <div
+                        className="cmd-palette-shortcut-row"
+                        key={item.label}
+                      >
+                        <dt>{item.label}</dt>
+                        <dd>
+                          <kbd className="cmd-palette-kbd">{item.keys}</kbd>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
               ))}
-            </dl>
+            </div>
           </div>
         ) : (
           <>

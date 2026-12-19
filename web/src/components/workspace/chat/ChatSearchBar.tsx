@@ -7,6 +7,7 @@ import {
   CONVERSATION_SEARCH_QUERY_BYTES,
 } from "../../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
+import { isComposingEvent } from "../../../app/use-app-shortcuts";
 import { describeError, useT } from "../../../i18n/locale";
 
 const encoder = new TextEncoder();
@@ -218,6 +219,7 @@ export function ChatSearchBar({
             setQuery(event.target.value);
           }}
           onKeyDown={(event) => {
+            if (isComposingEvent(event)) return;
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();

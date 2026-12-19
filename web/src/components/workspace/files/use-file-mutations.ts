@@ -342,6 +342,7 @@ export function useFileMutations({
             { name: created.name },
           ),
         );
+        if (kind === "file") preview?.openFilePreview(created.path);
       })
       .catch((error: unknown) => {
         if (!mountedRef.current || cwdRef.current !== targetCwd) return;
@@ -356,7 +357,7 @@ export function useFileMutations({
         if (mountedRef.current)
           dispatch({ type: "SET_BUSY", kind: "create", opId, busy: false });
       });
-  }, [baseCwd, interaction, client, mountedRef, cwdRef, bumpList, t]);
+  }, [baseCwd, interaction, client, mountedRef, cwdRef, bumpList, preview, t]);
 
   const startRename = useCallback((entry: UserFileEntry) => {
     if (isProtectedRootPath(entry.path)) return;
@@ -565,8 +566,19 @@ export function useFileMutations({
     [menu, currentPath, clipboard, t, menuActions],
   );
 
+  const clearClipboard = useCallback(() => setClipboard(null), []);
+  const pasteClipboard = useCallback(
+    (destDir: string) => {
+      if (!clipboard) return;
+      runCopyOrMove(clipboard.src, destDir, clipboard.cut);
+    },
+    [clipboard, runCopyOrMove],
+  );
+
   return {
     clipboard,
+    clearClipboard,
+    pasteClipboard,
     creating,
     setCreating,
     createDraft,

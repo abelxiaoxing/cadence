@@ -36,6 +36,7 @@ import {
   findSearchNodeWithParent,
   SearchTreeRows,
 } from "../../web/src/components/workspace/files/FileSearchTree";
+import { InlineNameForm } from "../../web/src/components/workspace/files/InlineNameForm";
 import { useFilesPanel } from "../../web/src/components/workspace/files/use-files-panel";
 import { LocaleProvider, translate } from "../../web/src/i18n/locale";
 
@@ -1432,4 +1433,606 @@ it("renders chat-reference and more-actions buttons on FileSearchTree rows and r
   );
   expect(html).toContain('class="file-attach ref"');
   expect(html).toContain('class="file-attach more"');
+});
+
+it("keeps FilePreview in edit mode after save and shows the parent directory prefix with copy button", async () => {
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", { documentElement: {}, title: "" });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 1;
+  });
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  const onSave = vi.fn(async () => {});
+  let tree: ReactNode;
+  function Probe() {
+    tree = FilePreview({
+      path: "src/service/demo.ts",
+      cwd: "/project",
+      loading: false,
+      file: {
+        kind: "text",
+        path: "src/service/demo.ts",
+        absPath: "/project/src/service/demo.ts",
+        name: "demo.ts",
+        text: "v1",
+        size: 2,
+        limited: false,
+        editable: true,
+      },
+      onSave,
+      onClose: () => {},
+    });
+    return null;
+  }
+  const draw = () =>
+    act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+  const findButton = (label: string) =>
+    elementsWhere<{
+      "aria-label"?: string;
+      disabled?: boolean;
+      onClick?: () => void;
+    }>(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === label,
+    )[0];
+  const findTextarea = () =>
+    elementsWhere<{
+      value?: string;
+      readOnly?: boolean;
+      onChange?: (event: { target: { value: string } }) => void;
+    }>(tree, (el) => el.type === "textarea")[0];
+
+  try {
+    await draw();
+    const headerHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">
+        <FilePreview
+          path="src/service/demo.ts"
+          cwd="/project"
+          loading={false}
+          file={{
+            kind: "text",
+            path: "src/service/demo.ts",
+            absPath: "/project/src/service/demo.ts",
+            name: "demo.ts",
+            text: "v1",
+            size: 2,
+            limited: false,
+            editable: true,
+          }}
+          onSave={onSave}
+          onClose={() => {}}
+        />
+      </LocaleProvider>,
+    );
+    expect(headerHtml).toContain("src/service/");
+    expect(headerHtml).toContain('aria-label="Copy relative path"');
+    await act(async () => findButton("Edit file").props.onClick?.());
+    await act(async () =>
+      findTextarea().props.onChange?.({ target: { value: "v2" } }),
+    );
+    await act(async () => findButton("Save file").props.onClick?.());
+    expect(onSave).toHaveBeenCalledWith("src/service/demo.ts", "v2");
+    // Stays in edit mode after saving instead of jumping back to readonly view.
+    expect(findTextarea()).toBeDefined();
+    expect(findTextarea().props.readOnly).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("FilePreviewLayer and InlineNameForm ignore IME composing keys including keyCode 229", async () => {
+  const client = mockFilesClient();
+  stubDocument(null);
+  const layer = layerHarness(client);
+  try {
+    await layer.draw();
+    await act(async () => layer.preview().openFilePreview("a.ts"));
+    const [section] = elementsWhere<{
+      className?: string;
+      onKeyDown?: (event: {
+        key: string;
+        defaultPrevented: boolean;
+        nativeEvent: { isComposing?: boolean; keyCode?: number };
+        preventDefault: () => void;
+      }) => void;
+    }>(layer.tree(), (el) => el.props.className === "file-preview-layer");
+    const composingEsc = {
+      key: "Escape",
+      defaultPrevented: false,
+      nativeEvent: { isComposing: true },
+      preventDefault: vi.fn(),
+    };
+    const safari229Esc = {
+      key: "Escape",
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false, keyCode: 229 },
+      preventDefault: vi.fn(),
+    };
+    await act(async () => {
+      section.props.onKeyDown?.(composingEsc);
+      section.props.onKeyDown?.(safari229Esc);
+    });
+    expect(composingEsc.preventDefault).not.toHaveBeenCalled();
+    expect(safari229Esc.preventDefault).not.toHaveBeenCalled();
+    expect(layer.preview().path).toBe("a.ts");
+  } finally {
+    await layer.unmount();
+    vi.unstubAllGlobals();
+  }
+
+  // InlineNameForm ignores composing Escape and prevents Safari keyCode 229 Enter form submit.
+  const onCancel = vi.fn();
+  vi.stubGlobal("document", { documentElement: {}, title: "" });
+  const root = headlessRoot();
+  let formTree: ReactNode;
+  function FormProbe() {
+    formTree = InlineNameForm({
+      icon: null,
+      value: "demo",
+      placeholder: "Name",
+      ariaLabel: "File name",
+      busy: false,
+      onChange: () => {},
+      onSubmit: () => {},
+      onCancel,
+    });
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <FormProbe />
+        </LocaleProvider>,
+      ),
+    );
+    const [input] = elementsWhere<{
+      onKeyDown?: (event: {
+        key: string;
+        nativeEvent: { isComposing?: boolean; keyCode?: number };
+        stopPropagation: () => void;
+        preventDefault: () => void;
+      }) => void;
+    }>(formTree, (el) => el.type === "input");
+    const escComposing = {
+      key: "Escape",
+      nativeEvent: { isComposing: true },
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    const enterActiveComposing = {
+      key: "Enter",
+      nativeEvent: { isComposing: true, keyCode: 229 },
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    const enter229 = {
+      key: "Enter",
+      nativeEvent: { isComposing: false, keyCode: 229 },
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    const escPlain = {
+      key: "Escape",
+      nativeEvent: { isComposing: false, keyCode: 27 },
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    input.props.onKeyDown?.(escComposing);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(escComposing.preventDefault).not.toHaveBeenCalled();
+    // Active composition Enter is never prevented so IME commit stays intact.
+    input.props.onKeyDown?.(enterActiveComposing);
+    expect(enterActiveComposing.preventDefault).not.toHaveBeenCalled();
+    input.props.onKeyDown?.(enter229);
+    expect(enter229.preventDefault).toHaveBeenCalledTimes(1);
+    input.props.onKeyDown?.(escPlain);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("useFilePreview attaches beforeunload only while dirty, suppresses focus restore on nav close, and saves without loading flash", async () => {
+  const listeners = new Map<string, Set<(event: BeforeUnloadEvent) => void>>();
+  let diskText = "v1";
+  const client = mockFilesClient({
+    read: vi.fn(async (_cwd, path) => ({
+      kind: "text" as const,
+      path,
+      absPath: `/project/${path}`,
+      name: path,
+      text: diskText,
+      size: diskText.length,
+      limited: false,
+      editable: true,
+    })),
+    write: vi.fn(async (_cwd, path, text) => {
+      diskText = text;
+      return { path, absPath: `/project/${path}`, size: text.length };
+    }),
+  });
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+    addEventListener: (
+      type: string,
+      fn: (event: BeforeUnloadEvent) => void,
+    ) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (
+      type: string,
+      fn: (event: BeforeUnloadEvent) => void,
+    ) => {
+      listeners.get(type)?.delete(fn);
+    },
+  });
+  vi.stubGlobal("document", { documentElement: {}, title: "" });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  let preview!: ReturnType<typeof useFilePreview>;
+  const loadingSeenDuringSave: boolean[] = [];
+  let watchingSave = false;
+  function Probe() {
+    preview = useFilePreview({ baseCwd: "/project", providedClient: client });
+    if (watchingSave) loadingSeenDuringSave.push(preview.loading);
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => preview.openFilePreview("a.ts"));
+    expect(listeners.get("beforeunload")?.size ?? 0).toBe(0);
+
+    await act(async () => preview.handleDirtyChange(true));
+    expect(listeners.get("beforeunload")?.size).toBe(1);
+    const beforeUnloadEvent = {
+      preventDefault: vi.fn(),
+      returnValue: undefined as unknown,
+    } as unknown as BeforeUnloadEvent;
+    for (const fn of listeners.get("beforeunload") ?? []) fn(beforeUnloadEvent);
+    expect(beforeUnloadEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(beforeUnloadEvent.returnValue).toBe("");
+
+    // Saving updates file.text in-place, clears dirty & beforeunload, and
+    // checks disk quietly without flashing loading=true or diskChanged=true.
+    watchingSave = true;
+    await act(async () => preview.savePreviewText("a.ts", "v2"));
+    watchingSave = false;
+    expect(loadingSeenDuringSave).not.toContain(true);
+    expect(preview.dirty).toBe(false);
+    expect(preview.diskChanged).toBe(false);
+    expect(preview.file?.kind === "text" && preview.file.text).toBe("v2");
+    expect(listeners.get("beforeunload")?.size ?? 0).toBe(0);
+
+    // Dirty check without premature close: allows clean async navigation to
+    // keep the preview open if the remote switch fails, while still rejecting dirty edits.
+    let canLeave = false;
+    await act(async () => {
+      canLeave = preview.requestClose({
+        restoreFocus: false,
+        closeIfClean: false,
+      });
+    });
+    expect(canLeave).toBe(true);
+    expect(preview.path).toBe("a.ts");
+
+    await act(async () => preview.handleDirtyChange(true));
+    await act(async () => {
+      canLeave = preview.requestClose({
+        restoreFocus: false,
+        closeIfClean: false,
+      });
+    });
+    expect(canLeave).toBe(false);
+    expect(preview.pendingClose).toBe(true);
+    await act(async () => preview.handleDirtyChange(false));
+
+    // Navigation close suppresses focus restore once, then resets.
+    let closed = false;
+    await act(async () => {
+      closed = preview.requestClose({ restoreFocus: false });
+    });
+    expect(closed).toBe(true);
+    expect(preview.path).toBeNull();
+    expect(preview.consumeRestoreFocus()).toBe(false);
+    expect(preview.consumeRestoreFocus()).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("FilePreview updates exit-edit label by dirty state and indents via insertText with fallback", async () => {
+  const execCommand = vi.fn(() => true);
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", {
+    documentElement: {},
+    title: "",
+    activeElement: null,
+    execCommand,
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  let tree: ReactNode;
+  function Probe() {
+    tree = FilePreview({
+      path: "src/app.ts",
+      cwd: "/project",
+      loading: false,
+      file: {
+        kind: "text",
+        path: "src/app.ts",
+        absPath: "/project/src/app.ts",
+        name: "app.ts",
+        text: "const a = 1;",
+        size: 12,
+        limited: false,
+        editable: true,
+      },
+      onSave: async () => {},
+      onClose: () => {},
+    });
+    return null;
+  }
+  const findButton = (label: string) =>
+    elementsWhere<{
+      "aria-label"?: string;
+      onClick?: () => void;
+    }>(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === label,
+    )[0];
+  const findTextarea = () =>
+    elementsWhere<{
+      value?: string;
+      onChange?: (event: { target: { value: string } }) => void;
+      onKeyDown?: (event: {
+        key: string;
+        ctrlKey?: boolean;
+        metaKey?: boolean;
+        shiftKey?: boolean;
+        nativeEvent: { isComposing?: boolean; keyCode?: number };
+        preventDefault: () => void;
+        stopPropagation: () => void;
+        currentTarget: {
+          value: string;
+          selectionStart: number;
+          selectionEnd: number;
+          isConnected: boolean;
+          setSelectionRange: (s: number, e: number) => void;
+        };
+      }) => void;
+    }>(tree, (el) => el.type === "textarea")[0];
+
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => findButton("Edit file").props.onClick?.());
+    // Clean edit state offers "Done editing"; dirty state offers "Cancel editing".
+    expect(findButton("Done editing")).toBeDefined();
+    expect(findButton("Cancel editing")).toBeUndefined();
+
+    // Tab uses document.execCommand("insertText") to keep native undo stack.
+    const setSelectionRange = vi.fn();
+    const ta = {
+      value: "const a = 1;",
+      selectionStart: 0,
+      selectionEnd: 0,
+      isConnected: true,
+      setSelectionRange,
+    };
+    await act(async () => {
+      findTextarea().props.onKeyDown?.({
+        key: "Tab",
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        currentTarget: ta,
+      });
+    });
+    expect(execCommand).toHaveBeenCalledWith("insertText", false, "  ");
+
+    // When execCommand returns false, controlled fallback updates draft cleanly.
+    execCommand.mockReturnValueOnce(false);
+    await act(async () => {
+      findTextarea().props.onKeyDown?.({
+        key: "Tab",
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        currentTarget: ta,
+      });
+    });
+    expect(findTextarea().props.value).toBe("  const a = 1;");
+    expect(findButton("Cancel editing")).toBeDefined();
+    expect(findButton("Done editing")).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("FilePreview save returns focus from body/preview without stealing focus from external controls", async () => {
+  const body = { tagName: "BODY" };
+  const outsideControl = { tagName: "INPUT" };
+  const doc = {
+    documentElement: {},
+    title: "",
+    body,
+    activeElement: body as unknown,
+  };
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  let resolveSave: (() => void) | null = null;
+  const onSave = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveSave = resolve;
+      }),
+  );
+  const taFocus = vi.fn();
+  const fakeTextarea = { focus: taFocus };
+  const fakeSection = {
+    contains: (node: unknown) => node === fakeTextarea,
+  };
+  let tree: ReactNode;
+  function Probe() {
+    tree = FilePreview({
+      path: "src/app.ts",
+      cwd: "/project",
+      loading: false,
+      file: {
+        kind: "text",
+        path: "src/app.ts",
+        absPath: "/project/src/app.ts",
+        name: "app.ts",
+        text: "v1",
+        size: 2,
+        limited: false,
+        editable: true,
+      },
+      onSave,
+      onClose: () => {},
+    });
+    return null;
+  }
+  const attachRefs = () => {
+    const [section] = elementsWhere<{
+      className?: string;
+      ref?: { current: unknown };
+    }>(
+      tree,
+      (el) => el.type === "section" && el.props.className === "file-preview",
+    );
+    if (section?.props.ref) section.props.ref.current = fakeSection;
+    const [ta] = elementsWhere<{ ref?: { current: unknown } }>(
+      tree,
+      (el) => el.type === "textarea",
+    );
+    if (ta?.props.ref) ta.props.ref.current = fakeTextarea;
+  };
+  const findButton = (label: string) =>
+    elementsWhere<{
+      "aria-label"?: string;
+      onClick?: () => void;
+    }>(
+      tree,
+      (el) => el.type === "button" && el.props["aria-label"] === label,
+    )[0];
+  const findTextarea = () =>
+    elementsWhere<{
+      onChange?: (event: { target: { value: string } }) => void;
+    }>(tree, (el) => el.type === "textarea")[0];
+
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+    await act(async () => findButton("Edit file").props.onClick?.());
+    attachRefs();
+
+    // 1. User moved focus to an outside control during async save -> must NOT steal focus.
+    await act(async () =>
+      findTextarea().props.onChange?.({ target: { value: "v2" } }),
+    );
+    attachRefs();
+    await act(async () => {
+      findButton("Save file").props.onClick?.();
+    });
+    doc.activeElement = outsideControl;
+    await act(async () => {
+      resolveSave?.();
+    });
+    expect(taFocus).not.toHaveBeenCalled();
+
+    // 2. Focus dropped to document.body when Save became disabled -> returns focus to textarea.
+    await act(async () =>
+      findTextarea().props.onChange?.({ target: { value: "v3" } }),
+    );
+    attachRefs();
+    await act(async () => {
+      findButton("Save file").props.onClick?.();
+    });
+    doc.activeElement = body;
+    await act(async () => {
+      resolveSave?.();
+    });
+    expect(taFocus).toHaveBeenCalledWith({ preventScroll: true });
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

@@ -330,6 +330,8 @@ export function useFilesPanel({
     visibleEntries: listingState.visibleEntries,
     listError: listingState.listError,
     clipboard: mutations.clipboard,
+    clearClipboard: mutations.clearClipboard,
+    pasteClipboard: mutations.pasteClipboard,
     creating: mutations.creating,
     setCreating: mutations.setCreating,
     createDraft: mutations.createDraft,

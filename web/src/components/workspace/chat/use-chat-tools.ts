@@ -174,6 +174,7 @@ export function useChatTools({
       .then((markdown) => {
         if (controller.signal.aborted || !alive.current) return;
         triggerMarkdownDownload(title || id, markdown);
+        notify("info", t("Exported conversation as Markdown"));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || !alive.current) return;

@@ -627,6 +627,7 @@ export function ChatWorkspace({
     designStatus: sendCtrl.designStatus,
     designFailed: sendCtrl.designFailed,
     textarea: scrollState.textarea,
+    onDiscussText: editing.appendDiscussion,
   });
 
   const refreshWorkflow = workflow.refresh;
@@ -820,6 +821,15 @@ export function ChatWorkspace({
 
   const dragDepthRef = useRef(0);
   const [fileDragOver, setFileDragOver] = useState(false);
+  const isImageFileDrag = (dataTransfer: DataTransfer | null) => {
+    if (!dataTransfer || !dataTransfer.types.includes("Files")) return false;
+    const items = Array.from(dataTransfer.items ?? []);
+    if (items.length === 0) return true;
+    return items.some(
+      (item) =>
+        item.kind === "file" && (!item.type || item.type.startsWith("image/")),
+    );
+  };
   const clearFileDrag = () => {
     dragDepthRef.current = 0;
     setFileDragOver(false);
@@ -835,24 +845,18 @@ export function ChatWorkspace({
     <section
       className={`chat-workspace${fileDragOver ? " is-file-dragover" : ""}`}
       onDragEnter={(event) => {
-        if (
-          composerProps.imagesLocked ||
-          !event.dataTransfer.types.includes("Files")
-        )
+        if (composerProps.imagesLocked || !isImageFileDrag(event.dataTransfer))
           return;
         dragDepthRef.current++;
         setFileDragOver(true);
       }}
       onDragOver={(event) => {
-        if (
-          composerProps.imagesLocked ||
-          !event.dataTransfer.types.includes("Files")
-        )
+        if (composerProps.imagesLocked || !isImageFileDrag(event.dataTransfer))
           return;
         event.preventDefault();
       }}
       onDragLeave={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (!isImageFileDrag(event.dataTransfer)) return;
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) setFileDragOver(false);
       }}
@@ -946,6 +950,7 @@ export function ChatWorkspace({
         unsent={unsent}
         onPutBack={putBack}
         away={scrollState.away}
+        running={running}
         attempt={conversation.attempt}
         pendingInputs={conversation.pending}
         undelivered={conversation.undelivered}

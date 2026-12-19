@@ -532,7 +532,7 @@ function workspace(count: number, first = 0, live = false) {
     });
   };
   const pane = () => container.one(".chat-messages");
-  const textarea = () => container.one("textarea");
+  const textarea = () => container.one(".chat-composer").one("textarea");
   const row = (ordinal: number) => {
     const id = readId(ordinal);
     const node = pane().children.find((n) => n.dataset.lazyId === id);
@@ -688,7 +688,7 @@ it("folds the second design choice without disturbing the saved row, editors, re
         .defaultPrevented,
     ).toBe(false);
     click("Other idea");
-    const input = card.one("input");
+    const input = card.one("textarea");
     input.focus();
     f.fire(input, "focusin");
     const note = "保留我的输入";
@@ -734,7 +734,7 @@ it("folds the second design choice without disturbing the saved row, editors, re
     expect(f.pane().scrollTop).toBe(800);
     expect(f.doc.activeElement === chat).toBe(true);
     expect(body.attrs.has("hidden")).toBe(false);
-    expect(card.one("input").value).toBe(note);
+    expect(card.one("textarea").value).toBe(note);
     expect(card.one("details").attrs.has("open")).toBe(true);
     expect(
       card.one(".design-options").all("button")[1].getAttribute("aria-pressed"),
@@ -751,7 +751,7 @@ it("folds the second design choice without disturbing the saved row, editors, re
     f.resize(f.pane());
     expect(f.pane().scrollTop).toBe(f.doc.extent - 600);
     click("Back to plan status");
-    expect(card.all("input")).toHaveLength(0);
+    expect(card.all("textarea")).toHaveLength(0);
     expect(f.textarea().value).toBe("still chatting");
     expect(f.command).not.toHaveBeenCalled();
   } finally {
@@ -833,14 +833,14 @@ it("submission retires the draft fold; explicitly reopening a folded review reve
     expect(body.attrs.has("hidden")).toBe(false);
     f.fire(card().one("nav").all("button")[2], "click");
     f.fire(body.one(".design-tools").all("button")[0], "click");
-    const editor = body.one("input");
+    const editor = body.one("textarea");
     fold();
     source.mode.state = structuredClone(source.mode.state);
     f.draw();
     expect(body.attrs.has("hidden")).toBe(true);
     review();
     expect(body.attrs.has("hidden")).toBe(false);
-    expect(card().one("input") === editor).toBe(true);
+    expect(card().one("textarea") === editor).toBe(true);
     expect(card().one("h3").textContent).toBe("Which motion?");
     fold();
     expect(sessionStorage.getItem(foldKey)).toBeNull();

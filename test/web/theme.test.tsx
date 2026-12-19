@@ -129,7 +129,7 @@ it("keeps design choices on their own row above the capsule, wrapped and scrolla
     "2px solid var(--focus)",
   );
   for (const selector of [
-    ".design-custom input",
+    ".design-custom textarea",
     ".design-card button",
     ".design-card summary",
   ])
@@ -137,7 +137,7 @@ it("keeps design choices on their own row above the capsule, wrapped and scrolla
   expect(declaration(".design-toggle", "min-width")).toBe("44px");
   expect(
     declaration(
-      "@media (max-width: 640px) / .design-custom input",
+      "@media (max-width: 640px) / .design-custom textarea",
       "font-size",
     ),
   ).toBe("16px");
@@ -508,7 +508,7 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
   );
   it("distinguishes an empty Other idea from both its card and its fill before focus", () => {
     const ink = ruleColor(
-      ".design-custom input:not(:focus)",
+      ".design-custom textarea:not(:focus)",
       "border-color",
       scheme,
     );

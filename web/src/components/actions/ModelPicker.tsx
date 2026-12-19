@@ -13,6 +13,7 @@ import {
 } from "react";
 import { FiChevronDown, FiCpu, FiSearch } from "react-icons/fi";
 import { decodeModelSelector } from "../../../../src/service-contract.ts";
+import { isComposingEvent } from "../../app/use-app-shortcuts";
 import type {
   ModelAvailability,
   ModelCatalogRead,
@@ -213,10 +214,15 @@ export function ModelPicker({
   const currentEntry = catalog?.entries.find((entry) =>
     sameModel(entry, current),
   );
+  const expandedBaseKey = expandedKey?.startsWith("recent:")
+    ? expandedKey.slice("recent:".length)
+    : expandedKey;
   const activeExpandedKey =
     expandedKey &&
+    expandedBaseKey &&
     catalog?.entries.some(
-      (entry) => entryKey(entry) === expandedKey && hasThinkingChoices(entry),
+      (entry) =>
+        entryKey(entry) === expandedBaseKey && hasThinkingChoices(entry),
     )
       ? expandedKey
       : currentEntry && hasThinkingChoices(currentEntry)
@@ -293,8 +299,11 @@ export function ModelPicker({
     }
   };
 
-  const onOptionClick = (entry: ModelCandidate, isExpanded: boolean) => {
-    const key = entryKey(entry);
+  const onOptionClick = (
+    entry: ModelCandidate,
+    isExpanded: boolean,
+    expandKey = entryKey(entry),
+  ) => {
     if (hasThinkingChoices(entry) && !isExpanded) {
       if (
         !selectionEnabled ||
@@ -303,7 +312,7 @@ export function ModelPicker({
         locked
       )
         return;
-      setExpandedKey(key);
+      setExpandedKey(expandKey);
       return;
     }
     void choose(entry, nearestLevel(entry, current?.thinking ?? "medium"));
@@ -316,6 +325,7 @@ export function ModelPicker({
       ) ?? []),
     ] as HTMLButtonElement[];
   const onPopoverKey = (event: KeyboardEvent) => {
+    if (isComposingEvent(event)) return;
     if (event.key === "Escape") {
       event.stopPropagation();
       close();
@@ -323,6 +333,34 @@ export function ModelPicker({
     }
     if (!browsable) return;
     const active = document.activeElement as HTMLElement | null;
+    if (
+      event.key === "Enter" &&
+      trimmedFilter &&
+      active === filterInput.current &&
+      selectionEnabled &&
+      !pending &&
+      !locked
+    ) {
+      const first = groups
+        .flatMap(([, entries]) => entries)
+        .find((entry) => entry.eligibility === "candidate");
+      if (!first) return;
+      event.preventDefault();
+      const key = entryKey(first);
+      if (hasThinkingChoices(first) && activeExpandedKey !== key) {
+        setExpandedKey(key);
+        requestAnimationFrame(() =>
+          list.current
+            ?.querySelector<HTMLButtonElement>(
+              ".model-thinking button:not(:disabled)",
+            )
+            ?.focus(),
+        );
+      } else {
+        void choose(first, nearestLevel(first, current?.thinking ?? "medium"));
+      }
+      return;
+    }
     const thinkingRow = active?.closest(".model-thinking");
     if (
       thinkingRow &&

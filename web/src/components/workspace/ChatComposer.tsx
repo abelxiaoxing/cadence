@@ -24,6 +24,7 @@ import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import { isComposingEvent } from "../../app/use-app-shortcuts";
 import { caretVisualLineFlags } from "../../composer/caret-visual-line";
 import {
   editPastes,
@@ -220,7 +221,7 @@ export function ChatComposer({
   });
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (locked || event.nativeEvent.isComposing) return;
+    if (locked || isComposingEvent(event)) return;
     if (mention.open) {
       if (event.key === "Escape") {
         event.preventDefault();

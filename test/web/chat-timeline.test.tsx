@@ -746,7 +746,7 @@ it("advances only on the save receipt, pauses without filling, and recomputes de
     elements<{
       value: string;
       onChange(e: { target: { value: string } }): void;
-    }>(draw(), "input")[0].props;
+    }>(draw(), "textarea")[0].props;
   input().onChange({ target: { value: "Custom blur" } });
   click("2 / 3");
   const answered = elements<
@@ -4288,7 +4288,13 @@ it("binds inline model confirmation to the displayed run and role revision", asy
   elements<{ onChange(e: { target: { value: string } }): void }>(
     form(),
     "select",
-  )[1].props.onChange({ target: { value: JSON.stringify(choice) } });
+  )[1].props.onChange({
+    target: { value: `${choice.provider}\0${choice.model}\0${choice.api}` },
+  });
+  const thinkingSelect = elements<{
+    onChange(e: { target: { value: string } }): void;
+  }>(form(), "select")[2];
+  thinkingSelect?.props.onChange({ target: { value: JSON.stringify(choice) } });
   button("Review change").onClick();
   expect(command).not.toHaveBeenCalled();
   expect(words(form()).seen.join(" ")).toMatch(/provider\/old.*provider\/new/);

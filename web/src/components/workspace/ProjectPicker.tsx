@@ -21,6 +21,10 @@ import {
 } from "react-icons/fi";
 import type { WorkbenchResult } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
+import {
+  isComposingEvent,
+  isPostCompositionEnter,
+} from "../../app/use-app-shortcuts";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
 import { splitParentAndName } from "../../navigation/folder-labels";
 import { ActionDialog } from "../actions/ActionDialog";
@@ -250,8 +254,7 @@ export function ProjectPicker({
     if (
       busy ||
       !navigablePaths.length ||
-      event.nativeEvent.isComposing ||
-      event.nativeEvent.keyCode === 229 ||
+      isComposingEvent(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
@@ -394,6 +397,10 @@ export function ProjectPicker({
               }}
               onKeyDown={(event) => {
                 // Esc leaves path entry and keeps the dialog open.
+                if (isComposingEvent(event)) {
+                  if (isPostCompositionEnter(event)) event.preventDefault();
+                  return;
+                }
                 if (event.key !== "Escape" || !listing) return;
                 event.preventDefault();
                 setEditing(false);

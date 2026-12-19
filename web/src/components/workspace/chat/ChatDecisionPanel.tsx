@@ -22,6 +22,7 @@ export function useChatDecisionViews({
   designStatus,
   designFailed,
   textarea,
+  onDiscussText,
 }: {
   draftKey: string;
   hidden: boolean;
@@ -30,6 +31,7 @@ export function useChatDecisionViews({
   designStatus?: string;
   designFailed: boolean;
   textarea: RefObject<HTMLTextAreaElement | null>;
+  onDiscussText?(text: string): void;
 }) {
   const { t } = useT();
   // Both Review buttons expand the choices. Reading the same revision again
@@ -63,8 +65,9 @@ export function useChatDecisionViews({
       ? wf.validation.before
       : undefined;
   const readOnlyDesign = !!wf.activeDesign && !wf.inlineProposal;
-  const discuss = () => {
+  const discuss = (text?: string) => {
     wf.closePlan();
+    if (text) onDiscussText?.(text);
     textarea.current?.focus();
   };
 

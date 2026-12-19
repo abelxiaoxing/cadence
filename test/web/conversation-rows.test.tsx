@@ -294,6 +294,7 @@ it("the archived view lists what was read, and a failed read is never an empty l
   const old = chat("Old migration notes", { archived: true });
   const read = view({ entries: [old] });
   expect(read).toContain("Back to history");
+  expect(read).toContain('aria-label="Filter archived conversations"');
   expect(read).toContain("its session file stays.");
   expect(read).toContain('aria-label="Unarchive Old migration notes"');
   expect(read).not.toContain("Rename");

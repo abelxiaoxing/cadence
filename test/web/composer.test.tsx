@@ -728,3 +728,38 @@ it("matches leading slash tokens, rejects out-of-project mention paths, and maps
     resolvePreviewTarget("/home/user/.pi/agent/auth.json", "/home/user/repo"),
   ).toBeNull();
 });
+
+it("ignores Enter when keyCode 229 signals an IME commit frame", () => {
+  const onSend = vi.fn();
+  const preventDefault = vi.fn();
+  let onKeyDown: ((e: unknown) => void) | undefined;
+  vi.stubGlobal("window", {
+    matchMedia: () => ({ matches: false }),
+  });
+  function Probe() {
+    const form = ChatComposer(props({ draft: "你好", canSend: true, onSend }));
+    const field = (
+      form.props.children as readonly {
+        type?: unknown;
+        props?: { onKeyDown?(e: unknown): void };
+      }[]
+    ).find((el) => el && typeof el === "object" && el.type === "textarea");
+    onKeyDown = field?.props?.onKeyDown;
+    return form;
+  }
+  renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <Probe />
+    </LocaleProvider>,
+  );
+  if (!onKeyDown) throw new Error("missing textarea");
+  onKeyDown({
+    key: "Enter",
+    shiftKey: false,
+    repeat: false,
+    nativeEvent: { isComposing: false, keyCode: 229 },
+    preventDefault,
+  });
+  expect(preventDefault).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+});

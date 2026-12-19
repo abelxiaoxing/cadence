@@ -545,6 +545,15 @@
   outline: 2px solid currentColor;
   outline-offset: -4px;
 }
+.scroll-bottom-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  @media (prefers-reduced-motion: no-preference) {
+    animation: live-pulse 1.2s ease-in-out infinite;
+  }
+}
 /* A jump to a turn not shown yet reads back to it first: the ring alone in
  * the transcript's pill; its status word is hidden for readers of the page. */
 .chat-jump-status {

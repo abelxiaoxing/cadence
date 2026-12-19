@@ -1,6 +1,10 @@
 /** Inline create/rename input row used inside the file list and search tree. */
 import { type ReactNode, useEffect, useRef } from "react";
 import { FiCheck, FiX } from "react-icons/fi";
+import {
+  isComposingEvent,
+  isPostCompositionEnter,
+} from "../../../app/use-app-shortcuts";
 import { useT } from "../../../i18n/locale";
 
 export function InlineNameForm({
@@ -81,6 +85,10 @@ export function InlineNameForm({
         }}
         onKeyDown={(event) => {
           event.stopPropagation();
+          if (isComposingEvent(event)) {
+            if (isPostCompositionEnter(event)) event.preventDefault();
+            return;
+          }
           if (event.key === "Escape" && !busy) {
             event.preventDefault();
             onCancel();

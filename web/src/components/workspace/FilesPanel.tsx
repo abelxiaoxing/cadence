@@ -3,7 +3,7 @@
  * upload, hidden-file toggle and recursive search tree. MIT (c) 2026 xing-shuyin.
  * Previewing and editing moved out to the centre layer (app/use-file-preview.ts
  * and files/FilePreviewLayer.tsx); this panel opens files into it. */
-import { FiFile, FiFolder } from "react-icons/fi";
+import { FiClipboard, FiFile, FiFolder, FiX } from "react-icons/fi";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import {
   hostPath,
@@ -114,6 +114,33 @@ export function FilesPanel({
         onRefresh={state.refreshAll}
         onDismissUpload={state.upload.dismissUpload}
       />
+
+      {state.clipboard && state.canMutateHere && (
+        <div className="files-clipboard-bar" role="status">
+          <FiClipboard aria-hidden="true" />
+          <span className="files-clipboard-label" title={state.clipboard.src}>
+            {t(state.clipboard.cut ? "Cut: {name}" : "Copied: {name}", {
+              name: lastSegment(state.clipboard.src),
+            })}
+          </span>
+          <button
+            type="button"
+            className="crumb active"
+            onClick={() => state.pasteClipboard(state.currentPath)}
+          >
+            {t("Paste here")}
+          </button>
+          <button
+            type="button"
+            className="crumb"
+            aria-label={t("Clear clipboard")}
+            title={t("Clear clipboard")}
+            onClick={state.clearClipboard}
+          >
+            <FiX aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {state.listError && (
         <p className="inspector-note" role="alert">

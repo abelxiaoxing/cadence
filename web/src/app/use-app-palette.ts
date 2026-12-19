@@ -20,15 +20,17 @@ export function useAppPalette({
   onTogglePanel,
   onRefresh,
   onCloseDrawer,
+  onBeforeOpenChatSearch,
 }: {
   canSearchChat: boolean;
   canExportChat: boolean;
   canChooseFolder: boolean;
-  selectChat(id?: string): void;
+  selectChat(id?: string): boolean | void;
   openFolderPicker(): void;
   onTogglePanel(side: "left" | "right"): void;
   onRefresh(): void;
   onCloseDrawer(): void;
+  onBeforeOpenChatSearch?(): boolean;
 }) {
   const { t, locale, setLocale } = useT();
   const [palette, setPalette] = useState<{ open: boolean; tab: PaletteTab }>({
@@ -42,8 +44,18 @@ export function useAppPalette({
     useState<PendingSearchJump>();
   const searchJumpTicketRef = useRef(0);
 
-  const actionsRef = useRef({ onTogglePanel, onRefresh, onCloseDrawer });
-  actionsRef.current = { onTogglePanel, onRefresh, onCloseDrawer };
+  const actionsRef = useRef({
+    onTogglePanel,
+    onRefresh,
+    onCloseDrawer,
+    onBeforeOpenChatSearch,
+  });
+  actionsRef.current = {
+    onTogglePanel,
+    onRefresh,
+    onCloseDrawer,
+    onBeforeOpenChatSearch,
+  };
 
   const openPalette = useCallback(() => {
     actionsRef.current.onCloseDrawer();
@@ -69,6 +81,7 @@ export function useAppPalette({
     setPalette({ open: true, tab: "messages" });
   }, []);
   const openChatSearch = useCallback(() => {
+    if (actionsRef.current.onBeforeOpenChatSearch?.() === false) return;
     actionsRef.current.onCloseDrawer();
     setChatSearchRequest((n) => n + 1);
   }, []);
@@ -78,6 +91,10 @@ export function useAppPalette({
   }, []);
   const onSelectMessageHit = useCallback(
     (hit: ChatSearchHit, query: string) => {
+      if (selectChat(hit.conversationId) === false) {
+        actionsRef.current.onCloseDrawer();
+        return;
+      }
       const ticket = ++searchJumpTicketRef.current;
       setPendingSearchJump({
         conversationId: hit.conversationId,
@@ -85,7 +102,6 @@ export function useAppPalette({
         query,
         ticket,
       });
-      selectChat(hit.conversationId);
       actionsRef.current.onCloseDrawer();
     },
     [selectChat],

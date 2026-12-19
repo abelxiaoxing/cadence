@@ -99,7 +99,7 @@
   border: 0;
   min-width: 0;
 }
-.design-custom input,
+.design-custom textarea,
 .design-card button,
 .design-card summary {
   min-height: 44px;
@@ -257,15 +257,16 @@
   gap: 6px;
   align-items: center;
 }
-.design-custom input {
+.design-custom textarea {
   flex: 1;
   min-width: 0;
+  resize: vertical;
 }
-.design-custom input:not(:focus) {
+.design-custom textarea:not(:focus) {
   border-color: var(--control-fg);
 }
 @media (max-width: 640px) {
-  .design-custom input {
+  .design-custom textarea {
     font-size: 16px;
   }
 }

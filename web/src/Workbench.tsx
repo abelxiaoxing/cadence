@@ -88,6 +88,9 @@ export function Workbench() {
     missing?: boolean;
   }>({ pending: true });
   const navigation = useRef<AbortController | null>(null);
+  const previewGuardRef = useRef<
+    ((options?: { closeIfClean?: boolean }) => boolean) | null
+  >(null);
   const hashes = useRef(new Map<string, string>());
   const restoreAllowed = useRef(
     !selected && !folderDraft.text && !folderDraft.model,
@@ -335,14 +338,35 @@ export function Workbench() {
     },
     [selected, holdingSetup, entry, folderDraft],
   );
+  const selectedProject = holdingSetup
+    ? undefined
+    : entry?.projects.find((p) => p.id === selected);
+  const selectedProjectCwdRef = useRef<string | undefined>(undefined);
+  selectedProjectCwdRef.current = selectedProject?.cwd;
   const open = useCallback(
     async (path: string) => {
       if (refusal.current) throw new Error(refusal.current);
+      const switching = path !== selectedProjectCwdRef.current;
+      // Reject dirty edits before sending the switch request, while keeping a
+      // clean preview open until the switch succeeds.
+      if (
+        switching &&
+        previewGuardRef.current &&
+        !previewGuardRef.current({ closeIfClean: false })
+      ) {
+        setPicker(null);
+        return;
+      }
       navigation.current?.abort();
       const abort = new AbortController();
       navigation.current = abort;
       const selected = await selectDirectory(path, abort.signal);
       if (abort.signal.aborted) return;
+      // Re-check right before navigating in case edits started during the read.
+      if (switching && previewGuardRef.current && !previewGuardRef.current()) {
+        setPicker(null);
+        return;
+      }
       adoptEntry(selected.entry);
       navigate(selected.project);
     },
@@ -368,6 +392,11 @@ export function Workbench() {
     t,
   };
   const onOpenActivity = useCallback((path: string, activity: Activity) => {
+    if (
+      previewGuardRef.current &&
+      !previewGuardRef.current({ closeIfClean: false })
+    )
+      return;
     const actions = discoveryActionsRef.current;
     navigation.current?.abort();
     if (!actions.hasSelectedProject) actions.claimSetup();
@@ -378,6 +407,7 @@ export function Workbench() {
     void selectActivity(path, activity, abort.signal)
       .then((chosen) => {
         if (abort.signal.aborted) return;
+        if (previewGuardRef.current && !previewGuardRef.current()) return;
         discoveryActionsRef.current.adoptEntry(chosen.entry);
         discoveryActionsRef.current.navigate(chosen.project, activity);
       })
@@ -548,6 +578,7 @@ export function Workbench() {
             setPicker(cwd ?? project.cwd);
           }}
           onOpenProject={open}
+          leaveGuardRef={previewGuardRef}
           homeFolder={entry.home}
           entryCsrf={entry.csrf}
           projectEntries={entry.projects.map((p) => ({

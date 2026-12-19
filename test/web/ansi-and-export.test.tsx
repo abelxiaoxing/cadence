@@ -4,7 +4,10 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ServiceClient } from "../../src/service-client.ts";
-import { formatConversationMarkdown } from "../../web/src/client/conversation-export";
+import {
+  exportConversationMarkdown,
+  formatConversationMarkdown,
+} from "../../web/src/client/conversation-export";
 import type {
   LoadedTurn,
   TurnSource,
@@ -514,7 +517,12 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
       current: {
         props?: {
           className?: string;
-          onDragEnter?: (event: { dataTransfer: { types: string[] } }) => void;
+          onDragEnter?: (event: {
+            dataTransfer: {
+              types: string[];
+              items?: { kind: string; type: string }[];
+            };
+          }) => void;
           onDropCapture?: () => void;
         };
       } | null;
@@ -544,6 +552,16 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
         );
       });
       expect(treeHolder.current?.props?.className).toBe("chat-workspace");
+      // Non-image file drags do not show the image-drop overlay.
+      await act(async () => {
+        treeHolder.current?.props?.onDragEnter?.({
+          dataTransfer: {
+            types: ["Files"],
+            items: [{ kind: "file", type: "text/plain" }],
+          },
+        });
+      });
+      expect(treeHolder.current?.props?.className).toBe("chat-workspace");
       await act(async () => {
         treeHolder.current?.props?.onDragEnter?.({
           dataTransfer: { types: ["Files"] },
@@ -562,5 +580,79 @@ describe("Batch 4 reading, ANSI, diff highlighting and Markdown export", () => {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
     }
+  });
+
+  it("expands clipped stable user/assistant steps via conversation-step when exporting Markdown", async () => {
+    const workbenchRead = vi.fn(
+      async (req: { kind: string; part?: number }) => {
+        if (req.kind === "conversation-step") {
+          return {
+            kind: "ok" as const,
+            value: {
+              kind: "conversation-step" as const,
+              conversationId: "c1",
+              leaf: null,
+              turnId: "t0",
+              step: 0,
+              part: req.part ?? 0,
+              item: {
+                id: "s0",
+                role: "assistant" as const,
+                text: req.part === 0 ? "Part-A " : "Part-B-full",
+                args: "",
+                name: "",
+                target: "",
+                error: false,
+              },
+            },
+          };
+        }
+        return {
+          kind: "error" as const,
+          error: {
+            code: "unavailable" as const,
+            effect: "none" as const,
+            recovery: "observe" as const,
+          },
+        };
+      },
+    );
+    const markdown = await exportConversationMarkdown({
+      client: { workbenchRead },
+      conversationId: "c1",
+      leaf: null,
+      title: "Exported",
+      count: 1,
+      loadedTurns: [
+        {
+          ordinal: 0,
+          header: {
+            id: "t0",
+            status: "completed",
+            notice: "",
+            omitted: { thinking: false, media: false, other: false },
+            steps: 1,
+            stable: 1,
+            entry: "e0",
+            parent: null,
+            at: 1,
+          },
+          steps: [
+            {
+              id: "s0",
+              role: "assistant",
+              text: "Part-A",
+              clipped: true,
+              name: "",
+              target: "",
+              error: false,
+              parts: 2,
+            },
+          ],
+        },
+      ],
+    });
+    expect(workbenchRead).toHaveBeenCalledTimes(2);
+    expect(markdown).toContain("Part-A Part-B-full");
   });
 });

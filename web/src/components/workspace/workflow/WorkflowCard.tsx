@@ -144,6 +144,7 @@ function WorkflowCardView({
     prepend.current = null;
   }, [older]);
   const [expanded, setExpanded] = useState(() => new Set<string>());
+  const [issuesOnly, setIssuesOnly] = useState(false);
   const [diagnostics, showDiagnostics] = useState(false);
   const [git, showGit] = useState(false);
   const [environment, showEnvironment] = useState(false);
@@ -186,6 +187,25 @@ function WorkflowCardView({
     },
   );
   const current = active && run.steps.find((step) => step.status === "running");
+  const issueSteps = useMemo(
+    () =>
+      steps.filter(
+        (step) =>
+          !step.expectedRed &&
+          [
+            "failed",
+            "timeout",
+            "canceled",
+            "unknown",
+            "blocked",
+            "partial",
+            "rejected",
+          ].includes(stepDisplayState(step)),
+      ),
+    [steps],
+  );
+  const canFilterIssues = steps.length > 5 && issueSteps.length > 0;
+  const visibleSteps = canFilterIssues && issuesOnly ? issueSteps : steps;
   return (
     <article className="workflow-card" aria-label={t("Workflow progress")}>
       <header>
@@ -375,10 +395,33 @@ function WorkflowCardView({
                 {t("Go to active step")}
               </button>
             )}
+            {canFilterIssues && (
+              <>
+                <button
+                  type="button"
+                  className="ghost"
+                  aria-pressed={issuesOnly}
+                  onClick={() => setIssuesOnly((prev) => !prev)}
+                >
+                  {t("Issues only ({count})", { count: issueSteps.length })}
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() =>
+                    rows.current
+                      .get(issueSteps[0].id)
+                      ?.scrollIntoView({ block: "center" })
+                  }
+                >
+                  {t("Go to first issue")}
+                </button>
+              </>
+            )}
           </nav>
           <WorkflowAttemptSummary steps={steps} />
           <ol className="workflow-timeline">
-            {steps.map((step) => {
+            {visibleSteps.map((step) => {
               const open = expanded.has(step.id);
               return (
                 <li

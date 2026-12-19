@@ -22,6 +22,9 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
   const { t } = useT();
   const previewLink = useFilePreviewLink();
   const [filesOpen, setFilesOpen] = useState(false);
+  const [cursorByPath, setCursorByPath] = useState<
+    Readonly<Record<string, number>>
+  >({});
 
   const requestedFiles = useMemo(() => {
     const byPath = new Map<
@@ -31,7 +34,7 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
         writes: number;
         edits: number;
         failed: boolean;
-        stepKey: string;
+        stepKeys: string[];
       }
     >();
     for (const { step, key } of replies) {
@@ -48,14 +51,14 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
         if (step.name === "write") existing.writes++;
         else existing.edits++;
         if (errored) existing.failed = true;
-        existing.stepKey = key;
+        existing.stepKeys.push(key);
       } else {
         byPath.set(target, {
           path: target,
           writes: step.name === "write" ? 1 : 0,
           edits: step.name === "edit" ? 1 : 0,
           failed: errored,
-          stepKey: key,
+          stepKeys: [key],
         });
       }
     }
@@ -120,9 +123,21 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
                 <button
                   type="button"
                   className="ghost turn-files-locate"
-                  onClick={() => onLocateStep(item.stepKey)}
+                  onClick={() => {
+                    const total = item.stepKeys.length;
+                    const idx = (cursorByPath[item.path] ?? 0) % total;
+                    onLocateStep(item.stepKeys[idx]);
+                    if (total > 1) {
+                      setCursorByPath((prev) => ({
+                        ...prev,
+                        [item.path]: (idx + 1) % total,
+                      }));
+                    }
+                  }}
                 >
-                  {t("View change")}
+                  {item.stepKeys.length > 1
+                    ? `${t("View change")} (${((cursorByPath[item.path] ?? 0) % item.stepKeys.length) + 1}/${item.stepKeys.length})`
+                    : t("View change")}
                 </button>
               </li>
             );

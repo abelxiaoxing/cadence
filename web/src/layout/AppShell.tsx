@@ -21,6 +21,7 @@ import {
   FiMonitor,
   FiMoon,
   FiMoreHorizontal,
+  FiPlus,
   FiRefreshCw,
   FiSearch,
   FiServer,
@@ -40,7 +41,7 @@ import {
   subscribeTheme,
   type ThemeChoice,
 } from "./theme";
-import { useDrawerFocus } from "./use-drawer-focus";
+import { attachFocusTrap, useDrawerFocus } from "./use-drawer-focus";
 import { useMobileViewport } from "./use-mobile-viewport";
 import type { usePanelLayout } from "./use-panel-layout";
 import { useSwipeDrawer } from "./use-swipe-drawer";
@@ -75,6 +76,7 @@ export function AppShell({
   onPreloadService,
   onOpenPalette,
   onPreloadPalette,
+  onNewChat,
   onFindInChat,
   onExportMarkdown,
   roleSettings,
@@ -105,6 +107,7 @@ export function AppShell({
   onPreloadService?(): void;
   onOpenPalette?(): void;
   onPreloadPalette?(): void;
+  onNewChat?(): void;
   onFindInChat?(): void;
   onExportMarkdown?(): void;
   roleSettings?: ReactNode;
@@ -154,15 +157,11 @@ export function AppShell({
   }, [mobile]);
   useEffect(() => {
     if (!detailsOpen) return;
-    mobileDetailsSheet.current?.focus({ preventScroll: true });
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setDetailsOpen(false);
-      mobileTitleButton.current?.focus({ preventScroll: true });
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return attachFocusTrap(
+      mobileDetailsSheet.current,
+      () => setDetailsOpen(false),
+      mobileTitleButton.current,
+    );
   }, [detailsOpen]);
   useEffect(() => {
     const box = mobileFolderBox.current;
@@ -243,8 +242,21 @@ export function AppShell({
                 aria-hidden="true"
               />
             </button>
-            {actions && (
-              <div className="tb-actions mobile-tb-actions">{actions}</div>
+            {(actions || onNewChat) && (
+              <div className="tb-actions mobile-tb-actions">
+                {actions}
+                {onNewChat && (
+                  <button
+                    type="button"
+                    className="panel-toggle"
+                    aria-label={t("New conversation")}
+                    title={t("New conversation")}
+                    onClick={onNewChat}
+                  >
+                    <FiPlus aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             )}
           </>
         ) : (

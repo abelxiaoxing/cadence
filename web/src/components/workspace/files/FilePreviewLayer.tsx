@@ -2,6 +2,7 @@
  * under it stays mounted but inert; the file tree stays usable, so another
  * row replaces this file without closing the layer. */
 import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
+import { isComposingEvent } from "../../../app/use-app-shortcuts";
 import type { UserFileReadResult } from "../../../client/user-files";
 import { FilePreview } from "./FilePreview";
 
@@ -46,8 +47,12 @@ export function FilePreviewLayer({
     confirmPendingSwitch(): void;
     cancelPendingSwitch(): void;
     /** Closes, or returns false after asking to confirm discarding edits. */
-    requestClose(): boolean;
-    closePreview(): void;
+    requestClose(options?: {
+      restoreFocus?: boolean;
+      closeIfClean?: boolean;
+    }): boolean;
+    closePreview(options?: { restoreFocus?: boolean }): void;
+    consumeRestoreFocus?(): boolean;
     savePreviewText(path: string, text: string): Promise<void>;
   };
   onReference?(path: string): void;
@@ -57,6 +62,8 @@ export function FilePreviewLayer({
   pathRef.current = path;
   const sourceRef = useRef(preview.openerSource ?? "tree");
   sourceRef.current = preview.openerSource ?? "tree";
+  const consumeRestoreFocusRef = useRef(preview.consumeRestoreFocus);
+  consumeRestoreFocusRef.current = preview.consumeRestoreFocus;
 
   // Focus enters the layer, leaving the chat that has just become inert.
   useLayoutEffect(() => {
@@ -69,6 +76,8 @@ export function FilePreviewLayer({
     // Closing hands focus back to the originating control: chat links return
     // directly to the chat trigger rather than jumping into the file tree.
     return () => {
+      if (consumeRestoreFocusRef.current && !consumeRestoreFocusRef.current())
+        return;
       const target =
         sourceRef.current === "chat"
           ? opener?.isConnected
@@ -81,8 +90,14 @@ export function FilePreviewLayer({
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     // The editor cancels editing itself and an open context menu handles
-    // Escape first; neither reaches here unmarked.
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    // Escape first; neither reaches here unmarked. Ignore IME composition so
+    // cancelling an input-method candidate never closes the preview layer.
+    if (
+      isComposingEvent(event) ||
+      event.key !== "Escape" ||
+      event.defaultPrevented
+    )
+      return;
     event.preventDefault();
     preview.requestClose();
   };

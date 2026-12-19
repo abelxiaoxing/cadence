@@ -12,7 +12,6 @@ import {
   type Level,
   MODEL_ERRORS,
   type ModelCatalogView,
-  nearestLevel,
   sameModel,
 } from "./model-picker-helpers";
 
@@ -47,8 +46,91 @@ export function renderModelPickerList({
   locked: boolean;
   switchingChoice: string | null;
   onChoose(entry: ModelCandidate, level: Level): void;
-  onOptionClick(entry: ModelCandidate, isExpanded: boolean): void;
+  onOptionClick(
+    entry: ModelCandidate,
+    isExpanded: boolean,
+    expandKey: string,
+  ): void;
 }) {
+  const renderItem = (entry: ModelCandidate, isRecent: boolean) => {
+    const key = entryKey(entry);
+    const expandKey = isRecent ? `recent:${key}` : key;
+    const usable = entry.eligibility === "candidate";
+    const isCurrent = sameModel(entry, current);
+    const canThink = hasThinkingChoices(entry);
+    const isExpanded = canThink && activeExpandedKey === expandKey;
+    return (
+      <div
+        key={expandKey}
+        className={`model-item${isCurrent ? " current" : ""}${isExpanded ? " expanded" : ""}`}
+      >
+        <button
+          type="button"
+          role="option"
+          aria-selected={isCurrent}
+          aria-busy={switchingChoice?.startsWith(`${key}:`) || undefined}
+          className="model-option"
+          disabled={!selectionEnabled || !usable || pending || locked}
+          title={`${entry.provider}/${entry.model}${entry.api ? ` · ${entry.api}` : ""}`}
+          onClick={() => onOptionClick(entry, isExpanded, expandKey)}
+        >
+          <span className="model-option-name">{entry.model}</span>
+          {isRecent ? (
+            <span className="model-option-note">{entry.provider}</span>
+          ) : (
+            !usable && (
+              <span className="model-option-note">
+                {entry.eligibility === "auth-unavailable"
+                  ? t("Credentials unavailable")
+                  : t("Not supported")}
+              </span>
+            )
+          )}
+          {isCurrent ? (
+            <FiCheck className="model-option-check" aria-hidden="true" />
+          ) : (
+            usable &&
+            canThink && (
+              <FiChevronDown
+                className={`model-option-chevron${isExpanded ? " open" : ""}`}
+                aria-hidden="true"
+              />
+            )
+          )}
+        </button>
+        {isExpanded && (
+          <fieldset className="model-thinking" aria-label={t("Thinking")}>
+            <span className="model-thinking-label" aria-hidden="true">
+              {t("Thinking")}
+            </span>
+            {entry.thinking.map((level) => (
+              <button
+                key={level.level}
+                type="button"
+                aria-label={t("Thinking level: {level}", {
+                  level: t(LEVEL_LABELS[level.level]),
+                })}
+                aria-pressed={isCurrent && current?.thinking === level.level}
+                aria-busy={
+                  switchingChoice === `${key}:${level.level}` || undefined
+                }
+                disabled={
+                  !selectionEnabled ||
+                  !usable ||
+                  !level.selectable ||
+                  pending ||
+                  locked
+                }
+                onClick={() => onChoose(entry, level.level)}
+              >
+                {t(LEVEL_LABELS[level.level])}
+              </button>
+            ))}
+          </fieldset>
+        )}
+      </div>
+    );
+  };
   return (
     <div
       className="model-list"
@@ -64,130 +146,13 @@ export function renderModelPickerList({
       {recentEntries.length > 0 && (
         <fieldset className="model-group model-group-recent">
           <legend className="model-group-label">{t("Recent")}</legend>
-          {recentEntries.map((entry) => {
-            const key = entryKey(entry);
-            const isCurrent = sameModel(entry, current);
-            return (
-              <div
-                key={`recent:${key}`}
-                className={`model-item${isCurrent ? " current" : ""}`}
-              >
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={isCurrent}
-                  className="model-option"
-                  disabled={!selectionEnabled || pending || locked}
-                  title={`${entry.provider}/${entry.model}${entry.api ? ` · ${entry.api}` : ""}`}
-                  onClick={() =>
-                    onChoose(
-                      entry,
-                      nearestLevel(entry, current?.thinking ?? "medium"),
-                    )
-                  }
-                >
-                  <span className="model-option-name">{entry.model}</span>
-                  <span className="model-option-note">{entry.provider}</span>
-                  {isCurrent && (
-                    <FiCheck
-                      className="model-option-check"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              </div>
-            );
-          })}
+          {recentEntries.map((entry) => renderItem(entry, true))}
         </fieldset>
       )}
       {groups.map(([provider, entries]) => (
         <fieldset key={provider} className="model-group">
           <legend className="model-group-label">{provider}</legend>
-          {entries.map((entry) => {
-            const key = entryKey(entry);
-            const usable = entry.eligibility === "candidate";
-            const isCurrent = sameModel(entry, current);
-            const canThink = hasThinkingChoices(entry);
-            const isExpanded = canThink && activeExpandedKey === key;
-            return (
-              <div
-                key={key}
-                className={`model-item${isCurrent ? " current" : ""}${isExpanded ? " expanded" : ""}`}
-              >
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={isCurrent}
-                  aria-busy={
-                    switchingChoice?.startsWith(`${key}:`) || undefined
-                  }
-                  className="model-option"
-                  disabled={!selectionEnabled || !usable || pending || locked}
-                  title={`${entry.provider}/${entry.model}${entry.api ? ` · ${entry.api}` : ""}`}
-                  onClick={() => onOptionClick(entry, isExpanded)}
-                >
-                  <span className="model-option-name">{entry.model}</span>
-                  {!usable && (
-                    <span className="model-option-note">
-                      {entry.eligibility === "auth-unavailable"
-                        ? t("Credentials unavailable")
-                        : t("Not supported")}
-                    </span>
-                  )}
-                  {isCurrent ? (
-                    <FiCheck
-                      className="model-option-check"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    usable &&
-                    canThink && (
-                      <FiChevronDown
-                        className={`model-option-chevron${isExpanded ? " open" : ""}`}
-                        aria-hidden="true"
-                      />
-                    )
-                  )}
-                </button>
-                {isExpanded && (
-                  <fieldset
-                    className="model-thinking"
-                    aria-label={t("Thinking")}
-                  >
-                    <span className="model-thinking-label" aria-hidden="true">
-                      {t("Thinking")}
-                    </span>
-                    {entry.thinking.map((level) => (
-                      <button
-                        key={level.level}
-                        type="button"
-                        aria-label={t("Thinking level: {level}", {
-                          level: t(LEVEL_LABELS[level.level]),
-                        })}
-                        aria-pressed={
-                          isCurrent && current?.thinking === level.level
-                        }
-                        aria-busy={
-                          switchingChoice === `${key}:${level.level}` ||
-                          undefined
-                        }
-                        disabled={
-                          !selectionEnabled ||
-                          !usable ||
-                          !level.selectable ||
-                          pending ||
-                          locked
-                        }
-                        onClick={() => onChoose(entry, level.level)}
-                      >
-                        {t(LEVEL_LABELS[level.level])}
-                      </button>
-                    ))}
-                  </fieldset>
-                )}
-              </div>
-            );
-          })}
+          {entries.map((entry) => renderItem(entry, false))}
         </fieldset>
       ))}
       {trimmedFilter && groups.length === 0 && (

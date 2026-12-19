@@ -236,6 +236,55 @@ function EditorForm({
       setBusy(false);
     }
   }
+  const choiceGroups = useMemo(() => {
+    const byProvider = new Map<
+      string,
+      {
+        key: string;
+        provider: string;
+        model: string;
+        api: ModelSelector["api"];
+        levels: ModelSelector[];
+      }[]
+    >();
+    const modelMap = new Map<
+      string,
+      {
+        key: string;
+        provider: string;
+        model: string;
+        api: ModelSelector["api"];
+        levels: ModelSelector[];
+      }
+    >();
+    for (const entry of catalog?.choices ?? []) {
+      const key = `${entry.provider}\0${entry.model}\0${entry.api}`;
+      let modelItem = modelMap.get(key);
+      if (!modelItem) {
+        modelItem = {
+          key,
+          provider: entry.provider,
+          model: entry.model,
+          api: entry.api,
+          levels: [],
+        };
+        modelMap.set(key, modelItem);
+        const list = byProvider.get(entry.provider) ?? [];
+        list.push(modelItem);
+        byProvider.set(entry.provider, list);
+      }
+      modelItem.levels.push(entry);
+    }
+    return { groups: [...byProvider.entries()], byKey: modelMap };
+  }, [catalog]);
+  const selectedModelKey = choice
+    ? `${choice.provider}\0${choice.model}\0${choice.api}`
+    : selected === "inherit"
+      ? "inherit"
+      : "";
+  const selectedModelGroup = choice
+    ? choiceGroups.byKey.get(selectedModelKey)
+    : undefined;
   return (
     <section>
       {values && (
@@ -270,18 +319,49 @@ function EditorForm({
       </label>
       <label>
         {t("Model")}{" "}
-        <select value={selected} onChange={(e) => setSelected(e.target.value)}>
+        <select
+          value={selectedModelKey}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (!next || next === "inherit") {
+              setSelected(next);
+              return;
+            }
+            const group = choiceGroups.byKey.get(next);
+            const first = group?.levels[0];
+            setSelected(first ? JSON.stringify(first) : "");
+          }}
+        >
           <option disabled value="">
             {t("Choose a model")}
           </option>
           <option value="inherit">{t("Use the conversation model")}</option>
-          {catalog?.choices.map((m) => (
-            <option key={JSON.stringify(m)} value={JSON.stringify(m)}>
-              {modelLabel(m)}
-            </option>
+          {choiceGroups.groups.map(([provider, models]) => (
+            <optgroup key={provider} label={provider}>
+              {models.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.model}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </label>
+      {selectedModelGroup && selectedModelGroup.levels.length > 0 && (
+        <label>
+          {t("Thinking")}{" "}
+          <select
+            value={selected}
+            onChange={(e) => setSelected(e.target.value)}
+          >
+            {selectedModelGroup.levels.map((level) => (
+              <option key={JSON.stringify(level)} value={JSON.stringify(level)}>
+                {level.thinking}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {run && confirmation === identity ? (
         <fieldset className="model-confirm" aria-label={t("Review change")}>
           <p>

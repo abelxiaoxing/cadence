@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isComposingEvent } from "../../app/use-app-shortcuts";
 import {
   collectRanges,
   scrollRangeIntoView,
@@ -72,6 +73,7 @@ export function LocalSearchBar({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (isComposingEvent(e)) return;
             if (e.key === "Enter") {
               e.preventDefault();
               move(e.shiftKey ? -1 : 1);

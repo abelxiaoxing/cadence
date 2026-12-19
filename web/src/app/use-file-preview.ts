@@ -83,6 +83,7 @@ export function useFilePreview({
   const pendingPathRef = useRef(pendingPath);
   pendingPathRef.current = pendingPath;
   const [pendingClose, setPendingClose] = useState(false);
+  const suppressFocusRestoreRef = useRef(false);
   const [dirty, setDirty] = useState(false);
   // Mutations and refreshes guard on this between renders.
   const dirtyRef = useRef(false);
@@ -99,6 +100,24 @@ export function useFilePreview({
     setPendingClose(false);
   }, [baseCwd]);
 
+  useEffect(() => {
+    if (
+      !dirty ||
+      typeof window === "undefined" ||
+      typeof window.addEventListener !== "function"
+    )
+      return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      if (typeof window.removeEventListener === "function")
+        window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [dirty]);
+
   const show = useCallback(
     (
       filePath: string,
@@ -106,6 +125,7 @@ export function useFilePreview({
       line: number | null = null,
       anchor: string | null = null,
     ) => {
+      suppressFocusRestoreRef.current = false;
       setOpen((prev) => ({
         cwd: cwdRef.current,
         path: filePath,
@@ -176,6 +196,7 @@ export function useFilePreview({
         setPendingPath(null);
         setPendingClose(false);
         if (line !== null) {
+          suppressFocusRestoreRef.current = false;
           setOpen((prev) => ({
             ...prev,
             line,
@@ -183,6 +204,7 @@ export function useFilePreview({
             anchor: null,
           }));
         } else if (anchor !== null) {
+          suppressFocusRestoreRef.current = false;
           setOpen((prev) => ({
             ...prev,
             line: null,
@@ -228,7 +250,8 @@ export function useFilePreview({
     setPendingClose(false);
   }, []);
 
-  const closePreview = useCallback(() => {
+  const closePreview = useCallback((options?: { restoreFocus?: boolean }) => {
+    suppressFocusRestoreRef.current = options?.restoreFocus === false;
     pendingLineRef.current = null;
     pendingAnchorRef.current = null;
     setOpen((prev) => ({
@@ -247,18 +270,28 @@ export function useFilePreview({
     setPendingClose(false);
   }, []);
 
-  /** Closes at once, or asks the preview to confirm discarding its edits and
-   * returns false so the caller does not continue as if it had closed. */
-  const requestClose = useCallback(() => {
-    if (dirtyRef.current) {
-      // The latest request owns the confirmation bar.
-      setPendingPath(null);
-      setPendingClose(true);
-      return false;
-    }
-    closePreview();
-    return true;
-  }, [closePreview]);
+  /** Closes at once (unless `closeIfClean === false`), or asks the preview to
+   * confirm discarding its edits and returns false so the caller does not
+   * continue as if it had closed. */
+  const requestClose = useCallback(
+    (options?: { restoreFocus?: boolean; closeIfClean?: boolean }) => {
+      if (dirtyRef.current) {
+        // The latest request owns the confirmation bar.
+        setPendingPath(null);
+        setPendingClose(true);
+        return false;
+      }
+      if (options?.closeIfClean !== false) closePreview(options);
+      return true;
+    },
+    [closePreview],
+  );
+
+  const consumeRestoreFocus = useCallback(() => {
+    const restore = !suppressFocusRestoreRef.current;
+    suppressFocusRestoreRef.current = false;
+    return restore;
+  }, []);
 
   const refresh = useCallback(() => {
     if (!dirtyRef.current) setVersion((count) => count + 1);
@@ -380,29 +413,34 @@ export function useFilePreview({
       const savedFile = await client.write(targetCwd, filePath, text);
       if (!mountedRef.current || cwdRef.current !== targetCwd) return;
       if (pathRef.current === filePath) {
-        setFile((prev) =>
-          prev && prev.path === filePath && prev.kind === "text"
-            ? {
-                ...prev,
-                text,
-                size: savedFile.size,
-                limited: false,
-                editable: true,
-              }
-            : prev,
-        );
+        const prevFile = fileRef.current;
+        if (
+          prevFile &&
+          prevFile.path === filePath &&
+          prevFile.kind === "text"
+        ) {
+          const updated: UserFileReadResult = {
+            ...prevFile,
+            text,
+            size: savedFile.size,
+            limited: false,
+            editable: true,
+          };
+          fileRef.current = updated;
+          setFile(updated);
+        }
         dirtyRef.current = false;
         setDirty(false);
         setDiskChanged(false);
         setPendingPath(null);
         setPendingClose(false);
-        setVersion((count) => count + 1);
+        checkDiskChanged();
       }
       // The listing reads the new size and time.
       setSaved((count) => count + 1);
       notify("info", t("Saved {name}", { name: lastSegment(filePath) }));
     },
-    [baseCwd, client, t],
+    [baseCwd, client, t, checkDiskChanged],
   );
 
   const rawUrl = useCallback(
@@ -466,6 +504,7 @@ export function useFilePreview({
       cancelPendingSwitch,
       requestClose,
       closePreview,
+      consumeRestoreFocus,
       /** Reads the open file again unless it has unsaved edits. */
       refresh,
       checkDiskChanged,
@@ -500,6 +539,7 @@ export function useFilePreview({
       cancelPendingSwitch,
       requestClose,
       closePreview,
+      consumeRestoreFocus,
       refresh,
       checkDiskChanged,
       dismissDiskChanged,

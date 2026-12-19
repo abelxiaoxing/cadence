@@ -16,6 +16,8 @@ import { useAppPalette } from "../../web/src/app/use-app-palette";
 import {
   formatShortcutHint,
   isApplePlatform,
+  isComposingEvent,
+  isPostCompositionEnter,
 } from "../../web/src/app/use-app-shortcuts";
 import {
   CommandPalette,
@@ -1053,4 +1055,249 @@ it("seeds CommandPalette initialQuery and renders live and current conversation 
   expect(html).toContain('value="Active"');
   expect(html).toContain('class="status-dot live"');
   expect(html).toContain('class="cmd-palette-badge">Current<');
+});
+
+it("detects IME composition across native and React keyboard events including keyCode 229", () => {
+  expect(isComposingEvent({ isComposing: true })).toBe(true);
+  expect(isComposingEvent({ keyCode: 229 })).toBe(true);
+  expect(isComposingEvent({ nativeEvent: { isComposing: true } })).toBe(true);
+  expect(isComposingEvent({ nativeEvent: { keyCode: 229 } })).toBe(true);
+  expect(isComposingEvent({ isComposing: false, keyCode: 13 })).toBe(false);
+  expect(
+    isComposingEvent({ nativeEvent: { isComposing: false, keyCode: 27 } }),
+  ).toBe(false);
+});
+
+it("CommandPalette and ChatSearchBar ignore Enter and Escape during IME composition", async () => {
+  const root = headlessRoot();
+  const client = stubClient();
+  const onRun = vi.fn();
+  const onClose = vi.fn();
+  const actions: PaletteAction[] = [{ id: "act", label: "Action", run: onRun }];
+  const conversations: ChatSummary[] = [];
+  let paletteTree: ReactNode;
+  function PaletteProbe() {
+    paletteTree = CommandPalette({
+      initialTab: "all",
+      client,
+      conversations,
+      actions,
+      onSelectConversation: () => {},
+      onSelectMessageHit: () => {},
+      onClose,
+    });
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <PaletteProbe />
+        </LocaleProvider>,
+      ),
+    );
+    const [dialog] = elementsWhere(
+      paletteTree,
+      (el) => el.props.role === "dialog",
+    );
+    const onDialogKey = dialog?.props.onKeyDown as
+      | ((event: {
+          key: string;
+          nativeEvent: { isComposing?: boolean; keyCode?: number };
+          preventDefault: () => void;
+          stopPropagation: () => void;
+        }) => void)
+      | undefined;
+    const composingEnter = {
+      key: "Enter",
+      nativeEvent: { isComposing: true },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+    const safariEsc = {
+      key: "Escape",
+      nativeEvent: { isComposing: false, keyCode: 229 },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+    await act(async () => {
+      onDialogKey?.(composingEnter);
+      onDialogKey?.(safariEsc);
+    });
+    expect(onRun).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(composingEnter.preventDefault).not.toHaveBeenCalled();
+    expect(safariEsc.preventDefault).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+
+  // ChatSearchBar also ignores composing Enter and Escape.
+  const searchRoot = headlessRoot();
+  const searchClient = stubClient();
+  const onSearchClose = vi.fn();
+  const onSelectHit = vi.fn();
+  let searchTree: ReactNode;
+  function SearchProbe() {
+    searchTree = ChatSearchBar({
+      conversationId: "c1",
+      leaf: null,
+      client: searchClient,
+      onSelectHit,
+      onClose: onSearchClose,
+    });
+    return null;
+  }
+  try {
+    await act(async () =>
+      searchRoot.render(
+        <LocaleProvider initial="en">
+          <SearchProbe />
+        </LocaleProvider>,
+      ),
+    );
+    const [input] = elementsWhere(
+      searchTree,
+      (el) => el.type === "input" && el.props.type === "search",
+    );
+    const onInputKey = input?.props.onKeyDown as
+      | ((event: {
+          key: string;
+          nativeEvent: { isComposing?: boolean; keyCode?: number };
+          preventDefault: () => void;
+          stopPropagation: () => void;
+        }) => void)
+      | undefined;
+    const composingEsc = {
+      key: "Escape",
+      nativeEvent: { isComposing: true },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+    const safariEnter = {
+      key: "Enter",
+      nativeEvent: { isComposing: false, keyCode: 229 },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+    await act(async () => {
+      onInputKey?.(composingEsc);
+      onInputKey?.(safariEnter);
+    });
+    expect(onSearchClose).not.toHaveBeenCalled();
+    expect(composingEsc.preventDefault).not.toHaveBeenCalled();
+    expect(safariEnter.preventDefault).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => searchRoot.unmount());
+  }
+});
+
+it("useAppPalette guards Find in this conversation and message jump when preview close is blocked", async () => {
+  const root = headlessRoot();
+  const onCloseDrawer = vi.fn();
+  let allowClose = false;
+  const selectChat = vi.fn(() => allowClose);
+  const onBeforeOpenChatSearch = vi.fn(() => allowClose);
+  let state!: ReturnType<typeof useAppPalette>;
+  function Probe() {
+    state = useAppPalette({
+      canSearchChat: true,
+      canExportChat: false,
+      canChooseFolder: false,
+      selectChat,
+      openFolderPicker: () => {},
+      onTogglePanel: () => {},
+      onRefresh: () => {},
+      onCloseDrawer,
+      onBeforeOpenChatSearch,
+    });
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      ),
+    );
+    const findAction = state.paletteActions.find(
+      (action) => action.id === "find-in-chat",
+    );
+    expect(findAction).toBeDefined();
+
+    // Blocked when dirty preview refuses to close.
+    await act(async () => {
+      findAction?.run?.();
+    });
+    expect(onBeforeOpenChatSearch).toHaveBeenCalledTimes(1);
+    expect(state.chatSearchRequest).toBe(0);
+
+    await act(async () => {
+      state.onSelectMessageHit(
+        {
+          conversationId: "c2",
+          title: "Two",
+          updatedAt: 2,
+          leaf: null,
+          turnId: "t1",
+          ordinal: 1,
+          role: "assistant",
+          snippet: "hello",
+          matchStart: 0,
+          matchEnd: 5,
+        },
+        "hello",
+      );
+    });
+    expect(state.pendingSearchJump).toBeUndefined();
+    expect(onCloseDrawer).toHaveBeenCalledTimes(1);
+
+    // Proceeds once preview can close cleanly.
+    allowClose = true;
+    await act(async () => {
+      findAction?.run?.();
+    });
+    expect(state.chatSearchRequest).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("isPostCompositionEnter matches only Safari post-composition Enter (keyCode 229 after compositionend)", () => {
+  expect(
+    isPostCompositionEnter({
+      key: "Enter",
+      isComposing: false,
+      keyCode: 229,
+    }),
+  ).toBe(true);
+  expect(
+    isPostCompositionEnter({
+      key: "Enter",
+      nativeEvent: { isComposing: false, keyCode: 229 },
+    }),
+  ).toBe(true);
+  // Active composition must never be prevented so IME commit is untouched.
+  expect(
+    isPostCompositionEnter({
+      key: "Enter",
+      isComposing: true,
+      keyCode: 229,
+    }),
+  ).toBe(false);
+  expect(
+    isPostCompositionEnter({
+      key: "Enter",
+      isComposing: false,
+      keyCode: 13,
+    }),
+  ).toBe(false);
+  expect(
+    isPostCompositionEnter({
+      key: "Escape",
+      isComposing: false,
+      keyCode: 229,
+    }),
+  ).toBe(false);
 });

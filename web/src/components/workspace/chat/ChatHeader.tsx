@@ -129,7 +129,11 @@ export function ChatHeader({
               title={t("Export conversation as Markdown")}
               onClick={onExportMarkdown}
             >
-              <FiDownload aria-hidden="true" />
+              {exporting ? (
+                <span className="working-spin" aria-hidden="true" />
+              ) : (
+                <FiDownload aria-hidden="true" />
+              )}
             </button>
           )}
         </div>

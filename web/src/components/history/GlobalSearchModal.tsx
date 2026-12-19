@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { FiSearch } from "react-icons/fi";
+import { isComposingEvent } from "../../app/use-app-shortcuts";
 import { searchRequest } from "../../history/search-request";
 import { emptySearchWindow } from "../../history/search-summary";
 import { useT } from "../../i18n/locale";
@@ -133,7 +134,7 @@ export function GlobalSearchModal({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (!selected || e.nativeEvent.isComposing) return;
+              if (!selected || isComposingEvent(e)) return;
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
                 reveal.current = true;

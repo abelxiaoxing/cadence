@@ -21,6 +21,7 @@ import {
   type DesignDraft,
   selectDesign,
 } from "../../../../src/service/contracts/design.ts";
+import { formatShortcutHint } from "../../app/use-app-shortcuts";
 import { useT } from "../../i18n/locale";
 import { stored } from "./chat/types";
 
@@ -112,7 +113,7 @@ export function designKeys(event: KeyboardEvent<HTMLElement>) {
     event.preventDefault();
 }
 
-const focusCustom = (input: HTMLInputElement | null) => {
+const focusCustom = (input: HTMLTextAreaElement | null) => {
   if (!input?.ownerDocument.activeElement?.closest(".chat-composer"))
     input?.focus();
 };
@@ -584,7 +585,8 @@ export function DesignCard({
               <fieldset className="design-custom" key={q.id} disabled={locked}>
                 <label>
                   {t("Other idea")}
-                  <input
+                  <textarea
+                    rows={2}
                     value={typed}
                     ref={focusCustom}
                     onChange={(event) => setCustom(event.target.value)}
@@ -609,6 +611,9 @@ export function DesignCard({
                 <button
                   type="button"
                   disabled={!typed.trim()}
+                  title={t("Use this answer ({keys})", {
+                    keys: formatShortcutHint("Mod+Enter"),
+                  })}
                   onClick={() =>
                     void choose({ question: q.id, other: typed.trim() })
                   }
@@ -618,6 +623,11 @@ export function DesignCard({
                 <button type="button" onClick={() => setCustom(undefined)}>
                   {t("Discard typed answer")}
                 </button>
+                <span className="design-note">
+                  {t("Press {keys} to apply", {
+                    keys: formatShortcutHint("Mod+Enter"),
+                  })}
+                </span>
               </fieldset>
             )}
             <span className="design-note" role="status">

@@ -20,6 +20,75 @@ export const ZOOM_MAX = 4;
 export const zoomStep = (current: number, factor: number) =>
   Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, current * factor));
 
+export function ImageZoomControls({
+  size,
+  zoom,
+  onChangeZoom,
+  onSetZoom,
+}: {
+  size: { width: number; height: number };
+  zoom: number | null;
+  onChangeZoom(factor: number): void;
+  onSetZoom(next: number | null): void;
+}) {
+  const { t } = useT();
+  const control = (
+    name: string,
+    icon: ReactNode,
+    onClick: () => void,
+    disabled = false,
+  ) => (
+    <button
+      type="button"
+      className="img-lightbox-btn"
+      title={name}
+      aria-label={name}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {icon}
+    </button>
+  );
+  return (
+    <div className="img-lightbox-view-controls">
+      {size.width > 0 && (
+        <span className="img-lightbox-dims">
+          {size.width} × {size.height}
+        </span>
+      )}
+      {control(
+        t("Zoom out"),
+        <FiZoomOut aria-hidden="true" />,
+        () => onChangeZoom(1 / 1.25),
+        !size.width || (zoom !== null && zoom <= ZOOM_MIN),
+      )}
+      {control(
+        t("Actual size"),
+        <FiMaximize aria-hidden="true" />,
+        () => onSetZoom(1),
+        !size.width || zoom === 1,
+      )}
+      {zoom !== null && (
+        <span className="img-lightbox-zoom" role="status">
+          {Math.round(zoom * 100)}%
+        </span>
+      )}
+      {control(
+        t("Zoom in"),
+        <FiZoomIn aria-hidden="true" />,
+        () => onChangeZoom(1.25),
+        !size.width || (zoom !== null && zoom >= ZOOM_MAX),
+      )}
+      {control(
+        t("Fit to window"),
+        <FiMinimize aria-hidden="true" />,
+        () => onSetZoom(null),
+        zoom === null,
+      )}
+    </div>
+  );
+}
+
 export function ImageLightbox({
   blob,
   label,
@@ -59,23 +128,6 @@ export function ImageLightbox({
     const fitted = (image.current?.clientWidth || size.width) / size.width;
     setZoom((current) => zoomStep(current ?? fitted, factor));
   };
-  const control = (
-    name: string,
-    icon: ReactNode,
-    onClick: () => void,
-    disabled = false,
-  ) => (
-    <button
-      type="button"
-      className="img-lightbox-btn"
-      title={name}
-      aria-label={name}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {icon}
-    </button>
-  );
   return (
     <dialog
       ref={dialog}
@@ -97,7 +149,15 @@ export function ImageLightbox({
       <div className="img-lightbox-panel">
         <div className="img-lightbox-toolbar">
           <span className="img-lightbox-name">{label}</span>
-          {control(t("Close"), <FiX aria-hidden="true" />, onClose)}
+          <button
+            type="button"
+            className="img-lightbox-btn"
+            title={t("Close")}
+            aria-label={t("Close")}
+            onClick={onClose}
+          >
+            <FiX aria-hidden="true" />
+          </button>
         </div>
         <div
           className={`img-lightbox-image${zoom === null ? "" : " img-lightbox-image-zoomed"}`}
@@ -124,42 +184,12 @@ export function ImageLightbox({
           )}
           {failed && <p role="alert">{t("Image unavailable.")}</p>}
         </div>
-        <div className="img-lightbox-view-controls">
-          {size.width > 0 && (
-            <span className="img-lightbox-dims">
-              {size.width} × {size.height}
-            </span>
-          )}
-          {control(
-            t("Zoom out"),
-            <FiZoomOut aria-hidden="true" />,
-            () => changeZoom(1 / 1.25),
-            !size.width || (zoom !== null && zoom <= ZOOM_MIN),
-          )}
-          {control(
-            t("Actual size"),
-            <FiMaximize aria-hidden="true" />,
-            () => setZoom(1),
-            !size.width || zoom === 1,
-          )}
-          {zoom !== null && (
-            <span className="img-lightbox-zoom" role="status">
-              {Math.round(zoom * 100)}%
-            </span>
-          )}
-          {control(
-            t("Zoom in"),
-            <FiZoomIn aria-hidden="true" />,
-            () => changeZoom(1.25),
-            !size.width || (zoom !== null && zoom >= ZOOM_MAX),
-          )}
-          {control(
-            t("Fit to window"),
-            <FiMinimize aria-hidden="true" />,
-            () => setZoom(null),
-            zoom === null,
-          )}
-        </div>
+        <ImageZoomControls
+          size={size}
+          zoom={zoom}
+          onChangeZoom={changeZoom}
+          onSetZoom={setZoom}
+        />
       </div>
     </dialog>
   );

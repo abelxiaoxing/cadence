@@ -8,6 +8,7 @@ export interface AppShortcutHandlers {
   onTogglePalette(): void;
   onTogglePanel(side: "left" | "right"): void;
   onNewChat(): void;
+  onFindInChat?(): void;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -27,6 +28,28 @@ function hasOtherModal(): boolean {
       'dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]):not(.cmd-palette)',
     ),
   );
+}
+
+export function isComposingEvent(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  const native = event.nativeEvent ?? event;
+  return Boolean(native.isComposing || native.keyCode === 229);
+}
+
+/** True only for the post-composition Safari Enter keydown (`keyCode === 229`
+ * after `compositionend`) that would otherwise submit a surrounding `<form>`.
+ * Never matches while `isComposing` is true so active IME commit stays intact. */
+export function isPostCompositionEnter(event: {
+  key?: string;
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  const native = event.nativeEvent ?? event;
+  return event.key === "Enter" && !native.isComposing && native.keyCode === 229;
 }
 
 export function isApplePlatform(
@@ -96,7 +119,7 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
       isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || isComposingEvent(event)) return;
       if (hasOtherModal()) return;
       const key = event.key.toLowerCase();
       if (isMod(event) && !event.altKey && !event.shiftKey && key === "k") {
@@ -108,6 +131,17 @@ export function useAppShortcuts(handlers: AppShortcutHandlers): void {
       if (isMod(event) && !event.altKey && key === "b") {
         event.preventDefault();
         ref.current.onTogglePanel(event.shiftKey ? "right" : "left");
+        return;
+      }
+      if (
+        isMod(event) &&
+        event.shiftKey &&
+        !event.altKey &&
+        key === "f" &&
+        ref.current.onFindInChat
+      ) {
+        event.preventDefault();
+        ref.current.onFindInChat();
         return;
       }
       if (

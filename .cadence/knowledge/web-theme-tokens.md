@@ -6,7 +6,7 @@
 
 `rootTokens` reads two-space `:root` declarations from `SHEETS`, including the `--tl-*` palette in `optical-tokens.css`; the design-input border test also checks canonical `cadence.css` because a source sheet can pass without being imported.
 
-Anchors: `test/web/workspace-style-checks.ts#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme-shipped.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom input:not(:focus)`
+Anchors: `test/web/workspace-style-checks.ts#rootTokens`, `web/src/optical-tokens.css#--tl-input`, `test/web/theme-shipped.test.tsx#ships the design input's resting border in the canonical browser stylesheet`, `web/src/components/workspace/design.css#.design-custom textarea:not(:focus)`
 
 ### Built-bundle cases need web/dist, so they live apart from the source-sheet cases
 

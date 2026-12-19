@@ -1,7 +1,7 @@
 /* Adapted from pi-web-ui App.tsx/LeftPanel/RightPanel three-pane composition,
  * responsive drawers and action-dialog families. MIT (c) 2026 xing-shuyin.
  * Cadence uses only its existing portable service client. No browser executor. */
-import { type ReactNode, useCallback, useMemo, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import type {
   ExecutionPreparation,
   ProjectEntry,
@@ -63,6 +63,7 @@ import { SectionBoundary } from "./layout/SectionBoundary";
 export function App({
   api: provided,
   onOpenProject,
+  leaveGuardRef,
   entryObservation,
   projectAccess,
   gatewayStream,
@@ -105,6 +106,11 @@ export function App({
     progress?: PreparationProgress,
   ): Promise<string>;
   onOpenProject?(path: string): Promise<void>;
+  /** Registers App's preview-close guard so Workbench folder/activity switches
+   * ask before discarding unsaved edits. */
+  leaveGuardRef?: {
+    current: ((options?: { closeIfClean?: boolean }) => boolean) | null;
+  };
   homeFolder?: string;
   entryCsrf?: string;
   projectEntries?: { path: string; current: boolean }[];
@@ -173,18 +179,65 @@ export function App({
   const onDraftAppliedRef = useRef(onDraftApplied);
   onDraftAppliedRef.current = onDraftApplied;
 
-  const selectChat = useCallback((selected?: string) => {
-    const n = navRef.current;
-    const r = rostersRef.current;
-    n.selectChat(selected, {
-      workingFolder: r.workingFolder,
-      initialCwd: r.initialCwd,
-      activityEmpty: !!r.activity?.empty,
-    });
-  }, []);
+  const closePreviewForNav = useCallback(
+    (options?: { closeIfClean?: boolean }) => {
+      const p = previewRef.current;
+      if (!p.path) return true;
+      if (
+        p.requestClose({
+          restoreFocus: false,
+          closeIfClean: options?.closeIfClean,
+        })
+      )
+        return true;
+      // Close mobile drawers so the unsaved-changes confirmation bar is visible.
+      navRef.current.closeDrawer();
+      return false;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!leaveGuardRef) return;
+    leaveGuardRef.current = closePreviewForNav;
+    return () => {
+      if (leaveGuardRef.current === closePreviewForNav)
+        leaveGuardRef.current = null;
+    };
+  }, [leaveGuardRef, closePreviewForNav]);
+
+  const selectChat = useCallback(
+    (selected?: string) => {
+      if (!closePreviewForNav()) return false;
+      const n = navRef.current;
+      const r = rostersRef.current;
+      n.selectChat(selected, {
+        workingFolder: r.workingFolder,
+        initialCwd: r.initialCwd,
+        activityEmpty: !!r.activity?.empty,
+      });
+      return true;
+    },
+    [closePreviewForNav],
+  );
   const openFolderPicker = useCallback(() => {
     navRef.current.openFolderPicker(rostersRef.current.workingFolder);
   }, []);
+  const openProjectGuarded = useCallback(
+    async (path: string) => {
+      if (!onOpenProject) return;
+      const switching = path !== rostersRef.current.workingFolder;
+      // Check dirty edits before the async request, without prematurely closing
+      // a clean preview if opening the target project fails.
+      if (switching && !closePreviewForNav({ closeIfClean: false })) {
+        navRef.current.setProjectOpen(null);
+        return;
+      }
+      await onOpenProject(path);
+      if (switching) closePreviewForNav();
+    },
+    [onOpenProject, closePreviewForNav],
+  );
   const onConversationsChanged = useCallback((id: string) => {
     // The lists and the open conversation's head say what is
     // recorded; nothing here is changed ahead of those reads.
@@ -194,35 +247,45 @@ export function App({
   }, []);
   const onSelectWorkflow = useCallback(
     (run: { id: string; goal: string }, conversationId: string | null) => {
+      if (conversationId) {
+        if (!selectChat(conversationId)) return;
+      } else if (!closePreviewForNav()) {
+        return;
+      }
       const n = navRef.current;
-      if (conversationId) selectChat(conversationId);
       n.setAgent({ runId: run.id, stepId: null, label: run.goal });
       n.closeDrawer();
     },
-    [selectChat],
+    [selectChat, closePreviewForNav],
   );
   const onOpenChatAgent = useCallback(
     (next: { runId: string; stepId: string | null; label: string }) => {
       if (connRef.current.readSelected()) {
+        if (!closePreviewForNav()) return;
         const n = navRef.current;
         n.setAgent(next);
         n.closeDrawer();
       }
     },
-    [],
+    [closePreviewForNav],
   );
-  const onSelectTask = useCallback((id: string, title?: string) => {
-    navRef.current.selectTask(id, title);
-  }, []);
+  const onSelectTask = useCallback(
+    (id: string, title?: string) => {
+      if (!closePreviewForNav()) return;
+      navRef.current.selectTask(id, title);
+    },
+    [closePreviewForNav],
+  );
   const onSelectScope = useCallback(
     (
       value: Parameters<typeof nav.selectScope>[0],
       snapshot?: string,
       label?: string,
     ) => {
+      if (!closePreviewForNav()) return;
       navRef.current.selectScope(value, snapshot, label);
     },
-    [],
+    [closePreviewForNav],
   );
   const onCancelRun = useCallback((runId: string) => {
     connRef.current.cancel(runId);
@@ -242,13 +305,21 @@ export function App({
     c.actions.current.depart();
     c.workspace.refresh();
   }, []);
+  const onBackFromAgent = useCallback(() => {
+    if (!closePreviewForNav()) return;
+    navRef.current.backFromAgent();
+  }, [closePreviewForNav]);
+  const onDisconnect = useCallback(() => {
+    if (!closePreviewForNav()) return;
+    navRef.current.disconnect();
+  }, [closePreviewForNav]);
   const onReferenceFile = useCallback(
     (path: string) => {
       const n = navRef.current;
       const r = rostersRef.current;
       // A reference sends the reader back to the composer: the preview
       // closes first, unless its unsaved edits still need a decision.
-      if (!previewRef.current.requestClose()) return;
+      if (!closePreviewForNav()) return;
       if (n.agent) n.setAgent(null);
       if (!n.chatId) selectChat(n.filesConversationId);
       const isAbs = path.startsWith("/") || /^[A-Za-z]:(?:[\\/]|$)/.test(path);
@@ -261,7 +332,7 @@ export function App({
       n.setReference(nextReference);
       n.closeDrawer();
     },
-    [selectChat],
+    [selectChat, closePreviewForNav],
   );
 
   const caps = deriveAppShellCapabilities({
@@ -305,6 +376,7 @@ export function App({
     onTogglePanel: (side) => navRef.current.panels.toggle(side),
     onRefresh: () => rostersRef.current.refreshConnection(),
     onCloseDrawer: () => navRef.current.closeDrawer(),
+    onBeforeOpenChatSearch: closePreviewForNav,
   });
 
   useAppShortcuts({
@@ -318,6 +390,7 @@ export function App({
     onTogglePalette: paletteState.togglePalette,
     onTogglePanel: (side) => navRef.current.panels.toggle(side),
     onNewChat: () => selectChat(),
+    onFindInChat: caps.canSearchChat ? paletteState.openChatSearch : undefined,
   });
 
   const knownProjectEntries =
@@ -392,13 +465,14 @@ export function App({
           />
         }
         mobileTitle={nav.agent?.label ?? rosters.mobileTitle}
-        mobileBack={nav.agent ? nav.backFromAgent : undefined}
+        mobileBack={nav.agent ? onBackFromAgent : undefined}
         mobileStatusDot={rosters.mobileStatusDot}
         onOpenService={onOpenService}
         onPreloadService={onOpenService ? preloadServiceDialog : undefined}
         onOpenPalette={
           !conn.signInRequired ? paletteState.openPalette : undefined
         }
+        onNewChat={!conn.signInRequired ? () => selectChat() : undefined}
         onPreloadPalette={
           !conn.signInRequired ? preloadCommandPalette : undefined
         }
@@ -409,7 +483,7 @@ export function App({
           caps.canExportChat ? paletteState.exportChatMarkdown : undefined
         }
         onRefresh={rosters.refreshConnection}
-        onDisconnect={nav.disconnect}
+        onDisconnect={onDisconnect}
         overlay={
           preview.path ? (
             <SectionBoundary
@@ -444,6 +518,7 @@ export function App({
               detail={nav.detail}
               seed={conn.seed}
               onSelectTab={(nextTab) => {
+                if (!closePreviewForNav()) return;
                 nav.setDetail(undefined);
                 nav.setHit(undefined);
                 nav.setTab(nextTab);
@@ -774,7 +849,7 @@ export function App({
       />
       {nav.projectOpen !== null && conn.workspace.workspace && (
         <ProjectPicker
-          onOpen={onOpenProject}
+          onOpen={onOpenProject ? openProjectGuarded : undefined}
           projects={
             projectEntries ??
             (rosters.projects.value?.kind === "projects"
@@ -796,6 +871,7 @@ export function App({
           seed={conn.searchSeed}
           onClose={() => nav.setSearchOpen(false)}
           onHit={(value) => {
+            if (!closePreviewForNav()) return;
             nav.setHit(value);
             nav.setDetail(value.cursor);
             if (nav.taskId)
@@ -838,7 +914,7 @@ export function App({
             onOpenProject
               ? (path) => {
                   nav.closeDrawer();
-                  void onOpenProject(path);
+                  void openProjectGuarded(path);
                 }
               : undefined
           }

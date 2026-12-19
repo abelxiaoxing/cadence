@@ -265,7 +265,7 @@ export function PlanCard({
   /** Why approval is unavailable for the displayed plan, if known. */
   approvalHint?: string;
   onApprove(): void;
-  onDiscuss?(): void;
+  onDiscuss?(text?: string): void;
 }) {
   const { t } = useT();
   const { plan } = proposal;
@@ -356,6 +356,20 @@ export function PlanCard({
                     ·{" "}
                   </strong>
                   {result}
+                  {onDiscuss && (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        className="ghost plan-outcome-discuss"
+                        onClick={() =>
+                          onDiscuss(t("Regarding O{index}: ", { index: i + 1 }))
+                        }
+                      >
+                        {t("Discuss this")}
+                      </button>
+                    </>
+                  )}
                   {choices?.length ? (
                     <ul>
                       {choices.map((choice, j) => (
@@ -557,8 +571,12 @@ export function PlanCard({
           </>
         )}
         {onDiscuss && (
-          <button type="button" onClick={onDiscuss}>
-            {t("Continue discussion")}
+          <button
+            type="button"
+            title={t("Close plan and keep chatting (Esc)")}
+            onClick={() => onDiscuss()}
+          >
+            {t("Continue discussion")} <kbd>Esc</kbd>
           </button>
         )}
       </footer>

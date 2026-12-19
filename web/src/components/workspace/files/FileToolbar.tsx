@@ -12,6 +12,7 @@ import {
   FiUpload,
   FiX,
 } from "react-icons/fi";
+import { isComposingEvent } from "../../../app/use-app-shortcuts";
 import type { BreadcrumbSegment } from "../../../client/user-files";
 import { useT } from "../../../i18n/locale";
 
@@ -184,6 +185,7 @@ export function FileToolbar({
               placeholder={t("Search files…")}
               onChange={(event) => onSearchQueryChange(event.target.value)}
               onKeyDown={(event) => {
+                if (isComposingEvent(event)) return;
                 if (event.key === "Escape") onCloseSearch();
               }}
             />

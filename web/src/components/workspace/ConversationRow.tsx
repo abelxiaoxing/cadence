@@ -21,6 +21,10 @@ import {
 } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import {
+  isComposingEvent,
+  isPostCompositionEnter,
+} from "../../app/use-app-shortcuts";
+import {
   archiveCommand,
   type ConversationCommand,
   type ConversationOutcome,
@@ -132,6 +136,12 @@ export function useConversationCommands(
       set(row);
       if (refusal)
         notify("error", t(refusal.text, { code: refusal.code }), toastKey(id));
+      else if (!row && action === "archive")
+        notify(
+          "info",
+          t("Archived; restore it from Archived conversations."),
+          toastKey(id),
+        );
       if (reread) onChanged(id);
     });
   };
@@ -200,6 +210,10 @@ export function ConversationRow({
     // Escape ends only this rename: it must not also reach a phone drawer's
     // own Escape, which listens on an ancestor of this field.
     const key = (event: KeyboardEvent) => {
+      if (isComposingEvent(event)) {
+        if (isPostCompositionEnter(event)) event.preventDefault();
+        return;
+      }
       if (event.key !== "Escape") return;
       event.stopPropagation();
       refocus.current = true;
@@ -425,7 +439,12 @@ export function ArchivedList({
   row(chat: ChatSummary): ReactNode;
 }) {
   const { t } = useT();
+  const [filter, setFilter] = useState("");
   const rows = list.entries ?? [];
+  const needle = filter.trim().toLowerCase();
+  const shown = needle
+    ? rows.filter((chat) => chat.title.toLowerCase().includes(needle))
+    : rows;
   return (
     <nav aria-label={t("Archived conversations")} className="task-list">
       <button type="button" className="ghost lp-back" onClick={onBack}>
@@ -437,6 +456,16 @@ export function ArchivedList({
           "Archiving hides a conversation from the history; its session file stays.",
         )}
       </p>
+      {rows.length > 0 && (
+        <input
+          type="search"
+          className="session-rename-input"
+          value={filter}
+          aria-label={t("Filter archived conversations")}
+          placeholder={t("Filter archived…")}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      )}
       {list.error && (
         <p role="alert" className="panel-hint">
           {t(
@@ -450,9 +479,12 @@ export function ArchivedList({
           {t("Reading archived conversations…")}
         </p>
       )}
-      {rows.map(row)}
+      {shown.map(row)}
       {list.entries && !list.error && rows.length === 0 && (
         <p className="panel-hint">{t("No archived conversations.")}</p>
+      )}
+      {list.entries && !list.error && rows.length > 0 && shown.length === 0 && (
+        <p className="panel-hint">{t("No matching archived conversations.")}</p>
       )}
       {/* Older pages join the rows already shown; nothing is replaced. */}
       {list.hasMore && (

@@ -18,7 +18,7 @@ const browserStylesheet = () =>
   );
 
 it("ships the design input's resting border in the canonical browser stylesheet", () => {
-  const selector = ".design-custom input:not(:focus)";
+  const selector = ".design-custom textarea:not(:focus)";
   const css = browserStylesheet();
   const borders: string[] = [];
   parse(css).walkRules((rule) => {

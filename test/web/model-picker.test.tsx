@@ -533,3 +533,62 @@ it("pendingModel avoids loading text flash on switch without unlocking selection
   });
   expect(openLoading).not.toContain('role="option"');
 });
+
+it("ModelPicker popover ignores Escape during IME composition including keyCode 229", () => {
+  const onOpenChange = vi.fn();
+  let onPopoverKey:
+    | ((event: {
+        key: string;
+        nativeEvent: { isComposing?: boolean; keyCode?: number };
+        stopPropagation: () => void;
+      }) => void)
+    | undefined;
+  function Probe() {
+    const root = ModelPicker({
+      client: { chooseModel: vi.fn() },
+      availability: ready,
+      read: read(catalog()),
+      locked: false,
+      open: true,
+      onOpenChange,
+      onChanged: () => {},
+    });
+    const walk = (node: unknown): void => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      const el = node as {
+        props?: {
+          className?: string;
+          onKeyDown?: typeof onPopoverKey;
+          children?: unknown;
+        };
+      };
+      if (el.props?.className === "model-popover" && el.props.onKeyDown) {
+        onPopoverKey = el.props.onKeyDown;
+      }
+      walk(el.props?.children);
+    };
+    walk(root);
+    return root;
+  }
+  renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <Probe />
+    </LocaleProvider>,
+  );
+  if (!onPopoverKey) throw new Error("missing model-popover");
+  onPopoverKey({
+    key: "Escape",
+    nativeEvent: { isComposing: true },
+    stopPropagation: vi.fn(),
+  });
+  onPopoverKey({
+    key: "Escape",
+    nativeEvent: { isComposing: false, keyCode: 229 },
+    stopPropagation: vi.fn(),
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+});

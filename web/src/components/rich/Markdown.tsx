@@ -343,6 +343,17 @@ function PlainCodeBlock({
           </div>
         ))}
       </pre>
+      {expanded && lines.length > 20 && (
+        <div data-field-chrome="" className="code-fold-footer">
+          <button
+            type="button"
+            className="ghost code-caption-btn"
+            onClick={() => setExpanded(false)}
+          >
+            {t("Collapse code")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
