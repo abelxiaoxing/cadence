@@ -50,6 +50,11 @@ function revalidationChangedFields(
     changed.push("Workflow role models");
   if (prior.display?.runtime !== current.display?.runtime)
     changed.push("Runtime policy");
+  if (
+    canonicalJson(prior.continuation ?? null) !==
+    canonicalJson(current.continuation ?? null)
+  )
+    changed.push("Retained continuation");
   return changed;
 }
 
@@ -77,6 +82,7 @@ function ProposalContext({ proposal }: { proposal: WorkflowProposal }) {
               roleModels: proposal.roleModels,
               model: proposal.model,
               delivery: proposal.delivery,
+              continuation: proposal.continuation,
             },
             null,
             2,
@@ -143,6 +149,72 @@ function ApprovalScope({ proposal }: { proposal: WorkflowProposal }) {
                 : "This plan requests local branch delivery but has no bound target.",
           )}
         </li>
+        {proposal.continuation && (
+          <li className="plan-scope-elevated">
+            {t(
+              "Continues from retained worktree of run {id} ({count} preserved files): {files}.",
+              {
+                id: proposal.continuation.runId,
+                count: proposal.continuation.files.length,
+                files: proposal.continuation.files.join(", "),
+              },
+            )}
+            <p>
+              {t(
+                "The source stays unchanged. Original terms and checks apply. Starting commit: {base}.",
+                { base: proposal.continuation.base.slice(0, 12) },
+              )}
+            </p>
+            {!!proposal.continuation.deleted.length && (
+              <p>
+                {t("Deletions: {files}.", {
+                  files: proposal.continuation.deleted.join(", "),
+                })}
+              </p>
+            )}
+            {!!proposal.continuation.frozen.length && (
+              <p>
+                {t(
+                  "Must fail again before restoring implementation. Frozen tests and fixtures: {files}.",
+                  { files: proposal.continuation.frozen.join(", ") },
+                )}
+              </p>
+            )}
+            {!!proposal.continuation.frozen.length &&
+              !proposal.continuation.amendment && (
+                <p>{t("Restore frozen inputs unchanged.")}</p>
+              )}
+            {proposal.continuation.amendment && (
+              <>
+                <strong>
+                  {t(
+                    "Review the exact test changes before approving. A failing test alone does not prove equivalent coverage.",
+                  )}
+                </strong>
+                <p>
+                  {t("Reported defect: {reason}", {
+                    reason: proposal.continuation.amendment.reason,
+                  })}
+                </p>
+                <p>
+                  {t("Reported evidence: {evidence}", {
+                    evidence: proposal.continuation.amendment.evidence,
+                  })}
+                </p>
+                <p>
+                  {t("Why coverage is preserved: {reason}", {
+                    reason: proposal.continuation.amendment.preservation,
+                  })}
+                </p>
+                {proposal.continuation.amendment.changes.map((edit) => (
+                  <pre
+                    key={JSON.stringify([edit.path, edit.oldText])}
+                  >{`${edit.path}\n- ${JSON.stringify(edit.oldText)}\n+ ${JSON.stringify(edit.newText)}`}</pre>
+                ))}
+              </>
+            )}
+          </li>
+        )}
         <li>
           {t(
             "The Engineer may edit repository files for this agreement, including relevant documentation and project knowledge.",
@@ -502,7 +574,12 @@ export function PlanCard({
               )}
               <pre>{readableWorkflowPlan(plan)}</pre>
               {proposal.delivery && (
-                <pre>{readableDelivery(proposal.delivery)}</pre>
+                <pre>
+                  {readableDelivery(
+                    proposal.delivery,
+                    proposal.continuation?.base,
+                  )}
+                </pre>
               )}
             </>
           )}

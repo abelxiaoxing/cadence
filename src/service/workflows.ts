@@ -25,7 +25,12 @@ import {
   contentsIdentityAsync,
   WorkflowRefusal,
 } from "./workflow-git.ts";
+import { recordRetainedDelta } from "./workflow-seed.ts";
 import { WorkflowCarryOver } from "./workflows/carryover.ts";
+import {
+  assertSeedCurrent,
+  restoreContinuation,
+} from "./workflows/continuation.ts";
 import { WorkflowKnowledge } from "./workflows/knowledge.ts";
 import { WorkflowLander } from "./workflows/lander.ts";
 import { WorkflowMerge } from "./workflows/merge.ts";
@@ -258,6 +263,8 @@ export class Workflows {
         this.store.scope(live, p),
         this.store.confirmedLinks(live, integration),
       );
+      if (live.seed)
+        await restoreContinuation(this.store, this.runner, live, p);
     }
     live.knowledge.managed = await this.knowledge.storeDeliverable(
       live,
@@ -375,8 +382,10 @@ export class Workflows {
       p.cwd !== live.execution.cwd
     )
       throw new ContractError("stale");
-    if (live.delivery) assertRepository(live.delivery.view.binding.target);
-    else if (
+    if (live.delivery) {
+      assertRepository(live.delivery.view.binding.target);
+      if (live.seed || p.continuation) assertSeedCurrent(this.store, live, p);
+    } else if (
       (await contentsIdentityAsync(this.store.cwd, workflowWrites(p.plan))) !==
       live.declared
     )
@@ -465,6 +474,34 @@ export class Workflows {
       }
     } finally {
       live.finishing = true;
+      let retentionNotice = "";
+      if (
+        live.environment &&
+        (outcome === "failed" || outcome === "canceled") &&
+        !live.run.mergedCommit &&
+        (this.o.owner.state === "idle" || this.o.owner.state === "stopping")
+      ) {
+        try {
+          if (live.delivery?.view.workspace?.state === "ready")
+            await recordRetainedDelta(this.store, live);
+          else if (live.workingCopyDelta)
+            this.store.recordDelivered(live, await live.workingCopyDelta());
+        } catch (error) {
+          // Only deliberate refusals have public details. Filesystem and parser
+          // errors can contain private paths or file contents.
+          if (live.delivery) {
+            const reason =
+              error instanceof WorkflowRefusal
+                ? error.detail
+                : error instanceof ContractError && error.code === "stale"
+                  ? "The retained worktree or its inputs changed."
+                  : "The retained worktree could not be safely verified.";
+            retentionNotice = "Continuation unavailable. " + reason;
+          } else
+            retentionNotice =
+              "Working-copy changes could not be fully confirmed.";
+        }
+      }
       if (
         live.delivery &&
         live.environment &&
@@ -496,13 +533,13 @@ export class Workflows {
           );
         }
         try {
-          const retained = await live.environment.finish(
+          const remove =
             this.o.owner.state === "idle" &&
-              outcome === "completed" &&
-              !live.abort.signal.aborted,
-          );
+            outcome === "completed" &&
+            !live.abort.signal.aborted;
+          const retained = await live.environment.finish(remove);
           if (retained.length)
-            resources = `Temporary resource paths retained or unconfirmed: ${retained.join(", ")}`;
+            resources = `${remove ? "Temporary resource cleanup unconfirmed" : "Temporary resources retained for diagnosis"}: ${retained.join(", ")}`;
         } catch {
           this.o.owner.quarantine();
           outcome = "unknown";
@@ -536,6 +573,7 @@ export class Workflows {
           ? integration.reason
           : "",
         failure,
+        retentionNotice,
         delivered.length
           ? `${outcome === "completed" ? "Changed files" : "Changed files so far"}: ${delivered.join(", ")}`
           : "",

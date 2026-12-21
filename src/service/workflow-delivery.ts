@@ -160,9 +160,8 @@ export class WorkflowDelivery {
   private readonly children = new Map<string, string>();
   /** Private checkpoint refs pinned by this run (in creation order). */
   private readonly checkpoints: CheckpointEntry[] = [];
-  /** The commit the candidate is sealed on: the target's head when the run
-   * was admitted, then each head it was replayed onto. In memory only;
-   * interrupted deliveries are never resumed after restart. */
+  /** Parent for the live candidate. Mirror the actual worktree parent for
+   * later read-only observation; no interrupted delivery can resume. */
   private base: string;
   /** Every base commit this delivery has validly stood on (initial target head
    * plus each moved/carried/restored base), so branch fallback after a failed
@@ -236,6 +235,7 @@ export class WorkflowDelivery {
     this.token = this.resources.reserveWorkspace(path);
     this.view.workspace = {
       head: binding.target.head,
+      candidateBase: binding.target.head,
       state: "preparing",
       mode: "detached",
     };
@@ -373,6 +373,7 @@ export class WorkflowDelivery {
     if (this.view.workspace?.state !== "ready")
       throw new ContractError("stale");
     this.view.workspace.head = frontier;
+    this.view.workspace.candidateBase = frontier;
     this.base = frontier;
     this.knownBases.add(frontier);
     this.view.candidate = null;
@@ -394,7 +395,10 @@ export class WorkflowDelivery {
       acceptance.candidate !== commit
     )
       throw new ContractError("stale");
-    if (moved) this.view.workspace.head = commit;
+    if (moved) {
+      this.view.workspace.head = commit;
+      this.view.workspace.candidateBase = parent;
+    }
     this.base = parent;
     this.knownBases.add(parent);
     this.view.candidate = commit;
@@ -408,6 +412,7 @@ export class WorkflowDelivery {
     if (this.view.workspace?.state !== "ready")
       throw new ContractError("stale");
     this.view.workspace.head = sealed;
+    this.view.workspace.candidateBase = base;
     this.base = base;
     this.knownBases.add(base);
     this.view.candidate = sealed;

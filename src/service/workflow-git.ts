@@ -776,3 +776,79 @@ export async function assertWorktree(root: string, cwd: string): Promise<void> {
   )
     throw new ContractError("stale");
 }
+
+/** Net committed + working delta against the actual candidate parent. Compare
+ * disk, not a historical list of submitted paths or an intermediate index. */
+function retainedQueries(base: string) {
+  return [
+    INDEX_FLAGS,
+    ["ls-files", "--unmerged", "-z"],
+    [
+      "diff",
+      "--name-status",
+      "-z",
+      "--no-renames",
+      "--no-ext-diff",
+      "--no-textconv",
+      base,
+      "--",
+    ],
+    CHANGED[2],
+  ];
+}
+export function retainedDelta(
+  cwd: string,
+  base: string,
+  links: readonly string[],
+) {
+  return decodeRetainedDelta(
+    retainedQueries(base).map((args) => gitRead(cwd, args)),
+    links,
+  );
+}
+/** A live run still owns this worktree through failure observation. */
+export async function retainedDeltaAsync(
+  cwd: string,
+  base: string,
+  links: readonly string[],
+) {
+  const rows = [];
+  for (const args of retainedQueries(base)) rows.push(await gitText(cwd, args));
+  return decodeRetainedDelta(rows, links);
+}
+function decodeRetainedDelta(
+  [flags, unmerged, diff, others]: string[],
+  links: readonly string[],
+) {
+  assertVisibleIndex(indexHidden(flags));
+  if (unmerged)
+    throw new WorkflowRefusal(
+      "conflict",
+      "continueFrom: unresolved index entries",
+    );
+  const rows = names(diff);
+  const delta = new Map<string, "added" | "changed" | "deleted">();
+  for (let i = 0; i < rows.length; i += 2) {
+    const status = rows[i],
+      path = rows[i + 1];
+    if (!path || !["A", "M", "D"].includes(status))
+      throw new WorkflowRefusal(
+        "forbidden",
+        "continueFrom: unsupported file type or conflict",
+      );
+    delta.set(
+      path,
+      status === "A" ? "added" : status === "D" ? "deleted" : "changed",
+    );
+  }
+  for (const path of names(others)) {
+    if (links.includes(path)) continue;
+    if (delta.has(path))
+      throw new WorkflowRefusal(
+        "conflict",
+        "continueFrom: ambiguous staged deletion",
+      );
+    delta.set(path, "added");
+  }
+  return delta;
+}

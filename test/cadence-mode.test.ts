@@ -914,6 +914,14 @@ it("an unknown outcome blocks new work until it is explicitly observed, and is n
   await h.start();
   await h.call("cadence_research", { goal: "g", questions: ["q"] });
   h.run.status = "unknown";
+  const hint = await h.call("cadence_status", {
+    runId: h.run.id,
+    continuation: true,
+  });
+  expect(JSON.parse(hint.content[0].text)).toMatchObject({
+    candidate: false,
+    status: "unknown",
+  });
   await expect(h.call("cadence_plan", plan())).rejects.toThrow(
     "unknown outcome",
   );

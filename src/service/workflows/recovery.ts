@@ -1,3 +1,4 @@
+import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import {
   deliveryOutcomes,
@@ -74,12 +75,17 @@ export async function runEngineer(
 ): Promise<AssignmentReceipt> {
   const { plan } = p;
   const child = !!live.delivery && cwd !== live.delivery.view.worktreeRoot;
+  const seed = !child ? live.seed : undefined;
+  const seededPaths = seed?.projection.files ?? [];
   const writes = child ? job.task!.writes : undefined;
   const taskId = job.task?.id ?? "engineer";
   const prompt = [
     job.task
       ? `Implement ${job.task.id}: ${job.task.title}\n${job.task.instructions}`
       : "Implement the approved agreement.",
+    seed
+      ? `The owner restored preserved work from ${seed.projection.runId} and fixed the baseline. Keep valid implementation, inspect remaining failures and finish the original agreement.`
+      : "",
     writes
       ? `This is a detached snapshot. Write only these exact files: ${writes.join(", ")} (a directory includes its contents). Include tests. Do not run whole-repository test suites.`
       : "",
@@ -127,7 +133,16 @@ export async function runEngineer(
       .map(([path]) => path)
       .sort();
   };
-  const changed = new Set<string>();
+  // Direct-edit failures need a delta from the pre-existing dirty copy, not
+  // the checkout-wide Git delta used for an isolated integration.
+  if (!live.delivery)
+    live.workingCopyDelta = async () =>
+      (await delta()).filter(
+        (path) =>
+          workflowBoundary(path) &&
+          sanitizeText(path, store.secrets()) === path,
+      );
+  const changed = new Set<string>(seededPaths);
   const attempted = new Set<string>();
   let failure: Error | undefined = job.failure;
   let conflictStart: typeof before | undefined;
@@ -340,7 +355,7 @@ export async function runEngineer(
       failure ? store.ownerContextBrief(live) : "",
       fixed
         ? `No new baseline. Frozen tests: ${fixed.tests.join(", ")}. Report completed after review.`
-        : "First add or extend regression tests; report baseline before changing any product code.",
+        : "First add or extend regression tests; frozen tests cannot be edited later in this run, so probe any unverified external runtime formatting or teardown behavior in TMPDIR first, then report baseline before changing any product code.",
       prompt,
     ]
       .filter(Boolean)

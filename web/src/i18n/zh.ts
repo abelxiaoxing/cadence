@@ -98,6 +98,27 @@ export const zh = {
   "The last answer requests a plan, not implementation.":
     "答完后将根据你的选择获取方案，不会开始实施。",
   "Plan identity": "计划标识",
+  "The source stays unchanged. Original terms and checks apply. Starting commit: {base}.":
+    "不改动原现场，保留原协议及检查。起始提交：{base}。",
+  "Restore frozen inputs unchanged.": "原样恢复冻结输入。",
+  "Must fail again before restoring implementation. Frozen tests and fixtures: {files}.":
+    "恢复实现前必须重新见证红例。冻结测试和夹具：{files}。",
+  "Review the exact test changes before approving. A failing test alone does not prove equivalent coverage.":
+    "批准前请核对以下测试修订。出现红例本身不能证明验收标准未被放宽。",
+  "Reported defect: {reason}": "报告的缺陷：{reason}",
+  "Reported evidence: {evidence}": "报告的证据：{evidence}",
+  "Why coverage is preserved: {reason}": "保留验收标准的说明：{reason}",
+  "Preserved files: {files}, including {frozen} frozen inputs.":
+    "保留了 {files} 个文件，其中 {frozen} 个为冻结输入。",
+  "Prepare a continuation plan for run {id}. Keep all acceptance conditions and show any proposed test fixes. Do not start work.":
+    "请为运行 {id} 准备接力方案。保留全部验收条件，展示拟议的测试修订。不要开始执行。",
+  "Draft a continuation request": "起草接力请求",
+  "Ask Cadence to check whether the preserved work can be continued under a new approval.":
+    "可请 Cadence 核对保留现场，准备需重新批准的接力方案。",
+  "Deletions: {files}.": "将删除：{files}。",
+  "Retained continuation": "保留现场接力",
+  "Continues from retained worktree of run {id} ({count} preserved files): {files}.":
+    "从运行 {id} 保留的工作树继续（共 {count} 个保留文件）：{files}。",
   Recommended: "推荐",
   Acceptance: "验收",
   "Other idea": "其他想法",

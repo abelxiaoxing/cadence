@@ -11,6 +11,7 @@ import { ContractError, parseWireJson } from "../contracts/core.ts";
 import type { ExecutionContext } from "../contracts/models.ts";
 import {
   type AcceptanceRecord,
+  type FrozenTestDefect,
   type WorkflowBuild,
   type WorkflowCheck,
   type WorkflowProposal,
@@ -37,6 +38,7 @@ import { ROUTE_PLAN_BYTES, type RoutePlan } from "../workflow-controller.ts";
 import type { WorkflowDelivery } from "../workflow-delivery.ts";
 import { gitText, WorkflowRefusal } from "../workflow-git.ts";
 import type { WorkflowTranscript } from "../workflow-report.ts";
+import type { ObservedSeed } from "../workflow-seed.ts";
 
 export const runtimeSummary = (runtime: WorkerRuntime) =>
   `${describeWorkerRuntime(runtime)}\n${RUN_ENVIRONMENT_POLICY}`;
@@ -230,6 +232,7 @@ export interface OwnerWorkEntry {
 
 export interface RoutingState {
   acceptance?: RecordedBaseline;
+  suggestion?: FrozenTestDefect;
   planned?: RoutePlan;
   /** Compact settled work summaries from implementation/repair steps (persisted
    * to owner-context.json) for continuable owner context across direct repairs. */
@@ -326,6 +329,9 @@ export interface Live {
   readonly abort: AbortController;
   readonly original: Promise<AcceptedWorkResult>;
   readonly proposal?: WorkflowProposal;
+  /** Bound continuation seed from a retained failed/canceled local-merge run. */
+  readonly seed?: ObservedSeed;
+  workingCopyDelta?: () => Promise<string[]>;
   /** Identity of the declared targets at admission (working copy only). */
   readonly declared?: string;
   readonly delivered: Set<string>;

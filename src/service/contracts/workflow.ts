@@ -123,6 +123,8 @@ export interface WorkflowPlan {
   policy?: WorkflowPolicy;
   /** Scheduling hint, never a route or a write grant. */
   parallel?: boolean;
+  /** Optional retained failed/canceled local-merge run to seed this delivery from. */
+  continueFrom?: string;
   /** Owner-bound argv, not supplied by a model. */
   testFile?: string[];
   /** Approved project batch adapter. Always takes precedence over testFile. */
@@ -213,6 +215,8 @@ export interface DeliveryObservation {
   preparation: "pending" | "ready" | "unknown";
   workspace: {
     head: string;
+    /** The actual parent after replay. Older runs recorded only the initial target. */
+    candidateBase?: string;
     state: "preparing" | "ready" | "removed" | "retained";
     /** Uses detached development checkpoints until final sign-off. */
     mode?: "branch" | "detached";
@@ -252,11 +256,41 @@ export interface DeliveryObservation {
   postChecks?: "not-run" | "passed" | "failed" | "unknown";
   cleanup: { status: "pending" | "removed" | "retained"; reason: string };
 }
+const MAX_REPLACEMENTS = 16;
+export interface FrozenTestDefect {
+  kind: "frozen-test-defect";
+  reason: string;
+  evidence: string;
+  preservation: string;
+  changes: { path: string; oldText: string; newText: string }[];
+}
+/** A proposal request only. The owner expands this into one complete agreement. */
+export interface ContinuationInput {
+  continueFrom: string;
+  amendment?: FrozenTestDefect | "unchanged";
+  checks?: WorkflowCheck[];
+}
+export type ProposalInput = WorkflowPlan | ContinuationInput;
+
+/** Bound into consent; the private manifest and old worktree are not worker inputs. */
+export interface WorkflowContinuation {
+  runId: string;
+  base: string;
+  digest: string;
+  agreement: string;
+  baseline: string;
+  files: string[];
+  deleted: string[];
+  frozen: string[];
+  /** Absence here is a bound decision to restore the original bytes, never a default lookup. */
+  amendment?: FrozenTestDefect;
+}
 export interface WorkflowProposal {
   roleModels?: RoleMap<RoleBinding>;
   /** Immutable prior binding of the same plan; never inherited execution consent. */
   revalidatedFrom?: string;
   delivery?: DeliveryPlacement;
+  continuation?: WorkflowContinuation;
   id: string;
   epoch: string;
   digest: string;
@@ -425,6 +459,13 @@ export interface WorkflowRun {
     caseCount?: number;
   };
   delivery?: DeliveryObservation;
+  retained?: {
+    digest: string;
+    files: number;
+    frozen: number;
+    changes?: { added: number; changed: number; deleted: number };
+    suggestion?: { reason: string; replacements: number };
+  };
   execution?: ExecutionContext;
   diagnostics?: WorkflowDiagnostics;
   id: string;
@@ -453,6 +494,66 @@ export interface WorkflowRun {
   mergedCommit: string | null;
   humanReviewed: false;
 }
+function decodeRetainedSummary(
+  value: unknown,
+): NonNullable<WorkflowRun["retained"]> {
+  const r = closed(value, [
+    "digest",
+    "files",
+    "frozen",
+    ...["changes", "suggestion"].filter((key) =>
+      Object.hasOwn(value ?? {}, key),
+    ),
+  ]);
+  const files = integer(r.files, 1, WORKFLOW_LIMITS.scope);
+  const summary: NonNullable<WorkflowRun["retained"]> = {
+    digest: decodeHash(r.digest),
+    files,
+    frozen: integer(r.frozen, 0, WORKFLOW_LIMITS.scope),
+  };
+  if (r.changes !== undefined) {
+    const changes = closed(r.changes, ["added", "changed", "deleted"]);
+    const added = integer(changes.added, 0, files),
+      changed = integer(changes.changed, 0, files),
+      deleted = integer(changes.deleted, 0, files);
+    if (added + changed + deleted !== files) throw new ContractError("invalid");
+    summary.changes = { added, changed, deleted };
+  }
+  if (r.suggestion !== undefined) {
+    const suggestion = closed(r.suggestion, ["reason", "replacements"]);
+    summary.suggestion = {
+      reason: text(suggestion.reason, 512),
+      replacements: integer(suggestion.replacements, 1, MAX_REPLACEMENTS),
+    };
+  }
+  return summary;
+}
+/** A display hint only. Publication and admission must verify the private
+ * agreement, settlement, ownership, runner and all retained bytes again. */
+export function continuationCandidate(run: WorkflowRun): boolean {
+  const d = run.delivery;
+  return (
+    (run.status === "failed" || run.status === "canceled") &&
+    run.phase === "finished" &&
+    !run.tasks?.length &&
+    !run.roleModels?.planning &&
+    !run.steps.some((s) => s.status === "unknown" || s.status === "running") &&
+    !run.deviations?.length &&
+    run.mergedCommit === null &&
+    !!d &&
+    d.workspace?.state === "retained" &&
+    d.workspace.mode === "detached" &&
+    d.preparation === "ready" &&
+    d.cleanup.status === "retained" &&
+    !d.acceptance &&
+    !d.artifacts?.length &&
+    ["pending", "blocked"].includes(d.integration.status) &&
+    d.integration.after === null &&
+    (d.workspace.candidateBase
+      ? !!run.retained
+      : d.workspace.head === d.binding.target.head)
+  );
+}
 export type WorkflowRequest =
   | {
       action: "research";
@@ -461,7 +562,7 @@ export type WorkflowRequest =
       roots?: string[];
       model: ChoiceVersion;
     }
-  | { action: "propose"; plan: WorkflowPlan; model: ChoiceVersion }
+  | { action: "propose"; plan: ProposalInput; model: ChoiceVersion }
   | { action: "prepare"; proposalId: string; digest: string }
   | { action: "execute"; proposalId: string; digest: string; grant: string }
   | { action: "cancel"; runId: string };
@@ -825,6 +926,136 @@ export function decodeRunnerInputs(value: unknown): string[] {
   return paths;
 }
 
+/** Approval surfaces must display the same logical lines and direction as the wire. */
+export function displayText(path: string, value: string): string {
+  if (
+    [...value].some(
+      (c) => c !== "\n" && c !== "\t" && /[\p{Cc}\p{Bidi_Control}]/u.test(c),
+    )
+  )
+    issue(
+      path,
+      "contains an invisible control character (only newline and tab are accepted)",
+    );
+  return value;
+}
+/** Bound the entire suggestion independently of the 16 KiB report envelope.
+ * The exact strings are data: never trim or coerce either replacement side. */
+export function decodeFrozenTestDefect(value: unknown): FrozenTestDefect {
+  const d = fields("defect", value, [
+    "kind",
+    "reason",
+    "evidence",
+    "preservation",
+    "changes",
+  ]);
+  at("defect", () => canonicalJson(value, 12288));
+  if (d.kind !== "frozen-test-defect")
+    issue("defect.kind", "use frozen-test-defect");
+  const literal = (key: string, raw: unknown, limit: number) =>
+    displayText(key, words(key, raw, limit, true));
+  const changes = entries(
+    "defect.changes",
+    d.changes,
+    MAX_REPLACEMENTS,
+    (item, key) => {
+      const row = fields(key, item, ["path", "oldText", "newText"]);
+      const path = at(`${key}.path`, () => workflowPath(row.path, true));
+      displayText(`${key}.path`, path);
+      if (!workflowBoundary(path))
+        issue(`${key}.path`, "outside the delivery boundary");
+      const oldText = literal(`${key}.oldText`, row.oldText, 4096);
+      const newText = literal(`${key}.newText`, row.newText, 4096);
+      if (oldText === newText) issue(key, "must change the matched text");
+      return { path, oldText, newText };
+    },
+  );
+  if (!changes.length)
+    issue("defect.changes", "provide at least one exact replacement");
+  return {
+    kind: "frozen-test-defect",
+    reason: literal("defect.reason", d.reason, 2048),
+    evidence: literal("defect.evidence", d.evidence, 2048),
+    preservation: literal("defect.preservation", d.preservation, 2048),
+    changes,
+  };
+}
+function decodeContinuationInput(value: unknown): ContinuationInput {
+  const o = fields(
+    "continueFrom",
+    value,
+    ["continueFrom"],
+    ["amendment", "checks"],
+  );
+  return {
+    continueFrom: at("continueFrom", () => decodeId(o.continueFrom)),
+    ...(o.amendment === undefined
+      ? {}
+      : {
+          amendment:
+            o.amendment === "unchanged"
+              ? o.amendment
+              : decodeFrozenTestDefect(o.amendment),
+        }),
+    ...(o.checks === undefined
+      ? {}
+      : {
+          checks: entries(
+            "checks",
+            o.checks,
+            WORKFLOW_LIMITS.checks,
+            (c, key) => decodeWorkflowCheck(c, key, true),
+          ),
+        }),
+  };
+}
+/** Only model inputs treat a null placeholder as omission. */
+function completed(
+  source: object,
+  defaults: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    ...defaults,
+    ...Object.fromEntries(
+      Object.entries(source).filter(([, value]) => value != null),
+    ),
+  };
+}
+function completeRows(input: Record<string, unknown>, fields: string[]) {
+  for (const field of fields) {
+    const rows = input[field];
+    if (Array.isArray(rows))
+      input[field] = rows.map((row) =>
+        row && typeof row === "object" && !Array.isArray(row)
+          ? completed(row)
+          : row,
+      );
+  }
+}
+/** Compact requests inherit every choice from the source. They cannot stand
+ * in for a new design submission, which must bind its own answers. */
+export function workflowProposalInput(
+  value: unknown,
+  handoff: Parameters<typeof workflowPlanInput>[1] = {},
+): ProposalInput {
+  if (
+    value &&
+    typeof value === "object" &&
+    "continueFrom" in value &&
+    value.continueFrom &&
+    (!("goal" in value) || value.goal == null)
+  ) {
+    if (handoff.answers)
+      issue("continueFrom", "cannot replace submitted design choices");
+    const { delivery, ...input } = completed(value);
+    if (delivery !== undefined && delivery !== "local-merge")
+      issue("continueFrom", "requires local-merge delivery");
+    completeRows(input, ["checks"]);
+    return decodeContinuationInput(input);
+  }
+  return workflowPlanInput(value, handoff);
+}
+
 export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
   try {
     canonicalJson(v, WORKFLOW_LIMITS.bytes);
@@ -863,6 +1094,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       "testFiles",
       "runnerInputs",
       "parallel",
+      "continueFrom",
     ],
   );
   const documents = entries("documents", o.documents, 16, (value, path) =>
@@ -1032,6 +1264,19 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     ...(o.parallel === undefined
       ? {}
       : { parallel: at("parallel", () => bool(o.parallel)) }),
+    ...(o.continueFrom === undefined
+      ? {}
+      : {
+          continueFrom: at("continueFrom", () => {
+            try {
+              return decodeId(o.continueFrom);
+            } catch {
+              throw new Error(
+                "must be the UUID of a retained failed or canceled run",
+              );
+            }
+          }),
+        }),
     ...(o.testFile === undefined
       ? {}
       : { testFile: decodeTestFile(o.testFile) }),
@@ -1077,6 +1322,12 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       }
     }),
   };
+  if (result.continueFrom !== undefined) {
+    if (result.delivery !== "local-merge")
+      issue("continueFrom", "requires local-merge delivery");
+    if (result.parallel)
+      issue("continueFrom", "cannot combine with parallel worktrees");
+  }
   // Every worker receives all the agreed text, including per-result limits.
   const agreement = utf8Bytes(agreementText(result));
   if (agreement > WORKFLOW_LIMITS.context)
@@ -1122,18 +1373,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       [`build[${i}].command`, b.command],
     ]),
   ] as [string, string][])
-    if (
-      [...value].some(
-        (c) =>
-          (c.charCodeAt(0) < 32 && c !== "\n" && c !== "\t") ||
-          c.charCodeAt(0) === 127 ||
-          /[‪-‮⁦-⁩]/u.test(c),
-      )
-    )
-      issue(
-        path,
-        "contains an invisible control character (only newline and tab are accepted)",
-      );
+    displayText(path, value);
   return result;
 }
 /** Historical snapshots are display data, not a second plan input. Preserve
@@ -1253,16 +1493,6 @@ export function workflowPlanInput(
 ): WorkflowPlan {
   if (v === null || typeof v !== "object" || Array.isArray(v))
     return issue("plan", "must be an object");
-  const completed = (
-    source: object,
-    defaults: Record<string, unknown>,
-  ): Record<string, unknown> => {
-    const result: Record<string, unknown> = { ...defaults };
-    // A model sends null for a field it means to leave out.
-    for (const [key, value] of Object.entries(source))
-      if (value !== null && value !== undefined) result[key] = value;
-    return result;
-  };
   if (Object.hasOwn(v, "runnerInputs"))
     issue(
       "runnerInputs",
@@ -1288,6 +1518,7 @@ export function workflowPlanInput(
     setup: [],
     baselineChecks: [],
   });
+  if (plan.continueFrom === "") delete plan.continueFrom;
   // Resolve tool references only at publication. Stored plan rows carry the
   // actual choices beside their result; revalidation never looks them up anew.
   const answers = handoff.answers;
@@ -1408,15 +1639,7 @@ export function workflowPlanInput(
     }
     plan.areas = deduped;
   }
-  for (const field of ["checks", "setup", "baselineChecks", "build", "links"]) {
-    const rows = plan[field];
-    if (Array.isArray(rows))
-      plan[field] = rows.map((row) =>
-        row && typeof row === "object" && !Array.isArray(row)
-          ? completed(row, {})
-          : row,
-      );
-  }
+  completeRows(plan, ["checks", "setup", "baselineChecks", "build", "links"]);
   if (
     handoff.projectChecks &&
     (plan.checks === undefined || Array.isArray(plan.checks))
@@ -1689,11 +1912,15 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
   const workspace = nullable(d.workspace, (v) => {
     const w = closed(v, [
       "head",
+      ...(Object.hasOwn(v ?? {}, "candidateBase") ? ["candidateBase"] : []),
       "state",
       ...(Object.hasOwn((v ?? {}) as object, "mode") ? ["mode"] : []),
     ]);
     return {
       head: gitOid(w.head),
+      ...(w.candidateBase === undefined
+        ? {}
+        : { candidateBase: gitOid(w.candidateBase) }),
       state: oneOf(w.state, [
         "preparing",
         "ready",
@@ -1816,12 +2043,15 @@ export function decodeDeliveryObservation(value: unknown): DeliveryObservation {
   };
 }
 /** Historical placement records do not describe what a new approval permits. */
-export function readableDelivery(binding?: DeliveryPlacement): string {
+export function readableDelivery(
+  binding?: DeliveryPlacement,
+  base?: string,
+): string {
   if (!binding) return "";
   const t = binding.target;
   if (binding.policy)
     return `Recorded target: ${t.branch}${t.head ? ` @ ${t.head}` : ""} in ${t.checkoutRoot}. Recorded policy: ${binding.policy}.`;
-  return `Target: ${t.branch}${t.head ? " @ " + t.head : " (its head when the run is admitted is the baseline)"} in ${t.checkoutRoot}. When the branch advances, the delivery is replayed onto its current head. Keep the task branch. The owner prepares isolated worktrees after approval, fixes the acceptance baseline, verifies the actual commit and advances the target in queue order. Each grouped member must pass its own checks at the group tip. Overlapping uncommitted edits are backed up and carried forward. If a verified delivery cannot safely land, the named task branch retains it.`;
+  return `Target: ${t.branch}${base ? " (continuation base " + base + ")" : t.head ? " @ " + t.head : " (its head when the run is admitted is the baseline)"} in ${t.checkoutRoot}. When the branch advances, the delivery is replayed onto its current head. Keep the task branch. The owner prepares isolated worktrees after approval, fixes the acceptance baseline, verifies the actual commit and advances the target in queue order. Each grouped member must pass its own checks at the group tip. Overlapping uncommitted edits are backed up and carried forward. If a verified delivery cannot safely land, the named task branch retains it.`;
 }
 /** Display projection only. A missing seal is not proof of missing edits.
  * In an interrupted run pending facts may simply not have been recorded. */
@@ -1891,6 +2121,66 @@ export function readableDeliveryRun(run: WorkflowRun): string {
       : "";
   return `Task branch: ${d.taskBranch}\nWorktree: ${d.worktreeRoot}\nTarget: ${d.binding.target.branch} @ ${d.binding.target.head}\nPreparation: ${labels.preparation}${checkpointLine}\nCandidate: ${d.candidate ?? labels.missingCandidate}\nAcceptance: ${d.acceptance ? `${d.acceptance.baseline !== undefined ? readableCheckAcceptance(d.acceptance) + " on" : "checks + automatic Agent review of"} ${d.acceptance.candidate}${d.acceptance.group ? ` (verified once, together with other deliveries, as ${d.acceptance.group.tip} in run ${d.acceptance.group.run})` : ""}` : labels.missingCandidate}\nIntegration: ${labels.integration}${d.integration.after ? ` @ ${d.integration.after}` : ""}${d.integration.sync ? ` (${d.integration.sync.worktree ? `fast-forward in ${d.integration.sync.worktree}${d.integration.sync.backup ? `, carrying over uncommitted changes to ${d.integration.sync.fused?.length ?? 0} file(s); as they were: ${d.integration.sync.backup.ref}` : ""}` : "branch reference only; no worktree had it checked out"})` : ""}${d.integration.reason ? ` — ${d.integration.reason}` : ""}${d.postChecks === undefined ? "" : `\nPost-merge checks: ${d.postChecks}`}\nWorktree cleanup: ${labels.cleanup}${d.cleanup.reason ? ` — ${d.cleanup.reason}` : ""}\nPolicy: keep the task branch; no push or deployment.`;
 }
+export function readableContinuation(
+  continuation?: WorkflowContinuation,
+): string {
+  if (!continuation) return "";
+  const { runId, base, files, frozen, amendment } = continuation;
+  return [
+    `Continuation from ${runId} at ${base}. Original terms and checks retained. Read-only source; fresh approval and verification.`,
+    `Preserved files (${files.length}): ${JSON.stringify(files)}`,
+    continuation.deleted.length &&
+      `Deletions: ${JSON.stringify(continuation.deleted)}`,
+    `Frozen tests and fixtures (${frozen.length}): ${JSON.stringify(frozen)}`,
+    frozen.length &&
+      "The owner must witness red again before restoring implementation.",
+    frozen.length && !amendment && "Restore frozen inputs unchanged.",
+    amendment &&
+      `Review these exact replacements (suggestions, not proof of equivalent assertions):\n${JSON.stringify(amendment, null, 2)}`,
+    `Source: ${continuation.digest}; agreement: ${continuation.agreement}; baseline: ${continuation.baseline}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+function decodeContinuation(value: unknown): WorkflowContinuation {
+  const c = closed(value, [
+    "runId",
+    "base",
+    "digest",
+    "agreement",
+    "baseline",
+    "files",
+    "frozen",
+    "deleted",
+    ...(Object.hasOwn(value ?? {}, "amendment") ? ["amendment"] : []),
+  ]);
+  const paths = (v: unknown) =>
+    list(v, WORKFLOW_LIMITS.scope, (path) => workflowPath(path, true));
+  const files = paths(c.files),
+    frozen = paths(c.frozen),
+    deleted = paths(c.deleted);
+  const amendment =
+    c.amendment === undefined ? undefined : decodeFrozenTestDefect(c.amendment);
+  if (
+    !files.length ||
+    new Set(files).size !== files.length ||
+    frozen.some((path) => !files.includes(path) || deleted.includes(path)) ||
+    deleted.some((path) => !files.includes(path)) ||
+    amendment?.changes.some((edit) => !frozen.includes(edit.path))
+  )
+    throw new ContractError("invalid");
+  return {
+    runId: decodeId(c.runId),
+    base: gitOid(c.base),
+    digest: decodeHash(c.digest),
+    agreement: decodeHash(c.agreement),
+    baseline: decodeHash(c.baseline),
+    files,
+    frozen,
+    deleted,
+    ...(amendment ? { amendment } : {}),
+  };
+}
 export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
   const hasDisplay = Object.hasOwn(v ?? {}, "display");
   const o = closed(v, [
@@ -1903,10 +2193,18 @@ export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
     "cwd",
     ...(Object.hasOwn(v ?? {}, "checkoutRoot") ? ["checkoutRoot"] : []),
     ...(Object.hasOwn(v ?? {}, "delivery") ? ["delivery"] : []),
+    ...(Object.hasOwn(v ?? {}, "continuation") ? ["continuation"] : []),
     ...(Object.hasOwn(v ?? {}, "revalidatedFrom") ? ["revalidatedFrom"] : []),
     ...(Object.hasOwn(v ?? {}, "roleModels") ? ["roleModels"] : []),
     ...(hasDisplay ? ["display"] : []),
   ]);
+  const plan = readStoredPlan(o.plan);
+  const continuation =
+    o.continuation === undefined
+      ? undefined
+      : decodeContinuation(o.continuation);
+  if (continuation?.runId !== plan.continueFrom)
+    throw new ContractError("invalid");
   return {
     ...(o.roleModels === undefined
       ? {}
@@ -1917,12 +2215,13 @@ export function decodeWorkflowProposal(v: unknown): WorkflowProposal {
     ...(o.delivery === undefined
       ? {}
       : { delivery: decodeDeliveryPlacement(o.delivery) }),
+    ...(continuation ? { continuation } : {}),
     id: decodeId(o.id),
     epoch: decodeId(o.epoch),
     digest: decodeHash(o.digest),
     observation: decodeHash(o.observation),
     model: decodeChoiceVersion(o.model),
-    plan: readStoredPlan(o.plan),
+    plan,
     cwd: text(o.cwd, 4096, true),
     ...(o.checkoutRoot === undefined
       ? {}
@@ -1984,7 +2283,11 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
     const o = closed(v, ["action", "plan", "model"]);
     return {
       action,
-      plan: decodeWorkflowPlan(o.plan),
+      plan:
+        Object.hasOwn(o.plan ?? {}, "continueFrom") &&
+        !Object.hasOwn(o.plan ?? {}, "goal")
+          ? decodeContinuationInput(o.plan)
+          : decodeWorkflowPlan(o.plan),
       model: decodeChoiceVersion(o.model),
     };
   }
@@ -2025,6 +2328,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     ...(Object.hasOwn(v ?? {}, "modelChanges") ? ["modelChanges"] : []),
     ...(Object.hasOwn(v ?? {}, "revision") ? ["revision"] : []),
     ...(Object.hasOwn(v ?? {}, "scope") ? ["scope"] : []),
+    ...(Object.hasOwn(v ?? {}, "retained") ? ["retained"] : []),
     ...(Object.hasOwn(v ?? {}, "deviations") ? ["deviations"] : []),
     ...(Object.hasOwn(v ?? {}, "tasks") ? ["tasks"] : []),
     ...(Object.hasOwn(v ?? {}, "verification") ? ["verification"] : []),
@@ -2109,6 +2413,9 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
       ? {}
       : { stepsBefore: integer(o.stepsBefore, 0) }),
     ...(o.revision === undefined ? {} : { revision: integer(o.revision, 0) }),
+    ...(o.retained === undefined
+      ? {}
+      : { retained: decodeRetainedSummary(o.retained) }),
     ...(o.scope === undefined
       ? {}
       : {
@@ -2315,7 +2622,8 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
     p.areas?.length && `## Focus areas (advisory)\n${p.areas.join("\n")}`,
     p.investigations?.length &&
       `## Prior investigations\n${p.investigations.join("\n")}`,
-    `## Execution route\n${local ? "Work in the isolated candidate. A parallel request or an explicit planning model enables a readonly dependency plan after approval." : "One Engineer works directly in the approved working copy."}`,
+    p.continueFrom && `## Continued from retained run\n${p.continueFrom}`,
+    `## Execution route\n${p.continueFrom ? "One Engineer in the isolated candidate after owner restoration." : local ? "Work in the isolated candidate. A parallel request or an explicit planning model enables a readonly dependency plan after approval." : "One Engineer works directly in the approved working copy."}`,
     `## Setup (explicitly authorized commands)\nExecution order: ${local ? "candidate once, then worktree in the candidate and every detached child" : "target, candidate, then worktree in the authorized working copy"}; listed order within each stage. Each command is a separate process; exports do not persist.\n${p.setup.map((c) => `[${c.placement}] ${readableCheck(c)}`).join("\n") || "No setup commands."}`,
     p.links?.length &&
       `## Managed dependency links (private dependency copies in each selected worktree, owner-created, identity-verified unlink on cleanup)\n${p.links.map(readableLink).join("\n")}`,

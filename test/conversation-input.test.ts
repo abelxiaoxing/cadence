@@ -1313,7 +1313,7 @@ function coordinatorFixture() {
   const command = vi
     .spyOn(workflows, "command")
     .mockImplementation((commandId, epoch, r) => {
-      if (r.action === "propose")
+      if (r.action === "propose" && "goal" in r.plan)
         return {
           kind: "workflow",
           commandId,

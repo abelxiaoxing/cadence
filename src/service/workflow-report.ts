@@ -1,6 +1,6 @@
 import { diagnosticText } from "../verification-diagnostics.ts";
 import type { CaptureFrame } from "../worker-public.ts";
-import { sanitizeText } from "../worker-redaction.ts";
+import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
 import {
   canonicalJson,
   closed,
@@ -9,6 +9,10 @@ import {
   text,
 } from "./contracts/core.ts";
 import type { ChatTurn } from "./contracts/workbench.ts";
+import {
+  decodeFrozenTestDefect,
+  type FrozenTestDefect,
+} from "./contracts/workflow.ts";
 import { TurnCapture } from "./turn-capture.ts";
 
 export const TRANSCRIPT_PAGE_BYTES = 192 * 1024;
@@ -24,6 +28,7 @@ export function implementationReport(
   status: "completed" | "blocked" | "baseline";
   summary: string;
   tests?: string[];
+  defect?: FrozenTestDefect;
 } | null {
   try {
     return decodeAssignmentReport(parseWireJson(reply, 16384), secrets);
@@ -43,11 +48,12 @@ export function decodeAssignmentReport(
     fields = closed(raw, [
       "status",
       "summary",
+      ...(Object.hasOwn(raw ?? {}, "defect") ? ["defect"] : []),
       ...(Object.hasOwn(raw ?? {}, "tests") ? ["tests"] : []),
     ]);
   } catch {
     throw new Error(
-      "Invalid assignment report: provide status, summary and optional tests only",
+      "Invalid assignment report: provide status, summary and optional tests or defect",
     );
   }
   const { status } = fields;
@@ -62,6 +68,14 @@ export function decodeAssignmentReport(
     );
   } catch {
     throw new Error("summary: provide non-empty text of at most 8192 bytes");
+  }
+  if (fields.defect !== undefined) {
+    if (status !== "blocked" || fields.tests !== undefined)
+      throw new Error("defect: only for blocked, without tests");
+    const defect = decodeFrozenTestDefect(fields.defect);
+    if (sanitizeData(defect, secrets) !== canonicalJson(defect))
+      throw new Error("defect: cannot include protected text");
+    return { status, summary, defect } as const;
   }
   let tests: string[] = [];
   if (fields.tests !== undefined) {

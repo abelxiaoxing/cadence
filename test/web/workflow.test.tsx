@@ -58,6 +58,7 @@ import {
   WorkflowRunState,
   WorkflowStepSummary,
 } from "../../web/src/components/workspace/WorkflowPanel";
+import { WorkflowOutcome } from "../../web/src/components/workspace/workflow/WorkflowLine";
 import { LocaleProvider } from "../../web/src/i18n/locale";
 import {
   assignmentCounts,
@@ -2363,4 +2364,37 @@ it("approve() keeps the newer branch's locks when the generation advances before
   } finally {
     await m.unmount();
   }
+});
+
+it("offers only a draft for retained work, never for uncertain or applied work", () => {
+  const delivery = observed();
+  delivery.preparation = "ready";
+  delivery.workspace = {
+    head: delivery.binding.target.head,
+    state: "retained",
+    mode: "detached",
+  };
+  delivery.cleanup = { status: "retained", reason: "" };
+  const failed = run({
+    delivery,
+    steps: [],
+    status: "failed",
+    phase: "finished",
+    retained: { digest: "d".repeat(64), files: 7, frozen: 2 },
+  });
+  const discuss = vi.fn();
+  const draw = () =>
+    renderToStaticMarkup(
+      <LocaleProvider initial="zh">
+        <WorkflowOutcome run={failed} onDiscuss={discuss} />
+      </LocaleProvider>,
+    );
+  expect(draw()).toContain("起草接力请求");
+  expect(draw()).toContain("保留了 7 个文件");
+  expect(discuss).not.toHaveBeenCalled();
+  failed.status = "unknown";
+  expect(draw()).not.toContain("起草接力请求");
+  failed.status = "canceled";
+  delivery.integration.status = "applied";
+  expect(draw()).not.toContain("起草接力请求");
 });

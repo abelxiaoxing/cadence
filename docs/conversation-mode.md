@@ -291,6 +291,44 @@ The service checks existing managed project knowledge for blocking issues; no se
 After the original worker closes, Cadence checks that the result is still the candidate that passed.
 Replaying on a changed branch or combining deliveries requires fresh checks on the new tip.
 
+#### Continue a retained local delivery
+
+If an Engineer finds a defect in a frozen test, it can report the problem, evidence and exact proposed corrections instead of changing the test or distorting the product to satisfy it.
+The original run stops and keeps its outcome, worktree and diagnostic files.
+It is never unlocked or restarted.
+
+Ask Cadence in the original project folder to **prepare a continuation plan**.
+In the browser, **Draft a continuation request** only fills the composer; review it and press Send.
+You can ask for a summary of the retained changes and any proposed test correction before requesting a plan.
+By default the plan includes the saved suggestion, if any.
+To decline it, ask to **keep the original frozen tests unchanged**, or request different exact replacements.
+The new agreement identifies its source, starting commit, files (including deletions), frozen inputs and whether they will be restored unchanged or with specific replacements.
+Read the changes before approving: a failing command does not prove that the assertions still cover the same requirements.
+For an older failure without a proposed fix, provide the exact old and new text and the reason if the retained evidence does not establish them.
+A suggestion that cannot be applied exactly is not saved as a default.
+The blocker and the retained work are still recorded.
+No approval permits arbitrary edits to frozen tests.
+The owner keeps the original choices, outcomes, setup and checks.
+Additional checks can be included, not substitutions or waivers.
+A new check cannot use a runner file or package script modified by the retained work.
+If a check uses package scripts, any `package.json` it reads must contain a JSON object.
+
+Start only the new agreement.
+In one fresh isolated worktree the owner runs setup, restores the tests and fixtures with only the approved corrections, and for behavior requires a new failing baseline **without** the preserved implementation.
+Only then does it restore the remaining work, start the Engineer with the inputs protected, run normal verification and attempt delivery to the current branch tip.
+If preparation fails, the original worktree remains intact.
+A later eligible failure can itself be continued with fresh approval.
+
+This requires a settled failed or canceled single-Engineer local delivery with an unmerged retained integration, valid ownership evidence and an intact acceptance baseline.
+It is unavailable for working-copy edits, parallel assignments, an explicit planning model, unknown outcomes, changed protected inputs, or an unprovable base.
+A retained worktree may still be available for diagnosis even when its changes are too large to restore or replace a file with a directory or vice versa.
+For behavior work, a changed test or fixture outside the frozen set prevents continuation: the owner cannot treat it as part of the witnessed baseline or restore it later as product code.
+For command and preservation work, tests and fixtures can be restored with other files unless they are protected runner inputs.
+For older runs without a recorded replay parent, the actual and recorded HEAD must still be the original target commit.
+The owner never guesses a base or reuses an earlier approval.
+
+#### Test command configuration
+
 For example, a Python project can set `"testFile": ["python3", "-m", "pytest", "{file}"]` in `.cadence/config.json`.
 Use a fixed executable and separate arguments, not a shell string.
 `{file}` and `{dir}` are relative to the project execution directory; `{stem}` is the filename without its last extension.

@@ -138,6 +138,11 @@ export function changeRole(
   )
     throw new ContractError("stale");
   store.assertRunning(live);
+  if (live.seed && role === "planning" && choice)
+    throw new WorkflowRefusal(
+      "conflict",
+      "A continuation uses one Engineer without route planning.",
+    );
   if (live.landing.modelLocked)
     throw new WorkflowRefusal(
       "conflict",

@@ -70,7 +70,11 @@ const caller = {
 };
 function fixture(
   joinResearch: (run: WorkflowRun) => Promise<void> = async () => {},
-  project: { cwd?: string; secrets?: () => readonly string[] } = {},
+  project: {
+    cwd?: string;
+    secrets?: () => readonly string[];
+    continuation?: WorkflowProposal["continuation"];
+  } = {},
 ) {
   const namespace = mkdtempSync(join(tmpdir(), "cadence-control-"));
   const directory = join(namespace, "service-v1");
@@ -270,6 +274,8 @@ function fixture(
     },
     command(commandId, _epoch, r, options = {}): WorkbenchResult {
       if (r.action === "propose") {
+        if (!("goal" in r.plan) && !project.continuation)
+          throw Error("Expected a full plan");
         if (refuseProposal) throw new ContractError(refuseProposal);
         const proposal: WorkflowProposal = {
           id: commandId,
@@ -277,7 +283,13 @@ function fixture(
           digest: hash(JSON.stringify(r.plan)),
           observation: hash("observation"),
           model,
-          plan: r.plan,
+          plan:
+            "goal" in r.plan
+              ? r.plan
+              : { ...plan(), continueFrom: r.plan.continueFrom },
+          ...(project.continuation
+            ? { continuation: project.continuation }
+            : {}),
           cwd: "/project",
         };
         proposals.set(commandId, proposal);
@@ -838,6 +850,83 @@ it("a plan may leave out what is empty, and an investigation takes what a model 
     expect(refused.notice).toMatch(said);
     expect(refused.notice).toContain("No investigation was started");
   }
+  await f.settle(turn);
+});
+
+it("scopes continuation diagnostics to the conversation and summarizes bound changes without publishing raw edits in the receipt", async () => {
+  const path = "tests/spawn.js";
+  const continuation: NonNullable<WorkflowProposal["continuation"]> = {
+    runId: randomUUID(),
+    base: "a".repeat(40),
+    digest: hash("seed"),
+    agreement: hash("terms"),
+    baseline: hash("baseline"),
+    files: [path, "product.js", "removed"],
+    deleted: ["removed"],
+    frozen: [path],
+    amendment: {
+      kind: "frozen-test-defect" as const,
+      reason: "format",
+      evidence: "trace",
+      preservation: "same values",
+      changes: [{ path, oldText: "before-literal", newText: "after-literal" }],
+    },
+  };
+  const f = fixture(
+    async (run) => {
+      run.status = "completed";
+    },
+    { continuation },
+  );
+  const turn = f.send(randomUUID(), "enter", "/cadence");
+  const { id } = await f.tool(turn, "cadence_research", question);
+  const run = f.runs.get(String(id))!;
+  continuation.runId = run.id;
+  run.status = "failed";
+  run.phase = "finished";
+  run.delivery = {
+    workspace: {
+      state: "retained",
+      mode: "detached",
+      candidateBase: continuation.base,
+    },
+    preparation: "ready",
+    cleanup: { status: "retained" },
+    integration: { status: "pending", after: null },
+  } as WorkflowRun["delivery"];
+  run.retained = {
+    digest: hash("delta"),
+    files: 3,
+    frozen: 1,
+    changes: { added: 1, changed: 1, deleted: 1 },
+    suggestion: { reason: "format", replacements: 1 },
+  };
+  const request = { runId: run.id, continuation: true };
+  expect(await f.tool(turn, "cadence_status", request)).toMatchObject({
+    candidate: true,
+    preservedFiles: 3,
+    frozenFiles: 1,
+    changes: run.retained.changes,
+    suggestion: run.retained.suggestion,
+  });
+  const other = f.send(randomUUID(), "enter", "/cadence");
+  expect(await f.tool(other, "cadence_status", request)).toMatchObject({
+    refused: "invalid",
+  });
+  const receipt = await f.tool(turn, "cadence_plan", { continueFrom: run.id });
+  expect(receipt.continuation).toMatchObject({
+    runId: run.id,
+    preservedFiles: 3,
+    frozenFiles: 1,
+    deletedFiles: 1,
+    replacements: 1,
+  });
+  expect(JSON.stringify(receipt)).not.toContain("before-literal");
+  expect(
+    (await f.tool(turn, "cadence_status", { proposal: true })).text,
+  ).toContain("before-literal");
+  expect(f.runs.size).toBe(1);
+  await f.settle(other);
   await f.settle(turn);
 });
 

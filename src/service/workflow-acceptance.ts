@@ -1,10 +1,13 @@
 /** Language-neutral acceptance: files and process observations, never model verdicts. */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { canonicalJson } from "./contracts/core.ts";
 import {
   deliveryOutcomes,
+  displayText,
+  type FrozenTestDefect,
   type WorkflowPlan,
+  type WorkflowProposal,
   workflowBoundary,
   workflowCovers,
 } from "./contracts/workflow.ts";
@@ -86,12 +89,30 @@ export const focusedOrSkipped = (line: string) =>
     line,
   );
 
+function manifestScripts(
+  raw: string | undefined,
+  manifest: string,
+): Record<string, unknown> {
+  if (raw === undefined) return {};
+  try {
+    const pkg = JSON.parse(raw);
+    if (pkg !== null && typeof pkg === "object" && !Array.isArray(pkg))
+      return pkg.scripts ?? {};
+  } catch (error) {
+    // Parser diagnostics may quote private manifest contents.
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  throw new AcceptanceInputError("Invalid manifest: " + manifest);
+}
+
 export function runnerInputs(
   cwd: string,
   project: string,
   plan: WorkflowPlan,
   confirmed: readonly string[] = [],
+  readPackage?: () => string | undefined,
 ) {
+  project = project.split(sep).join("/");
   const paths = new Set([
     ".cadence/config.json",
     ".cadence/derived.json",
@@ -110,6 +131,16 @@ export function runnerInputs(
   // entries. Treat missing config becoming present as a change as well.
   const scripts: Record<string, string> = {};
   const manifest = posix.join(project, "package.json");
+  const loadPackage =
+    readPackage ??
+    (() => {
+      const file = join(cwd, manifest);
+      if (!existsSync(file)) return;
+      if (realpathSync(file) !== file)
+        throw new AcceptanceInputError("Invalid manifest: " + manifest);
+      return readFileSync(file, "utf8");
+    });
+  let packageScripts: Record<string, unknown> | undefined;
   const enqueue = (name: string) => {
     const path = posix.join(project, name);
     if (workflowBoundary(path)) paths.add(path);
@@ -155,13 +186,10 @@ export function runnerInputs(
       const run = part
         .trim()
         .match(/^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?([\w:.@-]+)(?:\s|$)/u);
-      if (!run || !existsSync(join(cwd, manifest))) continue;
-      const file = join(cwd, manifest);
-      if (realpathSync(file) !== file)
-        throw new AcceptanceInputError("Invalid manifest: " + manifest);
-      const pkg = JSON.parse(readFileSync(file, "utf8"));
+      if (!run) continue;
+      packageScripts ??= manifestScripts(loadPackage(), manifest);
       for (const key of [run[1], "pre" + run[1], "post" + run[1]]) {
-        const script = pkg.scripts?.[key];
+        const script = packageScripts[key];
         if (typeof script === "string") {
           scripts[key] = hash(script);
           queue.push(script);
@@ -205,4 +233,74 @@ export function recordBaseline(
 ): RecordedBaseline {
   const digest = hash(canonicalJson({ agreement, runner, tests, frozenFiles }));
   return { digest, runner, tests, frozenFiles, redExcerpt };
+}
+
+export function proposalDigest(
+  plan: WorkflowPlan,
+  delivery: WorkflowProposal["delivery"],
+  roles: WorkflowProposal["roleModels"],
+  continuation?: WorkflowProposal["continuation"],
+) {
+  // Bind what actually runs before editing. Older grants implicitly ran all
+  // gates for preserve and must not silently acquire the new semantics.
+  return hash(
+    canonicalJson({
+      plan,
+      beforeEditing: plan.baselineChecks,
+      ...(delivery ? { delivery } : {}),
+      ...(roles ? { roleModels: roles } : {}),
+      ...(continuation ? { continuation } : {}),
+    }),
+  );
+}
+/** Match all replacements against the same bytes. The wire uses LF (CR is
+ * a terminal control); translate only for an unambiguously CRLF source. */
+export function amendedTest(
+  bytes: Buffer,
+  changes: FrozenTestDefect["changes"],
+): Buffer {
+  const original = bytes.toString("utf8");
+  if (!Buffer.from(original).equals(bytes) || original.includes("\0"))
+    throw new AcceptanceInputError("Expected UTF-8 test text");
+  const crlf = original.includes("\r\n");
+  if (
+    original.replaceAll("\r\n", "").includes("\r") ||
+    (crlf && original.replaceAll("\r\n", "").includes("\n"))
+  )
+    throw new AcceptanceInputError("Ambiguous test line endings");
+  const local = (s: string) => (crlf ? s.replaceAll("\n", "\r\n") : s);
+  const edits = changes
+    .map(({ oldText, newText }) => {
+      displayText("oldText", oldText);
+      displayText("newText", newText);
+      const old = local(oldText),
+        start = original.indexOf(old);
+      if (start < 0 || start !== original.lastIndexOf(old))
+        throw new AcceptanceInputError("oldText must match exactly once");
+      return { start, end: start + old.length, value: local(newText) };
+    })
+    .sort((a, b) => a.start - b.start);
+  let cursor = 0,
+    result = "";
+  for (const edit of edits) {
+    if (edit.start < cursor)
+      throw new AcceptanceInputError("Overlapping replacements");
+    result += original.slice(cursor, edit.start) + edit.value;
+    cursor = edit.end;
+  }
+  result += original.slice(cursor);
+  if (
+    !result.trim() ||
+    result === original ||
+    result.startsWith("\uFEFF") !== original.startsWith("\uFEFF")
+  )
+    throw new AcceptanceInputError("Invalid amended test");
+  const previous = new Set(original.split("\n"));
+  if (
+    result
+      .split("\n")
+      .some((line) => !previous.has(line) && focusedOrSkipped(line))
+  )
+    throw new AcceptanceInputError("Focus/skip markers are not allowed");
+  return Buffer.from(result);
 }

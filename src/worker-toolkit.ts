@@ -33,7 +33,7 @@ import { decodeRoutePlan } from "./service/workflow-controller.ts";
 import { decodeAssignmentReport } from "./service/workflow-report.ts";
 import type { CaptureQueue } from "./worker-capture.ts";
 import type { WorkerRuntime } from "./worker-model.ts";
-import type { Purpose } from "./worker-public.ts";
+import { canonicalJson, type Purpose } from "./worker-public.ts";
 import { sanitizeData } from "./worker-redaction.ts";
 import { captureShell } from "./worker-tools.ts";
 import {
@@ -174,24 +174,26 @@ export function createWorkerToolkit(
       name: "cadence_report",
       label: "Report to the owner",
       description:
-        "Call alone. baseline lists changed test files before product edits. completed requests verification; follow any returned failures. blocked names an external obstacle.",
+        'Call alone. baseline lists changed test files before product edits. completed requests verification; follow any returned failures. blocked names an obstacle; for a frozen test bug include defect={kind:"frozen-test-defect",reason,evidence,preservation,changes:[{path,oldText,newText}]}.',
       parameters: REPORT_PARAMETERS,
       prepareArguments: prepareReportArguments,
       async execute(_id, input, signal) {
-        const raw = sanitizeData(
-          prepareReportArguments(input),
-          options.secrets ?? [],
-        );
-        if (Buffer.byteLength(raw) > 16384)
+        const args = prepareReportArguments(input);
+        // Bound the whole envelope, including redaction expansion. Decode the
+        // originals so only the summary may change, never exact inputs.
+        if (
+          Buffer.byteLength(canonicalJson(args)) > 16384 ||
+          Buffer.byteLength(sanitizeData(args, options.secrets ?? [])) > 16384
+        )
           throw new Error("Assignment report exceeds bound");
-        const report = decodeAssignmentReport(JSON.parse(raw));
+        const report = decodeAssignmentReport(args, options.secrets);
         if (report.status === "baseline" && !turn)
           throw new Error(
             "status: baseline requires an active Engineer checkpoint",
           );
         if (settled) throw new Error("Report already submitted");
         const next = turn
-          ? await options.checkRoute!(JSON.stringify(report), signal)
+          ? await options.checkRoute!(canonicalJson(report, 16384), signal)
           : undefined;
         if (next) turn = next;
         else settled = !!turn;
@@ -341,16 +343,25 @@ export const REPORT_PARAMETERS = Type.Object(
     tests: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
         maxItems: 32,
-        description:
-          "Changed test paths for baseline only. Omit for completed or blocked.",
+        description: "Baseline paths only.",
       }),
     ),
     summary: Type.String({ minLength: 1, maxLength: 8192 }),
+    defect: Type.Optional(Type.Object({}, { additionalProperties: true })),
   },
   { additionalProperties: false },
 );
 
-export function prepareReportArguments(input: unknown) {
+export function prepareReportArguments(input: unknown): unknown {
+  if (
+    input &&
+    typeof input === "object" &&
+    "defect" in input &&
+    input.defect == null
+  ) {
+    const { defect, ...rest } = input;
+    return prepareReportArguments(rest);
+  }
   if (
     input &&
     typeof input === "object" &&

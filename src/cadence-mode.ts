@@ -38,6 +38,7 @@ import {
 } from "./conversation-identity.ts";
 import {
   buildCoordinatorContext,
+  continuationStatus,
   readableProposal,
 } from "./coordinator-context.ts";
 import {
@@ -83,6 +84,8 @@ import type { ChatTurn } from "./service/contracts/workbench.ts";
 import {
   hasReviewHistory,
   isArchivedPlan,
+  type ProposalInput,
+  readableContinuation,
   readableDelivery,
   readableDeliveryRun,
   readableOutcomes,
@@ -95,7 +98,7 @@ import {
   type WorkflowResponse,
   type WorkflowRun,
   workflowDiagnostics,
-  workflowPlanInput,
+  workflowProposalInput,
 } from "./service/contracts/workflow.ts";
 import { ServiceCoordination } from "./service/coordination.ts";
 import { hash, PrivateFiles } from "./service/private-files.ts";
@@ -1503,7 +1506,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   const publishPlan = async (
     ctx: ExtensionContext,
     claim: Mutation,
-    plan: WorkflowProposal["plan"],
+    plan: ProposalInput,
     design: DesignDraft | undefined,
     confirmed: DesignDraft | undefined,
     requiresFile: boolean,
@@ -1886,7 +1889,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         origin?.confirmed === state.design ? origin?.confirmed : undefined;
       const design = state.design;
       const plan = coordinatorInput("cadence_plan", input, () =>
-        workflowPlanInput(input, {
+        workflowProposalInput(input, {
           projectChecks: (extra) =>
             projectChecks(resolveWorkspace(ctx.cwd).root, extra),
           answers: design?.submitted ? submittedChoices(design) : undefined,
@@ -1905,8 +1908,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           signal,
         );
         const shown = readableProposal(response.proposal);
+        const requested = "goal" in plan ? plan : response.proposal.plan;
         const baseline = {
-          ...plan,
+          ...requested,
           ...(response.proposal.plan.runnerInputs
             ? { runnerInputs: response.proposal.plan.runnerInputs }
             : {}),
@@ -1916,11 +1920,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ...(response.proposal.plan.testFile
             ? { testFile: response.proposal.plan.testFile }
             : {}),
-          ...(plan.links === undefined &&
+          ...(requested.links === undefined &&
           response.proposal.plan.links !== undefined
             ? { links: response.proposal.plan.links }
             : {}),
-          ...(plan.build === undefined &&
+          ...(requested.build === undefined &&
           response.proposal.plan.build !== undefined
             ? { build: response.proposal.plan.build }
             : {}),
@@ -1929,6 +1933,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           canonicalJson(response.proposal.plan) !== canonicalJson(baseline);
         const linksLine = response.proposal.plan.links?.length
           ? `Managed links: ${response.proposal.plan.links.map((l) => l.path).join(", ")}\n`
+          : "";
+        const continuationLine = response.proposal.continuation
+          ? `${readableContinuation(response.proposal.continuation)}\n`
           : "";
         // The plan is displayed by this tool's own result: a message sent now
         // would land between this tool call and its result.
@@ -1941,7 +1948,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ],
           details: {
             plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery)}\n${response.proposal.plan.policy?.installs ? "Dependency installation: allowed.\n" : ""}${linksLine}${response.proposal.plan.runnerInputs?.length ? `Fixed runner inputs: ${JSON.stringify(response.proposal.plan.runnerInputs)}\n` : ""}${response.proposal.plan.baselineChecks.length ? `Before editing: ${response.proposal.plan.baselineChecks.map((c) => c.name).join(", ")}\n` : ""}${response.proposal.plan.testFiles || response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFiles ?? response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
+            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery, response.proposal.continuation?.base)}\n${continuationLine}${response.proposal.plan.policy?.installs ? "Dependency installation: allowed.\n" : ""}${linksLine}${response.proposal.plan.runnerInputs?.length ? `Fixed runner inputs: ${JSON.stringify(response.proposal.plan.runnerInputs)}\n` : ""}${response.proposal.plan.baselineChecks.length ? `Before editing: ${response.proposal.plan.baselineChecks.map((c) => c.name).join(", ")}\n` : ""}${response.proposal.plan.testFiles || response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFiles ?? response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
             digest: response.proposal.digest,
             redacted,
           },
@@ -2100,10 +2107,11 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     prepareArguments: (raw) =>
       guardCalls.prepare("cadence_status", raw, nativeStatusToolInput),
     description:
-      "Read the current pending proposal (proposal: true) or a retained workflow without replaying any action. Specify runId for earlier runs; otherwise selects the current run. With stepId read its result, or transcript: true for its transcript. If stepsBefore is nonzero, use before: stepsBefore to read earlier steps.",
+      "Read the current pending proposal (proposal: true) or a retained workflow without replaying any action. Use runId + continuation: true for a continuation summary. Specify runId for earlier runs; otherwise selects the current run. With stepId read its result, or transcript: true for its transcript. If stepsBefore is nonzero, use before: stepsBefore to read earlier steps.",
     parameters: Type.Object({
       proposal: Type.Optional(Type.Boolean()),
       design: Type.Optional(Type.Boolean()),
+      continuation: Type.Optional(Type.Boolean()),
       runId: Type.Optional(Type.String()),
       stepId: Type.Optional(Type.String()),
       transcript: Type.Optional(Type.Boolean()),
@@ -2136,6 +2144,14 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         return result(
           "Cadence is enabled; no run yet. Continue clarifying the goal.",
         );
+      if (input.continuation) {
+        const seen = await observe(ctx, id);
+        return result(
+          "absent" in seen
+            ? "No retained observation of this run."
+            : JSON.stringify(continuationStatus(seen.run)),
+        );
+      }
       if (input.before !== undefined && !input.stepId) {
         await connect(ctx, false);
         const page = value(

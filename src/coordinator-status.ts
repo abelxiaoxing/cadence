@@ -6,8 +6,16 @@ import { sanitizeText } from "./worker-redaction.ts";
 
 const example =
   'Use {} for progress, {"proposal":true} for the plan, or {"runId":"<uuid>","stepId":"<id>"} for a result.';
-const browserKeys = ["proposal", "runId", "stepId", "offset", "digest"];
+const browserKeys = [
+  "continuation",
+  "proposal",
+  "runId",
+  "stepId",
+  "offset",
+  "digest",
+];
 const nativeKeys = [
+  "continuation",
   "proposal",
   "design",
   "runId",
@@ -28,7 +36,7 @@ function fields(input: unknown, allowed: readonly string[]) {
       delete raw[key];
       continue;
     }
-    if (["proposal", "design", "transcript"].includes(key)) {
+    if (["proposal", "design", "transcript", "continuation"].includes(key)) {
       if (typeof value !== "boolean")
         throw Error(`${key}: use true or omit it`);
       if (!value) delete raw[key];
@@ -46,6 +54,8 @@ function fields(input: unknown, allowed: readonly string[]) {
   if (raw.offset === 0 && raw.digest === undefined) delete raw.offset;
   if (raw.before === 0) delete raw.before;
   if (raw.page === 0) delete raw.page;
+  if (raw.continuation && (!raw.runId || Object.keys(raw).length !== 2))
+    throw Error("continuation: use only with a recorded runId");
   return raw;
 }
 
@@ -55,6 +65,7 @@ export function browserStatusToolInput(input: unknown) {
     throw Error(`proposal: cannot combine with result IDs. ${example}`);
   if (
     !args.proposal &&
+    !args.continuation &&
     Object.keys(args).length &&
     (!args.runId || !args.stepId)
   )
@@ -67,7 +78,7 @@ export function browserStatusToolInput(input: unknown) {
     } catch {
       throw Error(`runId: use a recorded UUID. ${example}`);
     }
-    if ((args.stepId as string).length > 160)
+    if (args.stepId && (args.stepId as string).length > 160)
       throw Error(`stepId: use the recorded step. ${example}`);
   }
   // Cursor binding and a repeated invalid cursor's fresh first page belong to the owner.
@@ -91,6 +102,7 @@ export function nativeStatusToolInput(input: unknown) {
       throw Error("runId: use a recorded UUID or omit for current run");
     }
   return args as {
+    continuation?: boolean;
     proposal?: boolean;
     design?: boolean;
     runId?: string;
@@ -109,10 +121,10 @@ const validation = "Validation failed for tool ";
 const malformed = "Invalid arguments for tool ";
 const diagnosticFields = new Set(
   [
-    "plan goal design decisions acceptance assumptions areas documents investigations parallel delivery acceptanceKind policy installs",
+    "plan goal design decisions acceptance assumptions areas documents investigations parallel continueFrom amendment defect changes oldText newText evidence preservation delivery acceptanceKind policy installs",
     "outcomes conditions result kind forQuestions setup build links path source placement outputs refreshes checks baselineChecks command tier name timeoutMs",
     "questions options recommended reason question option label id cost when agreement outcome",
-    "roots checkout investigation match section proposal runId stepId offset digest before page transcript",
+    "roots checkout investigation match section proposal continuation runId stepId offset digest before page transcript",
   ].flatMap((group) => group.split(" ")),
 );
 

@@ -9,6 +9,7 @@ import {
   FiX,
 } from "react-icons/fi";
 import {
+  continuationCandidate,
   deliveryStages,
   type WorkflowRun,
   type WorkflowStep,
@@ -198,6 +199,34 @@ export function WorkflowOutcome({
   return (
     <>
       {notice && <p className="workflow-outcome-notice">{tx(notice)}</p>}
+      {continuationCandidate(run) && (
+        <p>
+          {run.retained &&
+            t("Preserved files: {files}, including {frozen} frozen inputs.", {
+              files: run.retained.files,
+              frozen: run.retained.frozen,
+            })}{" "}
+          {onDiscuss ? (
+            <button
+              type="button"
+              onClick={() =>
+                onDiscuss(
+                  t(
+                    "Prepare a continuation plan for run {id}. Keep all acceptance conditions and show any proposed test fixes. Do not start work.",
+                    { id: run.id },
+                  ),
+                )
+              }
+            >
+              {t("Draft a continuation request")}
+            </button>
+          ) : (
+            t(
+              "Ask Cadence to check whether the preserved work can be continued under a new approval.",
+            )
+          )}
+        </p>
+      )}
       {facts && (
         <dl className="workflow-outcome">
           {commit && (

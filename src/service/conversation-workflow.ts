@@ -5,6 +5,7 @@ import { SHARED_CADENCE_INSTRUCTIONS } from "../cadence-instructions.ts";
 import {
   buildCoordinatorContext,
   COORDINATOR_CONTEXT_BYTES,
+  continuationStatus,
   readableProposal,
 } from "../coordinator-context.ts";
 import {
@@ -42,12 +43,12 @@ import {
   type WorkbenchResult,
 } from "./contracts/workbench.ts";
 import {
+  type ProposalInput,
   recordedInvestigations,
   researchInput,
-  type WorkflowPlan,
   type WorkflowProposal,
   type WorkflowRun,
-  workflowPlanInput,
+  workflowProposalInput,
 } from "./contracts/workflow.ts";
 import type { ConversationContexts } from "./conversation-contexts.ts";
 import {
@@ -849,6 +850,22 @@ export class ConversationWorkflow {
                 ),
               );
             }
+            if (effectiveArgs.continuation) {
+              const id = decodeId(effectiveArgs.runId);
+              if (!current.state.runs.includes(id))
+                return refusal(
+                  "invalid",
+                  "runId: use a run recorded in this conversation",
+                );
+              try {
+                return continuationStatus(this.run(id));
+              } catch {
+                return refusal(
+                  "unavailable",
+                  "No confirmed observation for this run. Do not infer completion or retry.",
+                );
+              }
+            }
             const readingProposal = effectiveArgs.proposal === true;
             if (Object.keys(effectiveArgs).length) {
               const proposal = candidate ?? current.state.proposal;
@@ -1191,9 +1208,9 @@ export class ConversationWorkflow {
       canonicalJson(draft) === canonicalJson(submission)
         ? draft.investigations
         : undefined;
-    let plan: WorkflowPlan;
+    let input: ProposalInput;
     try {
-      plan = workflowPlanInput(args, {
+      input = workflowProposalInput(args, {
         projectChecks: (extra) =>
           this.o.cwd ? projectChecks(this.o.cwd, extra) : extra,
         current: investigations,
@@ -1215,7 +1232,10 @@ export class ConversationWorkflow {
       );
     }
     // An investigation reference that names no recorded answer gives the planner nothing.
-    for (const [i, id] of (plan.investigations ?? []).entries())
+    for (const [i, id] of ("goal" in input
+      ? (input.investigations ?? [])
+      : []
+    ).entries())
       if (!this.o.workflows.investigated(id))
         return refusal(
           "invalid-plan",
@@ -1227,7 +1247,7 @@ export class ConversationWorkflow {
       // active workflow does not block it: approval re-binds the observation.
       published = this.o.workflows.command(randomUUID(), epoch, {
         action: "propose",
-        plan,
+        plan: input,
         model,
       });
     } catch (error) {
@@ -1288,6 +1308,7 @@ export class ConversationWorkflow {
         current.file,
       );
     }
+    const plan = "goal" in input ? input : proposal.plan;
     const baseline = {
       ...plan,
       ...(proposal.plan.runnerInputs
@@ -1313,6 +1334,19 @@ export class ConversationWorkflow {
       proposalId: proposal.id,
       digest: proposal.digest,
       redacted,
+      ...(proposal.continuation
+        ? {
+            continuation: {
+              runId: proposal.continuation.runId,
+              preservedFiles: proposal.continuation.files.length,
+              frozenFiles: proposal.continuation.frozen.length,
+              deletedFiles: proposal.continuation.deleted.length,
+              replacements:
+                proposal.continuation.amendment?.changes.length ?? 0,
+              hint: "Inspect exact changes with cadence_status({proposal:true}).",
+            },
+          }
+        : {}),
       checks: proposal.plan.checks.map((c) => c.name),
       build: (proposal.plan.build ?? []).map((c) => c.name),
       ...(proposal.plan.links?.length ? { links: proposal.plan.links } : {}),

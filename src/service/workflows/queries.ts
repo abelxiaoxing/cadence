@@ -29,7 +29,9 @@ import {
   decodeWorkflowPlan,
   decodeWorkflowRun,
   deliveryOutcomes,
+  type FrozenTestDefect,
   isArchivedPlan,
+  type ProposalInput,
   WORKFLOW_LIMITS,
   WorkflowInputError,
   type WorkflowPlan,
@@ -43,6 +45,7 @@ import { hash } from "../private-files.ts";
 import { RepositoryCoordination } from "../repository-coordination.ts";
 import { RUN_ENVIRONMENT_POLICY } from "../run-environment.ts";
 import { UnacceptedConversationCommand } from "../workbench-send-refusal.ts";
+import { proposalDigest } from "../workflow-acceptance.ts";
 import { deliveryObservation, WorkflowDelivery } from "../workflow-delivery.ts";
 import {
   DERIVED_FILE,
@@ -63,6 +66,12 @@ import {
   validateManagedLinks,
 } from "../workflow-links.ts";
 import { workflowResultDetail } from "../workflow-result.ts";
+import {
+  type ObservedSeed,
+  observeContinuationSeed,
+  selectAmendment,
+  sourceAgreement,
+} from "../workflow-seed.ts";
 import type { WorkflowMerge } from "./merge.ts";
 import type { WorkflowResearch } from "./research.ts";
 import { bindRoles, roleSettings } from "./role-models.ts";
@@ -77,22 +86,6 @@ import {
   UnacceptedWorkflowCommand,
 } from "./types.ts";
 
-function proposalDigest(
-  plan: WorkflowPlan,
-  delivery: WorkflowProposal["delivery"],
-  roles: WorkflowProposal["roleModels"],
-) {
-  // Bind what actually runs before editing. Older grants implicitly ran all
-  // gates for preserve and must not silently acquire the new semantics.
-  return hash(
-    canonicalJson({
-      plan,
-      beforeEditing: plan.baselineChecks,
-      ...(delivery ? { delivery } : {}),
-      ...(roles ? { roleModels: roles } : {}),
-    }),
-  );
-}
 function assertExecutableAcceptance(plan: WorkflowPlan) {
   const outcomes = deliveryOutcomes(plan);
   if (
@@ -157,7 +150,12 @@ export class WorkflowQueries {
     );
   }
 
-  private observation(plan: WorkflowPlan, runtime: WorkerRuntime) {
+  private observation(
+    plan: WorkflowPlan,
+    runtime: WorkerRuntime,
+    cwd: string,
+    amendment?: FrozenTestDefect,
+  ) {
     if (plan.delivery === "local-merge") {
       const root = this.store.cwd
         .replaceAll("\\", "/")
@@ -192,22 +190,30 @@ export class WorkflowQueries {
         workflowWrites(plan),
         true,
       );
-    // The agreement binds where the delivery lands, not the commit it starts
-    // from: the branch's head is taken when the run is admitted.
+    // Target placement follows the named branch. Only a continuation binds
+    // a separate, proven starting commit in its source projection.
     const placement = (): DeliveryPlacement => {
       const { head: _head, ...target } = deliveryTarget(this.store.cwd, source);
       return { target };
     };
     const delivery = plan.delivery === "local-merge" ? placement() : undefined;
+    const seed =
+      plan.continueFrom && delivery
+        ? observeContinuationSeed(this.store, plan, delivery, cwd, amendment)
+        : undefined;
+    const continuation = seed?.projection;
     return {
       source,
       delivery,
+      seed,
+      continuation,
       digest: hash(
         canonicalJson({
           runtime,
           environment: RUN_ENVIRONMENT_POLICY,
           source: { branch: source.branch, identity: source.identity },
           delivery: delivery ?? null,
+          ...(continuation ? { continuation } : {}),
           working:
             plan.delivery === "working-copy"
               ? captureChanges(this.store.cwd).fingerprint
@@ -247,7 +253,12 @@ export class WorkflowQueries {
       throw new ContractError("stale");
     if (
       previous.digest !==
-        proposalDigest(previous.plan, previous.delivery, previous.roleModels) ||
+        proposalDigest(
+          previous.plan,
+          previous.delivery,
+          previous.roleModels,
+          previous.continuation,
+        ) ||
       previous.cwd !== this.store.contexts.capture(model).cwd ||
       (previous.checkoutRoot !== undefined &&
         previous.checkoutRoot !== this.store.cwd)
@@ -264,23 +275,50 @@ export class WorkflowQueries {
       previous.plan,
       model,
       () => {},
-      previous.id,
+      previous,
     );
   }
 
   private publishProposal(
     commandId: string,
-    input: WorkflowPlan,
+    request: ProposalInput,
     model: ChoiceVersion,
     effect: () => void,
-    revalidatedFrom?: string,
+    revalidation?: WorkflowProposal,
   ): WorkflowProposal {
     this.store.floor();
+    const revalidatedFrom = revalidation?.id;
+    let amendment = revalidation?.continuation?.amendment;
     const secrets = this.store.secrets();
+    let input: WorkflowPlan;
+    if ("goal" in request) input = request;
+    else {
+      const original = sourceAgreement(
+        this.store,
+        decodeId(request.continueFrom),
+      ).plan;
+      const {
+        runnerInputs: _runner,
+        testFile: _file,
+        testFiles: _batch,
+        ...terms
+      } = original;
+      input = {
+        ...terms,
+        continueFrom: request.continueFrom,
+        checks: [...terms.checks, ...(request.checks ?? [])],
+      };
+    }
+    if (input.continueFrom && !revalidation)
+      amendment = selectAmendment(
+        this.store,
+        input.continueFrom,
+        "goal" in request ? undefined : request.amendment,
+      );
     const safe = sanitizeData(input, secrets);
     // Never replace a selected answer, limit or other term of a structured
     // agreement with a redaction marker and then certify those changed bytes.
-    if (input.outcomes && safe !== canonicalJson(input))
+    if ((input.outcomes || input.continueFrom) && safe !== canonicalJson(input))
       throw new ContractError("forbidden");
     const inputPlan = decodeWorkflowPlan(JSON.parse(safe));
     const checks = revalidatedFrom
@@ -399,12 +437,23 @@ export class WorkflowQueries {
     const runtime = unattendedRuntime(
       this.store.o.models.workerSettings(cwd, selected),
     );
-    const { source, digest, delivery } = this.observation(plan, runtime);
+    const { source, digest, delivery, continuation } = this.observation(
+      plan,
+      runtime,
+      cwd,
+      amendment,
+    );
     const roleModels = bindRoles(this.store);
+    if (continuation && roleModels?.planning)
+      throw new WorkflowRefusal(
+        "invalid",
+        "continueFrom: incompatible with an explicit planning model",
+      );
     const p: WorkflowProposal = {
       ...(roleModels ? { roleModels } : {}),
       ...(revalidatedFrom ? { revalidatedFrom } : {}),
       ...(delivery ? { delivery } : {}),
+      ...(continuation ? { continuation } : {}),
       id: commandId,
       epoch: this.store.o.owner.lease.registration.epoch,
       model,
@@ -417,7 +466,7 @@ export class WorkflowQueries {
         model: sanitizeText(modelLabel(selected), secrets),
         branch: sanitizeText(source.branch, secrets),
       },
-      digest: proposalDigest(plan, delivery, roleModels),
+      digest: proposalDigest(plan, delivery, roleModels, continuation),
     };
     if (sanitizeData(p, secrets) !== canonicalJson(p))
       throw new ContractError("forbidden");
@@ -499,7 +548,14 @@ export class WorkflowQueries {
         selected,
       ),
     );
-    const observed = this.observation(p.plan, runtime);
+    const observed = this.observation(
+      p.plan,
+      runtime,
+      p.cwd,
+      p.continuation?.amendment,
+    );
+    if (observed.seed && p.roleModels?.planning)
+      throw new ContractError("stale");
     const requested = Object.fromEntries(
       Object.entries(p.roleModels ?? {}).map(([role, binding]) => [
         role,
@@ -526,10 +582,13 @@ export class WorkflowQueries {
       p.display.model !== modelLabel(selected) ||
       canonicalJson(observed.delivery ?? null) !==
         canonicalJson(p.delivery ?? null) ||
-      p.digest !== proposalDigest(p.plan, p.delivery, p.roleModels)
+      canonicalJson(observed.continuation ?? null) !==
+        canonicalJson(p.continuation ?? null) ||
+      p.digest !==
+        proposalDigest(p.plan, p.delivery, p.roleModels, p.continuation)
     )
       throw new ContractError("stale");
-    return { source: observed.source, runtime };
+    return { source: observed.source, runtime, seed: observed.seed };
   }
 
   projectDelivery(run: WorkflowRun): WorkflowRun {
@@ -690,6 +749,12 @@ export class WorkflowQueries {
       redactModel(change.from);
       redactModel(change.to);
     }
+    if (run.retained?.suggestion)
+      run.retained.suggestion.reason = diagnosticText(
+        run.retained.suggestion.reason,
+        512,
+        secrets,
+      );
     run.goal = diagnosticText(run.goal, 8192, secrets);
     run.notice = this.store.notice(run.notice);
     for (const step of run.steps) {
@@ -976,6 +1041,7 @@ export class WorkflowQueries {
     if (this.store.files.directory(dirname(acceptedPath)))
       throw new ContractError("quarantine");
     let proposal: WorkflowProposal | undefined;
+    let seed: ObservedSeed | undefined;
     let delivery: WorkflowRun["delivery"];
     let declared: string | undefined;
     let runtime: WorkerRuntime;
@@ -984,6 +1050,7 @@ export class WorkflowQueries {
       const observed = this.assertProposal(proposal, request.digest);
       const source = observed.source;
       runtime = observed.runtime;
+      seed = observed.seed;
       // Independent conversations can work in isolated candidates. One
       // conversation still has only one accepted implementation.
       const conversation = proposal.model.conversation?.id;
@@ -1014,8 +1081,11 @@ export class WorkflowQueries {
       if (proposal.delivery) {
         delivery = deliveryObservation(
           {
-            // The baseline: the target branch as it stands at admission.
-            target: { ...proposal.delivery.target, head: source.head },
+            // The baseline: the seed base when continuing, otherwise the target branch head at admission.
+            target: {
+              ...proposal.delivery.target,
+              head: seed ? seed.projection.base : source.head,
+            },
           },
           this.store.worktreeRoot,
           commandId,
@@ -1096,6 +1166,7 @@ export class WorkflowQueries {
       abort,
       original: ready.then(() => this.onExecute(live, request)),
       proposal,
+      ...(seed ? { seed } : {}),
       declared,
       delivered: new Set(),
       notes: adjustments,

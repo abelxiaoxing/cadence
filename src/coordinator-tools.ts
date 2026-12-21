@@ -234,21 +234,32 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
   ),
 });
 export const PLAN_PARAMETERS = Type.Object({
-  goal: Type.String(),
+  goal: Type.Optional(Type.String()),
   outcomes: Type.Optional(
     Type.Array(PLAN_OUTCOME_INPUT, {
       description: "One binding result per deliverable.",
     }),
   ),
-  design: Type.String({
-    description: "Approach and boundaries; conditions belong in outcomes.",
-  }),
+  design: Type.Optional(
+    Type.String({ description: "Conditions belong in outcomes." }),
+  ),
   decisions: Type.Optional(Type.String({})),
-  acceptance: Type.String(),
+  acceptance: Type.Optional(Type.String()),
   parallel: Type.Optional(
     Type.Boolean({
       description: "Only for useful parallel worktrees.",
     }),
+  ),
+  continueFrom: Type.Optional(
+    Type.Union([Type.String(), Type.Null()], {
+      description: "Failed/canceled run UUID.",
+    }),
+  ),
+  amendment: Type.Optional(
+    Type.Union([
+      Type.Object({}, { additionalProperties: true }),
+      Type.Literal("unchanged"),
+    ]),
   ),
   acceptanceKind: Type.Optional(
     Type.Union(
@@ -291,19 +302,17 @@ export const PLAN_PARAMETERS = Type.Object({
   ),
   checks: Type.Optional(
     Type.Array(PLAN_CHECK, {
-      description:
-        "Add to project checks. Inspect package.json; avoid bunx/npx downloads. At least one final check.",
+      description: "Inspect package.json; avoid bunx/npx. >=1 check.",
     }),
   ),
   build: Type.Optional(
     Type.Union([Type.Array(BUILD), Type.Null()], {
-      description: "Omit to use declared builds.",
+      description: "Omit for declared builds.",
     }),
   ),
   links: Type.Optional(
     Type.Union([Type.Array(SETUP_LINK), Type.Null()], {
-      description:
-        "Omit to discover ignored node_modules for isolated work without installs; [] disables.",
+      description: "Omit for ignored node_modules; [] disables.",
     }),
   ),
   setup: Type.Optional(
@@ -317,8 +326,7 @@ export const PLAN_PARAMETERS = Type.Object({
             Type.Literal("worktree"),
           ],
           {
-            description:
-              "Target only for direct edits; worktree includes every isolated child.",
+            description: "Target: direct; worktree: candidate+children.",
           },
         ),
       }),
@@ -327,8 +335,7 @@ export const PLAN_PARAMETERS = Type.Object({
   ),
   baselineChecks: Type.Optional(
     Type.Array(PLAN_CHECK, {
-      description:
-        "Omit (or pass []) unless checking preconditions. Required for preserve.",
+      description: "Omit (or pass []) unless needed; required for preserve.",
     }),
   ),
   delivery: Type.Union([
@@ -372,6 +379,14 @@ export function preparePlanArguments(
   }
   if (input.parallel != null && typeof input.parallel !== "boolean")
     fail("parallel", "must be true or false");
+  if (input.continueFrom != null && typeof input.continueFrom !== "string")
+    fail("continueFrom", "must be a retained run UUID or null");
+  if (
+    input.amendment != null &&
+    input.amendment !== "unchanged" &&
+    !object(input.amendment)
+  )
+    fail("amendment", 'use an exact defect object or "unchanged"');
   choice(input.delivery, "delivery", ["local-merge", "working-copy"]);
   choice(input.acceptanceKind, "acceptanceKind", kinds);
   strings(input.documents, "documents");
@@ -425,6 +440,10 @@ export function preparePlanArguments(
       }
     }
   }
+  if (input.continueFrom && input.goal == null && input.delivery == null)
+    return { ...input, delivery: "local-merge" } as Static<
+      typeof PLAN_PARAMETERS
+    >;
   return input as Static<typeof PLAN_PARAMETERS>;
 }
 
@@ -594,7 +613,7 @@ export function createCoordinatorTools(
       prepareArguments: (raw) =>
         guard.prepare("cadence_status", raw, browserStatusToolInput),
       description:
-        "Read actual workflow progress, active design, a paginated retained step result (runId + stepId), or the full current pending proposal (proposal: true). Pass next unchanged for later pages. Never starts work.",
+        "Read actual workflow progress, active design, a continuation summary (runId + continuation: true), a paginated retained step result (runId + stepId), or the full current pending proposal (proposal: true). Pass next unchanged for later pages. Never starts work.",
       parameters: Type.Object({
         proposal: Type.Optional(
           Type.Boolean({
@@ -603,6 +622,7 @@ export function createCoordinatorTools(
           }),
         ),
         runId: Type.Optional(Type.String()),
+        continuation: Type.Optional(Type.Boolean()),
         stepId: Type.Optional(Type.String()),
         offset: Type.Optional(Type.Integer()),
         digest: Type.Optional(Type.String()),

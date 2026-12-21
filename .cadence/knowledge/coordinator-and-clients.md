@@ -13,12 +13,13 @@ Anchors: `src/conversation-identity.ts#sessionFileSource`, `src/service/conversa
 
 ### Only the first bound plan publication consumes the handoff
 
-Queueing and canceled navigation leave the delivered message intact; a refused publication keeps its research available for retry.
-An ordinary browser plan parks unused research in `retainedDesign`, separate from the actionable plan.
-A recommendation resumes it only on its publication branch; elsewhere the admitted turn discusses the ordinary proposal.
-Both surfaces use static-first prompts and 32 KiB of coordinator memory for display.
-A run summary never acknowledges an unknown outcome.
-Neither retained runs nor status bind evidence; status stays compact unless asked for the proposal.
+Queueing or navigation preserves delivered input; refusal keeps research for retry.
+Ordinary plans park unused research in `retainedDesign`.
+Resume only on its publication branch; elsewhere discuss the ordinary plan.
+Both surfaces use static-first prompts and 32 KiB coordinator memory.
+Summaries never acknowledge unknown outcomes or bind evidence.
+`cadence_status({runId, continuation:true})` gives a hint, counts and redacted advice for the selected run (browser: this conversation only).
+Use `{proposal:true}` for exact terms, not consent.
 
 Anchors: `src/service/conversation-workflow.ts#const { investigations: _consumed, ...card }`, `src/service/conversations.ts#control.offPublicationBranch`, `src/cadence-mode.ts#clearDesignInvestigations(confirmed)`, `test/workbench-cadence-control.test.ts`, `test/cadence-mode.test.ts`
 

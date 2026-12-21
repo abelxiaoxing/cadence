@@ -58,6 +58,7 @@ export class EngineerSession {
     let rounds = 0;
     let done: { report: Report; value: T } | undefined;
     let failure: { error: unknown } | undefined;
+    let blocked: Report | undefined;
     const checkpoint = async (
       text: string,
       secrets: readonly string[],
@@ -71,8 +72,10 @@ export class EngineerSession {
           throw new AcceptanceInputError(
             "Report a summary and status baseline (with tests), completed or blocked.",
           );
-        if (report.status === "blocked")
+        if (report.status === "blocked") {
+          blocked = report;
           throw new Error("Engineer blocked: " + report.summary);
+        }
         const value = await check(report);
         if (value !== undefined) {
           done = { report, value };
@@ -154,6 +157,16 @@ export class EngineerSession {
         step.text || "Engineer stopped after confirmed cleanup",
       );
     runner.success(result, step);
+    // Keep a suggestion only from the joined, acknowledged report. Never
+    // edit or unprotect the source. Settlement validates before persistence.
+    if (
+      blocked?.defect &&
+      report &&
+      canonicalJson(blocked) === canonicalJson(report) &&
+      live.delivery?.view.worktreeRoot === cwd &&
+      live.routing.acceptance?.tests.length
+    )
+      live.routing.suggestion = blocked.defect;
     if (failure) throw failure.error;
     if (
       !done ||

@@ -24,7 +24,12 @@ import {
   testPath,
 } from "../workflow-acceptance.ts";
 import { AttemptFailure } from "../workflow-controller.ts";
-import { gitRun, gitText, sourceIdentityAsync } from "../workflow-git.ts";
+import {
+  assertWorkflowScope,
+  gitRun,
+  gitText,
+  sourceIdentityAsync,
+} from "../workflow-git.ts";
 import { prepareBatch } from "./batch.ts";
 import type { WorkflowRunner } from "./runner.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -327,6 +332,12 @@ export async function observeRed(
         [step.id],
       );
     assertBaseline(store, live, cwd, p, live, draft);
+    if (live.seed && steps.length < commands.length)
+      await assertWorkflowScope(
+        cwd,
+        Object.keys(draft.frozenFiles),
+        store.confirmedLinks(live, cwd),
+      );
   }
   if (!red.length)
     throw new AttemptFailure(

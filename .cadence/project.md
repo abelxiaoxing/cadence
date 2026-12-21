@@ -2,11 +2,11 @@
 
 ## Routes
 
-- `src/coordinator-status.ts` -> `.cadence/knowledge/runtime-reliability.md` - reliability
+- `src/coordinator-status.ts` -> `.cadence/knowledge/runtime-reliability.md` - guards
 - `src/service/contracts/workflow.ts`, `src/service/workflows.ts`, `src/service/workflows/`, `src/service/workflow-links.ts`, `src/route-session.ts`, `agents/route-planner.md` -> `.cadence/knowledge/workflow-delivery.md` - delivery
-- `src/service/workflow-acceptance.ts`, `src/service/workflows/acceptance.ts`, `src/service/workflows/verifier.ts`, `src/service/workflows/engineer.ts`, `src/service/workflows/recovery.ts`, `src/service/workflow-controller.ts`, `src/service/workflow-diagnostics.ts`, `src/service/workflow-result.ts` -> `.cadence/knowledge/checks-and-recovery.md` - evidence
+- `src/service/workflow-acceptance.ts`, `src/service/workflow-seed.ts`, `src/service/workflows/acceptance.ts`, `src/service/workflows/verifier.ts`, `src/service/workflows/engineer.ts`, `src/service/workflows/recovery.ts`, `src/service/workflow-controller.ts`, `src/service/workflow-diagnostics.ts`, `src/service/workflow-result.ts` -> `.cadence/knowledge/checks-and-recovery.md` - checks
 - `src/service/workflow-git.ts`, `src/service/workflow-delivery.ts`, `src/service/workflow-landing.ts`, `src/service/workflow-derived.ts`, `src/service/workflows/merge.ts`, `src/service/workflows/lander.ts`, `src/service/workflows/carryover.ts` -> `.cadence/knowledge/landing-and-conflicts.md` - landing
-- `src/service/knowledge-store.ts`, `src/service/project-knowledge.ts`, `src/service/investigations.ts`, `src/service/workflows/knowledge.ts` -> `.cadence/knowledge/project-knowledge-store.md` - knowledge
+- `src/service/knowledge-store.ts`, `src/service/project-knowledge.ts`, `src/service/investigations.ts`, `src/service/workflows/knowledge.ts` -> `.cadence/knowledge/project-knowledge-store.md` - store
 - `src/cadence-instructions.ts`, `src/coordinator-context.ts`, `src/coordinator-tools.ts`, `src/cadence-mode.ts`, `src/native-command-input.ts`, `src/service/conversation-workflow.ts`, `src/service/contracts/design.ts`, `web/src/components/workspace/chat/plan-disclosure.ts` -> `.cadence/knowledge/coordinator-and-clients.md` - consent
 - `src/worker-session.ts`, `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/research-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` - tools
 - `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts`, `src/service/workflows/store.ts` -> `.cadence/knowledge/history-and-redaction.md` - history

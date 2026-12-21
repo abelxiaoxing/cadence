@@ -1,6 +1,7 @@
 import { link, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import {
   createBashToolDefinition,
   createPowerShellToolDefinition,
@@ -389,7 +390,40 @@ it("only admitted editing workers get structured reporting; it grants no executi
     "status",
     "tests",
     "summary",
+    "defect",
   ]);
+  const defect = {
+    kind: "frozen-test-defect",
+    reason: "format",
+    evidence: "trace",
+    preservation: "same components",
+    changes: [{ path: "tests/a.ts", oldText: "old", newText: "new" }],
+  };
+  const suggestion = { status: "blocked", summary: "wrong literal", defect };
+  const decoded = validateToolArguments(report, {
+    type: "toolCall",
+    id: "defect",
+    name: report.name,
+    arguments: report.prepareArguments(suggestion),
+  });
+  expect((await report.execute("defect", decoded)).details).toEqual(suggestion);
+  expect(
+    (
+      await report.execute("summary", {
+        ...suggestion,
+        summary: "wrong fixture-secret",
+      })
+    ).details,
+  ).toEqual({ ...suggestion, summary: "wrong [redacted]" });
+  await expect(
+    report.execute("invalid", { ...suggestion, status: "completed" }),
+  ).rejects.toThrow(/defect/);
+  await expect(
+    report.execute("private", {
+      ...suggestion,
+      defect: { ...defect, evidence: "fixture-secret" },
+    }),
+  ).rejects.toThrow(/protected/);
   await expect(
     report.execute("report", {
       status: "completed",

@@ -507,3 +507,65 @@ it("ships compact inline styles for PlanCard outcome discuss buttons, footer kbd
   );
   expect(designCss).toContain("field-sizing: content");
 });
+
+it("displays bound continuation scope in English and Chinese and flags changed continuation on revalidation", () => {
+  const sourceRun = randomUUID();
+  const prior = fixture();
+  prior.plan.continueFrom = sourceRun;
+  prior.continuation = {
+    runId: sourceRun,
+    base: "d".repeat(40),
+    digest: "e".repeat(64),
+    agreement: "a".repeat(64),
+    baseline: "b".repeat(64),
+    frozen: ["tests/test_spawn.sh"],
+    deleted: [],
+    amendment: {
+      kind: "frozen-test-defect",
+      reason: "literal",
+      evidence: "trace",
+      preservation: "coordinates",
+      changes: [
+        {
+          path: "tests/test_spawn.sh",
+          oldText: "<before>",
+          newText: "<after>",
+        },
+      ],
+    },
+    files: ["product.txt", "tests/test_spawn.sh"],
+  };
+  const en = card(prior, {}, "en");
+  expect(en.summary).toContain(
+    `Continues from retained worktree of run ${sourceRun} (2 preserved files): product.txt, tests/test_spawn.sh.`,
+  );
+  expect(en.summary).toContain("Reported evidence: trace");
+  expect(en.summary).toContain("- &quot;&lt;before&gt;&quot;");
+  expect(en.summary).toContain("+ &quot;&lt;after&gt;&quot;");
+  expect(en.summary).toContain(
+    "Must fail again before restoring implementation",
+  );
+  expect(en.details).toContain(`&quot;runId&quot;: &quot;${sourceRun}&quot;`);
+
+  const zh = card(prior, {}, "zh");
+  expect(zh.summary).toContain(
+    `从运行 ${sourceRun} 保留的工作树继续（共 2 个保留文件）：product.txt, tests/test_spawn.sh。`,
+  );
+
+  expect(zh.summary).toContain("批准前请核对以下测试修订");
+  const current = structuredClone(prior);
+  current.id = randomUUID();
+  current.revalidatedFrom = prior.id;
+  current.observation = "f".repeat(64);
+  const unchanged = structuredClone(prior);
+  delete unchanged.continuation!.amendment;
+  expect(card(unchanged, {}, "en").summary).toContain(
+    "Restore frozen inputs unchanged",
+  );
+  expect(card(unchanged, {}, "zh").summary).toContain("原样恢复冻结输入");
+  current.continuation!.digest = "9".repeat(64);
+  const revalidated = card(current, { previous: prior }, "en");
+  expect(revalidated.summary).toContain(
+    "Changed context: Retained continuation",
+  );
+});

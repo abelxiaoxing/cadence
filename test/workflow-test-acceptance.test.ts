@@ -18,6 +18,7 @@ import {
   workflowPlanInput,
 } from "../src/service/contracts/workflow.ts";
 import {
+  AcceptanceInputError,
   assertInputs,
   recordBaseline,
   runnerInputs,
@@ -246,6 +247,36 @@ it("requires a fresh private report, exact argv and the current nonce", () => {
   expect(() => batch.read(false)).toThrow();
   expect(() => prepareBatch(entry, ["sub/-opt"], "sub", temp)).toThrow();
   expect(() => prepareBatch(entry, ["outside.test.js"], "sub", temp)).toThrow();
+});
+
+it("requires an object for a referenced package manifest without echoing its contents", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "manifest-"));
+  mkdirSync(join(cwd, "sub"));
+  const p = { ...plan(), checks: [{ name: "gate", command: "npm run check" }] };
+  const read = () => runnerInputs(cwd, "sub", p);
+  const missing = read();
+  const file = join(cwd, "sub/package.json");
+  writeFileSync(file, "{}");
+  expect(read()).toEqual(missing);
+  for (const raw of [
+    '{"private-canary":',
+    "null",
+    "[]",
+    "false",
+    "4",
+    '"text"',
+  ]) {
+    writeFileSync(file, raw);
+    expect(read).toThrow(AcceptanceInputError);
+    expect(read).toThrow(/^Invalid manifest: sub\/package\.json$/u);
+    expect(() => runnerInputs(cwd, "sub", plan())).not.toThrow();
+  }
+  const failure = new Error("unavailable");
+  expect(() =>
+    runnerInputs(cwd, "sub", p, [], () => {
+      throw failure;
+    }),
+  ).toThrow(failure);
 });
 
 it("pins declared inputs including absent files, not unrelated project manifests", () => {

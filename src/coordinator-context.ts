@@ -12,7 +12,9 @@ import {
   readableRoleModels,
 } from "./service/contracts/models.ts";
 import {
+  continuationCandidate,
   isArchivedPlan,
+  readableContinuation,
   readableDelivery,
   readableOutcomes,
   readableWorkflowPlan,
@@ -42,8 +44,31 @@ export function conversationContextLine(
   return `CONVERSATION CONTEXT (data): cwd ${execution.cwd}; checkout root ${execution.checkoutRoot}. Workflow writes are checkout-root-relative; tools, investigation roots and checks use this conversation cwd.`;
 }
 
+/** A hint from the selected run, never an ownership check or approval. */
+export function continuationStatus(run: WorkflowRun) {
+  const retained = run.retained;
+  const candidate = continuationCandidate(run);
+  return {
+    runId: run.id,
+    status: run.status,
+    candidate,
+    ...(candidate && retained
+      ? {
+          preservedFiles: retained.files,
+          frozenFiles: retained.frozen,
+          ...(retained.changes ? { changes: retained.changes } : {}),
+          ...(retained.suggestion ? { suggestion: retained.suggestion } : {}),
+        }
+      : {}),
+    notice: candidate
+      ? "The owner must recheck this source. Inspect exact changes in the new proposal before approval."
+      : "No confirmed continuation candidate.",
+  };
+}
+
 export function readableProposal(proposal: WorkflowProposal): string {
-  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", isArchivedPlan(proposal.plan))}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery)}\n\n${readableWorkflowPlan(proposal.plan)}`;
+  const continuation = readableContinuation(proposal.continuation);
+  return `Working directory: ${proposal.cwd}\nCheckout root (declared write paths): ${proposal.checkoutRoot ?? proposal.cwd}\nModel: ${proposal.display?.model ?? "not recorded"}\n${readableRoleModels(proposal.roleModels, proposal.display?.model ?? "not recorded", isArchivedPlan(proposal.plan))}\n${proposal.display?.runtime ?? "Pi runtime settings not recorded."}\n\n${readableDelivery(proposal.delivery, proposal.continuation?.base)}${continuation ? `\n\n${continuation}` : ""}\n\n${readableWorkflowPlan(proposal.plan)}`;
 }
 
 function fitWithNotice(text: string, budget: number, notice: string): string {
@@ -162,6 +187,11 @@ function formatProposalSection(
   if (p.areas?.length) sections.push(`Areas: ${p.areas.map(clean).join(", ")}`);
   if (p.investigations?.length)
     sections.push(`Investigations: ${p.investigations.join(", ")}`);
+  if (proposal.continuation)
+    sections.push(
+      `Continuation: run ${proposal.continuation.runId} (${proposal.continuation.files.length} preserved file(s): ${proposal.continuation.files.map(clean).join(", ")})`,
+    );
+  else if (p.continueFrom) sections.push(`Continue from: ${p.continueFrom}`);
   if (p.documents?.length)
     sections.push(`Documents: ${p.documents.map(clean).join(", ")}`);
   sections.push("Strict acceptance: no deviations or check waivers.");
@@ -261,6 +291,7 @@ export function buildCoordinatorContext(
         mergedCommit: run.mergedCommit,
         branch: branch && clipUtf8Bytes(branch, 120),
         goal: clipUtf8Bytes(run.goal, 180),
+        ...(continuationCandidate(run) ? { continuable: true } : {}),
         ...(investigations.length ? { investigations } : {}),
       });
     } else summaries.push({ id: run.id, status: "unavailable" });

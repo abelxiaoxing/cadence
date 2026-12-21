@@ -37,6 +37,7 @@ Anchors: `src/service/contracts/models.ts#workflowRoles`, `src/service/workflows
 
 After setup and preconditions a working copy or ordinary single delivery goes directly to the Engineer.
 Only isolated delivery with `parallel` or an explicitly bound planning role asks a readonly planner for a DAG.
+A retained continuation refuses both; see `checks-and-recovery.md` for owner-only preparation before the Engineer.
 The planner can correct a refused submission in-session; a blocked route dispatches no edits.
 Tasks contain only identity, title, instructions, writes and dependencies.
 Only detached children have a task write allowlist; all Engineers respect protected paths and owner checkpoints.

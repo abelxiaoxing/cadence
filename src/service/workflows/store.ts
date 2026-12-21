@@ -30,6 +30,7 @@ import {
   decodeWorkflowRun,
   deliveryOutcomes,
   readableCheckAcceptance,
+  readableContinuation,
   readableWorkflowPlan,
   stepDisplayState,
   type WorkflowPlan,
@@ -774,8 +775,8 @@ export class WorkflowStore {
     );
   }
 
-  private linkJournal(live: Live): ManagedLinkJournal {
-    const filePath = this.path(live.run.id, "managed-links.json");
+  private linkJournal(runId: string): ManagedLinkJournal {
+    const filePath = this.path(runId, "managed-links.json");
     return {
       read: () => {
         const snap = this.files.read(filePath, RECORD_BYTES);
@@ -810,19 +811,23 @@ export class WorkflowStore {
       cwd,
       p.plan.links,
       placement,
-      this.linkJournal(live),
+      this.linkJournal(live.run.id),
       temp.TMPDIR,
     );
   }
 
+  retainedLinks(runId: string, cwd: string) {
+    return confirmedManagedLinkPaths(cwd, this.linkJournal(runId));
+  }
+
   confirmedLinks(live: Live, cwd: string): string[] {
     if (!live.delivery || !live.proposal?.plan.links?.length) return [];
-    return confirmedManagedLinkPaths(cwd, this.linkJournal(live));
+    return this.retainedLinks(live.run.id, cwd);
   }
 
   unlinkLinks(live: Live, cwd: string): void {
     if (!live.delivery || !live.proposal?.plan.links?.length) return;
-    unlinkManagedLinks(cwd, this.linkJournal(live));
+    unlinkManagedLinks(cwd, this.linkJournal(live.run.id));
   }
 
   /** Preserve the literal agreement in the private Markdown report. */
@@ -832,7 +837,8 @@ export class WorkflowStore {
     changed: string[],
     merged = false,
   ): string {
-    return `${this.notesBody(live, plan, changed, merged)}\n## Plan\n\n${markdownLiteral(readableWorkflowPlan(plan))}`;
+    const continuation = readableContinuation(live.proposal?.continuation);
+    return `${this.notesBody(live, plan, changed, merged)}${continuation ? `\n## Continuation\n\n${markdownLiteral(continuation)}` : ""}\n## Plan\n\n${markdownLiteral(readableWorkflowPlan(plan))}`;
   }
 
   /** Keep the live dispatch identity separate from its sanitized history projection. */
@@ -879,7 +885,10 @@ export class WorkflowStore {
           }
         : null,
       changed,
-
+      ...(live.run.retained ? { retained: live.run.retained } : {}),
+      ...(live.proposal?.continuation
+        ? { continuation: live.proposal.continuation }
+        : {}),
       verification: live.run.verification ?? null,
       baseline: live.routing.acceptance?.digest ?? null,
       outcomes: plan ? deliveryOutcomes(plan) : [],

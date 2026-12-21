@@ -27,6 +27,30 @@ Historical named-case receipts retain their original meaning.
 
 Anchors: `src/service/workflows/acceptance.ts#freezeDraft`, `src/service/workflows/acceptance.ts#observeRed`, `src/service/workflow-acceptance.ts#freezeInputs`, `test/workflow-test-acceptance.test.ts`, `test/workflow-delivery.test.ts`
 
+### A continuation inherits work, not execution authority
+
+Only settled, unmerged failed/canceled single-Engineer local deliveries qualify.
+Require new approval retaining every term and gate on each hop.
+Validate the joined worker's blocked `defect` against frozen hashes and bytes before saving `defect.json`; bad advice must not invalidate the seed.
+Only initial publication defaults to this suggestion; allow `amendment: "unchanged"` or exact alternatives.
+Absence in a published plan binds unchanged inputs, even on revalidation.
+Bind unique non-overlapping UTF-8 replacements, reasons, source agreement, baseline and manifest.
+Recheck at grant, admission, start and both restoration stages.
+Settlement reports a safe refusal before listing changed files; retained diagnostics do not confer eligibility.
+
+Anchors: `src/service/workflow-seed.ts#sourceAgreement`, `src/service/workflow-acceptance.ts#amendedTest`, `src/service/workflows/engineer.ts#EngineerSession`, `test/workflow-continuation.test.ts`
+
+### Restore only after an independent red witness
+
+Check ownership, repository, detached HEAD and actual replay parent; without a recorded parent require HEAD at the initial target.
+Classify the settled delta again at publication; `changes.json` is diagnostic only.
+Behavior rejects tests/fixtures outside the frozen set; command and preserve restore them as ordinary work.
+Check the original runner against its baseline and extra gates against the delta, including referenced package scripts at the recorded parent.
+Reject malformed or non-object package manifests on script lookup without quoting parser errors.
+After one setup in the normal candidate, pin the runner, apply approved tests, witness red and freeze for behavior, then restore implementation and verify inputs before the Engineer starts.
+
+Anchors: `src/service/workflow-seed.ts#observeContinuationSeed`, `src/service/workflows/continuation.ts#restoreContinuation`, `test/workflow-continuation-delivery.test.ts`
+
 ### One batch can discharge several file obligations
 
 Mark expected red on first settlement only after validating the result.
