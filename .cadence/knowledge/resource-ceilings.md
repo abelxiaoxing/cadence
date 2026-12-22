@@ -17,7 +17,7 @@ Anchors: `src/worker-model.ts#WORKER_POLICY`, `src/service/conversation-workflow
 
 `WORKFLOW_LIMITS` bounds plan shape, context, history pages and roster replies, not the number of live runs.
 A research run can bound its own parallel questions without limiting other conversations.
-Coordinator memory has its own byte budget, and gateway preparation separately bounds concurrent cold starts on Send or revalidation.
+Coordinator memory has its own byte budget, and gateway preparation separately bounds concurrent cold starts on Send.
 
 Anchors: `src/service/contracts/workflow.ts#WORKFLOW_LIMITS`, `src/service/workflows/research.ts#this.maxParallel`, `src/coordinator-context.ts#COORDINATOR_CONTEXT_BYTES`, `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`
 

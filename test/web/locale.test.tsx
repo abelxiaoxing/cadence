@@ -140,7 +140,28 @@ it.each(["zh", "en"] as const)(
     );
     expect(html).toContain(`>${question}</h3>`);
     expect(html).toContain(chinese ? "推荐" : "Recommended");
-    expect(html).toContain(chinese ? "不会开始实施" : "not implementation");
+    expect(html).toContain(
+      chinese
+        ? "选完最后一项后将直接开始实施。"
+        : "starts implementation directly",
+    );
+    const discussDraft = newDesign(crypto.randomUUID(), {
+      next: "discuss",
+      questions: [{ ...designQuestionsFixture[0], question }],
+    });
+    const discussHtml = renderToStaticMarkup(
+      <LocaleProvider initial={locale}>
+        <DesignCard
+          draft={discussDraft}
+          disabled={false}
+          onReview={() => {}}
+          onEdit={async () => ({ kind: "saved", draft: discussDraft })}
+        />
+      </LocaleProvider>,
+    );
+    expect(discussHtml).toContain(
+      chinese ? "不会立即实施" : "continues the discussion",
+    );
     expect(html).not.toMatch(
       /<nav|Question 1 of 1|第 1 \/ 1 题|aria-pressed="true"|<input|<dialog/,
     );

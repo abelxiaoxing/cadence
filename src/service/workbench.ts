@@ -123,6 +123,12 @@ export class Workbench implements WorkbenchPort {
       cwd: this.files.root,
       files: this.files,
     });
+    this.workflows.setOnAdmitted((event) =>
+      this.cadence.linkAdmittedRun(event),
+    );
+    // Repair any run link missed during an abrupt crash right after admission,
+    // strictly scoped to runs settled from interrupted state on this startup.
+    this.cadence.reconcileRecoveredRuns(this.workflows.recoveredRuns);
     // Control records are not a startup gate: one unusable record degrades
     // only its own conversation (see ConversationWorkflow.read).
     this.conversations.assertSettled();
@@ -146,12 +152,10 @@ export class Workbench implements WorkbenchPort {
     this.conversations.records.closeReads();
   }
   detach(attachmentId: string): void {
-    this.cadence.detach(attachmentId);
     this.images.detach(attachmentId);
     this.texts.detach(attachmentId);
   }
   revokeGrants(): void {
-    this.cadence.revokeGrants();
     this.images.clear();
     this.texts.clear();
   }
@@ -192,7 +196,7 @@ export class Workbench implements WorkbenchPort {
       case "cadence-conversation":
         return {
           kind: request.kind,
-          state: this.cadence.records.state(request.id),
+          state: this.cadence.records.state(request.id, request.leaf),
         };
       case "workflow-role-settings":
         return {
@@ -225,6 +229,8 @@ export class Workbench implements WorkbenchPort {
         );
       case "workflow-detail":
         return this.workflows.detail(request.id, request.stepId);
+      case "workflow-agreement":
+        return this.workflows.agreement(request.id);
       case "workflow":
         return this.workflows.view(request.id, request.before);
       case "conversation-active":
@@ -541,25 +547,27 @@ export class Workbench implements WorkbenchPort {
       );
       return result;
     }
+    if (request.kind === "cadence-mode") {
+      const result = this.cadence.setMode(request, caller);
+      this.stream?.emitDirty(
+        ["cadence", "conversations"],
+        request.conversationId,
+      );
+      return result;
+    }
+    if (request.kind === "cadence-design-publish") {
+      const result = this.cadence.publishDesign(request, caller);
+      this.stream?.emitDirty(["cadence"], request.conversationId);
+      return result;
+    }
     if (request.kind === "cadence-design-edit") {
       const result = this.cadence.editDesign(request, caller);
       this.stream?.emitDirty(["cadence"], request.conversationId);
       return result;
     }
-    if (request.kind === "cadence-revalidate") {
-      const result = this.cadence.revalidate(request, caller);
+    if (request.kind === "cadence-design-clear") {
+      const result = this.cadence.clearDesign(request, caller);
       this.stream?.emitDirty(["cadence"], request.conversationId);
-      return result;
-    }
-    if (
-      request.kind === "cadence-prepare" ||
-      request.kind === "cadence-approve"
-    ) {
-      const result = this.cadence.approval(request, caller);
-      this.stream?.emitDirty(
-        ["cadence", "workflow-active"],
-        request.conversationId,
-      );
       return result;
     }
     if (
@@ -581,11 +589,33 @@ export class Workbench implements WorkbenchPort {
     }
     if (request.kind === "workflow") {
       // The native route reports a provably effect-free refusal as such.
+      const delivery =
+        request.request.action === "deliver" ? request.request : undefined;
+      const conversationId = delivery?.model.conversation?.id;
       const result = this.workflows.command(
         request.commandId,
         request.epoch,
         request.request,
-        { definite: true },
+        {
+          definite: true,
+          ...(request.consumedDesign
+            ? { consumedDesign: request.consumedDesign }
+            : {}),
+          ...(request.dismissedDesign
+            ? { dismissedDesign: request.dismissedDesign }
+            : {}),
+          ...(conversationId && delivery && this.cadence
+            ? {
+                validateAdmission: () =>
+                  this.cadence.assertNativeDelivery(
+                    conversationId,
+                    delivery.plan,
+                    request.expectedRevision,
+                    request.consumedDesign,
+                  ),
+              }
+            : {}),
+        },
       );
       this.stream?.emitDirty(["workflow-active", "cadence"]);
       return result;

@@ -10,18 +10,18 @@ import {
 } from "../src/coordinator-status.ts";
 
 it("projects only trusted coordinator paths, never values, from all three error sources", () => {
-  const name = "cadence_plan";
+  const name = "cadence_deliver";
   for (const [text, expected] of [
     [
-      'Invalid arguments for tool "cadence_plan": PRIVATE_SENTINEL',
+      'Invalid arguments for tool "cadence_deliver": PRIVATE_SENTINEL',
       "malformed JSON",
     ],
     [
-      'Validation failed for tool "cadence_plan":\n  - checks.0.command: PRIVATE_SENTINEL\n\nReceived arguments:\nPRIVATE_SENTINEL',
+      'Validation failed for tool "cadence_deliver":\n  - checks.0.command: PRIVATE_SENTINEL\n\nReceived arguments:\nPRIVATE_SENTINEL',
       "checks[0].command",
     ],
     [
-      "Invalid coordinator input: unchanged cadence_plan arguments. checks[2].timeoutMs: PRIVATE_SENTINEL",
+      "Invalid coordinator input: unchanged cadence_deliver arguments. checks[2].timeoutMs: PRIVATE_SENTINEL",
       "checks[2].timeoutMs",
     ],
     [
@@ -70,7 +70,7 @@ it("projects only trusted coordinator paths, never values, from all three error 
           content: [
             {
               type: "text",
-              text: 'Validation failed for tool "cadence_plan": problem',
+              text: 'Validation failed for tool "cadence_deliver": problem',
             },
           ],
         },

@@ -22,9 +22,9 @@ Anchors: `web/src/components/workspace/ChatWorkspace.tsx#ChatWorkspace`, `web/sr
 
 Move filtering, grouping, ordering, eligibility checks, height calculations and state projections into pure TypeScript modules without DOM or React dependencies whenever possible.
 Pure modules allow fast unit tests without mounting React roots and keep JSX components focused on markup, accessibility semantics and event wiring.
-Prefer colocated pure helpers (`app-capabilities.ts`, `derive-composer-state.ts`, `workspace-capabilities.ts`, `plan-approval-helpers.ts`, `plan-grant-fence.ts`, `model-picker-helpers.ts`) over inline IIFEs inside render bodies.
+Prefer colocated pure helpers (`app-capabilities.ts`, `derive-composer-state.ts`, `workspace-capabilities.ts`, `model-picker-helpers.ts`) over inline IIFEs inside render bodies.
 
-Anchors: `web/src/app/app-capabilities.ts#deriveAppShellCapabilities`, `web/src/components/workspace/chat/workspace-capabilities.ts#deriveWorkspaceModeAndSend`, `web/src/components/workspace/chat/plan-approval-helpers.ts#resolvePlanApprovalHintKey`, `web/src/components/workspace/chat/plan-grant-fence.ts#nextDeadlineFence`, `test/web/send-pipeline-and-fence.test.tsx`
+Anchors: `web/src/app/app-capabilities.ts#deriveAppShellCapabilities`, `web/src/components/workspace/chat/workspace-capabilities.ts#deriveWorkspaceModeAndSend`, `web/src/components/actions/model-picker-helpers.ts`, `test/web/send-pipeline-and-fence.test.tsx`
 
 ## Render Isolation and Stability
 
@@ -56,7 +56,7 @@ Anchors: `web/src/layout/SectionBoundary.tsx#SectionBoundary`, `web/src/optical-
 
 ### Enforce consent authority, typed copy and provenance hygiene on every WebUI change
 
-Readonly caches, sidebar projections and search hits accelerate display only and must never grant Send, Stop, Approval or model changes; all state-changing actions stay bound to current authenticated context and explicit user controls.
+Readonly caches, sidebar projections and search hits accelerate display only and must never grant Send, Stop, delivery or model changes; all state-changing actions stay bound to current authenticated context and explicit user controls.
 Route all user-visible interface strings through `useT()` and `web/src/i18n/zh.ts`, removing obsolete keys together with their last caller so `locale.test.tsx` stays green.
 After modifying tracked `web/src` files, refresh hashes with `node scripts/sync-provenance.mjs`, keep fixed build outputs audited in `src/service-assets.ts`, and verify with `bun run verify`.
 

@@ -20,7 +20,7 @@ import {
 import { WorkflowRefusal } from "./workflow-git.ts";
 
 /** The repository's own declaration of its build steps. An agreement that
- * leaves `build` out is bound to it when the proposal is published. */
+ * leaves `build` out is bound to it at admission. */
 export const DERIVED_FILE = ".cadence/derived.json";
 export const PROJECT_CONFIG = ".cadence/config.json";
 const DERIVED_BYTES = 64 * 1024;

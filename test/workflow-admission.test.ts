@@ -166,7 +166,7 @@ it("native workflow refusals are definite only without any prior record, admissi
     workflows.command(
       randomUUID(),
       randomUUID(),
-      { action: "propose", plan: plan(), model: version },
+      { action: "deliver", plan: plan(), model: version },
       definite,
     ),
   );
@@ -227,41 +227,25 @@ it("native workflow refusals are definite only without any prior record, admissi
   ).toMatchObject({ kind: "workflow" });
 });
 
-it("different conversations admit independent workflows while the same conversation keeps its grant on refusal", async () => {
+it("different conversations admit independent working-copy deliveries while the same conversation refuses concurrent overlap", async () => {
   const { workflows, epoch, version, coordination } = owner(true);
-  const approve = (conversationId: string) => {
+  const delivery = (conversationId: string): WorkflowRequest => {
     const direct = plan();
     direct.delivery = "working-copy";
-    const proposed = workflows.command(randomUUID(), epoch, {
-      action: "propose",
+    return {
+      action: "deliver",
       plan: direct,
       model: {
         ...version,
         conversation: { id: conversationId, cwd: coordination.store.root },
       },
-    });
-    if (proposed.kind !== "workflow" || proposed.response.type !== "proposal")
-      throw Error("proposal");
-    const p = proposed.response.proposal;
-    const prepared = workflows.command(randomUUID(), epoch, {
-      action: "prepare",
-      proposalId: p.id,
-      digest: p.digest,
-    });
-    if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
-      throw Error("grant");
-    return {
-      action: "execute",
-      proposalId: p.id,
-      digest: p.digest,
-      grant: prepared.response.grant,
-    } satisfies WorkflowRequest;
+    };
   };
   const a = randomUUID(),
     b = randomUUID();
-  const first = approve(a),
-    second = approve(b),
-    duplicate = approve(a);
+  const first = delivery(a),
+    second = delivery(b),
+    duplicate = delivery(a);
   const runA = randomUUID(),
     runB = randomUUID();
   workflows.command(runA, epoch, first);
@@ -284,60 +268,16 @@ it("different conversations admit independent workflows while the same conversat
   }
 });
 
-it("preserves a prior implicit preserve agreement without granting its changed execution semantics", () => {
-  const { workflows, epoch, version, coordination } = owner();
-  const p = {
-    ...plan(),
-    delivery: "working-copy" as const,
-    acceptanceKind: "preserve" as const,
-    baselineChecks: [{ name: "old", command: "true" }],
-  };
-  const r = workflows.command(randomUUID(), epoch, {
-    action: "propose",
-    plan: p,
-    model: version,
-  });
-  if (r.kind !== "workflow" || r.response.type !== "proposal")
-    throw Error("proposal");
-  const current = r.response.proposal;
-  const saved = {
-    ...current,
-    id: randomUUID(),
-    digest: hash(canonicalJson(current.plan)),
-  };
-  coordination.files.create(
-    join(
-      coordination.directory,
-      "workflows-v1",
-      "proposals",
-      `${saved.id}.json`,
-    ),
-    canonicalJson(saved, 384 * 1024),
-    384 * 1024,
-  );
-  expect(workflows.proposal(saved.id)).toEqual(saved);
-  expect(() => workflows.revalidate(randomUUID(), saved, version)).toThrow();
-  expect(() =>
-    workflows.command(randomUUID(), epoch, {
-      action: "prepare",
-      proposalId: saved.id,
-      digest: saved.digest,
-    }),
-  ).toThrow();
-  expect(workflows.activeRuns().runs).toEqual([]);
-});
-
-it("even a matching archived digest cannot be rebound, prepared or executed", () => {
+it("retains historical read-only proposals without permitting execution or mutation", async () => {
   const { workflows, epoch, version, coordination } = owner();
   const original = { ...plan(), delivery: "working-copy" as const };
-  const result = workflows.command(randomUUID(), epoch, {
-    action: "propose",
+  const runId = randomUUID();
+  workflows.command(runId, epoch, {
+    action: "deliver",
     plan: original,
     model: version,
   });
-  if (result.kind !== "workflow" || result.response.type !== "proposal")
-    throw Error("proposal");
-  const current = result.response.proposal;
+  const current = workflows.proposal(runId);
   expect(current.display).not.toHaveProperty("baseCommit");
   const directory = join(coordination.directory, "workflows-v1", "proposals");
   const prior = { ...original, version: 7, tasks: [] };
@@ -352,139 +292,36 @@ it("even a matching archived digest cannot be rebound, prepared or executed", ()
     canonicalJson(saved, 384 * 1024),
     384 * 1024,
   );
-  const stored = workflows.proposal(saved.id);
-  expect(stored).toEqual(saved);
-  const before = readdirSync(directory);
-  expect(
-    refusal(() => workflows.revalidate(randomUUID(), stored, version)),
-  ).toMatchObject({
-    code: "invalid",
-    detail: expect.stringContaining("read-only"),
-  });
-  for (const req of [
-    { action: "prepare" },
-    { action: "execute", grant: randomUUID() },
-  ] as const) {
-    const error = refusal(() =>
-      workflows.command(
-        randomUUID(),
-        epoch,
-        { ...req, proposalId: saved.id, digest: saved.digest },
-        { definite: true },
-      ),
-    );
-    expect(error).toMatchObject({
-      code: "invalid",
-      detail: expect.stringContaining("read-only"),
-    });
-  }
-  expect(workflows.activeRuns().runs).toEqual([]);
-  expect(readdirSync(directory)).toEqual(before);
   expect(workflows.proposal(saved.id)).toEqual(saved);
-});
-
-it("a refused native execute leaves its grant usable; retained non-conforming proposals refuse cleanly", {
-  tags: ["slow"],
-}, async () => {
-  const { workflows, epoch, version, research, coordination } = owner();
-  const definite = { definite: true };
-  const direct = plan();
-  direct.delivery = "working-copy";
-  const proposed = workflows.command(
-    randomUUID(),
-    epoch,
-    { action: "propose", plan: direct, model: version },
-    definite,
-  );
-  if (proposed.kind !== "workflow" || proposed.response.type !== "proposal")
-    throw Error("proposal");
-  const p = proposed.response.proposal;
-  const prepared = workflows.command(
-    randomUUID(),
-    epoch,
-    { action: "prepare", proposalId: p.id, digest: p.digest },
-    definite,
-  );
-  if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
-    throw Error("grant");
-  const busy = Array.from({ length: 8 }, () => randomUUID());
-  for (const id of busy) workflows.command(id, epoch, research(), definite);
-  const execute: WorkflowRequest = {
-    action: "execute",
-    proposalId: p.id,
-    digest: p.digest,
-    grant: prepared.response.grant,
+  // A retained 2.0.21 proposal with a 49-character task ID still reads.
+  const old = {
+    ...structuredClone(current),
+    id: randomUUID(),
+    plan: recordedPlan(),
   };
-  // A refusal before admission (here a wrong digest) leaves the grant usable.
-  const refused = refusal(() =>
-    workflows.command(
-      randomUUID(),
-      epoch,
-      { ...execute, digest: "0".repeat(64) },
-      definite,
-    ),
-  );
-  expect(refused).toBeInstanceOf(UnacceptedWorkflowCommand);
-  expect(refused).toMatchObject({ code: "stale" });
-  workflows.command(randomUUID(), epoch, { action: "cancel", runId: busy[0] });
-  await workflows.join(busy[0]);
-  // Live runs never refuse another one.
-  const admitted = workflows.command(randomUUID(), epoch, execute, definite);
-  expect(admitted).toMatchObject({
-    kind: "workflow",
-    response: { type: "run" },
-  });
-  // A retained 2.0.21 proposal with a 49-character task ID still reads, but
-  // cannot be prepared under the current rules.
-  const old = { ...structuredClone(p), id: randomUUID(), plan: recordedPlan() };
   old.plan.tasks[0].id = `a${"b".repeat(48)}`;
   coordination.files.create(
-    join(coordination.directory, "workflows-v1", "proposals", `${old.id}.json`),
+    join(directory, `${old.id}.json`),
     canonicalJson(old, 384 * 1024),
     384 * 1024,
   );
   expect(workflows.proposal(old.id).plan).toEqual(old.plan);
-  const outdated = refusal(() =>
-    workflows.command(
-      randomUUID(),
-      epoch,
-      { action: "prepare", proposalId: old.id, digest: old.digest },
-      definite,
-    ),
-  );
-  expect(outdated).toBeInstanceOf(UnacceptedWorkflowCommand);
-  expect(outdated).toMatchObject({ code: "invalid" });
-  expect((outdated as UnacceptedWorkflowCommand).detail).toContain("read-only");
+  workflows.command(randomUUID(), epoch, { action: "cancel", runId });
+  await workflows.join(runId);
 });
 
-it("consent recording runs once at admission, before grant consumption and accepted work, never for a receipt", async () => {
+it("beforeAdmission hook runs once at admission, before accepted work, never for a receipt", async () => {
   const f = owner();
-  const published = f.workflows.command(randomUUID(), f.epoch, {
-    action: "propose",
+  const deliver: WorkflowRequest = {
+    action: "deliver",
     plan: { ...plan(), delivery: "working-copy" },
     model: f.version,
-  });
-  if (published.kind !== "workflow" || published.response.type !== "proposal")
-    throw Error("proposal");
-  const p = published.response.proposal;
-  const prepared = f.workflows.command(randomUUID(), f.epoch, {
-    action: "prepare",
-    proposalId: p.id,
-    digest: p.digest,
-  });
-  if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
-    throw Error("grant");
-  const execute: WorkflowRequest = {
-    action: "execute",
-    proposalId: p.id,
-    digest: p.digest,
-    grant: prepared.response.grant,
   };
   const beforeAdmission = vi.fn<() => void>(() => {
     throw Error("recording failed");
   });
   expect(() =>
-    f.workflows.command(randomUUID(), f.epoch, execute, { beforeAdmission }),
+    f.workflows.command(randomUUID(), f.epoch, deliver, { beforeAdmission }),
   ).toThrow("recording failed");
   expect(f.workflows.activeRuns().runs).toEqual([]);
   const id = randomUUID();
@@ -497,7 +334,7 @@ it("consent recording runs once at admission, before grant consumption and accep
     ).toBe(false);
   });
   try {
-    const accepted = f.workflows.command(id, f.epoch, execute, {
+    const accepted = f.workflows.command(id, f.epoch, deliver, {
       beforeAdmission,
     });
     expect(accepted).toMatchObject({
@@ -505,7 +342,7 @@ it("consent recording runs once at admission, before grant consumption and accep
       response: { type: "run" },
     });
     expect(
-      f.workflows.command(id, f.epoch, execute, { beforeAdmission }),
+      f.workflows.command(id, f.epoch, deliver, { beforeAdmission }),
     ).toEqual(accepted);
     expect(beforeAdmission).toHaveBeenCalledTimes(2); // failed recorder, then one admission
   } finally {
@@ -514,50 +351,7 @@ it("consent recording runs once at admission, before grant consumption and accep
   }
 });
 
-it("approval binds Pi preferences; a changed tool/settings snapshot needs fresh confirmation", () => {
-  const f = owner();
-  const p = f.workflows.command(randomUUID(), f.epoch, {
-    action: "propose",
-    plan: { ...plan(), delivery: "working-copy" },
-    model: f.version,
-  });
-  if (p.kind !== "workflow" || p.response.type !== "proposal")
-    throw Error("proposal");
-  const proposal = p.response.proposal;
-  expect(proposal.display?.runtime).toContain("Pi runtime:");
-  const prepared = f.workflows.command(randomUUID(), f.epoch, {
-    action: "prepare",
-    proposalId: proposal.id,
-    digest: proposal.digest,
-  });
-  if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
-    throw Error("grant");
-  const grant = prepared.response.grant;
-  // Above the unattended floor, so the worker's effective settings change.
-  f.setRuntime(fixtureRuntime({ retry: { maxRetries: 40 } }));
-  const id = randomUUID();
-  expect(() =>
-    f.workflows.command(
-      id,
-      f.epoch,
-      {
-        action: "execute",
-        proposalId: proposal.id,
-        digest: proposal.digest,
-        grant,
-      },
-      { definite: true },
-    ),
-  ).toThrow("stale");
-  expect(f.workflows.activeRuns().runs).toEqual([]);
-  expect(
-    f.coordination.files.directory(
-      join(f.coordination.directory, "workflows-v1", "runs", id),
-    ),
-  ).toBe(false);
-  expect(f.workflows.proposal(proposal.id)).toEqual(proposal);
-});
-it("queued admission retains its Pi snapshot rather than consulting later preferences", async () => {
+it("queued admission retains its Pi snapshot and records runtime policy in the stored agreement", async () => {
   const f = owner();
   const id = randomUUID();
   f.workflows.command(id, f.epoch, f.research());
@@ -570,55 +364,23 @@ it("queued admission retains its Pi snapshot rather than consulting later prefer
   expect(f.models.workerSettings).toHaveBeenCalledOnce();
   f.workflows.command(randomUUID(), f.epoch, { action: "cancel", runId: id });
   await f.workflows.join(id);
-});
 
-it("the fixed runtime policy is displayed and approval-bound, without allocating during publication or preparation", () => {
-  const f = owner();
-  const before = readdirSync(f.coordination.stateHome);
-  const response = f.workflows.command(randomUUID(), f.epoch, {
-    action: "propose",
+  const deliveryId = randomUUID();
+  f.workflows.command(deliveryId, f.epoch, {
+    action: "deliver",
     plan: { ...plan(), delivery: "working-copy" },
     model: f.version,
   });
-  if (response.kind !== "workflow" || response.response.type !== "proposal")
-    throw Error("proposal");
-  const p = response.response.proposal;
-  expect(p.display?.runtime).toContain(
+  const stored = f.workflows.proposal(deliveryId);
+  expect(stored.display?.runtime).toContain("Pi runtime:");
+  expect(stored.display?.runtime).toContain(
     "Cadence creates private temporary directories",
   );
-  expect(p.display?.runtime).toContain("cadence-tmp-v1");
-  expect(p.display?.runtime).toContain("never falls back");
-  expect(
-    f.workflows.command(randomUUID(), f.epoch, {
-      action: "prepare",
-      proposalId: p.id,
-      digest: p.digest,
-    }),
-  ).toMatchObject({ response: { type: "grant" } });
-  expect(readdirSync(f.coordination.stateHome)).toEqual(before);
-  // A readable old proposal cannot silently acquire the new resource authority.
-  const old = structuredClone(p);
-  old.id = randomUUID();
-  old.display!.runtime = old.display!.runtime!.split("\nService runtime:")[0];
-  f.coordination.files.create(
-    join(
-      f.coordination.directory,
-      "workflows-v1",
-      "proposals",
-      `${old.id}.json`,
-    ),
-    canonicalJson(old, 384 * 1024),
-    384 * 1024,
-  );
-  expect(f.workflows.proposal(old.id)).toEqual(old);
-  expect(() =>
-    f.workflows.command(
-      randomUUID(),
-      f.epoch,
-      { action: "prepare", proposalId: old.id, digest: old.digest },
-      { definite: true },
-    ),
-  ).toThrow("stale");
-  expect(f.workflows.activeRuns().runs).toEqual([]);
-  expect(readdirSync(f.coordination.stateHome)).toEqual(before);
+  expect(stored.display?.runtime).toContain("cadence-tmp-v1");
+  expect(stored.display?.runtime).toContain("never falls back");
+  f.workflows.command(randomUUID(), f.epoch, {
+    action: "cancel",
+    runId: deliveryId,
+  });
+  await f.workflows.join(deliveryId);
 });

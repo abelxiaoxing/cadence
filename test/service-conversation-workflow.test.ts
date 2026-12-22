@@ -33,7 +33,7 @@ import type {
 } from "../src/service/contracts/workbench.ts";
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { ServiceClient } from "../src/service-client.ts";
-import { HttpServiceTransport } from "../src/service-http-client.ts";
+import type { HttpServiceTransport } from "../src/service-http-client.ts";
 import {
   legacyWorkerEnvelope,
   runProcess,
@@ -69,7 +69,7 @@ async function sdkWriter(birthtime: boolean, existing = false) {
               id: "call-plan",
               type: "function",
               function: {
-                name: "cadence_plan",
+                name: "cadence_deliver",
                 arguments: JSON.stringify(plan),
               },
             },
@@ -111,8 +111,8 @@ async function sdkWriter(birthtime: boolean, existing = false) {
       },
       kind: "research",
       auth: { ok: true, apiKey: "fixture-only" },
-      prompt: "Publish an agreement.",
-      instructions: "Use cadence_plan.",
+      prompt: "Start delivery.",
+      instructions: "Use cadence_deliver.",
     });
     const id = randomUUID();
     const original = existing ? join(sessions, `existing_${id}.jsonl`) : null;
@@ -205,7 +205,7 @@ async function sdkWriter(birthtime: boolean, existing = false) {
     };
     expect(calls).toEqual([
       ...(pinned ? [{ name: WRITER_PIN, args: {}, writer }] : []),
-      { name: "cadence_plan", args: plan, writer },
+      { name: "cadence_deliver", args: plan, writer },
     ]);
   } finally {
     provider.closeAllConnections();
@@ -346,90 +346,22 @@ it("persistent SDK coordinator investigates, clarifies, proposes without editing
     expect(outside.kind).toBe("error");
     expect(existsSync(join(f.root, "a.txt"))).toBe(false);
     const s = await send("Decisions aligned, plan now");
-    expect(s.proposal).not.toBeNull();
+    expect(s.runs).toHaveLength(2);
+    const runId = s.runs[1];
     const blocked = await f.client.workbenchCommand({
       kind: "send",
       commandId: randomUUID(),
       conversationId: id,
       head,
-      text: "write without plan",
+      text: "write without cadence",
       model: chosen.value.version,
     });
     expect(blocked.kind).toBe("error");
-    expect(existsSync(join(f.root, "a.txt"))).toBe(false);
-    const p = s.proposal!;
-    let grant = await command({
-      kind: "cadence-prepare",
-      commandId: randomUUID(),
-      conversationId: id,
-      revision: s.revision,
-      proposalId: p.id,
-      digest: p.digest,
-    });
-    if (grant.kind !== "cadence-grant") throw Error("grant");
-    // The terminal can append outside the browser's command index. Even a
-    // metadata append moves the Pi leaf and must invalidate an existing grant.
-    const directory = sessionDirectory(f.root, join(f.dir, "agent"));
-    const path = join(
-      directory,
-      readdirSync(directory).find((name) => name.endsWith(`${id}.jsonl`))!,
-    );
-    const terminalEntry = {
-      type: "session_info",
-      id: "terminal_renamed",
-      parentId: head,
-      timestamp: new Date().toISOString(),
-      name: "Renamed in terminal",
-    };
-    appendFileSync(path, `${JSON.stringify(terminalEntry)}\n`);
-    const beforeContacts = f.contacts();
-    expect(
-      await f.client.workbenchCommand({
-        kind: "cadence-approve",
-        commandId: randomUUID(),
-        conversationId: id,
-        revision: s.revision,
-        proposalId: p.id,
-        digest: p.digest,
-        grant: grant.grant,
-      }),
-    ).toMatchObject({
-      kind: "error",
-      error: { code: "expired-grant", effect: "none" },
-    });
-    expect(f.contacts()).toBe(beforeContacts);
-    expect(existsSync(join(f.root, "a.txt"))).toBe(false);
-    grant = await command({
-      kind: "cadence-prepare",
-      commandId: randomUUID(),
-      conversationId: id,
-      revision: s.revision,
-      proposalId: p.id,
-      digest: p.digest,
-    });
-    if (grant.kind !== "cadence-grant") throw Error("fresh grant");
-    head = terminalEntry.id;
-    const approval = {
-      kind: "cadence-approve" as const,
-      commandId: randomUUID(),
-      conversationId: id,
-      revision: s.revision,
-      proposalId: p.id,
-      digest: p.digest,
-      grant: grant.grant,
-    };
-    const accepted = await command(approval);
-    expect(accepted.kind).toBe("workflow");
-    const again = await f.client.workbenchCommand({
-      ...approval,
-      commandId: randomUUID(),
-    });
-    expect(again.kind).toBe("error");
     // Control-plane conversation must not wait on the execution checkout barrier.
     await send("status please");
-    let run = await read({ kind: "workflow", id: approval.commandId });
+    let run = await read({ kind: "workflow", id: runId });
     for (let i = 0; i < 1000; i++) {
-      run = await read({ kind: "workflow", id: approval.commandId });
+      run = await read({ kind: "workflow", id: runId });
       if (
         run.kind === "workflow" &&
         run.response.type === "run" &&
@@ -450,10 +382,9 @@ it("persistent SDK coordinator investigates, clarifies, proposes without editing
     expect((await state()).enabled).toBe(true);
     expect(
       f.observations
-        .filter((o) => o.tools.includes("cadence_plan"))
+        .filter((o) => o.tools.includes("cadence_deliver"))
         .every(
-          (o) =>
-            !o.tools.some((t) => ["write", "edit", "bash", "read"].includes(t)),
+          (o) => !o.tools.some((t) => ["write", "edit", "bash"].includes(t)),
         ),
     ).toBe(true);
     await send("exit cadence", "exit");
@@ -577,7 +508,7 @@ it("mode survives owner restart without replay or model restoration on reads; ex
     });
     expect(degraded).toMatchObject({
       kind: "ok",
-      value: { state: { enabled: true, proposal: null } },
+      value: { state: { enabled: true } },
     });
     expect(
       degraded.kind === "ok" &&
@@ -703,7 +634,7 @@ it("a real coordinator loop retains its stop reason after settlement and the nex
     if (current.kind !== "ok" || current.value.kind !== "cadence-conversation")
       throw Error("state");
     const { state } = current.value;
-    expect(state).toMatchObject({ enabled: true, proposal: null, runs: [] });
+    expect(state).toMatchObject({ enabled: true, runs: [] });
     f.mode("coordinator");
     expect(
       (
@@ -886,11 +817,11 @@ async function responsesFixture(strict?: boolean) {
             { question: "dependencies", option: "none" },
             { question: "scope", other: scope },
           ],
+          head,
         },
         client,
       );
       const saved = await state(client);
-      expect(saved.proposal).toBeNull();
       expect(saved.design?.submitted).toBe(false);
       return saved.design!;
     };
@@ -912,9 +843,9 @@ async function responsesFixture(strict?: boolean) {
 }
 
 it.each([undefined, true])(
-  "Responses full-field design requires one certified plan (preferred strict: %s)",
+  "Responses full-field design delivers directly without PlanCard approval (preferred strict: %s)",
   async (strict) => {
-    const { f, id, replies, requests, send, state, edit, command } =
+    const { f, replies, requests, send, state, edit } =
       await responsesFixture(strict);
     try {
       replies.push(researchCall, fullDesign, "Choose the scope.");
@@ -923,12 +854,12 @@ it.each([undefined, true])(
       expect(initial.design?.questions).toHaveLength(2);
       expect(initial.design).not.toHaveProperty("prepared");
       expect(initial.runs).toHaveLength(1);
-      expect(initial.proposal).toBeNull();
       const tools = requests[0].tools;
-      expect(tools).toHaveLength(5);
-      for (const t of tools)
+      const cadenceTools = tools.filter((t) => t.name.startsWith("cadence_"));
+      expect(cadenceTools).toHaveLength(5);
+      for (const t of cadenceTools)
         expect(t.strict, t.name).toBe(
-          strict === undefined ? undefined : t.name !== "cadence_plan",
+          strict === undefined ? undefined : t.name !== "cadence_deliver",
         );
       expect(
         JSON.stringify(
@@ -936,91 +867,48 @@ it.each([undefined, true])(
         ),
       ).not.toMatch(/"agreement"|"outcome"/);
       const d = await edit();
-      replies.push(
-        { name: "cadence_plan", args: fullPlan() },
-        "Ready for approval.",
-      );
-      await send(designSummary(reviseDesign(d, d.answers, true)), "design");
-      const ready = await state();
-      expect(
-        ready.designSubmission?.status,
-        JSON.stringify(requests.at(-1)?.input).slice(-1200),
-      ).toBe("ready");
-      const p = ready.proposal!;
-      expect(p.plan.outcomes?.[0].choices).toEqual([
-        "Allow installation? — No installs",
-        "Which outputs? — Both text files only",
-      ]);
-      expect(p.plan.policy?.installs).toBe(false);
-      expect(p.plan.investigations).toHaveLength(1);
-      expect(p.plan.checks[0]).not.toHaveProperty("timeoutMs");
-      for (const path of [
-        "a.txt",
-        "b.txt",
-        "delivery.test.mjs",
-        ".git/worktrees",
-      ])
-        expect(existsSync(join(f.root, path))).toBe(false);
       if (strict) {
-        // A valid staged plan followed by a replacement rejected before IPC
-        // has no final authenticated plan receipt, even on a normal finish.
-        const revised = await edit(f.client, "Keep both local");
+        // Invalid delivery arguments are rejected cleanly with effect: none and
+        // can be self-corrected within the same turn without starting duplicate runs.
         replies.push(
-          { name: "cadence_plan", args: fullPlan() },
           {
-            name: "cadence_plan",
+            name: "cadence_deliver",
             args: { ...fullPlan(), policy: { installs: "true" } },
           },
-          "No current plan.",
+          { name: "cadence_deliver", args: fullPlan() },
+          "Started delivery.",
         );
-        await send(
-          designSummary(reviseDesign(revised, revised.answers, true)),
-          "design",
+      } else {
+        replies.push(
+          { name: "cadence_deliver", args: fullPlan() },
+          "Started delivery.",
         );
-        expect(JSON.stringify(requests.at(-2)?.input.at(-1))).toContain(
-          "proposalId",
-        );
-        expect(JSON.stringify(requests.at(-1)?.input.at(-1))).toContain(
-          "policy.installs",
-        );
-        expect(await state()).toMatchObject({
-          designSubmission: { status: "no-plan" },
-          proposal: null,
-        });
-        return;
       }
-      const binding = {
-        conversationId: id,
-        revision: ready.revision,
-        proposalId: p.id,
-        digest: p.digest,
-      };
-      const grant = await command({
-        kind: "cadence-prepare",
-        ...binding,
-        commandId: randomUUID(),
+      await send(designSummary(reviseDesign(d, d.answers, true)), "design");
+      const afterDeliver = await state();
+      expect(afterDeliver.design).toBeUndefined();
+      expect(afterDeliver.runs).toHaveLength(2);
+      const runId = afterDeliver.runs[1];
+      const agreement = await f.client.workbenchRead({
+        kind: "workflow-agreement",
+        id: runId,
       });
-      if (grant.kind !== "cadence-grant") throw Error("grant");
-      const approval = {
-        kind: "cadence-approve" as const,
-        ...binding,
-        commandId: randomUUID(),
-        grant: grant.grant,
-      };
-      expect((await command(approval)).kind).toBe("workflow");
-      expect(
-        (
-          await f.client.workbenchCommand({
-            ...approval,
-            commandId: randomUUID(),
-          })
-        ).kind,
-      ).toBe("error");
+      if (agreement.kind !== "ok" || agreement.value.kind !== "file")
+        throw Error("agreement");
+      expect(agreement.value.text).toContain(
+        "Allow installation? — No installs",
+      );
+      expect(agreement.value.text).toContain(
+        "Which outputs? — Both text files only",
+      );
+      expect(agreement.value.text).toContain("No additional installation.");
+      expect(agreement.value.text).toContain("Verification mode: verify-green");
+      expect(agreement.value.text).toContain("## Prior investigations");
       const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
         const r = await f.client.workbenchRead({
           kind: "workflow",
-          id: approval.commandId,
+          id: runId,
         });
         if (
           r.kind !== "ok" ||
@@ -1034,8 +922,7 @@ it.each([undefined, true])(
           expect(
             run.steps.filter((s) => s.kind === "implementation"),
           ).toHaveLength(1);
-          expect(run.steps.filter((s) => s.expectedRed)).toHaveLength(1);
-          expect(run.verification?.testFileCount).toBe(1);
+          expect(run.steps.filter((s) => s.expectedRed)).toHaveLength(0);
           expect(
             run.verification?.steps.some((s) => s.startsWith("outputs")),
           ).toBe(true);
@@ -1059,7 +946,7 @@ it("Responses raw refusals stop with a safe field, then the next Send rechecks t
   const { f, replies, requests, send, state } = await responsesFixture();
   try {
     const bad = {
-      name: "cadence_plan",
+      name: "cadence_deliver",
       args: {
         ...fullPlan(),
         goal: "PRIVATE_SENTINEL",
@@ -1070,7 +957,7 @@ it("Responses raw refusals stop with a safe field, then the next Send rechecks t
     const commandId = await send("/cadence inspect", "enter", "failed");
     expect(requests).toHaveLength(4);
     expect(JSON.stringify(requests.at(-1)?.input)).toMatch(
-      /unchanged cadence_plan arguments.*checks\[0\].command/i,
+      /unchanged cadence_deliver arguments.*checks\[0\].command/i,
     );
     const path = join(
       f.c.directory,
@@ -1084,10 +971,12 @@ it("Responses raw refusals stop with a safe field, then the next Send rechecks t
     const notice = JSON.parse(
       readFileSync(join(path, "state.json"), "utf8"),
     ).notice;
-    expect(notice).toContain(`${LOOP_NOTICE} cadence_plan: checks[0].command`);
+    expect(notice).toContain(
+      `${LOOP_NOTICE} cadence_deliver: checks[0].command`,
+    );
     expect(notice).not.toMatch(/PRIVATE_SENTINEL|Received arguments/);
     const stopped = await state();
-    expect(stopped.proposal).toBeNull();
+    expect(stopped.runs).toHaveLength(1);
     const run = await f.client.workbenchRead({
       kind: "workflow",
       id: stopped.runs[0],
@@ -1131,6 +1020,14 @@ it("a generated owner reads a historic prepared card, but editing all answers ca
     );
     const record = JSON.parse(readFileSync(path, "utf8"));
     const draft = record.state.design;
+    const anchorEntry = draft.anchor.entry;
+    delete draft.anchor;
+    delete draft.next;
+    draft.publication = {
+      session: id,
+      entry: anchorEntry,
+      source: randomUUID(),
+    };
     draft.agreement = fixturePlan();
     draft.prepared = {
       model,
@@ -1204,73 +1101,11 @@ it("grants bind the actual attachment; competing approvals admit once, exit deta
     if (
       state.kind !== "ok" ||
       state.value.kind !== "cadence-conversation" ||
-      !state.value.state.proposal
+      !state.value.state.runs.length
     )
-      throw Error("proposal");
-    const s = state.value.state,
-      p = s.proposal!;
-    const base = {
-      conversationId: id,
-      revision: s.revision,
-      proposalId: p.id,
-      digest: p.digest,
-    };
-    const prepare = async () => {
-      const r = await f.client.workbenchCommand({
-        kind: "cadence-prepare",
-        commandId: randomUUID(),
-        ...base,
-      });
-      if (r.kind !== "ok" || r.value.kind !== "cadence-grant")
-        throw Error(JSON.stringify(r));
-      return r.value.grant;
-    };
-    const grant = await prepare(),
-      local = f.c.localAccess();
-    other = new HttpServiceTransport({
-      origin: local.endpoint,
-      localCapability: local.capability,
-      build: nativeBuild,
-    });
-    const otherClient = new ServiceClient(other);
-    expect((await otherClient.session()).kind).toBe("ok");
-    const stolen = await otherClient.workbenchCommand({
-      kind: "cadence-approve",
-      commandId: randomUUID(),
-      ...base,
-      grant,
-    });
-    expect(stolen.kind === "error" && stolen.error.code).toBe("expired-grant");
-    expect(existsSync(join(f.root, "a.txt"))).toBe(false);
-    const fresh = await prepare();
-    f.mode("pending");
-    const replies = await Promise.all(
-      [1, 2].map(() =>
-        f.client.workbenchCommand({
-          kind: "cadence-approve",
-          commandId: randomUUID(),
-          ...base,
-          grant: fresh,
-        }),
-      ),
-    );
-    expect(replies.filter((r) => r.kind === "ok")).toHaveLength(1);
-    const accepted = replies.find((r) => r.kind === "ok");
-    if (
-      accepted?.kind !== "ok" ||
-      accepted.value.kind !== "workflow" ||
-      !accepted.value.commandId
-    )
-      throw Error("run");
-    const runId = accepted.value.commandId;
-    const deadline = Date.now() + 15000;
-    while (!f.held() && Date.now() < deadline)
-      await new Promise((r) => setTimeout(r, 20));
-    expect(f.held()).toBeGreaterThan(0);
-    const mode = await f.client.workbenchRead({
-      kind: "cadence-conversation",
-      id,
-    });
+      throw Error("delivery run");
+    const runId = state.value.state.runs[0];
+    const mode = state;
     if (mode.kind !== "ok" || mode.value.kind !== "cadence-conversation")
       throw Error("state");
     expect(mode.value.state.runs).toEqual([runId]);

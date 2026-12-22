@@ -65,12 +65,16 @@ export function environment(value: unknown): Record<string, string> {
 export function captureEnvironment(
   value: LaunchEnvironment,
 ): LaunchEnvironment {
+  // Bun defines non-enumerable internal accessors on process.env (e.g. TZ);
+  // snapshot only its enumerable entries while keeping strict own-data checks
+  // for all other caller-supplied objects.
+  const source = value === process.env ? { ...value } : value;
   const out: Record<string, string | undefined> = Object.create(null);
-  const names = Reflect.ownKeys(value);
+  const names = Reflect.ownKeys(source);
   if (names.length > 4096) throw new ContractError("oversize");
   let bytes = 0;
   for (const name of names) {
-    const d = Object.getOwnPropertyDescriptor(value, name);
+    const d = Object.getOwnPropertyDescriptor(source, name);
     if (
       typeof name !== "string" ||
       !d ||

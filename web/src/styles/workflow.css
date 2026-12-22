@@ -1,4 +1,4 @@
-/* Conversation-first workflow cards, plans, receipts, run summaries, and Pi session branches/tree. */
+/* Conversation-first workflow cards, design cards, receipts, run summaries, and Pi session branches/tree. */
 
 .ep-state {
   flex: none;
@@ -59,14 +59,6 @@
 }
 .receipt > button {
   align-self: flex-start;
-}
-.workflow-plan .primary:disabled[aria-busy="true"] {
-  opacity: 1;
-  color: var(--text-primary);
-  background: var(--chip-bg);
-  border-color: var(--border);
-  box-shadow: none;
-  transition: none;
 }
 .branches-panel > .panel-crumbs > .lp-filter {
   flex: 1;
@@ -545,56 +537,6 @@
   grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr);
   gap: 8px;
 }
-.plan-toggle {
-  min-height: 44px;
-  max-width: 100%;
-  background: var(--bg);
-  color: var(--accent-text);
-  margin-inline: 10px;
-}
-.plan-panel {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.workflow-plan {
-  margin: auto;
-  max-width: var(--reading-width);
-  background: var(--bg);
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-.plan-body {
-  max-height: min(
-    46dvh,
-    420px,
-    max(84px, calc(var(--app-height, 100dvh) - 320px))
-  );
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scroll-padding: 8px;
-}
-.workflow-plan footer {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-soft);
-}
-.workflow-plan footer button,
-.workflow-plan summary,
-.workflow-plan .primary {
-  min-height: 44px;
-  white-space: normal;
-}
-.workflow-plan footer p {
-  margin: 0;
-  font-size: var(--workspace-meta-size);
-}
-.plan-outcomes {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 
 .workflow-card {
   padding: 12px;
@@ -652,10 +594,6 @@
 .workflow-role-editor select {
   max-width: 100%;
   min-height: 44px;
-}
-.plan-pending {
-  margin: 10px 16px;
-  overflow-wrap: anywhere;
 }
 .workflow-card pre {
   white-space: pre-wrap;

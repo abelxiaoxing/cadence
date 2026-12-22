@@ -7,10 +7,9 @@
 Directory switches never send drafts.
 `captureSend` pins command ID, head and message once, before startup or model choice.
 `SEND_PREPARATION_MS` bounds waiting, not owner lifetime: a lost preparation reply leaves startup unknown but the message unsent.
-Only the current composer card can approve or revalidate; snapshots never disable ordinary Send.
-The transcript stays interactive.
+Snapshots never disable ordinary Send, and the transcript stays interactive.
 
-Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conversation-send.ts#waitForPreparation`, `web/src/components/workspace/chat/use-chat-workflow.ts#planApprovable`, `web/src/components/workspace/PlanCard.tsx#ApprovalScope`, `test/web/project-entry.test.tsx#a handed-off POST without a matching confirmation`
+Anchors: `web/src/client/conversation-send.ts#captureSend`, `web/src/client/conversation-send.ts#waitForPreparation`, `web/src/components/workspace/chat/use-chat-workflow.ts#useChatWorkflow`, `test/web/project-entry.test.tsx#a handed-off POST without a matching confirmation`
 
 ### Streaming renderId vs readId and semantic Markdown
 
@@ -77,7 +76,7 @@ Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.t
 
 `MessageKey` is `keyof typeof zh`, so a reworded or renamed key updates the English key, the Chinese value and every `t()` caller together; an orphan key fails `test/web/locale.test.tsx`.
 Routine loading is a skeleton or ring whose word is only visually hidden; a control's state is a short `title`/`aria-label`; an inline status is one sentence; codes, IDs and snapshots sit in the existing `<details>` or tooltip.
-Plan approval, restart/upgrade and an unknown Send keep one boundary sentence at the action point; a repeated fallback yields to its most specific surface, and plain labels (`Refresh`, `Thinking in progress`) replace internal words like "observe" on the normal path.
+Service restart/upgrade, role changes and an unknown Send keep one boundary sentence at the action point; a repeated fallback yields to its most specific surface, and plain labels (`Refresh`, `Thinking in progress`) replace internal words like "observe" on the normal path.
 
 Anchors: `web/src/i18n/locale.tsx#MessageKey`, `web/src/i18n/zh.ts`, `test/web/locale.test.tsx`
 

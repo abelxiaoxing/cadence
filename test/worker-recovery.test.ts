@@ -112,6 +112,41 @@ it.each(["cancel", "pending", "other", "competing", "owner", "continue"])(
   },
 );
 
+it("recovers bounded provider malformed_tool_call errors up to twice on exact message identity", async () => {
+  const recovery = new EngineerRecovery(() => false);
+  const parent = new AbortController();
+  const attempt = async () => {
+    const inner = createAssistantMessageEventStream();
+    const stream = await recovery.request(parent.signal, () => inner);
+    const msg = {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage:
+        "malformed_tool_call: Malformed Qwen4 tool call: text outside a parameter",
+      timestamp: Date.now(),
+    } as unknown as AssistantMessage;
+    inner.push({ type: "error", reason: "error", error: msg });
+    inner.end();
+    const failure = await stream.result();
+    return recovery.beforeSettle({
+      type: "agent_before_settle",
+      outcome: "error",
+      continue: false,
+      entries: [],
+      context: {
+        pendingMessages: [],
+        contextEntries: [
+          { sourceEntry: { type: "message", id: "mal", message: failure } },
+        ],
+      },
+    } as unknown as AgentBeforeSettleEvent);
+  };
+  expect(await attempt()).toMatchObject({ continue: true });
+  expect(await attempt()).toMatchObject({ continue: true });
+  expect(await attempt()).toBeUndefined();
+});
+
 it.each(["done", "cancel", "error", "local"] as const)(
   "passes through %s without preempting the original stream result",
   async (lane) => {

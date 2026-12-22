@@ -65,6 +65,7 @@ class RunScope {
   private queue = new Set<Entry>();
   private active = 0;
   private denied = false;
+  private authDenied = false;
   private stream?: WorkbenchStreamClient;
   private stopStream?: () => void;
   private wasConnected = false;
@@ -175,6 +176,7 @@ class RunScope {
     entry.controller = undefined;
     if (refusedAccess(error) || error === "stale") {
       this.denied = true;
+      if (refusedAccess(error)) this.authDenied = true;
       for (const other of this.entries.values()) {
         this.retire(other);
         this.publish(other, { error });
@@ -211,7 +213,10 @@ class RunScope {
     if (!entry.value) this.schedule(entry);
     return {
       snapshot: () => entry.value,
-      refresh: () => this.schedule(entry),
+      refresh: () => {
+        if (!this.authDenied) this.denied = false;
+        this.schedule(entry);
+      },
       release: () => {
         entry.listeners.delete(changed);
         if (!entry.listeners.size) {

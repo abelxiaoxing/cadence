@@ -4,15 +4,6 @@ import { publicError } from "../../src/service-contract.ts";
 import { captureSend } from "../../web/src/client/conversation-send";
 import { deriveComposerState } from "../../web/src/components/workspace/chat/derive-composer-state";
 import {
-  EMPTY_DEADLINE_FENCE,
-  fenceDrifted,
-  fenceExpiry,
-  isDesignMarkInvalidated,
-  nextDeadlineFence,
-  releaseDesignMark,
-  writeDesignMark,
-} from "../../web/src/components/workspace/chat/plan-grant-fence";
-import {
   advance,
   type Lifecycle,
 } from "../../web/src/components/workspace/chat/send-lifecycle";
@@ -27,108 +18,6 @@ import { transport } from "./fixtures";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-});
-
-it("plan-grant-fence detects first-frame drift and in-flight committed drift without render-time mutation", () => {
-  const stamp = "0000000000000003:prop-1";
-  const initial = nextDeadlineFence(EMPTY_DEADLINE_FENCE, stamp, 5000);
-  expect(initial).toEqual({ stamp, expires: 5000, changed: false });
-  expect(fenceDrifted(initial, initial)).toBe(false);
-  expect(fenceExpiry(initial, initial)).toBe(5000);
-
-  // Polling returns a modified expiry for the same stamp -> immediate drift.
-  const drifted = nextDeadlineFence(initial, stamp, 9000);
-  expect(drifted).toEqual({ stamp, expires: 5000, changed: true });
-  // First-frame render check sees drift before layout commit.
-  expect(fenceDrifted(drifted, initial)).toBe(true);
-  // In-flight async closure holding `initial` sees drift once `drifted` commits.
-  expect(fenceDrifted(initial, drifted)).toBe(true);
-
-  // Moving to a new stamp resets the fence cleanly.
-  const nextStamp = nextDeadlineFence(
-    drifted,
-    "0000000000000004:prop-2",
-    12000,
-  );
-  expect(nextStamp).toEqual({
-    stamp: "0000000000000004:prop-2",
-    expires: 12000,
-    changed: false,
-  });
-  expect(fenceDrifted(nextStamp, drifted)).toBe(false);
-});
-
-it("plan-grant-fence blocks expired grants, revision rollbacks, and duplicate clicks unless released", () => {
-  const key = "cadence:design-attempt:c1:d1";
-  const stamp = "0000000000000005:prop-a";
-  const fence = nextDeadlineFence(EMPTY_DEADLINE_FENCE, stamp, 10_000);
-  expect(
-    isDesignMarkInvalidated({
-      attemptKey: key,
-      proposalId: "prop-a",
-      stateRevision: 5,
-      currentFence: fence,
-      committedFence: fence,
-      decisionBusy: false,
-      dispatchingStamp: "",
-      now: 10_000,
-    }),
-  ).toBe(true);
-
-  const prior = writeDesignMark(key, stamp);
-  expect(prior).toBeNull();
-  // Active in-flight click matching dispatchingStamp is still permitted.
-  expect(
-    isDesignMarkInvalidated({
-      attemptKey: key,
-      proposalId: "prop-a",
-      stateRevision: 5,
-      currentFence: fence,
-      committedFence: fence,
-      decisionBusy: true,
-      dispatchingStamp: stamp,
-      now: 1000,
-    }),
-  ).toBe(false);
-  // Any second click or older revision is invalidated.
-  expect(
-    isDesignMarkInvalidated({
-      attemptKey: key,
-      proposalId: "prop-a",
-      stateRevision: 5,
-      currentFence: fence,
-      committedFence: fence,
-      decisionBusy: false,
-      dispatchingStamp: "",
-      now: 1000,
-    }),
-  ).toBe(true);
-  expect(
-    isDesignMarkInvalidated({
-      attemptKey: key,
-      proposalId: "prop-other",
-      stateRevision: 4,
-      currentFence: fence,
-      committedFence: fence,
-      decisionBusy: false,
-      dispatchingStamp: "",
-      now: 1000,
-    }),
-  ).toBe(true);
-
-  releaseDesignMark(key, stamp, prior);
-  expect(
-    isDesignMarkInvalidated({
-      attemptKey: key,
-      proposalId: "prop-a",
-      stateRevision: 5,
-      currentFence: fence,
-      committedFence: fence,
-      decisionBusy: false,
-      dispatchingStamp: "",
-      now: 1000,
-    }),
-  ).toBe(false);
 });
 
 it("send-pipeline transitions to model-wait when catalog has no selected model and cleans up prepare-only", async () => {
@@ -217,8 +106,6 @@ it("send-pipeline transitions to model-wait when catalog has no selected model a
     setError: vi.fn(),
     setPreparing: vi.fn(),
     setModelReads: vi.fn(),
-    closePlan: vi.fn(),
-    planSent: () => () => {},
     openModels,
     signalModelOpen,
     clearModelWait: vi.fn(),

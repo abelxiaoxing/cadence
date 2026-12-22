@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { CombinedAutocompleteProvider, Editor } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, it } from "vitest";
-import { CadenceUserInput, registerCadenceMode } from "../src/cadence-mode.ts";
+import { registerCadenceMode } from "../src/cadence-mode.ts";
 import {
   registerHistoryShell,
   TerminalEntryLatch,
@@ -33,6 +33,12 @@ function host(command) {
     registerCommand: (name, value) => commands.set(name, value),
     registerTool() {},
     getActiveTools: () => tools,
+    getAllTools: () => [
+      { name: "read" },
+      { name: "grep" },
+      { name: "find" },
+      { name: "ls" },
+    ],
     setActiveTools: (value) => {
       tools = value;
     },
@@ -155,16 +161,10 @@ for (const command of ["cadence", "cadence-history"]) {
   }
 }
 
-for (const command of ["cadence", "cadence-history"]) {
+for (const command of ["cadence-history"]) {
   it(`/${command} completion keeps raw input, exact arguments, expiry and single-use guards`, async () => {
-    const latch =
-      command === "cadence"
-        ? new CadenceUserInput()
-        : new TerminalEntryLatch(command);
-    const consume = (args, at) =>
-      command === "cadence"
-        ? latch.consumeCommand(args, at)
-        : latch.consume(args, at);
+    const latch = new TerminalEntryLatch(command);
+    const consume = (args, at) => latch.consume(args, at);
     const prefix = "/caden";
     let text = prefix;
     let eligible = true;

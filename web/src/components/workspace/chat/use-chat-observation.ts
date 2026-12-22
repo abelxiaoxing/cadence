@@ -1,6 +1,8 @@
 /** Conversation/context/model/cadence-mode observation hooks and activity/diagnostic projections. */
 import {
+  type Dispatch,
   type RefObject,
+  type SetStateAction,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,7 +16,6 @@ import type {
   CadenceConversation,
   ChatSummary,
 } from "../../../../../src/service/contracts/workbench.ts";
-import type { WorkflowProposal } from "../../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../../src/service-client.ts";
 import { publicError } from "../../../../../src/service-contract.ts";
 import { contextUsage } from "../../../client/context-usage";
@@ -251,7 +252,9 @@ export function useChatReaders({
 
   const workflow = useWorkbench(
     reader,
-    available ? { kind: "cadence-conversation", id } : null,
+    available
+      ? { kind: "cadence-conversation", id, leaf: conversation.leaf }
+      : null,
     pollInterval,
   );
   const contextNudge = contextRead.nudge;
@@ -266,7 +269,25 @@ export function useChatReaders({
       if (event.topics.includes("cadence")) workflowNudge();
     });
   }, [available, workbenchStream, id, contextNudge, workflowNudge]);
-  const [editedState, setEditedState] = useState<CadenceConversation>();
+  const [editedRecord, setEditedRecord] = useState<{
+    leaf: string | null;
+    state?: CadenceConversation;
+  }>();
+  const currentLeaf = conversation.leaf;
+  const setEditedState: Dispatch<
+    SetStateAction<CadenceConversation | undefined>
+  > = useCallback(
+    (update) => {
+      setEditedRecord((prev) => {
+        const base = prev?.leaf === currentLeaf ? prev.state : undefined;
+        const next = typeof update === "function" ? update(base) : update;
+        return next ? { leaf: currentLeaf, state: next } : undefined;
+      });
+    },
+    [currentLeaf],
+  );
+  const editedState =
+    editedRecord?.leaf === currentLeaf ? editedRecord.state : undefined;
   const polledState =
     workflow.value?.kind === "cadence-conversation"
       ? workflow.value.state
@@ -406,11 +427,8 @@ export function useChatPresence({
   pending,
   busy,
   preparing,
-  approving,
-  revalidating,
   activeWorkflowIds,
   runs,
-  proposal,
   liveWorkflow,
   flowsError,
   flowsRefresh,
@@ -431,11 +449,8 @@ export function useChatPresence({
   pending: string;
   busy: boolean;
   preparing: boolean;
-  approving: string;
-  revalidating: boolean;
   activeWorkflowIds: readonly string[];
   runs: readonly string[];
-  proposal: WorkflowProposal | null | undefined;
   liveWorkflow: boolean;
   flowsError?: string;
   flowsRefresh(): void;
@@ -509,7 +524,7 @@ export function useChatPresence({
     conversation.commands.length > 0 ||
     runs.length > 0 ||
     activeWorkflowIds.length > 0 ||
-    !!proposal ||
+    !!state?.archivedProposal ||
     !!state?.design ||
     !!state?.head ||
     !!state?.notice;
@@ -598,13 +613,13 @@ export function useChatPresence({
     !runsError
       ? readers.readSelected
       : undefined;
-  const attention: "plan" | "design" | undefined =
-    state?.enabled && !running && !busy
-      ? state.design && !state.design.submitted
-        ? "design"
-        : proposal
-          ? "plan"
-          : undefined
+  const attention: "design" | undefined =
+    state?.enabled &&
+    !running &&
+    !busy &&
+    state.design &&
+    !state.design.submitted
+      ? "design"
       : undefined;
   useLayoutEffect(() => {
     onActivityRef.current?.({
@@ -652,9 +667,7 @@ export function useChatPresence({
     !cadence &&
     !busy &&
     !pending &&
-    !preparing &&
-    !approving &&
-    !revalidating;
+    !preparing;
   const prevIdlePoll = useRef(false);
   useEffect(() => {
     const leavingIdle = prevIdlePoll.current && !canIdlePoll && available;

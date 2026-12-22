@@ -42,7 +42,7 @@ cadence project open /srv/project --agent-dir /root/.pi/agent --state-home /root
 
 Without a path, `project open` uses the current directory; a missing directory refuses unless `--create` was supplied.
 The project may be a Git checkout or an ordinary directory, including spaces and Unicode names; it need not be inside `~/cadence` or the package directory.
-The command explicitly starts a detached owner, or observes the already running exact owner; it never creates a task, chooses a model, renews a grant or starts a worker.
+The command explicitly starts a detached owner, or observes the already running exact owner; it never creates a task, chooses a model, or starts a worker.
 New projects bind port0 and retain the resulting positive port, avoiding the default17423 collision; existing selections keep their exact port, saved default cwd, agent sources and history.
 The JSON result reports the canonical checkout, saved default cwd and endpoint; each conversation supplies its own execution cwd, rather than changing this owner setting; the private entry link is printed separately to stderr, like `server install`.
 Keep that link private.
@@ -64,7 +64,7 @@ If the conversation cannot be read, Send can prepare execution but cannot infer 
 Preparation failure keeps the draft; an owner may already have started, but the message was not sent.
 If the actual Send reply is lost instead, its original command is observed, never resubmitted automatically.
 Project navigation remounts only the browser client; the original owner's work continues.
-Browser proxy traffic keeps browser authority and the owner's own attachments, CSRF checks, grants and history proofs; native management routes and local-capability headers are not forwarded.
+Browser proxy traffic keeps browser authority and the owner's own attachments, CSRF checks and history proofs; native management routes and local-capability headers are not forwarded.
 Build differences never block an authenticated page or require restarting work.
 The gateway also refuses the legacy project-level Open command, so every Send preparation is associated through the workbench instead of returning an independent backend token link.
 The gateway's token, backend cookies and native capabilities are never returned in project DTOs or stored in browser localStorage.
@@ -118,12 +118,12 @@ Use the WebUI or a terminal outside the service instead.
 `stop` joins the workbench's accepted Send preparations and associated exact-epoch project owners, then closes the entry; unrelated project owners stay independent.
 An associated owner that is not running (or whose directory is gone) has nothing to stop; one whose Stop is unconfirmed keeps its own state, and the workbench still stops.
 Project-specific `stop --workspace <path>` remains scoped to that owner.
-While the unified entry is running, a stopped associated project's ordinary/Cadence conversation history and mode remain readable; this does not start the project, restore approval or resume interrupted work.
+While the unified entry is running, a stopped associated project's ordinary/Cadence conversation history, mode and workflow records remain readable via pure readonly readers; this does not start the project, mutate disk or resume interrupted work.
 Its page stays quiet about the stopped or not-yet-started service: the status bar shows only the connection dot and latency figure, as when the project is ready, with no stopped statement on screen; the item's name for screen readers still says the service is stopped or not started.
 The explanation stays at the action points: the disabled **Rename** and **Archive** actions' tooltip reads "Rename and archive need the execution service; it starts with your next Send.", and a Send that prepares execution announces "Preparing execution for this Send…" (see [Conversation mode](conversation-mode.md)).
-Send the next message directly; a new owner connection does not clear the conversation or approve a saved plan.
+Send the next message directly; a new owner connection does not clear the conversation or auto-execute saved proposals.
 Selecting or browsing an independent running owner does not make whole-workbench Stop manage it; explicit Send preparation does.
-Direct project links, legacy task details and workflow details still require their project owner.
+Direct project links and legacy task details still require their project owner; workflow runs, step results, transcripts and execution agreements remain readable while the project owner is stopped.
 The generated registration stays for the next boot or login.
 `uninstall` stops it orderly and deletes only what Cadence generated; workspace, state home, history, linger and Pi sources stay.
 Because npm runs no uninstall script, uninstall the service before `npm uninstall -g`; a left-behind definition fails to start once its CLI path disappears.
@@ -327,7 +327,7 @@ At sign-out or shutdown Windows ends the owner without orderly Stop: running wor
   It is not a PID probe.
   In `status` and `diagnose`, `actions:false` can describe an empty unscoped owner model slot.
   It does not disable conversation Send; the WebUI session reports workbench availability independently and each Send checks its own conversation model.
-  Neither flag is permission to execute a plan.
+  Neither flag is permission to start a delivery.
 - Disconnect this page (the WebUI More menu), browser close and Pi quit detach clients; admitted work continues.
   Use the client's **Cancel** for a run or management **stop** for the service.
 - Stop closes admission and waits original processes, credential writes, history writes, already-started publication continuations, owned networking and listener closure before releasing fences.

@@ -248,7 +248,7 @@ export function WorkspaceConnection({
         )}
         {(cause?.viewerError === "stale" ||
           cause?.projectError === "stale") && (
-          <p>{t("Context changed; refresh before confirming a plan.")}</p>
+          <p>{t("Context changed; refresh before continuing.")}</p>
         )}
         {pending && !cause && (
           <p>{t("Waiting for current state from this connection.")}</p>

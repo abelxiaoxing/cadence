@@ -40,11 +40,14 @@ import {
 import {
   type ConversationControl,
   Conversations,
-  type DesignTurnOutcome,
 } from "../src/service/conversations.ts";
 import type { ServiceCoordination } from "../src/service/coordination.ts";
 import { OwnerModelChoice } from "../src/service/model-choice.ts";
-import { hash, PrivateFiles } from "../src/service/private-files.ts";
+import {
+  deriveDeliveryRunId,
+  hash,
+  PrivateFiles,
+} from "../src/service/private-files.ts";
 import { Workbench } from "../src/service/workbench.ts";
 import { WorkbenchFiles } from "../src/service/workbench-files.ts";
 import { UnacceptedConversationCommand } from "../src/service/workbench-send-refusal.ts";
@@ -106,10 +109,8 @@ function fixture(
       user: string;
       source: string;
       session: string;
-      fromPublication: boolean;
     }
   >();
-  const published = new Map<string, string>();
   const leaf = (id: string) => leaves.get(id) ?? null;
   const receipts = new Set<string>();
   const controls = new Map<string, ConversationControl>();
@@ -155,24 +156,13 @@ function fixture(
       receipts.add(input.commandId);
       const source = sources.get(input.conversationId) ?? randomUUID();
       sources.set(input.conversationId, source);
-      const publication = control?.publication;
-      let fromPublication = false;
-      if (
-        publication?.source === source &&
-        publication.session === input.conversationId
-      )
-        for (let id = input.head; id; id = parents.get(id) ?? null)
-          if (id === publication.entry) fromPublication = true;
       deliveries.set(input.commandId, {
         commandId: input.commandId,
         user,
         session: input.conversationId,
         source,
-        fromPublication,
       });
-      if (!fromPublication && control?.offPublicationBranch)
-        control = control.offPublicationBranch();
-      control?.accept(fromPublication);
+      control?.accept();
       afterAccept?.();
       if (control) {
         controls.set(input.commandId, control);
@@ -194,8 +184,7 @@ function fixture(
   const active: WorkflowRun[] = [];
   /** Investigation identities the owner holds an answer under. */
   const recorded = new Set<string>();
-  let refuseExecute: ErrorCode | undefined;
-  let refuseProposal: ErrorCode | undefined;
+  let refuseDeliver: ErrorCode | undefined;
   const run = (id: string, phase: WorkflowRun["phase"]): WorkflowRun => ({
     id,
     epoch,
@@ -207,24 +196,6 @@ function fixture(
     mergedCommit: null,
     humanReviewed: false,
   });
-  type Grant = {
-    proposalId: string;
-    digest: string;
-    expiresAt: number;
-    design: boolean;
-  };
-  const grants = new Map<string, Grant>();
-  const expired = (grant: Grant, now: number) =>
-    grant.design ? now >= grant.expiresAt : now > grant.expiresAt;
-  const expireGrants = (now: number, designProposal?: string) => {
-    for (const [token, grant] of grants)
-      if (
-        (designProposal === undefined ||
-          (grant.design && grant.proposalId === designProposal)) &&
-        expired(grant, now)
-      )
-        grants.delete(token);
-  };
   const workflows = {
     proposal: (id: string) => proposals.get(id),
     detail(runId: string, stepId: string): WorkbenchResult {
@@ -259,24 +230,19 @@ function fixture(
       for (const step of run.steps)
         if (step.investigation) recorded.add(step.investigation);
     },
-    hasGrant(token, proposalId, digest, now) {
-      const grant = grants.get(token);
-      if (!grant) return false;
-      if (expired(grant, now)) {
-        if (grant.design) expireGrants(now, grant.proposalId);
-        else grants.delete(token);
-        return false;
-      }
-      return grant.proposalId === proposalId && grant.digest === digest;
-    },
-    discardGrant(token) {
-      grants.delete(token);
-    },
     command(commandId, _epoch, r, options = {}): WorkbenchResult {
-      if (r.action === "propose") {
+      if (r.action === "cancel") return workflows.view(r.runId);
+      if (r.action === "deliver") {
         if (!("goal" in r.plan) && !project.continuation)
           throw Error("Expected a full plan");
-        if (refuseProposal) throw new ContractError(refuseProposal);
+        if (refuseDeliver) throw new ContractError(refuseDeliver);
+        const existing = runs.get(commandId);
+        if (existing)
+          return {
+            kind: "workflow",
+            commandId,
+            response: { type: "run", run: existing },
+          };
         const proposal: WorkflowProposal = {
           id: commandId,
           epoch,
@@ -293,43 +259,7 @@ function fixture(
           cwd: "/project",
         };
         proposals.set(commandId, proposal);
-        return {
-          kind: "workflow",
-          commandId,
-          response: { type: "proposal", proposal },
-        };
-      }
-      if (r.action === "prepare") {
-        const proposal = proposals.get(r.proposalId);
-        if (!proposal || proposal.digest !== r.digest)
-          throw new ContractError("stale");
-        const now = Date.now();
-        expireGrants(now);
-        const deadline = options.designGrantDeadline;
-        if (deadline != null && now >= deadline)
-          throw new ContractError("expired-grant");
-        const grant = randomUUID();
-        const expiresAt = Math.min(now + 120000, deadline ?? Infinity);
         options.beforeAdmission?.();
-        grants.set(grant, {
-          proposalId: proposal.id,
-          digest: proposal.digest,
-          expiresAt,
-          design: deadline !== undefined,
-        });
-        return {
-          kind: "workflow",
-          commandId,
-          response: { type: "grant", proposal, grant, expiresAt },
-        };
-      }
-      if (r.action === "cancel") return workflows.view(r.runId);
-      if (r.action === "execute") {
-        if (refuseExecute) throw new ContractError(refuseExecute);
-        if (!workflows.hasGrant(r.grant, r.proposalId, r.digest, Date.now()))
-          throw new ContractError("expired-grant");
-        options.beforeAdmission?.();
-        workflows.discardGrant(r.grant);
       }
       const created = run(
         commandId,
@@ -342,8 +272,7 @@ function fixture(
         response: { type: "run", run: created },
       };
     },
-  } satisfies Pick<Workflows, "hasGrant" | "discardGrant" | "command"> &
-    Record<string, unknown>;
+  } satisfies Pick<Workflows, "command"> & Record<string, unknown>;
   const cw = new ConversationWorkflow({
     coordination: { directory, files },
     owner,
@@ -356,19 +285,18 @@ function fixture(
         controlKey: conversations.controlKey,
         hasCommand: conversations.hasCommand,
         latestRun: conversations.latestRun,
-        approvalHead: (id: string, commandId: string) => {
-          if (turns.get(id)?.at(-1) !== commandId)
-            throw new ContractError("stale");
-          return leaf(id);
+        branchContains: (_id: string, leaf: string | null, entry: string) => {
+          let cur = leaf;
+          while (cur) {
+            if (cur === entry) return true;
+            cur = parents.get(cur) ?? null;
+          }
+          return false;
         },
         liveFor: (id: string) => {
           const commandId = turns.get(id)?.at(-1);
           return commandId && live.has(commandId) ? { commandId } : undefined;
         },
-        designLeafSeal: (id: string, turn: string, leaf: string) =>
-          turns.get(id)?.at(-1) === turn && leaves.get(id) === leaf
-            ? "c".repeat(64)
-            : undefined,
       },
     },
     workflows,
@@ -404,7 +332,6 @@ function fixture(
     });
     return commandId;
   };
-  const received = new Map<string, { proposalId: string; digest: string }>();
   const tool = async (
     turn: string,
     name: string,
@@ -422,44 +349,11 @@ function fixture(
       const session = deliveries.get(turn)!.session;
       parents.set(entry, leaf(session));
       leaves.set(session, entry);
-      published.set(value.designId, entry);
-    }
-    if (name === "cadence_plan" || name === "cadence_design") {
-      if (
-        typeof value.proposalId === "string" &&
-        typeof value.digest === "string"
-      )
-        received.set(turn, {
-          proposalId: value.proposalId,
-          digest: value.digest,
-        });
-      else received.delete(turn);
     }
     return value;
   };
-  const settle = async (
-    turn: string,
-    outcome: DesignTurnOutcome = {
-      status: "completed",
-      source: deliveries.get(turn)!.source,
-      fileSeal: "c".repeat(64),
-      leaf: leaves.get(deliveries.get(turn)!.session)!,
-      planReceipt: received.get(turn),
-    },
-  ) => {
-    await controls.get(turn)?.settle((origin, id) => {
-      const entry = published.get(id);
-      return entry
-        ? {
-            publication: {
-              entry,
-              session: deliveries.get(turn)!.session,
-              source: origin.source,
-            },
-          }
-        : undefined;
-    });
-    controls.get(turn)?.finishDesign?.(outcome);
+  const settle = async (turn: string) => {
+    await controls.get(turn)?.settle();
     live.delete(turn);
   };
   return {
@@ -472,6 +366,8 @@ function fixture(
     links,
     turns,
     leaves,
+    parents,
+    deliveries,
     live,
     runs,
     results,
@@ -496,11 +392,8 @@ function fixture(
     ioFault(code?: string) {
       ioFault = code;
     },
-    refuseProposal(code?: ErrorCode) {
-      refuseProposal = code;
-    },
-    refuseExecute(code?: ErrorCode) {
-      refuseExecute = code;
+    refuseDeliver(code?: ErrorCode) {
+      refuseDeliver = code;
     },
   };
 }
@@ -606,7 +499,7 @@ it("one unusable control record degrades only its conversation and is never repa
   for (const id of [dangling, unbound, corrupt, linkOnly]) {
     const state = f.cw.records.state(id);
     expect(state.notice, id).toBeTruthy();
-    expect(state).toMatchObject({ enabled: true, proposal: null });
+    expect(state).toMatchObject({ enabled: true });
     expect(f.cw.records.observe(id).notice).toBeTruthy();
     expect(() =>
       f.cw.send({
@@ -620,19 +513,6 @@ it("one unusable control record degrades only its conversation and is never repa
         intent: "message",
       }),
     ).toThrow("corrupt-selected");
-    expect(() =>
-      f.cw.approval(
-        {
-          kind: "cadence-prepare",
-          commandId: randomUUID(),
-          conversationId: id,
-          revision: state.revision,
-          proposalId: randomUUID(),
-          digest: hash("x"),
-        },
-        caller,
-      ),
-    ).toThrow(UnacceptedConversationCommand);
   }
   // Unrelated conversation state remains readable without a history link scan.
   expect(f.cw.records.state(good)).toMatchObject({ enabled: true, head: turn });
@@ -648,16 +528,13 @@ it("one unusable control record degrades only its conversation and is never repa
   expect(f.cw.records.state(unbound).notice).not.toBe("forged");
 });
 
-it("a displayed plan survives discussion and another conversation's implementation does not block research", async () => {
+it("direct delivery starts cleanly after validation self-correction and another conversation's workflow does not block research", async () => {
   const f = fixture();
   const id = randomUUID();
-  let turn = f.send(id, "enter", "/cadence plan");
+  let turn = f.send(id, "enter", "/cadence deliver");
   const implementation = randomUUID();
   f.runs.set(implementation, f.run(implementation, "implementing"));
   f.active.push(f.runs.get(implementation) as WorkflowRun);
-  // Another workflow does not block publishing; approval re-binds observation.
-  const published = await f.tool(turn, "cadence_plan", plan());
-  expect(published).toMatchObject({ proposalId: expect.any(String) });
   const concurrent = await f.tool(turn, "cadence_research", {
     goal: "g",
     questions: ["q"],
@@ -666,24 +543,31 @@ it("a displayed plan survives discussion and another conversation's implementati
     id: expect.any(String),
     status: "running",
   });
-  const invalid = await f.tool(turn, "cadence_plan", { ...plan(), checks: [] });
+  const invalid = await f.tool(turn, "cadence_deliver", {
+    ...plan(),
+    checks: [],
+  });
   expect(invalid).toMatchObject({ refused: "invalid-plan" });
-  // The refusal names the field and asks for the same plan again, corrected.
   expect(invalid.notice).toMatch(/^checks: needs at least one/u);
-  expect(invalid.notice).toContain("publish the same plan again in this turn");
-  const repeated = await f.tool(turn, "cadence_plan", {
+  expect(invalid.notice).toContain("call cadence_deliver again in this turn");
+  const repeated = await f.tool(turn, "cadence_deliver", {
     ...plan(),
     checks: [],
   });
   expect(repeated.notice).toMatch(/unchanged.*checks:/i);
   expect(invalid.notice).not.toMatch(/byte limit|trim redundant wording/u);
+  // Self-corrected delivery succeeds in the same turn and records its run.
+  const started = await f.tool(turn, "cadence_deliver", plan());
+  expect(started).toMatchObject({ runId: deriveDeliveryRunId(turn) });
+  // Second cadence_deliver in the same turn is refused (single delivery per message).
+  expect(await f.tool(turn, "cadence_deliver", plan())).toMatchObject({
+    refused: "conflict",
+  });
   await f.settle(turn);
-  const proposal = f.cw.records.state(id).proposal;
-  expect(proposal?.id).toBe(published.proposalId);
+  expect(f.cw.records.state(id).runs).toContain(started.runId);
   // Independent investigations can also overlap.
   f.active.splice(0, 1, f.run(randomUUID(), "research"));
   turn = f.send(id, "message", "what does task b do?");
-  expect(f.cw.records.state(id).proposal).toEqual(proposal);
   const research = await f.tool(turn, "cadence_research", {
     goal: "g",
     questions: ["q"],
@@ -692,16 +576,13 @@ it("a displayed plan survives discussion and another conversation's implementati
     id: expect.any(String),
     questions: [{ question: 1, status: "not-asked" }],
   });
-  expect(f.cw.records.state(id).runs).toHaveLength(2);
+  expect(f.cw.records.state(id).runs).toHaveLength(3);
   await f.settle(turn);
   f.send(id, "exit", "exit cadence");
-  expect(f.cw.records.state(id)).toMatchObject({
-    enabled: false,
-    proposal: null,
-  });
+  expect(f.cw.records.state(id)).toMatchObject({ enabled: false });
 });
 
-it("one browser Send can investigate more than two batches and still publish a plan", async () => {
+it("one browser Send can investigate more than two batches and still start delivery", async () => {
   const f = fixture();
   const id = randomUUID();
   const turn = f.send(id, "enter", "/cadence investigate");
@@ -713,21 +594,22 @@ it("one browser Send can investigate more than two batches and still publish a p
       }),
     ).toMatchObject({ questions: [{ question: 1 }] });
   expect(f.cw.records.state(id).runs).toHaveLength(4);
-  expect(await f.tool(turn, "cadence_plan", planWithoutIds())).toMatchObject({
-    proposalId: expect.any(String),
+  const started = await f.tool(turn, "cadence_deliver", planWithoutIds());
+  expect(started).toMatchObject({ runId: deriveDeliveryRunId(turn) });
+  expect(f.proposals.get(String(started.runId))?.plan).toEqual({
+    ...plan(),
+    verificationMode: "verify-green",
   });
-  expect(f.cw.records.state(id).proposal?.plan).toEqual(plan());
   await f.settle(turn);
   expect(() => f.send(id)).not.toThrow();
 });
 
-it("a refused plan names the field at fault and is never steered into a smaller plan", async () => {
+it("a refused delivery names the field at fault and is never steered into a smaller plan", async () => {
   const f = fixture();
   const id = randomUUID();
-  const turn = f.send(id, "enter", "/cadence plan");
+  const turn = f.send(id, "enter", "/cadence deliver");
   const instructions = f.instructions(turn);
   expect(instructions).toContain("fix that exact field and retry");
-  expect(instructions).toContain("There is one plan:");
   expect(instructions).not.toContain("do not retry automatically");
   const investigation = randomUUID(),
     step = `research-2-${randomUUID()}`,
@@ -738,15 +620,6 @@ it("a refused plan names the field at fault and is never steered into a smaller 
     ...plan(),
     investigations: [value],
   });
-  // A research step's own id names the same investigation identity.
-  const byStep = await f.tool(turn, "cadence_plan", withInvestigation(step));
-  expect(byStep).toMatchObject({ proposalId: expect.any(String) });
-  expect(f.cw.records.state(id).proposal?.plan.investigations).toEqual([
-    step.slice("research-2-".length),
-  ]);
-  expect(
-    await f.tool(turn, "cadence_plan", withInvestigation(investigation)),
-  ).toMatchObject({ proposalId: expect.any(String) });
   for (const [args, said] of [
     [
       withInvestigation("research-2"),
@@ -786,7 +659,7 @@ it("a refused plan names the field at fault and is never steered into a smaller 
       /^plan: goal, design, decisions, assumptions and acceptance are \d+ bytes together \(goal \d+, design 20000, decisions \d+, assumptions 0, acceptance 13000\); together at most 32768/u,
     ],
   ] as const) {
-    const refused = await f.tool(turn, "cadence_plan", args);
+    const refused = await f.tool(turn, "cadence_deliver", args);
     expect(refused, JSON.stringify(refused)).toMatchObject({
       refused: "invalid-plan",
     });
@@ -796,16 +669,25 @@ it("a refused plan names the field at fault and is never steered into a smaller 
     );
     expect(refused.notice).not.toContain("oversize");
   }
+  // A research step's own id names the same investigation identity.
+  const byStep = await f.tool(turn, "cadence_deliver", withInvestigation(step));
+  expect(byStep).toMatchObject({ runId: deriveDeliveryRunId(turn) });
+  expect(f.proposals.get(String(byStep.runId))?.plan.investigations).toEqual([
+    step.slice("research-2-".length),
+  ]);
   await f.settle(turn);
+  const next = f.send(id, "message", "another delivery");
+  expect(
+    await f.tool(next, "cadence_deliver", withInvestigation(investigation)),
+  ).toMatchObject({ runId: deriveDeliveryRunId(next) });
+  await f.settle(next);
 });
 
-it("a plan may leave out what is empty, and an investigation takes what a model plausibly sends", async () => {
+it("a delivery may leave out what is empty, and an investigation takes what a model plausibly sends", async () => {
   const f = fixture();
   const id = randomUUID();
-  const turn = f.send(id, "enter", "/cadence plan");
+  const turn = f.send(id, "enter", "/cadence deliver");
   const full = plan();
-  // What the owner binds itself when it publishes (dependency links, the
-  // repository's declared builds) stays out of what the coordinator gave.
   const { links: _links, build: _build, ...expectedWithoutLinks } = full;
   const brief = {
     goal: full.goal,
@@ -815,13 +697,14 @@ it("a plan may leave out what is empty, and an investigation takes what a model 
     delivery: full.delivery,
     assumptions: null,
   };
-  expect(await f.tool(turn, "cadence_plan", brief)).toMatchObject({
-    proposalId: expect.any(String),
-    redacted: false,
+  const started = await f.tool(turn, "cadence_deliver", brief);
+  expect(started).toMatchObject({
+    runId: deriveDeliveryRunId(turn),
   });
-  expect(f.cw.records.state(id).proposal?.plan).toEqual({
+  expect(f.proposals.get(String(started.runId))?.plan).toEqual({
     ...expectedWithoutLinks,
     decisions: "",
+    verificationMode: "verify-green",
   });
   // Blank and repeated questions are dropped, an unknown field is ignored and
   // a lone question need not be a list.
@@ -853,7 +736,7 @@ it("a plan may leave out what is empty, and an investigation takes what a model 
   await f.settle(turn);
 });
 
-it("scopes continuation diagnostics to the conversation and summarizes bound changes without publishing raw edits in the receipt", async () => {
+it("scopes continuation diagnostics to the conversation and starts continuation directly without leaking raw edits", async () => {
   const path = "tests/spawn.js";
   const continuation: NonNullable<WorkflowProposal["continuation"]> = {
     runId: randomUUID(),
@@ -913,19 +796,12 @@ it("scopes continuation diagnostics to the conversation and summarizes bound cha
   expect(await f.tool(other, "cadence_status", request)).toMatchObject({
     refused: "invalid",
   });
-  const receipt = await f.tool(turn, "cadence_plan", { continueFrom: run.id });
-  expect(receipt.continuation).toMatchObject({
-    runId: run.id,
-    preservedFiles: 3,
-    frozenFiles: 1,
-    deletedFiles: 1,
-    replacements: 1,
+  const receipt = await f.tool(turn, "cadence_deliver", {
+    continueFrom: run.id,
   });
+  expect(receipt).toMatchObject({ runId: deriveDeliveryRunId(turn) });
   expect(JSON.stringify(receipt)).not.toContain("before-literal");
-  expect(
-    (await f.tool(turn, "cadence_status", { proposal: true })).text,
-  ).toContain("before-literal");
-  expect(f.runs.size).toBe(1);
+  expect(f.runs.size).toBe(2);
   await f.settle(other);
   await f.settle(turn);
 });
@@ -1026,22 +902,16 @@ it("a research result has one entry per question: its last step, and the identit
   expect(
     Buffer.byteLength((result.questions as { text: string }[])[0].text),
   ).toBeLessThanOrEqual(4096);
-  const published = await f.tool(turn, "cadence_plan", planWithoutIds());
-  const proposal = f.cw.records.state(id).proposal!;
-  expect(published).toMatchObject({
-    proposalId: proposal.id,
-    digest: proposal.digest,
-    redacted: false,
+  const started = await f.tool(turn, "cadence_deliver", planWithoutIds());
+  expect(started).toMatchObject({
+    runId: deriveDeliveryRunId(turn),
   });
-  expect(proposal.plan).toEqual({
+  expect(f.proposals.get(String(started.runId))?.plan).toEqual({
     ...plan(),
+    verificationMode: "verify-green",
     investigations: [child, original],
   });
-  const shown = await f.tool(turn, "cadence_status", { proposal: true });
-  expect(shown.text).toContain(
-    `## Prior investigations\n${child}\n${original}\n`,
-  );
-  expect([...f.runs.keys()]).toEqual([result.id]);
+  expect([...f.runs.keys()]).toEqual([result.id, started.runId]);
   await f.settle(turn);
 });
 
@@ -1269,60 +1139,29 @@ it("a re-sent cadence-exit observes its receipt although the snapshot model drif
   );
 });
 
-it("approval admits before consuming the plan: a definite refusal keeps it, and only one tab admits", async () => {
+it("delivery admission is idempotent per send, refuses definite failures without claiming, and lets separate conversations run independently", async () => {
   const f = fixture();
   const id = randomUUID();
-  const turn = f.send(id, "enter", "/cadence plan");
-  await f.tool(turn, "cadence_plan", plan());
-  await f.settle(turn);
-  const approve = async (refuse?: ErrorCode) => {
-    const s = f.cw.records.state(id);
-    if (!s.proposal) throw Error("proposal");
-    const base = {
-      conversationId: id,
-      revision: s.revision,
-      proposalId: s.proposal.id,
-      digest: s.proposal.digest,
-    };
-    const grant = f.cw.approval(
-      { kind: "cadence-prepare", commandId: randomUUID(), ...base },
-      caller,
-    );
-    if (grant.kind !== "cadence-grant") throw Error("grant");
-    f.refuseExecute(refuse);
-    return { ...base, kind: "cadence-approve" as const, grant: grant.grant };
-  };
-  const refused = await approve("stale");
-  expect(() =>
-    f.cw.approval({ ...refused, commandId: randomUUID() }, caller),
-  ).toThrow("stale");
-  expect(f.cw.records.state(id).proposal?.id).toBe(refused.proposalId);
+  const turn = f.send(id, "enter", "/cadence deliver");
+  f.refuseDeliver("stale");
+  expect(await f.tool(turn, "cadence_deliver", plan())).toMatchObject({
+    refused: "stale",
+  });
   expect(f.cw.records.state(id).runs).toEqual([]);
   expect(f.runs.size).toBe(0);
-  // Two tabs with separate grants: the first admission bumps the revision.
-  const tab1 = await approve(),
-    tab2 = await approve();
-  const runId = randomUUID();
-  expect(f.cw.approval({ ...tab1, commandId: runId }, caller)).toMatchObject({
-    kind: "workflow",
-    commandId: runId,
+  f.refuseDeliver();
+  const runId = deriveDeliveryRunId(turn);
+  expect(await f.tool(turn, "cadence_deliver", plan())).toMatchObject({
+    runId,
   });
-  expect(() =>
-    f.cw.approval({ ...tab2, commandId: randomUUID() }, caller),
-  ).toThrow(UnacceptedConversationCommand);
-  expect(f.cw.records.state(id)).toMatchObject({
-    proposal: null,
-    runs: [runId],
-  });
-  // The same approval command observes its run instead of executing again.
-  expect(f.cw.approval({ ...tab1, commandId: runId }, caller)).toMatchObject({
-    kind: "workflow",
-    commandId: runId,
+  expect(f.cw.records.state(id).runs).toEqual([runId]);
+  expect(await f.tool(turn, "cadence_deliver", plan())).toMatchObject({
+    refused: "conflict",
   });
   expect(f.runs.size).toBe(1);
+  await f.settle(turn);
   f.active.push(f.runs.get(runId) as WorkflowRun);
-  // The same conversation cannot replace its accepted task. Another
-  // conversation still publishes and prepares its independent plan.
+  // The same conversation cannot start research while its own implementation is active.
   const followup = f.send(id);
   expect(
     await f.tool(followup, "cadence_research", {
@@ -1330,27 +1169,14 @@ it("approval admits before consuming the plan: a definite refusal keeps it, and 
       questions: ["q"],
     }),
   ).toMatchObject({ refused: "checkout-busy" });
-  await f.tool(followup, "cadence_plan", plan());
   await f.settle(followup);
-  await expect(approve()).rejects.toThrow("conflict");
+  // Another conversation still starts its independent delivery cleanly.
   const other = randomUUID();
   const otherTurn = f.send(other, "enter", "/cadence parallel");
-  await f.tool(otherTurn, "cadence_plan", plan());
+  expect(await f.tool(otherTurn, "cadence_deliver", plan())).toMatchObject({
+    runId: deriveDeliveryRunId(otherTurn),
+  });
   await f.settle(otherTurn);
-  const state = f.cw.records.state(other);
-  expect(
-    f.cw.approval(
-      {
-        kind: "cadence-prepare",
-        commandId: randomUUID(),
-        conversationId: other,
-        revision: state.revision,
-        proposalId: state.proposal!.id,
-        digest: state.proposal!.digest,
-      },
-      caller,
-    ),
-  ).toMatchObject({ kind: "cadence-grant" });
 });
 
 it("list and link projections decode a record once per change and stay bounded", () => {
@@ -1506,36 +1332,11 @@ it("retained control directories never impose a lifetime conversation cap", () =
   expect(() => f.send(existing, "exit", "exit cadence")).not.toThrow();
 });
 
-it("a refusal before admission never consumes the browser grant", async () => {
+it("the recent 200-run projection is not an admission cap", async () => {
   const f = fixture();
   const id = randomUUID();
-  const turn = f.send(id, "enter", "/cadence plan");
-  await f.tool(turn, "cadence_plan", plan());
-  await f.settle(turn);
-  const s = f.cw.records.state(id);
-  if (!s.proposal) throw Error("proposal");
-  const base = {
-    conversationId: id,
-    revision: s.revision,
-    proposalId: s.proposal.id,
-    digest: s.proposal.digest,
-  };
-  const prepared = f.cw.approval(
-    { kind: "cadence-prepare", commandId: randomUUID(), ...base },
-    caller,
-  );
-  if (prepared.kind !== "cadence-grant") throw Error("grant");
-  const approve = { ...base, kind: "cadence-approve" as const };
-  const grant = prepared.grant;
-  // Another attachment presenting the grant is refused without consuming it.
-  expect(() =>
-    f.cw.approval(
-      { ...approve, grant, commandId: randomUUID() },
-      { ...caller, attachmentId: randomUUID() },
-    ),
-  ).toThrow(UnacceptedConversationCommand);
-  // The recent 200-run projection is not an admission cap. Its oldest link
-  // remains in the independent link store; the grant remains exact.
+  const firstTurn = f.send(id, "enter", "/cadence");
+  await f.settle(firstTurn);
   const record = join(f.root, id, "state.json");
   const full = JSON.parse(readFileSync(record, "utf8"));
   full.state.runs = Array.from({ length: 200 }, () => randomUUID());
@@ -1553,19 +1354,13 @@ it("a refusal before admission never consumes the browser grant", async () => {
       JSON.stringify({ runId, conversationId: id }),
       { mode: 0o600 },
     );
-  const runId = randomUUID();
-  expect(
-    f.cw.approval({ ...approve, grant, commandId: runId }, caller),
-  ).toMatchObject({ kind: "workflow", commandId: runId });
-  // Admission consumes it: the same grant cannot admit a second command.
-  expect(() =>
-    f.cw.approval({ ...approve, grant, commandId: randomUUID() }, caller),
-  ).toThrow();
-  expect(f.runs.size).toBe(1);
+  const turn = f.send(id, "message", "deliver 201st");
+  const started = await f.tool(turn, "cadence_deliver", plan());
+  const runId = deriveDeliveryRunId(turn);
+  expect(started).toMatchObject({ runId });
+  await f.settle(turn);
   expect(f.cw.records.state(id).runs).toHaveLength(200);
   expect(f.cw.records.state(id).runs.at(-1)).toBe(runId);
-  // Historical links are no longer an activity attribution index. They remain
-  // untouched; the owner's immutable execution context supplies live attribution.
   expect(
     readFileSync(join(linkDirectory, `${full.state.runs[0]}.json`), "utf8"),
   ).toBe(JSON.stringify({ runId: full.state.runs[0], conversationId: id }));
@@ -1631,116 +1426,7 @@ it("a turn that reaches the coordinator carries the project's route table; leavi
   expect(f.context(left)).toBe("");
 });
 
-it("only a submitted plan binds answers; editing a custom answer retires the plan and grant", async () => {
-  const f = fixture(),
-    id = randomUUID(),
-    start = f.send(id, "enter");
-  const questions = designQuestionsFixture.map((q) => ({
-    ...q,
-    options: q.options.map((o) => ({
-      ...o,
-      outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
-    })),
-  }));
-  expect(
-    await f.tool(start, "cadence_design", {
-      questions,
-      agreement: { ...plan(), outcomes: [] },
-    }),
-  ).toMatchObject({
-    refused: "invalid",
-    notice: expect.stringMatching(/agreement:.*cadence_plan/),
-  });
-  expect(await f.tool(start, "cadence_design", { questions })).toMatchObject({
-    refused: "invalid",
-    notice: expect.stringMatching(
-      /questions\[0\].options\[0\].outcome:.*cadence_plan/,
-    ),
-  });
-  expect(
-    await f.tool(start, "cadence_design", {
-      questions: designQuestionsFixture,
-    }),
-  ).toMatchObject({ designId: expect.any(String) });
-  await f.settle(start);
-  const read = () => f.cw.records.state(id);
-  const edit = (
-    answers: NonNullable<ReturnType<typeof read>["design"]>["answers"],
-  ) =>
-    f.cw.editDesign(
-      {
-        kind: "cadence-design-edit",
-        commandId: randomUUID(),
-        conversationId: id,
-        revision: read().revision,
-        designId: read().design!.id,
-        answers,
-      },
-      caller,
-    );
-  edit([
-    { question: "surface", option: "everywhere" },
-    { question: "motion", option: "quiet" },
-  ]);
-  expect(read().proposal).toBeNull();
-  edit([
-    { question: "surface", option: "frames" },
-    { question: "motion", option: "quiet" },
-  ]);
-  expect(read().proposal).toBeNull();
-  expect(read().designSubmission).toBeUndefined();
-  const draft = read().design!;
-  const submitted = f.send(
-    id,
-    "design",
-    designSummary(reviseDesign(draft, draft.answers, true)),
-  );
-  await f.tool(submitted, "cadence_plan", designPlan());
-  expect(read().proposal).toBeNull();
-  await f.settle(submitted);
-  const ready = read();
-  expect(ready.designSubmission).toMatchObject({
-    status: "ready",
-    commandId: submitted,
-    designRevision: ready.design?.revision,
-  });
-  expect(ready.proposal?.plan.outcomes?.[0].choices).toEqual([
-    "Where should glass appear? — Frames",
-    "Which motion? — Quiet",
-  ]);
-  const binding = {
-    conversationId: id,
-    revision: ready.revision,
-    proposalId: ready.proposal!.id,
-    digest: ready.proposal!.digest,
-  };
-  const grant = f.cw.approval(
-    { kind: "cadence-prepare", commandId: randomUUID(), ...binding },
-    caller,
-  );
-  if (grant.kind !== "cadence-grant") throw Error("grant");
-  edit([
-    { question: "surface", option: "frames" },
-    { question: "motion", other: "no animations" },
-  ]);
-  expect(read().proposal).toBeNull();
-  expect(read().design?.submitted).toBe(false);
-  expect(() =>
-    f.cw.approval(
-      {
-        kind: "cadence-approve",
-        commandId: randomUUID(),
-        ...binding,
-        grant: grant.grant,
-      },
-      caller,
-    ),
-  ).toThrow();
-  expect(f.turns.get(id)).toEqual([start, submitted]);
-  expect(f.runs.size).toBe(0);
-});
-
-it("a batch survives refresh, refuses stale edits and grants, and starts no work on submission", async () => {
+it("design batch validates choices, preserves submitted design across research, delivers directly, and enforces next: discuss", async () => {
   const prior = randomUUID(),
     afterCard = randomUUID(),
     additional = randomUUID();
@@ -1752,6 +1438,31 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
   const id = randomUUID();
   const read = () => f.cw.records.state(id);
   const start = f.send(id, "enter");
+  // Rejects legacy agreement / option.outcome fields.
+  const legacyQuestions = designQuestionsFixture.map((q) => ({
+    ...q,
+    options: q.options.map((o) => ({
+      ...o,
+      outcome: { result: `Apply ${o.label}`, conditions: [q.acceptance] },
+    })),
+  }));
+  expect(
+    await f.tool(start, "cadence_design", {
+      questions: legacyQuestions,
+      agreement: { ...plan(), outcomes: [] },
+    }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringMatching(/agreement:.*cadence_deliver/),
+  });
+  expect(
+    await f.tool(start, "cadence_design", { questions: legacyQuestions }),
+  ).toMatchObject({
+    refused: "invalid",
+    notice: expect.stringMatching(
+      /questions\[0\].options\[0\].outcome:.*cadence_deliver/,
+    ),
+  });
   await f.tool(start, "cadence_research", question);
   const [firstQuestion, dependent, lastQuestion] = designQuestionsFixture;
   for (const [when, field] of [
@@ -1770,7 +1481,6 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     });
     expect(read().design).toBeUndefined();
   }
-  // A strict provider supplied both empty strings on every independent question.
   expect(
     await f.tool(start, "cadence_design", {
       questions: [
@@ -1779,12 +1489,13 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
         { ...lastQuestion, when: null },
       ],
     }),
-  ).toMatchObject({ designId: expect.any(String) });
+  ).toMatchObject({ designId: expect.any(String), next: "deliver" });
   await f.tool(start, "cadence_research", question);
   expect(read().design?.investigations).toEqual([prior]);
   expect(read().design?.questions).toEqual(designQuestionsFixture);
   expect(read().design?.at).toEqual(expect.any(Number));
-  expect(await f.tool(start, "cadence_plan", plan())).toMatchObject({
+  // Cannot deliver while user is still answering the displayed batch.
+  expect(await f.tool(start, "cadence_deliver", plan())).toMatchObject({
     refused: "design-pending",
   });
   await f.settle(start);
@@ -1803,6 +1514,7 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
         revision: state.revision,
         designId: state.design!.id,
         answers,
+        head: f.leaves.get(id) ?? null,
       },
       caller,
     );
@@ -1828,7 +1540,6 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
   expect(() => edit(first, [])).toThrow(UnacceptedConversationCommand);
   expect(() => edit(first, [])).toThrow("stale");
   const before = read();
-  // Verify through ServiceClient.workbenchCommand so commandId correlation is enforced end-to-end.
   const client = new ServiceClient({
     workbenchCommand: async (request: WorkbenchCommand) => ({
       kind: "ok",
@@ -1849,6 +1560,7 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
       { question: "surface", option: "frames" },
       ...before.design!.answers.slice(1),
     ],
+    head: f.leaves.get(id) ?? null,
   });
   expect(clientReply).toMatchObject({
     kind: "ok",
@@ -1864,7 +1576,6 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     { question: "surface", option: "frames" },
     { question: "motion", other: "Keep keyboard focus still" },
   ]);
-  expect(f.turns.get(id)).toEqual([start]);
   expect(() => f.send(id, "design", "stale client summary")).toThrow("stale");
   const submitted = f.send(
     id,
@@ -1872,89 +1583,50 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     designSummary(reviseDesign(changed, changed.answers, true)),
   );
   expect(read().design?.submitted).toBe(true);
-  const submittedCard = read().design!;
-  const { source, ...visiblePublication } = submittedCard.publication!;
-  expect(source).toBeDefined();
-  expect((await f.tool(submitted, "cadence_status", {})).design).toEqual({
-    ...submittedCard,
-    publication: visiblePublication,
-  });
   expect(f.instructions(submitted)).not.toContain("Keep keyboard focus still");
-  expect(f.instructions(submitted)).toContain("开始实施");
-  expect(f.instructions(submitted)).not.toMatch(
-    /按计划实施|exact approval phrase|Implement button/u,
-  );
-  expect(f.instructions(start)).not.toMatch(/按计划实施|exact approval phrase/);
-  for (const term of ["1–3", "2–4", "开始实施", "cadence_plan"])
-    expect(f.instructions(start)).toContain(term);
-  // Submitted design choices are projected directly into working memory so the
-  // coordinator does not need an extra cadence_status round-trip.
+  expect(f.instructions(submitted)).toContain("cadence_deliver");
   expect(f.context(submitted)).toContain(
     "Custom answer: Keep keyboard focus still",
   );
   expect(f.context(submitted)).toContain("Selected: Frames (frames)");
-  expect(f.runs.size).toBe(2); // Submission did not execute anything.
+  // Follow-up research must NOT consume the submitted design (P1-2).
   await f.tool(submitted, "cadence_research", {
     ...question,
     questions: ["q", "extra"],
   });
+  expect(read().design?.submitted).toBe(true);
+  // Validation failure releases the turn claim and preserves design.
   expect(
-    await f.tool(submitted, "cadence_plan", {
+    await f.tool(submitted, "cadence_deliver", {
       ...planWithoutIds(),
       checks: [],
     }),
   ).toMatchObject({ refused: "invalid-plan" });
-  expect(read().proposal).toBeNull();
   expect(read().design?.investigations).toEqual([prior]);
   expect(
-    await f.tool(submitted, "cadence_plan", planWithoutIds()),
+    await f.tool(submitted, "cadence_deliver", planWithoutIds()),
   ).toMatchObject({
     refused: "invalid-plan",
     notice: expect.stringContaining("outcomes:"),
   });
-  expect(read().design?.investigations).toEqual([prior]);
   for (const ids of [["surface"], ["surface", "blur"], []]) {
     const attempt = designPlan();
     attempt.outcomes[0].forQuestions = ids;
-    expect(await f.tool(submitted, "cadence_plan", attempt)).toMatchObject({
+    expect(await f.tool(submitted, "cadence_deliver", attempt)).toMatchObject({
       refused: "invalid-plan",
       notice: expect.stringContaining("outcomes"),
     });
-    expect(read().proposal).toBeNull();
   }
-  const published = await f.tool(
+  const started = await f.tool(
     submitted,
-    "cadence_plan",
+    "cadence_deliver",
     planWithoutIds(designPlan()),
   );
-  const pending = read();
-  expect(pending).toMatchObject({
-    proposal: null,
-    designSubmission: {
-      status: "waiting",
-      conversationId: id,
-      commandId: submitted,
-      designId: changed.id,
-      designRevision: changed.revision + 1,
-    },
-  });
-  expect(() =>
-    f.cw.approval(
-      {
-        kind: "cadence-prepare",
-        conversationId: id,
-        commandId: randomUUID(),
-        revision: pending.revision,
-        proposalId: String(published.proposalId),
-        digest: String(published.digest),
-      },
-      caller,
-    ),
-  ).toThrow("stale");
-  await f.settle(submitted);
-  const shown = read();
-  expect(shown.proposal?.plan).toEqual({
+  const runId = deriveDeliveryRunId(submitted);
+  expect(started).toMatchObject({ runId });
+  expect(f.proposals.get(runId)?.plan).toEqual({
     ...designPlan(),
+    verificationMode: "verify-green",
     outcomes: [
       {
         result: "Apply the selected glass treatment",
@@ -1967,381 +1639,53 @@ it("a batch survives refresh, refuses stale edits and grants, and starts no work
     ],
     investigations: [prior, additional],
   });
-  expect(shown.design?.investigations).toBeUndefined();
-  expect([...f.runs.values()].every((run) => run.phase === "research")).toBe(
-    true,
-  );
-  expect(shown.proposal).toMatchObject({
-    id: published.proposalId,
-    digest: published.digest,
-  });
-  expect(shown.designSubmission).toEqual({
-    ...pending.designSubmission,
-    status: "ready",
-    fileSeal: "c".repeat(64),
-    leaf: f.leaves.get(id),
-    source: expect.any(String),
-    sourceProposalId: published.proposalId,
-    proposalId: published.proposalId,
-    digest: published.digest,
-  });
-  expect(f.runs.size).toBe(3);
-  const binding = {
-    conversationId: id,
-    revision: shown.revision,
-    proposalId: shown.proposal!.id,
-    digest: shown.proposal!.digest,
-  };
-  const grant = f.cw.approval(
-    { kind: "cadence-prepare", commandId: randomUUID(), ...binding },
-    caller,
-  );
-  if (grant.kind !== "cadence-grant") throw Error("grant");
-  edit(shown, [{ question: "surface", other: "Opaque" }]);
-  expect(read().proposal).toBeNull();
-  expect(read().designSubmission).toBeUndefined();
-  // A duplicate completion for the retired batch cannot republish anything.
-  f.controls.get(submitted)?.finishDesign?.({
-    status: "completed",
-    fileSeal: "c".repeat(64),
-    leaf: submitted,
-    source: randomUUID(),
-  });
-  expect(read().proposal).toBeNull();
-  expect(() =>
-    f.cw.approval(
-      {
-        kind: "cadence-approve",
-        commandId: randomUUID(),
-        ...binding,
-        grant: grant.grant,
-      },
-      caller,
-    ),
-  ).toThrow("stale");
-  const recommended = f.send(id, "message", "按你推荐的来");
-  expect(read().design?.submitted).toBe(true);
-  expect(read().design?.answers).toContainEqual({
-    question: "motion",
-    option: "quiet",
-  });
-  await f.tool(recommended, "cadence_plan", planWithoutIds(designPlan()));
-  await f.settle(recommended);
-  expect(f.runs.size).toBe(3);
-  expect(read().proposal?.plan.investigations).toEqual([]);
-  const ready = read();
-  const readyBinding = {
-    conversationId: id,
-    revision: ready.revision,
-    proposalId: ready.proposal!.id,
-    digest: ready.proposal!.digest,
-  };
-  const nextGrant = f.cw.approval(
-    { kind: "cadence-prepare", commandId: randomUUID(), ...readyBinding },
-    caller,
-  );
-  if (nextGrant.kind !== "cadence-grant") throw Error("grant");
-  const approval = {
-    kind: "cadence-approve" as const,
-    commandId: randomUUID(),
-    ...readyBinding,
-    grant: nextGrant.grant,
-  };
-  const admitted = f.cw.approval(approval, caller);
-  expect(f.cw.approval(approval, caller)).toEqual(admitted);
-  expect(
-    JSON.parse(
-      readFileSync(
-        join(f.root, id, "approvals", approval.commandId + ".json"),
-        "utf8",
-      ),
-    ),
-  ).toMatchObject({
-    choices: {
-      id: ready.design!.id,
-      revision: ready.design!.revision,
-      answersDigest: hash(canonicalJson(ready.design!.answers)),
-      source:
-        ready.designSubmission?.status === "ready"
-          ? ready.designSubmission.source
-          : "missing",
-    },
-  });
-  expect(f.runs.size).toBe(4);
-  expect(read().designSubmission).toBeUndefined();
-  expect(read().proposal).toBeNull();
   expect(read().design).toBeUndefined();
-  expect(() => edit(ready, [])).toThrow("stale");
-});
+  expect(read().runs).toContain(runId);
+  await f.settle(submitted);
 
-it.each(["failed", "canceled", "unknown", "interrupted", "no-plan"] as const)(
-  "a submitted design cannot expose or grant a candidate after %s",
-  async (end) => {
-    const f = fixture(),
-      id = randomUUID(),
-      start = f.send(id, "enter");
-    await f.tool(start, "cadence_design", {
-      questions: designQuestionsFixture,
-    });
-    await f.settle(start);
-    const turn = f.send(id, "message", "use your recommendations");
-    const candidate =
-      end === "no-plan"
-        ? null
-        : await f.tool(turn, "cadence_plan", designPlan());
-    if (end === "interrupted")
-      f.live.delete(turn); // a new reader has no live original
-    else
-      await f.settle(
-        turn,
-        end === "no-plan"
-          ? {
-              status: "completed",
-              leaf: turn,
-              source: randomUUID(),
-              fileSeal: "c".repeat(64),
-            }
-          : { status: end },
-      );
-    const state = f.cw.records.state(id);
-    expect(state).toMatchObject({
-      proposal: null,
-      designSubmission: {
-        status: end === "interrupted" ? "unknown" : end,
-        commandId: turn,
-      },
-    });
-    expect(f.cw.records.observe(id)).toEqual(state);
-    expect(() =>
-      f.cw.approval(
-        {
-          kind: "cadence-prepare",
-          commandId: randomUUID(),
-          conversationId: id,
-          revision: state.revision,
-          proposalId: String(candidate?.proposalId ?? randomUUID()),
-          digest: String(candidate?.digest ?? hash("absent")),
-        },
-        caller,
-      ),
-    ).toThrow("stale");
-    expect(f.runs.size).toBe(0);
-    expect(f.turns.get(id)).toEqual([start, turn]);
-  },
-);
-
-it("does not certify a staged proposal when Pi did not receive it as its final plan result", async () => {
-  const f = fixture(),
-    id = randomUUID(),
-    start = f.send(id, "enter");
-  await f.tool(start, "cadence_design", { questions: designQuestionsFixture });
-  await f.settle(start);
-  const turn = f.send(id, "message", "use your recommendations");
-  expect(await f.tool(turn, "cadence_plan", designPlan())).toHaveProperty(
-    "proposalId",
-  );
-  await f.settle(turn, {
-    status: "completed",
-    fileSeal: "c".repeat(64),
-    leaf: turn,
-    source: randomUUID(),
-  });
-  expect(f.cw.records.state(id)).toMatchObject({
-    proposal: null,
-    designSubmission: { status: "no-plan" },
-  });
-});
-
-it.each([false, true])(
-  "only the final successful publication can certify a design after a refused replacement (corrected: %s)",
-  async (corrected) => {
-    const f = fixture(),
-      id = randomUUID(),
-      start = f.send(id, "enter");
-    await f.tool(start, "cadence_design", {
-      questions: designQuestionsFixture,
-    });
-    await f.settle(start);
-    const turn = f.send(id, "message", "use your recommendations");
-    expect(f.instructions(turn)).toContain("开始实施");
-    const first = await f.tool(turn, "cadence_plan", designPlan());
-    f.refuseProposal("forbidden");
-    expect(
-      await f.tool(turn, "cadence_plan", {
-        ...designPlan(),
-        goal: "Replacement B",
-      }),
-    ).toMatchObject({ refused: "forbidden" });
-    expect(
-      await f.tool(turn, "cadence_status", { proposal: true }),
-    ).toMatchObject({ proposal: null });
-    f.refuseProposal();
-    const last =
-      corrected &&
-      (await f.tool(turn, "cadence_plan", {
-        ...designPlan(),
-        goal: "Corrected C",
-      }));
-    await f.settle(turn);
-    const state = f.cw.records.state(id);
-    expect(state.designSubmission?.status).toBe(
-      corrected ? "ready" : "no-plan",
-    );
-    const prepare = {
-      kind: "cadence-prepare" as const,
-      commandId: randomUUID(),
-      conversationId: id,
-      revision: state.revision,
-    };
-    expect(() =>
-      f.cw.approval(
-        {
-          ...prepare,
-          proposalId: String(first.proposalId),
-          digest: String(first.digest),
-        },
-        caller,
-      ),
-    ).toThrow("stale");
-    if (last) {
-      expect(state.proposal?.id).toBe(last.proposalId);
-      expect(
-        f.cw.approval(
-          {
-            ...prepare,
-            proposalId: String(last.proposalId),
-            digest: String(last.digest),
-          },
-          caller,
-        ),
-      ).toMatchObject({ kind: "cadence-grant", proposal: state.proposal });
-    } else expect(state.proposal).toBeNull();
-    expect(f.runs.size).toBe(0);
-  },
-);
-
-it("a design result binds its exact leaf and cannot become a subsequent discussion's result", async () => {
-  const f = fixture(),
-    id = randomUUID(),
-    start = f.send(id, "enter");
-  await f.tool(start, "cadence_design", { questions: designQuestionsFixture });
-  await f.settle(start);
-  const turn = f.send(id, "message", "use your recommendations");
-  const first = await f.tool(turn, "cadence_plan", designPlan());
-  const last = await f.tool(turn, "cadence_plan", {
-    ...designPlan(),
-    goal: "Changed result",
-  });
-  await f.settle(turn);
-  const ready = f.cw.records.observe(id);
-  expect(ready.proposal?.id).toBe(last.proposalId);
-  expect(ready.proposal?.id).not.toBe(first.proposalId);
-  const originalLeaf = f.leaves.get(id)!;
-  f.leaves.set(id, "new-leaf");
-  const retired = f.cw.records.observe(id);
-  expect(retired.proposal).toBeNull();
-  expect(retired.retiredProposal).toEqual(ready.proposal);
-  expect(retired.designSubmission).toBeUndefined();
+  // Discussion-only design refuses cadence_deliver.
+  const discuss = f.send(id, "message", "let us discuss options first");
   expect(
-    decodeWorkbenchResult({ kind: "cadence-conversation", state: retired }),
-  ).toMatchObject({ state: retired });
-  expect(() =>
-    f.cw.approval(
-      {
-        kind: "cadence-prepare",
-        conversationId: id,
-        commandId: randomUUID(),
-        revision: ready.revision,
-        proposalId: String(last.proposalId),
-        digest: String(last.digest),
-      },
-      caller,
-    ),
-  ).toThrow("stale");
-  // Discussion alone also retires an otherwise exact ready result.
-  f.leaves.set(id, originalLeaf);
-  const discussion = f.send(id, "message", "Discuss the previous plan");
-  await f.settle(discussion);
-  const discussed = f.cw.records.state(id);
-  expect(discussed.retiredProposal).toEqual(ready.proposal);
-  expect(discussed.proposal).toBeNull();
-  expect(discussed.designSubmission).toBeUndefined();
-  expect(() =>
-    f.cw.approval(
-      {
-        kind: "cadence-prepare",
-        conversationId: id,
-        commandId: randomUUID(),
-        revision: discussed.revision,
-        proposalId: String(last.proposalId),
-        digest: String(last.digest),
-      },
-      caller,
-    ),
-  ).toThrow("stale");
-  const newer = f.send(id, "message", "Discuss a replacement");
-  f.controls.get(turn)?.finishDesign?.({
-    status: "completed",
-    leaf: turn,
-    source: randomUUID(),
-    fileSeal: "c".repeat(64),
-  });
-  expect(f.cw.records.state(id).proposal).toBeNull();
-  const replacement = await f.tool(newer, "cadence_plan", plan());
-  await f.settle(newer);
-  expect(f.cw.records.state(id).proposal?.id).toBe(replacement.proposalId);
-  expect(f.cw.records.state(id).retiredProposal).toBeUndefined();
-  expect(f.cw.records.state(id).designSubmission).toBeUndefined();
-  expect(f.runs.size).toBe(0);
+    await f.tool(discuss, "cadence_design", {
+      next: "discuss",
+      questions: designQuestionsFixture,
+    }),
+  ).toMatchObject({ next: "discuss" });
+  await f.settle(discuss);
+  const reply = f.send(id, "message", "按你推荐的来");
+  expect(read().design?.submitted).toBe(true);
+  expect(
+    await f.tool(reply, "cadence_deliver", planWithoutIds(designPlan())),
+  ).toMatchObject({ refused: "discuss-only" });
+  await f.settle(reply);
+  // A subsequent implementation turn after discussion clears the discussed batch
+  // and delivers cleanly without requiring forQuestions for the earlier discussion.
+  const followUp = f.send(id, "message", "ok, implement it now");
+  expect(read().design).toBeUndefined();
+  expect(
+    await f.tool(followUp, "cadence_deliver", planWithoutIds()),
+  ).toMatchObject({ runId: deriveDeliveryRunId(followUp) });
+  await f.settle(followUp);
 });
 
-it("retains an uncertified legacy agreement through discussion and new questions until a replacement plan is published", async () => {
+it("pre-upgrade saved proposal decodes read-only as archivedProposal and never executes automatically", async () => {
   const f = fixture(),
     id = randomUUID(),
     start = f.send(id, "enter");
-  await f.tool(start, "cadence_plan", plan());
   await f.settle(start);
   const saved = f.cw.records.state(id);
-  const previous = saved.proposal!;
-  const design = reviseDesign(
-    newDesign(randomUUID(), { questions: designQuestionsFixture }),
-    [],
-    true,
-  );
-  plant(f.root, id, { ...saved, design }); // A submitted design record predating certificates.
-  const discussion = f.send(id, "message", "Discuss these choices");
-  await f.settle(discussion);
-  const discussed = f.cw.records.observe(id);
-  expect(discussed.proposal).toBeNull();
-  expect(discussed.retiredProposal).toEqual(previous);
-  expect(discussed.designSubmission).toBeUndefined();
-  expect(() =>
-    f.cw.approval(
-      {
-        kind: "cadence-prepare",
-        commandId: randomUUID(),
-        conversationId: id,
-        revision: discussed.revision,
-        proposalId: previous.id,
-        digest: previous.digest,
-      },
-      caller,
-    ),
-  ).toThrow("stale");
-
-  const more = f.send(id, "message", "Change the design");
-  await f.tool(more, "cadence_design", { questions: designQuestionsFixture });
-  await f.settle(more);
-  expect(f.cw.records.state(id).retiredProposal).toEqual(previous);
-  const submit = f.send(id, "message", "use your recommendations");
-  const replacement = await f.tool(submit, "cadence_plan", {
-    ...designPlan(),
-    goal: "New agreement",
-  });
-  expect(f.cw.records.state(id).retiredProposal).toEqual(previous);
-  await f.settle(submit);
-  expect(f.cw.records.state(id).proposal?.id).toBe(replacement.proposalId);
-  expect(f.cw.records.state(id).retiredProposal).toBeUndefined();
+  const legacyProposal: WorkflowProposal = {
+    id: randomUUID(),
+    epoch: f.model.epoch,
+    cwd: "/project",
+    digest: "a".repeat(64),
+    observation: "b".repeat(64),
+    model: f.model,
+    plan: plan(),
+  };
+  plant(f.root, id, { ...saved, proposal: legacyProposal });
+  const observed = f.cw.records.observe(id);
+  expect(observed.archivedProposal).toEqual(legacyProposal);
   expect(f.runs.size).toBe(0);
 });
 
@@ -2416,6 +1760,7 @@ it("design decoding stays backward compatible with undated records and active ex
         revision: current.revision,
         designId: current.design!.id,
         answers: [],
+        head: f.leaves.get(id) ?? null,
       },
       caller,
     ),
@@ -2599,6 +1944,7 @@ it("an oversized visible design stays complete and readable after a bounded subm
       revision: state.revision,
       designId: state.design!.id,
       answers: rows.map((q) => ({ question: q.id, other: "答".repeat(300) })),
+      head: f.leaves.get(id) ?? null,
     },
     caller,
   );
@@ -2612,11 +1958,7 @@ it("an oversized visible design stays complete and readable after a bounded subm
   expect(Buffer.byteLength(f.context(sent))).toBeLessThanOrEqual(
     COORDINATOR_CONTEXT_BYTES,
   );
-  const publication = complete.publication!;
-  expect((await f.tool(sent, "cadence_status", {})).design).toEqual({
-    ...complete,
-    publication: { session: publication.session, entry: publication.entry },
-  });
+  expect((await f.tool(sent, "cadence_status", {})).design).toEqual(complete);
   await f.settle(sent);
 });
 
@@ -2682,6 +2024,7 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
     design: {
       id: randomUUID(),
       revision: 3,
+      next: "deliver",
       submitted: true,
       questions: [],
       answers: [],
@@ -2698,7 +2041,7 @@ it("coordinator static instructions and worst-case dynamic context always fit wo
   const routePos = context.indexOf("PROJECT ROUTE TABLE (.cadence/project.md");
   const runsPos = context.indexOf("Current workflow IDs");
   const designPos = context.indexOf("Active design");
-  const proposalPos = context.indexOf("Active plan proposal");
+  const proposalPos = context.indexOf("Archived pre-upgrade plan");
   expect(routePos).toBeGreaterThan(0);
   expect(runsPos).toBeGreaterThan(routePos);
   expect(designPos).toBeGreaterThan(runsPos);
@@ -2785,7 +2128,7 @@ it("browser model padding selects the actual reader; direct owner requests remai
   );
   expect(await call({ checkout: ["node_modules"] })).toMatchObject({
     entries: [{ path: "node_modules", kind: "directory" }],
-    notice: expect.stringContaining("plan.links"),
+    notice: expect.stringContaining("cadence_deliver"),
   });
   expect(await call({ investigation: randomUUID() })).toMatchObject({
     answer: "retained fixture",
@@ -2820,11 +2163,10 @@ it("browser model padding selects the actual reader; direct owner requests remai
   await f.settle(turn);
 });
 
-it("an ordinary send with exitRevision atomically exits Cadence, retires plan/design, keeps runs and refuses stale or active states without effect", async () => {
+it("an ordinary send with exitRevision atomically exits Cadence, retires design, keeps runs and refuses stale or active states without effect", async () => {
   const f = fixture();
   const id = randomUUID();
   const enterTurn = f.send(id, "enter");
-  // Publish a design draft and research run, submit design, then publish a plan.
   await f.tool(enterTurn, "cadence_design", {
     questions: designQuestionsFixture,
   });
@@ -2837,12 +2179,10 @@ it("an ordinary send with exitRevision atomically exits Cadence, retires plan/de
   expect(() =>
     f.send(id, "design", designSummary(reviseDesign(draftDesign, [], true))),
   ).toThrow("stale");
-  const planTurn = f.send(id, "message", "use all recommendations");
-  await f.tool(planTurn, "cadence_plan", designPlan());
+  const activeTurn = f.send(id, "message", "use all recommendations");
   let before = f.cw.records.state(id);
   expect(before.enabled).toBe(true);
   expect(before.design?.submitted).toBe(true);
-  expect(before.proposal).toBeNull();
   expect(before.runs).toHaveLength(1);
 
   const ordinary = (
@@ -2862,9 +2202,8 @@ it("an ordinary send with exitRevision atomically exits Cadence, retires plan/de
   expect(() => f.cw.exitAndSend(ordinary())).toThrow("conflict");
   expect(f.cw.records.state(id)).toEqual(before);
 
-  await f.settle(planTurn);
+  await f.settle(activeTurn);
   before = f.cw.records.state(id);
-  expect(before.proposal).not.toBeNull();
 
   // Stale exitRevision refuses without changing state.
   expect(() =>
@@ -2894,7 +2233,6 @@ it("an ordinary send with exitRevision atomically exits Cadence, retires plan/de
     revision: before.revision + 1,
     enabled: false,
     head: cmd.commandId,
-    proposal: null,
     runs: before.runs,
   });
   expect(after.design).toBeUndefined();
@@ -2912,82 +2250,22 @@ it("an ordinary send with exitRevision atomically exits Cadence, retires plan/de
   ).toThrow(UnacceptedConversationCommand);
 });
 
-it("cadence_status({ proposal: true }) paginates the full pending proposal with digest binding and handles redaction/links", async () => {
+it("cadence_status rejects retired proposal option and validates run/step fields", async () => {
   const f = fixture(undefined, { secrets: () => ["secret-token-xyz"] });
   const id = randomUUID();
-  const turn = f.send(id, "enter", "/cadence plan");
+  const turn = f.send(id, "enter", "/cadence deliver");
   const fields = { runId: "", stepId: "", offset: 0, digest: "" };
-  expect(
-    await f.tool(turn, "cadence_status", { ...fields, proposal: false }),
-  ).toEqual({ runs: [] });
-  expect(
-    await f.tool(turn, "cadence_status", { ...fields, proposal: true }),
-  ).toMatchObject({ proposal: null });
+  expect(await f.tool(turn, "cadence_status", fields)).toEqual({ runs: [] });
   expect(
     await f.tool(turn, "cadence_status", { ...fields, runId: randomUUID() }),
   ).toMatchObject({ refused: "invalid" });
-  // Before any proposal is published, returns proposal: null.
-  expect(await f.tool(turn, "cadence_status", { proposal: true })).toEqual({
-    proposal: null,
-    notice: "No current pending proposal.",
-  });
-  // Publish a large proposal (> 8192 UTF-16 units) with links.
-  const bigDesign = `${"Detailed architecture section. ".repeat(350)}END-OF-DESIGN`;
-  const published = await f.tool(turn, "cadence_plan", {
-    ...plan(),
-    design: bigDesign,
-    links: [{ path: "node_modules", placement: "worktree" }],
-  });
-  expect(published).toMatchObject({
-    proposalId: expect.any(String),
-    redacted: false,
-    links: [{ path: "node_modules", placement: "worktree" }],
-    checks: expect.any(Array),
-    build: expect.any(Array),
-  });
-  const pages: string[] = [];
-  let cursor: Record<string, unknown> = { proposal: true };
-  let firstDigest = "";
-  for (let i = 0; i < 8; i++) {
-    const page = await f.tool(turn, "cadence_status", cursor);
-    expect(page.proposalId).toBe(published.proposalId);
-    if (i === 0) firstDigest = String(page.digest);
-    pages.push(String(page.text));
-    if (!page.next) break;
-    expect(page.hint).toContain("next unchanged");
-    cursor = page.next as Record<string, unknown>;
-  }
-  expect(pages.length).toBeGreaterThan(1);
-  const full = pages.join("");
-  expect(full).toContain("END-OF-DESIGN");
-  expect(full).toContain("[worktree] node_modules -> node_modules");
-  // Replacing the proposal invalidates the earlier pagination digest.
-  await f.tool(turn, "cadence_plan", {
-    ...plan(),
-    goal: "Updated goal after discussion",
-  });
   expect(
-    await f.tool(turn, "cadence_status", {
-      proposal: true,
-      offset: 100,
-      digest: firstDigest,
-    }),
-  ).toMatchObject({ refused: "changed-result" });
-  // Optional proposal: false or undefined behaves identically to omitting proposal,
-  // while non-boolean values are still refused.
-  expect(await f.tool(turn, "cadence_status", { proposal: false })).toEqual({
-    runs: [],
-  });
-  expect(await f.tool(turn, "cadence_status", { proposal: undefined })).toEqual(
-    { runs: [] },
-  );
-  expect(
-    await f.tool(turn, "cadence_status", { proposal: "yes" }),
+    await f.tool(turn, "cadence_status", { proposal: true }),
   ).toMatchObject({ refused: "invalid" });
   await f.settle(turn);
 });
 
-it("concurrent research batches publish in admission order; explicit lists never get repaired or replaced", async () => {
+it("concurrent research batches inherit in admission order; explicit lists never get repaired or replaced", async () => {
   const first = randomUUID(),
     second = randomUUID();
   let release!: () => void;
@@ -3021,16 +2299,9 @@ it("concurrent research batches publish in admission order; explicit lists never
   });
   release();
   await pending;
-  const published = await f.tool(turn, "cadence_plan", planWithoutIds());
-  const state = f.cw.records.state(id);
-  expect(state.proposal?.id).toBe(published.proposalId);
-  expect(state.proposal?.plan).toEqual({
-    ...plan(),
-    investigations: [first, second],
-  });
   const typo = `${second[0] === "0" ? "1" : "0"}${second.slice(1)}`;
   expect(
-    await f.tool(turn, "cadence_plan", {
+    await f.tool(turn, "cadence_deliver", {
       ...plan(),
       investigations: [first, typo],
     }),
@@ -3040,34 +2311,47 @@ it("concurrent research batches publish in admission order; explicit lists never
       `investigations[1]: no answer is recorded under "${typo}"`,
     ),
   });
-  expect(f.cw.records.state(id)).toEqual(state);
+  // After validation refusal, the turn can still deliver with inherited IDs in admission order.
+  const started = await f.tool(turn, "cadence_deliver", planWithoutIds());
+  expect(started).toMatchObject({ runId: deriveDeliveryRunId(turn) });
+  expect(f.proposals.get(String(started.runId))?.plan).toEqual({
+    ...plan(),
+    verificationMode: "verify-green",
+    investigations: [first, second],
+  });
+  await f.settle(turn);
   for (const investigations of [[second], []]) {
-    await f.tool(turn, "cadence_plan", { ...plan(), investigations });
-    expect(f.cw.records.state(id).proposal?.plan).toEqual({
+    const next = f.send(id, "message", `explicit ${investigations.length}`);
+    const out = await f.tool(next, "cadence_deliver", {
       ...plan(),
       investigations,
     });
+    expect(f.proposals.get(String(out.runId))?.plan).toEqual({
+      ...plan(),
+      verificationMode: "verify-green",
+      investigations,
+    });
+    await f.settle(next);
   }
-  await f.settle(turn);
 });
 
-it("an unchanged rejected plan is validated again when its evidence becomes available", async () => {
+it("an unchanged rejected delivery is validated again when its evidence becomes available", async () => {
   const id = randomUUID();
   const f = fixture(async (run) => {
     run.status = "completed";
     run.steps = [recordedStep(id)];
   });
   const turn = f.send(randomUUID(), "enter");
-  const publish = () =>
-    f.tool(turn, "cadence_plan", { ...plan(), investigations: [id] });
-  expect(await publish()).toMatchObject({ refused: "invalid-plan" });
-  expect((await publish()).notice).toMatch(/unchanged.*investigations/i);
+  const deliver = () =>
+    f.tool(turn, "cadence_deliver", { ...plan(), investigations: [id] });
+  expect(await deliver()).toMatchObject({ refused: "invalid-plan" });
+  expect((await deliver()).notice).toMatch(/unchanged.*investigations/i);
   await f.tool(turn, "cadence_research", question);
-  expect(await publish()).toMatchObject({ proposalId: expect.any(String) });
+  expect(await deliver()).toMatchObject({ runId: deriveDeliveryRunId(turn) });
   await f.settle(turn);
 });
 
-it("a browser design keeps both research batches even when the plan will exceed its reference limit", async () => {
+it("a browser design keeps both research batches even when delivery will exceed its reference limit", async () => {
   const ids = Array.from({ length: 33 }, () => randomUUID());
   const batches = [ids.slice(0, 17), ids.slice(17)];
   let n = 0;
@@ -3094,7 +2378,7 @@ it("a browser design keeps both research batches even when the plan will exceed 
     investigations: ids,
   });
   expect(
-    await f.tool(confirm, "cadence_plan", planWithoutIds(designPlan())),
+    await f.tool(confirm, "cadence_deliver", planWithoutIds(designPlan())),
   ).toMatchObject({
     refused: "invalid-plan",
     notice: expect.stringContaining("investigations: has 33 entries"),
@@ -3102,107 +2386,6 @@ it("a browser design keeps both research batches even when the plan will exceed 
   expect(f.cw.records.state(id).design?.investigations).toEqual(ids);
   await f.settle(confirm);
 });
-
-it.each(["recommend", "new goal", "replacement", "other branch"])(
-  "binds a design's answers only to its submitting send (%s)",
-  async (scenario) => {
-    const prior = randomUUID();
-    const f = fixture(async (run) => {
-      run.status = "completed";
-      run.steps = [recordedStep(prior)];
-    });
-    const id = randomUUID();
-    const root = f.send(id, "enter");
-    await f.settle(root);
-    const start = f.send(id);
-    await f.tool(start, "cadence_research", question);
-    const card = { questions: designQuestionsFixture };
-    const { designId } = await f.tool(start, "cadence_design", card);
-    await f.settle(start);
-    let turn = f.send(
-      id,
-      "message",
-      "按你推荐的来",
-      scenario === "other branch" ? root.slice(0, 8) : undefined,
-    );
-    if (scenario === "new goal") {
-      await f.settle(turn); // Confirmed the card but published nothing in response.
-      turn = f.send(
-        id,
-        "message",
-        "Plan an unrelated change instead",
-        root.slice(0, 8),
-      );
-      expect(f.cw.records.state(id).design).toMatchObject({
-        id: designId,
-        submitted: true,
-        investigations: [prior],
-      });
-    } else if (scenario === "replacement") {
-      const replacement = await f.tool(turn, "cadence_design", card);
-      expect(replacement.designId).not.toEqual(designId);
-      expect(f.cw.records.state(id).design?.investigations).toBeUndefined();
-      await f.settle(turn);
-      turn = f.send(id, "message", "按你推荐的来");
-    }
-    const publish = async () => {
-      const result = await f.tool(
-        turn,
-        "cadence_plan",
-        planWithoutIds(scenario === "new goal" ? plan() : designPlan()),
-      );
-      return f.proposals.get(String(result.proposalId));
-    };
-    let last = await publish();
-    expect(last?.plan.investigations).toEqual(
-      scenario === "recommend" ? [prior] : [],
-    );
-    if (scenario === "recommend") {
-      expect(f.cw.records.state(id).proposal).toBeNull();
-      last = await publish();
-      expect(last?.plan.investigations).toEqual([]);
-    }
-    expect(f.runs.size).toBe(1);
-    await f.settle(turn);
-    const settled = f.cw.records.state(id);
-    if (scenario === "other branch") {
-      expect(settled.proposal).toBeNull();
-      expect(settled.designSubmission?.status).toBe("no-plan");
-      expect(settled.design?.investigations).toEqual([prior]);
-    } else expect(settled.proposal).toEqual(last);
-    if (scenario === "new goal") {
-      expect(settled.design).toBeUndefined();
-      expect(settled.designSubmission).toBeUndefined();
-      expect(settled.retainedDesign?.investigations).toEqual([prior]);
-      const reply = f.send(id, "message", "按你推荐的来");
-      await f.settle(reply);
-      const discussed = f.cw.records.state(id);
-      expect(discussed.proposal).toEqual(last);
-      expect(discussed.designSubmission).toBeUndefined();
-      expect(f.runs.size).toBe(1); // Only the original research, not an implementation.
-      const binding = {
-        conversationId: id,
-        revision: discussed.revision,
-        proposalId: last!.id,
-        digest: last!.digest,
-      };
-      const grant = f.cw.approval(
-        { ...binding, kind: "cadence-prepare", commandId: randomUUID() },
-        caller,
-      );
-      if (grant.kind !== "cadence-grant") throw Error("missing grant");
-      const commandId = randomUUID();
-      f.cw.approval(
-        { ...binding, kind: "cadence-approve", commandId, grant: grant.grant },
-        caller,
-      );
-      expect(f.runs.get(commandId)?.phase).toBe("implementing");
-      expect(f.cw.records.state(id).retainedDesign?.investigations).toEqual([
-        prior,
-      ]);
-    }
-  },
-);
 
 it("aborted research still joins its owner but cannot contribute to this send or another conversation", async () => {
   const prior = randomUUID();
@@ -3225,18 +2408,179 @@ it("aborted research still joins its owner but cannot contribute to this send or
   release();
   const joined = await pending;
   expect(joined.status).toBe("completed");
-  await f.tool(turn, "cadence_plan", planWithoutIds());
-  expect(f.cw.records.state(id).proposal?.plan.investigations).toEqual([]);
+  const started = await f.tool(turn, "cadence_deliver", planWithoutIds());
+  expect(f.proposals.get(String(started.runId))?.plan.investigations).toEqual(
+    [],
+  );
   await f.tool(turn, "cadence_research", question); // This one still belongs to turn.
-  await f.tool(independent, "cadence_plan", planWithoutIds());
-  expect(f.cw.records.state(other).proposal?.plan.investigations).toEqual([]);
+  const otherStart = await f.tool(
+    independent,
+    "cadence_deliver",
+    planWithoutIds(),
+  );
+  expect(
+    f.proposals.get(String(otherStart.runId))?.plan.investigations,
+  ).toEqual([]);
   await f.settle(turn);
   const next = f.send(id, "message", "Another goal");
-  await expect(f.tool(turn, "cadence_plan", planWithoutIds())).rejects.toThrow(
-    "stale",
+  await expect(
+    f.tool(turn, "cadence_deliver", planWithoutIds()),
+  ).rejects.toThrow("stale");
+  const nextStart = await f.tool(next, "cadence_deliver", planWithoutIds());
+  expect(f.proposals.get(String(nextStart.runId))?.plan.investigations).toEqual(
+    [],
   );
-  await f.tool(next, "cadence_plan", planWithoutIds());
-  expect(f.cw.records.state(id).proposal?.plan.investigations).toEqual([]);
   await f.settle(next);
   await f.settle(independent);
+});
+
+it("does not submit, inject, or consume a design whose anchor is outside the current branch", async () => {
+  const f = fixture(),
+    id = randomUUID();
+  const first = f.send(id, "enter");
+  await f.settle(first);
+  const base = f.leaves.get(id)!;
+
+  // Publish design on Branch A
+  const branchA = f.send(id, "message", "branch A", base);
+  await f.tool(branchA, "cadence_design", {
+    questions: designQuestionsFixture,
+    next: "deliver",
+  });
+  await f.settle(branchA);
+  const branchALeaf = f.leaves.get(id)!;
+  const designId = f.cw.records.state(id).design!.id;
+
+  // Switch to Branch B (from base, excluding branchA's anchor) and type "按你推荐的来"
+  const branchB = f.send(id, "message", "按你推荐的来", base);
+  expect(f.cw.records.state(id).design?.submitted).toBe(false);
+  expect(f.context(branchB)).not.toContain(designId);
+  expect(await f.tool(branchB, "cadence_status", {})).not.toHaveProperty(
+    "design",
+  );
+  const refused = await f.tool(branchB, "cadence_deliver", designPlan());
+  expect(refused).toMatchObject({ refused: "invalid-plan" });
+  expect(f.runs.size).toBe(0);
+  await f.settle(branchB);
+
+  // Returning to Branch A still preserves and submits Branch A's design cleanly
+  const backOnA = f.send(id, "message", "按你推荐的来", branchALeaf);
+  expect(f.cw.records.state(id).design?.submitted).toBe(true);
+  const delivered = await f.tool(backOnA, "cadence_deliver", designPlan());
+  expect(delivered.status).toBe("running");
+  expect(f.runs.size).toBe(1);
+  await f.settle(backOnA);
+});
+
+it("pre-upgrade submitted design alongside pending proposal stays read-only and never instructs direct delivery", async () => {
+  const f = fixture(),
+    id = randomUUID();
+  const first = f.send(id, "enter");
+  await f.settle(first);
+  const state = f.cw.records.state(id);
+  const draft = newDesign(randomUUID(), { questions: designQuestionsFixture });
+  const design = reviseDesign(draft, [], true);
+  const legacyProposal = {
+    id: randomUUID(),
+    epoch: f.model.epoch,
+    cwd: "/project",
+    digest: "a".repeat(64),
+    observation: "b".repeat(64),
+    model: f.model,
+    plan: plan(),
+  };
+  plant(f.root, id, {
+    ...state,
+    proposal: legacyProposal,
+    design,
+    designSubmission: {
+      conversationId: id,
+      commandId: first,
+      designId: design.id,
+      designRevision: design.revision,
+      status: "ready",
+      sourceProposalId: legacyProposal.id,
+      proposalId: legacyProposal.id,
+      leaf: f.leaves.get(id),
+      digest: legacyProposal.digest,
+    },
+  });
+
+  const reviewTurn = f.send(id, "message", "Review this only. No changes.");
+  const ctx = f.context(reviewTurn);
+  expect(ctx).not.toContain("Submitted design is ready for implementation");
+  expect(ctx).toContain("Archived pre-upgrade design");
+  expect(ctx).toContain("Archived pre-upgrade plan");
+  // Attempting to reference the legacy pre-upgrade design's forQuestions is refused (not treated as active delivery answers)
+  const refused = await f.tool(reviewTurn, "cadence_deliver", designPlan());
+  expect(refused).toMatchObject({ refused: "invalid-plan" });
+  expect(f.runs.size).toBe(0);
+  await f.settle(reviewTurn);
+});
+
+it("a new batch on a sibling branch does not inherit answers to identical questions", async () => {
+  const f = fixture(),
+    id = randomUUID();
+  const enter = f.send(id, "enter");
+  await f.settle(enter);
+  const base = f.leaves.get(id)!;
+  const a = f.send(id, "message", "first branch");
+  await f.tool(a, "cadence_design", { questions: designQuestionsFixture });
+  await f.settle(a);
+  const submitted = f.send(id, "message", "按你推荐的来");
+  await f.settle(submitted);
+  expect(f.cw.records.state(id).design?.answers).toHaveLength(2);
+  const b = f.send(id, "message", "second branch", base);
+  await f.tool(b, "cadence_design", { questions: designQuestionsFixture });
+  expect(f.cw.records.state(id).design?.answers).toEqual([]);
+  await f.settle(b);
+});
+
+it("mid-turn steer on the same branch still observes the pending Design published in this turn (cannot bypass design-pending)", async () => {
+  const f = fixture(),
+    id = randomUUID();
+  const enter = f.send(id, "enter");
+  await f.settle(enter);
+  const h0 = f.leaves.get(id)!;
+
+  // Start a turn at H0 -> U1 publishes a Design anchored at U1.
+  const turn = f.send(id, "message", "explore choices", h0);
+  const published = await f.tool(turn, "cadence_design", {
+    questions: designQuestionsFixture,
+  });
+  expect(published.designId).toBeTruthy();
+  const u1 = f.cw.records.state(id).design!.anchor!.entry;
+
+  // Simulate a steer message U2 appended as a descendant of U1 within the SAME
+  // live turn (while turn's c.head is still H0!).
+  const u2 = randomUUID().slice(0, 8);
+  const steerCmdId = randomUUID();
+  const delivery = f.deliveries.get(turn)!;
+  f.parents.set(u2, f.leaves.get(id)!);
+  f.leaves.set(id, u2);
+  f.deliveries.set(turn, { ...delivery, commandId: steerCmdId, user: u2 });
+
+  // Positive case: U2 is a descendant of U1, so status sees the pending Design
+  // and cadence_deliver is still blocked with design-pending.
+  const status = await f.tool(turn, "cadence_status", {});
+  expect((status.design as { id?: string } | undefined)?.id).toBe(
+    published.designId,
+  );
+  const blocked = await f.tool(turn, "cadence_deliver", plan());
+  expect(blocked).toMatchObject({ refused: "design-pending" });
+  expect(f.runs.size).toBe(0);
+
+  // Sibling check: an unrelated sibling entry off H0 does NOT see U1's design.
+  const sibling = randomUUID().slice(0, 8);
+  f.parents.set(sibling, h0);
+  f.deliveries.set(turn, {
+    ...delivery,
+    commandId: randomUUID(),
+    user: sibling,
+  });
+  expect((await f.tool(turn, "cadence_status", {})).design).toBeUndefined();
+  expect(f.cw.records.state(id, sibling).design).toBeUndefined();
+  expect(f.cw.records.state(id, u2).design?.id).toBe(published.designId);
+  expect(f.cw.records.state(id, u1).design?.id).toBe(published.designId);
+  await f.settle(turn);
 });

@@ -63,7 +63,6 @@ import { useStepDetail } from "../../web/src/components/workspace/turn-source";
 import { WaitingMessages } from "../../web/src/components/workspace/WaitingMessages";
 import { WorkflowAgentView } from "../../web/src/components/workspace/WorkflowAgentView";
 import {
-  PlanCard,
   WorkflowCard,
   WorkflowLine,
 } from "../../web/src/components/workspace/WorkflowPanel";
@@ -1897,7 +1896,7 @@ it.each([
   },
 );
 
-it("requests a plan on the final receipt and starts only the certified result on one explicit card click", async () => {
+it("sends design choices automatically on the final answer and transitions straight into workflow without a PlanCard", async () => {
   const f = workspaceFixture([loaded("first", undefined, 0)]);
   const draft = newDesign(crypto.randomUUID(), {
     questions: [designQuestionsFixture[0]],
@@ -1906,7 +1905,6 @@ it("requests a plan on the final receipt and starts only the certified result on
     id: "chat",
     enabled: true,
     head: null,
-    proposal: null,
     design: draft,
     revision: 1,
     runs: [],
@@ -1922,7 +1920,7 @@ it("requests a plan on the final receipt and starts only the certified result on
     elements<ComponentProps<typeof DesignCard>>(draw().tree, DesignCard)[0]
       .props;
   const kinds = () => f.client.workbenchCommand.mock.calls.map(([c]) => c.kind);
-  f.storage.set("cadence:draft:workspace:chat", "按计划实施");
+  f.storage.set("cadence:draft:workspace:chat", "my draft");
   const final = reviseDesign(
     draft,
     [{ question: "surface", option: "frames" }],
@@ -1947,100 +1945,10 @@ it("requests a plan on the final receipt and starts only the certified result on
     intent: "design",
     revision: 2,
   });
-  const submitted = reviseDesign(final, final.answers, true);
-  const identity = {
-    conversationId: base.id,
-    designId: draft.id,
-    designRevision: submitted.revision,
-    commandId: request.commandId,
-  };
-  workspace.state = {
-    ...base,
-    revision: 3,
-    head: request.commandId,
-    design: submitted,
-    designSubmission: { ...identity, status: "waiting" },
-  };
-  expect(card().requestStatus).toBe("Waiting for your plan…");
-  const p = {
-    id: crypto.randomUUID(),
-    digest: "a".repeat(64),
-    epoch: version.epoch,
-    cwd: "/project",
-    model: version,
-    observation: "b".repeat(64),
-    plan: {
-      ...plan(),
-      outcomes: [{ result: "Deliver both outputs", conditions: [] }],
-    },
-  };
-  workspace.state = {
-    ...workspace.state,
-    revision: 4,
-    proposal: p,
-    designSubmission: {
-      ...identity,
-      status: "ready",
-      leaf: "leaf",
-      proposalId: p.id,
-      source: crypto.randomUUID(),
-      sourceProposalId: p.id,
-      fileSeal: "c".repeat(64),
-      digest: p.digest,
-    },
-  };
-  const result = elements<ComponentProps<typeof PlanCard>>(
-    card().children,
-    PlanCard,
-  )[0].props;
-  expect(result).toMatchObject({
-    canApprove: true,
-    proposal: p,
-    action: "approve",
-    designResult: true,
-  });
-  const start = required(
-    elements<{ children: ReactNode; onClick(): void }>(
-      child("plan", () => PlanCard(result)),
-      "button",
-    ).find((el) => el.props.children === "Start implementation"),
-  );
-  const draftBeforeStart = draw().composer;
-  expect(draftBeforeStart.draft).toBe("按计划实施");
-  await draftBeforeStart.onSend(); // showing the design did not re-author this draft
-  expect(kinds()).toEqual(["cadence-design-edit", "cadence-send"]);
-  const grant = crypto.randomUUID();
-  f.client.workbenchCommand.mockImplementationOnce(async ({ commandId }) => ({
-    kind: "ok",
-    value: {
-      kind: "cadence-grant",
-      commandId,
-      revision: 4,
-      proposal: p,
-      expiresAt: Date.now() + 10000,
-      grant,
-    },
-  }));
-  await start.props.onClick();
-  await start.props.onClick(); // even a repeat before the next render is not another admission
-  expect(kinds()).toEqual([
-    "cadence-design-edit",
-    "cadence-send",
-    "cadence-prepare",
-    "cadence-approve",
-  ]);
-  const approval = f.client.workbenchCommand.mock.calls[3][0];
-  expect(approval).toMatchObject({
-    proposalId: p.id,
-    digest: p.digest,
-    revision: 4,
-    conversationId: "chat",
-    grant,
-  });
   const run: WorkflowRun = {
-    id: approval.commandId,
-    epoch: p.epoch,
-    goal: p.plan.goal,
+    id: crypto.randomUUID(),
+    epoch: version.epoch,
+    goal: plan().goal,
     status: "running",
     phase: "implementing",
     steps: [],
@@ -2048,10 +1956,10 @@ it("requests a plan on the final receipt and starts only the certified result on
     humanReviewed: false,
     notice: "",
   };
-  workspace.state = { ...base, design: undefined, revision: 5, runs: [run.id] };
+  workspace.state = { ...base, design: undefined, revision: 3, runs: [run.id] };
   workspace.runs = new Map([[run.id, run]]);
   const view = draw();
-  expect(view.composer.draft).toBe("按计划实施");
+  expect(view.composer.draft).toBe("my draft");
   expect(elements(view.tree, DesignCard)).toHaveLength(0);
   expect(
     elements<ComponentProps<typeof WorkflowLine>>(view.tree, WorkflowLine)[0]
@@ -2424,7 +2332,6 @@ it.each([
       available: true,
       enabled: false,
       onActivity,
-      prepareForPlan: prepare,
       prepareForSend: prepare,
     };
     const draw = () => f.draw(false, props);
@@ -2575,10 +2482,7 @@ it.each(["en", "zh"] as const)(
         const known = f.draw().composer;
         expect(known.hint).toBe(
           active
-            ? translate(
-                locale,
-                "Cadence stays on. Confirm one plan before implementation.",
-              )
+            ? translate(locale, "Cadence stays on until you exit.")
             : slash
               ? translate(locale, "Your next message turns on Cadence mode.")
               : "",
@@ -3814,7 +3718,6 @@ it("useWorkbench adjusts a positive poll interval without aborting or restarting
         revision: 0,
         enabled: false,
         head: null,
-        proposal: null,
         runs: [],
       },
     },
@@ -3963,7 +3866,6 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
             revision: 0,
             enabled: false,
             head: null,
-            proposal: null,
             runs: [],
           },
         },

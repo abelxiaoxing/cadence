@@ -43,12 +43,18 @@ export interface DesignQuestion {
 export type DesignAnswer =
   | { question: string; option: string }
   | { question: string; other: string };
+export type DesignNext = "deliver" | "discuss";
 export interface DesignDraft {
   revision: number;
   id: string;
   /** Owner clock timestamp when this batch was published, used to anchor the
    * submitted summary line in conversation history. */
   at?: number;
+  /** Whether submitting this batch goes straight to implementation or continues
+   * technical discussion. Defaults to "deliver" when omitted. */
+  next?: DesignNext;
+  /** Lightweight session/entry anchor associating this batch with its branch. */
+  anchor?: { session: string; entry: string };
   /** Host-owned snapshot from the send that published this batch; never a tool input. */
   investigations?: string[];
   /** Browser only: the original file and successful tool result. Older cards
@@ -86,12 +92,23 @@ const key = (v: unknown, path = "id") => {
   return s;
 };
 const retiredEffect =
-  "cadence_design only asks questions; omit this field and use cadence_plan after the user submits choices";
+  "cadence_design only asks questions; omit this field and use cadence_deliver after the user submits choices";
 function designQuestions(
   input: unknown,
   source: "tool" | "record",
-): DesignQuestion[] {
-  const { questions } = fields("design", input, ["questions"]);
+): { questions: DesignQuestion[]; next?: DesignNext } {
+  const { questions, next: rawNext } = fields(
+    "design",
+    input,
+    ["questions"],
+    ["next"],
+  );
+  let next: DesignNext | undefined;
+  if (rawNext !== undefined && !(source === "tool" && rawNext === null)) {
+    if (rawNext !== "deliver" && rawNext !== "discuss")
+      issue("next", 'use "deliver" or "discuss"');
+    next = rawNext;
+  }
   const seen = new Map<string, Set<string>>();
   const rows = entries("questions", questions, 12, (raw, path) => {
     const q = fields(
@@ -200,7 +217,7 @@ function designQuestions(
       "the complete batch must fit in 24 KiB of encoded JSON",
     );
   }
-  return rows;
+  return { questions: rows, ...(next ? { next } : {}) };
 }
 export function designAnswers(v: unknown): DesignAnswer[] {
   return list(v, 12, (raw) => {
@@ -247,6 +264,10 @@ export function selectDesign(
 }
 export function decodeDesign(v: unknown): DesignDraft {
   const hasAt = v !== null && typeof v === "object" && Object.hasOwn(v, "at");
+  const hasNext =
+    v !== null && typeof v === "object" && Object.hasOwn(v, "next");
+  const hasAnchor =
+    v !== null && typeof v === "object" && Object.hasOwn(v, "anchor");
   const o = closed(v, [
     "id",
     "revision",
@@ -254,6 +275,8 @@ export function decodeDesign(v: unknown): DesignDraft {
     "answers",
     "submitted",
     ...(hasAt ? ["at"] : []),
+    ...(hasNext ? ["next"] : []),
+    ...(hasAnchor ? ["anchor"] : []),
     ...["agreement", "prepared"].filter((k) => Object.hasOwn(v ?? {}, k)),
     ...(Object.hasOwn(v ?? {}, "investigations") ? ["investigations"] : []),
     ...(Object.hasOwn(v ?? {}, "publication") ? ["publication"] : []),
@@ -261,7 +284,15 @@ export function decodeDesign(v: unknown): DesignDraft {
       ? ["pendingPublication"]
       : []),
   ]);
-  const questions = designQuestions({ questions: o.questions }, "record");
+  const { questions } = designQuestions({ questions: o.questions }, "record");
+  const next = hasNext
+    ? oneOf(o.next, ["deliver", "discuss"] as const)
+    : undefined;
+  let anchor: DesignDraft["anchor"];
+  if (hasAnchor) {
+    const a = closed(o.anchor, ["session", "entry"]);
+    anchor = { session: decodeSessionId(a.session), entry: entryId(a.entry) };
+  }
   const submitted = bool(o.submitted);
   const prepared =
     o.prepared === undefined
@@ -324,6 +355,8 @@ export function decodeDesign(v: unknown): DesignDraft {
     ...(publication ? { publication } : {}),
     revision: integer(o.revision, 1),
     ...(hasAt ? { at: integer(o.at, 0) } : {}),
+    ...(next ? { next } : {}),
+    ...(anchor ? { anchor } : {}),
     ...designInvestigations(o.investigations),
     questions,
     answers,
@@ -369,7 +402,7 @@ export function newDesign(
 ): DesignDraft {
   if (Object.hasOwn(input ?? {}, "agreement"))
     issue("agreement", retiredEffect);
-  const questions = designQuestions(input, "tool");
+  const { questions, next } = designQuestions(input, "tool");
   const retained =
     previous?.answers.filter((a) => {
       const before = previous.questions.find((q) => q.id === a.question);
@@ -380,6 +413,7 @@ export function newDesign(
     id,
     revision: 1,
     ...(at === undefined ? {} : { at: integer(at, 0) }),
+    next: next ?? "deliver",
     ...designInvestigations([...new Set(investigations)]),
     questions,
     answers: selectDesign(questions, retained),
@@ -420,7 +454,9 @@ export function designMessage(d: DesignDraft, maximum: number) {
   const summary = designSummary(d);
   return new TextEncoder().encode(summary).length <= maximum
     ? summary
-    : `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and publish the implementation plan.`;
+    : d.next === "discuss"
+      ? `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and continue the discussion without starting implementation.`
+      : `Submit design ${d.id}, revision ${d.revision}. Read the confirmed decisions in cadence_status and start delivery with cadence_deliver.`;
 }
 export const recommendsDesign = (s: string) =>
   /^(?:按你推荐的来|采用全部推荐|use (?:all |your )?recommendations)[。.!！]?$/iu.test(

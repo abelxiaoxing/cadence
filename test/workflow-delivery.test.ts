@@ -44,6 +44,7 @@ function fixture(tests = ["test_api.py"]) {
   });
   store.save = () => {};
   store.write = () => ({}) as never;
+  store.persist = () => {};
   store.assertRunning = () => live.abort.signal.throwIfAborted();
   store.writePrivateReport = vi.fn();
   planner.planRoute = vi.fn();

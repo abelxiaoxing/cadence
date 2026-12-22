@@ -2,6 +2,8 @@
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import {
+  scopeEncodedBytes,
+  WORKFLOW_LIMITS,
   type WorkflowProposal,
   type WorkflowTask,
   type WorkflowTaskState,
@@ -22,6 +24,7 @@ import {
   gitRun,
   gitText,
   sourceIdentityAsync,
+  WorkflowRefusal,
 } from "../workflow-git.ts";
 import { assertBaseline, observeRunner } from "./acceptance.ts";
 import { type AssignmentReceipt, runEngineer } from "./recovery.ts";
@@ -134,7 +137,17 @@ export class WorkflowPlanner {
       return;
     }
     const runner = observeRunner(this.store, live, live, cwd, p);
-    live.run.scope = [...new Set(tasks.flatMap((t) => t.writes))];
+    const plannedScope = [...new Set(tasks.flatMap((t) => t.writes))];
+    const plannedScopeBytes = scopeEncodedBytes(plannedScope);
+    if (
+      plannedScope.length > WORKFLOW_LIMITS.scope ||
+      plannedScopeBytes > WORKFLOW_LIMITS.scopeBytes
+    )
+      throw new WorkflowRefusal(
+        "invalid",
+        `Planned write scope (${plannedScope.length} files, ${plannedScopeBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes).`,
+      );
+    live.run.scope = plannedScope;
     const states: WorkflowTaskState[] = tasks.map(({ id, title, after }) => ({
       id,
       title,

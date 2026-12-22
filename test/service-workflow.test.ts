@@ -74,27 +74,11 @@ async function setup(
         throw Error(JSON.stringify(r));
       return r.value.response;
     };
-    const propose = async (definition = plan()): Promise<WorkflowProposal> => {
-      const p = await command({
-        action: "propose",
+    const deliver = async (definition = plan()) => {
+      const r = await command({
+        action: "deliver",
         plan: definition,
         model: choice.value.version,
-      });
-      if (p.type !== "proposal") throw Error("proposal");
-      return p.proposal;
-    };
-    const start = async (p: WorkflowProposal) => {
-      const grant = await command({
-        action: "prepare",
-        proposalId: p.id,
-        digest: p.digest,
-      });
-      if (grant.type !== "grant") throw Error("grant");
-      const r = await command({
-        action: "execute",
-        proposalId: p.id,
-        digest: p.digest,
-        grant: grant.grant,
       });
       if (r.type !== "run") throw Error("run");
       return r.run.id;
@@ -126,8 +110,7 @@ async function setup(
         basename(f.c.store.privateRoot),
       ),
       command,
-      propose,
-      start,
+      deliver,
       wait,
       model: choice.value.version,
     };
@@ -229,14 +212,12 @@ it("workflow output redacts owner and provider literals before retention and def
 it.each([1, 2])(
   "real Engineer redirects a streaming draft only once without replaying a completed write (%i interruptions)",
   async (n) => {
-    const { f, git, propose, start, wait } = await setup();
+    const { f, git, deliver, wait } = await setup();
     try {
       const before = git("rev-parse", "HEAD");
       f.mode("workflow");
       f.repeatDrafts(n);
-      const run = await wait(
-        await start(await propose({ ...plan(), parallel: true })),
-      );
+      const run = await wait(await deliver({ ...plan(), parallel: true }));
       const workers = run.steps.filter((s) => s.kind === "implementation");
       expect(workers).toHaveLength(2);
       const resumed = f.observations.filter((o) =>
@@ -295,7 +276,7 @@ it.each([1, 2])(
 );
 
 it("real generated owner: independent assignments run in their own worktrees beside the stable candidate, whatever their IDs, and merge while preserving dirt", async () => {
-  const { f, git, propose, start, wait, worktrees } = await setup();
+  const { f, git, deliver, wait, worktrees } = await setup();
   try {
     writeFileSync(join(f.root, "unrelated.txt"), "user-owned bytes\n");
     // Tracked but dirty project context: the fast-forward keeps the user's
@@ -323,11 +304,15 @@ it("real generated owner: independent assignments run in their own worktrees bes
       "integration",
     );
     definition.design += " Add a token: string field.";
-    const p = await propose(definition);
-    // The approved plan is the displayed, redacted one; nothing was refused.
-    expect(p.plan.design).toContain("token: [redacted] field");
-    expect(existsSync(join(f.root, "a.txt"))).toBe(false);
-    const run = await wait(await start(p));
+    const runId = await deliver(definition);
+    const agreement = await f.client.workbenchRead({
+      kind: "workflow-agreement",
+      id: runId,
+    });
+    if (agreement.kind !== "ok" || agreement.value.kind !== "file")
+      throw Error("agreement");
+    expect(agreement.value.text).toContain("token: [redacted] field");
+    const run = await wait(runId);
     expect(run, JSON.stringify(run)).toMatchObject({
       status: "completed",
       humanReviewed: false,
@@ -520,17 +505,10 @@ it("real generated owner: independent assignments run in their own worktrees bes
     await f.close();
   }
 }, 30000);
-it("stale plans refuse before effects; generated research remains readonly and Cancel joins its real children", async () => {
-  const { f, command, propose, start, wait, model } = await setup();
+it("generated research remains readonly and Cancel joins its real children; concurrent working-copy delivery is refused", async () => {
+  const { f, command, deliver, wait, model } = await setup();
   try {
-    const p = await propose({
-      ...plan(),
-      delivery: "working-copy",
-      documents: ["notes.md"],
-    });
     writeFileSync(join(f.root, "notes.md"), "user change");
-    await expect(start(p)).rejects.toThrow();
-    expect(f.contacts()).toBe(0);
     f.mode("pending");
     const r = await command({
       action: "research",
@@ -549,30 +527,14 @@ it("stale plans refuse before effects; generated research remains readonly and C
     expect(f.observations[0].tools).not.toContain("write");
     expect(f.observations[0].tools).not.toContain("bash");
     expect(readFileSync(join(f.root, "notes.md"), "utf8")).toBe("user change");
-    // A second approved plan is refused up front instead of queueing to go stale.
     const other = (writes: string) => {
       const definition = plan();
       definition.delivery = "working-copy";
       definition.goal += " " + writes;
       return definition;
     };
-    const first = await propose(other("c.txt"));
-    const second = await propose(other("d.txt"));
-    const running = await start(first);
-    const grant = await command({
-      action: "prepare",
-      proposalId: second.id,
-      digest: second.digest,
-    });
-    if (grant.type !== "grant") throw Error("grant");
-    await expect(
-      command({
-        action: "execute",
-        proposalId: second.id,
-        digest: second.digest,
-        grant: grant.grant,
-      }),
-    ).rejects.toThrow("conflict");
+    const running = await deliver(other("c.txt"));
+    await expect(deliver(other("d.txt"))).rejects.toThrow("conflict");
     await command({ action: "cancel", runId: running });
     expect((await wait(running)).status).toBe("canceled");
   } finally {
@@ -581,7 +543,7 @@ it("stale plans refuse before effects; generated research remains readonly and C
 }, 20000);
 
 it("failed verification returns evidence to the Engineer and never merges blocked work", async () => {
-  const { f, command, start, wait, model, git } = await setup();
+  const { f, deliver, wait, git } = await setup();
   try {
     f.mode("workflow");
     const baseline = git("rev-parse", "HEAD");
@@ -594,9 +556,7 @@ it("failed verification returns evidence to the Engineer and never merges blocke
         timeoutMs: 3000,
       },
     ];
-    const proposed = await command({ action: "propose", plan: p, model });
-    if (proposed.type !== "proposal") throw Error("proposal");
-    const run = await wait(await start(proposed.proposal));
+    const run = await wait(await deliver(p));
     expect(run.status).toBe("failed");
     expect(run.notice).toContain("blocked");
     expect(run.steps.filter((s) => s.kind === "implementation")).toHaveLength(
@@ -623,7 +583,7 @@ it("failed verification returns evidence to the Engineer and never merges blocke
   }
 }, 30000);
 it("explicit working-copy delivery works without Git and never initializes or commits a repository", async () => {
-  const { f, command, start, wait, model } = await setup(false);
+  const { f, deliver, wait } = await setup(false);
   try {
     f.mode("workflow");
     const p = plan();
@@ -649,9 +609,7 @@ it("explicit working-copy delivery works without Git and never initializes or co
       },
     ];
     p.checks[0].command += " && node -e \"console.log('CURRENT_CHECK_OK')\"";
-    const proposed = await command({ action: "propose", plan: p, model });
-    if (proposed.type !== "proposal") throw Error("proposal");
-    const run = await wait(await start(proposed.proposal));
+    const run = await wait(await deliver(p));
     expect(run, JSON.stringify(run)).toMatchObject({
       status: "completed",
       mergedCommit: null,
@@ -682,19 +640,13 @@ it("explicit working-copy delivery works without Git and never initializes or co
 }, 30000);
 
 it("passing fixed cases and commands complete a working-copy delivery without requesting a verdict", async () => {
-  const { f, command, start, wait, model } = await setup(false);
+  const { f, deliver, wait } = await setup(false);
   try {
     f.mode("workflow");
     f.reply("Not a structured review verdict.");
     const definition = plan();
     definition.delivery = "working-copy";
-    const proposed = await command({
-      action: "propose",
-      plan: definition,
-      model,
-    });
-    if (proposed.type !== "proposal") throw Error("proposal");
-    const run = await wait(await start(proposed.proposal));
+    const run = await wait(await deliver(definition));
     expect(run.status).toBe("completed");
     expect(
       run.steps.some((s) => s.kind === "diagnosis" || s.kind === "review"),
@@ -720,7 +672,7 @@ it.each([
 ] as const)(
   "a zero-exit %s implementation in %s never satisfies delivery, preserving native facts",
   async (report, delivery) => {
-    const { f, propose, start, wait, git, worktrees } = await setup();
+    const { f, deliver, wait, git, worktrees } = await setup();
     try {
       f.mode("workflow");
       f.implementationReply(
@@ -735,7 +687,7 @@ it.each([
       f.route(
         sampleTasks().map((t, i) => (i === 1 ? { ...t, after: ["a"] } : t)),
       );
-      const run = await wait(await start(await propose(definition)));
+      const run = await wait(await deliver(definition));
       expect(run.status).toBe("failed");
       expect(run.steps.some((s) => s.kind === "diagnosis")).toBe(false);
       expect(run.verification).toBeUndefined();
@@ -792,14 +744,14 @@ it.each([
 );
 
 it("one Engineer repairs its own failed check without another Send or approval", async () => {
-  const { f, propose, start, wait } = await setup(false);
+  const { f, deliver, wait } = await setup(false);
   try {
     f.mode("workflow");
     f.leaveIncomplete();
     f.recoverImplementation();
     const definition = plan();
     definition.delivery = "working-copy";
-    const run = await wait(await start(await propose(definition)));
+    const run = await wait(await deliver(definition));
     expect(run.status).toBe("completed");
     expect(run.steps.filter((s) => s.kind === "implementation")).toHaveLength(
       1,
@@ -825,7 +777,7 @@ it.each([
 ] as const)(
   "workflow %s check output fits records and detail replies, retaining native facts and diagnostic tails",
   async (_name, output, truncated) => {
-    const { f, propose, start, wait } = await setup(false);
+    const { f, deliver, wait } = await setup(false);
     try {
       f.mode("workflow");
       const definition = plan();
@@ -842,7 +794,7 @@ it.each([
           timeoutMs: 3000,
         },
       ];
-      const run = await wait(await start(await propose(definition)));
+      const run = await wait(await deliver(definition));
       expect(run.status).toBe("failed");
       const step = run.steps.find(
         (s) => s.kind === "check" && s.id.startsWith("long diagnostic"),
@@ -896,7 +848,7 @@ it.each([
 );
 
 it("a structured completion report containing credential-shaped text survives redaction and remains machine-readable", async () => {
-  const { f, propose, start, wait } = await setup(false);
+  const { f, deliver, wait } = await setup(false);
   try {
     f.mode("workflow");
     f.implementationReply(
@@ -914,7 +866,7 @@ it("a structured completion report containing credential-shaped text survives re
     f.route([sampleTasks()[0]]);
     definition.checks[0].command =
       "node -e \"if(require('fs').readFileSync('a.txt','utf8')!=='implemented a.txt\\n')process.exit(1)\"";
-    const run = await wait(await start(await propose(definition)));
+    const run = await wait(await deliver(definition));
     expect(run.status, JSON.stringify(run)).toBe("completed");
     for (const step of run.steps.filter((s) => s.kind === "implementation")) {
       expect(step).toMatchObject({ status: "completed", exitCode: 0 });
@@ -937,7 +889,7 @@ it("a structured completion report containing credential-shaped text survives re
 }, 20000);
 
 it("a baseline command cannot hide out-of-scope changes by committing them in the candidate", async () => {
-  const { f, git, command, start, wait, model, worktrees } = await setup();
+  const { f, git, deliver, wait, worktrees } = await setup();
   try {
     writeFileSync(
       join(f.root, "rogue-check.cjs"),
@@ -954,13 +906,7 @@ it("a baseline command cannot hide out-of-scope changes by committing them in th
         timeoutMs: 3000,
       },
     ];
-    const proposed = await command({
-      action: "propose",
-      plan: definition,
-      model,
-    });
-    if (proposed.type !== "proposal") throw Error("proposal");
-    const run = await wait(await start(proposed.proposal));
+    const run = await wait(await deliver(definition));
     expect(run.status).toBe("failed");
     expect(run.mergedCommit).toBeNull();
     expect(f.contacts()).toBe(0);
@@ -1172,25 +1118,40 @@ it("independent research reports waiting, spawn, closure and runtime observation
   }
 }, 20000);
 
-it("timed-out real workers retain exact step results and transcripts after a later run and owner restart", async () => {
-  const { f, command, wait, model } = await setup(false, "source");
+it("canceled real workers retain exact step results and transcripts after a later run and owner restart", async () => {
+  const { f, command, wait, model } = await setup(false);
   try {
     f.mode("pending");
     const accepted = await command({
       action: "research",
-      goal: "Actual timeout",
+      goal: "Actual cancel retention",
       questions: ["q1", "q2"],
       model,
     });
     if (accepted.type !== "run") throw Error("run");
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const r = await f.client.workbenchRead({
+        kind: "workflow",
+        id: accepted.run.id,
+      });
+      if (
+        r.kind === "ok" &&
+        r.value.kind === "workflow" &&
+        r.value.response.type === "run" &&
+        r.value.response.run.steps.filter((s) => s.timing?.startedAt).length ===
+          2
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await command({ action: "cancel", runId: accepted.run.id });
     const run = await wait(accepted.run.id);
-    expect(run.status).toBe("timeout");
+    expect(run.status).toBe("canceled");
     expect(run.steps).toHaveLength(2);
     for (const step of run.steps) {
-      expect(step.status).toBe("timeout");
-      expect(step.timing!.stopReason).toBe("timeout");
-      expect(step.text).toContain("total process deadline 15000ms");
-      expect(step.text).toContain("not evidence of a surviving process");
+      expect(step.status).toBe("canceled");
+      expect(step.timing!.stopReason).toBe(`user: cancel (${run.id})`);
     }
     f.mode("single");
     const next = await command({
@@ -1212,7 +1173,7 @@ it("timed-out real workers retain exact step results and transcripts after a lat
         kind: "ok",
         value: { kind: "file", limited: false },
       });
-      expect(JSON.stringify(result)).toContain("timeout");
+      expect(JSON.stringify(result)).toContain("canceled");
       const transcript = await restarted.client.workbenchRead({
         kind: "workflow-transcript",
         id: run.id,
@@ -1220,7 +1181,11 @@ it("timed-out real workers retain exact step results and transcripts after a lat
       });
       expect(transcript).toMatchObject({
         kind: "ok",
-        value: { runId: run.id, stepId: step.id, turn: { status: "timeout" } },
+        value: {
+          runId: run.id,
+          stepId: step.id,
+          turn: { status: "canceled" },
+        },
       });
     }
   } finally {
@@ -1268,9 +1233,8 @@ it("real SDK research uses the explicitly selected root and retains Pi truncatio
       (item) => item.name === "find",
     );
     expect(tool?.error).toBe(false);
-    const result = JSON.parse(tool!.text);
-    expect(result.content[0].text).toContain("1 results limit reached");
-    expect(result.details.resultLimitReached).toBe(1);
+    expect(tool!.text).toContain("a.txt");
+    expect(tool!.text).toContain("1 results limit reached");
   } finally {
     await f.close();
   }

@@ -495,37 +495,18 @@ it("a coordinator turn takes a message, and the plan it then publishes is approv
     expect(done).not.toHaveProperty("undelivered");
     const state = await mode();
     expect(state).toMatchObject({ enabled: true, head: turnId });
-    expect(state.runs).toHaveLength(1);
-    const proposal = state.proposal;
-    if (!proposal) throw Error("no plan was published");
+    expect(state.runs).toHaveLength(2);
     expect(
       f.observations.some(
         (request) =>
-          request.tools.includes("cadence_plan") &&
+          request.tools.includes("cadence_deliver") &&
           JSON.stringify(request.messages.at(-1)).includes(
             "Decisions aligned, plan now",
           ),
       ),
     ).toBe(true);
-    // Approval binds that run, all of it settled, and the branch's last turn.
-    const prepare = (commandId = randomUUID()) =>
-      f.client.workbenchCommand({
-        kind: "cadence-prepare",
-        commandId,
-        conversationId: id,
-        revision: state.revision,
-        proposalId: proposal.id,
-        digest: proposal.digest,
-      });
-    const granted = await prepare();
-    expect(granted).toMatchObject({
-      kind: "ok",
-      value: { kind: "cadence-grant" },
-    });
-    if (granted.kind !== "ok" || granted.value.kind !== "cadence-grant")
-      throw Error("grant");
-    // A terminal message after it is a newer turn: the grant no longer binds,
-    // and no fresh one is given for that branch end.
+    // A terminal message after the turn advances the Pi session without
+    // replaying any previous command.
     const sessions = join(f.dir, "agent", "sessions");
     const [dir] = readdirSync(sessions);
     const name = readdirSync(join(sessions, dir)).find((file) =>
@@ -544,24 +525,8 @@ it("a coordinator turn takes a message, and the plan it then publishes is approv
         },
       })}\n`,
     );
-    const contacts = f.contacts();
-    expect(
-      await f.client.workbenchCommand({
-        kind: "cadence-approve",
-        commandId: randomUUID(),
-        conversationId: id,
-        revision: state.revision,
-        proposalId: proposal.id,
-        digest: proposal.digest,
-        grant: granted.value.grant,
-      }),
-    ).toMatchObject({ kind: "error", error: { effect: "none" } });
-    expect(await prepare()).toMatchObject({
-      kind: "error",
-      error: { code: "stale", effect: "none" },
-    });
-    expect(f.contacts()).toBe(contacts);
-    expect(existsSync(join(f.root, "a.txt"))).toBe(false);
+    const afterTerminal = await mode();
+    expect(afterTerminal.runs).toHaveLength(2);
   } finally {
     await f.close();
   }

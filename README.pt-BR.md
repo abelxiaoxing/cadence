@@ -2,23 +2,20 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
-O Cadence transforma o [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) em um fluxo de engenharia guiado por conversa: digite `/cadence [objetivo]`, combine o resultado uma vez e um owner persistente implementa, se recupera e verifica.
+O Cadence transforma o [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) em um fluxo de engenharia guiado por conversa: digite `/cadence [objetivo]`, alinhe o resultado uma vez e um owner persistente verifica e entrega o resultado.
+Um único Engineer normalmente mantém a mesma sessão do Pi nos testes, na implementação, na revisão e nas correções; tarefas independentes podem rodar em paralelo.
 No terminal ou na WebUI opcional.
 
 ## Como funciona
 
 ```mermaid
 flowchart TD
-    A["/cadence objetivo"] --> B["Investigar somente leitura"]
-    B --> C["Alinhar e aprovar uma vez"]
-    C --> D["Planejar e fixar os testes de aceitação"]
-    D --> E["Implementar em paralelo e testar cada tarefa"]
-    E --> F["Verificar o comportamento integrado"]
-    F --> H["Uma rodada de limpeza e atualização do conhecimento"]
-    H --> J["Verificar o commit final"]
-    J --> I["Merge local + transporte seguro de WIP"]
-    F -->|"falha"| G["Autocorreção"]
-    G --> F
+    A["/cadence objetivo"] --> B["Ler o projeto diretamente / pesquisa"]
+    B --> C["Alinhar escolhas em aberto (se houver)"]
+    C --> D["Engineer: implementar, testar, revisar e documentar"]
+    D --> E["Owner: verificar testes e portões do repositório"]
+    E -->|"feedback limitado a quente"| D
+    E -->|"aprovado, worker encerrado, candidato inalterado"| I["Entregar resultado verificado"]
 ```
 
 ```mermaid
@@ -31,17 +28,17 @@ flowchart LR
 
 ## Por que o Cadence
 
-|                                   |                                                                                                                                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **O trabalho sobrevive à janela** | Os clientes só conectam e desconectam; o owner continua.                                                                                                                 |
-| **Nada muda antes da aprovação**  | Investigação somente leitura e um acordo legível que você confirma.                                                                                                      |
-| **Resultados confiáveis**         | Os testes fixados e as verificações do repositório rodam no candidato.                                                                                                   |
-| **Termina sozinho**               | O serviço corrige falhas observadas e preserva o trabalho quando não consegue concluir a verificação.                                                                    |
-| **Mais rápido por desenho**       | Tarefas independentes rodam lado a lado em worktrees próprios.                                                                                                           |
-| **Muitas tarefas, uma pasta**     | Inicie quantas tarefas quiser no mesmo checkout; cada uma pousa na branch de origem fazendo backup privado e transportando com segurança suas alterações não commitadas. |
-| **O conhecimento se acumula**     | A tabela de rotas orienta a consulta e as alterações na documentação são verificadas no candidato final.                                                                 |
-| **WebUI que mostra e conduz**     | Quadro de tarefas, revisões, branches, raciocínio; intervir ou enfileirar mensagem durante a resposta.                                                                   |
-| **Um só histórico**               | As conversas do navegador são as sessões do Pi do projeto; continue em qualquer lugar.                                                                                   |
+|                                      |                                                                                                                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **O trabalho sobrevive à janela**    | Os clientes só conectam e desconectam; o owner continua.                                                                                                                 |
+| **Somente leitura antes da entrega** | Investigação direta e escolhas de design opcionais, depois um acordo de execução imutável.                                                                               |
+| **Resultados confiáveis**            | Os testes declarados e as verificações do repositório rodam no candidato exato.                                                                                          |
+| **Termina sozinho**                  | O Engineer corrige as falhas; o owner verifica o resultado e preserva o trabalho inacabado.                                                                              |
+| **Mais rápido por desenho**          | Tarefas independentes rodam lado a lado em worktrees próprios.                                                                                                           |
+| **Muitas tarefas, uma pasta**        | Inicie quantas tarefas quiser no mesmo checkout; cada uma pousa na branch de origem fazendo backup privado e transportando com segurança suas alterações não commitadas. |
+| **O conhecimento se acumula**        | A tabela de rotas orienta a consulta e as alterações na documentação são verificadas no candidato final.                                                                 |
+| **WebUI que mostra e conduz**        | Quadro de tarefas, revisões, branches, raciocínio; intervir ou enfileirar mensagem durante a resposta.                                                                   |
+| **Um só histórico**                  | As conversas do navegador são as sessões do Pi do projeto; continue em qualquer lugar.                                                                                   |
 
 > O Cadence é um assistente confiável, **não um sandbox**: seus agentes usam ferramentas do host no checkout ou worktree aprovado.
 > Use em código que você possa revisar e recuperar.
@@ -65,8 +62,7 @@ O token dá acesso ao seu workspace: mantenha o link privado.
 
 1. Abra o link exibido uma vez (`cadence token-link --reveal` mostra de novo).
 2. Escolha uma pasta de trabalho no botão inferior direito.
-3. Envie `/cadence [objetivo]` e responda às perguntas.
-4. Clique em **Implement this plan** e acompanhe o quadro e o dock **Subagents**.
+3. Envie `/cadence [objetivo]`, responda às escolhas de design se houver e acompanhe o cartão de fluxo ao vivo e o dock **Subagents**.
    Imagens por colar ou arrastar ([detalhes](docs/conversation-mode.md#images-in-the-webui)).
 
 ### Terminal

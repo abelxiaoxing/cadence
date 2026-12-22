@@ -511,22 +511,25 @@ it("separates owner liveness from session association and recovers a failed same
           epoch: entry.epoch,
         }),
       });
-    // Named preparation routes: warm validation reuses the exact owner,
-    // without a model, message, approval or native execution capability.
-    const prepared = await prepare("prepare-plan", {
+    // Named send preparation route: warm send preparation reuses the exact owner,
+    // without a model, message, or native execution capability. Removed prepare-plan is refused.
+    const prepared = await prepare("prepare-send", {
       id: randomUUID(),
       cwd: project,
     });
     expect(prepared.status, prepared.text).toBe(200);
     expect(JSON.parse(prepared.text).project).toEqual({ ...selected, epoch });
     expect(
+      (await prepare("prepare-plan", { id: randomUUID(), cwd: project }))
+        .status,
+    ).toBe(400);
+    expect(
       (await prepare("approve", { id: randomUUID(), cwd: project })).status,
     ).toBe(400);
-    expect((await prepare("prepare-plan")).status).toBe(400);
     expect(
       (
         await prepare(
-          "prepare-plan",
+          "prepare-send",
           { id: randomUUID(), cwd: project },
           { grant: randomUUID() },
         )

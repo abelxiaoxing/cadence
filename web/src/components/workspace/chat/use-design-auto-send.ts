@@ -62,7 +62,7 @@ export function useDesignAutoSend({
         refuse(
           err instanceof Error
             ? err.message
-            : t("Plan request not sent. Choose an answer to try again."),
+            : t("Choices were not sent. Choose an answer to try again."),
         );
       }
     }
@@ -101,13 +101,15 @@ export function useDesignAutoSend({
   const designStatus = !requestHere
     ? undefined
     : designFailed
-      ? t("Plan request not sent. Choose an answer to try again.")
+      ? t("Choices were not sent. Choose an answer to try again.")
       : lifecycle.active?.phase === "unknown" &&
           lifecycle.active.commandId === designCommand
         ? lifecycle.active.error
         : awaitingModel && lifecycle.active?.commandId === designCommand
           ? t("Choose a model; your message is sent right after.")
-          : t("Requesting your plan…");
+          : designRequest.draft.next === "discuss"
+            ? t("Sending your choices…")
+            : t("Starting implementation…");
 
   return { designFailed, designStatus };
 }

@@ -737,7 +737,7 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
     await session.prompt("go", { expandPromptTemplates: false });
     expect(reports).toEqual([
       { status: "baseline", summary: "red", tests: ["test_a.py"] },
-      { status: "completed", summary: "done" },
+      { status: "completed", summary: "done", tests: ["test_a.py"] },
     ]);
     expect(requests).toBe(script.length);
     const results = session.messages.filter((m) => m.role === "toolResult");

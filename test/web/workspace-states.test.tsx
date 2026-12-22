@@ -125,8 +125,8 @@ it.each(["en", "zh"] as const)(
         "off",
         "false",
         chinese
-          ? "在发送下一条消息时开启 Cadence 模式：先商定计划，再开始实施。"
-          : "Turn on Cadence mode on your next message: agree on a plan before implementation.",
+          ? "在下一条消息开启 Cadence 模式，进入协同开发与隔离交付。"
+          : "Turn on Cadence mode on your next message for coordinated development and isolated delivery.",
       ],
       [
         false,
@@ -245,7 +245,6 @@ function modeToggle(enabled: boolean) {
     revision: 1,
     enabled,
     head: enabled ? "turn-1" : null,
-    proposal: null,
     runs: [],
   };
   f.catalog = catalog;
@@ -283,7 +282,6 @@ it.each([false, true])(
         modelAvailability: {
           status: "stopped",
         },
-        prepareForPlan: prepare,
         prepareForSend: prepare,
         onModelChanged: f.no,
         onChanged: f.no,

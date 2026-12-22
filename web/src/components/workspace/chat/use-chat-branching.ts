@@ -48,7 +48,6 @@ export function useChatBranching({
   pending,
   awaitingModel,
   sendAnchor,
-  recoveredSource,
   textarea,
   clearError,
   refuse,
@@ -73,7 +72,6 @@ export function useChatBranching({
   pending: string;
   awaitingModel: boolean;
   sendAnchor: ReturnType<typeof useSendAnchor>;
-  recoveredSource?: symbol;
   textarea: RefObject<HTMLTextAreaElement | null>;
   clearError(): void;
   refuse(text: string): void;
@@ -202,7 +200,7 @@ export function useChatBranching({
   const startEdit = (turn: LoadedTurn) => {
     if (!canAnchor) return;
     const previous = turns.find((other) => other.ordinal === turn.ordinal - 1);
-    if (sendAnchor.edit(turn, previous, recoveredSource)) toComposer();
+    if (sendAnchor.edit(turn, previous)) toComposer();
     else
       refuse(
         t(

@@ -123,13 +123,23 @@ export function createWorkerToolkit(
       );
   }
   if (coordinator) {
+    const observation = createResearchTools(
+      options.workspace,
+      names,
+      runtime.settings,
+    );
     const bridge = createCoordinatorTools(
       options.writerDelivery,
       options.guard,
     );
     owned.push(bridge);
-    customTools.push(...bridge.tools);
-    names.splice(0, names.length, ...bridge.tools.map((tool) => tool.name));
+    customTools.push(...observation.tools, ...bridge.tools);
+    names.splice(
+      0,
+      names.length,
+      ...observation.tools.map((tool) => tool.name),
+      ...bridge.tools.map((tool) => tool.name),
+    );
   } else if (readonly) {
     const observation = createResearchTools(
       options.workspace,
@@ -174,7 +184,7 @@ export function createWorkerToolkit(
       name: "cadence_report",
       label: "Report to the owner",
       description:
-        'Call alone. baseline lists changed test files before product edits. completed requests verification; follow any returned failures. blocked names an obstacle; for a frozen test bug include defect={kind:"frozen-test-defect",reason,evidence,preservation,changes:[{path,oldText,newText}]}.',
+        'Call alone. In verify-green mode report completed (with changed executable test files in tests, excluding helpers/fixtures). In red-green mode report baseline with changed tests before product edits, then completed. blocked names an obstacle; for a frozen test bug include defect={kind:"frozen-test-defect",reason,evidence,preservation,changes:[{path,oldText,newText}]}.',
       parameters: REPORT_PARAMETERS,
       prepareArguments: prepareReportArguments,
       async execute(_id, input, signal) {

@@ -1,6 +1,6 @@
 /** Global readonly command palette (Mod+K): switch conversations, search all
  * conversation content, switch projects, fuzzy-open workspace files, and run
- * shell-only actions. Never sends messages, approves plans, or stops runs. */
+ * shell-only actions. Never sends messages, starts deliveries, or stops runs. */
 import {
   Fragment,
   type ReactNode,
@@ -621,7 +621,7 @@ export function CommandPalette({
           keys: formatShortcutHint("Mod+Enter", apple),
         },
         {
-          label: t("Close plan or pause choices"),
+          label: t("Pause design choices"),
           keys: "Esc",
         },
       ],

@@ -40,7 +40,7 @@ export function checkLabel(
   t: Translator["t"],
 ) {
   if (record.testFileCount)
-    return t("{count} frozen test file(s) and repository checks passed", {
+    return t("{count} verified test file(s) and repository checks passed", {
       count: record.testFileCount,
     });
   return record.caseCount

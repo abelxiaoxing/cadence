@@ -212,7 +212,9 @@ it.each(timelineOrders)(
         );
         expect(html).toMatch(/<textarea\b[^>]*aria-label="Message"/);
         expect(html).not.toMatch(/<textarea\b[^>]*(?:disabled|readonly)/);
-        expect(html).toContain(`class="workflow-line ${point.workflow}"`);
+        expect(html).toMatch(
+          new RegExp(`class="workflow-line ${point.workflow}(?: expanded)?"`),
+        );
         if (turn.header.status === "running")
           expect(html).toContain('aria-label="Stop response"');
         else expect(html).not.toContain('aria-label="Stop response"');

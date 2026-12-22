@@ -1,5 +1,5 @@
 /** Owner observations for test-first delivery. No parser for test-framework output. */
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
@@ -14,6 +14,7 @@ import { hash } from "../private-files.ts";
 import {
   AcceptanceInputError,
   assertInputs,
+  executableTestPath,
   fixturePath,
   focusedOrSkipped,
   freezeInputs,
@@ -221,6 +222,89 @@ export async function freezeDraft(
   const frozenFiles = freezeInputs(cwd, changed);
   for (const file of tests) await guardTest(cwd, file, git);
   return frozenFiles;
+}
+
+/** Verify-green candidate check: validate optional Engineer-declared executable
+ * test paths against actual files (excluding helpers/fixtures so per-file test
+ * commands do not fail with exit 126), and check every changed non-fixture test
+ * file stays non-empty without newly added focus/skip markers. */
+export async function prepareVerifyGreenCandidate(
+  cwd: string,
+  declared: readonly string[] | undefined,
+  changed: readonly string[],
+  git: boolean,
+  protectedPaths: readonly string[],
+  allowRetained = false,
+): Promise<{ tests: string[]; frozenFiles: Record<string, string> }> {
+  const existing = (path: string) =>
+    !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
+  const tests = declared ? [...declared] : [];
+  if (new Set(tests).size !== tests.length)
+    throw new AcceptanceInputError("List each changed test file once");
+  for (const path of tests) {
+    if (
+      !workflowBoundary(path) ||
+      !executableTestPath(path) ||
+      (!allowRetained && !changed.includes(path)) ||
+      !existing(path) ||
+      workflowCovers(protectedPaths, path)
+    )
+      throw new AcceptanceInputError(
+        `Expected a changed executable test file (exclude helpers, fixtures, deleted, or protected paths): ${path}`,
+      );
+  }
+  const guarded = [
+    ...new Set([
+      ...tests,
+      ...changed.filter(
+        (path) =>
+          workflowBoundary(path) &&
+          testPath(path) &&
+          !fixturePath(path) &&
+          !workflowCovers(protectedPaths, path) &&
+          existing(path),
+      ),
+    ]),
+  ];
+  for (const path of guarded) {
+    const content = readFileSync(join(cwd, path), "utf8");
+    if (!content.trim())
+      throw new AcceptanceInputError(`Test file cannot be empty: ${path}`);
+    let added: string[];
+    if (
+      git &&
+      (
+        await gitRun(cwd, [
+          "ls-tree",
+          "--name-only",
+          "HEAD",
+          "--",
+          literal(path),
+        ])
+      ).stdout.trim()
+    ) {
+      const diff = await gitText(cwd, [
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-U0",
+        "HEAD",
+        "--",
+        literal(path),
+      ]);
+      added = diff
+        .split("\n")
+        .filter((line) => line.startsWith("+") && !line.startsWith("+++ "));
+    } else added = content.split("\n");
+    if (added.some(focusedOrSkipped))
+      throw new AcceptanceInputError(
+        `Remove focus/skip markers from test file: ${path}`,
+      );
+  }
+  return {
+    tests,
+    frozenFiles: tests.length ? freezeInputs(cwd, tests) : {},
+  };
 }
 
 /** A missing runner is neither a red baseline nor a repairable product failure. */

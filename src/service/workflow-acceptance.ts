@@ -84,6 +84,19 @@ export const testPath = (path: string) =>
   );
 export const fixturePath = (path: string) =>
   /(?:^|\/)(?:__fixtures__|fixtures?|testdata|__snapshots__)\//iu.test(path);
+const helperSupportPath = (path: string) =>
+  /(?:^|\/)(?:__helpers__|helpers?|mocks?|__mocks__|stubs?|fakes?|support)\//iu.test(
+    path,
+  );
+const testBasename = (path: string) =>
+  /(?:^|[./_-])(?:tests?|specs?)(?:[._-]|$)|(?:Test|Spec)\.[^/]+$/u.test(
+    posix.basename(path),
+  );
+/** Executable test module vs support helper/fixture under a test directory. */
+export const executableTestPath = (path: string) =>
+  testPath(path) &&
+  !fixturePath(path) &&
+  (!helperSupportPath(path) || testBasename(path));
 export const focusedOrSkipped = (line: string) =>
   /\.(?:only|skip|skipIf|runIf|todo)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|\bpytest\.mark\.(?:skip|skipif|xfail)\b|@(?:unittest\.)?(?:skip|skipIf|skipUnless|Disabled|Ignore)\b/u.test(
     line,

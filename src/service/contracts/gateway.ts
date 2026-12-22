@@ -16,8 +16,8 @@ import {
   text,
 } from "./core.ts";
 import { decodeSessionId } from "./models.ts";
-/** Explicit preparation only; neither purpose sends a message or approves work. */
-export type ExecutionPreparation = "send" | "plan-validation";
+/** Explicit preparation only; never sends a message or starts a workflow. */
+export type ExecutionPreparation = "send";
 export interface ProjectEntry {
   id: string;
   path: string;

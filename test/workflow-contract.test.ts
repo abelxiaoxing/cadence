@@ -66,7 +66,10 @@ it("keeps selected results with their own conditions in worker context and the c
       "Delete from archive.db at noon Europe/Paris\n  - DBA sign-off\n\nO2 [behavior] Notify staff",
     );
   expect(workflowPlanInput(plan())).not.toHaveProperty("outcomes");
-  expect(workflowPlanInput({ ...plan(), outcomes: [] })).toEqual(plan());
+  expect(workflowPlanInput({ ...plan(), outcomes: [] })).toEqual({
+    ...plan(),
+    verificationMode: "verify-green",
+  });
   expect(() => decodeWorkflowPlan({ ...p, outcomes: [] })).toThrow("outcomes");
   for (const [bad, field] of [
     [[{ result: "A\n  - B", conditions: [] }], "outcomes[0].result"],
@@ -136,6 +139,17 @@ it("binds Pi plan outcome references without making ordinary plans omit an empty
   expect(workflowPlanInput(parse(["surface"]), { answers }).outcomes).toEqual([
     { ...row, choices: ["Custom: inline only"] },
   ]);
+  // Additional non-design outcomes may omit forQuestions once all submitted questions are covered.
+  const extraRow = { result: "Keep existing tests passing", conditions: [] };
+  expect(
+    workflowPlanInput(
+      {
+        ...draft,
+        outcomes: [{ ...row, forQuestions: ["surface"] }, extraRow],
+      },
+      { answers },
+    ).outcomes,
+  ).toEqual([{ ...row, choices: ["Custom: inline only"] }, extraRow]);
   for (const bad of [undefined, []])
     expect(() => workflowPlanInput(parse(bad), { answers })).toThrow(
       "outcomes[0].forQuestions:",
@@ -368,7 +382,7 @@ it("an agreement states assumptions, installation policy, investigations and adv
   expect(readable).toContain("## Prior investigations");
   expect(readable).toContain("0f8b1a52-7a3c-4f0e-9d51-2f6c1e7a9b10");
   expect(readable).toContain(
-    "After approval the service works to completion without further confirmation. The owner runs tests and checks.",
+    "Once admitted the service works to completion without further confirmation. The owner runs tests and checks.",
   );
   expect(readable).toContain("fixed tests");
   expect(readable).toContain(
@@ -495,7 +509,11 @@ it("only omitted or null investigations default to the confirmed design followed
   const { investigations: _omitted, ...draft } = plan();
   const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
   const handoff = { design: [a, b], current: [b, c, a] };
-  const expected = { ...draft, investigations: [a, b, c] };
+  const expected = {
+    ...draft,
+    verificationMode: "verify-green",
+    investigations: [a, b, c],
+  };
   expect(workflowPlanInput(draft, handoff)).toEqual(expected);
   expect(
     workflowPlanInput({ ...draft, investigations: null }, handoff),
@@ -504,7 +522,11 @@ it("only omitted or null investigations default to the confirmed design followed
   for (const explicit of [[], [c]])
     expect(
       workflowPlanInput({ ...draft, investigations: explicit }, handoff),
-    ).toEqual({ ...draft, investigations: explicit });
+    ).toEqual({
+      ...draft,
+      verificationMode: "verify-green",
+      investigations: explicit,
+    });
   expect(() =>
     workflowPlanInput({ ...draft, investigations: "" }, handoff),
   ).toThrow("investigations: must be a list");
@@ -602,7 +624,10 @@ it("plan input preserves omitted vs empty links, completes defaults and names ev
   const { setup: _setup, links: _links, ...partial } = p;
   const completed = workflowPlanInput(partial);
   expect(completed.links).toBeUndefined();
-  expect({ ...completed, links: [] }).toEqual(p);
+  expect({ ...completed, links: [] }).toEqual({
+    ...p,
+    verificationMode: "verify-green",
+  });
   expect(workflowPlanInput({ ...partial, links: [] }).links).toEqual([]);
   expect(workflowPlanInput({ ...partial, policy: null }).policy).toEqual({
     installs: false,

@@ -121,7 +121,6 @@ function mount() {
       received: "",
       summary: null,
       conversation,
-      approving: "",
       error: "",
       pending: "",
       echo: "",

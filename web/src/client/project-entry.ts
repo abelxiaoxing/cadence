@@ -72,10 +72,10 @@ export async function selectDirectory(path: string, signal?: AbortSignal) {
   return command("/workbench/v1/select", { path }, current, signal);
 }
 /** Re-read gateway epoch/CSRF without substituting the captured directory.
- * Only the current explicit action may prepare; neither purpose is approval. */
+ * Only an explicit Send may prepare execution; preparation never approves work. */
 export async function prepareDirectoryExecution(
   selected: ProjectEntry,
-  purpose: ExecutionPreparation,
+  _purpose: ExecutionPreparation,
   signal: AbortSignal,
   location?: ConversationLocation,
   progress?: PreparationProgress,
@@ -85,9 +85,7 @@ export async function prepareDirectoryExecution(
   if (!kept || kept.path !== selected.path || kept.cwd !== selected.cwd)
     throw new Error("stale");
   const result = await command(
-    purpose === "send"
-      ? "/workbench/v1/prepare-send"
-      : "/workbench/v1/prepare-plan",
+    "/workbench/v1/prepare-send",
     {
       projectId: selected.id,
       commandId: crypto.randomUUID(),

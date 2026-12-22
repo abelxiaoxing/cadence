@@ -54,13 +54,6 @@ export interface SendPipelineContext {
   setError(text: string): void;
   setPreparing(value: boolean): void;
   setModelReads(update: (n: number) => number): void;
-  closePlan(): void;
-  planSent(
-    commandId: string,
-    epoch: string,
-    allocation: AbortSignal | undefined,
-    design: boolean,
-  ): (accepted: boolean) => void;
   openModels(open: boolean, reason?: "chosen"): void;
   signalModelOpen(): void;
   clearModelWait(): void;
@@ -153,16 +146,6 @@ export async function runSendPipeline(
 
   const dispatch = async (command: ReturnType<typeof sendCommand>) => {
     const id = command.commandId;
-    ctx.closePlan();
-    const receipt =
-      command.kind === "cadence-send"
-        ? ctx.planSent(
-            id,
-            command.model.epoch,
-            authority?.allocation,
-            command.intent === "design",
-          )
-        : undefined;
     const reply = await dispatchSend(ctx.client, command, (pendingId) => {
       // dispatchSend validates the final reply. Its pending('') is not an
       // independent settlement and must never clear a newer operation.
@@ -174,8 +157,6 @@ export async function runSendPipeline(
         saveDetachedRefusal(ctx.draftKey, id, reply.error.code);
       return;
     }
-    if (reply.kind === "ok") receipt?.(true);
-    else if (reply.error.effect === "none") receipt?.(false);
     if (ctx.now.current.active?.commandId !== id) return;
     if (reply.kind === "error") {
       const error = ctx.t(sendFailureMessage(reply.error.effect), {

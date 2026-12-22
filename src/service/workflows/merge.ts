@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
+import { sanitizeText } from "../../worker-redaction.ts";
 import { readBounded, safeDirectory } from "../../workspace.ts";
 import { ContractError } from "../contracts/core.ts";
 import {
@@ -308,7 +309,7 @@ export class WorkflowMerge {
         p,
         delivery.candidateBase(),
         scope,
-        `Cadence: ${p.plan.goal}`,
+        `Cadence: ${sanitizeText(live.run?.goal || p.plan.goal, this.store?.secrets?.() ?? [])}`,
       );
       const frontier = await this.branchHead(live);
       // A branch that is gone has nothing to take in; the landing says so.
@@ -393,7 +394,7 @@ export class WorkflowMerge {
           "-p",
           base,
           "-m",
-          `Cadence: ${p.plan.goal} (sources)`,
+          `Cadence: ${sanitizeText(live.run?.goal || p.plan.goal, this.store?.secrets?.() ?? [])} (sources)`,
         ]),
       );
     } finally {

@@ -195,7 +195,7 @@ it("real owner/SDK receives image-only ordinary and Cadence turns, retains image
       const duplicate = await f.client.workbenchCommand(sent);
       expect(duplicate).toEqual(accepted);
       expect(f.contacts()).toBe(before + 1);
-      expect(f.observations.at(-1)?.tools.includes("cadence_plan")).toBe(
+      expect(f.observations.at(-1)?.tools.includes("cadence_deliver")).toBe(
         kind === "cadence-send",
       );
     }

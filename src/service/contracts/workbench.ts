@@ -76,91 +76,15 @@ export function decodeProjectAssociation(value: unknown) {
     : oneOf(value, ["associated", "unassociated"]);
 }
 
-/** Owner evidence, not authority. A revalidation replaces proposalId, never
- * the source proposal or the submitted choices which produced it. */
-export type DesignSubmission = {
-  conversationId: string;
-  designId: string;
-  designRevision: number;
-  commandId: string;
-} & (
-  | { status: "waiting" | "no-plan" | "failed" | "canceled" | "unknown" }
-  | {
-      status: "ready";
-      leaf: string;
-      /** Absent on older certificates, which remain readable only. */
-      source?: string;
-      /** Hash of the exact Pi file at successful settlement. */
-      fileSeal?: string;
-      sourceProposalId: string;
-      proposalId: string;
-      digest: string;
-      /** Once prepared, this binding cannot outlive its first grant. The
-       * owner projects zero when validation is required; never a grant. */
-      grantExpiresAt?: number;
-    }
-);
-function decodeDesignSubmission(v: unknown): DesignSubmission {
-  const ready = Object.hasOwn(v ?? {}, "sourceProposalId");
-  const o = closed(v, [
-    "conversationId",
-    "designId",
-    "designRevision",
-    "commandId",
-    "status",
-    ...(ready ? ["leaf", "sourceProposalId", "proposalId", "digest"] : []),
-    ...(ready && Object.hasOwn(v ?? {}, "source") ? ["source"] : []),
-    ...(ready && Object.hasOwn(v ?? {}, "fileSeal") ? ["fileSeal"] : []),
-    ...(ready && Object.hasOwn(v ?? {}, "grantExpiresAt")
-      ? ["grantExpiresAt"]
-      : []),
-  ]);
-  const identity = {
-    conversationId: decodeSessionId(o.conversationId),
-    designId: decodeId(o.designId),
-    designRevision: integer(o.designRevision, 1),
-    commandId: decodeId(o.commandId),
-  };
-  return ready
-    ? {
-        ...identity,
-        status: oneOf(o.status, ["ready"]),
-        leaf: decodeEntryId(o.leaf),
-        ...(o.source === undefined ? {} : { source: decodeId(o.source) }),
-        ...(o.fileSeal === undefined
-          ? {}
-          : { fileSeal: decodeHash(o.fileSeal) }),
-        sourceProposalId: decodeId(o.sourceProposalId),
-        proposalId: decodeId(o.proposalId),
-        digest: decodeHash(o.digest),
-        ...(o.grantExpiresAt === undefined
-          ? {}
-          : { grantExpiresAt: integer(o.grantExpiresAt, 0) }),
-      }
-    : {
-        ...identity,
-        status: oneOf(o.status, [
-          "waiting",
-          "no-plan",
-          "failed",
-          "canceled",
-          "unknown",
-        ]),
-      };
-}
 export interface CadenceConversation {
   design?: DesignDraft;
-  /** An unrelated plan replaced the card, but cannot consume its research.
-   * Only an explicit submission can bring this draft back into the turn. */
-  retainedDesign?: DesignDraft;
-  designSubmission?: DesignSubmission;
-  /** Last design agreement retained for reading, never a pending proposal. */
-  retiredProposal?: WorkflowProposal;
+  /** Read-only archived pre-upgrade proposal if present in an older state.json;
+   * never executable and never written on new updates. */
+  archivedProposal?: WorkflowProposal;
   id: string;
   revision: number;
   enabled: boolean;
   head: string | null;
-  proposal: WorkflowProposal | null;
   runs: string[];
   /** Present only in a read projection of an unusable retained record: every
    * command for that conversation refuses; nothing is inferred or repaired.
@@ -170,68 +94,53 @@ export interface CadenceConversation {
 export function decodeCadenceConversation(v: unknown): CadenceConversation {
   const degraded =
     v !== null && typeof v === "object" && Object.hasOwn(v, "notice");
+  const hasKey = (key: string) =>
+    v !== null && typeof v === "object" && Object.hasOwn(v, key);
   const o = closed(v, [
     "id",
     "revision",
     "enabled",
     "head",
-    "proposal",
     "runs",
     ...(degraded ? ["notice"] : []),
-    ...(Object.hasOwn(v ?? {}, "design") ? ["design"] : []),
-    ...(Object.hasOwn(v ?? {}, "retainedDesign") ? ["retainedDesign"] : []),
-    ...(Object.hasOwn(v ?? {}, "designSubmission") ? ["designSubmission"] : []),
-    ...(Object.hasOwn(v ?? {}, "retiredProposal") ? ["retiredProposal"] : []),
+    ...(hasKey("design") ? ["design"] : []),
+    ...(hasKey("archivedProposal") ? ["archivedProposal"] : []),
+    // Historical pre-redesign fields remain readable without upgrading them
+    // into execution authority; any pre-upgrade pending/retired proposal is
+    // projected strictly as read-only archivedProposal.
+    ...(hasKey("proposal") ? ["proposal"] : []),
+    ...(hasKey("retainedDesign") ? ["retainedDesign"] : []),
+    ...(hasKey("designSubmission") ? ["designSubmission"] : []),
+    ...(hasKey("retiredProposal") ? ["retiredProposal"] : []),
   ]);
-  const submission =
-    o.designSubmission === undefined
-      ? undefined
-      : decodeDesignSubmission(o.designSubmission);
-  const state: CadenceConversation = {
-    ...(submission ? { designSubmission: submission } : {}),
-    ...(o.retiredProposal === undefined
-      ? {}
-      : { retiredProposal: decodeWorkflowProposal(o.retiredProposal) }),
+  const archived =
+    o.archivedProposal !== undefined
+      ? decodeWorkflowProposal(o.archivedProposal)
+      : o.proposal != null
+        ? decodeWorkflowProposal(o.proposal)
+        : o.retiredProposal !== undefined
+          ? decodeWorkflowProposal(o.retiredProposal)
+          : undefined;
+  const legacyPending = o.proposal != null || o.designSubmission !== undefined;
+  const decodedDesign =
+    o.design === undefined ? undefined : decodeDesign(o.design);
+  const design =
+    decodedDesign && legacyPending && decodedDesign.submitted
+      ? (() => {
+          const { next: _legacy, ...rest } = decodedDesign;
+          return rest;
+        })()
+      : decodedDesign;
+  return {
     id: decodeSessionId(o.id),
     revision: integer(o.revision, 0),
     enabled: bool(o.enabled),
     head: nullable(o.head, decodeId),
-    proposal: nullable(o.proposal, decodeWorkflowProposal),
     runs: list(o.runs, 200, decodeId),
-    ...(o.design === undefined ? {} : { design: decodeDesign(o.design) }),
-    ...(o.retainedDesign === undefined
-      ? {}
-      : { retainedDesign: decodeDesign(o.retainedDesign) }),
+    ...(design === undefined ? {} : { design }),
+    ...(archived ? { archivedProposal: archived } : {}),
     ...(degraded ? { notice: text(o.notice, 1024, true) } : {}),
   };
-  if (
-    state.retainedDesign &&
-    (!state.enabled ||
-      state.design ||
-      !state.retainedDesign.submitted ||
-      !state.retainedDesign.investigations)
-  )
-    throw new ContractError("invalid");
-  if (
-    state.retiredProposal &&
-    (!state.enabled || !state.design || state.proposal)
-  )
-    throw new ContractError("invalid");
-  if (
-    submission &&
-    (!state.enabled ||
-      !state.design?.submitted ||
-      state.design.id !== submission.designId ||
-      state.design.revision !== submission.designRevision ||
-      state.id !== submission.conversationId ||
-      state.head !== submission.commandId ||
-      (submission.status === "ready"
-        ? state.proposal?.id !== submission.proposalId ||
-          state.proposal.digest !== submission.digest
-        : state.proposal !== null))
-  )
-    throw new ContractError("invalid");
-  return state;
 }
 export { decodeSessionId } from "./models.ts";
 /** One entry of a Pi session (eight hex characters when Pi writes it). */
@@ -320,11 +229,12 @@ export type WorkbenchRead =
         | "reload-conversation-models";
       location: ConversationLocation;
     }
-  | { kind: "cadence-conversation"; id: string }
+  | { kind: "cadence-conversation"; id: string; leaf?: string | null }
   | { kind: "workflow-active" }
   | { kind: "workflow-role-settings" }
   | { kind: "workflow-history"; after: string | null; scan?: string }
   | { kind: "workflow-detail"; id: string; stepId: string }
+  | { kind: "workflow-agreement"; id: string }
   | { kind: "workflow-transcript"; id: string; stepId: string; page?: number }
   | { kind: "workflow"; id: string; before?: number }
   | { kind: "conversation-active" }
@@ -467,42 +377,36 @@ export type WorkbenchCommand =
       intent: "message" | "enter" | "exit" | "design";
     }
   | {
+      kind: "cadence-mode";
+      commandId: string;
+      conversationId: string;
+      enabled: boolean;
+      expectedRevision: number;
+    }
+  | {
+      kind: "cadence-design-publish";
+      commandId: string;
+      conversationId: string;
+      expectedRevision: number;
+      design: DesignDraft;
+    }
+  | {
       kind: "cadence-design-edit";
       commandId: string;
       conversationId: string;
       revision: number;
       designId: string;
       answers: DesignAnswer[];
+      head?: string | null;
+      submit?: boolean;
     }
   | {
-      /** Explicitly refresh an unchanged agreement's execution binding. No grant or execution. */
-      kind: "cadence-revalidate";
+      kind: "cadence-design-clear";
       commandId: string;
       conversationId: string;
-      revision: number;
-      proposalId: string;
-      digest: string;
-      head: string | null;
-      context: ConversationContext;
-      expected: ChoiceVersion;
-      model: ModelSelector;
-    }
-  | {
-      kind: "cadence-prepare";
-      commandId: string;
-      conversationId: string;
-      revision: number;
-      proposalId: string;
-      digest: string;
-    }
-  | {
-      kind: "cadence-approve";
-      commandId: string;
-      conversationId: string;
-      revision: number;
-      proposalId: string;
-      digest: string;
-      grant: string;
+      expectedRevision: number;
+      designId: string;
+      designRevision: number;
     }
   | {
       kind: "workflow-role-save";
@@ -528,6 +432,9 @@ export type WorkbenchCommand =
       commandId: string;
       epoch: string;
       request: WorkflowRequest;
+      expectedRevision?: number;
+      consumedDesign?: { id: string; revision: number };
+      dismissedDesign?: { id: string; revision: number };
     }
   | {
       kind: "send";
@@ -875,12 +782,22 @@ export type WorkbenchResult =
     }
   | { kind: "cadence-conversation"; state: CadenceConversation }
   | {
+      kind: "cadence-mode";
+      commandId: string;
+      state: CadenceConversation;
+    }
+  | {
+      kind: "cadence-design-published";
+      commandId: string;
+      state: CadenceConversation;
+    }
+  | {
       kind: "cadence-design-edited";
       commandId: string;
       state: CadenceConversation;
     }
   | {
-      kind: "cadence-revalidated";
+      kind: "cadence-design-cleared";
       commandId: string;
       state: CadenceConversation;
     }
@@ -889,14 +806,6 @@ export type WorkbenchResult =
       runs: WorkflowRun[];
       /** At most one link per listed run; set by the workbench composition. */
       links?: WorkflowLink[];
-    }
-  | {
-      kind: "cadence-grant";
-      commandId: string;
-      grant: string;
-      expiresAt: number;
-      revision: number;
-      proposal: WorkflowProposal;
     }
   | { kind: "workflow"; commandId: string | null; response: WorkflowResponse }
   | { kind: "conversation-active"; entries: ChatSummary[] }
@@ -1079,8 +988,13 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
       };
     }
     case "cadence-conversation": {
-      const o = closed(v, ["kind", "id"]);
-      return { kind, id: decodeSessionId(o.id) };
+      const hasLeaf = Object.hasOwn(v as object, "leaf");
+      const o = closed(v, ["kind", "id", ...(hasLeaf ? ["leaf"] : [])]);
+      return {
+        kind,
+        id: decodeSessionId(o.id),
+        ...(hasLeaf ? { leaf: nullable(o.leaf, decodeEntryId) } : {}),
+      };
     }
     case "conversation-tree": {
       const o = closed(v, ["kind", "id", "leaf"]);
@@ -1116,6 +1030,10 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
     case "workflow-detail": {
       const o = closed(v, ["kind", "id", "stepId"]);
       return { kind, id: decodeId(o.id), stepId: text(o.stepId, 160, true) };
+    }
+    case "workflow-agreement": {
+      const o = closed(v, ["kind", "id"]);
+      return { kind, id: decodeId(o.id) };
     }
     case "workflow": {
       const o = closed(v, [
@@ -1436,7 +1354,43 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       intent: oneOf(o.intent, ["message", "enter", "exit", "design"]),
     };
   }
+  if (kind === "cadence-mode") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "conversationId",
+      "enabled",
+      "expectedRevision",
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      conversationId: decodeSessionId(o.conversationId),
+      enabled: bool(o.enabled),
+      expectedRevision: integer(o.expectedRevision, 0),
+    };
+  }
+  if (kind === "cadence-design-publish") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "conversationId",
+      "expectedRevision",
+      "design",
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      conversationId: decodeSessionId(o.conversationId),
+      expectedRevision: integer(o.expectedRevision, 0),
+      design: decodeDesign(o.design),
+    };
+  }
   if (kind === "cadence-design-edit") {
+    const hasHead =
+      v !== null && typeof v === "object" && Object.hasOwn(v, "head");
+    const hasSubmit =
+      v !== null && typeof v === "object" && Object.hasOwn(v, "submit");
     const o = closed(v, [
       "kind",
       "commandId",
@@ -1444,6 +1398,8 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       "revision",
       "designId",
       "answers",
+      ...(hasHead ? ["head"] : []),
+      ...(hasSubmit ? ["submit"] : []),
     ]);
     return {
       kind,
@@ -1452,65 +1408,67 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       revision: integer(o.revision, 0),
       designId: decodeId(o.designId),
       answers: designAnswers(o.answers),
+      ...(hasHead ? { head: nullable(o.head, decodeEntryId) } : {}),
+      ...(hasSubmit ? { submit: bool(o.submit) } : {}),
     };
   }
-  if (kind === "cadence-revalidate") {
+  if (kind === "cadence-design-clear") {
     const o = closed(v, [
       "kind",
       "commandId",
       "conversationId",
-      "revision",
-      "proposalId",
-      "digest",
-      "head",
-      "context",
-      "expected",
-      "model",
+      "expectedRevision",
+      "designId",
+      "designRevision",
     ]);
-    const conversationId = decodeSessionId(o.conversationId);
-    const context = decodeConversationContext(o.context);
-    if (context.id !== conversationId) throw new ContractError("invalid");
     return {
       kind,
       commandId: decodeId(o.commandId),
-      conversationId,
-      revision: integer(o.revision, 0),
-      proposalId: decodeId(o.proposalId),
-      digest: decodeHash(o.digest),
-      head: nullable(o.head, decodeEntryId),
-      context,
-      expected: decodeChoiceVersion(o.expected),
-      model: decodeModelSelector(o.model),
-    };
-  }
-  if (kind === "cadence-prepare" || kind === "cadence-approve") {
-    const keys = [
-      "kind",
-      "commandId",
-      "conversationId",
-      "revision",
-      "proposalId",
-      "digest",
-    ];
-    const o = closed(v, kind === "cadence-approve" ? [...keys, "grant"] : keys);
-    const base = {
-      commandId: decodeId(o.commandId),
       conversationId: decodeSessionId(o.conversationId),
-      revision: integer(o.revision, 0),
-      proposalId: decodeId(o.proposalId),
-      digest: decodeHash(o.digest),
+      expectedRevision: integer(o.expectedRevision, 0),
+      designId: decodeId(o.designId),
+      designRevision: integer(o.designRevision, 1),
     };
-    return kind === "cadence-prepare"
-      ? { kind, ...base }
-      : { kind, ...base, grant: decodeId(o.grant) };
   }
   if (kind === "workflow") {
-    const o = closed(v, ["kind", "commandId", "epoch", "request"]);
+    const hasExpectedRevision = Object.hasOwn(v ?? {}, "expectedRevision");
+    const hasConsumedDesign = Object.hasOwn(v ?? {}, "consumedDesign");
+    const hasDismissedDesign = Object.hasOwn(v ?? {}, "dismissedDesign");
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "epoch",
+      "request",
+      ...(hasExpectedRevision ? ["expectedRevision"] : []),
+      ...(hasConsumedDesign ? ["consumedDesign"] : []),
+      ...(hasDismissedDesign ? ["dismissedDesign"] : []),
+    ]);
+    let consumedDesign: { id: string; revision: number } | undefined;
+    if (hasConsumedDesign) {
+      const cd = closed(o.consumedDesign, ["id", "revision"]);
+      consumedDesign = {
+        id: decodeId(cd.id),
+        revision: integer(cd.revision, 1),
+      };
+    }
+    let dismissedDesign: { id: string; revision: number } | undefined;
+    if (hasDismissedDesign) {
+      const dd = closed(o.dismissedDesign, ["id", "revision"]);
+      dismissedDesign = {
+        id: decodeId(dd.id),
+        revision: integer(dd.revision, 1),
+      };
+    }
     return {
       kind,
       commandId: decodeId(o.commandId),
       epoch: decodeId(o.epoch),
       request: decodeWorkflowRequest(o.request),
+      ...(hasExpectedRevision
+        ? { expectedRevision: integer(o.expectedRevision, 0) }
+        : {}),
+      ...(consumedDesign ? { consumedDesign } : {}),
+      ...(dismissedDesign ? { dismissedDesign } : {}),
     };
   }
 
@@ -2132,30 +2090,17 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
       throw new ContractError("invalid");
     return { kind: k, runs, links };
   }
-  if (k === "cadence-revalidated" || k === "cadence-design-edited") {
+  if (
+    k === "cadence-design-edited" ||
+    k === "cadence-design-cleared" ||
+    k === "cadence-mode" ||
+    k === "cadence-design-published"
+  ) {
     const o = closed(v, ["kind", "commandId", "state"]);
     return {
       kind: k,
       commandId: decodeId(o.commandId),
       state: decodeCadenceConversation(o.state),
-    };
-  }
-  if (k === "cadence-grant") {
-    const o = closed(v, [
-      "kind",
-      "commandId",
-      "grant",
-      "expiresAt",
-      "revision",
-      "proposal",
-    ]);
-    return {
-      kind: k,
-      commandId: decodeId(o.commandId),
-      grant: decodeId(o.grant),
-      expiresAt: integer(o.expiresAt, 0),
-      revision: integer(o.revision, 0),
-      proposal: decodeWorkflowProposal(o.proposal),
     };
   }
   // A complete finite reply fits the existing page ceiling. No arbitrary file body.

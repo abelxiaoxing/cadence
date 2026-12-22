@@ -57,8 +57,7 @@ Anchors: `web/src/optical-tokens.css#--z-file-preview`, `web/src/styles/files.cs
 While answering, the dock shares one inset but anchors the glass backing to the form's grid row only.
 The solid question card scrolls within the visual viewport, reserving a track for its sticky toggle.
 Only the collapsed title elides text.
-Bound the plan body, not its action footer.
 Keep the selected tint, recommendation badge and keyboard outline independent in both schemes.
 Trace labels retain the flat keyed heads; a disclosure does not add a filtered card over the focus target.
 
-Anchors: `web/src/styles/composer.css#.composer-dock:has(> .design-card[data-choices])`, `web/src/components/workspace/design.css#.design-toggle`, `test/web/theme.test.tsx#keeps design choices on their own row`, `web/src/styles/workflow.css#.plan-body`, `web/src/layout/use-mobile-viewport.ts#useMobileViewport`, `test/web/trace-reading.test.tsx`
+Anchors: `web/src/styles/composer.css#.composer-dock:has(> .design-card[data-choices])`, `web/src/components/workspace/design.css#.design-toggle`, `test/web/theme.test.tsx#keeps design choices on their own row`, `web/src/components/workspace/design.css#.design-card[data-choices]`, `web/src/layout/use-mobile-viewport.ts#useMobileViewport`, `test/web/trace-reading.test.tsx`

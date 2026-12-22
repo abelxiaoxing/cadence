@@ -20,31 +20,28 @@ Anchors: `src/service/conversation-records.ts#readSecrets`, `src/worker-capture.
 
 ### Workflow transcripts publish on tool-update snapshots and preserve unknown parent settlement
 
-`TurnCapture` publishes on tool start/update/end, message end, model retry/activity and worker failure.
-Page only settled prefixes; a checkpoint flush is not closure.
-Submission and final text never come from clipped previews.
-Only the latest request snapshot is projected; no raw provider events or repeated bytes are added.
-A request ending is not tool execution or a completed turn.
-At delivery settlement, changed paths come from the delivered base/commit pair, not the running edit history (which includes reverted repairs).
-If a parent step settles without `tool-end`, the reader projects the still-running transcript as `unknown` without rewriting retained bytes or fabricating tool results.
+`TurnCapture` publishes on tool start/update/end, message end, model retry/activity and failure; page only settled prefixes and never take submissions from clipped previews.
+Scope writes enforce both `WORKFLOW_LIMITS.scope` and `scopeBytes` before mutating `state.json`, failing cleanly without quarantining or truncating verification scope.
+Settlement records bounded `boundChangedFiles` (`changedFiles`, `changedFilesTotal`); `report.json`/`report.md` also fall back to bounded summaries when full lists exceed `RECORD_BYTES`.
+If a parent step settles without `tool-end`, the reader projects `unknown` without rewriting bytes.
 
 Anchors: `src/service/turn-capture.ts#TurnCapture`, `src/service/workflow-result.ts#WORKFLOW_RESULT_BYTES`, `test/workflow-runtime.test.ts`
 
 ### Redaction runs across split chunks before persistence and reapplies on every read
 
-Capture and result projections sanitize known credentials, owner tokens and terminal controls across chunk boundaries and escaped literals (including decode-before-sanitize on structured JSON replies) before writing and reapply current `readSecrets()` on every read without mutating retained history.
-Live activity metadata is cloned and re-sanitized on every read even when no new capture event arrived.
+Capture and result projections sanitize credentials, owner tokens and controls across chunk boundaries and escaped literals before writing, and reapply `readSecrets()` on every read without mutating history.
+Delivery admission enforces full heuristic `sanitizeData` -> `forbidden` on executable/bound fields, while prose fields use `heuristics: false` (rejecting known `secrets`, controls, URL creds and sensitive keys, allowing benign prose like `token: string`).
+All public workflow outputs (`admit` ack, `activeRuns`, `view`, `history`, `agreement`) share `sanitizeText`-backed projection (`diagnosticText` delegates to `sanitizeText`).
 
 Anchors: `src/worker-redaction.ts`, `src/service/conversation-records.ts#readSecrets`, `test/worker-capture.test.ts`
 
-### Historical material never authorizes a new action
+### Pure readonly workflow cold-read and historical records
 
-Display old agreements with their original fields and delivery target, not the current automation policy.
-A stored review step or verdict is a historical result, not a tool submission to process again.
-Keep its recorded rejection distinct from a zero native exit and a waived failure distinct from a passing check.
-Do not migrate user files on read, synthesize a grant, or rewrite historical reports and ledgers.
+`WorkflowReader` serves `workflow`, `workflow-history`, `workflow-detail`, `workflow-transcript`, and `workflow-agreement` in hot (owner) and cold (stopped-owner `GatewayConversations`) paths without starting an owner, mutating disk, or hiding `unresponsive`.
+`readAcceptedWorkflow` decodes historical `execute` and current `deliver` records read-only, projecting conversation attribution after early crashes; `WorkflowStore.recover` repairs missing `state.runs` links without re-inserting evicted runs.
+Historical agreements, `archivedProposal`, and review verdicts stay strictly read-only.
 
-Anchors: `src/service/contracts/workflow.ts#readStoredPlan`, `src/service/workflow-report.ts#SUBMISSION_TOOLS`, `test/workflow-evidence.test.ts`, `test/web/current-plan-entry.test.tsx`
+Anchors: `src/service/workflows/reader.ts#WorkflowReader`, `src/service/workflows/reader.ts#readAcceptedWorkflow`, `src/service/gateway-conversations.ts#GatewayConversations`, `src/service/contracts/workflow.ts#readStoredPlan`, `test/workflow-reader.test.ts`
 
 ### Count launches by step ID, including checks that predate the first finding
 

@@ -16,7 +16,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { retryWindowsFileOperation, safeDirectory } from "../workspace.ts";
 
-import { ContractError, parseWireJson } from "./contracts/core.ts";
+import { ContractError, decodeId, parseWireJson } from "./contracts/core.ts";
 
 export const METADATA_BYTES = 16 * 1024;
 export const REGISTRY_BYTES = 1024 * 1024;
@@ -26,6 +26,16 @@ export function refused(): never {
 }
 export function hash(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+/** Deterministically derive a distinct RFC 4122 UUID for the single delivery
+ * run allowed for one real user Send, reusing runs/<id>/accepted.json for
+ * Owner-side idempotency without a separate index directory or crash window. */
+export function deriveDeliveryRunId(sendId: string): string {
+  const hex = hash(`cadence-delivery-run/1\0${decodeId(sendId)}`);
+  const variant = ((Number.parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80)
+    .toString(16)
+    .padStart(2, "0");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
 }
 /** Owner-only mode for state Cadence creates. External sources it only reads
  * (Pi's agent directory and files) keep whatever mode the user's umask gave

@@ -15,13 +15,7 @@
 .chat-workspace:has(
   > .chat-messages-wrap
     > .chat-messages
-    > :is(
-      [data-lazy-id],
-      .chat-attempt,
-      .chat-waiting-list,
-      .workflow-line,
-      .workflow-plan
-    )
+    > :is([data-lazy-id], .chat-attempt, .chat-waiting-list, .workflow-line)
 ) {
   --dock-platform: var(--bg);
   background-color: var(--dock-platform);

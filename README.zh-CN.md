@@ -2,23 +2,20 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
-Cadence 把 [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 变成对话驱动的工程工作流：输入 `/cadence [目标]`，一次对齐预期结果，之后由常驻 owner 实现、恢复并验证。
+Cadence 把 [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 变成对话驱动的工程工作流：输入 `/cadence [目标]`，一次对齐预期结果，之后由常驻 owner 验证并交付成果。
+默认由单个 Engineer 在同一 Pi 会话内连续完成测试、实现、自审与修正；互不依赖的子任务也可并行执行。
 可在终端使用，也可使用可选的 WebUI。
 
 ## 工作方式
 
 ```mermaid
 flowchart TD
-    A["/cadence 目标"] --> B["只读调查"]
-    B --> C["对齐需求，一次批准"]
-    C --> D["规划并固定验收测试"]
-    D --> E["并行实施和子任务验证"]
-    E --> F["验证组合行为"]
-    F --> H["一次质量整理及知识维护"]
-    H --> J["验证最终提交"]
-    J --> I["本地合并 + WIP 安全结转"]
-    F -->|"未通过"| G["自我修正"]
-    G --> F
+    A["/cadence 目标"] --> B["直接读取项目 / 只读研究"]
+    B --> C["对齐未决选项（如有）"]
+    C --> D["Engineer：实现、测试、自审与文档更新"]
+    D --> E["Owner：验证测试与仓库门禁"]
+    E -->|"有界热反馈"| D
+    E -->|"验证通过、worker 关闭、候选未变"| I["交付已验证结果"]
 ```
 
 ```mermaid
@@ -34,9 +31,9 @@ flowchart LR
 |                            |                                                                                                      |
 | -------------------------- | ---------------------------------------------------------------------------------------------------- |
 | **工作不随窗口结束**       | 客户端只是连接和断开，owner 持续运行。                                                               |
-| **批准之前不改任何文件**   | 先只读调查，再给出一份可读的约定，由你确认。                                                         |
-| **结果可信**               | owner 在实际候选上运行固定用例和仓库门禁。                                                           |
-| **自己做完**               | owner 按失败证据诊断、修复；无法完成验证时保留现场。                                                 |
+| **交付前保持只读**         | 先直接调查和可选设计对齐，再绑定一份不可变的执行契约。                                               |
+| **结果可信**               | owner 在实际候选上运行声明的测试和仓库门禁。                                                         |
+| **自己做完**               | Engineer 自行修正失败；owner 验证最终结果并保留未完成现场。                                          |
 | **天生更快**               | 互不依赖的任务在各自的 worktree 中并行。                                                             |
 | **同一目录，任意多个任务** | 同一个检出目录里可同时开任意多个任务；每个任务各自合回出发分支，先私有备份再安全结转你的未提交改动。 |
 | **知识持续积累**           | 按路由读取知识，文档更新随最终候选一同验证。                                                         |
@@ -67,8 +64,7 @@ cadence server install   # 可选的 WebUI 与开机服务
    同一浏览器、同一地址、令牌未变且 Cookie 有效时，最长一年内无需重新输入，重启服务后也继续有效。
    原有私有链接仍可使用（`cadence token-link --reveal` 可再次打印）。
 2. 用右下角按钮选择工作文件夹。
-3. 发送 `/cadence [目标]`，回答澄清问题。
-4. 点击 **Implement this plan**，在看板和 **Subagents** 面板中跟进。
+3. 发送 `/cadence [目标]`，回答澄清设计问题，并在实时工作流卡片与 **Subagents** 面板中跟进。
    图片可粘贴或拖入（[详情](docs/conversation-mode.md#images-in-the-webui)）。
 
 ### 终端

@@ -87,40 +87,13 @@ it("scoped consent binds cwd/model; admitted Git worktrees, cleanup and checks k
         timeoutMs: 3000,
       },
     ];
-    const propose = async () => {
-      const r = await command({ action: "propose", model, plan: definition });
-      if (
-        r.kind !== "ok" ||
-        r.value.kind !== "workflow" ||
-        r.value.response.type !== "proposal"
-      )
-        throw Error(JSON.stringify(r));
-      return r.value.response.proposal;
-    };
-    const prepare = async (p: Awaited<ReturnType<typeof propose>>) => {
-      const r = await command({
-        action: "prepare",
-        proposalId: p.id,
-        digest: p.digest,
-      });
-      if (
-        r.kind !== "ok" ||
-        r.value.kind !== "workflow" ||
-        r.value.response.type !== "grant"
-      )
-        throw Error(JSON.stringify(r));
-      return r.value.response.grant;
-    };
-    const old = await propose(),
-      grant = await prepare(old);
-    expect(old.cwd).toBe(cwd);
+    const staleModel = model;
     await choose("alternate");
     expect(
       await command({
-        action: "execute",
-        proposalId: old.id,
-        digest: old.digest,
-        grant,
+        action: "deliver",
+        plan: definition,
+        model: staleModel,
       }),
     ).toMatchObject({
       kind: "error",
@@ -128,22 +101,11 @@ it("scoped consent binds cwd/model; admitted Git worktrees, cleanup and checks k
     });
     expect(f.contacts()).toBe(0);
     model = await choose("fixed");
-    // Returning to the same selector is not permission to revive an old plan.
-    expect(
-      await command({
-        action: "prepare",
-        proposalId: old.id,
-        digest: old.digest,
-      }),
-    ).toMatchObject({ kind: "error", error: { code: "stale" } });
-    const proposal = await propose(),
-      fresh = await prepare(proposal);
     f.mode("workflow");
     const admitted = await command({
-      action: "execute",
-      proposalId: proposal.id,
-      digest: proposal.digest,
-      grant: fresh,
+      action: "deliver",
+      plan: definition,
+      model,
     });
     if (
       admitted.kind !== "ok" ||

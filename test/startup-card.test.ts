@@ -242,7 +242,7 @@ describe("Cadence startup configuration card", () => {
         "cadence",
         expect.objectContaining({
           description:
-            "Enable Cadence for this conversation: /cadence [goal]. It stays on until you type 退出 Cadence / exit cadence or run /cadence exit.",
+            "Enable Cadence for this conversation: /cadence [goal | design | status | exit]. Stays on until you leave.",
         }),
       );
       expect(h.active()).toEqual(["read", "bash"]);
@@ -292,7 +292,7 @@ describe("Cadence startup configuration card", () => {
       "cadence",
       expect.objectContaining({
         description:
-          "Enable Cadence for this conversation: /cadence [goal]. It stays on until you type 退出 Cadence / exit cadence or run /cadence exit.",
+          "Enable Cadence for this conversation: /cadence [goal | design | status | exit]. Stays on until you leave.",
       }),
     );
     expect(h.active()).toEqual(["read", "bash"]);

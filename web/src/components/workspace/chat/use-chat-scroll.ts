@@ -27,7 +27,6 @@ export function useChatScroll({
   received,
   summary,
   conversation,
-  approving,
   state,
   error,
   pending,
@@ -46,7 +45,6 @@ export function useChatScroll({
     loadingEarlier: boolean;
     loadEarlier(): void;
   };
-  approving: string;
   state?: CadenceConversation;
   error: string;
   pending: string;
@@ -208,7 +206,6 @@ export function useChatScroll({
     void conversation.attempt;
     void conversation.pending;
     void conversation.undelivered;
-    void approving;
     void state?.notice;
     void state?.runs;
     void state?.design;
@@ -236,7 +233,6 @@ export function useChatScroll({
     conversation.attempt,
     conversation.pending,
     conversation.undelivered,
-    approving,
     state?.notice,
     state?.runs,
     state?.design,

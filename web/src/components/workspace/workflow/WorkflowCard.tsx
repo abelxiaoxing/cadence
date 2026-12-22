@@ -20,7 +20,7 @@ import type { ServiceClient } from "../../../../../src/service-client.ts";
 import type { WorkbenchStreamClient } from "../../../client/observer";
 import { useWorkbench } from "../../../client/use-workbench";
 import type { RunReader } from "../../../client/workflow-observation";
-import { useT } from "../../../i18n/locale";
+import { describeError, useT } from "../../../i18n/locale";
 import {
   checkSetAside,
   workflowAgentLabel,
@@ -147,10 +147,15 @@ function WorkflowCardView({
   const [issuesOnly, setIssuesOnly] = useState(false);
   const pendingScrollRef = useRef<string | null>(null);
   const [diagnostics, showDiagnostics] = useState(false);
+  const [agreement, showAgreement] = useState(false);
   const [git, showGit] = useState(false);
   const [environment, showEnvironment] = useState(false);
   const [tasks, showTasks] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
+  const agreementRead = useWorkbench(
+    reader,
+    run && agreement ? { kind: "workflow-agreement", id } : null,
+  );
   const detailLive = Boolean(
     run &&
       workflowLive(run) &&
@@ -322,7 +327,7 @@ function WorkflowCardView({
           )}
           {!!run.scope?.length && (
             <>
-              <p>{t("Paths added to the write scope after approval:")}</p>
+              <p>{t("Paths added to the write scope:")}</p>
               <ul className="workflow-scope">
                 {run.scope.map((path) => (
                   <li key={path}>
@@ -343,6 +348,48 @@ function WorkflowCardView({
           {git && (
             <DeliveryDetails delivery={run.delivery} status={run.status} />
           )}
+        </details>
+      )}
+      {run && (run.stage || run.delivery) && (
+        <details onToggle={(event) => showAgreement(event.currentTarget.open)}>
+          <summary>{t("Execution agreement")}</summary>
+          {agreement &&
+            (agreementRead.loading && !agreementRead.value ? (
+              <p className="inspector-note">
+                {t("Reading execution agreement…")}
+              </p>
+            ) : agreementRead.value?.kind === "file" ? (
+              <>
+                <pre className="workflow-detail">
+                  {agreementRead.value.text}
+                </pre>
+                {agreementRead.value.limited && (
+                  <p className="inspector-note">{t("Preview is truncated.")}</p>
+                )}
+              </>
+            ) : agreementRead.error && agreementRead.error !== "unavailable" ? (
+              <p className="inspector-note" role="alert">
+                {t("Execution agreement could not be read: {reason}", {
+                  reason: describeError(t, agreementRead.error),
+                })}{" "}
+                <button type="button" onClick={() => agreementRead.refresh()}>
+                  {t("Try again")}
+                </button>
+              </p>
+            ) : agreementRead.error === "unavailable" ? (
+              <p className="inspector-note">
+                {t(
+                  "Execution agreement is unavailable or not recorded for this run.",
+                )}{" "}
+                <button type="button" onClick={() => agreementRead.refresh()}>
+                  {t("Try again")}
+                </button>
+              </p>
+            ) : (
+              <p className="inspector-note">
+                {t("No execution agreement recorded for this run.")}
+              </p>
+            ))}
         </details>
       )}
       {run && (

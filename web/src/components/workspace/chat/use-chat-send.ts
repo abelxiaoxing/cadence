@@ -36,7 +36,7 @@ import type {
   useModelCatalog,
 } from "../../../client/use-model-catalog";
 import { cadenceInput } from "../../../client/use-workbench";
-import { cadenceApproval, cadenceExit } from "../../../client/workflow-entry";
+import { cadenceExit } from "../../../client/workflow-entry";
 import { pushPromptHistory } from "../../../composer/prompt-history";
 import { useT } from "../../../i18n/locale";
 import { dismissToasts, notify } from "../../../layout/toasts";
@@ -64,7 +64,7 @@ import type {
   ReplyClock,
   ViewerTicket,
 } from "./types";
-import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
+import type { DraftEntry } from "./use-chat-draft";
 import type { DesignRequest } from "./use-chat-workflow";
 import { useDesignAutoSend } from "./use-design-auto-send";
 import { useLiveTurnInput } from "./use-live-turn-input";
@@ -232,9 +232,6 @@ export function useChatSend({
   setDraftModel,
   effectivePendingMode,
   setPendingMode,
-  belongsToDiscussion,
-  refusePhrase,
-  discussionSource,
   appendDiscussion,
   textarea,
   conversation,
@@ -257,8 +254,6 @@ export function useChatSend({
   latestAvailability,
   modelRead,
   setModelReads,
-  closePlan,
-  planSent,
   waitingReason,
   onChanged,
 }: {
@@ -280,9 +275,7 @@ export function useChatSend({
   draft: string;
   draftEntry: DraftEntry;
   setDraft(update: string | ((text: string) => string)): void;
-  setEntry(
-    edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry,
-  ): void;
+  setEntry(edit: (prior: DraftEntry) => DraftEntry): void;
   imageFiles: readonly File[];
   removeImages(files: readonly File[]): void;
   sentImages: RefObject<readonly File[]>;
@@ -293,9 +286,6 @@ export function useChatSend({
   setDraftModel: Dispatch<SetStateAction<ModelSelector | null>>;
   effectivePendingMode: "enter" | "exit" | null;
   setPendingMode: Dispatch<SetStateAction<"enter" | "exit" | null>>;
-  belongsToDiscussion(): boolean;
-  refusePhrase(exitingOrdinary?: boolean): void;
-  discussionSource?: symbol;
   appendDiscussion(text: string): void;
   textarea: RefObject<HTMLTextAreaElement | null>;
   conversation: ReturnType<typeof useConversation>;
@@ -318,13 +308,6 @@ export function useChatSend({
   latestAvailability: RefObject<ModelAvailability>;
   modelRead: ReturnType<typeof useModelCatalog>;
   setModelReads: Dispatch<SetStateAction<number>>;
-  closePlan(): void;
-  planSent(
-    commandId: string,
-    epoch: string,
-    allocation: AbortSignal | undefined,
-    design: boolean,
-  ): (accepted: boolean) => void;
   waitingReason?: string;
   onChanged(): void;
 }) {
@@ -510,11 +493,6 @@ export function useChatSend({
       : !submitDesign &&
         !cadence &&
         (slash || effectivePendingMode === "enter");
-    const phrase = fromComposer && !images.length && cadenceApproval(message);
-    if (phrase && (!belongsToDiscussion() || (cadence && !exitingOrdinary))) {
-      refusePhrase(exitingOrdinary);
-      return null;
-    }
     const prepareOnly = !retained && !submitDesign && canPrepareOnly;
     if (
       (!(retained ? canResume : exiting ? canExit : canSend) && !prepareOnly) ||
@@ -568,8 +546,6 @@ export function useChatSend({
       setError,
       setPreparing,
       setModelReads,
-      closePlan,
-      planSent,
       openModels,
       signalModelOpen: () => setModelOpenSignal((n) => n + 1),
       clearModelWait,
@@ -731,9 +707,6 @@ export function useChatSend({
     imageFiles,
     anchor,
     attaching,
-    belongsToDiscussion,
-    refusePhrase,
-    discussionSource,
     appendDiscussion,
     textarea,
     conversation,

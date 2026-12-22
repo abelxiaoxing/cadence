@@ -481,6 +481,7 @@ function workspace(count: number, first = 0, live = false) {
     vi.spyOn(workflows, "useWorkflowRuns").mockImplementation(() => ({
       runs: source.runs,
       unreadable: new Set(),
+      failed: new Set(),
       incomplete: false,
       error: undefined,
       refresh: source.no,
@@ -750,7 +751,7 @@ it("folds the second design choice without disturbing the saved row, editors, re
     Object.assign(f.pane(), { clientHeight: 600 });
     f.resize(f.pane());
     expect(f.pane().scrollTop).toBe(f.doc.extent - 600);
-    click("Back to plan status");
+    click("Close choices");
     expect(card.all("textarea")).toHaveLength(0);
     expect(f.textarea().value).toBe("still chatting");
     expect(f.command).not.toHaveBeenCalled();

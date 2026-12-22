@@ -136,7 +136,7 @@ it("parallel writes reject aliases and linked files without denying unrelated Pi
   expect(await readFile(join(root, "product"), "utf8")).toBe("old");
   await expect(readFile(join(root, "fixture"))).rejects.toThrow();
 });
-it("coordinators expose only their owner bridge and close listeners without gaining host tools", async () => {
+it("coordinators expose readonly observation tools and their owner bridge without gaining mutating host tools", async () => {
   const events = new Map();
   vi.spyOn(process, "on").mockImplementation((event, fn) => {
     events.set(event, fn);
@@ -150,18 +150,48 @@ it("coordinators expose only their owner bridge and close listeners without gain
       return process;
     });
   vi.stubGlobal("process", { ...process, send: vi.fn() });
-  const kit = toolkit("research", resolve("."), { coordinator: true });
+  const root = await mkdtemp(join(tmpdir(), "toolkit-coordinator-"));
+  await writeFile(join(root, "note.txt"), "direct-read");
+  const kit = toolkit("research", root, { coordinator: true });
   expect(kit.sessionOptions.tools).toEqual([
+    "read",
+    "grep",
+    "find",
+    "ls",
     "cadence_knowledge",
     "cadence_design",
     "cadence_research",
-    "cadence_plan",
+    "cadence_deliver",
     "cadence_status",
   ]);
-  expect(kit.sessionOptions.tools).not.toContain("read");
+  expect(kit.sessionOptions.tools).not.toContain("bash");
+  expect(kit.sessionOptions.tools).not.toContain("edit");
+  expect(kit.sessionOptions.tools).not.toContain("write");
+  const readResult = await kit
+    .wrap(kit.sessionOptions.customTools)
+    .find((t) => t.name === "read")
+    .execute("call-read", { path: "note.txt" });
+  expect(readResult.content[0].text).toContain("direct-read");
   await kit.close();
   expect(remove).toHaveBeenCalledTimes(2);
   expect(events.size).toBe(0);
+
+  // Respect explicit runtime.tools.readonly restrictions (e.g. Pi defaultTools).
+  const restrictedRuntime = fixtureRuntime();
+  restrictedRuntime.tools.readonly = ["read"];
+  const restricted = toolkit("research", root, {
+    coordinator: true,
+    runtime: restrictedRuntime,
+  });
+  expect(restricted.sessionOptions.tools).toEqual([
+    "read",
+    "cadence_knowledge",
+    "cadence_design",
+    "cadence_research",
+    "cadence_deliver",
+    "cadence_status",
+  ]);
+  await restricted.close();
   expect(() => toolkit("edit", resolve("."), { coordinator: true })).toThrow(
     "capability",
   );
@@ -337,7 +367,7 @@ it("has one stable set of tools and freezes reported paths only on owner feedbac
   expect(kit.active()).toEqual(names);
   expect(kit.settled()).toBe(true);
 });
-it("does not forward echoed or substituted test lists as completion authority", async () => {
+it("validates reported test lists on baseline and completed and strips empty completion tests", async () => {
   const checkRoute = vi.fn(async () => undefined);
   const kit = toolkit("edit", resolve("."), {
     reporting: true,
@@ -357,14 +387,18 @@ it("does not forward echoed or substituted test lists as completion authority", 
     "test_api.py",
     [{ command: "true" }],
     Array(33).fill("test.py"),
+    ["dup.test.mjs", "dup.test.mjs"],
   ])
     await expect(submit({ ...done, tests })).rejects.toThrow(/tests/);
   expect(checkRoute).not.toHaveBeenCalled();
   const result = await submit({ ...done, tests: ["different.test.mjs"] });
   expect(result).toMatchObject({ terminate: true });
-  expect(result.details).toEqual(done);
+  expect(result.details).toEqual({ ...done, tests: ["different.test.mjs"] });
   expect(checkRoute).toHaveBeenCalledOnce();
-  expect(JSON.parse(checkRoute.mock.calls[0][0])).toEqual(done);
+  expect(JSON.parse(checkRoute.mock.calls[0][0])).toEqual({
+    ...done,
+    tests: ["different.test.mjs"],
+  });
 });
 it("only admitted editing workers get structured reporting; it grants no execution authority", async () => {
   const kit = toolkit("edit", resolve("."), {

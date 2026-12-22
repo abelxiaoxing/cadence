@@ -119,31 +119,6 @@ it("selection and preparation work without a browser build, even when the gatewa
   }
 });
 
-it("plan validation uses its own named preparation route, without message, model or grant authority", async () => {
-  const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
-    Response.json(
-      init?.method === "POST" ? { kind: "project", project: ready } : entry,
-    ),
-  );
-  vi.stubGlobal("fetch", fetcher);
-  await prepareDirectoryExecution(
-    selected,
-    "plan-validation",
-    new AbortController().signal,
-    location,
-  );
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-    "/workbench/v1",
-    "/workbench/v1/prepare-plan",
-  ]);
-  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({
-    projectId: selected.id,
-    commandId: expect.any(String),
-    epoch: entry.epoch,
-    location,
-  });
-});
-
 it("preserves a reliable no-effect preparation refusal", async () => {
   const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
     if (init?.method !== "POST") return Response.json(entry);

@@ -2,23 +2,20 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
-Cadence transforme [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) en workflow d'ingénierie piloté par la conversation : saisissez `/cadence [objectif]`, validez le résultat une fois, et un owner persistant implémente, reprend et vérifie.
+Cadence transforme [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) en workflow d'ingénierie piloté par la conversation : saisissez `/cadence [objectif]`, alignez le résultat une fois, et un owner persistant vérifie et livre le résultat.
+Un seul Engineer conserve normalement la même session Pi pour les tests, l'implémentation, la relecture et les corrections ; les tâches indépendantes peuvent tourner en parallèle.
 Dans le terminal ou via la WebUI optionnelle.
 
 ## Fonctionnement
 
 ```mermaid
 flowchart TD
-    A["/cadence objectif"] --> B["Enquête en lecture seule"]
-    B --> C["Aligner, puis approuver une fois"]
-    C --> D["Planifier et fixer les tests de réception"]
-    D --> E["Implémenter en parallèle et tester chaque tâche"]
-    E --> F["Tester le comportement intégré"]
-    F --> H["Nettoyer le code une fois et actualiser les connaissances"]
-    H --> J["Vérifier le commit final"]
-    J --> I["Fusion locale + report sécurisé du WIP"]
-    F -->|"échec"| G["Auto-correction"]
-    G --> F
+    A["/cadence objectif"] --> B["Lire le projet directement / recherche"]
+    B --> C["Aligner les choix ouverts (si besoin)"]
+    C --> D["Engineer : implémenter, tester, relire et documenter"]
+    D --> E["Owner : vérifier les tests et les contrôles du dépôt"]
+    E -->|"retours bornés à chaud"| D
+    E -->|"validé, worker fermé, candidat inchangé"| I["Livrer le résultat vérifié"]
 ```
 
 ```mermaid
@@ -34,9 +31,9 @@ flowchart LR
 |                                        |                                                                                                                                                                               |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Le travail survit à la fenêtre**     | Les clients se connectent et se déconnectent seulement ; l'owner continue.                                                                                                    |
-| **Rien ne change avant l'approbation** | Enquête en lecture seule, puis un accord lisible que vous confirmez.                                                                                                          |
-| **Résultats fiables**                  | Les tests fixés et les contrôles du dépôt portent sur le candidat.                                                                                                            |
-| **Termine seul**                       | Le service corrige les échecs constatés et conserve le travail si la vérification reste impossible.                                                                           |
+| **Lecture seule avant la livraison**   | Enquête directe et choix de conception optionnels, puis un accord d'exécution immuable.                                                                                       |
+| **Résultats fiables**                  | Les tests déclarés et les contrôles du dépôt s'exécutent sur le candidat exact.                                                                                               |
+| **Termine seul**                       | L'Engineer corrige les échecs ; l'owner vérifie le résultat et conserve le travail inachevé.                                                                                  |
 | **Plus rapide par conception**         | Les tâches indépendantes s'exécutent côte à côte dans leurs worktrees.                                                                                                        |
 | **Plusieurs tâches, un seul dossier**  | Lancez autant de tâches que vous voulez dans le même checkout ; chacune rejoint sa branche d'origine en sauvegardant puis reportant sûrement vos modifications non commitées. |
 | **Les connaissances s'accumulent**     | Les agents suivent la table de routage et vérifient les modifications documentaires sur le candidat final.                                                                    |
@@ -65,8 +62,7 @@ Le jeton donne accès à votre espace de travail : gardez le lien privé.
 
 1. Ouvrez une fois le lien affiché (`cadence token-link --reveal` le réaffiche).
 2. Choisissez un dossier de travail avec le bouton en bas à droite.
-3. Envoyez `/cadence [objectif]`, puis répondez aux questions.
-4. Cliquez sur **Implement this plan** et suivez le tableau et le dock **Subagents**.
+3. Envoyez `/cadence [objectif]`, répondez aux éventuels choix de conception, puis suivez la carte de workflow en direct et le dock **Subagents**.
    Images par collage ou glisser-déposer ([détails](docs/conversation-mode.md#images-in-the-webui)).
 
 ### Terminal

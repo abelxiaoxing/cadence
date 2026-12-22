@@ -1,6 +1,5 @@
 /** DesignCard editing, revision verification, and one-shot designRequest
- * issuance, sharing the conversation's single decisionBusy mutex with plan
- * approval/revalidation. */
+ * issuance for a conversation's active design batch. */
 import {
   type Dispatch,
   type RefObject,
@@ -57,7 +56,6 @@ export function useDesignSession({
   clearError,
   anchor,
   attaching,
-  approving,
   activeImplementation,
   alive,
   sendGeneration,
@@ -87,12 +85,11 @@ export function useDesignSession({
   clearError(): void;
   anchor: SendAnchor | null;
   attaching: boolean;
-  approving: string;
   activeImplementation: boolean;
   alive: RefObject<boolean>;
   sendGeneration: RefObject<number>;
   renderedBranch: AbortSignal;
-  /** Shared mutex with usePlanApproval preventing concurrent decision writes. */
+  /** Mutex preventing concurrent decision writes. */
   decisionBusy: RefObject<boolean>;
   workflowRefresh(): void;
 }) {
@@ -111,7 +108,6 @@ export function useDesignSession({
     !actionsReady ||
     !canSend ||
     !cadenceKnown ||
-    !!approving ||
     (activeImplementation && !!activeDesign?.submitted);
 
   // A late receipt cannot follow the reader to another branch, attachment,
@@ -188,6 +184,7 @@ export function useDesignSession({
         revision: state.revision,
         designId: activeDesign.id,
         answers: expected.answers,
+        head: leaf,
       });
       if (!currentView()) return stale;
       if (response.kind !== "ok") {

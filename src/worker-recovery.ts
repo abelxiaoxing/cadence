@@ -12,13 +12,20 @@ const STOPPED =
   "Cadence stopped sustained repetitive tool input before execution.";
 const NOTICE =
   "Cadence runtime notice: The previous draft repeated tool input and was stopped before its tools ran. Do not replay completed work. Change approach: take ONE short step now. For inspection use read on one relevant file, not a shell chain. For repetitive data use a small authorized generator or focused edit, not literal copies.";
+const MALFORMED_TOOL_CALL =
+  /\bmalformed[_ ]tool[_ ]call\b|malformed\b[^.\n]*\btool call\b/iu;
+const MALFORMED_NOTICE =
+  "Cadence runtime notice: The previous tool call could not be parsed by the model provider and did not run. Retry cleanly with one valid tool call now.";
+const MAX_MALFORMED_RETRIES = 2;
 
 /** Owned by one in-memory Engineer, not a transport retry loop. The SDK alone
  * continues the session after the failed assistant has been captured. */
 export class EngineerRecovery {
   private current?: AbortController;
   private stopped?: { message: AssistantMessage; parent: AbortSignal };
+  private malformed?: { message: AssistantMessage; parent: AbortSignal };
   private used = false;
+  private malformedRetries = 0;
   private readonly canceled: () => boolean;
 
   constructor(canceled: () => boolean) {
@@ -43,6 +50,7 @@ export class EngineerRecovery {
     if (this.canceled()) throw new Error("Engineer stopped");
     // A competing continuation cannot bypass this worker's exhausted budget.
     if (this.stopped) throw new Error(STOPPED);
+    this.malformed = undefined;
     const child = new AbortController();
     const inner = await start(AbortSignal.any([parent, child.signal]));
     this.current = child;
@@ -54,6 +62,17 @@ export class EngineerRecovery {
     const final = inner.result().then(
       (message) => {
         clear();
+        if (
+          message.stopReason === "error" &&
+          typeof message.errorMessage === "string" &&
+          MALFORMED_TOOL_CALL.test(message.errorMessage) &&
+          this.malformedRetries < MAX_MALFORMED_RETRIES &&
+          !parent.aborted &&
+          !this.canceled()
+        ) {
+          this.malformed = { message, parent };
+          return message;
+        }
         if (
           message.stopReason !== "aborted" ||
           !child.signal.aborted ||
@@ -100,10 +119,12 @@ export class EngineerRecovery {
   }
 
   beforeSettle(event: AgentBeforeSettleEvent): BoundaryResult | undefined {
-    const failure = this.stopped;
+    const isStopped = !!this.stopped;
+    const failure = this.stopped ?? this.malformed;
     if (
       !failure ||
-      this.used ||
+      (isStopped && this.used) ||
+      (!isStopped && this.malformedRetries >= MAX_MALFORMED_RETRIES) ||
       this.canceled() ||
       failure.parent.aborted ||
       event.outcome !== "error" ||
@@ -115,8 +136,13 @@ export class EngineerRecovery {
     const last = event.context.contextEntries.at(-1)?.sourceEntry;
     // Never target by text, model tool IDs or an assumed session position.
     if (last?.type !== "message" || last.message !== failure.message) return;
-    this.used = true;
-    this.stopped = undefined;
+    if (isStopped) {
+      this.used = true;
+      this.stopped = undefined;
+    } else {
+      this.malformedRetries++;
+      this.malformed = undefined;
+    }
     return {
       continue: true,
       entries: [
@@ -124,7 +150,7 @@ export class EngineerRecovery {
         {
           type: "custom_message",
           customType: "cadence-generation",
-          content: NOTICE,
+          content: isStopped ? NOTICE : MALFORMED_NOTICE,
           display: false,
         },
       ],

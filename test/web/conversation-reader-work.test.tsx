@@ -182,7 +182,6 @@ it("conversation metadata reaches subscribers without replacing unchanged ordere
       received: "",
       summary: view.summary,
       conversation: view,
-      approving: "",
       error: "",
       pending: "",
       echo: "",

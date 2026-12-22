@@ -1004,7 +1004,6 @@ for (const locale of ["en", "zh"] as const) {
       expect(chatProps.actionsReady).toBe(false);
       expect(chatProps.enabled).toBe(false);
       expect(chatProps.prepareForSend).toBeUndefined();
-      expect(chatProps.prepareForPlan).toBeUndefined();
       oldRefresh();
       await expect(oldPrepare?.(new AbortController().signal)).rejects.toThrow(
         code,
@@ -1289,9 +1288,7 @@ it("the direct owner's first failure is visible without falsely claiming retaine
   viewer.error = "stale";
   const { details, summary, html } = render();
   expect(summary).toContain(">Connection<");
-  expect(details).toContain(
-    "Context changed; refresh before confirming a plan.",
-  );
+  expect(details).toContain("Context changed; refresh before continuing.");
   expect(details).not.toMatch(
     /models\.json|systemctl|restart|Retained history is shown/,
   );
@@ -2621,7 +2618,6 @@ function openedChat(
     enabled: false,
     revision: 0,
     head: null,
-    proposal: null,
     runs: [],
   };
   const latest: ReturnType<typeof recordedTurn>[] = [];
@@ -3758,22 +3754,8 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
   f.stageMessage(id(), "Before exit");
   f.mode.enabled = true;
   f.mode.revision = exitRevision;
-  f.mode.proposal = {
-    id: id(),
-    digest: hash,
-    observation: hash,
-    epoch,
-    cwd: "/fixture",
-    model: sendCatalog().value.version,
-    plan: plan(),
-  };
   const initial = (await f.settle()).html;
   expect(initial).toContain(`<code>${pending}</code>`);
-  expect(initial).toContain(">View current plan</button>");
-  expect(initial.indexOf("View current plan")).toBeGreaterThan(
-    initial.indexOf('class="composer-dock"'),
-  );
-  expect(initial).not.toContain("current-plan-trigger");
   expect(initial).toContain('class="mode-toggle on"');
   expect(initial).not.toMatch(/Message received|Conversation updated/);
   f.stageMessage(pending, "Sent on exit");
@@ -3786,11 +3768,9 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
     head: pending,
     revision: exitRevision + 1,
     enabled: false,
-    proposal: null,
   });
   await vi.advanceTimersByTimeAsync(10000); // mode and transcript have independent polling clocks
   const exited = (await f.settle()).html;
-  expect(exited).not.toContain(">View current plan</button>");
   expect(exited).toContain('class="mode-toggle off"');
   expectRoutineReceipt(exited);
   Object.assign(f.mode, {

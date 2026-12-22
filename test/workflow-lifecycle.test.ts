@@ -153,29 +153,10 @@ it.each([
       if (editing) {
         const definition = plan();
         definition.delivery = "working-copy";
-        const proposed = workflows.command(randomUUID(), epoch, {
-          action: "propose",
+        workflows.command(id, epoch, {
+          action: "deliver",
           plan: definition,
           model: version,
-        });
-        if (
-          proposed.kind !== "workflow" ||
-          proposed.response.type !== "proposal"
-        )
-          throw Error("proposal");
-        const proposal = proposed.response.proposal;
-        const prepared = workflows.command(randomUUID(), epoch, {
-          action: "prepare",
-          proposalId: proposal.id,
-          digest: proposal.digest,
-        });
-        if (prepared.kind !== "workflow" || prepared.response.type !== "grant")
-          throw Error("grant");
-        workflows.command(id, epoch, {
-          action: "execute",
-          proposalId: proposal.id,
-          digest: proposal.digest,
-          grant: prepared.response.grant,
         });
       } else
         workflows.command(id, epoch, {

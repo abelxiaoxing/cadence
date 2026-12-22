@@ -7,7 +7,7 @@ agents:
     sha256: dd354e007fbb0609b8fc697320661f89949c9ce700ccdceb58ded9876b1dc666
   - path: agents/implementation-worker.md
     role: implementation-worker
-    sha256: 688fea90c3f612e1664d9de72232bcb1ca8596706e8afcc35722a36fc786547f
+    sha256: ac0e528d36c0ba805c3cd764baf797df636919fab66ab959a1bef1e1b99e8935
   - path: agents/route-planner.md
     role: route-planner
     sha256: 89c95d043ddb13d00e0aa29712b75ac5a4dbdf625c15d35c92f342b70071452a

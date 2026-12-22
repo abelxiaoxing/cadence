@@ -11,7 +11,9 @@ import {
   nextRunWindow,
   placeWorkflows,
   RUN_WINDOW,
+  research,
   workflowLive,
+  workflowStartedAt,
 } from "../workflow/workflow-helpers";
 
 export function useConversationRuns({
@@ -24,8 +26,6 @@ export function useConversationRuns({
   activeWorkflowIds,
   conversation,
   state,
-  approving,
-  approvalInFlight,
   onAgents,
 }: {
   reader: Pick<ServiceClient, "workbenchRead">;
@@ -37,8 +37,6 @@ export function useConversationRuns({
   activeWorkflowIds: readonly string[];
   conversation: ReturnType<typeof useConversation>;
   state?: CadenceConversation;
-  approving: string;
-  approvalInFlight: boolean;
   onAgents?(observation: ConversationAgents): void;
 }) {
   const { turns, earlier } = conversation;
@@ -60,17 +58,9 @@ export function useConversationRuns({
         ...activeWorkflowIds,
         ...conversation.runs.slice(-windows.terminal),
         ...(state?.runs ?? []).slice(-windows.browser),
-        ...(approving && !approvalInFlight ? [approving] : []),
       ]),
     ],
-    [
-      activeWorkflowIds,
-      conversation.runs,
-      state?.runs,
-      windows,
-      approving,
-      approvalInFlight,
-    ],
+    [activeWorkflowIds, conversation.runs, state?.runs, windows],
   );
   const flows = useWorkflowRuns(
     runReader ?? reader,
@@ -151,11 +141,27 @@ export function useConversationRuns({
     [turns, flows.runs, earlier],
   );
 
+  const latestSettledDeliveryId = useMemo(() => {
+    let latestId: string | undefined;
+    let latestAt = -1;
+    for (const run of flows.runs.values()) {
+      if (research(run) || workflowLive(run)) continue;
+      const at = workflowStartedAt(run) ?? 0;
+      if (latestId === undefined || at > latestAt) {
+        latestId = run.id;
+        latestAt = at;
+      }
+    }
+    return latestId;
+  }, [flows.runs]);
+
   return {
     runs,
     flows,
     liveWorkflow,
     activeImplementation,
     placed,
+    latestSettledDeliveryId,
+    failedRunsCount: flows.failed?.size ?? 0,
   };
 }

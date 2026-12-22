@@ -5,12 +5,14 @@ import { type RunReader, watchRun } from "./workflow-observation";
 type View = {
   runs: Map<string, WorkflowRun>;
   unreadable: Set<string>;
+  failed: Set<string>;
   incomplete: boolean;
   error?: string;
 };
 const empty: View = {
   runs: new Map(),
   unreadable: new Set(),
+  failed: new Set(),
   incomplete: true,
 };
 
@@ -48,13 +50,17 @@ export function useWorkflowRuns(
       const view: View = {
         runs: new Map(),
         unreadable: new Set(scope.foreign),
+        failed: new Set(),
         incomplete: false,
       };
       for (const [id, sub] of subs) {
         const item = sub.snapshot();
         if (!item?.run) {
           view.incomplete = true;
-          if (item?.error) view.unreadable.add(id);
+          if (item?.error) {
+            view.unreadable.add(id);
+            view.failed.add(id);
+          }
         } else if (
           item.run.execution?.version.conversation?.id === scope.conversationId
         )

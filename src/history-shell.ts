@@ -1,4 +1,4 @@
-/** Readonly diagnostics. No task creation, plan approval, model choice or execution. */
+/** Readonly diagnostics. No task creation, delivery admission, model choice or execution. */
 import type {
   ExtensionAPI,
   ExtensionContext,

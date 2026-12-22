@@ -56,7 +56,7 @@ import { FolderSetup } from "./components/workspace/FolderSetup";
 import { describeError, useT } from "./i18n/locale";
 
 /** Entry discovery and directory selection never start execution. Only an
- * explicit Send or plan-validation action prepares a project owner.
+ * explicit Send prepares a project owner.
  * Scope changes remount the thin project client, detaching rather than stopping.
  * An unselected first entry returns to the last project without requiring a running execution owner. */
 export function Workbench() {

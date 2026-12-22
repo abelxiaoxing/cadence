@@ -4,7 +4,7 @@
 
 ### Test-based delivery
 
-The generated owner fixture exercises scoped approval and model binding through real SDK workers.
+The generated owner fixture exercises direct delivery and model binding through real SDK workers.
 The acceptance suite covers owner-observed red and green commands, protected inputs, mismatched receipts and this repository's own test command under a managed `node_modules` link.
 Delivery and landing fixtures run real checks in Git worktrees against frozen inputs, integrated behavior, moving targets, user edits and grouped member receipts.
 
@@ -28,25 +28,23 @@ Anchors: `test/gateway-prepare.test.ts`, `test/gateway-send.test.ts`, `test/gate
 
 ### Coordinator, workers, capture and history
 
-Pair the owner test for a design submission's completed command and current leaf with the Web test for inline disclosure, grant expiry and revalidation.
-A component fixture can supply a matching proposal but cannot prove the owner would certify it.
+Pair the owner test for shared control, direct delivery and design binding with the Web and CLI suites (`shared-conversation-control`, `cadence-mode`, `workflow-reader`).
 Pair `test/worker-generation.test.ts` and `test/worker-recovery.test.ts` with the SDK coverage in `test/worker-model.test.mjs` and `test/worker-transports.test.mjs`.
-`test/service-workflow.test.ts` covers planning, capture and interrupted tool drafts.
+`test/service-workflow.test.ts` covers planning, capture and interrupted tool drafts; `test/workflow-verify-green.test.ts` covers `verify-green` candidate validation.
 
-Anchors: `test/workbench-cadence-control.test.ts#a design result binds its exact leaf`, `test/web/current-plan-entry.test.tsx#presents only the submitted turn's certified result inline`, `test/cadence-mode.test.ts`, `test/plan-revalidation.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
+Anchors: `test/workbench-cadence-control.test.ts`, `test/shared-conversation-control.test.ts`, `test/workflow-reader.test.ts`, `test/workflow-verify-green.test.ts`, `test/cadence-mode.test.ts`, `test/worker-toolkit.test.mjs`, `test/worker-capture.test.ts`, `test/pi-sessions.test.ts`, `test/conversation-records.test.ts`, `test/runtime-timeline.test.ts`, `test/service-history-projection.test.ts`
 
 ### WebUI rendering, streaming and theme suites
 
-Web suites own streaming Markdown/timeline SSR, plan restoration and theme tokens.
+Web suites own streaming Markdown/timeline SSR, design submission, workflow outcome cards and theme tokens.
 Drop unused `web/src/i18n/zh.ts` keys with their last production reference or locale fails.
 `AgentDock` heading: workflow and stale-banner.
 Shared reads, elapsed updates, counts, review folds, Escape, focus and scroll: `test/web/chat-interaction-work.test.tsx`.
 Paging and Agent reads: workflow-pages and chat-timeline; the latter covers conditional saves and folds.
 Design Send draft isolation: `test/web/conversation-entry-presentation.test.tsx`.
 Theme cases split by input; see web-theme-tokens.
-Card-only approval, design notices, phrase and detached refusals, recovery: current-plan-entry.
 
-Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/current-plan-entry.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`
+Anchors: `test/web/workflow.test.tsx`, `test/web/stale-banner.test.tsx`, `test/web/locale.test.tsx`, `test/web/chat-timeline.test.tsx`, `test/web/conversation-entry-presentation.test.tsx`, `test/web/stream-markdown.test.tsx`, `test/web/theme.test.tsx`, `test/web/theme-shipped.test.tsx`
 
 ### Packaging and release audits
 
@@ -70,6 +68,6 @@ Anchors: `vitest.config.ts#include`, `web/vitest.config.ts#include`, `package.js
 
 ### Web copy tests pin the Chinese value as often as the English key
 
-Suites that render in zh (`test/web/workflow.test.tsx`, `model-picker`, `plan-proposal-presentation`, `service-dialog`, `context-usage`, `conversation-inputs`) assert `zh.ts` values with `toContain`, so searching `test/web` for the English key alone misses them; rewording either side of a `zh.ts` entry updates those exact-copy assertions in the same change with behaviour assertions untouched, then runs each touched file with `bun run test:web <file>`.
+Suites that render in zh (`test/web/workflow.test.tsx`, `model-picker`, `service-dialog`, `context-usage`, `conversation-inputs`) assert `zh.ts` values with `toContain`, so searching `test/web` for the English key alone misses them; rewording either side of a `zh.ts` entry updates those exact-copy assertions in the same change with behaviour assertions untouched, then runs each touched file with `bun run test:web <file>`.
 
-Anchors: `test/web/model-picker.test.tsx#%s explains the execution state instead of a model catalog error`, `test/web/plan-proposal-presentation.test.tsx`, `test/web/service-dialog.test.tsx`
+Anchors: `test/web/model-picker.test.tsx#%s explains the execution state instead of a model catalog error`, `test/web/workflow.test.tsx`, `test/web/service-dialog.test.tsx`

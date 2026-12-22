@@ -2,23 +2,20 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
-Cadence macht [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) zu einem gesprächsgesteuerten Engineering-Workflow: `/cadence [Ziel]` eingeben, das Ergebnis einmal abstimmen, und ein dauerhafter Owner setzt um, repariert und prüft.
+Cadence macht [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) zu einem gesprächsgesteuerten Engineering-Workflow: `/cadence [Ziel]` eingeben, das Ergebnis einmal abstimmen, und ein dauerhafter Owner prüft und liefert das Ergebnis aus.
+Ein Engineer behält normalerweise dieselbe Pi-Sitzung für Tests, Implementierung, Review und Korrekturen; unabhängige Aufgaben können parallel laufen.
 Im Terminal oder in der optionalen WebUI.
 
 ## So funktioniert es
 
 ```mermaid
 flowchart TD
-    A["/cadence Ziel"] --> B["Nur lesend untersuchen"]
-    B --> C["Abstimmen, einmal freigeben"]
-    C --> D["Route planen und Abnahmetests festlegen"]
-    D --> E["Parallel implementieren und Teilaufgaben prüfen"]
-    E --> F["Zusammenspiel prüfen"]
-    F --> H["Code einmal aufräumen und Wissen pflegen"]
-    H --> J["Finalen Commit prüfen"]
-    J --> I["Lokaler Merge + WIP-Übernahme"]
-    F -->|"fehlgeschlagen"| G["Selbst korrigieren"]
-    G --> F
+    A["/cadence Ziel"] --> B["Projekt direkt lesen / Recherche"]
+    B --> C["Offene Entscheidungen abstimmen (falls nötig)"]
+    C --> D["Engineer: implementieren, testen, prüfen & dokumentieren"]
+    D --> E["Owner: Tests und Repository-Gates verifizieren"]
+    E -->|"begrenztes Warm-Feedback"| D
+    E -->|"bestanden, Worker beendet, Kandidat unverändert"| I["Verifiziertes Ergebnis ausliefern"]
 ```
 
 ```mermaid
@@ -34,9 +31,9 @@ flowchart LR
 |                                         |                                                                                                                                                            |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Arbeit überlebt das Fenster**         | Clients verbinden und trennen sich nur; der Owner läuft weiter.                                                                                            |
-| **Vor der Freigabe ändert sich nichts** | Erst lesende Untersuchung, dann eine lesbare Vereinbarung, die du bestätigst.                                                                              |
-| **Verlässliche Ergebnisse**             | Festgelegte Tests und Repository-Prüfungen laufen auf dem Kandidaten.                                                                                      |
-| **Schließt selbst ab**                  | Der Owner behebt nachgewiesene Fehler und erhält den Stand bei fehlender Verifikation.                                                                     |
+| **Vor der Auslieferung nur lesend**     | Direkte Untersuchung und optionale Design-Entscheidungen, dann eine unveränderliche Ausführungsvereinbarung.                                               |
+| **Verlässliche Ergebnisse**             | Deklarierte Tests und Repository-Gates laufen auf dem exakten Kandidaten.                                                                                  |
+| **Schließt selbst ab**                  | Der Engineer behebt Fehlschläge; der Owner verifiziert das Ergebnis und erhält unfertige Arbeit.                                                           |
 | **Schneller durch Aufbau**              | Unabhängige Aufgaben laufen nebeneinander in eigenen Worktrees.                                                                                            |
 | **Viele Aufgaben, ein Ordner**          | Starte beliebig viele Aufgaben im selben Checkout; jede landet auf ihrem Ausgangsbranch und sichert sowie übernimmt deine uncommitteten Änderungen sicher. |
 | **Wissen wächst mit**                   | Die Routentabelle führt zum Projektwissen. Dokumentationsänderungen werden am finalen Kandidaten geprüft.                                                  |
@@ -65,8 +62,7 @@ Das Token gewährt Zugriff auf deinen Arbeitsbereich: Link nicht weitergeben.
 
 1. Den ausgegebenen Link einmal öffnen (`cadence token-link --reveal` zeigt ihn erneut).
 2. Mit der Schaltfläche unten rechts einen Arbeitsordner wählen.
-3. `/cadence [Ziel]` senden und die Rückfragen beantworten.
-4. **Implement this plan** klicken; Board und **Subagents**-Dock zeigen den Fortschritt.
+3. `/cadence [Ziel]` senden, eventuelle Rückfragen klären und die Live-Workflow-Karte sowie das **Subagents**-Dock verfolgen.
    Bilder per Einfügen oder Ziehen ([Details](docs/conversation-mode.md#images-in-the-webui)).
 
 ### Terminal

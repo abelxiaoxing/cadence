@@ -1,5 +1,4 @@
 /** Shared readonly Pi session and browser-command records. No SDK, execution owner or writes. */
-import { randomUUID } from "node:crypto";
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import type { ConversationLiveFrame } from "../service-wire.ts";
@@ -15,7 +14,6 @@ import {
   parseWireJson,
   text,
 } from "./contracts/core.ts";
-import type { DesignDraft } from "./contracts/design.ts";
 import { decodeNativeSettlement } from "./contracts/domain.ts";
 import type { ExecutionContext } from "./contracts/models.ts";
 import { decodeExecutionContext } from "./contracts/models.ts";
@@ -216,61 +214,11 @@ function decodeState(value: unknown): CommandState {
 
 /** A live run's entries, one part for each message Pi was given. */
 type Parts = ReturnType<ParsedSession["runEntries"]>;
+
 export interface DeliveredMessage {
   commandId: string;
   user: string;
   source: string;
-}
-
-export interface PublicationPin {
-  source: string;
-  fileKey: string;
-  release(): void;
-}
-export type DesignBinding = Pick<
-  DesignDraft,
-  "publication" | "pendingPublication"
-> & { pin?: PublicationPin };
-
-// The random token represents an open descriptor, never a reusable inode.
-export function designFileBinding(live: LiveTurn) {
-  const fileKey = live.source;
-  if (!fileKey) return;
-  const pin = live.releaseFile && {
-    source: randomUUID(),
-    fileKey,
-    release: live.releaseFile,
-  };
-  const takePin =
-    pin &&
-    (() => {
-      live.releaseFile = undefined;
-      return pin;
-    });
-  return { source: pin?.source ?? fileKey, pin, takePin };
-}
-
-function publicationSource(session?: ParsedSession, pin?: PublicationPin) {
-  const read = session?.read;
-  return (
-    read?.fileSource ??
-    (pin && pin.fileKey === read?.source ? pin.source : undefined)
-  );
-}
-
-/** Check the submitted branch, not Pi's latest leaf or an approval head. */
-export function onPublicationBranch(
-  session: ParsedSession | undefined,
-  head: string | null,
-  publication: DesignDraft["publication"],
-  pin?: PublicationPin,
-) {
-  return (
-    !!publication?.source &&
-    publicationSource(session, pin) === publication.source &&
-    session?.header?.id === publication.session &&
-    session.contains(head, publication.entry)
-  );
 }
 
 export class ConversationRecords {
@@ -598,69 +546,6 @@ export class ConversationRecords {
         offset: input.accepted.offset,
       })),
     );
-  }
-  /** A grant binds the current Pi branch, including external terminal appends:
-   * it must end in the turn of the newest message Pi was given in the run. A
-   * run that wrote no user entry still binds the exact entry it was sent from. */
-  approvalHead(
-    id: string,
-    commandId: string,
-    file?: { source: string; pin?: PublicationPin },
-  ): string | null {
-    this.o.assertCurrent();
-    const run = this.recordedRun(id);
-    if (!run || run.commandId !== commandId || run.accepted.session !== id)
-      throw new ContractError("stale");
-    const session = this.sessions.session(id);
-    if (file && publicationSource(session, file.pin) !== file.source)
-      throw new ContractError("stale");
-    const head = session?.current() ?? null;
-    // Each user entry was recorded at settlement; Pi wrote the newest last.
-    let newest: SessionEntry | undefined;
-    for (const message of [run, ...run.inputs]) {
-      const user = this.state(message.commandId).user;
-      if (user === null) continue;
-      const entry = session?.byId.get(user);
-      if (!entry) throw new ContractError("stale");
-      if (!newest || entry.pos > newest.pos) newest = entry;
-    }
-    if (
-      newest
-        ? turnSpans(session?.branch(head) ?? []).at(-1)?.[0]?.id !== newest.id
-        : head !== run.accepted.parent
-    )
-      throw new ContractError("stale");
-    return head;
-  }
-  /** A design result belongs to one completed message, not to a whole run
-   * that subsequently took more input. External Pi appends retire its leaf. */
-  designLeafSeal(
-    id: string,
-    commandId: string,
-    leaf: string,
-    source: string,
-    pin?: PublicationPin,
-    freshness: "cached" | "fresh" = "cached",
-  ): string | undefined {
-    const session = this.sessions.session(id, undefined, freshness);
-    if (publicationSource(session, pin) !== source) return;
-    const commands = this.index(id).commands;
-    const at = commands.lastIndexOf(commandId);
-    return at >= 0 &&
-      commands.slice(at + 1).every((idAfter) => {
-        const accepted = this.accepted(idAfter);
-        const input = this.state(idAfter);
-        return (
-          accepted?.session === id &&
-          accepted.command.kind === "conversation-input" &&
-          accepted.command.turnId === commandId &&
-          inputNotDelivered(input)
-        );
-      }) &&
-      this.state(commandId).status === "completed" &&
-      session?.current() === leaf
-      ? session.read?.seal
-      : undefined;
   }
   /** The newest run a conversation records. It is settled once its own
    * message and every message sent into it has ended with a known closure. */
@@ -1015,13 +900,11 @@ export class ConversationRecords {
     }
     return undefined;
   }
-  /** Delivery, file identity and submission ancestry come from one read. */
+  /** Delivery and file identity come from one read of the active session. */
   deliveredMessage(
     live: LiveTurn,
-    publication?: DesignDraft["publication"],
-    pin?: PublicationPin,
     source = live.source,
-  ) {
+  ): DeliveredMessage | undefined {
     const observed = this.coordinatorParts(live, source);
     const part = observed?.parts.at(-1);
     return (
@@ -1030,119 +913,8 @@ export class ConversationRecords {
         commandId: part.commandId,
         user: part.entries[0].id,
         source: observed.source,
-        fromPublication: onPublicationBranch(
-          observed.session,
-          live.accepted.parent,
-          publication,
-          pin,
-        ),
       }
     );
-  }
-  /** Only the successful tool result for this owner's card, in the part of
-   * the run that made the call, can anchor an evidence-bearing design. */
-  private designResult(
-    parts: Parts,
-    command: string,
-    user: string,
-    designId: string,
-  ) {
-    const part = parts.find(
-      (p) => p.commandId === command && p.entries[0].id === user,
-    );
-    let result: string | undefined;
-    for (const entry of part?.entries ?? []) {
-      if (entry.role !== "toolResult") continue;
-      const m = entry.raw.message as {
-        toolName?: unknown;
-        isError?: unknown;
-        details?: { designId?: unknown } | null;
-      };
-      if (m.toolName !== "cadence_design" || m.details?.designId !== designId)
-        continue;
-      if (result || m.isError !== false) return undefined;
-      result = entry.id;
-    }
-    return result;
-  }
-  designPublication(
-    live: LiveTurn,
-    origin: DeliveredMessage,
-    designId: string,
-  ): DesignBinding | undefined {
-    if (live.source !== origin.source) return undefined;
-    let entry: string | undefined;
-    try {
-      const observed = this.coordinatorParts(live);
-      if (observed) {
-        entry = this.designResult(
-          observed.parts,
-          origin.commandId,
-          origin.user,
-          designId,
-        );
-        if (!entry) return undefined;
-      }
-    } catch {
-      // Reading a result body can fail after the index was observed too.
-    }
-    // Transfer the Send's descriptor to this card only. Its random token is
-    // useless after release or owner restart; never persist a bare inode.
-    const binding = designFileBinding(live);
-    if (!binding) return;
-    const { source } = binding;
-    return {
-      pin: binding.takePin?.(),
-      ...(entry
-        ? { publication: { session: live.accepted.session, entry, source } }
-        : {
-            pendingPublication: {
-              source,
-              command: origin.commandId,
-              user: origin.user,
-              inputs: live.inputs.map((i) => i.commandId),
-            },
-          }),
-    };
-  }
-  /** Resolve a settlement read gap from this card's exact admitted messages.
-   * Neither the latest run nor a search of the conversation is evidence. */
-  resolvePublication(
-    id: string,
-    draft: DesignDraft,
-    pin?: PublicationPin,
-  ): DesignDraft["publication"] {
-    const pending = draft.pendingPublication;
-    if (!pending) return undefined;
-    try {
-      const session = this.sessions.session(id);
-      if (
-        session?.header?.id !== id ||
-        publicationSource(session, pin) !== pending.source
-      )
-        return undefined;
-      const run = this.runOf(pending.command);
-      if (!run || run.accepted.session !== id) return undefined;
-      const inputs = pending.inputs.map((commandId) => {
-        const accepted = this.accepted(commandId);
-        if (
-          accepted?.command.kind !== "conversation-input" ||
-          accepted.command.turnId !== run.commandId ||
-          accepted.session !== id
-        )
-          throw new ContractError("stale");
-        return { commandId, accepted };
-      });
-      const entry = this.designResult(
-        this.written(session, { ...run, inputs }),
-        pending.command,
-        pending.user,
-        draft.id,
-      );
-      return entry ? { session: id, entry, source: pending.source } : undefined;
-    } catch {
-      return undefined;
-    }
   }
   /** The user entry Pi wrote for a command whose record names none. */
   private userEntry(
@@ -1278,6 +1050,17 @@ export class ConversationRecords {
       provider: clipText(sanitizeText(usage.provider, redaction), 128),
       model: clipText(sanitizeText(usage.model, redaction), 256),
     };
+  }
+  /** Whether the conversation branch ending at `leaf` contains `entry`. */
+  branchContains(id: string, leaf: string | null, entry: string): boolean {
+    if (!leaf) return false;
+    if (leaf === entry) return true;
+    try {
+      const view = this.branch(id, leaf, false);
+      return !!view.session?.contains(view.leaf, entry);
+    } catch {
+      return false;
+    }
   }
   conversation(
     id: string,

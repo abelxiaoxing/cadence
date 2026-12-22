@@ -25,9 +25,9 @@ import {
   type ContinuationInput,
   type DeliveryPlacement,
   decodeFrozenTestDefect,
-  decodeWorkflowRequest,
   decodeWorkflowRun,
   deliveryOutcomes,
+  effectiveVerificationMode,
   type FrozenTestDefect,
   isArchivedPlan,
   WORKFLOW_LIMITS,
@@ -57,6 +57,7 @@ import {
   safeWorkflowFile,
   WorkflowRefusal,
 } from "./workflow-git.ts";
+import { readAcceptedWorkflow } from "./workflows/reader.ts";
 import type { WorkflowStore } from "./workflows/store.ts";
 import { type Live, RECORD_BYTES } from "./workflows/types.ts";
 
@@ -88,17 +89,21 @@ function read(store: WorkflowStore, id: string, name: string) {
 
 /** This lookup only identifies the signed-off terms, never a usable grant. */
 export function sourceAgreement(store: WorkflowStore, id: string) {
-  const record = read(store, id, "accepted.json");
-  if (!record) refuse("no accepted delivery in this project for that run");
-  const accepted = closed(record, ["epoch", "request"]);
-  const request = decodeWorkflowRequest(accepted.request);
-  if (request.action !== "execute") return refuse("expected a code delivery");
-  const p = store.readProposal(request.proposalId);
+  let accepted: ReturnType<typeof readAcceptedWorkflow>;
+  try {
+    accepted = readAcceptedWorkflow(store.files, store.root, id);
+  } catch {
+    refuse("no accepted delivery in this project for that run");
+  }
+  if (!accepted) refuse("no accepted delivery in this project for that run");
+  if (accepted.kind !== "delivery" || !accepted.proposalId || !accepted.digest)
+    return refuse("expected a code delivery");
+  const p = store.readProposal(accepted.proposalId);
   if (
     isArchivedPlan(p.plan) ||
-    p.id !== request.proposalId ||
+    p.id !== accepted.proposalId ||
     p.epoch !== accepted.epoch ||
-    p.digest !== request.digest ||
+    p.digest !== accepted.digest ||
     p.digest !==
       proposalDigest(p.plan, p.delivery, p.roleModels, p.continuation) ||
     p.plan.delivery !== "local-merge" ||
@@ -223,7 +228,7 @@ function sourceBaseline(
   store: WorkflowStore,
   id: string,
   digest: string,
-  behavior: boolean,
+  redGreen: boolean,
   runner: RecordedBaseline["runner"],
 ) {
   const record = read(store, id, "acceptance-baseline.json");
@@ -235,13 +240,14 @@ function sourceBaseline(
     "tests",
     "redExcerpt",
   ]);
-  const tests = list(b.tests, 32, (path) => {
+  // Multiple verify-green reports can add tests within the same delivery scope.
+  const tests = list(b.tests, redGreen ? 32 : WORKFLOW_LIMITS.scope, (path) => {
     if (typeof path !== "string" || !workflowBoundary(path) || !testPath(path))
       return refuse("invalid retained test");
     return path;
   });
   if (
-    behavior !== !!tests.length ||
+    (redGreen && !tests.length) ||
     new Set(tests).size !== tests.length ||
     !b.frozenFiles ||
     typeof b.frozenFiles !== "object" ||
@@ -263,7 +269,9 @@ function sourceBaseline(
   const fixed = recordBaseline(digest, runner, tests, frozenFiles, "");
   if (
     fixed.digest !== b.digest ||
-    tests.some((path) => !Object.hasOwn(frozenFiles, path))
+    // A failed verify-green candidate releases all pins while retaining paths.
+    ((redGreen || Object.keys(frozenFiles).length > 0) &&
+      tests.some((path) => !Object.hasOwn(frozenFiles, path)))
   )
     refuse("original acceptance baseline does not match the agreement");
   return fixed;
@@ -340,14 +348,16 @@ export function selectAmendment(
   return value === undefined ? undefined : decodeFrozenTestDefect(value);
 }
 
-/** Classify the same delta at settlement and publication. A command/preserve
- * agreement has no red stage; its tests are ordinary work, not frozen inputs. */
+/** Classify the same delta at settlement and publication. A verify-green,
+ * command, or preserve agreement has no red stage; its tests are ordinary work,
+ * not frozen inputs. */
 function classifySeed(
   files: SeedEntry[],
   baseline: RecordedBaseline,
   managed: string[],
+  redGreen: boolean,
 ) {
-  const frozen = Object.keys(baseline.frozenFiles).sort();
+  const frozen = redGreen ? Object.keys(baseline.frozenFiles).sort() : [];
   const all = files.map((f) => f.path);
   if (frozen.some((path) => !all.includes(path)))
     refuse("missing original frozen tests or fixtures");
@@ -357,7 +367,11 @@ function classifySeed(
     if (frozen.includes(path)) {
       if (baseline.frozenFiles[path] !== sha256)
         refuse("frozen input changed: " + path);
-    } else if (baseline.tests.length && (testPath(path) || fixturePath(path)))
+    } else if (
+      redGreen &&
+      baseline.tests.length &&
+      (testPath(path) || fixturePath(path))
+    )
       refuse("unclassified test or fixture: " + path);
   }
   return { all, frozen };
@@ -435,7 +449,11 @@ export async function recordRetainedDelta(store: WorkflowStore, live: Live) {
     return;
   const files = manifest(root, delta, secrets);
   const { acceptance, suggestion } = live.routing;
-  classifySeed(files, acceptance, links);
+  const redGreen =
+    !!live.proposal &&
+    effectiveVerificationMode(live.proposal.plan) === "red-green" &&
+    deliveryOutcomes(live.proposal.plan).some((o) => o.kind === "behavior");
+  const { frozen } = classifySeed(files, acceptance, links, redGreen);
   if (
     !live.proposal ||
     canonicalJson(
@@ -446,7 +464,7 @@ export async function recordRetainedDelta(store: WorkflowStore, live: Live) {
   live.run.retained = {
     digest: settlementDigest(base, acceptance, files),
     files: files.length,
-    frozen: Object.keys(acceptance.frozenFiles).length,
+    frozen: frozen.length,
     changes: {
       added: observation.added.length,
       changed: observation.changed.length,
@@ -509,9 +527,9 @@ export function observeContinuationSeed(
     refuse(
       "keep all original agreement terms and checks; use only continueFrom for the original plan",
     );
-  const behavior = deliveryOutcomes(original).some(
-    (o) => o.kind === "behavior",
-  );
+  const redGreen =
+    effectiveVerificationMode(original) === "red-green" &&
+    deliveryOutcomes(original).some((o) => o.kind === "behavior");
   const links = store.retainedLinks(id, source);
   const managed = (plan.links ?? []).map((l) => l.path).sort();
   if (canonicalJson(links.sort()) !== canonicalJson(managed))
@@ -520,7 +538,7 @@ export function observeContinuationSeed(
   const files = manifest(source, retainedDelta(source, base, links), secrets);
   const project = relative(store.cwd, cwd).split(sep).join("/");
   const runner = seedRunner(source, project, original, links);
-  const baseline = sourceBaseline(store, id, prior.digest, behavior, runner);
+  const baseline = sourceBaseline(store, id, prior.digest, redGreen, runner);
   if (
     candidateBase &&
     run.retained?.digest !== settlementDigest(base, baseline, files)
@@ -529,7 +547,9 @@ export function observeContinuationSeed(
       "stale",
       "continueFrom: retained work or baseline changed after settlement",
     );
-  const { all, frozen } = classifySeed(files, baseline, managed);
+  const { all, frozen } = classifySeed(files, baseline, managed, redGreen);
+  if (amendment && !redGreen)
+    refuse("amendment applies only to frozen red-green tests");
   if (plan.checks.length > original.checks.length) {
     const effective = seedRunner(source, project, plan, links);
     if (overlapping(effective.protected, all).length)

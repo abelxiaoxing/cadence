@@ -9,7 +9,7 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { diagnosticText } from "../../verification-diagnostics.ts";
 import { LIMITS } from "../../worker-public.ts";
-import { sanitizeData } from "../../worker-redaction.ts";
+import { sanitizeData, sanitizeText } from "../../worker-redaction.ts";
 import { executionDirectory } from "../../worker-workspace.ts";
 import {
   resolveWorkspace,
@@ -19,14 +19,11 @@ import {
 import {
   ContractError,
   canonicalJson,
-  closed,
   decodeId,
   parseWireJson,
 } from "../contracts/core.ts";
 import { type ChoiceVersion, modelLabel } from "../contracts/models.ts";
 import {
-  decodeWorkflowProposal,
-  decodeWorkflowRequest,
   decodeWorkflowRun,
   deliveryOutcomes,
   readableCheckAcceptance,
@@ -54,6 +51,13 @@ import {
   provisionPrivateLinks,
   unlinkManagedLinks,
 } from "../workflow-links.ts";
+import {
+  boundChangedFiles,
+  findWorkflowStep,
+  readAcceptedWorkflow,
+  readWorkflowProposal,
+  readWorkflowStepPage,
+} from "./reader.ts";
 import {
   clipBytes,
   type Live,
@@ -126,14 +130,7 @@ export class WorkflowStore {
   }
 
   readProposal(id: string): WorkflowProposal {
-    const file = this.files.read(
-      join(this.root, "proposals", `${decodeId(id)}.json`),
-      RECORD_BYTES,
-    );
-    if (!file) throw new ContractError("unavailable");
-    return decodeWorkflowProposal(
-      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
-    );
+    return readWorkflowProposal(this.files, this.root, id);
   }
 
   write(
@@ -246,10 +243,13 @@ export class WorkflowStore {
     );
   }
 
-  /** Interrupted runs settle as `unknown`: never a startup fence, never a replay. */
-  recover(): void {
+  /** Interrupted runs settle as `unknown`: never a startup fence, never a replay.
+   * Returns only runs settled from interrupted nonterminal state during this startup
+   * that carry conversation attribution, so the caller can repair missing conversation
+   * indexes without re-inserting evicted historical runs. */
+  recover(): { runId: string; conversationId: string }[] {
     const runs = join(this.root, "runs");
-    if (!this.files.directory(runs)) return;
+    if (!this.files.directory(runs)) return [];
     const ids: string[] = [];
     const dir = opendirSync(runs);
     try {
@@ -264,7 +264,12 @@ export class WorkflowStore {
     } finally {
       dir.closeSync();
     }
-    for (const id of ids) this.settleInterrupted(id);
+    const recovered: { runId: string; conversationId: string }[] = [];
+    for (const id of ids) {
+      const link = this.settleInterrupted(id);
+      if (link) recovered.push(link);
+    }
+    return recovered;
   }
 
   /** Lets go of backups of uncommitted changes whose run settled long ago.
@@ -389,43 +394,36 @@ export class WorkflowStore {
     }
   }
 
-  settleInterrupted(id: string): void {
+  settleInterrupted(
+    id: string,
+  ): { runId: string; conversationId: string } | undefined {
     const path = this.path(id, "state.json");
     const file = this.retained(path);
-    if (file === null) return;
+    if (file === null) return undefined;
     if (!file) {
-      const accepted = this.retained(this.path(id, "accepted.json"));
-      if (!accepted) return;
-      let run: WorkflowRun;
+      let accepted: ReturnType<typeof readAcceptedWorkflow>;
       try {
-        const o = closed(
-          parseWireJson(accepted.bytes.toString("utf8"), RECORD_BYTES),
-          ["epoch", "request"],
-        );
-        const request = decodeWorkflowRequest(o.request);
-        let goal = request.action === "research" ? request.goal : "";
-        if (request.action === "execute")
-          try {
-            goal = this.readProposal(request.proposalId).plan.goal;
-          } catch {
-            /* The run identity still settles honestly without a goal. */
-          }
-        run = {
-          id,
-          epoch: decodeId(o.epoch),
-          goal,
-          status: "unknown",
-          phase: "finished",
-          steps: [],
-          notice: RESTARTED,
-          mergedCommit: null,
-          humanReviewed: false,
-        };
+        accepted = readAcceptedWorkflow(this.files, this.root, id);
       } catch {
-        return; // Corrupt retained bytes stay as they are; selection refuses them.
+        return undefined; // Corrupt retained bytes stay as they are; selection refuses them.
       }
+      if (!accepted) return undefined;
+      const run: WorkflowRun = {
+        ...(accepted.execution ? { execution: accepted.execution } : {}),
+        id,
+        epoch: accepted.epoch,
+        goal: clipBytes(sanitizeText(accepted.goal ?? ""), 8192),
+        status: "unknown",
+        phase: "finished",
+        steps: [],
+        notice: RESTARTED,
+        mergedCommit: null,
+        humanReviewed: false,
+      };
       this.write(path, run);
-      return;
+      return accepted.conversationId
+        ? { runId: id, conversationId: accepted.conversationId }
+        : undefined;
     }
     let run: WorkflowRun;
     try {
@@ -433,13 +431,21 @@ export class WorkflowStore {
         parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
       );
     } catch {
-      return;
+      return undefined;
     }
     if (
       run.id !== id ||
       (!["queued", "running"].includes(run.status) && run.phase === "finished")
     )
-      return;
+      return undefined;
+    if (!run.execution) {
+      try {
+        const accepted = readAcceptedWorkflow(this.files, this.root, id);
+        if (accepted?.execution) run.execution = accepted.execution;
+      } catch {
+        /* Preserve honest recovery even if accepted.json is unreadable. */
+      }
+    }
     run.status = "unknown";
     run.phase = "finished";
     if (run.delivery) {
@@ -532,13 +538,16 @@ export class WorkflowStore {
     );
     this.fitRecordBytes(run);
     this.write(path, run, file);
+    const conversationId = run.execution?.version.conversation?.id;
+    return conversationId ? { runId: id, conversationId } : undefined;
   }
 
-  /** Clip step previews when appending a settlement/recovery notice would push
-   * `state.json` over `RECORD_BYTES` so recovery and closure never fail oversize. */
+  /** Clip step previews (and if still oversize, drop the advisory changed-file
+   * summary while keeping its total count) so settlement/recovery never fail oversize. */
   private fitRecordBytes(run: WorkflowRun, secrets?: readonly string[]): void {
     try {
       canonicalJson(run, RECORD_BYTES);
+      return;
     } catch {
       run.steps = run.steps.map((s) => ({
         ...s,
@@ -557,6 +566,38 @@ export class WorkflowStore {
             [clipBytes(run.notice, 1024), note].filter(Boolean).join("\n"),
             2048,
           );
+    }
+    try {
+      canonicalJson(run, RECORD_BYTES);
+    } catch {
+      if (run.changedFiles?.length) {
+        run.changedFilesTotal = Math.max(
+          run.changedFilesTotal ?? 0,
+          run.changedFiles.length,
+        );
+        run.changedFiles = [];
+      }
+    }
+    if (run.phase === "finished" && run.status !== "completed") {
+      try {
+        canonicalJson(run, RECORD_BYTES);
+      } catch {
+        if (run.scope?.length) {
+          const count = run.scope.length;
+          delete run.scope;
+          const note = `Scope list (${count} paths) exceeded snapshot budget and was omitted on terminal non-completed settlement.`;
+          run.notice = secrets
+            ? diagnosticText(
+                [clipBytes(run.notice, 1024), note].filter(Boolean).join("\n"),
+                2048,
+                secrets,
+              )
+            : diagnosticText(
+                [clipBytes(run.notice, 1024), note].filter(Boolean).join("\n"),
+                2048,
+              );
+        }
+      }
     }
   }
 
@@ -727,52 +768,13 @@ export class WorkflowStore {
   }
 
   stepPage(id: string, offset: number): WorkflowStep[] {
-    const file = this.files.read(
-      this.path(id, `pages/${offset}.json`),
-      RECORD_BYTES,
-    );
-    if (!file) throw new ContractError("unavailable");
-    const page = closed(
-      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
-      ["offset", "steps"],
-    );
-    if (page.offset !== offset) throw new ContractError("corrupt-selected");
-    // Reuse the public step decoder without fabricating execution observations.
-    return decodeWorkflowRun({
-      id,
-      epoch: id,
-      goal: "",
-      status: "completed",
-      phase: "finished",
-      steps: page.steps,
-      notice: "",
-      mergedCommit: null,
-      humanReviewed: false,
-    }).steps;
+    return readWorkflowStepPage(this.files, this.root, id, offset);
   }
 
   findStep(run: WorkflowRun, id: string): WorkflowStep | undefined {
-    const current = run.steps.find((s) => s.id === id);
-    if (current) return current;
-    const file = this.files.read(
-      this.path(run.id, `members/${hash(id)}.json`),
-      RECORD_BYTES,
-    );
-    if (!file) return;
-    const member = closed(
-      parseWireJson(file.bytes.toString("utf8"), RECORD_BYTES),
-      ["id", "offset"],
-    );
-    if (
-      member.id !== id ||
-      !Number.isSafeInteger(member.offset) ||
-      (member.offset as number) < 0 ||
-      (member.offset as number) >= (run.stepsBefore ?? 0)
-    )
-      throw new ContractError("corrupt-selected");
-    return this.stepPage(run.id, member.offset as number).find(
-      (s) => s.id === id,
-    );
+    const found = run.steps.find((s) => s.id === id);
+    if (found || !(run.stepsBefore ?? 0)) return found;
+    return findWorkflowStep(this.files, this.root, run, id);
   }
 
   private linkJournal(runId: string): ManagedLinkJournal {
@@ -830,15 +832,17 @@ export class WorkflowStore {
     unlinkManagedLinks(cwd, this.linkJournal(live.run.id));
   }
 
-  /** Preserve the literal agreement in the private Markdown report. */
+  /** Preserve the sanitized agreement in the private Markdown report. */
   privateReportMarkdown(
     live: Live,
     plan: WorkflowPlan,
     changed: string[],
     merged = false,
+    changedTotal?: number,
   ): string {
+    const secrets = this.secrets();
     const continuation = readableContinuation(live.proposal?.continuation);
-    return `${this.notesBody(live, plan, changed, merged)}${continuation ? `\n## Continuation\n\n${markdownLiteral(continuation)}` : ""}\n## Plan\n\n${markdownLiteral(readableWorkflowPlan(plan))}`;
+    return `${this.notesBody(live, plan, changed, merged, changedTotal)}${continuation ? `\n## Continuation\n\n${markdownLiteral(sanitizeText(continuation, secrets))}` : ""}\n## Plan\n\n${markdownLiteral(sanitizeText(readableWorkflowPlan(plan), secrets))}`;
   }
 
   /** Keep the live dispatch identity separate from its sanitized history projection. */
@@ -866,9 +870,11 @@ export class WorkflowStore {
     merged = false,
   ): void {
     const timing = live.run.diagnostics;
+    const secrets = this.secrets();
+    const cleanGoal = sanitizeText(plan?.goal ?? live.run.goal, secrets);
     const reportData = {
       runId: live.run.id,
-      goal: plan?.goal ?? live.run.goal,
+      goal: cleanGoal,
       conversationModel: live.run.execution?.model ?? null,
       roleModels: live.run.roleModels ?? {},
       modelChanges: live.run.modelChanges ?? [],
@@ -929,12 +935,41 @@ export class WorkflowStore {
       steps: live.run.steps.map(reportStep),
       at: Date.now(),
     };
-    this.keep(this.path(live.run.id, "report.json"), reportData);
+    const reportPath = this.path(live.run.id, "report.json");
+    const bounded = boundChangedFiles(changed, secrets);
+    if (!this.keep(reportPath, reportData)) {
+      const compact = {
+        ...reportData,
+        changed: bounded.changedFiles,
+        changedTotal: changed.length,
+        changedTruncated: true,
+      };
+      if (!this.keep(reportPath, compact)) {
+        this.keep(reportPath, {
+          ...compact,
+          changed: [],
+          steps: [],
+        });
+      }
+    }
     try {
       const mdPath = this.path(live.run.id, "report.md");
-      const mdBody = plan
+      let mdBody = plan
         ? this.privateReportMarkdown(live, plan, changed, merged)
-        : `# Workflow research report\n\n${markdownLiteral(live.run.goal)}\n## Role model changes\n\n${markdownLiteral(JSON.stringify(reportData.modelChanges, null, 2))}`;
+        : `# Workflow research report\n\n${markdownLiteral(cleanGoal)}\n## Role model changes\n\n${markdownLiteral(JSON.stringify(reportData.modelChanges, null, 2))}`;
+      if (Buffer.byteLength(mdBody, "utf8") > RECORD_BYTES) {
+        mdBody = plan
+          ? this.privateReportMarkdown(
+              live,
+              plan,
+              bounded.changedFiles,
+              merged,
+              changed.length,
+            )
+          : mdBody;
+        if (Buffer.byteLength(mdBody, "utf8") > RECORD_BYTES)
+          mdBody = clipBytes(mdBody, RECORD_BYTES - 64);
+      }
       const existing = this.files.read(mdPath, RECORD_BYTES);
       if (existing) this.files.replace(mdPath, existing, mdBody, RECORD_BYTES);
       else this.files.create(mdPath, mdBody, RECORD_BYTES);
@@ -950,13 +985,20 @@ export class WorkflowStore {
     plan: WorkflowPlan,
     changed: string[],
     merged = false,
+    changedTotal?: number,
   ): string {
     const delivery = merged
       ? "after the delivery landed on its target branch"
       : plan.delivery === "local-merge"
         ? "in private service storage (never committed into the user repository)"
         : "in private service storage for working-copy delivery";
-    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification ? readableCheckAcceptance(live.run.verification) : "Final acceptance not yet recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nThe baseline binds frozen test and fixture bytes and runner inputs to the agreement.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${stepDisplayState(s)}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None recorded.\n"}`;
+    const changedSection =
+      changedTotal !== undefined && changedTotal > changed.length
+        ? `Showing ${changed.length} of ${changedTotal} changed files (truncated to fit private report budget).\n\n${changed.length ? markdownLiteral(changed.join("\n")) : "None listed.\n"}`
+        : changed.length
+          ? markdownLiteral(changed.join("\n"))
+          : "None recorded.\n";
+    return `# Workflow delivery report\n\nWritten ${delivery}.\nThis file is stored privately in Cadence service state; the owner retains the final run status, check outcomes and any merge commit.\n\n${(live.run.verification ? readableCheckAcceptance(live.run.verification) : "Final acceptance not yet recorded") + "."}\n\n## Role model changes\n\n${live.run.modelChanges?.length ? markdownLiteral(JSON.stringify(live.run.modelChanges, null, 2)) : "None."}\n\n## Reading the process record\n\nIn report.json, stepIndex locates every step page and the current tail.\nJoin each step by ID to its private process metadata and native result.\nFor red-green runs, the baseline binds frozen test and fixture bytes and runner inputs to the agreement; verify-green runs validate the final candidate tests and repository gates directly.\nEach acceptance record identifies the observed outcome and source.\nThe final verification references the exact steps.\nCount distinct step IDs, not evidence references.\nA spawn time records a launch; not-run is not a pass.\nMissing historical facts are unknown.\nNative result duration is separate from acceptedAt to settledAt in the run timing.\n\n## Steps recorded\n\n${live.run.stepsBefore ? `${live.run.stepsBefore} earlier steps are in the private step pages.\n\n` : ""}${live.run.steps.map((s) => `- ${s.kind} ${s.id}: ${stepDisplayState(s)}${s.model ? ` · ${modelLabel(s.model)}` : ""}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}`).join("\n") || "None recorded."}\n\n## Changed files\n\n${changedSection}`;
   }
 
   /** Removes untracked or ignored files created inside a private candidate

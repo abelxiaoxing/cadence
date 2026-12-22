@@ -5,7 +5,7 @@
 ### Ordinary workbench WS push stays decoupled from attachment grants
 
 On ordinary attachments (`scope === null`), `WS_PATH` carries `watch`, `pong`, `workbench-dirty`, and bounded `conversation-live` tail-step snapshots.
-`closeViewer` detaches the attachment only for task-scoped viewers or revoked auth; workbench-only drops clear `attachment.socket` only if identical and leave HTTP `transportStatus`, `actionsReady`, and Plan grants intact.
+`closeViewer` detaches the attachment only for task-scoped viewers or revoked auth; workbench-only drops clear `attachment.socket` only if identical and leave HTTP `transportStatus` and `actionsReady` intact.
 `WorkspaceObserver` exposes `streamConnected` and `sessionWatchActive` purely to back off polling to 30s (or 4s for history when `fs.watch` is inactive) and trigger quiet `nudge` refreshes on dirty topics.
 
 Anchors: `src/service/http.ts#ServiceHttpServer`, `src/service/workbench-stream.ts#WorkbenchStreamHub`, `web/src/client/observer.ts#WorkspaceObserver`, `test/workbench-stream.test.ts`
@@ -51,12 +51,11 @@ Anchors: `web/src/components/workspace/chat/ChatTranscript.tsx#ChatTranscript`, 
 
 Anchors: `web/src/layout/SectionBoundary.tsx#SectionBoundary`, `web/src/app/use-file-preview.ts#useFilePreview`, `test/web/section-boundary.test.tsx`, `test/web/memo-stability.test.tsx`
 
-### Synchronous Send admission, ordered retire and pure plan fences
+### Synchronous Send admission and ordered retire
 
 `useChatSend` separates synchronous `beginSend` admission (clearing `waitingSend` synchronously on resume and excluding design submits from `canPrepareOnly`) from `runSendPipeline`; branch switches retire synchronously in strict order (`sendState.retire()` before `wf.retire()` and `presence.retire()`).
-`plan-grant-fence` derives deadline drift purely during render and latches on `useLayoutEffect`, checking both render-derived and committed drift across `invalidated()` and async `authorized()`.
 
-Anchors: `web/src/components/workspace/chat/use-chat-send.ts#beginSend`, `web/src/components/workspace/chat/send-pipeline.ts#runSendPipeline`, `web/src/components/workspace/chat/plan-grant-fence.ts#nextDeadlineFence`, `test/web/send-pipeline-and-fence.test.tsx`
+Anchors: `web/src/components/workspace/chat/use-chat-send.ts#beginSend`, `web/src/components/workspace/chat/send-pipeline.ts#runSendPipeline`, `test/web/send-pipeline-and-fence.test.tsx`
 
 ### Gateway dirty WS and workflow transcript coalescing
 

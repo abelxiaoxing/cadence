@@ -2363,3 +2363,62 @@ it("list() reads secrets once and caches settled WebUI summary status across pol
   expect(third.entries.find((e) => e.id === target.id)?.status).toBe("failed");
   expect(openSpy).toHaveBeenCalledTimes(1);
 });
+
+it("branchContains accurately distinguishes ancestors on the same branch from sibling branches in a Pi session tree", () => {
+  const f = fixture();
+  const id = randomUUID();
+  const directory = sessionDirectory(f.cwd, f.agentDir);
+  mkdirSync(directory, { recursive: true });
+  const at = new Date(1_800_000_000_000).toISOString();
+  const root = "00000001";
+  const branchA1 = "0000000a";
+  const branchA2 = "0000000b";
+  const branchB1 = "0000000c";
+  const lines = [
+    { type: "session", version: 3, id, timestamp: at, cwd: f.cwd },
+    {
+      type: "message",
+      id: root,
+      parentId: null,
+      timestamp: at,
+      message: { role: "user", content: [{ type: "text", text: "base" }] },
+    },
+    {
+      type: "message",
+      id: branchA1,
+      parentId: root,
+      timestamp: at,
+      message: { role: "user", content: [{ type: "text", text: "branch A" }] },
+    },
+    {
+      type: "message",
+      id: branchA2,
+      parentId: branchA1,
+      timestamp: at,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "design A" }],
+        stopReason: "stop",
+      },
+    },
+    {
+      type: "message",
+      id: branchB1,
+      parentId: root,
+      timestamp: at,
+      message: { role: "user", content: [{ type: "text", text: "branch B" }] },
+    },
+  ];
+  writeFileSync(
+    join(directory, `2026-11-02T00-00-00-000Z_${id}.jsonl`),
+    lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+  );
+
+  expect(f.records.branchContains(id, branchA2, branchA1)).toBe(true);
+  expect(f.records.branchContains(id, branchA2, root)).toBe(true);
+  expect(f.records.branchContains(id, branchA1, branchA1)).toBe(true);
+  expect(f.records.branchContains(id, branchB1, root)).toBe(true);
+  expect(f.records.branchContains(id, branchB1, branchA1)).toBe(false);
+  expect(f.records.branchContains(id, root, branchA1)).toBe(false);
+  expect(f.records.branchContains(id, null, branchA1)).toBe(false);
+});

@@ -104,7 +104,7 @@ export interface ConversationActivity {
   /** Observed model for this conversation, used only as a brief visual placeholder across same-owner switches. */
   model?: ModelSelector;
   /** User decision currently waiting in this conversation (for tab title / optional notifications). */
-  attention?: "plan" | "design";
+  attention?: "design";
 }
 
 /** Captured by the rendered control, never looked up on the next viewer. */
@@ -200,8 +200,6 @@ export interface ChatWorkspaceProps {
   readSelected?(): boolean;
   onDiagnostics?(diagnostics: ChatDiagnostics): void;
   prepareForSend?: PrepareChat;
-  /** Explicit plan validation may prepare an owner; never called by observation. */
-  prepareForPlan?: PrepareChat;
   legacyWorkspaceId?: string;
   directoryNamespaces?: string[];
   available?: boolean;

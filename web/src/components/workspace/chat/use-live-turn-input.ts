@@ -18,12 +18,11 @@ import {
 } from "../../../client/conversation-inputs";
 import { uploadMessage } from "../../../client/conversation-send";
 import type { useConversation } from "../../../client/use-conversation";
-import { cadenceApproval } from "../../../client/workflow-entry";
 import { pushPromptHistory } from "../../../composer/prompt-history";
 import { describeError, useT } from "../../../i18n/locale";
 import type { SendEvent } from "./send-lifecycle";
 import type { ReplyClock, ViewerTicket } from "./types";
-import type { DraftEntry, DraftOrigins } from "./use-chat-draft";
+import type { DraftEntry } from "./use-chat-draft";
 
 function liveInputOutcome(
   reply: Awaited<ReturnType<ServiceClient["workbenchCommand"]>>,
@@ -57,9 +56,6 @@ export function useLiveTurnInput({
   imageFiles,
   anchor,
   attaching,
-  belongsToDiscussion,
-  refusePhrase,
-  discussionSource,
   appendDiscussion,
   textarea,
   conversation,
@@ -91,15 +87,10 @@ export function useLiveTurnInput({
   apply(event: SendEvent): boolean;
   draft: string;
   setDraft(update: string | ((text: string) => string)): void;
-  setEntry(
-    edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry,
-  ): void;
+  setEntry(edit: (prior: DraftEntry) => DraftEntry): void;
   imageFiles: readonly File[];
   anchor: SendAnchor | null;
   attaching: boolean;
-  belongsToDiscussion(): boolean;
-  refusePhrase(exitingOrdinary?: boolean): void;
-  discussionSource?: symbol;
   appendDiscussion(text: string): void;
   textarea: RefObject<HTMLTextAreaElement | null>;
   conversation: ReturnType<typeof useConversation>;
@@ -170,10 +161,6 @@ export function useLiveTurnInput({
       !draft.trim()
     )
       return;
-    if (cadenceApproval(draft) && !belongsToDiscussion()) {
-      refusePhrase();
-      return;
-    }
     const text = draft;
     if (tooLong(text)) return;
     const generation = sendGeneration.current;
@@ -249,14 +236,9 @@ export function useLiveTurnInput({
       if (!alive.current || sendGeneration.current !== generation) return;
       if (outcome.kind === "accepted") {
         sentInputs.current.delete(waiting.commandId);
-        // The source belongs to the live reply we withdrew from, not the one
-        // on screen when its receipt arrives. Never overwrite a newer draft.
+        // Never overwrite a newer draft when recalling a withdrawn input.
         if (recall && whole !== undefined && !renderedBranch.aborted)
-          setEntry((prior) =>
-            prior.text === ""
-              ? { text: whole, source: discussionSource }
-              : prior,
-          );
+          setEntry((prior) => (prior.text === "" ? { text: whole } : prior));
       } else if (outcome.kind === "refused")
         refuse(
           outcome.code === "conflict"

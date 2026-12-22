@@ -220,7 +220,7 @@ export async function acceptingFixture(
     res.once("close", () => {
       active--;
     });
-    if (options.responses && toolNames.includes("cadence_plan")) {
+    if (options.responses && toolNames.includes("cadence_deliver")) {
       const reply = options.responses.coordinator(input);
       if (typeof reply === "string") finish(res, reply);
       else callTool(res, `call_${contacts}`, reply.name, reply.args);
@@ -258,14 +258,17 @@ export async function acceptingFixture(
       if (last?.role === "tool") {
         finish(
           res,
-          messageText(last.content).includes("proposalId")
-            ? "The complete plan is ready for your approval."
+          messageText(last.content).includes("runId")
+            ? "Implementation has started."
             : "Investigation complete. Should we write both files?",
         );
-      } else if (JSON.stringify(last?.content).includes("plan now")) {
+      } else if (
+        JSON.stringify(last?.content).includes("plan now") ||
+        JSON.stringify(last?.content).includes("deliver now")
+      ) {
         const proposal = workflowPlan();
         if (user.includes("working-copy")) proposal.delivery = "working-copy";
-        callTool(res, "coordinator-plan", "cadence_plan", proposal);
+        callTool(res, "coordinator-deliver", "cadence_deliver", proposal);
       } else if (JSON.stringify(last?.content).includes("status")) {
         callTool(res, "coordinator-status", "cadence_status", {});
       } else if (user.trim() === "/cadence")

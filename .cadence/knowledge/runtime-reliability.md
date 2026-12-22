@@ -5,8 +5,8 @@
 ### 工具入站与最终协议分离
 
 双端提问、调查、知识和状态工具优先使用 Pi 的严格采样，不依赖供应商支持。
-`cadence_plan` 保留普通 Schema；`preparePlanArguments` 在 Pi 转换前保护命令、超时、权限、路径集合、验收类型与回答引用。
-普通计划的空结果列表仅在模型入口视为省略；已提交选择时每项结果都须引用相应问题并覆盖全部答案，不能由模型提供 `choices`。
+`cadence_deliver` 保留普通 Schema；`preparePlanArguments` 在 Pi 转换前保护命令、超时、权限、路径集合、验收类型与回答引用。
+普通交付的空结果列表仅在模型入口视为省略；已提交选择时每项结果都须引用相应问题并覆盖全部答案，不能由模型提供 `choices`。
 双端保留各自的 `cadence_status` 能力，只规范化无歧义占位符。
 
 Anchors: `src/coordinator-tools.ts#preparePlanArguments`, `src/service/contracts/workflow.ts#workflowPlanInput`, `test/coordinator-tools.test.mjs`
@@ -37,7 +37,7 @@ Anchors: `src/service/workflow-report.ts`, `src/service/workflows/transcript.ts#
 
 ### 将进程数量和逐文件证据解耦
 
-仅在项目显式选择且审批绑定后批量运行，每个行为文件仍须独立先红后绿，不能靠整体退出码、历史报告或模型声明放行。
+仅在项目显式选择并由执行契约绑定后批量运行；`red-green` 模式下每个行为文件仍须独立先红后绿，`verify-green` 模式下验证全部声明测试文件与仓库门禁，不能靠历史报告或模型声明放行。
 缺失、冲突、未知或不完整证据不得核销，禁止隐式退回单文件模式。
 先用原入口验收协议和适配器；实际 Owner 支持后才能独立切换本仓库配置并比较同一候选的耗时。
 

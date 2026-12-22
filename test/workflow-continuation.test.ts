@@ -53,6 +53,8 @@ import {
   applySeedStage,
   observeContinuationSeed,
 } from "../src/service/workflow-seed.ts";
+import { restoreContinuation } from "../src/service/workflows/continuation.ts";
+import type { Live } from "../src/service/workflows/types.ts";
 import { Workflows } from "../src/service/workflows.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
@@ -152,7 +154,12 @@ it("validates continueFrom contract constraints and projects continuable runs to
   expect(context.match(/"continuable":true/gu)).toHaveLength(1);
 });
 
-it("observes, verifies, seeds and witnesses retained worktree deltas while rejecting unsafe or mutated sources", async () => {
+it("observes, verifies, seeds and witnesses retained worktree deltas while rejecting unsafe or mutated sources", () =>
+  exerciseContinuation(false));
+it("restores test obligations without freezing bytes after verify-green feedback", () =>
+  exerciseContinuation(true));
+
+async function exerciseContinuation(verifyGreen: boolean) {
   const f = deliveryFixture();
   f.git("config", "user.name", "Fixture");
   f.git("config", "user.email", "fixture@example.invalid");
@@ -200,19 +207,23 @@ it("observes, verifies, seeds and witnesses retained worktree deltas while rejec
     choice: { snapshot: () => ({ version }) },
     secrets: () => [],
   } as unknown as ConstructorParameters<typeof Workflows>[0]);
+  vi.spyOn(workflows, "execute").mockResolvedValue(undefined as never);
   try {
     const makeProposal = (input: ReturnType<typeof workflowProposalInput>) => {
-      const result = workflows.command(randomUUID(), epoch, {
-        action: "propose",
+      const id = randomUUID();
+      const result = workflows.command(id, epoch, {
+        action: "deliver",
         plan: input,
         model: version,
       });
-      if (result.kind !== "workflow" || result.response.type !== "proposal")
-        throw Error("missing proposal");
-      return result.response.proposal;
+      if (result.kind !== "workflow" || result.response.type !== "run")
+        throw Error("missing run");
+      workflows.store.active.delete(id);
+      return workflows.proposal(id);
     };
     const original = makeProposal({
       ...plan(),
+      ...(verifyGreen ? { verificationMode: "verify-green" } : {}),
       checks: [{ name: "test", command: "npm test" }],
     });
     const store = workflows.store;
@@ -278,8 +289,8 @@ it("observes, verifies, seeds and witnesses retained worktree deltas while rejec
       original.digest,
       runner,
       [test],
-      freezeInputs(sourceWorktree, [test]),
-      "red",
+      verifyGreen ? {} : freezeInputs(sourceWorktree, [test]),
+      verifyGreen ? "" : "red",
     );
     store.write(store.path(f.run, "acceptance-baseline.json"), fixed);
     const request = { continueFrom: f.run };
@@ -290,11 +301,34 @@ it("observes, verifies, seeds and witnesses retained worktree deltas while rejec
     const seed = observe();
     expect(seed.projection).toEqual(proposal.continuation);
     expect(seed.projection.base).toBe(f.base);
-    expect(seed.projection.frozen).toEqual([test]);
+    expect(seed.projection.frozen).toEqual(verifyGreen ? [] : [test]);
     expect(seed.projection.files).toEqual(["a.txt", "product.txt", test]);
     expect(readableProposal(proposal)).toContain(f.run);
     const target = join(f.home, "fresh-target");
     f.git("worktree", "add", "--detach", target, f.base);
+    if (verifyGreen) {
+      const live = {
+        seed,
+        delivery: {
+          view: { worktreeRoot: target },
+          assertTip: async () => f.head(target),
+          assertWorkspace() {},
+        },
+        execution: sourceRun.execution,
+        abort: new AbortController(),
+        run: { id: proposal.id },
+        routing: {},
+        delivered: new Set(),
+      } as unknown as Live;
+      vi.spyOn(workflows.runner, "checkpoint").mockReturnValue({} as never);
+      await restoreContinuation(store, workflows.runner, live, proposal);
+      expect(live.routing.acceptance?.tests).toEqual([test]);
+      expect(live.routing.acceptance?.frozenFiles).toEqual({});
+      expect(readFileSync(join(target, test), "utf8")).toBe(
+        "process.exit(1)\n",
+      );
+      return;
+    }
     applySeedStage(target, seed, "tests");
     expect(existsSync(join(target, test))).toBe(true);
     expect(existsSync(join(target, "product.txt"))).toBe(false);
@@ -341,13 +375,7 @@ it("observes, verifies, seeds and witnesses retained worktree deltas while rejec
     );
     writeFileSync(script, "process.exit(1)\n");
     writeFileSync(join(sourceWorktree, "product.txt"), "tamper");
-    expect(() =>
-      workflows.command(randomUUID(), epoch, {
-        action: "prepare",
-        proposalId: proposal.id,
-        digest: proposal.digest,
-      }),
-    ).toThrow("stale");
+    expect(observe().projection.digest).not.toBe(proposal.continuation?.digest);
     writeFileSync(join(f.root, "other"), "unrelated");
     f.git("add", "other");
     f.git("commit", "-qm", "moved target");
@@ -363,7 +391,7 @@ it("observes, verifies, seeds and witnesses retained worktree deltas while rejec
   } finally {
     lease.release();
   }
-});
+}
 
 it("keeps exact replacements bounded, unambiguous and independent of new text", () => {
   const path = "tests/test.cjs";
@@ -438,18 +466,18 @@ it("keeps exact replacements bounded, unambiguous and independent of new text", 
     catalogId: randomUUID(),
   };
   const decoded = validateToolArguments(
-    { name: "cadence_plan", parameters: PLAN_PARAMETERS, description: "" },
+    { name: "cadence_deliver", parameters: PLAN_PARAMETERS, description: "" },
     {
       type: "toolCall",
       id: "continue",
-      name: "cadence_plan",
+      name: "cadence_deliver",
       arguments: { ...request, delivery: "local-merge" },
     },
   );
   expect(workflowProposalInput(decoded)).toEqual(request);
   expect(
-    decodeWorkflowRequest({ action: "propose", plan: request, model }),
-  ).toEqual({ action: "propose", plan: request, model });
+    decodeWorkflowRequest({ action: "deliver", plan: request, model }),
+  ).toEqual({ action: "deliver", plan: request, model });
   expect(() => workflowProposalInput(request, { answers: new Map() })).toThrow(
     "submitted",
   );
@@ -471,11 +499,15 @@ it("normalizes nullable compact plan fields before Pi validation without relaxin
   const throughPi = (input: unknown) =>
     workflowProposalInput(
       validateToolArguments(
-        { name: "cadence_plan", parameters: PLAN_PARAMETERS, description: "" },
+        {
+          name: "cadence_deliver",
+          parameters: PLAN_PARAMETERS,
+          description: "",
+        },
         {
           type: "toolCall",
           id: "compact",
-          name: "cadence_plan",
+          name: "cadence_deliver",
           arguments: JSON.parse(JSON.stringify(preparePlanArguments(input))),
         },
       ),
@@ -490,7 +522,7 @@ it("normalizes nullable compact plan fields before Pi validation without relaxin
     "local-merge",
   );
   const request = {
-    action: "propose",
+    action: "deliver",
     model: {
       epoch: randomUUID(),
       accessGeneration: 1,

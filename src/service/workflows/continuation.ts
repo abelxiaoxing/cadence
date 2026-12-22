@@ -1,7 +1,13 @@
 /** Owner-only preparation in the normal integration worktree, before the
  * Engineer starts. A failing preparation never opens an editing session. */
 import { ContractError, canonicalJson } from "../contracts/core.ts";
-import type { WorkflowProposal } from "../contracts/workflow.ts";
+import {
+  deliveryOutcomes,
+  effectiveVerificationMode,
+  scopeEncodedBytes,
+  WORKFLOW_LIMITS,
+  type WorkflowProposal,
+} from "../contracts/workflow.ts";
 import { recordBaseline, runnerInputs } from "../workflow-acceptance.ts";
 import {
   assertWorkflowScope,
@@ -85,35 +91,45 @@ export async function restoreContinuation(
   assertSeedCurrent(store, live, p);
   delivery.assertWorkspace(cwd);
   store.assertRunning(live);
-  applySeedStage(cwd, seed, "tests");
-  const actual = await assertWorkflowScope(cwd, frozen, links());
-  if (canonicalJson(actual.sort()) !== canonicalJson(frozen))
-    throw new WorkflowRefusal(
-      "stale",
-      "continueFrom: expected exactly the amended test and fixture delta",
-    );
-  const tests = seed.baseline.tests;
-  const hashes = tests.length
-    ? await freezeDraft(cwd, tests, actual, true, protectedPaths)
-    : {};
-  for (const f of seed.files)
-    if (frozen.includes(f.path) && hashes[f.path] !== (f.amended ?? f.sha256))
-      throw new ContractError("stale");
-  const draft = recordBaseline(p.digest, inputs, tests, hashes, "");
-  assertBaseline(store, live, cwd, p, live, draft);
-  const fixed = tests.length
-    ? await observeRed(store, runner, live, cwd, p, "engineer", draft)
-    : draft;
-  await bindings();
-  await assertWorkflowScope(cwd, frozen, links());
-  assertBaseline(store, live, cwd, p, live, fixed);
-  store.write(store.path(live.run.id, "acceptance-baseline.json"), fixed);
-  if (tests.length)
-    runner.checkpoint(
-      live,
-      "engineer-baseline",
-      `Re-frozen after red: ${tests.join(", ")}`,
-    );
+  const redGreen =
+    effectiveVerificationMode(seed.original) === "red-green" &&
+    deliveryOutcomes(seed.original).some((o) => o.kind === "behavior");
+  let fixed: ReturnType<typeof recordBaseline>;
+  if (redGreen) {
+    applySeedStage(cwd, seed, "tests");
+    const actual = await assertWorkflowScope(cwd, frozen, links());
+    if (canonicalJson(actual.sort()) !== canonicalJson(frozen))
+      throw new WorkflowRefusal(
+        "stale",
+        "continueFrom: expected exactly the amended test and fixture delta",
+      );
+    const tests = seed.baseline.tests;
+    const hashes = tests.length
+      ? await freezeDraft(cwd, tests, actual, true, protectedPaths)
+      : {};
+    for (const f of seed.files)
+      if (frozen.includes(f.path) && hashes[f.path] !== (f.amended ?? f.sha256))
+        throw new ContractError("stale");
+    const draft = recordBaseline(p.digest, inputs, tests, hashes, "");
+    assertBaseline(store, live, cwd, p, live, draft);
+    fixed = tests.length
+      ? await observeRed(store, runner, live, cwd, p, "engineer", draft)
+      : draft;
+    await bindings();
+    await assertWorkflowScope(cwd, frozen, links());
+    assertBaseline(store, live, cwd, p, live, fixed);
+    store.write(store.path(live.run.id, "acceptance-baseline.json"), fixed);
+    if (tests.length)
+      runner.checkpoint(
+        live,
+        "engineer-baseline",
+        `Re-frozen after red: ${tests.join(", ")}`,
+      );
+  } else {
+    fixed = recordBaseline(p.digest, inputs, seed.baseline.tests, {}, "");
+    assertBaseline(store, live, cwd, p, live, fixed);
+    store.write(store.path(live.run.id, "acceptance-baseline.json"), fixed);
+  }
   assertSeedCurrent(store, live, p);
   delivery.assertWorkspace(cwd);
   store.assertRunning(live);
@@ -130,6 +146,15 @@ export async function restoreContinuation(
     approved: p.digest,
     restoredBaseline: fixed.digest,
   });
+  const restoredScopeBytes = scopeEncodedBytes(files);
+  if (
+    files.length > WORKFLOW_LIMITS.scope ||
+    restoredScopeBytes > WORKFLOW_LIMITS.scopeBytes
+  )
+    throw new WorkflowRefusal(
+      "invalid",
+      `Restored continuation scope (${files.length} files, ${restoredScopeBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes).`,
+    );
   live.routing.acceptance = fixed;
   live.run.scope = files.slice();
   store.recordDelivered(live, files);

@@ -38,7 +38,9 @@ export function implementationReport(
 }
 
 /** Use the same projection for Pi tool results, owner checkpoints and retained
- * submissions. A completion cannot select or replace the owner's frozen tests. */
+ * submissions. In red-green mode the owner ignores completion tests and keeps
+ * frozen baseline authority; in verify-green mode completion tests name the
+ * changed executable test files for owner verification. */
 export function decodeAssignmentReport(
   raw: unknown,
   secrets: readonly string[] = [],
@@ -87,7 +89,15 @@ export function decodeAssignmentReport(
       );
     }
   }
-  if (status !== "baseline") return { status, summary } as const;
+  if (status === "blocked") return { status, summary } as const;
+  if (status === "completed") {
+    if (!tests.length) return { status, summary } as const;
+    if (new Set(tests).size !== tests.length)
+      throw new Error("tests: list each changed test file once");
+    if (tests.some((path) => sanitizeText(path, secrets) !== path))
+      throw new Error("tests: cannot include protected text");
+    return { status, summary, tests } as const;
+  }
   if (!tests.length || new Set(tests).size !== tests.length)
     throw new Error("tests: list each changed test file once for baseline");
   if (tests.some((path) => sanitizeText(path, secrets) !== path))

@@ -1676,3 +1676,144 @@ it("recordGitStep attempt() and move() accept real runProcess nonzero exit (outc
       "error: Your local changes to the following files would be overwritten by merge",
   });
 });
+
+it.each(["Bearer", "Basic"] as const)(
+  "sanitizes Authorization: %s prose in Git commit messages for seal, sources twin and grouped takeAlong",
+  async (scheme) => {
+    const marker = "fakemarker7092";
+    const rawGoal = `Document Authorization: ${scheme} ${marker} for a fixture`;
+    const f = fixture("pass");
+    f.live.proposal!.plan.goal = rawGoal;
+    f.live.run.goal = rawGoal;
+    const messages: string[] = [];
+    const merge = f.engine.merge as unknown as {
+      sealDelivery(
+        live: Live,
+        cwd: string,
+        p: WorkflowProposal,
+        base: string,
+        scope: string[],
+        message: string,
+      ): Promise<string>;
+    };
+    const origSeal = merge.sealDelivery.bind(f.engine.merge);
+    vi.spyOn(merge, "sealDelivery").mockImplementation(
+      async (live, cwd, p, base, scope, message) => {
+        messages.push(message);
+        return origSeal(live, cwd, p, base, scope, message);
+      },
+    );
+    await f.execute();
+    expect(messages.length).toBeGreaterThan(0);
+    for (const msg of messages) {
+      expect(msg).toContain(`Authorization: ${scheme} [redacted]`);
+      expect(msg.toLowerCase()).not.toContain(marker);
+    }
+
+    // Verify merge.twin (sources) commit-tree message is also sanitized.
+    const twinArgs: string[][] = [];
+    const twinPlan: WorkflowProposal = {
+      ...f.live.proposal!,
+      plan: {
+        ...f.live.proposal!.plan,
+        goal: rawGoal,
+        build: [{ name: "b", command: "true", outputs: ["dist/out.js"] }],
+      },
+    };
+    const origCommitted = seam.changed;
+    seam.changed = ["dist/out.js"];
+    try {
+      await f.engine.merge.twin(
+        f.live,
+        f.d.worktreeRoot,
+        twinPlan,
+        "1".repeat(40),
+        f.base,
+        async (args) => {
+          twinArgs.push(args);
+          return {
+            outcome: "completed",
+            closed: true,
+            exitCode: 0,
+            signal: null,
+            durationMs: 1,
+            text: "",
+            output: "2".repeat(40),
+            truncated: false,
+          };
+        },
+      );
+    } finally {
+      seam.changed = origCommitted;
+    }
+    const commitTreeCall = twinArgs.find((a) => a[0] === "commit-tree");
+    expect(commitTreeCall).toBeDefined();
+    expect(commitTreeCall!.join(" ")).toContain(
+      `Authorization: ${scheme} [redacted]`,
+    );
+    expect(commitTreeCall!.join(" ").toLowerCase()).not.toContain(marker);
+
+    // Verify lander.takeAlong grouped commit message is also sanitized.
+    const leader = fixture("pass");
+    const f2 = fixture("pass", { queue: leader.engine.merge.queue });
+    f2.live.proposal!.plan.goal = rawGoal;
+    f2.live.run.goal = rawGoal;
+    f2.live.run.scope = ["a.txt"];
+    await leader.engine.runner.gitStep(
+      leader.live,
+      leader.root,
+      "worktree-integration",
+      (run) => leader.live.delivery!.create(run),
+    );
+    await f2.engine.runner.gitStep(
+      f2.live,
+      f2.root,
+      "worktree-integration",
+      (run) => f2.live.delivery!.create(run),
+    );
+    f2.d.candidate = "3".repeat(40);
+    f2.d.acceptance = {
+      candidate: "3".repeat(40),
+      tree: "4".repeat(40),
+      planDigest: f2.live.proposal!.digest,
+      contextDigest: "a".repeat(64),
+      checks: ["c1"],
+      review: "r1",
+    };
+    const groupedArgs: string[][] = [];
+    const origGitStep = leader.engine.runner.gitStep.bind(leader.engine.runner);
+    vi.spyOn(leader.engine.runner, "gitStep").mockImplementation(
+      async (live, cwd, id, fn) =>
+        origGitStep(live, cwd, id, async (git, attempt) =>
+          fn(async (args, opts) => {
+            groupedArgs.push(args);
+            return git(args, opts);
+          }, attempt),
+        ),
+    );
+    seam.trees.get(leader.d.worktreeRoot)!.dirty.add("a.txt");
+    await (
+      leader.engine.lander as unknown as {
+        takeAlong(
+          live: Live,
+          cwd: string,
+          p: WorkflowProposal,
+          offer: { live: Live; proposal: WorkflowProposal },
+          tip: string,
+        ): Promise<string | null>;
+      }
+    ).takeAlong(
+      leader.live,
+      leader.d.worktreeRoot,
+      leader.live.proposal!,
+      { live: f2.live, proposal: f2.live.proposal! },
+      leader.base,
+    );
+    const groupedCommit = groupedArgs.find((a) => a[0] === "commit");
+    expect(groupedCommit).toBeDefined();
+    expect(groupedCommit!.join(" ")).toContain(
+      `Authorization: ${scheme} [redacted]`,
+    );
+    expect(groupedCommit!.join(" ").toLowerCase()).not.toContain(marker);
+  },
+);

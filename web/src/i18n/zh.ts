@@ -15,53 +15,8 @@ export const zh = {
   "Confirm change": "确认更换",
   "Save workflow default": "保存角色默认值",
   "Message received": "消息已接收",
-  "Show the latest path before acting on the current plan.":
-    "请先回到最新路线，再验证或批准当前计划。",
-  "View current plan": "查看当前方案",
-  "Use Start implementation on the plan card. Your draft was not sent.":
-    "请在待确认方案卡片上点击「开始实施」。草稿未发送。",
-  "Hide current plan": "收起当前方案",
   "Wait for the current reply before changing mode.":
     "请等当前回复结束后再切换模式。",
-  "This plan is read-only; implementation needs a new proposal.":
-    "此计划只读；要实施需要新的计划。",
-  "What approval allows": "批准范围",
-  "Edit the working copy directly; keep edits on failure. No commit or merge.":
-    "直接编辑工作副本；失败时保留改动。不提交或合并。",
-  "This plan requests local branch delivery but has no bound target.":
-    "此计划要求本地分支交付，但尚未绑定目标。",
-  "The service can request repairs, but cannot relax acceptance or waive a declared check.":
-    "服务可要求修复，但不能放宽验收条件或豁免任何已声明的检查。",
-  "Before editing:": "修改前检查：",
-  "Fixed runner inputs:": "固定验证输入：",
-  "Test argv:": "逐文件测试参数：",
-  "Batch test argv:": "批量测试参数：",
-  "This saved agreement is read-only; its declared paths and commands are fixed.":
-    "此已保存的协议只读，列出的路径和命令固定不变。",
-  "Dependency installation is authorized under this agreement.":
-    "可在本协议授权范围内安装依赖。",
-  "Dependency installs are limited to the listed setup commands.":
-    "仅限通过列出的准备命令安装依赖。",
-  "{path} (candidate only, from {source} in your checkout)":
-    "{path}（仅候选工作树，链接到原检出的 {source}）",
-  "{path} (candidate and child worktrees, from {source} in your checkout)":
-    "{path}（候选工作树和子工作树，链接到原检出的 {source}）",
-  "Setup once in the isolated candidate: {names}.":
-    "仅在隔离的候选工作树中运行一次准备命令：{names}。",
-  "Setup in the isolated candidate and each child worktree: {names}.":
-    "在隔离的候选工作树和每个子工作树中运行准备命令：{names}。",
-  "The listed setup runs in your working copy.":
-    "列出的准备命令在你的工作副本中运行。",
-  "No dependency installation.": "不安装依赖。",
-  "No push, publication or deployment.": "不推送、发布或部署。",
-  "Plan validation is currently unavailable.": "当前无法验证计划。",
-  "Restore execution before approval.": "请先恢复执行服务，再批准计划。",
-  "Validation required before approval.": "批准前需先验证计划。",
-  "Proposed changes": "此次变化",
-  "Decisions and non-goals": "已确认决定与保留项",
-  "Assumptions confirmed by approval": "批准即确认的假设",
-  "Selected results and conditions": "所选结果与执行条件",
-  "Technical details": "技术详情",
   "Design choices": "设计选项",
   "Collapse design choices": "收起设计选项",
   "Expand design choices": "展开设计选项",
@@ -75,50 +30,18 @@ export const zh = {
   "Continue later": "稍后继续",
   "Resume choices": "继续作答",
   "Saving answer…": "正在保存回答…",
-  "Requesting your plan…": "正在请求方案…",
-  "Waiting for your plan…": "正在等待方案…",
-  "The plan request failed.": "方案请求失败。",
-  "The plan request was stopped.": "方案请求已停止。",
-  "This reply did not produce a plan.": "本轮回复没有生成方案。",
-  "The plan request outcome is unknown. Nothing is being retried.":
-    "无法确认方案请求的结果，不会自动重试。",
-  "Previous design agreement. Read-only in this context.":
-    "之前的设计协议，在当前上下文中仅供查阅。",
-  "No verified plan for these choices on this path.":
-    "当前路线没有可核实为本批选择结果的方案。",
-  "The Engineer may edit repository files for this agreement, including relevant documentation and project knowledge.":
-    "工程师可在协议范围内修改仓库文件，包括相关文档和项目知识。",
-  "Back to plan status": "返回方案",
-  "Plan request not sent. Choose an answer to try again.":
-    "方案请求未发送。请重新选择答案以重试。",
   "Discard typed answer": "放弃未采用的回答",
   "Review choices": "查看或修改选择",
   "{answered} of {total} questions answered":
     "已回答 {answered} / {total} 个问题",
-  "The last answer requests a plan, not implementation.":
-    "答完后将根据你的选择获取方案，不会开始实施。",
-  "Plan identity": "计划标识",
-  "The source stays unchanged. Original terms and checks apply. Starting commit: {base}.":
-    "不改动原现场，保留原协议及检查。起始提交：{base}。",
   "Restore frozen inputs unchanged.": "原样恢复冻结输入。",
-  "Must fail again before restoring implementation. Frozen tests and fixtures: {files}.":
-    "恢复实现前必须重新见证红例。冻结测试和夹具：{files}。",
-  "Review the exact test changes before approving. A failing test alone does not prove equivalent coverage.":
-    "批准前请核对以下测试修订。出现红例本身不能证明验收标准未被放宽。",
-  "Reported defect: {reason}": "报告的缺陷：{reason}",
-  "Reported evidence: {evidence}": "报告的证据：{evidence}",
-  "Why coverage is preserved: {reason}": "保留验收标准的说明：{reason}",
   "Preserved files: {files}, including {frozen} frozen inputs.":
     "保留了 {files} 个文件，其中 {frozen} 个为冻结输入。",
   "Prepare a continuation plan for run {id}. Keep all acceptance conditions and show any proposed test fixes. Do not start work.":
     "请为运行 {id} 准备接力方案。保留全部验收条件，展示拟议的测试修订。不要开始执行。",
   "Draft a continuation request": "起草接力请求",
-  "Ask Cadence to check whether the preserved work can be continued under a new approval.":
-    "可请 Cadence 核对保留现场，准备需重新批准的接力方案。",
-  "Deletions: {files}.": "将删除：{files}。",
-  "Retained continuation": "保留现场接力",
-  "Continues from retained worktree of run {id} ({count} preserved files): {files}.":
-    "从运行 {id} 保留的工作树继续（共 {count} 个保留文件）：{files}。",
+  "Ask Cadence to check whether the preserved work can be continued in a new delivery.":
+    "可请 Cadence 核对保留现场，并在新的交付中继续。",
   Recommended: "推荐",
   Acceptance: "验收",
   "Other idea": "其他想法",
@@ -151,23 +74,6 @@ export const zh = {
     "连接已变化，模型选择和草稿都在，请重新发送。",
   "Choose now; the model is verified when you send.":
     "现在选择模型，发送时验证可用性。",
-  "Validate the plan with this model before approving it.":
-    "请先使用此模型重新核验计划，再确认实施。",
-  "Restore execution and validate plan": "恢复执行服务并核验计划",
-  "Validate plan again": "重新核验计划",
-  "Validating plan…": "正在核验计划…",
-  "Previous execution context": "核验前的执行上下文",
-  "Validating the plan; nothing is approved yet.":
-    "正在核验计划；尚未批准任何实施。",
-  "Reading the validated plan…": "正在读取核验后的计划…",
-  "The plan is unchanged; its execution context was revalidated. Confirm implementation below. Nothing was approved.":
-    "计划未变，执行上下文已重新核验。请在下方确认实施；尚未批准任何实施。",
-  "Repository or execution-environment evidence changed. Review the current context before confirming.":
-    "仓库或执行环境的核验证据已变化，请查看当前上下文后再确认。",
-  "Validation may start the execution service and apply this model choice; nothing is sent or implemented, and confirmation comes afterward.":
-    "核验可能启动执行服务并应用此模型；不会发送消息或实施，核验后仍需确认。",
-  "Plan validation did not finish ({code}). Nothing was approved; read the plan before trying again.":
-    "计划核验未完成（{code}）。未批准任何实施；请先读取当前计划，再决定是否重试。",
   "Preparing execution…": "正在准备执行环境…",
   "Checking execution state…": "正在确认执行状态…",
   "Execution state unavailable": "执行状态暂时无法确认",
@@ -210,8 +116,8 @@ export const zh = {
     "执行服务独立运行；浏览历史不会把它接入此工作台。",
   "Workbench observation: {code}.": "工作台入口读取：{code}。",
   "Viewer observation: {code}.": "页面状态读取：{code}。",
-  "Context changed; refresh before confirming a plan.":
-    "上下文已变化，刷新后再确认计划。",
+  "Context changed; refresh before continuing.":
+    "上下文已变化，请刷新后再继续。",
   "Toggle conversation navigation": "展开或收起会话导航",
   "Toggle workspace panels": "展开或收起辅助面板",
   "Conversation navigation": "会话导航",
@@ -220,16 +126,6 @@ export const zh = {
   "Models can be chosen once the conversation and execution state are read.":
     "读取当前会话和执行状态后才能选择模型。",
   "Cadence state unavailable": "Cadence 状态未确认",
-  "Read the current execution state before approving this plan.":
-    "请先读取当前执行状态，再批准此计划。",
-  "Wait for the current reply before approving this plan.":
-    "请等待当前回复结束，再批准此计划。",
-  "Confirming plan approval…": "正在确认计划审批结果…",
-  "Checking approval request {id}; it is not sent again.":
-    "正在查询审批请求 {id} 的结果；不会重复提交。",
-  "Read the current conversation context before approving this plan.":
-    "请先读取当前会话上下文，再批准此计划。",
-  "Conversation folder:": "会话目录：",
   "Conversation content has not been read yet.": "尚未读取到会话内容。",
   "The last Send is not yet confirmed. No message is resent.":
     "上次发送的结果尚未确认，不会重发消息。",
@@ -268,7 +164,6 @@ export const zh = {
   Output: "输出",
   "Error output": "错误输出",
   "Reading files…": "正在读取文件…",
-  "Plan approval is currently unavailable.": "当前无法批准此计划。",
 
   "History configuration differs; this activity is read-only.":
     "历史读取配置不同；此活动只读。",
@@ -287,8 +182,6 @@ export const zh = {
     "已发现活动，但历史记录尚不可读，未创建或伪造对话记录。",
   turn: "回合中",
   settling: "收尾中",
-
-  "Complete delivery agreement": "完整交付约定",
   "Implementation route updates": "实现路线调整次数",
   "Earlier workflow steps": "更早的执行步骤",
   "Earlier agent activity": "更早的 Agent 活动",
@@ -305,17 +198,13 @@ export const zh = {
   "Delivery target": "交付目标",
   "Worktree preparation": "工作区准备",
   "Last confirmed checkpoint": "最近确认的检查点",
-  "Managed dependency links ({count}): {paths}; each selected worktree gets a private dependency copy, unlinked after identity verification.":
-    "托管依赖链接（{count} 项）：{paths}。每个选定的工作树使用独立副本，清理时先核验链接身份。",
   "Candidate commit": "候选提交",
   "Candidate acceptance": "候选验收",
-  "{count} frozen test file(s) and repository checks passed":
-    "{count} 个冻结测试文件和仓库门禁已通过",
+  "{count} verified test file(s) and repository checks passed":
+    "{count} 个验收测试文件和仓库门禁已通过",
   "{count} named case(s) and repository checks passed":
     "{count} 项具名用例和仓库门禁已通过",
   "Required commands and repository checks passed": "指定命令和仓库门禁已通过",
-  "Verify and land the candidate on the local target branch.":
-    "验证候选提交并合入本地目标分支。",
   "Quality cleanup": "整体质量整理",
   "changed files": "个文件有改动",
   Reverted: "已撤回",
@@ -340,8 +229,7 @@ export const zh = {
   "Only the steps on this page are grouped below; other pages hold more.":
     "下面只归类了本页的步骤，其他分页还有更多步骤。",
   "Route revisions": "路线修订",
-  "Paths added to the write scope after approval:":
-    "批准之后加入写入范围的路径：",
+  "Paths added to the write scope:": "加入写入范围的路径：",
   "delivered with 1 deviation": "交付时有 1 处偏离",
   "delivered with {count} deviations": "交付时有 {count} 处偏离",
   "Deviations from the agreement": "与约定的偏离",
@@ -395,8 +283,6 @@ export const zh = {
   "Use PNG, JPEG or WebP images.": "请选择 PNG、JPEG 或 WebP 图片。",
   "Image is empty.": "图片为空。",
   "Context fixed when the reply started:": "回复开始时固定的上下文：",
-  "Declared write paths use the checkout root:":
-    "声明的写入路径以此 checkout 根目录为基准：",
   "No model": "未使用模型",
   "Message too long: {actual} characters, maximum {max}. Not sent; draft kept.":
     "消息过长，当前 {actual} 个字符，最多支持 {max} 个字符。消息未发送，草稿已保留。",
@@ -470,30 +356,51 @@ export const zh = {
   Workflow: "工作流",
   "Step result": "步骤结果",
   "No result yet.": "暂无结果。",
-  "The latest turn's outcome is unknown; approval waits until it is confirmed.":
-    "最新一轮的结果未知，确认后才能批准。",
-  "Cadence control state for this conversation is missing, incomplete or unreadable. No mode, plan or run is inferred and nothing was repaired. Start a new conversation; preserve this state for local diagnosis.":
-    "此会话的 Cadence 控制状态缺失、不完整或无法读取。系统不会推断模式、计划或运行，也没有做任何修复。请新建会话；保留这些状态以便本地诊断。",
-  "The last Cadence message of this conversation was not durably recorded. Its plan is not approvable and nothing was replayed or repaired. Start a new conversation; preserve this state for local diagnosis.":
-    "此会话最后一条 Cadence 消息没有被持久记录。它的计划不可批准，系统没有重新执行或修复任何内容。请新建会话；保留这些状态以便本地诊断。",
-  "No plan is awaiting approval.": "当前没有等待批准的计划。",
   "Cadence state unavailable; refresh the conversation before sending.":
     "暂时无法获取 Cadence 状态，请刷新会话后再发送。",
   "No transcript recorded yet; this does not mean there was no activity.":
     "尚未记录对话内容；这不代表没有活动。",
-  "Tools and checks run on the service host, not in a sandbox.":
-    "工具和检查直接在服务主机运行，不是安全沙箱。",
-  "Plan to confirm": "待确认方案",
   "Cadence conversation": "Cadence 对话",
-  "Cadence stays on. Confirm one plan before implementation.":
-    "Cadence 将持续开启。确认一次计划后开始实施。",
-  "Current implementation plan": "当前实施方案",
   "Start implementation": "开始实施",
-  "Continue discussion": "继续讨论",
   "Cadence stays on for this conversation until you explicitly exit.":
     "本对话将持续使用 Cadence，直到你明确退出。",
+  "Cadence stays on until you exit.": "Cadence 将持续开启，直到你主动退出。",
+  "Turn on Cadence mode on your next message for coordinated development and isolated delivery.":
+    "在下一条消息开启 Cadence 模式，进入协同开发与隔离交付。",
+  "The last answer starts implementation directly.":
+    "选完最后一项后将直接开始实施。",
+  "The last answer continues the discussion without implementing.":
+    "选完最后一项后将继续讨论，不会立即实施。",
+  "Close choices": "关闭选项",
+  "Sending your choices…": "正在发送你的选择…",
+  "Starting implementation…": "正在开始实施…",
+  "Choices were not sent. Choose an answer to try again.":
+    "选择尚未发出，请重新选择以重试。",
+  "An earlier pre-upgrade plan ({goal}) is archived read-only and will not run automatically.":
+    "升级前保存的旧计划（{goal}）已只读归档，不会自动执行。",
+  "Cadence control state for this conversation is missing, incomplete or unreadable. No mode or run is inferred and nothing was repaired. Start a new conversation; preserve this state for local diagnosis.":
+    "此会话的 Cadence 控制状态缺失、不完整或无法读取。系统不会推断模式或运行，也没有做任何修复。请新建会话；保留这些状态以便本地诊断。",
+  "The last Cadence message of this conversation was not durably recorded. Nothing was replayed or repaired. Start a new conversation; preserve this state for local diagnosis.":
+    "此会话最后一条 Cadence 消息没有被持久记录。系统没有重新执行或修复任何内容。请新建会话；保留这些状态以便本地诊断。",
   "Workflow progress": "工作流进度",
   "Open workflow details": "查看执行详情",
+  "Execution agreement": "本次执行契约",
+  "Reading execution agreement…": "正在读取执行契约…",
+  "No execution agreement recorded for this run.": "此运行未记录执行契约。",
+  "Execution agreement could not be read: {reason}":
+    "无法读取执行契约：{reason}",
+  "Execution agreement is unavailable or not recorded for this run.":
+    "执行契约暂时不可用，或此运行未记录执行契约。",
+  "Changed files ({count})": "变更文件（{count}）",
+  "+{count} more files": "其余 {count} 个文件",
+  "Showing {shown} of {total} changed files (summary truncated).":
+    "已展示 {total} 个变更文件中的前 {shown} 个（摘要已截断）。",
+  "Summary truncated ({total} files changed).":
+    "摘要已截断（共 {total} 个变更文件）。",
+  "{count} recorded workflow result could not be read.":
+    "有 {count} 条历史实施结果暂未读取。",
+  "{count} recorded workflow results could not be read.":
+    "有 {count} 条历史实施结果暂未读取。",
   "Git delivery": "Git 交付",
   "Execution context": "执行环境与模型",
   "Back to workflow": "返回执行详情",
@@ -521,9 +428,6 @@ export const zh = {
   Implement: "实现",
   Finish: "收尾",
   Deliver: "交付",
-  "Approved command": "已约定的命令",
-  "Preserve behavior": "保持现有行为",
-  "New behavior": "新增或修正行为",
   Research: "调研",
   "Read project knowledge": "查阅项目资料",
   "Choose options": "确认选择",
@@ -753,7 +657,6 @@ export const zh = {
 
   // Create task dialog
   Code: "代码",
-  Goal: "目标",
 
   // Action dialogs
   "Close dialog — accepted work keeps running":
@@ -1166,16 +1069,12 @@ export const zh = {
     "发送下一条消息时将开启 Cadence 模式，点击取消。",
   "Your next message exits Cadence mode and sends normally. Click to stay in Cadence.":
     "发送下一条消息时将退出 Cadence 并按普通对话发送，点击取消。",
-  "Turn on Cadence mode on your next message: agree on a plan before implementation.":
-    "在发送下一条消息时开启 Cadence 模式：先商定计划，再开始实施。",
   "Your next message turns on Cadence mode.":
     "发送下一条消息时将开启 Cadence 模式。",
   "Your next message exits Cadence mode and sends normally.":
     "发送下一条消息时将退出 Cadence 并按普通对话发送。",
   "Your next message exits Cadence mode.":
     "发送下一条消息时将退出 Cadence 模式。",
-  "This approval phrase was entered before turning Cadence off; edit the message to send normally.":
-    "该审批短语是在关闭 Cadence 前输入的；请修改后按普通消息发送。",
   "Remove the /cadence prefix to send as an ordinary message.":
     "消息以 /cadence 开头，发送时将进入 Cadence 模式；如需普通发送请先删除 /cadence 前缀。",
   "Edit the exit command to stay in Cadence mode.":
@@ -1469,14 +1368,12 @@ export const zh = {
   "Export conversation as Markdown": "将当前对话导出为 Markdown",
   "Export failed: {error}": "导出失败：{error}",
   Error: "错误",
-  "Plan ready": "待审批",
   Choices: "待选择",
   "Desktop notifications": "后台桌面通知",
   "Notify when a background tab needs attention.":
     "后台标签页需要处理时发送桌面提醒。",
   "Off. Enable to alert when background work needs you.":
     "已关闭；开启后在后台任务待确认或完成时提醒。",
-  "A plan is ready for your approval.": "方案已就绪，等待你的审批。",
   "Design choices are waiting for your input.": "设计选项正在等待你的选择。",
   "Background task finished.": "后台任务已完成。",
   Discard: "放弃修改",
@@ -1489,13 +1386,6 @@ export const zh = {
   "Focus message box": "聚焦输入框",
   "Drop images to attach": "松开以附加图片",
   "Reference line {line} in the chat": "在对话中引用第 {line} 行",
-  "Conversation folder and checkout root:": "对话目录与检出根：",
-  "Changed context: {fields}": "已变更上下文：{fields}",
-  "Conversation folder": "对话目录",
-  "Checkout root": "检出根",
-  Branch: "分支",
-  "Base commit": "基准提交",
-  "Runtime policy": "运行策略",
   "Subagents in this run": "本次运行的子 Agent",
   "Search…": "搜索…",
   "No matching conversations.": "没有匹配的对话。",
@@ -1510,9 +1400,6 @@ export const zh = {
   "Press {keys} to apply": "按 {keys} 采用",
   "Issues only ({count})": "仅看异常（{count}）",
   "Go to first issue": "跳到首个异常",
-  "Regarding O{index}: ": "关于 O{index}：",
-  "Discuss this": "讨论此项",
-  "Close plan and keep chatting (Esc)": "收起计划并继续讨论（Esc）",
   "Exported conversation as Markdown": "已导出对话为 Markdown",
   "Latest messages · Replying": "最新消息 · 回复中",
   Global: "全局",
@@ -1524,7 +1411,7 @@ export const zh = {
   "Pick design option": "选择设计选项",
   "Switch design question": "切换设计问题",
   "Apply custom design answer": "采用自定义回答",
-  "Close plan or pause choices": "收起计划或暂停选择",
+  "Pause design choices": "暂停设计选择",
   "Archived; restore it from Archived conversations.":
     "已归档，可在归档列表中找回。",
   "Filter archived conversations": "筛选已归档对话",

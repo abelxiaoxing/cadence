@@ -9,87 +9,41 @@ Browser conversation mode is retained by the project owner, not by a browser-onl
 
 ## Normal path
 
-1. Cadence delegates focused readonly repository investigations, reuses existing project documentation, and consolidates questions in the main conversation.
+1. Cadence reads project structure, configuration and targeted source files directly with readonly tools (`read`/`grep`/`find`/`ls`), reuses existing project documentation, and delegates broad or parallel exploration to `cadence_research` only when worthwhile.
 2. Discuss requirements and decisions until nothing that changes the result is left open.
-   Cadence checks project facts first.
-   If nothing affecting behavior, results or permission is undecided, it can prepare a plan directly.
-   You can also keep exploring.
-   In the browser, a card above the message box shows one question at a time.
-   You can still read, write and send chat messages.
-   **Collapse design choices** leaves a one-line summary.
-   **Expand design choices** returns to the same question, unfinished answer and open trade-offs.
-   Neither action saves an answer or sends anything.
-   If you refresh this tab while the card is collapsed, it remembers the current question until submission, not any unsaved text.
+   - For discussion, architecture exploration, or code/plan review, Cadence answers directly or presents `cadence_design({next:"discuss"})` and never starts implementation.
+   - For an implementation request where requirements are already clear, Cadence proceeds directly to `cadence_deliver` without asking unnecessary questions or requiring a separate plan-approval click.
+   - When product, behavior or permission choices need alignment, a design card above the message box (or `/cadence design` in Pi) presents 1–4 short questions, one at a time.
+   **Collapse design choices** leaves a one-line summary; **Expand design choices** returns to the same question without saving or sending.
    With multiple questions, use the arrows or select the progress count (for example, **2 / 2**) to jump to a question.
    A check marks a saved choice; **Recommended** alone does not.
-   With focus on the choices, Left and Right move between questions, a number picks an option and Escape pauses.
-   If the question list is open, Escape first closes it and returns focus to the progress count.
-   Use **Resume choices** to continue.
-   These shortcuts do not apply in text fields.
    Choose an option, or select **Other idea**, type your answer and select **Use this answer**.
-   Each saved answer advances the card.
    Open **View trade-offs** for reasons, costs and acceptance.
-   Go back to change an answer or explicitly use the remaining recommendations; changing a choice can remove questions that no longer apply.
-   **Review choices** opens the saved choices, even if you collapsed the review earlier.
-   Use **Back to plan status** or Escape to return without changing an answer.
-   Saving the last answer requests a plan once, whether you picked an option or gave a custom answer.
-   The coordinator proposes the plan; the owner attaches your actual answers to the corresponding results.
-   It does not send your chat draft or attachments, and it does not start implementation.
-   Review the assumptions in the agreement before starting work.
-3. Cadence presents one readable delivery agreement: expected result, high-level technical design, acceptance, decisions, assumptions, setup/check commands, managed dependency links, documents to update and delivery policy.
-   For a submitted batch, the same card shows the result, key decisions, assumptions and approval scope **from the actual plan** once the owner binds the agreement to your current answers and the completed conversation turn.
-   A failed, stopped or unconfirmed reply does not substitute an older plan; review your choices or continue the discussion.
-   The **Plan to confirm** card is above the input, not over your chat.
-   A result of your last answer can open there; ordinary plans only open automatically for a new result of your own Send, without interrupting typing.
-   **Continue discussion** folds it and focuses your message without sending or removing text, images or choices.
-   Reopen it with **View current plan**.
-   Check the project and folder, delivery target, model choices, installation rights, setup commands and managed dependencies here.
-   Tools run on the service host, not in a sandbox.
-   Open **Technical details** for the full design, checks, binding and agreement.
-   Opening or closing the proposal does not send a message, start the execution service, validate the plan or approve it.
-   After approval one Engineer normally implements the agreement directly.
-   For local-merge work an explicit parallel request or a planning model can first produce a readonly dependency plan.
-   Only the service starts workers; it never delegates approval.
-   If a route is refused, the same planner receives the reason and can correct it without repeating the investigation; repeated refusals without progress end planning before any assignment starts.
-   The agreement identifies new behavior, behavior to preserve, or executable document/build checks.
-   Each required check must pass.
-4. In the browser, only **Start implementation** on the current card authorizes that agreement once.
-   **Selected results and conditions** lists each agreed deliverable with its own limits, such as which logs may be deleted, when, and with whose approval.
-   Each result names the questions it implements; Cadence inserts the actual saved choices, including custom answers, beside it.
-   These entries are part of the agreement given to the workers, not a browser interpretation of tables or prose in the technical details.
-   A design submission missing these entries cannot publish a startable result.
-   For a local branch delivery, the card identifies setup for the stable candidate or for every assignment worktree.
-   Opening the full agreement to inspect the checks and implementation details is optional.
-   There is no second confirmation page; progress, Stop and the eventual result appear in the conversation.
-   Sending an approval phrase such as `按计划实施` on its own while a plan awaits confirmation only points you to the card.
-   It does not send a message, validate or approve.
-   Recalled or restored approval text does not become a new chat or in-reply message.
-   Ordinary discussion and fresh in-reply messages still work normally.
-   When validation is needed, review the updated context and choose **Start implementation** afterward (see below).
-   In Pi, type `按计划实施` after the plan to authorize those exact bytes, or use the Start tool's native confirmation of the complete plan.
-   Native confirmation retains its raw-terminal guard.
-   Quoted/generated text, an old session entry and vague agreement are not approval; browser authentication alone is not consent.
-5. Expand progress to see the recorded stage and tasks.
+   Submitting the final answer sends your choices in one atomic request — proceeding directly to implementation for `next:"deliver"` or continuing discussion for `next:"discuss"`, without sending your chat draft or attachments.
+3. On delivery admission, the owner binds one immutable execution agreement (goal, selected outcomes and choices, design, checks, setup/build/links, delivery policy, model and role bindings) and starts implementation immediately.
+   You can inspect the readonly execution agreement anytime inside the workflow card.
+   By default one Engineer implements the agreement directly in `verify-green` mode (editing code, tests, helpers and fixtures freely; the owner validates declared executable test files, checks for focus/skip markers or empty tests, and runs tests plus all repository gates).
+   When strict test-first isolation is requested (`verificationMode: "red-green"`), the Engineer submits failing tests first and the owner observes red and freezes them before product edits.
+   For local-merge work, an explicit `parallel` request or a configured planning model can first produce a readonly dependency DAG.
+4. Expand progress or the workflow card to see the recorded stage, tasks, changed files, verification results and readonly agreement.
+   The latest settled delivery shows a compact outcome summary directly (merged commit, branch-only with conflict reason and copyable branch name, failed, canceled, or unknown), including when the project owner is stopped.
    Local delivery shows **Prepare environment → Implement code → Final checks → Local merge**; direct editing shows **Check environment → Implement code → Final checks → Complete delivery**.
-   Older entries may lack stage or duration information.
-   Activity, recovery or a passed check alone does not mean that a merge happened.
-   The Engineer writes tests, implements and reviews the change, including documentation; the owner runs the checks and delivers.
-   Nothing asks for more approval.
+   The Engineer implements, reviews and updates relevant documents; the owner verifies the final candidate and delivers.
    It preserves the candidate and reports the reason if required evidence is missing, a process cannot be confirmed closed, or repair cannot proceed within the agreement.
-6. Completion returns the conversation to Cadence **ready**, not ordinary mode.
+5. Completion returns the conversation to Cadence **ready**, not ordinary mode.
    Ask for status, more detail, cancellation, or the next goal normally.
 
-Native mode is branch-aware; browser mode follows its server-owned conversation identity.
-The browser and the terminal share the conversation itself (it is the same Pi session), but each keeps its own Cadence mode and plan approval: entering Cadence in one does not enter it in the other.
-A workflow started in either place appears after its turn in the browser.
-The summary shows the goal, activity or outcome, recorded elapsed time when available and **Stop** while running.
+The browser and the Pi terminal share both the Pi session and the owner-held Cadence control state (mode toggle, pending design choices with optimistic revision checks, and workflow runs).
+In Pi, `/cadence <goal>` accepts multiline pasted goals directly and `/cadence status` inspects the latest run; `/cadence exit` (or `退出 Cadence` / `exit cadence`) leaves Cadence mode without canceling accepted work.
+A workflow started in either place appears in the browser, including after owner restarts or while the owner is stopped (via pure readonly cold reads).
+The summary shows the goal, activity or outcome, real changed files, recorded elapsed time when available and **Stop** while running.
 Research uses a shorter summary.
 If the result says **not merged**, read the reason and copy the task branch.
 **Discuss merging** adds a question to your draft without sending or merging.
 An applied local update remains recorded even if cleanup fails.
 When uncommitted work was carried over, check the backup reference: it expires 30 days after settlement only if it still points to the recorded object.
 Deviations and checks set aside remain visible.
-Expected pre-edit failures are evidence of the baseline: expand the step for its actual failure status and exit code.
+Expected pre-edit failures (in `red-green` mode) are evidence of the baseline: expand the step for its actual failure status and exit code.
 For an unknown result, refresh to check the record; this never starts the work again.
 A saved native mode is active only in a trusted interactive terminal; print/RPC sessions keep ordinary tools and can still exit with `/cadence exit`.
 In Pi, the agent panel shows only running subagents belonging to the current conversation, not other Pi conversations in the same directory.
@@ -98,7 +52,7 @@ A transcript you already opened stays readable when its agent finishes, without 
 With none running, ↓ stays with the editor.
 Completion keeps a compact summary; use `/cadence-history` (or `cadence_status` for one step) when you explicitly need retained results/transcripts.
 Resuming the same Pi conversation can observe its ongoing work; new and forked conversations do not inherit that live display.
-Resume and compaction retain the mode/context, not execution grants.
+Resume and compaction retain the mode/context; each user Send carries a deterministic delivery ID so lost replies or refreshes never duplicate or replay work.
 Opening a different conversation does not enable Cadence there.
 Restore never replays a command or automatically resumes an interrupted queue.
 When an observation reply is lost, ask for status; do not infer that the action was absent.
@@ -108,33 +62,17 @@ In browser chat history, consecutive tools can show read, search and command cou
 Expand the process, then the command, to inspect its recorded error output; folding it does not mark the command as successful.
 A final Bash failure and errors in a running or interrupted reply remain visible.
 
-## Restore a saved plan without sending a message
+## Design alignment and direct delivery
 
-A stopped or restarted execution service does not require another discussion or a model-generated replacement plan.
-Refreshing, reconnecting or returning to the conversation does not automatically open a saved proposal.
-On the latest path in the original session file, a plan that still matches its submitted choices is readable in the design card.
-A copy of that file can show the same history, but it cannot start or validate the original design agreement.
-If further discussion or a terminal message changes the conversation, the design agreement is no longer available to start.
-Until replaced, you can still read it with **View current plan** above the message box.
-Older design agreements with no record tying them to the submitted answers stay read-only there, even after further discussion or changes to the answers; validation cannot turn one into a verified design result.
-Use that control for ordinary plans too.
-You can also view the current proposal from an older branch; return to the latest branch to validate or approve it.
-Use **Restore execution and validate plan** on the plan card; if the service is already running, **Validate plan again** refreshes its execution context.
-A full browser session store does not prevent you from starting a current design plan.
-The execution service records the first grant’s expiry for that binding.
-Reloading the page, switching conversations or requesting another grant cannot extend it.
-Once the service observes expiry, moving its clock back does not restore the grant.
-Choose **Validate plan again**, review the new binding and confirm it on the card.
+A stopped or restarted execution service does not lose workflow history or require a live owner just to inspect previous outcomes.
+Cold reads project completed, branch-only, failed, canceled and unknown runs, step results, transcripts and readonly execution agreements directly from private service storage without starting an owner or modifying disk.
+Pre-upgrade saved proposals decode strictly read-only and never execute automatically after an upgrade.
 
-Validation may start or reuse the selected project's owner and applies the model shown in the composer, without substituting another model or changing the account's default.
-It keeps the plan content, records a fresh execution binding and leaves the original snapshot intact.
-It sends no chat message, calls no model, creates no task branch/worktree and approves no implementation.
-Review the displayed model, runtime and target branch; changed environment evidence is labelled, and this tab also shows the previous context for comparison.
-Then click **Start implementation** on the same card.
-A current plan remains directly approvable; validation is not an extra step for every ordinary approval.
-
-An unknown turn outcome, unreadable plan, changed conversation or unavailable selected model still blocks safely.
-If an approval reply is lost, the page observes its original request rather than submitting another execution; reloading does not repeat it.
+Every control mutation (mode switch, design publish, design edit/submit) carries an explicit revision so concurrent WebUI and Pi CLI edits never silently overwrite one another.
+Submitting a design batch in the browser validates the revision, saves the final answers and sends the turn in one atomic owner request.
+Follow-up `cadence_research` calls preserve submitted design choices; only an admitted `cadence_deliver` consumes the matching design.
+Reconnecting Pi does not undo an exit from the browser.
+If the other client changes the choices while you submit, Cadence refuses the stale delivery instead of starting work with different answers.
 Browsing, reconnecting and choosing a model alone never start the execution service.
 `CADENCE_AUTOSTART=0` still refuses on-demand startup, not healthy reuse.
 
@@ -152,7 +90,7 @@ The owner does not limit how many sessions have a turn running.
 The service accepts a further message for a reply that is still running, in one of two ways.
 A **steer** reaches the model at its next opportunity, after the tool calls in progress and before its next request, and continues the conversation as its own turn from there.
 A **queued** message waits and is sent once the reply has ended normally.
-Either one uses the running reply's directory and model, carries no images, and is never read as plan approval, mode entry or exit.
+Either one uses the running reply's directory and model, carries no images, and is never read as mode entry, mode exit, or a delivery command.
 A queued message that is still waiting can be withdrawn; a steer is in the model's queue as soon as it is accepted.
 If the reply fails, is stopped or the service restarts first, a waiting message is not delivered and nothing sends it later: the conversation says which messages were left, and you send one again if you still want it.
 Stopping the reply stops all of it, including what was sent into it.
@@ -164,12 +102,12 @@ Waiting messages are listed under the conversation with a control to withdraw ea
 Open the same authenticated workbench on the other device with the **complete conversation link**: `/app?project=<project-key>#chat=<session-id>`.
 The project and chat identities in that link select the same server-held conversation even with empty or blocked browser storage.
 Its sent history, Cadence mode, working directory, model preference and linked work come from the service, not from the first device's pending-send display.
-A link grants neither access nor plan approval: authenticate normally and make any new execution confirmation explicitly.
+A link grants neither access nor execution authority: authenticate normally and send any new request explicitly.
 Without that complete link, the other browser is not promised an automatic return to the first browser's last conversation.
 
 Opening the link only observes; browsing never prepares or starts the project's execution service.
-Only an explicit **Send** or plan-validation action may prepare it on demand.
-Leaving, closing or disconnecting a viewer does not cancel accepted work; reconnecting does not resend a message, resume an interrupted queue or inherit approval.
+Only an explicit **Send** may prepare it on demand.
+Leaving, closing or disconnecting a viewer does not cancel accepted work; reconnecting does not resend a message, resume an interrupted queue or start new deliveries.
 A stale or unavailable observation keeps readable history but cannot establish that work stopped; distinguish connection freshness from the workflow's last observed status.
 
 Unsent text and images are not synchronized across devices.
@@ -197,7 +135,6 @@ Cadence imposes no image count or size limit; available browser/host memory and 
 Choose a model whose catalog supports image input.
 An incompatible model refuses the message rather than dropping its images.
 Ordinary and Cadence conversations use the same image input.
-Images alongside an approval phrase are a discussion message, not plan approval.
 
 Selecting images is local to the tab and does not upload or start execution.
 Only Send uploads them, bound to that exact conversation, branch, model and message; navigating away abandons an unsent continuation, never an admitted turn.
@@ -221,7 +158,7 @@ A choice on the folder-less entry carries into the next new conversation you ope
 Send starts or reuses the project service, verifies that exact selection and only then submits the message; if it is unavailable, the draft stays and no other model is substituted.
 Reopening the picker reads the current configuration again without starting execution.
 A preview read failure has a **Read again** action, not a requirement to start a service.
-The browser restores an available saved preference on explicit Send or plan validation and shows it dimmed until then; reads/login do not install a choice.
+The browser restores an available saved preference on explicit Send and shows it dimmed until then; reads/login do not install a choice.
 With no choice and no saved preference, Send opens the model list and continues the original message after your choice when the same service connection is ready.
 Closing the picker or stopping/replacing that service ends the unsent continuation; your draft stays, and choosing a model never restarts a stopped service.
 Exiting Cadence changes mode, not your pending model choice.
@@ -229,8 +166,8 @@ If no usable preference exists, choose once; an unreadable preference file falls
 An accepted message keeps its original directory and exact model.
 A workflow keeps its directory, runtime settings and approved role choices unless you explicitly change a role for that run.
 Conversations in different subdirectories of one checkout share the same owner, not one working directory.
-Tools and check commands use the conversation directory; a plan's declared write paths stay relative to the displayed checkout root, including in isolated Git worktrees.
-Changing the current conversation's model makes its older unaccepted plan require fresh validation and approval in the browser, not another chat message; changing another conversation's model does not.
+Tools and check commands use the conversation directory; declared write paths stay relative to the displayed checkout root, including in isolated Git worktrees.
+Changing the current conversation's model applies to subsequent messages and deliveries in that conversation; changing another conversation's model does not.
 An unavailable remembered model is not silently substituted.
 When the same remembered model remains available but its configured `thinkingLevelMap` narrows, Cadence aligns the thinking level to the nearest selectable level and notifies you; if the model itself is no longer available, Cadence falls back cleanly to the current Pi model (native) or opens the model picker with a readable notice (WebUI).
 Pi's original model and authentication sources remain authoritative; Cadence does not copy credentials.
@@ -248,8 +185,7 @@ Services started without `--server-config` normally use `<agent-dir>/cadence/.en
 If a live owner belongs to a different service file, new Cadence work is refused rather than using that file; history is still readable.
 
 No restart is needed for role edits.
-Check each purpose on the plan card before approval.
-Changing a role default invalidates a pending plan’s binding; revalidate it.
+Each admitted delivery binds the current role defaults for its lifetime.
 A narrower thinking range shows both the requested and effective levels.
 An unavailable configured model stops work; it is never replaced by the conversation model.
 
@@ -271,7 +207,7 @@ Human text and unrelated conventions are preserved.
 Workers receive actual selected project knowledge, the approved goal/decisions/acceptance, their assignment and relevant failure/check evidence.
 Source paths and partial coverage are recorded; longer documents remain available for on-demand reads.
 
-### Test-first delivery
+### Verification modes (`verify-green` default and `red-green`)
 
 Normally one Engineer keeps the same Pi session, tools and working directory for the change.
 A working-copy agreement never needs a separate planner.
@@ -281,14 +217,15 @@ Each independent Engineer sees the integrated code, a short summary and the actu
 Tests and fixtures already fixed in that checkout cannot be changed again.
 Use separate test files for independent tasks; keep work that needs the same test file together.
 
-For new behavior, the Engineer adds or extends tests, then reports the changed test files before editing product code.
-Cadence checks that only tests and fixtures changed and rejects newly added focus or skip markers.
-It runs the approved test command, records the failure without committing it, then freezes test and fixture bytes.
-The baseline is labeled as expected while preserving the real exit status.
-The Engineer implements the change, reviews it and updates relevant documents before reporting completion.
-The owner checks the frozen files and runner inputs, runs the tests again and requires all repository checks, including heavy gates, to pass.
-The service checks existing managed project knowledge for blocking issues; no separate maintenance turn is required.
-After the original worker closes, Cadence checks that the result is still the candidate that passed.
+By default (`verificationMode: "verify-green"`), the Engineer edits product code, tests, helpers and fixtures freely in one phase.
+When ready, the Engineer reports `completed` (optionally listing changed executable test files in `tests`, excluding helpers/fixtures).
+The owner checks every changed non-fixture test file for emptiness or focus/skip markers, pins the declared tests, runs them plus all repository checks, and returns warm feedback to the same Engineer if verification fails (leaving tests unlocked so both code and tests can be fixed together).
+Leaving a previously declared test out of a later report does not drop it.
+When renaming or replacing tests, list a new executable test file for each removed path.
+
+When strict test-first isolation is requested (`verificationMode: "red-green"`, also preserved for historical agreements), the Engineer adds or extends tests and reports `baseline` before editing product code.
+Cadence checks that only tests and fixtures changed, rejects focus/skip markers, observes the failing test command without committing, and freezes test and fixture bytes before implementation.
+The Engineer then implements the change, reviews it and updates relevant documents before reporting completion; the owner runs the frozen tests and all repository gates against the exact candidate after the worker closes.
 Replaying on a changed branch or combining deliveries requires fresh checks on the new tip.
 
 #### Continue a retained local delivery
@@ -313,16 +250,18 @@ Additional checks can be included, not substitutions or waivers.
 A new check cannot use a runner file or package script modified by the retained work.
 If a check uses package scripts, any `package.json` it reads must contain a JSON object.
 
-Start only the new agreement.
-In one fresh isolated worktree the owner runs setup, restores the tests and fixtures with only the approved corrections, and for behavior requires a new failing baseline **without** the preserved implementation.
-Only then does it restore the remaining work, start the Engineer with the inputs protected, run normal verification and attempt delivery to the current branch tip.
+The new agreement keeps the original verification mode.
+In `verify-green`, the owner restores code, tests and fixtures together in a fresh isolated worktree.
+Previously declared tests must still run, but the Engineer can edit them.
+For `red-green` behavior, the owner restores the tests and fixtures with only the agreed corrections and requires a new failing baseline **without** the preserved implementation.
+Only then does it restore the remaining work and start the Engineer with the inputs protected.
+In either mode, verification and delivery target the current branch tip.
 If preparation fails, the original worktree remains intact.
-A later eligible failure can itself be continued with fresh approval.
 
 This requires a settled failed or canceled single-Engineer local delivery with an unmerged retained integration, valid ownership evidence and an intact acceptance baseline.
 It is unavailable for working-copy edits, parallel assignments, an explicit planning model, unknown outcomes, changed protected inputs, or an unprovable base.
 A retained worktree may still be available for diagnosis even when its changes are too large to restore or replace a file with a directory or vice versa.
-For behavior work, a changed test or fixture outside the frozen set prevents continuation: the owner cannot treat it as part of the witnessed baseline or restore it later as product code.
+For `red-green` behavior, a changed test or fixture outside the frozen set prevents continuation: the owner cannot treat it as part of the witnessed baseline or restore it later as product code.
 For command and preservation work, tests and fixtures can be restored with other files unless they are protected runner inputs.
 For older runs without a recorded replay parent, the actual and recorded HEAD must still be the original target commit.
 The owner never guesses a base or reuses an earlier approval.
@@ -332,13 +271,13 @@ The owner never guesses a base or reuses an earlier approval.
 For example, a Python project can set `"testFile": ["python3", "-m", "pytest", "{file}"]` in `.cadence/config.json`.
 Use a fixed executable and separate arguments, not a shell string.
 `{file}` and `{dir}` are relative to the project execution directory; `{stem}` is the filename without its last extension.
-The service displays this template before approval and never discovers a different command during revalidation.
-Each reported test file must first fail and later pass with the same command.
+The owner binds this template in the execution agreement.
+In `red-green` mode, each reported test file must first fail and later pass with the same command.
 If your repository uses multiple test configurations, use a project-owned entry such as `["node", "scripts/test-file.mjs", "{file}"]` and list any indirectly loaded configuration in `runnerInputs`.
 Have the entry select the exact file and exit 126 with a diagnostic if it cannot run that file.
 List repository files it loads in `runnerInputs`; installed entries under a linked `node_modules` are accepted only through the owner's confirmed link.
 For per-file tests, exits 126, 127 and 9009 stop the workflow as an unavailable command, not an expected failure or a request to repair the product.
-Without a template Cadence needs approved fast checks: at least one must fail before implementation and all must pass afterward.
+Without a template, `red-green` behavior needs fast checks: at least one must fail before implementation and all must pass afterward.
 Choose commands that actually exercise the requested behavior and work in a fresh worktree.
 This witnesses command results and fixed file bytes, not individual assertions: Cadence does not interpret framework reports.
 Document or build work can instead rely on approved commands alone.
@@ -346,7 +285,7 @@ Only the explicit `baselineChecks` run as preconditions after setup.
 These must pass before editing.
 Any `preserve` outcome, even alongside new behavior, requires a precondition that checks existing behavior.
 List a gate in both places if it must pass both before and after the work.
-The owner refuses a missing precondition or a behavior plan with neither a test template nor a fast check before publication.
+The owner refuses a missing required precondition or a `red-green` behavior plan with neither a test template nor a fast check before starting work.
 Older proposals with different execution terms remain readable; publish a new agreement rather than reusing their approval.
 
 Settled check failures go back to the same Engineer with actual evidence.
@@ -406,13 +345,13 @@ The adapter is trusted project code, not a sandbox; the nonce identifies the inv
 The plan chooses one delivery policy:
 
 - **Local merge:** requires an existing Git branch and configured commit identity.
-  After approval, each delivery creates its own `cadence/<goal>-<run-id>` branch and one stable worktree; mode entry and research create neither.
+  Once admitted, each delivery creates its own `cadence/<goal>-<run-id>` branch and one stable worktree; mode entry and research create neither.
   Assignments that neither depend on one another nor write the same file run side by side, each in a temporary worktree beside it (up to 4 concurrent assignments by default).
-  Approved changes from independent worktrees are integrated into the stable candidate.
-  The target is the current local branch displayed in the agreement, not necessarily `main`; the conversation stays in its original directory.
-  The agreement binds that branch, not a commit of it: the run starts from the branch's head when it is admitted, and another delivery landing in the meantime does not make a plan you have not approved yet go stale.
-  The owner commits only declared file changes, runs fixed tests and real repository checks, then moves the target branch to that exact commit.
-  Local task commits and moving the target branch are included in the plan approval.
+  Verified changes from independent worktrees are integrated into the stable candidate.
+  The target is the current local branch bound at admission, not necessarily `main`; the conversation stays in its original directory.
+  The agreement binds that branch, not a commit of it: the run starts from the branch's head when it is admitted, so another delivery landing in the meantime does not invalidate concurrent work.
+  The owner commits only declared file changes, runs declared tests and real repository checks, then moves the target branch to that exact commit.
+  Local task commits and moving the target branch are part of admitted `local-merge` delivery.
   Git hooks and commit signing are disabled for these internal commits; verification is explicitly declared instead.
   No remote push occurs.
 - **Working copy:** explicit direct host-tool editing, serialized among workflows, including for non-Git directories.
@@ -485,7 +424,7 @@ An existing `.cadence/derived.json` build is still read when `build` is absent f
 Move the declaration rather than defining it twice.
 The build declaration has this shape: `{"build": [{"name", "command", "outputs"?, "refreshes"?, "timeoutMs"?}]}`, at most eight steps, run in order.
 `outputs` are paths the command writes as a whole from the sources (bundles, generated code); `refreshes` are files whose entries people maintain and whose values the command only recomputes in place; a step names at least one path, and a path is one or the other.
-An agreement that leaves `build` out is bound to that declaration when it is published, and the plan card shows the commands for approval with the rest; `build: []` declares none, and an explicit list replaces it.
+An agreement that leaves `build` out is bound to that declaration at admission; `build: []` declares none, and an explicit list replaces it.
 The owner runs the steps after edits and again after every merge with the target branch; a step that changes anything it did not declare fails the round.
 Investigate any other prerequisites during planning.
 If dependencies/setup are needed, include the exact commands and their execution placement in the plan for explicit approval: `candidate` for preparation needed once in the stable candidate, or `worktree` for the candidate and each parallel child.
@@ -548,7 +487,7 @@ If a native dialogue stops, distinguish exhausted retries from disabled/overridd
 
 ## Service and compatibility
 
-An explicit native mode entry, current user Send or browser plan-validation action may start or reuse its local project owner on demand.
+An explicit native mode entry or current user Send may start or reuse its local project owner on demand.
 It does not install a system service, enable boot startup, select another account's credentials or expose a public listener.
 Pi says once which command stops an owner it started; when Pi runs on Bun, Node must be on `PATH`.
 An existing owner/configuration is reused, not silently replaced after a connection failure.
@@ -572,7 +511,7 @@ Active workflows are listed at the top of **Conversation history** with **Cancel
 The old task creation/Save/Start/check/human-Review controls are retired on both clients and refused by the service.
 Existing task records remain readonly; they are not converted into workflows.
 Existing browser conversations enter the new mode only on explicit Send/activation; old tasks are not converted into workflows.
-Approval grants are neither stored in the browser nor restored after restart.
+Saved pre-upgrade pending proposals remain strictly read-only and never auto-execute.
 Losing a response only observes its original command/run identity; it never retries execution.
 Exit does not stop accepted work, and **Cancel workflow — request stop** remains independent of conversation mode.
 There is no generic browser shell/PTY, service management/recovery or checkpoint pause/resume feature.
@@ -598,23 +537,11 @@ A refused publication does not use up the design's answers.
 If repeated invalid tool calls stop a reply, Cadence shows the last field it can safely identify.
 It does not restart the workflow.
 In a later message the coordinator can look up recent investigations and recheck their sources without starting the same investigation again.
-In the browser, you can return to the branch containing the published design in its original session file and submit it even after an intervening discussion, provided the card has not been replaced.
-If another branch has its own plan, replying “use your recommendations” there discusses that plan; it does not bring back the other branch’s questions.
-Even when no research was needed, a plan cannot become the design card’s result unless Cadence can verify where those questions were published.
-If the filesystem does not provide a file creation time, the browser owner keeps the original file open for that design.
-Submit it before the owner restarts.
-In Pi, you can return to the original design reply in `/tree` after discussing it, or reopen the original session file where you left it, and submit the saved design.
-Renaming the session, labeling the reply or changing the thinking level does not prevent you from returning to that reply.
-Without a file creation time, return to the reply while the same Pi session is open.
-With `--no-session`, you can leave the reply in `/tree` and return to it even after `/reload` in the same Pi session.
-If the browser continued on another branch, reopening follows that branch.
-On either surface, an imported or replacement file can show the same choices, but submitting them there neither inherits nor uses up the original file's answers.
-You still submit the design yourself; restoring it neither sends a message nor approves a plan.
-An ordinary follow-up, a different branch or a replacement design does not inherit evidence just because an older card or investigation is visible.
-If an unrelated goal produces its own plan, use **Start implementation** on that plan’s card.
-Starting it does not consume the earlier design’s unused research.
+In the browser or Pi, return to the branch containing the original design before submitting it, provided the batch has not been replaced.
+A sibling branch does not inherit the choices, even when a new batch asks identical questions.
+Restoring a branch neither submits the design nor starts work.
 Cadence does not search old chats for similar goals.
-Publishing a plan is not approval; later validation keeps the plan's recorded references.
+A refused delivery keeps the recorded research and design references intact so the coordinator can correct and repeat the call.
 
 Provide the actual investigation directory, especially for large mounted/backup trees; do not begin by enumerating `/` or broad parent directories.
 Research tools are readonly and bounded.

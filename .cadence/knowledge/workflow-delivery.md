@@ -1,26 +1,24 @@
 # Code delivery
 
-## Approval
+## Admission
 
-### One agreement, no route before approval
+### One immutable agreement per direct delivery
 
-`workflowPlanInput` resolves explicit choices and fills defaults; `decodeWorkflowPlan` is the only executable schema.
+`workflowPlanInput` resolves explicit choices and fills defaults (including `verificationMode: "verify-green"`); `decodeWorkflowPlan` is the only executable schema.
 It takes outcomes, limits, checks and delivery terms, never a version selector, assignments or permission to skip a gate.
 `readStoredPlan` applies that decoder to current records and keeps historical snapshots intact for display.
-`currentProposal` gates revalidation, grant issuance and admission: never strip retired fields to obtain an executable plan.
-Revalidation changes the binding, not the plan or consent.
-Approval binds explicit pre-edit checks separately from final gates; a prior digest with implicit preconditions cannot be rebound.
+`WorkflowQueries.admit` validates and seals the agreement once under deterministic `deliveryRunId` idempotency; saved historical formats and pre-upgrade `archivedProposal` are read-only and never upgraded into execution authority.
 
-Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/workflows/queries.ts#currentProposal`, `test/workflow-contract.test.ts`, `test/workflow-admission.test.ts`
+Anchors: `src/service/contracts/workflow.ts#decodeWorkflowPlan`, `src/service/workflows/queries.ts#admit`, `test/workflow-contract.test.ts`, `test/workflow-admission.test.ts`
 
 ### Omission differs from an explicit empty list
 
 An omitted build binds the repository declaration; an explicit empty build cannot suppress nonempty declared steps.
 For isolated delivery without installs, omitted links discover untracked ignored dependency directories; `[]` disables discovery.
-Publish the resolved inputs before computing the digest.
+Resolve and seal all bound inputs into the immutable agreement before execution starts.
 The worktree uses private dependency copies, and cleanup must check link and target identity before unlinking.
 
-Anchors: `src/service/workflows/queries.ts#publishProposal`, `src/service/workflow-links.ts#discoverManagedLinks`, `src/service/workflow-links.ts#unlinkManagedLinks`, `test/workflow-planning.test.ts`, `test/workflow-links.test.ts`
+Anchors: `src/service/workflows/queries.ts#buildAgreement`, `src/service/workflow-links.ts#discoverManagedLinks`, `src/service/workflow-links.ts#unlinkManagedLinks`, `test/workflow-planning.test.ts`, `test/workflow-links.test.ts`
 
 ### Worker selection is pinned by purpose
 

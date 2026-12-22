@@ -67,10 +67,19 @@ it("implementation reports distinguish blocked work from a complete assignment w
     ),
   ).toBeNull();
   const done = { status: "completed", summary: "done" };
-  for (const tests of [[], ["names.test.mjs"], ["different.test.mjs"]])
-    expect(implementationReport(JSON.stringify({ ...done, tests }))).toEqual(
-      done,
-    );
+  expect(implementationReport(JSON.stringify({ ...done, tests: [] }))).toEqual(
+    done,
+  );
+  for (const tests of [["names.test.mjs"], ["different.test.mjs"]])
+    expect(implementationReport(JSON.stringify({ ...done, tests }))).toEqual({
+      ...done,
+      tests,
+    });
+  expect(
+    implementationReport(
+      JSON.stringify({ ...done, tests: ["dup.test.mjs", "dup.test.mjs"] }),
+    ),
+  ).toBeNull();
   for (const reply of [
     '{"status":"completed","summary":"ok","tests":[{"command":"true"}]}',
     '{"status":"completed","summary":"ok","tests":["a"],"approved":true}',

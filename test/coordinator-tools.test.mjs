@@ -84,7 +84,6 @@ it("normalizes browser status placeholders without guessing incomplete IDs or lo
   const status = f.tools.find((t) => t.name === "cadence_status");
   const runId = randomUUID();
   const base = {
-    proposal: false,
     runId: "",
     stepId: "",
     offset: 0,
@@ -93,7 +92,6 @@ it("normalizes browser status placeholders without guessing incomplete IDs or lo
   try {
     for (const [input, expected] of [
       [base, {}],
-      [{ ...base, proposal: true }, { proposal: true }],
       [
         { ...base, runId, stepId: "s" },
         { runId, stepId: "s" },
@@ -112,17 +110,21 @@ it("normalizes browser status placeholders without guessing incomplete IDs or lo
       [],
       0,
       { run_id: "" },
-      { proposal: 1 },
+      { proposal: true },
       { offset: "0" },
       { runId: randomUUID(), stepId: "" },
-      { proposal: true, stepId: "s" },
     ])
       expect(() => status.prepareArguments(args)).toThrow();
     expect(() => status.prepareArguments({ runId })).toThrow(/stepId/);
     expect(() => status.prepareArguments({ ...base, runId })).toThrow(
       /unchanged/,
     );
-    const bad = status.execute("id", { ...base, proposal: true, offset: 4 });
+    const bad = status.execute("id", {
+      ...base,
+      runId,
+      stepId: "s",
+      offset: 4,
+    });
     await Promise.resolve();
     f.reply({
       id: f.send.mock.calls.at(-1)[0].id,
@@ -130,7 +132,12 @@ it("normalizes browser status placeholders without guessing incomplete IDs or lo
       text: JSON.stringify({ refused: "invalid", notice: "digest: wrong" }),
     });
     await expect(bad).rejects.toThrow(/digest: wrong/);
-    const retry = status.execute("id", { ...base, proposal: true, offset: 4 });
+    const retry = status.execute("id", {
+      ...base,
+      runId,
+      stepId: "s",
+      offset: 4,
+    });
     await Promise.resolve();
     f.reply({
       id: f.send.mock.calls.at(-1)[0].id,
@@ -154,7 +161,7 @@ function parse(tool, args) {
 
 it("accepts full-field plans without converting invalid raw execution inputs", async () => {
   const f = fixture();
-  const tool = f.tools.find((t) => t.name === "cadence_plan");
+  const tool = f.tools.find((t) => t.name === "cadence_deliver");
   const check = { name: "check", command: "node -v", timeoutMs: null };
   const input = {
     ...plan(),
@@ -324,7 +331,7 @@ it("only asks questions even for full-field providers and rejects obsolete tool 
     expect(ask({ questions }).questions).toEqual(designQuestionsFixture);
     for (const agreement of [null, { ...plan(), outcomes: [] }])
       expect(() => ask({ questions, agreement })).toThrow(
-        /agreement:.*cadence_plan/,
+        /agreement:.*cadence_deliver/,
       );
     for (const outcome of [null, {}])
       expect(() =>
@@ -334,8 +341,11 @@ it("only asks questions even for full-field providers and rejects obsolete tool 
             options: q.options.map((o) => ({ ...o, outcome })),
           })),
         }),
-      ).toThrow(/options\[0\].outcome:.*cadence_plan/);
-    expect(Object.keys(tool.parameters.properties)).toEqual(["questions"]);
+      ).toThrow(/options\[0\].outcome:.*cadence_deliver/);
+    expect(Object.keys(tool.parameters.properties)).toEqual([
+      "next",
+      "questions",
+    ]);
     expect(
       tool.parameters.properties.questions.items.properties.options.items
         .properties,
@@ -396,7 +406,7 @@ it("uses Pi preferred strict declarations only where supported (real adapters, n
     );
     expect(p.tools).toHaveLength(5);
     for (const tool of p.tools) {
-      const light = tool.name !== "cadence_plan";
+      const light = tool.name !== "cadence_deliver";
       expect(tool.strict).toBe(supportsStrictMode ? light : undefined);
       if (supportsStrictMode && light)
         expect(tool.parameters.additionalProperties).toBe(false);
@@ -410,14 +420,14 @@ it("uses Pi preferred strict declarations only where supported (real adapters, n
     expect(p.tools).toHaveLength(5);
     for (const tool of p.tools)
       expect(!!tool.strict).toBe(
-        supportsStrictTools && tool.name !== "cadence_plan",
+        supportsStrictTools && tool.name !== "cadence_deliver",
       );
   }
   const g = await payload(google, "google-generative-ai");
   expect(g.config.toolConfig.functionCallingConfig.mode).toBe("VALIDATED");
   for (const t of g.config.tools[0].functionDeclarations)
     expect(t.parametersJsonSchema.additionalProperties === false).toBe(
-      t.name !== "cadence_plan",
+      t.name !== "cadence_deliver",
     );
 });
 
@@ -537,18 +547,16 @@ it("advertises a design batch only for material decisions and separates card lab
   const f = fixture();
   try {
     const design = f.tools.find((tool) => tool.name === "cadence_design");
+    expect(design.description).toMatch(/one batch.*product or design choices/i);
     expect(design.description).toMatch(
-      /one batch.*outcome or scope of approval/i,
+      /skip this tool if.*no material ambiguities/i,
     );
-    expect(design.description).toMatch(/skip this tool if there are none/i);
-    expect(design.description).toMatch(
-      /request a plan, never authorize execution/i,
-    );
-    const plan = f.tools.find((tool) => tool.name === "cadence_plan");
-    expect(plan.parameters.properties.design.description).toMatch(
+    expect(design.description).toMatch(/next:\s*"discuss"/i);
+    const deliver = f.tools.find((tool) => tool.name === "cadence_deliver");
+    expect(deliver.parameters.properties.design.description).toMatch(
       /conditions belong in outcomes/i,
     );
-    const outcomes = plan.parameters.properties.outcomes;
+    const outcomes = deliver.parameters.properties.outcomes;
     expect(outcomes.description).toMatch(/binding|bind implementation/i);
     expect(outcomes.items.properties.forQuestions.description).toMatch(
       /every answer.*exact selected or custom text/i,
@@ -614,7 +622,7 @@ it("only a successful design reply carries its owner-issued publication identity
     ["cadence_design", { refused: "forbidden", designId }, undefined],
     ["cadence_design", { notice: designId }, undefined],
     ["cadence_status", { designId }, undefined],
-    ["cadence_plan", { designId }, undefined],
+    ["cadence_deliver", { designId }, undefined],
   ]) {
     const pending = f.tools
       .find((tool) => tool.name === name)

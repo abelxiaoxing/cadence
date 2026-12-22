@@ -100,10 +100,14 @@ export class TextSanitizer {
   private skipping: boolean;
   private skipQuote: '"' | "'" | null;
   private skipEscape: boolean;
+  private readonly heuristics: boolean;
   redacted: boolean;
   private ended: boolean;
 
-  constructor(secrets: readonly string[] = []) {
+  constructor(
+    secrets: readonly string[] = [],
+    options: { heuristics?: boolean } = {},
+  ) {
     if (
       secrets.some((s) => typeof s !== "string") ||
       secrets.reduce((n, s) => n + utf8Bytes(s), 0) >
@@ -117,6 +121,7 @@ export class TextSanitizer {
     this.skipping = false;
     this.skipQuote = null;
     this.skipEscape = false;
+    this.heuristics = options.heuristics !== false;
     this.redacted = false;
     this.ended = false;
     this.addSecrets(secrets);
@@ -246,10 +251,11 @@ export class TextSanitizer {
           this.skipping = false;
         }
       }
-      const match =
-        /\b(?:Bearer\s+|authorization\s*[:=]\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey)\s+)?|(?:api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token)\s*[:=]\s*)/i.exec(
-          this.heuristic,
-        );
+      const match = this.heuristics
+        ? /\b(?:Bearer\s+|authorization\s*[:=]\s*(?:(?:Bearer|Basic|Digest|Token|ApiKey)\s+)?|(?:api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token)\s*[:=]\s*)/i.exec(
+            this.heuristic,
+          )
+        : null;
       const url = /https?:\/\//i.exec(this.heuristic);
       if (url && (!match || url.index < match.index)) {
         output += this.heuristic.slice(0, url.index);
@@ -311,10 +317,11 @@ export class TextSanitizer {
       } else {
         // Finite heuristic names plus delimiters. Potentially unbounded whitespace
         // after a candidate is held/refused, never released as an exposed value.
-        const candidate =
-          /(?:Bearer|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token|authorization)\s*$/i.exec(
-            this.heuristic,
-          );
+        const candidate = this.heuristics
+          ? /(?:Bearer|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token|authorization)\s*$/i.exec(
+              this.heuristic,
+            )
+          : null;
         const keep = final
           ? 0
           : Math.max(
@@ -346,8 +353,9 @@ export class TextSanitizer {
 export function sanitizeText(
   value: string,
   secrets: readonly string[] = [],
+  options?: { heuristics?: boolean },
 ): string {
-  const sanitizer = new TextSanitizer(secrets);
+  const sanitizer = new TextSanitizer(secrets, options);
   return sanitizer.write(value, true);
 }
 /** Bounded own-data structural projection. Sensitive fields are never traversed.
@@ -356,15 +364,16 @@ export function sanitizeText(
 export function sanitizeData(
   value: unknown,
   secrets: readonly string[] = [],
+  options?: { heuristics?: boolean },
 ): string {
   measureData(value);
   function visit(v: unknown): unknown {
-    if (typeof v === "string") return sanitizeText(v, secrets);
+    if (typeof v === "string") return sanitizeText(v, secrets, options);
     if (v === null || typeof v !== "object") return v;
     if (Array.isArray(v)) return ownArray(v).map(visit);
     const result: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(v).sort()) {
-      const safeKey = sanitizeText(key, secrets);
+      const safeKey = sanitizeText(key, secrets, options);
       if (Object.hasOwn(result, safeKey)) throw new ContractError();
       result[safeKey] = sensitive.test(key) ? marker : visit(own(v, key));
     }

@@ -331,10 +331,7 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
       ).toBeGreaterThanOrEqual(AA);
     }
   });
-  it.each([
-    '.cwd-footer > button:disabled[aria-busy="true"]',
-    '.workflow-plan .primary:disabled[aria-busy="true"]',
-  ])(
+  it.each(['.cwd-footer > button:disabled[aria-busy="true"]'])(
     "keeps busy action %s readable without the primary gradient or disabled group fade",
     (busy) => {
       expect(declaration(busy, "opacity")).toBe("1");
@@ -515,7 +512,7 @@ describe.each(["light", "dark"] as const)("%s scheme", (scheme) => {
     const controls = ":where(input, select, textarea)";
     expect(declaration(controls, "border")).toMatch(/^1px solid /);
     const card = over(
-      ruleColor(".workflow-plan", "background", scheme),
+      ruleColor(".design-card[data-choices]", "background", scheme),
       ruleColor("body", "background", scheme),
     );
     for (const outside of [card, over(color("--grain", scheme), card)]) {
@@ -1172,14 +1169,17 @@ describe("theme choice", () => {
   });
 });
 
-it("keeps the plan inline, scrolls only its body and sizes decision controls for touch", () => {
+it("keeps decision cards scrollable and sizes workflow controls for touch", () => {
   const css = SHEETS.join("");
-  expect(css).not.toMatch(/current-plan-panel|data-reviewing/);
-  expect(declaration(".plan-body", "overflow-y")).toBe("auto");
-  expect(declaration(".plan-body", "max-height")).toContain("46dvh");
+  expect(css).not.toMatch(
+    /current-plan-panel|data-reviewing|\.plan-body|\.workflow-plan/,
+  );
+  expect(declaration(".design-card[data-choices]", "overflow-y")).toBe("auto");
+  expect(declaration(".design-card[data-choices]", "max-height")).toContain(
+    "420px",
+  );
   for (const key of [
-    ".plan-toggle",
-    ".workflow-plan .primary",
+    ".design-card button",
     ".workflow-step-toggle",
     ".workflow-line-stop",
   ])

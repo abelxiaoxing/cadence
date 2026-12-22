@@ -291,7 +291,7 @@ it("a dialog without a close handler offers no dismissal while a restart runs", 
 it("the entry offers the service dialog only when the workbench supplies it, and the dialog starts by reading", () => {
   const home = (onOpenService?: () => void) =>
     renderToStaticMarkup(
-      <LocaleProvider>
+      <LocaleProvider initial="en">
         <FolderSetup
           ready
           onChooseFolder={() => {}}
@@ -303,7 +303,7 @@ it("the entry offers the service dialog only when the workbench supplies it, and
   expect(home(() => {})).toContain('aria-label="Cadence service"');
   expect(home()).not.toContain('aria-label="Cadence service"');
   const dialog = renderToStaticMarkup(
-    <LocaleProvider>
+    <LocaleProvider initial="en">
       <ServiceDialog epoch="e" csrf="c" onClose={() => {}} />
     </LocaleProvider>,
   );

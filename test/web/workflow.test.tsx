@@ -5,7 +5,6 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
-  useState,
 } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -13,7 +12,6 @@ import { expect, it, vi } from "vitest";
 import { newDesign, reviseDesign } from "../../src/service/contracts/design.ts";
 import type {
   CadenceConversation,
-  ChatSummary,
   WorkbenchCommand,
 } from "../../src/service/contracts/workbench.ts";
 import type {
@@ -24,20 +22,12 @@ import type {
 import { decodeDeliveryObservation } from "../../src/service/contracts/workflow.ts";
 import { deliveryObservation } from "../../src/service/workflow-delivery.ts";
 import { ServiceClient } from "../../src/service-client.ts";
-import { publicError } from "../../src/service-contract.ts";
-import type { useConversation } from "../../web/src/client/use-conversation";
-import type { ModelCatalogRead } from "../../web/src/client/use-model-catalog";
-import {
-  approveWorkflow,
-  cadenceApproval,
-  cadenceExit,
-} from "../../web/src/client/workflow-entry";
+import { cadenceExit } from "../../web/src/client/workflow-entry";
 import {
   AgentDock,
   type WorkflowAgent,
   WorkflowAgentGroup,
 } from "../../web/src/components/workspace/AgentDock";
-import { useChatWorkflow } from "../../web/src/components/workspace/chat/use-chat-workflow";
 import {
   DesignCard,
   DesignLine,
@@ -50,9 +40,9 @@ import {
   DeliveryDetails,
   Deviations,
   nextRunWindow,
-  PlanCard,
   placeWorkflows,
   WorkflowAttemptSummary,
+  WorkflowCard,
   WorkflowLine,
   WorkflowLineProgress,
   WorkflowRunState,
@@ -79,25 +69,10 @@ function state(): CadenceConversation {
     enabled: true,
     head: randomUUID(),
     runs: [],
-    proposal: {
-      id: randomUUID(),
-      epoch: randomUUID(),
-      digest: "a".repeat(64),
-      observation: "b".repeat(64),
-      cwd: "/fixture/subdir",
-      checkoutRoot: "/fixture",
-      plan: plan(),
-      model: {
-        epoch: randomUUID(),
-        accessGeneration: 1,
-        configRev: 1,
-        catalogId: randomUUID(),
-      },
-    },
   };
 }
 function client(
-  s: CadenceConversation,
+  _s: CadenceConversation,
   change?: (c: WorkbenchCommand) => void,
 ) {
   const commands: WorkbenchCommand[] = [];
@@ -108,224 +83,24 @@ function client(
       change?.(c);
       return {
         kind: "ok",
-        value:
-          c.kind === "cadence-prepare"
-            ? {
-                kind: "cadence-grant",
-                commandId: c.commandId,
-                revision: s.revision,
-                proposal: s.proposal,
-                grant: randomUUID(),
-                expiresAt: Date.now() + 120000,
-              }
-            : { kind: "accepted", commandId: c.commandId },
+        value: { kind: "accepted", commandId: c.commandId },
       };
     },
   });
   return { api, commands };
 }
-it("the agreement shows every purpose independently, including inherited and adjusted thinking levels", () => {
-  const proposal = state().proposal!;
-  proposal.display = {
-    model: "pi/chat · openai-responses · low",
-    branch: "main",
-  };
-  const requested = {
-    provider: "pi",
-    model: "critic",
-    api: "openai-responses",
-    thinking: "max",
-  } as const;
-  proposal.roleModels = {
-    review: {
-      requested,
-      selected: {
-        ...requested,
-        thinking: "high",
-        sourceSelectionId: randomUUID(),
-      },
-    },
-  };
-  const html = renderToStaticMarkup(
-    <PlanCard proposal={proposal} canApprove onApprove={() => {}} />,
-  );
-  expect(html).not.toContain("<dt>review</dt>");
-  const historical = renderToStaticMarkup(
-    <PlanCard
-      proposal={{
-        ...proposal,
-        plan: Object.assign({ ...proposal.plan }, { version: 5 }),
-      }}
-      canApprove={false}
-      onApprove={() => {}}
-    />,
-  );
-  expect(historical).toContain(
-    "pi/critic · openai-responses · high (Requested thinking: max)",
-  );
-  for (const role of ["research", "planning", "implementation"])
-    expect(html).toContain(
-      `<dt>${role}</dt><dd>Conversation model: pi/chat · openai-responses · low</dd>`,
-    );
-});
-
-it("one explicit approval prepares and submits the exact displayed revision, persisting identity before submission", async () => {
-  const s = state();
-  let attempted = "";
-  const c = client(s, (request) => {
-    if (request.kind === "cadence-approve")
-      expect(attempted).toBe(request.commandId);
-  });
-  await approveWorkflow({
-    client: c.api,
-    state: s,
-    current: () => true,
-    submitting: (id) => {
-      attempted = id;
-    },
-  });
-  expect(c.commands.map((c) => c.kind)).toEqual([
-    "cadence-prepare",
-    "cadence-approve",
-  ]);
-});
-it("departure during preparation never starts accepted work", async () => {
-  const s = state();
-  let current = true;
-  const c = client(s, () => {
-    current = false;
-  });
-  await expect(
-    approveWorkflow({
-      client: c.api,
-      state: s,
-      current: () => current,
-      submitting: () => {
-        throw Error("must not submit");
-      },
-    }),
-  ).rejects.toThrow("stale");
-  expect(c.commands).toHaveLength(1);
-});
-it("a different plan returned by preparation is not silently approved", async () => {
-  const s = state(),
-    other = state(),
-    c = client(other);
-  await expect(
-    approveWorkflow({
-      client: c.api,
-      state: s,
-      current: () => true,
-      submitting: () => {},
-    }),
-  ).rejects.toThrow("stale");
-  expect(c.commands).toHaveLength(1);
-});
-it("only exact unquoted approval/exit inputs are action intents", () => {
-  expect(cadenceApproval("按计划实施")).toBe(true);
+it("only exact unquoted exit inputs are exit intents", () => {
   expect(cadenceExit("退出 Cadence")).toBe(true);
   for (const text of [
     "好的",
-    "他说按计划实施",
-    "`按计划实施`",
+    "他说退出 Cadence",
+    "`退出 Cadence`",
     "```\nexit cadence\n```",
     "请解释退出 Cadence",
   ]) {
-    expect(cadenceApproval(text)).toBe(false);
     expect(cadenceExit(text)).toBe(false);
   }
 });
-function OpenPlan(props: Parameters<typeof PlanCard>[0]) {
-  const [open, setOpen] = useState(false);
-  const tree = PlanCard(props);
-  function expand(node: ReactNode): boolean {
-    for (const child of Children.toArray(node)) {
-      if (
-        !isValidElement<{
-          children?: ReactNode;
-          className?: string;
-          onClick?(): void;
-        }>(child)
-      )
-        continue;
-      if (child.props.className === "plan-technical") {
-        child.props.onClick?.();
-        return true;
-      }
-      if (expand(child.props.children)) return true;
-    }
-    return false;
-  }
-  if (!open) {
-    expect(expand(tree)).toBe(true);
-    setOpen(true);
-  }
-  return tree;
-}
-it("plan cards expose actual checks and local delivery, not old Save/Start/Review steps", () => {
-  const s = state();
-  if (!s.proposal) throw Error("fixture proposal");
-  s.proposal.plan.testFile = ["python3", "{file}"];
-  s.proposal.display = {
-    model: "fixture/fixed",
-    branch: "main",
-    baseCommit: "a".repeat(40),
-    runtime:
-      "Pi runtime: tools read, bash, edit, write; auto-compaction on; request retries 9.",
-  };
-  const html = renderToStaticMarkup(
-    <OpenPlan
-      proposal={s.proposal}
-      canApprove={false}
-      approvalHint="The latest turn's outcome is unknown."
-      onApprove={() => {}}
-    />,
-  );
-  expect(html).toContain("Start implementation");
-  expect(html).toContain("<code>/fixture/subdir</code>");
-  expect(html).toContain("Declared write paths use the checkout root:");
-  expect(html).toContain("Test argv:");
-  expect(html).toContain("python3");
-  expect(html).toContain("{file}");
-  expect(html).toContain("<code>/fixture</code>");
-  expect(html).toContain("No push, publication or deployment");
-  expect(html).toContain(
-    "Pi runtime: tools read, bash, edit, write; auto-compaction on; request retries 9.",
-  );
-  expect(html).toContain("disabled");
-  expect(html).toContain("outcome is unknown");
-  expect(html).not.toContain("Confirm start");
-});
-it.each(["validate", "restore", "approve"] as const)(
-  "%s plan action marks only pending validation busy and prevents duplicate decisions",
-  (action) => {
-    const proposal = state().proposal;
-    if (!proposal) throw Error("fixture proposal");
-    const draw = (validating: boolean, allowed: boolean) =>
-      renderToStaticMarkup(
-        <PlanCard
-          proposal={proposal}
-          action={action}
-          canApprove={allowed}
-          canValidate={allowed}
-          validating={validating}
-          onValidate={() => {}}
-          onApprove={() => {}}
-        />,
-      );
-    for (const allowed of [true, false]) {
-      const busy = draw(true, allowed);
-      expect(busy).toMatch(
-        /<button[^>]*aria-busy="true"[^>]*disabled=""[^>]*>Validating plan…<\/button>/,
-      );
-      expect(busy.match(/<button(?![^>]*disabled)/g)).toBeNull();
-      const idle = draw(false, allowed);
-      expect(idle).not.toContain("aria-busy");
-      expect(idle).not.toContain("Validating plan…");
-      expect(idle.includes('disabled=""')).toBe(!allowed);
-    }
-  },
-);
 it("workflow subagent rows use the readable assignment, not the step's random suffix", () => {
   expect(
     workflowAgentLabel("implement-a-1b4e28ba-2fa1-11d2-883f-0016d3cca427"),
@@ -975,7 +750,12 @@ it("does not invent delivery milestones from retained steps without a stage", ()
           cwd: "/fixture",
           checkoutRoot: "/fixture",
           model: null,
-          version: state().proposal!.model,
+          version: {
+            epoch: randomUUID(),
+            accessGeneration: 1,
+            configRev: 1,
+            catalogId: randomUUID(),
+          },
         },
       }),
     ),
@@ -1546,19 +1326,6 @@ it("automatic recovery and knowledge progress remain live and do not request ano
     expect(html).toContain("停止");
     expect(html).not.toContain("Start implementation");
   }
-  const s = state();
-  if (!s.proposal) throw new Error("Missing fixture agreement");
-  const html = renderToStaticMarkup(
-    <OpenPlan proposal={s.proposal} canApprove onApprove={() => {}} />,
-  );
-  expect(html).toContain("Complete delivery agreement");
-  expect(html).toContain("<details");
-  // The statement of what one approval covers stands beside the plan.
-  expect(html).toContain("fixed tests and executed repository gates");
-  expect(html).toContain("Assumptions (confirmed by approval)");
-  expect(html).not.toContain("At most 2 repair rounds");
-  expect(html).toContain("cannot relax acceptance or waive a declared check");
-  expect(html).not.toContain("records deviations");
 });
 it("delivery UI distinguishes an accepted candidate from an applied merge and names retained workspaces", () => {
   const d = observed();
@@ -1753,75 +1520,6 @@ it("delivery UI distinguishes an accepted candidate from an applied merge and na
       </LocaleProvider>,
     ),
   ).toContain("未合入；已交付到任务分支");
-});
-it("approval card displays the owner-bound target and branch/worktree delivery policy", () => {
-  const s = state();
-  if (!s.proposal) throw new Error("fixture");
-  s.proposal.delivery = {
-    policy: "task-branch-v1",
-    target: {
-      checkoutRoot: "/fixture",
-      repository: "/fixture/.git",
-      repositoryIdentity: "a".repeat(64),
-      branch: "refs/heads/release",
-      head: "b".repeat(40),
-    },
-  };
-  const html = renderToStaticMarkup(
-    <OpenPlan proposal={s.proposal} canApprove={true} onApprove={() => {}} />,
-  );
-  expect(html).toContain("refs/heads/release");
-  expect(html).toContain("b".repeat(40));
-  expect(html).toContain("Recorded policy: task-branch-v1");
-  // A current agreement binds the branch, not a commit: whatever the branch
-  // gains before or during the run is followed, so no head is shown.
-  s.proposal.delivery = {
-    target: {
-      checkoutRoot: "/fixture",
-      repository: "/fixture/.git",
-      repositoryIdentity: "a".repeat(64),
-      branch: "refs/heads/release",
-    },
-  };
-  const current = renderToStaticMarkup(
-    <OpenPlan proposal={s.proposal} canApprove={true} onApprove={() => {}} />,
-  );
-  expect(current).toContain(
-    "Target: refs/heads/release (its head when the run is admitted is the baseline)",
-  );
-  expect(current).not.toContain("refs/heads/release @");
-  expect(current).toContain("replayed onto its current head");
-  expect(current).toContain("Keep the task branch");
-});
-
-it("a plan is a decision card, not an error banner, and unavailable approval explains itself", () => {
-  const proposal = state().proposal;
-  if (!proposal) throw new Error("fixture proposal missing");
-  const html = renderToStaticMarkup(
-    <PlanCard proposal={proposal} canApprove={false} onApprove={() => {}} />,
-  );
-  expect(html).toContain('class="workflow-plan"');
-  expect(html).not.toContain("banner-notice");
-  expect(html).toContain("Plan approval is currently unavailable.");
-  expect(html).toContain("Complete delivery agreement");
-  expect(html).toContain("No push, publication or deployment.");
-});
-
-it("a changed runtime observation is not approved even when plan ID and digest are unchanged", async () => {
-  const displayed = state(),
-    changed = structuredClone(displayed);
-  if (!changed.proposal) throw Error("proposal");
-  changed.proposal.observation = "c".repeat(64);
-  const c = client(changed);
-  await expect(
-    approveWorkflow({
-      client: c.api,
-      state: displayed,
-      current: () => true,
-      submitting: () => {},
-    }),
-  ).rejects.toThrow("stale");
-  expect(c.commands).toHaveLength(1);
 });
 
 it.each(["en", "zh"] as const)(
@@ -2033,339 +1731,6 @@ it("matches native cadenceExit variants and shows unmerged integration reasons o
   expect(html).toContain("dirty files could not be reconciled.");
 });
 
-// Flushes microtask/re-render turns so async reads and their effects settle.
-async function settle(times = 20) {
-  for (let i = 0; i < times; i++) await act(async () => {});
-}
-
-// Mounts useChatWorkflow with a controlled reader/client so the approving
-// reconciliation and approve()'s finally can be observed in isolation.
-async function mountWorkflowHook(config: {
-  reader: ServiceClient["workbenchRead"];
-  workbenchCommand?: (command: WorkbenchCommand) => Promise<unknown>;
-  approving?: string;
-  state?: CadenceConversation;
-}) {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
-  const store = new Map<string, string>();
-  if (config.approving) store.set("draft:approval", config.approving);
-  vi.stubGlobal("sessionStorage", {
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => void store.set(key, value),
-    removeItem: (key: string) => void store.delete(key),
-    clear: () => void store.clear(),
-  });
-  const s = config.state ?? state();
-  const proposal = s.proposal;
-  if (!proposal) throw Error("fixture proposal");
-  const summary: ChatSummary = {
-    id: s.id,
-    title: "Fixture",
-    leaf: "leaf",
-    status: "completed",
-    updatedAt: 0,
-    origin: "terminal",
-  };
-  const conversation = {
-    observation: null,
-    summary,
-    leaf: "leaf",
-    pinned: false,
-    branches: 1,
-    runs: [],
-    attempt: null,
-    pending: [],
-    undelivered: [],
-    commands: [],
-    count: 1,
-    turns: [],
-    earlier: false,
-    loadingEarlier: false,
-    error: "",
-    refresh: () => {},
-    loadEarlier: () => {},
-    showFrom: () => {},
-    choose: () => {},
-  } as unknown as ReturnType<typeof useConversation>;
-  const modelRead: ModelCatalogRead = {
-    catalog: {
-      version: proposal.model,
-      selected: null,
-      status: "complete",
-      entries: [],
-      withheld: 0,
-      remembered: null,
-    },
-    loading: false,
-    isCurrent: () => true,
-    reread: () => {},
-    accept: () => true,
-  };
-  const client = new ServiceClient({
-    ...transport(),
-    ...(config.workbenchCommand
-      ? { workbenchCommand: config.workbenchCommand }
-      : {}),
-  });
-  const reader = { workbenchRead: config.reader };
-  const sendGeneration = { current: 0 };
-  const alive = { current: true };
-  const departure = { current: new AbortController() };
-  const latestState = { current: s };
-  let api!: ReturnType<typeof useChatWorkflow>;
-  let busyNow = false;
-  let setBusyHandle: (value: boolean) => void = () => {};
-  const container = Object.assign(new EventTarget(), {
-    nodeType: 1,
-    tagName: "DIV",
-    ownerDocument: new EventTarget(),
-  });
-  const root = createRoot(container as unknown as HTMLElement);
-  function Probe() {
-    const [busy, setBusy] = useState(false);
-    setBusyHandle = setBusy;
-    api = useChatWorkflow({
-      client,
-      reader,
-      id: s.id,
-      workspaceId: "workspace",
-      draftKey: "draft",
-      available: true,
-      actionsReady: true,
-      hidden: false,
-      activeWorkflowIds: [],
-      conversation,
-      observed: true,
-      summary,
-      running: false,
-      contextRefresh: () => {},
-      workflowRefresh: () => {},
-      state: s,
-      latestState,
-      setEditedState: () => {},
-      cadenceKnown: true,
-      modelRead,
-      draftModel: null,
-      setDraftModel: () => {},
-      anchor: null,
-      attaching: false,
-      busy,
-      setBusy,
-      setError: () => {},
-      clearError: () => {},
-      refuse: () => {},
-      canSend: true,
-      setPendingMode: () => {},
-
-      setModelReads: () => {},
-      alive,
-      sendGeneration,
-      departure,
-      renderedBranch: departure.current.signal,
-      onChanged: () => {},
-    });
-    busyNow = busy;
-    return null;
-  }
-  await act(async () => root.render(<Probe />));
-  return {
-    get api() {
-      return api;
-    },
-    get busy() {
-      return busyNow;
-    },
-    setBusy: (value: boolean) => setBusyHandle(value),
-    sendGeneration,
-    alive,
-    unmount: async () => {
-      await act(async () => root.unmount());
-      vi.unstubAllGlobals();
-    },
-  };
-}
-
-it("approving reconciliation keeps a pending approval on a non-absence workflow read error", async () => {
-  const s = state();
-  const runId = randomUUID();
-  const m = await mountWorkflowHook({
-    state: s,
-    approving: runId,
-    reader: (request) => {
-      if (request.kind === "cadence-conversation")
-        return Promise.resolve({
-          kind: "ok",
-          value: { kind: "cadence-conversation", state: s },
-        });
-      // A non-absence error: the run's outcome is unknown, not gone.
-      return Promise.resolve({ kind: "error", error: publicError("stale") });
-    },
-  });
-  try {
-    await settle();
-    expect(m.api.approving).toBe(runId);
-  } finally {
-    await m.unmount();
-  }
-});
-
-it("approving reconciliation clears a pending approval on unavailable or explicit absence", async () => {
-  const s = state();
-  const runId = randomUUID();
-  // An "unavailable" read is a definite absence: the approval is cleared.
-  let m = await mountWorkflowHook({
-    state: s,
-    approving: runId,
-    reader: (request) => {
-      if (request.kind === "cadence-conversation")
-        return Promise.resolve({
-          kind: "ok",
-          value: { kind: "cadence-conversation", state: s },
-        });
-      return Promise.resolve({
-        kind: "error",
-        error: publicError("unavailable"),
-      });
-    },
-  });
-  await settle();
-  expect(m.api.approving).toBe("");
-  await m.unmount();
-  // An ok read that is not this run is an explicit absence: cleared too.
-  m = await mountWorkflowHook({
-    state: s,
-    approving: runId,
-    reader: (request) => {
-      if (request.kind === "cadence-conversation")
-        return Promise.resolve({
-          kind: "ok",
-          value: { kind: "cadence-conversation", state: s },
-        });
-      return Promise.resolve({
-        kind: "ok",
-        value: {
-          kind: "workflow",
-          commandId: null,
-          response: { type: "run", run: run({ id: randomUUID() }) },
-        },
-      });
-    },
-  });
-  try {
-    await settle();
-    expect(m.api.approving).toBe("");
-  } finally {
-    await m.unmount();
-  }
-});
-
-it("approving reconciliation keeps a pending approval when the reader rejects", async () => {
-  const s = state();
-  const runId = randomUUID();
-  const unhandled: unknown[] = [];
-  const onUnhandled = (reason: unknown) => unhandled.push(reason);
-  process.on("unhandledRejection", onUnhandled);
-  const m = await mountWorkflowHook({
-    state: s,
-    approving: runId,
-    reader: (request) => {
-      if (request.kind === "cadence-conversation")
-        return Promise.reject(new Error("reader down"));
-      return Promise.resolve({
-        kind: "ok",
-        value: {
-          kind: "workflow",
-          commandId: null,
-          response: { type: "run", run: run({ id: runId }) },
-        },
-      });
-    },
-  });
-  try {
-    // The rejection is observed, not cleared, and leaves no unhandled rejection.
-    await settle();
-    expect(m.api.approving).toBe(runId);
-    expect(unhandled).toEqual([]);
-  } finally {
-    process.removeListener("unhandledRejection", onUnhandled);
-    await m.unmount();
-  }
-});
-
-it("approve() keeps the newer branch's locks when the generation advances before its finally", async () => {
-  const s = state();
-  if (!s.proposal) throw Error("fixture proposal");
-  let resolveApprove: ((value: unknown) => void) | undefined;
-  const m = await mountWorkflowHook({
-    state: s,
-    reader: (request) => {
-      if (request.kind === "cadence-conversation")
-        return Promise.resolve({
-          kind: "ok",
-          value: { kind: "cadence-conversation", state: s },
-        });
-      return Promise.resolve({
-        kind: "error",
-        error: publicError("unavailable"),
-      });
-    },
-    workbenchCommand: (c) => {
-      if (c.kind === "cadence-prepare")
-        return Promise.resolve({
-          kind: "ok",
-          value: {
-            kind: "cadence-grant",
-            commandId: c.commandId,
-            grant: randomUUID(),
-            expiresAt: Date.now() + 120000,
-            revision: s.revision,
-            proposal: s.proposal,
-          },
-        });
-      if (c.kind === "cadence-approve")
-        return new Promise((resolve) => {
-          resolveApprove = resolve;
-        });
-      return Promise.resolve({
-        kind: "ok",
-        value: { kind: "accepted", commandId: c.commandId },
-      });
-    },
-  });
-  try {
-    let approveCall!: Promise<void>;
-    await act(async () => {
-      approveCall = m.api.approve();
-    });
-    for (let i = 0; i < 30 && !resolveApprove; i++) await act(async () => {});
-    expect(resolveApprove).toBeDefined();
-    const resolve = resolveApprove;
-    if (!resolve) throw Error("approve command not pending");
-    // A newer branch advances the generation and holds its own decision locks
-    // while this approval is still settling.
-    m.sendGeneration.current += 1;
-    await act(async () => {
-      m.api.decisionBusy.current = true;
-      m.api.setApprovalInFlight(true);
-      m.setBusy(true);
-    });
-    await act(async () => {
-      resolve({
-        kind: "ok",
-        value: { kind: "accepted", commandId: "approve" },
-      });
-      await approveCall;
-    });
-    // The stale approval's finally must not release the newer branch's locks.
-    expect(m.api.decisionBusy.current).toBe(true);
-    expect(m.api.approvalInFlight).toBe(true);
-    expect(m.busy).toBe(true);
-  } finally {
-    await m.unmount();
-  }
-});
-
 it("offers only a draft for retained work, never for uncertain or applied work", () => {
   const delivery = observed();
   delivery.preparation = "ready";
@@ -2397,4 +1762,213 @@ it("offers only a draft for retained work, never for uncertain or applied work",
   failed.status = "canceled";
   delivery.integration.status = "applied";
   expect(draw()).not.toContain("起草接力请求");
+});
+
+it("auto-expands the latest settled delivery across live->settled transitions and respects manual collapse", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: "DIV",
+    ownerDocument: new EventTarget(),
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  let tree!: ReactElement;
+  let currentRun = run({
+    stage: "Implement",
+    status: "running",
+    phase: "implementing",
+  });
+  let isDefaultExpanded = false;
+  function Probe() {
+    tree = WorkflowLine({
+      client: new ServiceClient(transport()),
+      run: currentRun,
+      defaultExpanded: isDefaultExpanded,
+      onOpen: () => {},
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(renderToStaticMarkup(tree)).not.toContain("workflow-line-body");
+
+    // Transition from running -> completed latest delivery: auto-expands and shows real changedFiles (capped at 5 + disclosure).
+    currentRun = run({
+      stage: "Deliver",
+      status: "completed",
+      phase: "finished",
+      mergedCommit: "a".repeat(40),
+      changedFiles: [
+        "src/a.ts",
+        "src/b.ts",
+        "src/c.ts",
+        "src/d.ts",
+        "src/e.ts",
+        "src/f.ts",
+      ],
+    });
+    isDefaultExpanded = true;
+    await act(async () => root.render(<Probe />));
+    const expanded = renderToStaticMarkup(tree);
+    expect(expanded).toContain('aria-expanded="true"');
+    expect(expanded).toContain("workflow-line-body");
+    expect(expanded).toContain("Changed files (6)");
+    expect(expanded).toContain("src/e.ts");
+    expect(expanded).toContain("+1 more files");
+
+    // User manually collapses: subsequent re-renders must NOT re-expand it.
+    const openBtn = hostButtons(tree).find(
+      (b) =>
+        (b.props as { className?: string }).className === "workflow-line-open",
+    );
+    if (!openBtn) throw new Error("missing workflow-line-open button");
+    await act(async () => (openBtn.props as { onClick(): void }).onClick());
+    expect(renderToStaticMarkup(tree)).not.toContain("workflow-line-body");
+
+    await act(async () => root.render(<Probe />));
+    expect(renderToStaticMarkup(tree)).not.toContain("workflow-line-body");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows truncated changedFilesTotal in WorkflowOutcome for both partial and dropped summaries", () => {
+  const partial = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <WorkflowOutcome
+        run={run({
+          stage: "Deliver",
+          status: "completed",
+          phase: "finished",
+          changedFiles: ["src/a.ts", "src/b.ts"],
+          changedFilesTotal: 1500,
+        })}
+      />
+    </LocaleProvider>,
+  );
+  expect(partial).toContain("Changed files (1500)");
+  expect(partial).toContain(
+    "Showing 2 of 1500 changed files (summary truncated).",
+  );
+
+  const dropped = renderToStaticMarkup(
+    <LocaleProvider initial="en">
+      <WorkflowOutcome
+        run={run({
+          stage: "Deliver",
+          status: "completed",
+          phase: "finished",
+          changedFiles: [],
+          changedFilesTotal: 1024,
+        })}
+      />
+    </LocaleProvider>,
+  );
+  expect(dropped).toContain("Changed files (1024)");
+  expect(dropped).toContain("Summary truncated (1024 files changed).");
+});
+
+it("WorkflowCard distinguishes execution agreement read errors from missing agreements", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", {
+    HTMLIFrameElement: class {},
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  vi.stubGlobal("document", {
+    visibilityState: "visible",
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  const settled = run({
+    stage: "Deliver",
+    status: "completed",
+    phase: "finished",
+  });
+  for (const [code, expectedText] of [
+    ["corrupt-selected", "Execution agreement could not be read:"],
+    [
+      "unavailable",
+      "Execution agreement is unavailable or not recorded for this run.",
+    ],
+  ] as const) {
+    const container = Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    });
+    const root = createRoot(container as unknown as HTMLElement);
+    const api = new ServiceClient({
+      ...transport(),
+      workbenchRead: async (req) => {
+        if (req.kind === "workflow")
+          return {
+            kind: "ok",
+            value: {
+              kind: "workflow",
+              commandId: null,
+              response: { type: "run", run: settled },
+            },
+          };
+        if (req.kind === "workflow-agreement")
+          return {
+            kind: "error",
+            error: {
+              code,
+              effect: "none",
+              recovery: "operator",
+            },
+          };
+        return { kind: "ok", value: { kind: "workflows", runs: [] } };
+      },
+    });
+    let view!: ReactElement;
+    function Probe() {
+      const card = WorkflowCard({ client: api, id: settled.id });
+      const C = card.type as (p: unknown) => ReactElement;
+      view = C(card.props);
+      return null;
+    }
+    try {
+      await act(async () => root.render(<Probe />));
+      const findDetails = (node: ReactNode): ReactElement | undefined => {
+        if (!isValidElement(node)) return undefined;
+        const props = node.props as {
+          children?: ReactNode;
+          onToggle?: (e: { currentTarget: { open: boolean } }) => void;
+        };
+        if (
+          node.type === "details" &&
+          renderToStaticMarkup(node).includes("Execution agreement")
+        )
+          return node;
+        for (const child of Children.toArray(props.children)) {
+          const hit = findDetails(child);
+          if (hit) return hit;
+        }
+        return undefined;
+      };
+      const agreementDetails = findDetails(view);
+      expect(agreementDetails).toBeDefined();
+      await act(async () => {
+        (
+          agreementDetails!.props as {
+            onToggle(e: { currentTarget: { open: boolean } }): void;
+          }
+        ).onToggle({ currentTarget: { open: true } });
+      });
+      await act(async () => {});
+      const html = renderToStaticMarkup(view);
+      expect(html).toContain(expectedText);
+      expect(html).toContain("Try again");
+      expect(html).not.toContain(
+        "No execution agreement recorded for this run.",
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
+  vi.unstubAllGlobals();
 });

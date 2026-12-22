@@ -91,7 +91,6 @@ export function ChatWorkspace({
   runReader,
   onDiagnostics,
   prepareForSend,
-  prepareForPlan,
   legacyWorkspaceId,
   directoryNamespaces = [],
   available = enabled,
@@ -277,12 +276,10 @@ export function ChatWorkspace({
     runReader,
     id,
     workspaceId,
-    draftKey,
     available,
     actionsReady,
     hidden,
     viewer,
-    prepareForPlan,
     activeWorkflowIds,
     conversation,
     attachment: modelAvailability.status === "ready" ? modelAvailability : null,
@@ -290,8 +287,6 @@ export function ChatWorkspace({
     summary,
     running,
     context,
-    contextLoading: contextRead.loading,
-    contextRefresh: contextRead.refresh,
     workflowRefresh: workflow.refresh,
     workflowError: workflow.error,
     planRead: workflow,
@@ -299,26 +294,16 @@ export function ChatWorkspace({
     latestState: readers.latestState,
     setEditedState: readers.setEditedState,
     cadenceKnown,
-    modelRead,
-    draftModel: draftState.draftModel,
-    setDraftModel: draftState.setDraftModel,
     anchor: draftState.sendAnchor.anchor,
     attaching: draftState.sendAnchor.attaching,
     busy: sendState.busy,
     setBusy: sendState.setBusy,
-    setError: sendState.setError,
     clearError: sendState.clearError,
-    refuse: sendState.refuse,
     canSend,
-    setPendingMode: draftState.setPendingMode,
-    composing: !matchedPending && (!!shownDraft || !!shownImages.length),
-    setModelReads: readers.setModelReads,
     alive,
     sendGeneration: sendState.sendGeneration,
-    departure: sendState.departure,
     renderedBranch: sendState.renderedBranch,
     onAgents,
-    onChanged,
   });
 
   const presence = useChatPresence({
@@ -332,11 +317,8 @@ export function ChatWorkspace({
     pending: sendState.pending,
     busy: sendState.busy,
     preparing: sendState.preparing,
-    approving: wf.approving,
-    revalidating: wf.revalidating,
     activeWorkflowIds,
     runs: wf.runs,
-    proposal: wf.proposal,
     liveWorkflow: wf.liveWorkflow,
     flowsError: wf.flows.error,
     flowsRefresh: wf.flows.refresh,
@@ -356,7 +338,6 @@ export function ChatWorkspace({
     received,
     summary,
     conversation,
-    approving: wf.approving,
     state,
     error: sendState.error,
     pending: sendState.pending,
@@ -411,16 +392,8 @@ export function ChatWorkspace({
   const { waitingReason, imageLockReason } = waitingAndImageLock;
 
   const editing = useDraftEditing({
-    id,
-    entry: draftState.entry,
     setEntry: draftState.setEntry,
     imageDraft: draftState.imageDraft,
-    running,
-    liveRun,
-    nextCadence,
-    cadence,
-    approvalAction: wf.approvalAction,
-    proposal: wf.proposal,
     reference,
     onReferenceUsed,
     textarea: scrollState.textarea,
@@ -454,12 +427,10 @@ export function ChatWorkspace({
     pending: sendState.pending,
     awaitingModel: sendState.awaitingModel,
     sendAnchor: draftState.sendAnchor,
-    recoveredSource: editing.recoveredSource,
     textarea: scrollState.textarea,
     clearError: sendState.clearError,
     refuse: sendState.refuse,
     onUserNavigation: () => {
-      wf.leavePlan();
       sendState.apply({ type: "navigate" });
     },
     retireBranchControls,
@@ -497,9 +468,6 @@ export function ChatWorkspace({
     setDraftModel: draftState.setDraftModel,
     effectivePendingMode,
     setPendingMode: draftState.setPendingMode,
-    belongsToDiscussion: editing.belongsToDiscussion,
-    refusePhrase: editing.refusePhrase,
-    discussionSource: editing.discussionSource,
     appendDiscussion: editing.appendDiscussion,
     textarea: scrollState.textarea,
     conversation,
@@ -522,8 +490,6 @@ export function ChatWorkspace({
     latestAvailability: readers.latestAvailability,
     modelRead,
     setModelReads: readers.setModelReads,
-    closePlan: wf.closePlan,
-    planSent: wf.planSent,
     waitingReason,
     onChanged,
   });
@@ -626,8 +592,6 @@ export function ChatWorkspace({
     wf,
     designStatus: sendCtrl.designStatus,
     designFailed: sendCtrl.designFailed,
-    textarea: scrollState.textarea,
-    onDiscussText: editing.appendDiscussion,
   });
 
   const refreshWorkflow = workflow.refresh;
@@ -712,6 +676,7 @@ export function ChatWorkspace({
     lazy: scrollState.lazy,
     scrollRef: scrollState.scroll,
     placed: wf.placed,
+    latestSettledDeliveryId: wf.latestSettledDeliveryId,
     canCancelWorkflow,
     onOpenAgent,
     onWorkflowChanged,
@@ -968,10 +933,11 @@ export function ChatWorkspace({
           void sendCtrl.withdrawInput(waiting, recall)
         }
         onRestore={sendCtrl.restoreUndelivered}
-        approving={wf.approvalInFlight ? "" : wf.approving}
         cadenceKnown={cadenceKnown}
         state={state}
         runsCount={wf.runs.length}
+        failedRunsCount={wf.failedRunsCount}
+        onRetryRuns={wf.flows.refresh}
         error={matchedPending ? "" : sendState.error}
         unconfirmedCommandId={unconfirmedCommandId}
         onRefreshConversation={() => {

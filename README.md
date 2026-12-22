@@ -10,14 +10,12 @@ Use it from the terminal or the optional WebUI.
 
 ```mermaid
 flowchart TD
-    A["/cadence goal"] --> B["Investigate (readonly)"]
-    B --> C["Align, then approve once"]
-    C --> D["Engineer: add or extend regression tests"]
-    D --> E["Owner: observe failure and freeze inputs"]
-    E --> F["Engineer: implement, review and document"]
-    F --> G["Owner: verify tests and repository gates"]
-    G -->|"bounded feedback"| F
-    G -->|"passed, worker closed, candidate unchanged"| I["Deliver verified result"]
+    A["/cadence goal"] --> B["Read project directly / research"]
+    B --> C["Align open choices (if any)"]
+    C --> D["Engineer: implement, test, review & document"]
+    D --> E["Owner: verify tests and repository gates"]
+    E -->|"bounded warm feedback"| D
+    E -->|"passed, worker closed, candidate unchanged"| I["Deliver verified result"]
 ```
 
 ```mermaid
@@ -33,8 +31,8 @@ flowchart LR
 |                                     |                                                                                                                                                        |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Work outlives the window**        | Clients only attach and detach; the owner keeps running.                                                                                               |
-| **Nothing changes before approval** | Readonly investigation, then one readable agreement you confirm.                                                                                       |
-| **Results you can trust**           | Frozen tests and repository gates run on the candidate.                                                                                                |
+| **Read-only before delivery**       | Direct investigation and optional design choices, then one immutable execution agreement.                                                              |
+| **Results you can trust**           | Declared tests and repository gates run on the exact candidate.                                                                                        |
 | **Finishes on its own**             | The Engineer corrects failures. The owner verifies the result and preserves unfinished work.                                                           |
 | **Faster by design**                | Independent assignments run side by side in their own worktrees.                                                                                       |
 | **Many tasks, one folder**          | Start as many tasks as you like in the same checkout; each lands on its starting branch, backing up and safely carrying over your uncommitted changes. |
@@ -66,8 +64,7 @@ The token grants access to your workspace: keep the link private.
    This browser stays signed in for up to a year, including after service restarts, while the token and cookie remain valid.
    The printed private link still works (`cadence token-link --reveal` prints it again).
 2. Pick a working folder with the lower-right button.
-3. Send `/cadence [goal]`, then answer the clarifying questions.
-4. Click **Implement this plan** and follow the board and the **Subagents** dock.
+3. Send `/cadence [goal]`, answer any clarifying design choices, and follow the live workflow card and **Subagents** dock.
    Images can be pasted or dropped ([details](docs/conversation-mode.md#images-in-the-webui)).
 
 ### Terminal

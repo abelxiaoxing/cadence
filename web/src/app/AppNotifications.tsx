@@ -18,7 +18,7 @@ export function useDocumentTitle({
 }: {
   signInRequired: boolean;
   hasError: boolean;
-  attention?: "plan" | "design";
+  attention?: "design";
   mobileStatusDot?: "ok" | "busy" | "error" | "";
   mobileTitle: string;
   chatId: string | null;
@@ -31,13 +31,11 @@ export function useDocumentTitle({
       ? `[${t("Sign-in required")}] `
       : hasError
         ? `[${t("Error")}] `
-        : attention === "plan"
-          ? `[${t("Plan ready")}] `
-          : attention === "design"
-            ? `[${t("Choices")}] `
-            : mobileStatusDot === "busy"
-              ? "● "
-              : "";
+        : attention === "design"
+          ? `[${t("Choices")}] `
+          : mobileStatusDot === "busy"
+            ? "● "
+            : "";
     const subject = chatId
       ? projectLabel
         ? `${mobileTitle} · ${projectLabel}`
@@ -65,7 +63,7 @@ export const AppNotificationAction = memo(function AppNotificationAction({
   projectLabel,
 }: {
   signInRequired: boolean;
-  attention?: "plan" | "design";
+  attention?: "design";
   busy: boolean;
   projectLabel: string;
 }) {
@@ -94,7 +92,7 @@ export const AppNotificationAction = memo(function AppNotificationAction({
 
   // Optional background desktop notifications (generic redacted copy only).
   const prevNotifyStateRef = useRef<{
-    attention?: "plan" | "design";
+    attention?: "design";
     busy: boolean;
   }>({ attention, busy });
   useEffect(() => {
@@ -110,9 +108,7 @@ export const AppNotificationAction = memo(function AppNotificationAction({
     )
       return;
     let body: string | null = null;
-    if (attention === "plan" && prev.attention !== "plan")
-      body = t("A plan is ready for your approval.");
-    else if (attention === "design" && prev.attention !== "design")
+    if (attention === "design" && prev.attention !== "design")
       body = t("Design choices are waiting for your input.");
     else if (prev.busy && !busy && !attention)
       body = t("Background task finished.");

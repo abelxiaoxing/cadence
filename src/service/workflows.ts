@@ -1,7 +1,6 @@
 /** Persistent conversation workflow coordinator. Clients never own execution. */
 
 import { ContractError } from "./contracts/core.ts";
-import type { ChoiceVersion } from "./contracts/models.ts";
 import { workflowRoles } from "./contracts/models.ts";
 import type { WorkbenchResult } from "./contracts/workbench.ts";
 import {
@@ -36,9 +35,11 @@ import { WorkflowLander } from "./workflows/lander.ts";
 import { WorkflowMerge } from "./workflows/merge.ts";
 import { WorkflowPlanner } from "./workflows/planner.ts";
 import {
+  type AdmittedWorkflowEvent,
   type WorkflowCommandOptions,
   WorkflowQueries,
 } from "./workflows/queries.ts";
+import { boundChangedFiles } from "./workflows/reader.ts";
 import { WorkflowResearch } from "./workflows/research.ts";
 import { workerModel } from "./workflows/role-models.ts";
 import { WorkflowRunner } from "./workflows/runner.ts";
@@ -113,6 +114,9 @@ export class Workflows {
   readonly carryOver: WorkflowCarryOver;
   readonly lander: WorkflowLander;
   readonly queries: WorkflowQueries;
+  /** Runs settled from interrupted live state at this startup, for optional
+   * conversation-index repair after ConversationWorkflow initializes. */
+  readonly recoveredRuns: readonly { runId: string; conversationId: string }[];
 
   constructor(private readonly o: WorkflowOptions) {
     const stack = assembleWorkflowCollaborators(
@@ -130,7 +134,7 @@ export class Workflows {
     this.carryOver = stack.carryOver;
     this.lander = stack.lander;
     this.queries = stack.queries;
-    this.store.recover();
+    this.recoveredRuns = this.store.recover();
     this.store.expireBackups();
   }
 
@@ -138,25 +142,8 @@ export class Workflows {
     return this.queries.proposal(id);
   }
 
-  revalidate(
-    commandId: string,
-    previous: WorkflowProposal,
-    model: ChoiceVersion,
-  ): WorkflowProposal {
-    return this.queries.revalidate(commandId, previous, model);
-  }
-
-  hasGrant(
-    token: string,
-    proposalId: string,
-    digest: string,
-    now: number,
-  ): boolean {
-    return this.queries.hasGrant(token, proposalId, digest, now);
-  }
-
-  discardGrant(grant: string): void {
-    this.queries.discardGrant(grant);
+  setOnAdmitted(handler: (event: AdmittedWorkflowEvent) => void): void {
+    this.queries.onAdmitted = handler;
   }
 
   activity() {
@@ -195,6 +182,10 @@ export class Workflows {
 
   detail(id: string, stepId: string): WorkbenchResult {
     return this.queries.detail(id, stepId);
+  }
+
+  agreement(id: string): WorkbenchResult {
+    return this.queries.agreement(id);
   }
 
   command(
@@ -566,6 +557,13 @@ export class Workflows {
       live.run.phase = "finished";
       if (live.run.diagnostics) live.run.diagnostics.settledAt = Date.now();
       const delivered = [...live.delivered].sort();
+      if (live.proposal) {
+        const summary = boundChangedFiles(delivered, this.store.secrets());
+        live.run.changedFiles = summary.changedFiles;
+        if (summary.changedFilesTotal !== undefined)
+          live.run.changedFilesTotal = summary.changedFilesTotal;
+        else delete live.run.changedFilesTotal;
+      }
       const integration = live.run.delivery?.integration;
       live.run.notice = this.store.notice(
         // A result that is not on its target branch says so before anything else.

@@ -1,6 +1,6 @@
 # History and diagnostics
 
-Cadence has one engineering execution path: enter `/cadence`, discuss a goal and approve the exact plan.
+Cadence has one engineering execution path: enter `/cadence`, align requirements (using optional design choices when needed) and let the persistent owner verify and deliver the result.
 History is evidence, not a second task manager or renewed execution consent.
 
 ## Current workflows

@@ -2,52 +2,49 @@
 
 ## Owner witnesses
 
-### The approval binds the executable
+### Admission binds the executable
 
 Project `testFile` and `testFiles` are argv arrays, not model input or shell commands.
-Select batch first at publication only; expand paths relative to the project without splitting arguments.
+Select batch first at admission only; expand paths relative to the project without splitting arguments.
 Pin local entries, referenced package scripts and runner configuration before the Engineer starts.
 `runnerInputs` binds additional project-declared checkout paths including absence; do not infer whole mixed-purpose manifests from their names.
 An installed entry needs a real dependency directory or the owner's confirmed link.
-Validate effective commands after project binding and at admission: each behavior needs a template or fast check, each preserve needs an explicit precondition.
+Validate effective commands after project binding: `red-green` behavior needs a template or fast check, `verify-green` needs at least one check, and `preserve` needs an explicit precondition.
 Never promote final gates to preconditions.
 
-Anchors: `src/service/contracts/workflow.ts#decodeTestFile`, `src/service/workflows/queries.ts#publishProposal`, `src/service/workflow-acceptance.ts#runnerInputs`, `test/workflow-planning.test.ts`
+Anchors: `src/service/contracts/workflow.ts#decodeTestFile`, `src/service/workflows/queries.ts#assertExecutableAcceptance`, `src/service/workflow-acceptance.ts#runnerInputs`, `test/workflow-planning.test.ts`
 
-### Two reports for behavior, one for command work
+### Default verify-green vs strict red-green delivery
 
-At baseline compare the working delta, not the model's description, and accept only the reported tests and fixtures.
-Check newly added lines for focus and skip markers, including extensions to existing tests.
-Observe red without committing, then keep SHA-256 identities through implementation, replay and landing.
-Use the approved fast checks when there is no per-file command; the final gate must include them.
-This is a process witness, not a framework parser or proof of individual assertion semantics.
-`requireTestCommand` stops on runner unavailability before marking red or requesting repair.
-Expected red never changes the native failure status.
-Historical named-case receipts retain their original meaning.
+New deliveries default to `verify-green`: edit code and tests together.
+The owner checks changed tests for empty files and focus/skip markers, pins declared executable tests (not helpers/fixtures) and runs them plus all gates.
+Failed rounds clear candidate hashes, not test obligations.
+Warm and fresh repairs keep surviving tests and require a distinct, newly declared executable replacement for each removed path.
+`red-green` behavior (including historical agreements without a mode) freezes tests after red; completion reports cannot replace them.
 
-Anchors: `src/service/workflows/acceptance.ts#freezeDraft`, `src/service/workflows/acceptance.ts#observeRed`, `src/service/workflow-acceptance.ts#freezeInputs`, `test/workflow-test-acceptance.test.ts`, `test/workflow-delivery.test.ts`
+Anchors: `src/service/contracts/workflow.ts#effectiveVerificationMode`, `src/service/workflow-acceptance.ts#executableTestPath`, `src/service/workflows/acceptance.ts#prepareVerifyGreenCandidate`, `src/service/workflows/recovery.ts#runEngineer`, `src/service/workflows/acceptance.ts#observeRed`, `test/workflow-verify-green.test.ts`
 
 ### A continuation inherits work, not execution authority
 
 Only settled, unmerged failed/canceled single-Engineer local deliveries qualify.
-Require new approval retaining every term and gate on each hop.
+A new agreement must retain every term and gate on each hop.
 Validate the joined worker's blocked `defect` against frozen hashes and bytes before saving `defect.json`; bad advice must not invalidate the seed.
 Only initial publication defaults to this suggestion; allow `amendment: "unchanged"` or exact alternatives.
-Absence in a published plan binds unchanged inputs, even on revalidation.
+No amendment means unchanged frozen inputs.
 Bind unique non-overlapping UTF-8 replacements, reasons, source agreement, baseline and manifest.
-Recheck at grant, admission, start and both restoration stages.
+Recheck at admission, start and both restoration stages.
 Settlement reports a safe refusal before listing changed files; retained diagnostics do not confer eligibility.
 
 Anchors: `src/service/workflow-seed.ts#sourceAgreement`, `src/service/workflow-acceptance.ts#amendedTest`, `src/service/workflows/engineer.ts#EngineerSession`, `test/workflow-continuation.test.ts`
 
-### Restore only after an independent red witness
+### Restore according to the original verification mode
 
 Check ownership, repository, detached HEAD and actual replay parent; without a recorded parent require HEAD at the initial target.
-Classify the settled delta again at publication; `changes.json` is diagnostic only.
-Behavior rejects tests/fixtures outside the frozen set; command and preserve restore them as ordinary work.
+Classify the settled delta again at admission; `changes.json` is diagnostic only.
+`red-green` behavior rejects tests/fixtures outside the frozen set, applies approved tests, witnesses red and freezes them before restoring implementation.
+`verify-green`, `command`, and `preserve` restore tests, helpers, fixtures and code together without forcing red observation.
+Check the baseline digest even when `verify-green` released all hashes; restore test paths without pinning old bytes.
 Check the original runner against its baseline and extra gates against the delta, including referenced package scripts at the recorded parent.
-Reject malformed or non-object package manifests on script lookup without quoting parser errors.
-After one setup in the normal candidate, pin the runner, apply approved tests, witness red and freeze for behavior, then restore implementation and verify inputs before the Engineer starts.
 
 Anchors: `src/service/workflow-seed.ts#observeContinuationSeed`, `src/service/workflows/continuation.ts#restoreContinuation`, `test/workflow-continuation-delivery.test.ts`
 

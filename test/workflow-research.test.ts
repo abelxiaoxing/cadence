@@ -310,7 +310,7 @@ it("publication refuses an explicit unknown UUID even one character from its own
     expect(investigationId(typo)).toBe(typo);
     expect(() =>
       f.workflows.command(randomUUID(), f.epoch, {
-        action: "propose",
+        action: "deliver",
         plan: workflowPlanInput(
           { ...plan(), investigations: [id, typo] },
           { current },

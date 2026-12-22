@@ -1476,9 +1476,8 @@ export class ServiceHttpServer {
     viewer.bytes = 0;
     this.viewers.delete(viewer);
     viewer.socket.terminate();
-    // Preserve HTTP attachment & Plan approval grants across transient
-    // workbench-only WS drops; task-scoped subscriptions or revoked auth
-    // still detach the attachment immediately.
+    // Preserve HTTP attachment across transient workbench-only WS drops;
+    // task-scoped subscriptions or revoked auth still detach immediately.
     let authValid = true;
     try {
       this.options.auth.current(viewer.attachment.caller);

@@ -13,7 +13,7 @@ Anchors: `src/service/workflow-delivery.ts#WorkflowDelivery`, `src/service/workf
 
 ### A landing moves the branch to the verified commit and verifies nothing in the user's checkout
 
-An agreement binds its target branch, not a commit or uncommitted bytes, so one delivery landing never invalidates another's plan card; a run takes the branch's head at admission.
+An agreement binds its target branch, not a commit or uncommitted bytes, so one delivery landing never invalidates another concurrent delivery; a run takes the branch's head at admission.
 In its `MergeQueue` turn `land` re-reads the branch: unchanged lands the accepted commit as is, moved gets one replay-and-verify attempt, and a failure there steps aside to repair with the same ticket.
 `planLanding` picks compare-and-swap of the ref when no worktree has the branch checked out, Git's fast-forward where one has, and a wait while the branch is being rebased; `AGENTS.md` changes taken in are put before later reviews.
 

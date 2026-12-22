@@ -2,23 +2,20 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md)
 
-Cadence convierte [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) en un flujo de ingeniería guiado por conversación: escribe `/cadence [objetivo]`, acuerda el resultado una vez y un owner persistente implementa, se recupera y verifica.
+Cadence convierte [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) en un flujo de ingeniería guiado por conversación: escribe `/cadence [objetivo]`, acuerda el resultado una vez y un owner persistente verifica y entrega el resultado.
+Un Engineer suele mantener la misma sesión de Pi durante pruebas, implementación, revisión y correcciones; las tareas independientes pueden ejecutarse en paralelo.
 Desde el terminal o la WebUI opcional.
 
 ## Cómo funciona
 
 ```mermaid
 flowchart TD
-    A["/cadence objetivo"] --> B["Investigar solo lectura"]
-    B --> C["Alinear y aprobar una vez"]
-    C --> D["Planificar y fijar las pruebas de aceptación"]
-    D --> E["Implementar en paralelo y probar cada tarea"]
-    E --> F["Verificar el comportamiento integrado"]
-    F --> H["Una pasada de limpieza y actualización del conocimiento"]
-    H --> J["Verificar el commit final"]
-    J --> I["Fusión local + traslado seguro de WIP"]
-    F -->|"falla"| G["Autocorrección"]
-    G --> F
+    A["/cadence objetivo"] --> B["Leer el proyecto / investigación de solo lectura"]
+    B --> C["Alinear decisiones abiertas (si las hay)"]
+    C --> D["Engineer: implementar, probar, revisar y documentar"]
+    D --> E["Owner: verificar pruebas y puertas del repositorio"]
+    E -->|"retroalimentación acotada"| D
+    E -->|"aprobado, worker cerrado, candidato sin cambios"| I["Entregar resultado verificado"]
 ```
 
 ```mermaid
@@ -34,9 +31,9 @@ flowchart LR
 |                                       |                                                                                                                                                                 |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **El trabajo sobrevive a la ventana** | Los clientes solo se conectan y desconectan; el owner sigue.                                                                                                    |
-| **Nada cambia antes de aprobar**      | Investigación de solo lectura y un acuerdo legible que confirmas.                                                                                               |
-| **Resultados fiables**                | Las pruebas fijadas y los controles del repositorio se ejecutan sobre el candidato.                                                                             |
-| **Termina solo**                      | El servicio corrige los fallos observados y conserva el trabajo si no puede terminar la verificación.                                                           |
+| **Solo lectura antes de entregar**    | Investigación directa y decisiones de diseño opcionales, luego un acuerdo de ejecución inmutable.                                                               |
+| **Resultados fiables**                | Las pruebas declaradas y los controles del repositorio se ejecutan sobre el candidato exacto.                                                                   |
+| **Termina solo**                      | El Engineer corrige los fallos; el owner verifica el resultado y conserva el trabajo inacabado.                                                                 |
 | **Más rápido por diseño**             | Las tareas independientes corren en paralelo en sus propios worktrees.                                                                                          |
 | **Muchas tareas, una carpeta**        | Inicia tantas tareas como quieras en el mismo checkout; cada una llega a su rama de origen respaldando y trasladando de forma segura tus cambios sin confirmar. |
 | **El conocimiento se acumula**        | La tabla de rutas guía la consulta y los cambios de documentación se verifican en el candidato final.                                                           |
@@ -65,8 +62,7 @@ El token da acceso a tu espacio de trabajo: mantén el enlace privado.
 
 1. Abre una vez el enlace mostrado (`cadence token-link --reveal` lo vuelve a mostrar).
 2. Elige una carpeta de trabajo con el botón inferior derecho.
-3. Envía `/cadence [objetivo]` y responde a las preguntas.
-4. Pulsa **Implement this plan** y sigue el tablero y el dock **Subagents**.
+3. Envía `/cadence [objetivo]`, responde a las decisiones de diseño si las hay y sigue la tarjeta de flujo en vivo y el dock **Subagents**.
    Imágenes pegadas o arrastradas ([detalles](docs/conversation-mode.md#images-in-the-webui)).
 
 ### Terminal

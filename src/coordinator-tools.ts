@@ -195,6 +195,15 @@ export const KNOWLEDGE_PARAMETERS: TSchema = Type.Object({
   ),
 });
 export const DESIGN_PARAMETERS: TSchema = Type.Object({
+  next: Type.Optional(
+    Type.Union(
+      [Type.Literal("deliver"), Type.Literal("discuss"), Type.Null()],
+      {
+        description:
+          'What happens after the user submits choices: "deliver" (default, for implementation requests — proceed straight to cadence_deliver) or "discuss" (for exploration/architecture discussion — continue discussing without implementing).',
+      },
+    ),
+  ),
   questions: Type.Array(
     Type.Object({
       id: Type.String(),
@@ -234,25 +243,21 @@ export const DESIGN_PARAMETERS: TSchema = Type.Object({
   ),
 });
 export const PLAN_PARAMETERS = Type.Object({
-  goal: Type.Optional(Type.String()),
+  goal: Type.Optional(Type.String({ description: "Required." })),
   outcomes: Type.Optional(
     Type.Array(PLAN_OUTCOME_INPUT, {
-      description: "One binding result per deliverable.",
+      description: "Binding deliverables.",
     }),
   ),
   design: Type.Optional(
-    Type.String({ description: "Conditions belong in outcomes." }),
+    Type.String({ description: "Required. Conditions belong in outcomes." }),
   ),
-  decisions: Type.Optional(Type.String({})),
-  acceptance: Type.Optional(Type.String()),
-  parallel: Type.Optional(
-    Type.Boolean({
-      description: "Only for useful parallel worktrees.",
-    }),
-  ),
+  decisions: Type.Optional(Type.String()),
+  acceptance: Type.Optional(Type.String({ description: "Required." })),
+  parallel: Type.Optional(Type.Boolean({ description: "Parallel worktrees." })),
   continueFrom: Type.Optional(
     Type.Union([Type.String(), Type.Null()], {
-      description: "Failed/canceled run UUID.",
+      description: "Prior failed/canceled run UUID.",
     }),
   ),
   amendment: Type.Optional(
@@ -269,35 +274,21 @@ export const PLAN_PARAMETERS = Type.Object({
         Type.Literal("command"),
         Type.Null(),
       ],
-      {
-        description:
-          "Behavior: red/green. Preserve: green/green. Command: focused check.",
-      },
+      { description: "behavior | preserve | command." },
     ),
   ),
-  assumptions: Type.Optional(Type.String({})),
-  areas: Type.Optional(
-    Type.Array(
-      Type.String({
-        description: "Advisory repository-relative path.",
-      }),
-      {},
+  verificationMode: Type.Optional(
+    Type.Union(
+      [Type.Literal("verify-green"), Type.Literal("red-green"), Type.Null()],
+      { description: 'Default "verify-green"; "red-green" for strict TDD.' },
     ),
   ),
-  documents: Type.Optional(
-    Type.Array(
-      Type.String({
-        description: "Existing .md files outside .cadence/.",
-      }),
-    ),
-  ),
+  assumptions: Type.Optional(Type.String()),
+  areas: Type.Optional(Type.Array(Type.String())),
+  documents: Type.Optional(Type.Array(Type.String())),
   policy: Type.Optional(
     Type.Object({
-      installs: Type.Optional(
-        Type.Boolean({
-          description: "Only if agreed.",
-        }),
-      ),
+      installs: Type.Optional(Type.Boolean()),
     }),
   ),
   checks: Type.Optional(
@@ -307,30 +298,24 @@ export const PLAN_PARAMETERS = Type.Object({
   ),
   build: Type.Optional(
     Type.Union([Type.Array(BUILD), Type.Null()], {
-      description: "Omit for declared builds.",
+      description: "Omit for project builds.",
     }),
   ),
   links: Type.Optional(
     Type.Union([Type.Array(SETUP_LINK), Type.Null()], {
-      description: "Omit for ignored node_modules; [] disables.",
+      description: "Omit to auto-link node_modules; [] disables.",
     }),
   ),
   setup: Type.Optional(
     Type.Array(
       Type.Object({
         ...CHECK.properties,
-        placement: Type.Union(
-          [
-            Type.Literal("target"),
-            Type.Literal("candidate"),
-            Type.Literal("worktree"),
-          ],
-          {
-            description: "Target: direct; worktree: candidate+children.",
-          },
-        ),
+        placement: Type.Union([
+          Type.Literal("target"),
+          Type.Literal("candidate"),
+          Type.Literal("worktree"),
+        ]),
       }),
-      {},
     ),
   ),
   baselineChecks: Type.Optional(
@@ -389,6 +374,10 @@ export function preparePlanArguments(
     fail("amendment", 'use an exact defect object or "unchanged"');
   choice(input.delivery, "delivery", ["local-merge", "working-copy"]);
   choice(input.acceptanceKind, "acceptanceKind", kinds);
+  choice(input.verificationMode, "verificationMode", [
+    "verify-green",
+    "red-green",
+  ]);
   strings(input.documents, "documents");
   strings(input.investigations, "investigations");
   for (const key of [
@@ -418,6 +407,7 @@ export function preparePlanArguments(
         choice(row.placement, `${path}.placement`, ["candidate", "worktree"]);
       } else if (key === "outcomes") {
         choice(row.kind, `${path}.kind`, kinds);
+        strings(row.conditions, `${path}.conditions`);
         strings(row.forQuestions, `${path}.forQuestions`);
       } else {
         if (typeof row.command !== "string")
@@ -440,11 +430,27 @@ export function preparePlanArguments(
       }
     }
   }
-  if (input.continueFrom && input.goal == null && input.delivery == null)
-    return { ...input, delivery: "local-merge" } as Static<
+  const normalized =
+    Array.isArray(input.outcomes) &&
+    input.outcomes.some((row) => object(row) && row.conditions == null)
+      ? {
+          ...input,
+          outcomes: input.outcomes.map((row) =>
+            object(row) && row.conditions == null
+              ? { ...row, conditions: [] }
+              : row,
+          ),
+        }
+      : input;
+  if (
+    normalized.continueFrom &&
+    normalized.goal == null &&
+    normalized.delivery == null
+  )
+    return { ...normalized, delivery: "local-merge" } as Static<
       typeof PLAN_PARAMETERS
     >;
-  return input as Static<typeof PLAN_PARAMETERS>;
+  return normalized as Static<typeof PLAN_PARAMETERS>;
 }
 
 export interface CoordinatorToolResult {
@@ -580,7 +586,7 @@ export function createCoordinatorTools(
       name: "cadence_knowledge",
       constrainedSampling: PREFER_STRICT,
       description:
-        "Read current checkout preparation facts, a project heading, a literal in one source file, or a retained investigation with its citations rechecked.",
+        "Read current checkout dependency/Git placement facts ({checkout}), recheck a retained investigation with its citations ({investigation}), or read a project doc/literal. Prefer read/grep/find/ls directly for ordinary source inspection.",
       parameters: KNOWLEDGE_PARAMETERS,
       prepareArguments: (raw) =>
         guard.prepare("cadence_knowledge", raw, knowledgeToolInput),
@@ -589,23 +595,23 @@ export function createCoordinatorTools(
       name: "cadence_design",
       constrainedSampling: PREFER_STRICT,
       description:
-        "Publish one batch of unresolved choices that change the outcome or scope of approval. Skip this tool if there are none. End this turn after publication. Only the user submits answers; they request a plan, never authorize execution.",
+        'Publish one batch of unresolved product or design choices (with costs, recommendations, and acceptance). Set next: "discuss" when exploring without implementing yet, or omit / "deliver" to start implementation after the user submits. Skip this tool if there are no material ambiguities. End this turn after publication.',
       parameters: DESIGN_PARAMETERS,
     },
     {
       name: "cadence_research",
       constrainedSampling: PREFER_STRICT,
       description:
-        "Investigate focused, independent project questions with readonly subagents (up to 4 concurrently); returns each question's recorded answer and its investigation identity. Keep initial questions cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
+        "Delegate broad, multi-module, or parallel readonly investigations to subagents (up to 4 concurrently); returns each question's recorded answer and investigation identity. For quick targeted lookups in the project, use read/grep/find/ls directly. Keep batches cohesive (1–4) and omit roots unless scoping to one directory. Never edits.",
       parameters: RESEARCH_PARAMETERS,
     },
     {
-      name: "cadence_plan",
+      name: "cadence_deliver",
       description:
-        "Publish a complete delivery agreement after decisions are aligned. This never authorizes execution. The user sees an exact plan card; the owner schedules work after approval. goal, design, decisions, assumptions and acceptance together fit 32KiB, because every worker is given them.",
+        "Validate and immediately start implementation, verification, and agreed delivery under the persistent owner. Call only for explicit implementation requests once requirements are aligned (never for discussion, review, or read-only requests). goal, design, decisions, assumptions and acceptance together fit 32KiB, because every worker is given them.",
       parameters: PLAN_PARAMETERS,
       prepareArguments: (raw) =>
-        guard.prepare("cadence_plan", raw, preparePlanArguments),
+        guard.prepare("cadence_deliver", raw, preparePlanArguments),
     },
     {
       name: "cadence_status",
@@ -613,14 +619,8 @@ export function createCoordinatorTools(
       prepareArguments: (raw) =>
         guard.prepare("cadence_status", raw, browserStatusToolInput),
       description:
-        "Read actual workflow progress, active design, a continuation summary (runId + continuation: true), a paginated retained step result (runId + stepId), or the full current pending proposal (proposal: true). Pass next unchanged for later pages. Never starts work.",
+        "Read actual workflow progress, active design, a continuation summary (runId + continuation: true), or a paginated retained step result (runId + stepId). Pass next unchanged for later pages. Never starts work.",
       parameters: Type.Object({
-        proposal: Type.Optional(
-          Type.Boolean({
-            description:
-              "Set true to read the current pending proposal in full (paginated via offset and digest).",
-          }),
-        ),
         runId: Type.Optional(Type.String()),
         continuation: Type.Optional(Type.Boolean()),
         stepId: Type.Optional(Type.String()),

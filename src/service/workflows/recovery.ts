@@ -1,7 +1,11 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import {
   deliveryOutcomes,
+  effectiveVerificationMode,
+  scopeEncodedBytes,
   WORKFLOW_LIMITS,
   type WorkflowProposal,
   type WorkflowStep,
@@ -20,6 +24,7 @@ import {
   gitRun,
   snapshotChanges,
   sourceIdentityAsync,
+  WorkflowRefusal,
   workingSnapshot,
 } from "../workflow-git.ts";
 import {
@@ -29,6 +34,7 @@ import {
   greenTests,
   observeRed,
   observeRunner,
+  prepareVerifyGreenCandidate,
   receiptBinding,
 } from "./acceptance.ts";
 import {
@@ -100,23 +106,28 @@ export async function runEngineer(
     .filter(Boolean)
     .join("\n");
   const behavior = deliveryOutcomes(plan).some((o) => o.kind === "behavior");
+  const redGreen = effectiveVerificationMode(plan) === "red-green" && behavior;
   const previous = live.routing.acceptance;
   const inputs = previous?.runner ?? observeRunner(store, live, live, cwd, p);
   const inherited = job.inheritedFrozen ?? {};
   assertInputs(cwd, inherited);
-  if (previous && !live.landing.merging) assertBaseline(store, live, cwd, p);
+  const empty = recordBaseline(p.digest, inputs, [], {}, "");
+  if (previous && !live.landing.merging)
+    assertBaseline(store, live, cwd, p, live, redGreen ? previous : empty);
   const links = (plan.links ?? []).map((link) => link.path);
+  // Verify-green releases candidate hashes, not the obligation to rerun each test.
+  const unpinned = (baseline?: RecordedBaseline) =>
+    recordBaseline(p.digest, inputs, baseline?.tests ?? [], {}, "");
   let fixed = child ? undefined : previous;
+  if (!redGreen) fixed = unpinned(fixed);
   const protection = () => [
     ...new Set([
       ...links,
       ...inputs.protected,
       ...Object.keys(inherited),
-      ...Object.keys(fixed?.frozenFiles ?? {}),
+      ...(redGreen ? Object.keys(fixed?.frozenFiles ?? {}) : []),
     ]),
   ];
-  const empty = recordBaseline(p.digest, inputs, [], {}, "");
-  if (!behavior) fixed ??= empty;
   const snapshot = await workingSnapshot(cwd, []);
   const extra = snapshot.git ? [] : ["."];
   const before = snapshot.git ? snapshot : await workingSnapshot(cwd, extra);
@@ -156,6 +167,19 @@ export async function runEngineer(
   };
   let pending: Awaited<ReturnType<WorkflowVerifier["observe"]>> | undefined;
   let checkedPaths: Map<string, string | null> | undefined;
+  const assertRunner = () => {
+    assertInputs(cwd, inherited);
+    if (!live.landing.merging)
+      assertBaseline(
+        store,
+        live,
+        cwd,
+        p,
+        live,
+        redGreen ? (fixed ?? empty) : empty,
+      );
+    else if (redGreen && fixed) assertInputs(cwd, fixed.frozenFiles);
+  };
   const baseline = () => {
     assertInputs(cwd, inherited);
     if (!live.landing.merging)
@@ -174,13 +198,16 @@ export async function runEngineer(
     fixed = record;
     if (!child) {
       live.routing.acceptance = record;
-      store.write(store.path(live.run.id, "acceptance-baseline.json"), record);
+      store.persist(
+        store.path(live.run.id, "acceptance-baseline.json"),
+        record,
+      );
     }
   };
   if (fixed && !previous) saveBaseline(fixed);
   const check = async (report: Report) => {
     await assertHead();
-    baseline();
+    assertRunner();
     const conflict = conflictPaths();
     // A cherry-pick already staged the nonconflicting parts of this delivery.
     // Only reconciliation has a local origin. Ordinary repairs must still see
@@ -240,13 +267,22 @@ export async function runEngineer(
     }
     if (report.status !== "completed")
       throw new AcceptanceInputError(
-        "Baseline is fixed. Finish implementation and report completed.",
+        redGreen
+          ? "Baseline is fixed. Finish implementation and report completed."
+          : "This delivery uses verify-green mode (no separate baseline step). Edit code and tests freely, then report completed (list changed executable test files in tests).",
       );
     for (const file of files) changed.add(file);
     const scope =
       writes ?? [...new Set([...(live.run.scope ?? []), ...changed])].sort();
-    if (scope.length > WORKFLOW_LIMITS.scope)
-      throw new Error("Observed change exceeds delivery scope limit");
+    const scopeBytes = scopeEncodedBytes(scope);
+    if (
+      scope.length > WORKFLOW_LIMITS.scope ||
+      scopeBytes > WORKFLOW_LIMITS.scopeBytes
+    )
+      throw new WorkflowRefusal(
+        "invalid",
+        `Observed change scope (${scope.length} files, ${scopeBytes} bytes) exceeds delivery scope limit (${WORKFLOW_LIMITS.scope} files / ${WORKFLOW_LIMITS.scopeBytes} bytes); actual edits are preserved without declaring completion.`,
+      );
     if (!child) live.run.scope = scope;
     const source = await sourceIdentityAsync(cwd, scope, live.abort.signal);
     const identity = canonicalJson([
@@ -257,6 +293,42 @@ export async function runEngineer(
       throw new EngineerExhausted(
         "No source change since the failed check; not repeating it.",
       );
+    if (!redGreen) {
+      const existing = (path: string) =>
+        !!lstatSync(join(cwd, path), { throwIfNoEntry: false })?.isFile();
+      const prior = fixed.tests;
+      const requiredPrior = prior.filter(existing);
+      const declared = [
+        ...new Set([...(report.tests ?? []), ...requiredPrior]),
+      ];
+      // A surviving test cannot also replace a missing one. Every new path
+      // must pass candidate validation before it replaces a prior obligation.
+      if (declared.length < prior.length) {
+        const missing = prior.filter((path) => !requiredPrior.includes(path));
+        throw new AcceptanceInputError(
+          `Previously declared test(s) were removed without replacement (${missing.join(", ")}). Restore them or declare a new executable test file in tests for each missing path.`,
+        );
+      }
+      const candidateFiles = [
+        ...new Set([...changed, ...files, ...live.delivered, ...requiredPrior]),
+      ];
+      const candidate = await prepareVerifyGreenCandidate(
+        cwd,
+        declared,
+        candidateFiles,
+        !!head,
+        protection(),
+      );
+      saveBaseline(
+        recordBaseline(
+          p.digest,
+          inputs,
+          candidate.tests,
+          candidate.frozenFiles,
+          "",
+        ),
+      );
+    }
     attempted.add(identity);
     if (
       job.failure &&
@@ -267,52 +339,59 @@ export async function runEngineer(
       throw job.failure;
     for (const path of changed) live.delivered.add(path);
     runner.checkpoint(live, `${taskId}-submitted`, report.summary);
-    if (child) {
-      const steps = await greenTests(
-        store,
-        runner,
-        live,
-        live,
-        cwd,
-        p,
-        source,
-        fixed,
-      );
-      const fast = plan.checks.filter((c) => c.tier !== "heavy");
-      const gates = steps.length ? [] : fast.length ? fast : plan.checks;
-      if (
-        gates.length &&
-        (await runner.checks(live, cwd, plan, false, steps, {
-          checks: gates,
-          process: {
-            purpose: "acceptance",
-            binding: receiptBinding(live, fixed),
-            candidate: source,
-            revision: live.run.revision ?? null,
-          },
-        })) !== "passed"
-      )
-        throw new AttemptFailure(
-          "Assignment checks failed",
-          steps.filter((s) => s.status === "failed").map((s) => s.id),
+    try {
+      if (child) {
+        const steps = await greenTests(
+          store,
+          runner,
+          live,
+          live,
+          cwd,
+          p,
+          source,
+          fixed,
         );
-      assertAcceptanceSteps(
-        live,
-        live,
-        source,
-        steps,
-        gates,
-        plan.testFiles || plan.testFile ? fixed.tests : [],
-        fixed,
-      );
-      if (source !== (await sourceIdentityAsync(cwd, scope, live.abort.signal)))
-        throw new ContractError("stale");
-    } else {
-      live.run.stage = "Finish";
-      live.run.phase = "verifying";
-      pending = await verifier.observe(live, cwd, p);
+        const fast = plan.checks.filter((c) => c.tier !== "heavy");
+        const gates = steps.length ? [] : fast.length ? fast : plan.checks;
+        if (
+          gates.length &&
+          (await runner.checks(live, cwd, plan, false, steps, {
+            checks: gates,
+            process: {
+              purpose: "acceptance",
+              binding: receiptBinding(live, fixed),
+              candidate: source,
+              revision: live.run.revision ?? null,
+            },
+          })) !== "passed"
+        )
+          throw new AttemptFailure(
+            "Assignment checks failed",
+            steps.filter((s) => s.status === "failed").map((s) => s.id),
+          );
+        assertAcceptanceSteps(
+          live,
+          live,
+          source,
+          steps,
+          gates,
+          plan.testFiles || plan.testFile ? fixed.tests : [],
+          fixed,
+        );
+        if (
+          source !== (await sourceIdentityAsync(cwd, scope, live.abort.signal))
+        )
+          throw new ContractError("stale");
+      } else {
+        live.run.stage = "Finish";
+        live.run.phase = "verifying";
+        pending = await verifier.observe(live, cwd, p);
+      }
+      baseline();
+    } catch (error) {
+      if (!redGreen) saveBaseline(unpinned(fixed));
+      throw error;
     }
-    baseline();
     checkedPaths = (await current()).paths;
     if (
       !live.delivery &&
@@ -333,7 +412,8 @@ export async function runEngineer(
       }
       if (failure instanceof ConflictRepair)
         conflictStart = await workingSnapshot(cwd, []);
-      baseline();
+      if (!redGreen) saveBaseline(unpinned(fixed));
+      assertRunner();
     }
     const id = failure && !child ? `repair-${live.run.revision}` : taskId;
     const evidence =
@@ -353,9 +433,11 @@ export async function runEngineer(
         : "",
       failure instanceof ConflictRepair ? failure.instructions : "",
       failure ? store.ownerContextBrief(live) : "",
-      fixed
-        ? `No new baseline. Frozen tests: ${fixed.tests.join(", ")}. Report completed after review.`
-        : "First add or extend regression tests; frozen tests cannot be edited later in this run, so probe any unverified external runtime formatting or teardown behavior in TMPDIR first, then report baseline before changing any product code.",
+      !redGreen
+        ? "Verification mode: verify-green. Implement product code and tests freely (no separate baseline freeze). Review the diff, update required docs, and report completed (list changed executable test files in tests, excluding helpers/fixtures)."
+        : fixed
+          ? `Verification mode: red-green. No new baseline. Frozen tests: ${fixed.tests.join(", ")}. Report completed after review.`
+          : "Verification mode: red-green. First add or extend regression tests; frozen tests cannot be edited later in this run, so probe any unverified external runtime formatting or teardown behavior in TMPDIR first, then report baseline before changing any product code.",
       prompt,
     ]
       .filter(Boolean)
@@ -363,7 +445,7 @@ export async function runEngineer(
     progress(
       failure
         ? "Repairing a settled failure in a fresh Engineer."
-        : `Engineer: ${job.task?.title ?? p.plan.goal}`,
+        : `Engineer: ${job.task?.title ?? live.run.goal}`,
     );
     try {
       const engineer = new EngineerSession(store, runner, live, cwd);
@@ -394,7 +476,7 @@ export async function runEngineer(
       }
       store.recordOwnerWork(live, {
         taskId: id,
-        title: job.task?.title ?? p.plan.goal,
+        title: job.task?.title ?? live.run.goal,
         summary,
         files: [...changed],
         stepId: step.id,

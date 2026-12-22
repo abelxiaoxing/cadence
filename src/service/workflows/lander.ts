@@ -3,6 +3,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { RunResult } from "../../task-types.ts";
 import { diagnosticText } from "../../verification-diagnostics.ts";
+import { sanitizeText } from "../../worker-redaction.ts";
 import { ContractError, canonicalJson } from "../contracts/core.ts";
 import type { WorkflowPlan, WorkflowProposal } from "../contracts/workflow.ts";
 import { AcceptanceInputError } from "../workflow-acceptance.ts";
@@ -489,7 +490,7 @@ export class WorkflowLander {
           "commit",
           "--no-verify",
           "-m",
-          `Cadence: ${offer.proposal.plan.goal}`,
+          `Cadence: ${sanitizeText(offer.live.run?.goal || offer.proposal.plan.goal, this.store?.secrets?.() ?? [])}`,
         ]);
         const commit = await gitHead(cwd);
         delivery.update(commit);

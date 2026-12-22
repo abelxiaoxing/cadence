@@ -1,6 +1,5 @@
-/** Public barrel for inline WorkflowLine, standalone WorkflowCard, PlanCard,
+/** Public barrel for inline WorkflowLine, standalone WorkflowCard,
  * workflow evidence widgets, and run helpers. */
-export { PlanCard } from "./PlanCard";
 export {
   AssignmentBoard,
   DeliveryDetails,

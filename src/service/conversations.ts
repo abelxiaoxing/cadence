@@ -14,7 +14,6 @@ import {
   summarizeCoordinatorFailure,
 } from "../coordinator-status.ts";
 import { WRITER_PIN } from "../coordinator-tools.ts";
-import { object } from "../data-shapes.ts";
 import type { InputImage } from "../image-content.ts";
 import {
   launchConversation,
@@ -35,12 +34,7 @@ import {
 import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
 import { resolveWorkspace } from "../workspace.ts";
 import { managedActivity } from "./contracts/activity.ts";
-import {
-  ContractError,
-  canonicalJson,
-  parseWireJson,
-} from "./contracts/core.ts";
-import type { DesignDraft } from "./contracts/design.ts";
+import { ContractError, canonicalJson } from "./contracts/core.ts";
 import type { ExecutionContext } from "./contracts/models.ts";
 import {
   type ChatActivity,
@@ -60,14 +54,9 @@ import { ConversationContexts } from "./conversation-contexts.ts";
 import {
   ConversationRecords,
   type DeliveredMessage,
-  type DesignBinding,
-  designFileBinding,
   INDEXED_COMMANDS,
-  inputNotDelivered,
   type LiveStreamBase,
   NOT_DELIVERED,
-  onPublicationBranch,
-  type PublicationPin,
   UNOBSERVED,
   WITHDRAWN,
 } from "./conversation-records.ts";
@@ -130,49 +119,6 @@ interface Options {
 
 export { conversationContextLine };
 
-type PlanReceipt = { proposalId: string; digest: string };
-/** The last plan tool result actually returned to Pi. A validation or bridge
- * refusal can occur before the owner even receives the replacement call. */
-function finalPlanReceipt(entries: SessionEntry[]): PlanReceipt | undefined {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].role !== "toolResult") continue;
-    const message = entries[i].raw.message;
-    if (!object(message)) return;
-    if (message.toolName === "cadence_design") return;
-    if (message.toolName !== "cadence_plan") continue;
-    const content = message.content;
-    if (
-      message.isError !== false ||
-      !Array.isArray(content) ||
-      content.length !== 1 ||
-      content[0]?.type !== "text" ||
-      typeof content[0].text !== "string"
-    )
-      return;
-    try {
-      const receipt = parseWireJson(content[0].text, LIMITS.coordinatorBytes);
-      if (
-        object(receipt) &&
-        typeof receipt.proposalId === "string" &&
-        typeof receipt.digest === "string"
-      )
-        return { proposalId: receipt.proposalId, digest: receipt.digest };
-    } catch {
-      /* An unreadable tool result is not a receipt. */
-    }
-    return;
-  }
-}
-export type DesignTurnOutcome =
-  | {
-      status: "completed";
-      leaf: string;
-      source: string;
-      fileSeal: string;
-      takePin?: () => PublicationPin;
-      planReceipt?: PlanReceipt;
-    }
-  | { status: "failed" | "canceled" | "unknown" };
 export interface ConversationControl {
   /** Static coordinator policy carried in request.instructions (<= 16KiB). */
   instructions: string;
@@ -183,32 +129,14 @@ export interface ConversationControl {
     execution: Pick<ExecutionContext, "cwd" | "checkoutRoot">,
   ) => string;
   reply?: string;
-  /** Only a submission asks to carry a published card's evidence. */
-  publication?: DesignDraft["publication"];
-  /** A user-authored recommendation may explicitly continue the card's own branch. */
-  explicitRecommendation?: boolean;
-  /** A recommendation can instead be an ordinary discussion if its only
-   * candidate design is parked behind a plan on a different branch. */
-  offPublicationBranch?(): ConversationControl;
-  pin?: PublicationPin;
-  accept(fromPublication: boolean): void;
+  accept(): void;
   onTool(
     name: string,
     args: unknown,
     signal: AbortSignal,
-    delivered: () =>
-      | (DeliveredMessage & { fromPublication: boolean })
-      | undefined,
+    delivered: () => DeliveredMessage | undefined,
   ): Promise<unknown>;
-  settle(
-    publication: (
-      origin: DeliveredMessage,
-      designId: string,
-    ) => DesignBinding | undefined,
-  ): Promise<void>;
-  /** Submitted designs and composable question batches only. Called after auth,
-   * native and every command state have settled. Tool drainage is not completion. */
-  finishDesign?(outcome: DesignTurnOutcome): void;
+  settle(): Promise<void>;
 }
 /** A browser message's durable admission: what was sent, where from. A
  * message sent into a running reply names that reply's command, copies its
@@ -859,21 +787,6 @@ export class Conversations {
       input.conversationId,
       listed ?? null,
     );
-    if (
-      control?.finishDesign &&
-      !control.offPublicationBranch &&
-      input.head !== (session?.current() ?? null) &&
-      !(
-        control.explicitRecommendation &&
-        onPublicationBranch(
-          session,
-          input.head,
-          control.publication,
-          control.pin,
-        )
-      )
-    )
-      throw new ContractError("stale");
     if (input.head !== null && !session?.byId.has(input.head))
       throw new ContractError("stale");
     if (!input.text.trim() && !input.images?.length)
@@ -1002,17 +915,7 @@ export class Conversations {
       );
       // Control state commits last: it never names a message that is not durably
       // recorded. A failure here leaves an older, still-valid control record.
-      if (control) {
-        const fromPublication = onPublicationBranch(
-          session,
-          input.head,
-          control.publication,
-          control.pin,
-        );
-        if (!fromPublication && control.offPublicationBranch)
-          control = control.offPublicationBranch();
-        control.accept(fromPublication);
-      }
+      if (control) control.accept();
       afterAccept?.();
     } catch (error) {
       abort.abort();
@@ -1487,12 +1390,7 @@ export class Conversations {
                 let verified = false;
                 return control.onTool(name, args, signal, () => {
                   if (!eligible || !writer) return undefined;
-                  const delivery = this.records.deliveredMessage(
-                    live,
-                    control.publication,
-                    control.pin,
-                    source,
-                  );
+                  const delivery = this.records.deliveredMessage(live, source);
                   if (!verified) {
                     if (
                       delivery?.commandId !== writer.command ||
@@ -1621,9 +1519,7 @@ export class Conversations {
       live.worker = null;
       for (const input of live.inputs) input.withdrawal?.answer(false);
       try {
-        await control?.settle((origin, designId) =>
-          this.records.designPublication(live, origin, designId),
-        );
+        await control?.settle();
       } catch {
         // Finish recording native closure even if the control write failed.
         uncertain = true;
@@ -1645,59 +1541,7 @@ export class Conversations {
           if (state.status !== "completed")
             state.notice ||= live.capture.notice;
         }
-        const { entries, seal } = this.settle(
-          live,
-          uncertain,
-          !!control?.finishDesign,
-        );
-        if (control?.finishDesign) {
-          const leaf = entries.at(-1)?.id;
-          const binding = designFileBinding(live);
-          // An earlier message can be recorded completed even if a later
-          // input failed. Only an unmixed submission can certify its proposal.
-          let outcome: DesignTurnOutcome = { status: "unknown" };
-          if (
-            !uncertain &&
-            live.inputs.every((input) => inputNotDelivered(input.state))
-          ) {
-            if (abort.signal.aborted || state.status === "canceled")
-              outcome = { status: "canceled" };
-            else if (state.status === "failed" || state.status === "timeout")
-              outcome = { status: "failed" };
-            else if (
-              state.status === "completed" &&
-              current() &&
-              leaf &&
-              native.outcome === "completed" &&
-              native.closure === "direct-child-closed" &&
-              native.final === "valid" &&
-              native.cleanup === "settled" &&
-              !native.stop &&
-              binding
-            ) {
-              const planReceipt = finalPlanReceipt(entries);
-              if (
-                seal &&
-                this.records.designLeafSeal(
-                  accepted.session,
-                  commandId,
-                  leaf,
-                  binding.source,
-                  binding.pin,
-                ) === seal
-              )
-                outcome = {
-                  fileSeal: seal,
-                  status: "completed",
-                  leaf,
-                  source: binding.source,
-                  takePin: binding.takePin,
-                  planReceipt,
-                };
-            }
-          }
-          control.finishDesign(outcome);
-        }
+        this.settle(live, uncertain);
       } catch {
         uncertain = true;
       }
@@ -1732,20 +1576,12 @@ export class Conversations {
    * takes the run's outcome and the earlier ones end as Pi recorded their
    * replies. A message Pi was never given is recorded as not delivered, and
    * an unknown closure leaves every one of them unknown. */
-  private settle(live: LiveTurn, uncertain: boolean, design: boolean) {
+  private settle(live: LiveTurn, uncertain: boolean) {
     const { accepted, commandId } = live;
     const inputs = live.inputs.filter((input) => !input.withdrawn);
     let parts: { commandId: string; entries: SessionEntry[] }[] | undefined;
-    let source: string | undefined;
-    let seal: string | undefined;
     try {
-      const session = this.records.sessions.session(
-        accepted.session,
-        undefined,
-        design ? "fresh" : undefined,
-      );
-      source = session?.read?.source;
-      seal = session?.read?.seal;
+      const session = this.records.sessions.session(accepted.session);
       parts =
         session?.runEntries(
           { commandId, parent: accepted.parent, offset: accepted.offset },
@@ -1788,14 +1624,5 @@ export class Conversations {
         input.stateFile,
       );
     this.save(live);
-    // A copied transcript can contain the very same tool receipt. It cannot
-    // certify a candidate staged by a tool on the writer's original file.
-    return {
-      seal,
-      entries:
-        live.source && live.source !== source
-          ? []
-          : (parts?.[0]?.entries ?? []),
-    };
   }
 }

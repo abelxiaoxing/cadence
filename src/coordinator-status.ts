@@ -5,18 +5,10 @@ import { canonicalJson, closed, decodeId, LIMITS } from "./worker-public.ts";
 import { sanitizeText } from "./worker-redaction.ts";
 
 const example =
-  'Use {} for progress, {"proposal":true} for the plan, or {"runId":"<uuid>","stepId":"<id>"} for a result.';
-const browserKeys = [
-  "continuation",
-  "proposal",
-  "runId",
-  "stepId",
-  "offset",
-  "digest",
-];
+  'Use {} for progress, {"runId":"<uuid>","continuation":true} for continuation, or {"runId":"<uuid>","stepId":"<id>"} for a result.';
+const browserKeys = ["continuation", "runId", "stepId", "offset", "digest"];
 const nativeKeys = [
   "continuation",
-  "proposal",
   "design",
   "runId",
   "stepId",
@@ -36,7 +28,7 @@ function fields(input: unknown, allowed: readonly string[]) {
       delete raw[key];
       continue;
     }
-    if (["proposal", "design", "transcript", "continuation"].includes(key)) {
+    if (["design", "transcript", "continuation"].includes(key)) {
       if (typeof value !== "boolean")
         throw Error(`${key}: use true or omit it`);
       if (!value) delete raw[key];
@@ -61,10 +53,7 @@ function fields(input: unknown, allowed: readonly string[]) {
 
 export function browserStatusToolInput(input: unknown) {
   const args = fields(input, browserKeys);
-  if (args.proposal && (args.runId || args.stepId))
-    throw Error(`proposal: cannot combine with result IDs. ${example}`);
   if (
-    !args.proposal &&
     !args.continuation &&
     Object.keys(args).length &&
     (!args.runId || !args.stepId)
@@ -87,8 +76,8 @@ export function browserStatusToolInput(input: unknown) {
 
 export function nativeStatusToolInput(input: unknown) {
   const args = fields(input, nativeKeys);
-  if ((args.design || args.proposal) && Object.keys(args).length !== 1)
-    throw Error('proposal/design: choose one view, e.g. {"design":true}');
+  if (args.design && Object.keys(args).length !== 1)
+    throw Error('design: pass {"design":true} alone');
   if (args.transcript && !args.stepId)
     throw Error("stepId: required for transcript");
   if (args.page && !args.transcript)
@@ -103,7 +92,6 @@ export function nativeStatusToolInput(input: unknown) {
     }
   return args as {
     continuation?: boolean;
-    proposal?: boolean;
     design?: boolean;
     runId?: string;
     stepId?: string;
@@ -121,7 +109,7 @@ const validation = "Validation failed for tool ";
 const malformed = "Invalid arguments for tool ";
 const diagnosticFields = new Set(
   [
-    "plan goal design decisions acceptance assumptions areas documents investigations parallel continueFrom amendment defect changes oldText newText evidence preservation delivery acceptanceKind policy installs",
+    "plan goal design decisions acceptance assumptions areas documents investigations parallel continueFrom amendment defect changes oldText newText evidence preservation delivery acceptanceKind verificationMode policy installs",
     "outcomes conditions result kind forQuestions setup build links path source placement outputs refreshes checks baselineChecks command tier name timeoutMs",
     "questions options recommended reason question option label id cost when agreement outcome",
     "roots checkout investigation match section proposal continuation runId stepId offset digest before page transcript",
@@ -135,7 +123,7 @@ function correction(field: string) {
   if (field === "policy.installs" || field === "parallel")
     return "expected a boolean";
   if (field === "agreement" || field.endsWith(".outcome"))
-    return "omit this field; use cadence_plan after choices are submitted";
+    return "omit this field; use cadence_deliver after choices are submitted";
   if (field.includes(".forQuestions"))
     return "reference the submitted questions";
   if (field === "runId/stepId") return "provide both IDs for a result";
@@ -151,7 +139,7 @@ export function summarizeCoordinatorFailure(
 ): string | undefined {
   if (!tool.startsWith("cadence_")) return;
   const name =
-    /^cadence_(?:design|plan|research|knowledge|status|start|cancel|model)$/u.test(
+    /^cadence_(?:design|deliver|research|knowledge|status|cancel|model)$/u.test(
       tool,
     )
       ? tool

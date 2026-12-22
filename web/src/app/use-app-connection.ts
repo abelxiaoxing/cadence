@@ -422,7 +422,6 @@ export function useAppConnection({
         }
       : undefined;
   const prepareSend = preparation("send");
-  const preparePlan = preparation("plan-validation");
 
   const result = (value: CommandObservation) => {
     setReceipt(value);
@@ -603,7 +602,6 @@ export function useAppConnection({
     actions,
     ticket,
     prepareSend,
-    preparePlan,
     receipts,
     setReceipt,
     canceling,

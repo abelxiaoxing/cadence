@@ -28,17 +28,16 @@ Anchors: `src/service/project-knowledge.ts#projectKnowledge`, `test/project-know
 
 ## Investigation Reuse and Curation
 
-### Publication binds recorded answers; consumption checks freshness
+### Delivery binds recorded answers; consumption checks freshness
 
 Auto-link only the owner's indexed `step.investigation`; a step ID, zero exit or preview alone proves no answer.
 Cache hits retain the original result, time, commit and citations.
-New plans default to confirmed-design then current-Send IDs, deduplicated; explicit lists (even `[]`) override, and unknown IDs fail publication.
-Revalidation uses the snapshot.
+New deliveries default to confirmed-design then current-Send IDs, deduplicated; explicit lists (even `[]`) override, and unknown IDs fail admission.
 Workers recheck cited files in their own checkout; even uncited answers expire after 14 days.
 Clipping normalized text invalidates its citations; trimming whitespace does not.
 Partial results report attempts per unanswered question.
 
-Anchors: `src/service/workflows/research.ts#investigate`, `src/service/contracts/workflow.ts#workflowPlanInput`, `src/service/workflows/queries.ts#publishProposal`, `src/service/investigations.ts#INVESTIGATIONS`
+Anchors: `src/service/workflows/research.ts#investigate`, `src/service/contracts/workflow.ts#workflowPlanInput`, `src/service/workflows/queries.ts#admit`, `src/service/investigations.ts#INVESTIGATIONS`
 
 ### The Engineer maintains knowledge before completion
 

@@ -659,7 +659,7 @@ export async function createGateway(
     const observed = new ServiceCoordination(directory, input.stateHome);
     if (observed.store.root !== selected.path) throw new ContractError("stale");
     const identity = canonicalJson({
-      kind: purpose === "send" ? "prepare-send" : "prepare-plan",
+      kind: "prepare-send",
       projectId,
       epoch,
       ...(location ? { location } : {}),
@@ -1395,15 +1395,7 @@ export async function createGateway(
           // A previously associated or independently restarted project may
           // belong to a different named service. Keep history readable without
           // using or editing the wrong .env on a new workflow.
-          if (
-            [
-              "cadence-send",
-              "cadence-approve",
-              "cadence-prepare",
-              "cadence-revalidate",
-              "workflow-role-save",
-            ].includes(command.kind)
-          )
+          if (["cadence-send", "workflow-role-save"].includes(command.kind))
             assertRoleSource(project.id);
           commandBody = canonicalJson(command, LIMITS.controlBytes);
         }
@@ -1757,11 +1749,7 @@ export async function createGateway(
         return;
       }
       const preparationPurpose =
-        raw === "/workbench/v1/prepare-send"
-          ? "send"
-          : raw === "/workbench/v1/prepare-plan"
-            ? "plan-validation"
-            : undefined;
+        raw === "/workbench/v1/prepare-send" ? "send" : undefined;
       if (preparationPurpose && req.method === "POST") {
         const value = await body(req);
         const o = closed(value, [
@@ -1777,8 +1765,6 @@ export async function createGateway(
           o.location === undefined
             ? undefined
             : decodeConversationLocation(o.location);
-        if (preparationPurpose === "plan-validation" && !location)
-          throw new ContractError("invalid");
         auth.current(caller);
         const abort = new AbortController();
         const onClose = () => {

@@ -2,6 +2,7 @@
  * starts an owner, loads Pi, repairs records or treats an unresponsive owner as
  * stopped. */
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { AccessMaterial, type TokenSource } from "./auth.ts";
 import { ContractError } from "./contracts/core.ts";
 import type { ProjectEntry } from "./contracts/gateway.ts";
@@ -26,6 +27,7 @@ import {
 import { readHostConfig } from "./runtime.ts";
 import { readServerConfig } from "./server-config.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
+import { WorkflowReader } from "./workflows/reader.ts";
 
 /** Each reader has its existing bounded history scans/cache. Eviction closes
  * scans, so a stale continuation refuses rather than silently starting over. */
@@ -34,6 +36,7 @@ interface View {
   key: string;
   records: ConversationRecords;
   controls: ConversationControls;
+  workflows: WorkflowReader;
   assertCurrent(): void;
 }
 /** Reads this gateway answers itself while no owner runs: they need the
@@ -50,6 +53,11 @@ function retainedRead(request: WorkbenchRead): boolean {
     "conversation-context",
     "conversation-tree",
     "conversation-search",
+    "workflow",
+    "workflow-detail",
+    "workflow-agreement",
+    "workflow-transcript",
+    "workflow-history",
     "files",
     "file",
     "file-part",
@@ -76,6 +84,7 @@ export class GatewayConversations {
     const view = this.views.get(id);
     this.views.delete(id);
     view?.records.closeReads();
+    view?.workflows.closeHistory();
   }
   close(): void {
     for (const id of this.views.keys()) this.forget(id);
@@ -179,6 +188,12 @@ export class GatewayConversations {
           conversations: records,
           assertCurrent,
         }),
+        workflows: new WorkflowReader({
+          root: join(c.directory, "workflows-v1"),
+          files: c.files,
+          secrets: () => records.readSecrets(),
+          assertCurrent,
+        }),
       };
       if (this.views.size >= READERS)
         this.forget(this.views.keys().next().value as string);
@@ -268,7 +283,29 @@ export class GatewayConversations {
         });
       }
       case "cadence-conversation":
-        result = { kind: request.kind, state: view.controls.state(request.id) };
+        result = {
+          kind: request.kind,
+          state: view.controls.state(request.id, request.leaf),
+        };
+        break;
+      case "workflow":
+        result = view.workflows.view(request.id, request.before);
+        break;
+      case "workflow-detail":
+        result = view.workflows.detail(request.id, request.stepId);
+        break;
+      case "workflow-agreement":
+        result = view.workflows.agreement(request.id);
+        break;
+      case "workflow-transcript":
+        result = view.workflows.transcript(
+          request.id,
+          request.stepId,
+          request.page,
+        );
+        break;
+      case "workflow-history":
+        result = view.workflows.history(request.after, request.scan);
         break;
       case "files":
       case "file":

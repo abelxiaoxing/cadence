@@ -46,6 +46,7 @@ interface TranscriptRowsProps {
   lazy: ReturnType<typeof useLazyWindow>;
   scrollRef: RefObject<HTMLDivElement | null>;
   placed: ReturnType<typeof placeWorkflows>;
+  latestSettledDeliveryId?: string;
   canCancelWorkflow?: CanCancelWorkflow;
   onOpenAgent?(agent: WorkflowAgent): void;
   onDiscuss(text: string): void;
@@ -100,10 +101,11 @@ export interface ChatTranscriptProps {
   recallable(waiting: ChatPending): boolean;
   onWithdraw(waiting: ChatPending, recall: boolean): void;
   onRestore(text: string): void;
-  approving: string;
   cadenceKnown: boolean;
   state?: CadenceConversation;
   runsCount: number;
+  failedRunsCount?: number;
+  onRetryRuns?(): void;
   error: string;
   unconfirmedCommandId: string;
   onRefreshConversation(): void;
@@ -139,6 +141,7 @@ export function useTranscriptRows({
   lazy: { hidden, placeholder, recordMeasured, register },
   scrollRef,
   placed,
+  latestSettledDeliveryId,
   canCancelWorkflow,
   onOpenAgent,
   onWorkflowChanged,
@@ -165,6 +168,7 @@ export function useTranscriptRows({
         key={run.id}
         client={client}
         run={run}
+        defaultExpanded={run.id === latestSettledDeliveryId}
         canCancelWorkflow={canCancelWorkflow}
         onOpen={() =>
           onOpenAgent?.({ runId: run.id, stepId: null, label: run.goal })
@@ -265,6 +269,7 @@ export function useTranscriptRows({
     register,
     scrollRef,
     placed,
+    latestSettledDeliveryId,
     canCancelWorkflow,
     onOpenAgent,
     onWorkflowChanged,
@@ -315,10 +320,11 @@ export function ChatTranscript({
   recallable,
   onWithdraw,
   onRestore,
-  approving,
   cadenceKnown,
   state,
   runsCount,
+  failedRunsCount = 0,
+  onRetryRuns,
   error,
   unconfirmedCommandId,
   onRefreshConversation,
@@ -459,23 +465,29 @@ export function ChatTranscript({
           onWithdraw={onWithdraw}
           onRestore={onRestore}
         />
-        {approving && (
+        {failedRunsCount > 0 && (
           <TranscriptNote role="status">
-            {t("Checking approval request {id}; it is not sent again.", {
-              id: approving,
-            })}
+            {failedRunsCount === 1
+              ? t("{count} recorded workflow result could not be read.", {
+                  count: failedRunsCount,
+                })
+              : t("{count} recorded workflow results could not be read.", {
+                  count: failedRunsCount,
+                })}{" "}
+            {onRetryRuns && (
+              <button type="button" onClick={onRetryRuns}>
+                {t("Refresh")}
+              </button>
+            )}
           </TranscriptNote>
         )}
-        {cadenceKnown &&
-          state?.enabled &&
-          !state.proposal &&
-          runsCount === 0 && (
-            <TranscriptNote>
-              {t(
-                "Cadence stays on for this conversation until you explicitly exit.",
-              )}
-            </TranscriptNote>
-          )}
+        {cadenceKnown && state?.enabled && runsCount === 0 && (
+          <TranscriptNote>
+            {t(
+              "Cadence stays on for this conversation until you explicitly exit.",
+            )}
+          </TranscriptNote>
+        )}
         {state?.notice && (
           <p role="alert" className="banner-notice">
             {tx(state.notice)}

@@ -30,6 +30,9 @@ import {
 export type AcceptanceKind = "behavior" | "preserve" | "command";
 const acceptanceKind = (v: unknown) =>
   oneOf(v, ["behavior", "preserve", "command"] as const);
+export type VerificationMode = "verify-green" | "red-green";
+const verificationMode = (v: unknown) =>
+  oneOf(v, ["verify-green", "red-green"] as const);
 export const WORKFLOW_LIMITS = {
   tasks: 16,
   /** Assignments one run may list in all, counting those its revisions added
@@ -55,9 +58,16 @@ export const WORKFLOW_LIMITS = {
   /** Live runs one roster reply lists. A wire bound on that one reply, never
    * a limit on how many runs are admitted. */
   roster: 4096,
-  /** Maximum distinct write-scope paths retained on one workflow run record. */
+  /** Maximum distinct write-scope paths and UTF-8 JSON bytes retained on one workflow run record. */
   scope: 1024,
+  scopeBytes: 128 * 1024,
+  /** Bounded changed-file summary retained on state.json; report.json falls back to the same bound if oversize. */
+  changedFiles: 128,
+  changedFilesBytes: 16 * 1024,
 } as const;
+export function scopeEncodedBytes(paths: readonly string[]): number {
+  return Buffer.byteLength(JSON.stringify(paths), "utf8");
+}
 export type WorkflowCheckTier = "fast" | "heavy";
 export interface WorkflowCheck {
   name: string;
@@ -113,9 +123,14 @@ export interface WorkflowTask {
 export interface WorkflowPolicy {
   installs: boolean;
 }
-/** Agreement only. The owner records assignments separately after approval. */
+/** Agreement only. The owner records assignments separately after admission. */
 export interface WorkflowPlan {
   acceptanceKind?: AcceptanceKind;
+  /** Verification order: "verify-green" (default for new deliveries: edit code
+   * and tests freely, owner verifies final candidate) or "red-green" (strict
+   * test-first red observation and freeze). Omitted on historical plans preserves
+   * their original semantics via effectiveVerificationMode(). */
+  verificationMode?: VerificationMode;
   assumptions?: string;
   investigations?: string[];
   areas?: string[];
@@ -446,6 +461,10 @@ export interface WorkflowRun {
   revision?: number;
   /** Paths allocated by planning and any subsequent revisions. */
   scope?: string[];
+  /** Actual changed/delivered repository paths observed by the owner at settlement (bounded summary). */
+  changedFiles?: string[];
+  /** Total count of observed changed files when `changedFiles` was truncated to fit run state. */
+  changedFilesTotal?: number;
   /** Exceptions in retained records only. */
   deviations?: WorkflowDeviation[];
   /** Current assignment schedule, including recorded route revisions. */
@@ -562,19 +581,14 @@ export type WorkflowRequest =
       roots?: string[];
       model: ChoiceVersion;
     }
-  | { action: "propose"; plan: ProposalInput; model: ChoiceVersion }
-  | { action: "prepare"; proposalId: string; digest: string }
-  | { action: "execute"; proposalId: string; digest: string; grant: string }
+  | { action: "deliver"; plan: ProposalInput; model: ChoiceVersion }
   | { action: "cancel"; runId: string };
-export type WorkflowResponse =
-  | { type: "proposal"; proposal: WorkflowProposal }
-  | {
-      type: "grant";
-      proposal: WorkflowProposal;
-      grant: string;
-      expiresAt: number;
-    }
-  | { type: "run"; run: WorkflowRun };
+/** Historical pre-redesign accepted requests stay strictly readonly for
+ * decoding existing `accepted.json` files and are never admitted live. */
+export type HistoricalWorkflowRequest =
+  | WorkflowRequest
+  | { action: "execute"; proposalId: string; digest: string; grant: string };
+export type WorkflowResponse = { type: "run"; run: WorkflowRun };
 
 /** A plan or an investigation request that its author can correct: the message
  * names the field, what it holds and what is accepted there. */
@@ -1088,6 +1102,7 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
     [
       "outcomes",
       "acceptanceKind",
+      "verificationMode",
       "build",
       "links",
       "testFile",
@@ -1249,6 +1264,13 @@ export function decodeWorkflowPlan(v: unknown): WorkflowPlan {
       : {
           acceptanceKind: at("acceptanceKind", () =>
             acceptanceKind(o.acceptanceKind),
+          ),
+        }),
+    ...(o.verificationMode === undefined
+      ? {}
+      : {
+          verificationMode: at("verificationMode", () =>
+            verificationMode(o.verificationMode),
           ),
         }),
     ...(outcomes ? { outcomes } : {}),
@@ -1519,6 +1541,8 @@ export function workflowPlanInput(
     baselineChecks: [],
   });
   if (plan.continueFrom === "") delete plan.continueFrom;
+  if (plan.verificationMode === undefined && !plan.continueFrom)
+    plan.verificationMode = "verify-green";
   // Resolve tool references only at publication. Stored plan rows carry the
   // actual choices beside their result; revalidation never looks them up anew.
   const answers = handoff.answers;
@@ -1573,11 +1597,14 @@ export function workflowPlanInput(
       );
       const outcome = { result, conditions, ...(kind == null ? {} : { kind }) };
       if (!answers) return outcome;
-      if (!choices.length)
-        issue(
-          `${path}.forQuestions`,
-          "name the submitted questions for this result",
-        );
+      if (!choices.length) {
+        if ((plan.outcomes as unknown[]).length === 1)
+          issue(
+            `${path}.forQuestions`,
+            "name the submitted questions for this result",
+          );
+        return outcome;
+      }
       return { ...outcome, choices };
     });
     const missing = [...(answers?.keys() ?? [])].filter(
@@ -1589,12 +1616,12 @@ export function workflowPlanInput(
         `associate each submitted answer with its result; missing: ${missing.join(", ")}`,
       );
   }
-  // Omitted `links` and `build` stay undefined so publishProposal can bind
+  // Omitted `links` and `build` stay undefined so admission can bind
   // what the repository itself declares; an explicit `[]` declares none.
   if (Object.hasOwn(v, "tasks"))
     issue(
       "tasks",
-      "Current delivery agreements do not declare tasks; the service plans the execution route automatically after approval",
+      "Current delivery agreements do not declare tasks; the service plans the execution route automatically",
     );
   if (Object.hasOwn(v, "version"))
     issue("version", "omit version; archived agreements are readonly");
@@ -1723,6 +1750,16 @@ export function deliveryOutcomes(plan: WorkflowPlan) {
       kind: row.kind ?? plan.acceptanceKind ?? "behavior",
     }),
   );
+}
+/** Historical plans without an explicit verificationMode preserve their original
+ * semantics: behavior used red-green, while command/preserve used verify-green. */
+export function effectiveVerificationMode(
+  plan: WorkflowPlan,
+): VerificationMode {
+  if (plan.verificationMode) return plan.verificationMode;
+  return deliveryOutcomes(plan).some((row) => row.kind === "behavior")
+    ? "red-green"
+    : "verify-green";
 }
 export function readableOutcomes(p: WorkflowPlan): string {
   if (!p.outcomes || isArchivedPlan(p)) return "";
@@ -2051,7 +2088,7 @@ export function readableDelivery(
   const t = binding.target;
   if (binding.policy)
     return `Recorded target: ${t.branch}${t.head ? ` @ ${t.head}` : ""} in ${t.checkoutRoot}. Recorded policy: ${binding.policy}.`;
-  return `Target: ${t.branch}${base ? " (continuation base " + base + ")" : t.head ? " @ " + t.head : " (its head when the run is admitted is the baseline)"} in ${t.checkoutRoot}. When the branch advances, the delivery is replayed onto its current head. Keep the task branch. The owner prepares isolated worktrees after approval, fixes the acceptance baseline, verifies the actual commit and advances the target in queue order. Each grouped member must pass its own checks at the group tip. Overlapping uncommitted edits are backed up and carried forward. If a verified delivery cannot safely land, the named task branch retains it.`;
+  return `Target: ${t.branch}${base ? " (continuation base " + base + ")" : t.head ? " @ " + t.head : " (its head when the run is admitted is the baseline)"} in ${t.checkoutRoot}. When the branch advances, the delivery is replayed onto its current head. Keep the task branch. The owner prepares isolated worktrees on admission, fixes the acceptance baseline, verifies the actual commit and advances the target in queue order. Each grouped member must pass its own checks at the group tip. Overlapping uncommitted edits are backed up and carried forward. If a verified delivery cannot safely land, the named task branch retains it.`;
 }
 /** Display projection only. A missing seal is not proof of missing edits.
  * In an interrupted run pending facts may simply not have been recorded. */
@@ -2094,7 +2131,9 @@ export function readableCheckAcceptance({
   testFileCount?: number;
 }) {
   if (testFileCount)
-    return testFileCount + " frozen test file(s) and repository checks passed";
+    return (
+      testFileCount + " verified test file(s) and repository checks passed"
+    );
   return caseCount > 0
     ? caseCount + " named case(s) and repository checks passed"
     : "Required commands and repository checks passed";
@@ -2279,7 +2318,7 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
       model: decodeChoiceVersion(o.model),
     };
   }
-  if (action === "propose") {
+  if (action === "deliver") {
     const o = closed(v, ["action", "plan", "model"]);
     return {
       action,
@@ -2291,23 +2330,25 @@ export function decodeWorkflowRequest(v: unknown): WorkflowRequest {
       model: decodeChoiceVersion(o.model),
     };
   }
-  if (action === "prepare" || action === "execute") {
-    const o = closed(
-      v,
-      action === "execute"
-        ? ["action", "proposalId", "digest", "grant"]
-        : ["action", "proposalId", "digest"],
-    );
-    const base = {
-      proposalId: decodeId(o.proposalId),
-      digest: decodeHash(o.digest),
-    };
-    return action === "prepare"
-      ? { action, ...base }
-      : { action, ...base, grant: decodeId(o.grant) };
-  }
   const o = closed(v, ["action", "runId"]);
   return { action: oneOf(o.action, ["cancel"]), runId: decodeId(o.runId) };
+}
+/** Readonly decoder for retained `accepted.json` files, accepting both current
+ * `deliver`/`research` records and historical `execute` records. */
+export function decodeHistoricalWorkflowRequest(
+  v: unknown,
+): HistoricalWorkflowRequest {
+  const action = Object.getOwnPropertyDescriptor(v ?? {}, "action")?.value;
+  if (action === "execute") {
+    const o = closed(v, ["action", "proposalId", "digest", "grant"]);
+    return {
+      action,
+      proposalId: decodeId(o.proposalId),
+      digest: decodeHash(o.digest),
+      grant: decodeId(o.grant),
+    };
+  }
+  return decodeWorkflowRequest(v);
 }
 export function decodeWorkflowRun(v: unknown): WorkflowRun {
   const o = closed(v, [
@@ -2328,6 +2369,10 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
     ...(Object.hasOwn(v ?? {}, "modelChanges") ? ["modelChanges"] : []),
     ...(Object.hasOwn(v ?? {}, "revision") ? ["revision"] : []),
     ...(Object.hasOwn(v ?? {}, "scope") ? ["scope"] : []),
+    ...(Object.hasOwn(v ?? {}, "changedFiles") ? ["changedFiles"] : []),
+    ...(Object.hasOwn(v ?? {}, "changedFilesTotal")
+      ? ["changedFilesTotal"]
+      : []),
     ...(Object.hasOwn(v ?? {}, "retained") ? ["retained"] : []),
     ...(Object.hasOwn(v ?? {}, "deviations") ? ["deviations"] : []),
     ...(Object.hasOwn(v ?? {}, "tasks") ? ["tasks"] : []),
@@ -2423,6 +2468,16 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
             workflowPath(path),
           ),
         }),
+    ...(o.changedFiles === undefined
+      ? {}
+      : {
+          changedFiles: list(o.changedFiles, WORKFLOW_LIMITS.scope, (path) =>
+            text(path, 1024, true),
+          ),
+        }),
+    ...(o.changedFilesTotal === undefined
+      ? {}
+      : { changedFilesTotal: integer(o.changedFilesTotal, 0) }),
     ...(o.deviations === undefined
       ? {}
       : {
@@ -2584,22 +2639,8 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
   };
 }
 export function decodeWorkflowResponse(v: unknown): WorkflowResponse {
-  const type = Object.getOwnPropertyDescriptor(v ?? {}, "type")?.value;
-  if (type === "run") {
-    const o = closed(v, ["type", "run"]);
-    return { type, run: decodeWorkflowRun(o.run) };
-  }
-  if (type === "proposal") {
-    const o = closed(v, ["type", "proposal"]);
-    return { type, proposal: decodeWorkflowProposal(o.proposal) };
-  }
-  const o = closed(v, ["type", "proposal", "grant", "expiresAt"]);
-  return {
-    type: oneOf(o.type, ["grant"]),
-    proposal: decodeWorkflowProposal(o.proposal),
-    grant: decodeId(o.grant),
-    expiresAt: integer(o.expiresAt, 0),
-  };
+  const o = closed(v, ["type", "run"]);
+  return { type: oneOf(o.type, ["run"]), run: decodeWorkflowRun(o.run) };
 }
 const readableCheck = (c: WorkflowCheck, tier = false) =>
   `${c.name}${tier ? ` [${c.tier ?? "fast"}]` : ""}: ${c.command} (${c.timeoutMs === undefined ? "no timeout" : `${c.timeoutMs}ms`})`;
@@ -2617,13 +2658,14 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
     `## Decisions\n${p.decisions}`,
     `## Acceptance\n${p.acceptance}`,
     !p.outcomes &&
-      `Acceptance baseline: ${p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, passing baseline required" : "new or corrected behavior, failing test command before implementation"}`,
+      `Acceptance baseline: ${p.acceptanceKind === "command" ? "declared executable checks for documents or builds" : p.acceptanceKind === "preserve" ? "existing observable behavior, passing baseline required" : "new or corrected behavior"}`,
+    `Verification mode: ${effectiveVerificationMode(p) === "red-green" ? "red-green (failing test baseline frozen before product edits)" : "verify-green (edit code and tests together; owner verifies final candidate)"}`,
     `## Assumptions (confirmed by approval)\n${p.assumptions || "None beyond the decisions above."}`,
     p.areas?.length && `## Focus areas (advisory)\n${p.areas.join("\n")}`,
     p.investigations?.length &&
       `## Prior investigations\n${p.investigations.join("\n")}`,
     p.continueFrom && `## Continued from retained run\n${p.continueFrom}`,
-    `## Execution route\n${p.continueFrom ? "One Engineer in the isolated candidate after owner restoration." : local ? "Work in the isolated candidate. A parallel request or an explicit planning model enables a readonly dependency plan after approval." : "One Engineer works directly in the approved working copy."}`,
+    `## Execution route\n${p.continueFrom ? "One Engineer in the isolated candidate after owner restoration." : local ? "Work in the isolated candidate. A parallel request or an explicit planning model enables a readonly dependency plan on admission." : "One Engineer works directly in the authorized working copy."}`,
     `## Setup (explicitly authorized commands)\nExecution order: ${local ? "candidate once, then worktree in the candidate and every detached child" : "target, candidate, then worktree in the authorized working copy"}; listed order within each stage. Each command is a separate process; exports do not persist.\n${p.setup.map((c) => `[${c.placement}] ${readableCheck(c)}`).join("\n") || "No setup commands."}`,
     p.links?.length &&
       `## Managed dependency links (private dependency copies in each selected worktree, owner-created, identity-verified unlink on cleanup)\n${p.links.map(readableLink).join("\n")}`,
@@ -2638,7 +2680,7 @@ export function readableWorkflowPlan(p: WorkflowPlan): string {
       ? `Fixed runner inputs (checkout-relative): ${JSON.stringify(p.runnerInputs)}`
       : "",
     `## Verification\n${p.checks.map((c) => readableCheck(c, true)).join("\n")}`,
-    `## Automation boundary\nAfter approval the service works to completion without further confirmation. The owner runs tests and checks. ${p.parallel && local ? "Independent work may use parallel worktrees." : "One Engineer by default."} The Engineer reviews the change and updates relevant documents before completion. No acceptance item can be relaxed and no declared check may be waived. Acceptance is based on the fixed tests and executed repository gates. ${p.policy?.installs ? "Only agreed installation commands are authorized." : "No additional installation."} ${local ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. Related project knowledge is included; workflow process reports stay in private service records. Worktrees/tools are not a sandbox.`,
+    `## Automation boundary\nOnce admitted the service works to completion without further confirmation. The owner runs tests and checks. ${p.parallel && local ? "Independent work may use parallel worktrees." : "One Engineer by default."} The Engineer reviews the change and updates relevant documents before completion. No acceptance item can be relaxed and no declared check may be waived. Acceptance is based on the fixed tests and executed repository gates. ${p.policy?.installs ? "Only agreed installation commands are authorized." : "No additional installation."} ${local ? "Authorize a named task branch, stable integration worktree and temporary assignment worktrees. All checks run in these worktrees. The owner verifies the final candidate, follows the displayed target branch through its landing queue and preserves overlapping user changes. If safe landing is unavailable, retain the verified task branch." : "Direct working-copy edits; failures leave actual edits for inspection. No Git commit or merge."} No push, publication, deployment or recursive delegation. Related project knowledge is included; workflow process reports stay in private service records. Worktrees/tools are not a sandbox.`,
     `## Project documents\n${p.documents?.join("\n") || "No existing document is named for update; project knowledge is still read."}`,
   ];
   return sections.filter(Boolean).join("\n\n") + "\n";

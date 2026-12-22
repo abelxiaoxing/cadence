@@ -151,29 +151,11 @@ it("binds role defaults and thinking adjustment into approval; changes future pl
     .mockResolvedValue({ status: "settled" } as never);
   const requested = { ...first, thinking: "xhigh" } as const;
   writeFileSync(env, `CADENCE_MODEL_PLANNING=${JSON.stringify(requested)}\n`);
-  const proposal = command({
-    action: "propose",
-    plan: plan(),
-    model: f.execution.version,
-  });
-  if (proposal.type !== "proposal") throw Error("proposal");
-  const p = proposal.proposal;
   expect(bench.read({ kind: "workflow-role-settings" })).toEqual({
     kind: "workflow-role-settings",
     epoch,
     roles: { planning: requested },
   });
-  expect(p.roleModels).toEqual({
-    planning: {
-      requested,
-      selected: { ...first, sourceSelectionId: expect.any(String) },
-    },
-  });
-  const prepare = {
-    action: "prepare" as const,
-    proposalId: p.id,
-    digest: p.digest,
-  };
   const save = {
     kind: "workflow-role-save" as const,
     commandId: randomUUID(),
@@ -184,15 +166,16 @@ it("binds role defaults and thinking adjustment into approval; changes future pl
   };
   bench.command(save, caller);
   expect(readRoleSettings(env)).toEqual({ planning: second });
-  expect(() => command(prepare)).toThrow("stale");
-  expect(workflows.revalidate(randomUUID(), p, p.model).digest).not.toBe(
-    p.digest,
-  );
   writeRoleSetting(env, "planning", second, requested);
-  const grant = command(prepare);
-  if (grant.type !== "grant") throw Error("grant");
   const id = randomUUID();
-  command({ ...prepare, action: "execute", grant: grant.grant }, id);
+  command({ action: "deliver", plan: plan(), model: f.execution.version }, id);
+  const p = workflows.proposal(id);
+  expect(p.roleModels).toEqual({
+    planning: {
+      requested,
+      selected: { ...first, sourceSelectionId: expect.any(String) },
+    },
+  });
   await workflows.join(id);
   const live = workflows.store.active.get(id);
   if (!live?.delivery || !live.run.delivery) throw Error("missing delivery");

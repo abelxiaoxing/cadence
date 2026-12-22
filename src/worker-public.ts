@@ -21,7 +21,6 @@ export const LIMITS = Object.freeze({
   terminateGraceMs: 1000 as const,
   unconfirmedStopMs: 3000 as const,
   graphBytes: 512 * 1024,
-  grantMs: 120_000 as const,
   assignments: 16 as const,
   instructionsBytes: 16 * 1024,
   expectedOutputBytes: 2048 as const,

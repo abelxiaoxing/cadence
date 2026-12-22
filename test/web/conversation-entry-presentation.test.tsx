@@ -13,7 +13,6 @@ import {
   type ChatSummary,
   DESIGN_MESSAGE_BYTES,
 } from "../../src/service/contracts/workbench.ts";
-import type { WorkflowProposal } from "../../src/service/contracts/workflow.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
 import type { LoadedTurn } from "../../web/src/client/conversation-reader";
@@ -48,7 +47,6 @@ const f = vi.hoisted(() => ({
   pinned: false,
   turns: [] as LoadedTurn[],
   choose: vi.fn<(leaf: string | null, first?: number) => void>(),
-  proposal: null as WorkflowProposal | null,
   composer: undefined as ChatComposerProps | undefined,
   keyDown: undefined as ((event: unknown) => void) | undefined,
   summary: null as ChatSummary | null | undefined,
@@ -298,7 +296,6 @@ vi.mock("../../web/src/client/use-workbench", async (load) => ({
                 revision: f.revision,
                 head: f.head,
                 runs: [],
-                proposal: f.proposal,
                 design: f.design,
               },
             }
@@ -333,7 +330,6 @@ afterEach(() => {
   f.pinned = f.hidden = false;
   f.turns = [];
   f.choose.mockReset();
-  f.proposal = null;
   f.summary = null;
   f.contextLoaded = true;
   f.modeLoaded = true;
@@ -1143,7 +1139,6 @@ it.each([
                     revision: cmd.revision + 1,
                     head: null,
                     runs: [],
-                    proposal: null,
                     design: reviseDesign(f.design, cmd.answers, false),
                   },
                 },
@@ -1257,7 +1252,7 @@ it.each([
       intent: "design",
       text: message,
     });
-    expect(sending.html).toContain("Requesting your plan…");
+    expect(sending.html).toContain("Starting implementation…");
     expect(sending.html).not.toContain('class="workflow-plan"');
     kept(w.draw().input, true); // dispatched, before the reply
     if (outcome === "observed") {
@@ -1271,7 +1266,7 @@ it.each([
       await vi.waitFor(() =>
         expect(w.draw().html).toContain(undeliveredRow(message, "unknown")),
       );
-      expect(w.draw().html).not.toContain("Plan request not sent.");
+      expect(w.draw().html).not.toContain("Choices were not sent.");
       expect(w.command).toHaveBeenCalledTimes(2);
       f.commands = [designSend.commandId]; // observe, never replay
     }
@@ -1281,7 +1276,7 @@ it.each([
     expect(settled.input.canSend).toBe(true);
     expect(w.command).toHaveBeenCalledTimes(2);
     if (outcome === "refused") {
-      expect(settled.html).toContain("Plan request not sent.");
+      expect(settled.html).toContain("Choices were not sent.");
       // Nothing was delivered: the design message waits as its own row, and
       // its way back appends only that text to the draft still in the box.
       expect(settled.html).toContain(undeliveredRow(message, "failed"));
@@ -1418,7 +1413,7 @@ function expectQuiet(html: string, receipt: string) {
   return outside;
 }
 
-it("opens existing feedback silently; independent mode and proposal changes never flash", () => {
+it("opens existing feedback silently; independent mode changes never flash", () => {
   const historical = () =>
     frame(() =>
       renderToStaticMarkup(<OrdinarySendFeedback receipt="prior-send" />),
@@ -1430,47 +1425,11 @@ it("opens existing feedback silently; independent mode and proposal changes neve
   expectQuiet(w.draw().html, "");
   f.cadence = true;
   expectQuiet(w.draw().html, "");
-  f.proposal = proposedPlan(w.epoch);
-  const plan = w.draw().html;
-  expectQuiet(plan, "");
-  expect(plan).toContain('class="plan-toggle"');
-  expect(plan).not.toContain('class="workflow-plan"');
   expect(w.command).not.toHaveBeenCalled();
 });
 
-function proposedPlan(epoch: string): WorkflowProposal {
-  return {
-    id: crypto.randomUUID(),
-    digest: "a".repeat(64),
-    observation: "b".repeat(64),
-    epoch,
-    cwd: "/fixture",
-    model: {
-      epoch,
-      accessGeneration: 1,
-      configRev: 1,
-      catalogId: crypto.randomUUID(),
-    },
-    plan: {
-      goal: "A proposal",
-      design: "Design",
-      decisions: "Decisions",
-      acceptance: "Acceptance",
-      delivery: "working-copy",
-      assumptions: "",
-      areas: [],
-      documents: [],
-      investigations: [],
-      policy: { installs: false },
-      checks: [{ name: "test", command: "bun test" }],
-      setup: [],
-      baselineChecks: [],
-    },
-  };
-}
-
 it.each(["own exit", "other head", "other revision"] as const)(
-  "atomic exit (%s): one announced receipt, and no flash for any mode or proposal change",
+  "atomic exit (%s): one announced receipt, and no flash for any mode change",
   async (outcome) => {
     const w = workspace(
       transport({
@@ -1482,7 +1441,6 @@ it.each(["own exit", "other head", "other revision"] as const)(
     );
     f.cadence = true;
     f.revision = 8;
-    f.proposal = proposedPlan(w.epoch);
     f.summary = {
       id: "chat",
       title: "Latest",
@@ -1512,7 +1470,6 @@ it.each(["own exit", "other head", "other revision"] as const)(
     f.head = outcome === "other head" ? "independent" : cmd.commandId;
     f.revision += outcome === "other revision" ? 2 : 1;
     f.cadence = false;
-    f.proposal = null;
     f.turns = [
       ...f.turns,
       { ...userTurn(cmd.commandId, "ordinary message"), ordinal: 1 },

@@ -1,6 +1,5 @@
 import {
   type KeyboardEvent,
-  type ReactNode,
   useId,
   useLayoutEffect,
   useRef,
@@ -130,10 +129,8 @@ export function DesignCard({
   disabled,
   review,
   suspended,
-  compact,
   readOnly,
   onReview,
-  children,
   requestStatus,
   requestFailed,
   onEdit,
@@ -143,10 +140,8 @@ export function DesignCard({
   disabled: boolean;
   review?: DesignReview;
   suspended?: boolean;
-  compact?: boolean;
   readOnly?: boolean;
   onReview(view: DesignReview | "closed"): void;
-  children?: ReactNode;
   requestStatus?: string;
   requestFailed?: boolean;
   onEdit(answers: DesignAnswer[]): Promise<DesignSave>;
@@ -317,7 +312,6 @@ export function DesignCard({
   if (suspended) return null;
   return (
     <section
-      hidden={compact}
       className="design-card"
       data-choices={!statusOnly || undefined}
       aria-label={t("Design choices")}
@@ -327,14 +321,10 @@ export function DesignCard({
     >
       {statusOnly ? (
         <>
-          {children ?? (
-            <strong role={requestFailed ? "alert" : "status"}>
-              {compact
-                ? t("Choices saved")
-                : (requestStatus ?? t("Choices saved"))}
-            </strong>
-          )}
-          {draft.submitted && !readOnly && !compact && (
+          <strong role={requestFailed ? "alert" : "status"}>
+            {requestStatus ?? t("Choices saved")}
+          </strong>
+          {draft.submitted && !readOnly && (
             <button
               type="button"
               onClick={() => {
@@ -578,7 +568,7 @@ export function DesignCard({
                 disabled={savingAnswer}
                 onClick={later}
               >
-                {t(review ? "Back to plan status" : "Continue later")}
+                {t(review ? "Close choices" : "Continue later")}
               </button>
             </div>
             {typed !== undefined && (
@@ -633,7 +623,11 @@ export function DesignCard({
             <span className="design-note" role="status">
               {savingAnswer
                 ? t("Saving answer…")
-                : t("The last answer requests a plan, not implementation.")}
+                : draft.next === "discuss"
+                  ? t(
+                      "The last answer continues the discussion without implementing.",
+                    )
+                  : t("The last answer starts implementation directly.")}
             </span>
           </div>
         </>

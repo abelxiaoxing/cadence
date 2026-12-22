@@ -14,12 +14,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.design-card:has(.plan-panel) {
-  padding: 0;
-}
-.design-card:has(.plan-panel) > button {
-  margin-left: 12px;
-}
 .design-card[data-choices] {
   grid-template-columns: minmax(0, 1fr) 44px;
   gap: 0 4px;

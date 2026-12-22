@@ -15,17 +15,10 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   getAgentDir,
-  getMarkdownTheme,
   type MessageStartEvent,
-  type SessionStartEvent,
+  SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  Key,
-  Markdown,
-  matchesKey,
-  Text,
-} from "@earendil-works/pi-tui";
+import { Key, matchesKey } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CADENCE_INSTRUCTIONS as INSTRUCTIONS } from "./cadence-instructions.ts";
 import { CadencePreferences } from "./cadence-preferences.ts";
@@ -39,7 +32,6 @@ import {
 import {
   buildCoordinatorContext,
   continuationStatus,
-  readableProposal,
 } from "./coordinator-context.ts";
 import {
   CoordinatorGuard,
@@ -60,7 +52,11 @@ import {
   NativeConnection,
   projectStopCommand,
 } from "./native-client.ts";
-import { commandTerminalInput } from "./native-command-input.ts";
+import {
+  canonicalJson,
+  closed,
+  parseWireJson,
+} from "./service/contracts/core.ts";
 import {
   answerText,
   available,
@@ -78,22 +74,19 @@ import {
   catalogOffers,
   decodeSessionId,
   nearestSelectableThinkingLevel,
-  readableRoleModels,
 } from "./service/contracts/models.ts";
-import type { ChatTurn } from "./service/contracts/workbench.ts";
+import {
+  type CadenceConversation,
+  type ChatTurn,
+  decodeCadenceConversation,
+} from "./service/contracts/workbench.ts";
 import {
   hasReviewHistory,
-  isArchivedPlan,
-  type ProposalInput,
-  readableContinuation,
-  readableDelivery,
   readableDeliveryRun,
-  readableOutcomes,
   recordedInvestigations,
   researchInput,
   stepDisplayState,
   WorkflowInputError,
-  type WorkflowProposal,
   type WorkflowRequest,
   type WorkflowResponse,
   type WorkflowRun,
@@ -101,12 +94,11 @@ import {
   workflowProposalInput,
 } from "./service/contracts/workflow.ts";
 import { ServiceCoordination } from "./service/coordination.ts";
-import { hash, PrivateFiles } from "./service/private-files.ts";
+import { deriveDeliveryRunId } from "./service/private-files.ts";
 import { routeTableBrief } from "./service/project-knowledge.ts";
 import { projectChecks } from "./service/workflow-derived.ts";
 import {
   ContractError,
-  canonicalJson,
   decodeId,
   decodeModelSelector,
   type ErrorCode,
@@ -115,44 +107,36 @@ import {
   type Reply,
 } from "./service-contract.ts";
 import { CADENCE_MODE_ENTRY } from "./session-entries.ts";
-import { diagnosticText } from "./verification-diagnostics.ts";
-import {
-  canonicalAmbientRoot,
-  effectiveWorkspace,
-  resolveWorkspace,
-} from "./workspace.ts";
+import { effectiveWorkspace, resolveWorkspace } from "./workspace.ts";
 
 export { CADENCE_MODE_ENTRY };
 
 const CONTEXT = "cadence-mode-context";
 const READY = "cadence-mode-ready";
+const READONLY_TOOLS = ["read", "grep", "find", "ls"] as const;
 const TOOLS = [
   "cadence_design",
   "cadence_knowledge",
   "cadence_research",
-  "cadence_plan",
-  "cadence_start",
+  "cadence_deliver",
   "cadence_status",
   "cadence_cancel",
   "cadence_model",
 ];
+const RETIRED_TOOLS = ["cadence_plan", "cadence_start"];
+const ALL_CADENCE_TOOLS = [...TOOLS, ...RETIRED_TOOLS];
 const EXIT_HINT =
   "type `退出 Cadence` or `exit cadence`, or run `/cadence exit`";
 /** Native additions to the shared conversation policy. */
 const NATIVE =
-  "PI TERMINAL: The user leaves Cadence mode by typing 退出 Cadence or exit cadence, or by running /cadence exit; you cannot exit for them, so tell them exactly this when they ask. Approval is the user's own typed 按计划实施 or the Start dialog. Workflow subagents appear in Pi's agent panel; cadence_status with a stepId (and transcript: true) reads one step's retained result or transcript.";
-/** An Enter that closes a model-opened dialog must arrive after it settled. */
+  "PI TERMINAL: The user leaves Cadence mode by typing 退出 Cadence or exit cadence, or by running /cadence exit; you cannot exit for them, so tell them exactly this when they ask. Workflow subagents appear in Pi's agent panel; cadence_status with a stepId (and transcript: true) reads one step's retained result or transcript.";
+/** An Enter that closes a model-opened confirmation dialog must arrive after
+ * the dialog settled and outside bracketed paste. */
 export const DIALOG_SETTLE_MS = 250;
 /** Each Pi process tells the user once per project about an owner it started. */
 const announcedOwners = new Set<string>();
-// /reload can reload this module, but retains Pi's --no-session manager.
-// Keep only position hashes on that manager, never a process-wide evidence pool.
-const MEMORY_CHECKPOINTS = Symbol.for(
-  "@abelxiaoxing/cadence/design-checkpoints",
-);
 const LIVE_FILE = Symbol.for("@abelxiaoxing/cadence/design-file-pin");
-type CheckpointManager = ExtensionContext["sessionManager"] & {
-  [MEMORY_CHECKPOINTS]?: Map<string, string>;
+type TrackedManager = ExtensionContext["sessionManager"] & {
   [LIVE_FILE]?: SessionFileProof | null;
 };
 
@@ -161,17 +145,15 @@ export interface CadenceModeState {
   enabled: boolean;
   cwd: string;
   runId: string | null;
-  proposal: WorkflowProposal | null;
   previousTools: string[];
 }
 const idle = (): CadenceModeState => ({
   enabled: false,
   cwd: "",
   runId: null,
-  proposal: null,
   previousTools: [],
 });
-/** Session restoration restores mode/context, NEVER a grant, pending command or action replay. */
+/** Session restoration restores mode/context, NEVER a pending command or action replay. */
 export function restoreCadenceMode(
   entries: readonly { type: string; customType?: string; data?: unknown }[],
   cwd: string,
@@ -197,7 +179,7 @@ export function restoreCadenceMode(
       try {
         design = decodeDesign(v.design);
       } catch {
-        // Pi retains the original entry. An unreadable draft carries no plan authority.
+        // Pi retains the original entry. An unreadable draft carries no authority.
       }
     }
     state = {
@@ -205,74 +187,39 @@ export function restoreCadenceMode(
       enabled: v.enabled,
       cwd,
       runId: v.runId,
-      proposal: null,
-      previousTools: v.previousTools.filter((n) => !TOOLS.includes(n)),
+      previousTools: v.previousTools.filter(
+        (n) => !ALL_CADENCE_TOOLS.includes(n),
+      ),
     };
   }
   return state;
 }
-/** Raw terminal evidence is ephemeral, never supplied by model/tool text or
- * paste. Pi trims what it submits, so comparisons use the trimmed text. */
-export class CadenceUserInput {
-  private value: { text: string; at: number } | undefined;
+
+/** Lightweight dialog-only paste/settle guard so buffered or pasted newlines
+ * cannot accidentally confirm a high-impact confirmation dialog (e.g. Cancel
+ * or Model switch). Normal user messages and /cadence commands are unrestricted. */
+class DialogGuard {
   private pasting = false;
   private dialog: { opened: number; fresh: boolean } | undefined;
-  clear() {
-    this.value = undefined;
-  }
-  input(data: string, text: string, eligible: boolean, at = Date.now()) {
-    this.clear();
+  input(data: string, at = Date.now()) {
     if (data.includes("\x1b[200~")) this.pasting = true;
     if (data.includes("\x1b[201~")) {
       this.pasting = false;
       return;
     }
-    if (this.pasting || !matchesKey(data, Key.enter)) return;
-    if (this.dialog) {
-      // Only a typed Enter after the dialog settled may confirm it; a
-      // type-ahead Enter meant for the editor never does.
-      if (at - this.dialog.opened >= DIALOG_SETTLE_MS) this.dialog.fresh = true;
-      return;
-    }
-    if (eligible) this.value = { text, at };
+    if (this.pasting || !this.dialog || !matchesKey(data, Key.enter)) return;
+    if (at - this.dialog.opened >= DIALOG_SETTLE_MS) this.dialog.fresh = true;
   }
-  completeCommand(before: string, after: string) {
-    if (this.value?.text === before) this.value.text = after;
-  }
-  openDialog(at = Date.now()) {
-    this.clear();
+  open(at = Date.now()) {
     this.dialog = { opened: at, fresh: false };
   }
-  /** True only when a fresh typed Enter was seen while the dialog was open. */
-  closeDialog(): boolean {
+  close(): boolean {
     const fresh = this.dialog?.fresh === true;
     this.dialog = undefined;
     return fresh;
   }
-  consumeCommand(args: string, at = Date.now()) {
-    const typed = this.value?.text.trim();
-    if (
-      !typed ||
-      !/^\/cadence(?:[ \t]+[^\r\n]*)?$/u.test(typed) ||
-      typed.replace(/^\/cadence[ \t]*/u, "") !== args.trim()
-    ) {
-      this.clear();
-      return false;
-    }
-    return this.consume(typed, at);
-  }
-  consume(text: string, at = Date.now()) {
-    const v = this.value;
-    this.clear();
-    return (
-      !!v && v.text.trim() === text.trim() && at >= v.at && at - v.at < 1500
-    );
-  }
 }
-const approved = (s: string) =>
-  /^(?:按(?:这个|本)?计划(?:开始)?(?:执行|实施)|确认(?:计划并)?(?:执行|实施)|approve and execute)[。.!！]?$/iu.test(
-    s.trim(),
-  );
+
 export const exiting = (s: string) =>
   /^(?:(?:退出|关闭)\s*cadence(?:\s*模式)?|exit\s+cadence(?:\s+mode)?)[。.!！]?$/iu.test(
     s.trim(),
@@ -295,9 +242,7 @@ class CadenceRefusal extends ContractError {
 }
 const definite = (error: unknown) =>
   error instanceof CadenceRefusal && error.effect === "none";
-/** Codes after which the attachment itself may be dead or superseded. A
- * restarted owner on the same port answers the old capability with
- * `forbidden`/`unauthenticated`; the registry check decides whether to drop it. */
+/** Codes after which the attachment itself may be dead or superseded. */
 const DETACHED = new Set([
   "unavailable",
   "stale",
@@ -332,32 +277,6 @@ export function transcriptText(turn: ChatTurn | null): string {
     );
   if (turn.notice) lines.push(turn.notice);
   return clip(lines.join("\n\n"), 48 * 1024);
-}
-/** The exact plan text, shown in full whether or not tool output is expanded.
- * Markdown needs Pi's initialized theme; plain text is the fallback. */
-function planComponent(text: string): Component {
-  const clean = diagnosticText(text, Number.MAX_SAFE_INTEGER);
-  const plain = new Text(clean, 0, 0);
-  let markdown: Markdown | undefined;
-  try {
-    markdown = new Markdown(clean, 0, 0, getMarkdownTheme());
-  } catch {
-    markdown = undefined;
-  }
-  return {
-    render(width) {
-      try {
-        if (markdown) return markdown.render(width);
-      } catch {
-        markdown = undefined;
-      }
-      return plain.render(width);
-    },
-    invalidate() {
-      markdown?.invalidate();
-      plain.invalidate();
-    },
-  };
 }
 
 /** Null only for a persistent session whose file does not exist yet. */
@@ -402,9 +321,16 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   let state = idle(),
     context: ExtensionContext | undefined,
     generation = 0;
-  // A Pi send can contain many model turns. Only a delivered input starts a
-  // new collection; neither a retained run nor a status read contributes.
+  // A Pi send can contain many model turns. Only a verified user input (either
+  // interactive terminal text or Cadence's own /cadence command dispatch) gets
+  // a stable sendId, and at most one delivery run may be started per sendId.
   type Send = {
+    // Only the current Send's own acknowledged writes advance this revision.
+    revision: number;
+    designSync?: Promise<boolean>;
+    sendId?: string;
+    deliveryClaimed?: boolean;
+    discussOnly?: boolean;
     delivery:
       | "awaiting-create"
       | "awaiting-append"
@@ -414,21 +340,18 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     investigations: Set<string>;
     confirmed?: DesignDraft;
     matchesSubmission?: () => boolean;
-    published?: DesignDraft;
   };
   let send: Send | undefined;
   let guardCalls = new CoordinatorGuard();
   let lastObserved: WorkflowRun | undefined;
   // Bound on session_start, or when Pi first materializes a new session.
-  // Never resolve the outgoing manager's former path to save a bookmark.
   let sessionSource: ReturnType<typeof nativeFileSource>;
-  const bindFile = (manager: CheckpointManager) => {
-    // /reload retains even a manager whose first append wasn't witnessed.
+  const bindFile = (manager: TrackedManager) => {
     if (!(LIVE_FILE in manager))
       manager[LIVE_FILE] = nativeFileSource(manager.getSessionFile?.(), true);
     sessionSource = manager[LIVE_FILE];
   };
-  const releaseFile = (manager: CheckpointManager) => {
+  const releaseFile = (manager: TrackedManager) => {
     manager[LIVE_FILE]?.release?.();
     delete manager[LIVE_FILE];
   };
@@ -454,8 +377,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     | undefined;
   pi.on("message_end", (event, ctx) => {
     const origin = send;
-    // An idle custom-message run has no user prompt. On existing files Pi
-    // writes its trigger too; a new file flushes it with the first assistant.
     if (
       event.message.role !== "user" &&
       event.message.role !== "assistant" &&
@@ -472,7 +393,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       origin?.delivery !== "awaiting-append"
     )
       return;
-    const manager: CheckpointManager = ctx.sessionManager;
+    const manager: TrackedManager = ctx.sessionManager;
     if (sessionSource !== null) {
       if (origin?.delivery === "awaiting-append") {
         origin.delivery = "unbound";
@@ -492,7 +413,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     });
   });
   const beginSend = (ctx: ExtensionContext): Send => ({
-    // Before Pi's exclusive first create, only an absent path is expected.
+    revision: ownerRevision,
     delivery:
       sessionSource === null &&
       nativeFileSource(ctx.sessionManager.getSessionFile()) === null
@@ -508,8 +429,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     const origin = send;
     if (!origin) return;
     const delivery = origin.delivery;
-    // Only the original file can confirm or disprove this append. Leave
-    // the check pending if a context or tool observes a gap or a copy.
     const verify =
       typeof delivery === "function"
         ? (fd: number) => {
@@ -524,25 +443,45 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     }
     return origin;
   };
-  // before_agent_start identifies the first user prompt. Its confirmation is
-  // installed only when Pi actually delivers that first message.
-  let firstConfirmation: { design: DesignDraft; text: string } | undefined;
-  let submittedInput:
-    | { design: DesignDraft; text: string; dispatch?: object }
-    | undefined;
-  // sendUserMessage has no caller ID on its input event. Preserve the actual
-  // /cadence design dispatch across Pi's awaits, not a guess from its text.
-  const designDispatch = new AsyncLocalStorage<{ design?: DesignDraft }>();
+  // Pi's sendUserMessage fires `input` with source === "extension" and no caller ID.
+  // Carry a one-shot dispatch token across Pi's awaits for /cadence <goal> and
+  // /cadence design so Cadence's own command dispatches stay distinguishable
+  // from foreign extensions.
+  type DispatchToken = {
+    sendId: string;
+    kind: "goal" | "design";
+    design?: DesignDraft;
+    used?: boolean;
+  };
+  const cadenceDispatch = new AsyncLocalStorage<DispatchToken>();
+  type PendingUserInput = {
+    sendId: string;
+    submit?: () => Promise<boolean>;
+    text: string;
+    design?: DesignDraft;
+    discussOnly?: boolean;
+    dispatch?: DispatchToken;
+  };
+  type QueuedEntry =
+    | ({ authorized: true; behavior: "steer" | "followUp" } & PendingUserInput)
+    | { authorized: false; behavior: "steer" | "followUp"; text: string };
+  let pendingInput: PendingUserInput | undefined;
+  let queuedSteers: QueuedEntry[] = [];
+  let queuedFollowUps: QueuedEntry[] = [];
+  let activePrompt: PendingUserInput | undefined;
+  const clearQueues = () => {
+    queuedSteers = [];
+    queuedFollowUps = [];
+  };
   const forgetSend = () => {
     cancelWitness?.();
     cancelWitness = undefined;
     send = undefined;
     startingMessage = undefined;
-    submittedInput = undefined;
-    firstConfirmation = undefined;
+    pendingInput = undefined;
+    clearQueues();
+    activePrompt = undefined;
   };
-  // One native conversation has one current run/proposal. Claim synchronously,
-  // before any attachment/model await; status and explicit Cancel remain usable.
   type Mutation = { generation: number; assertCurrent(): void };
   let mutation: Mutation | undefined;
   const changing = async <T>(
@@ -570,6 +509,10 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     };
     mutation = claim;
     try {
+      if (bindSend && origin?.designSync) {
+        if (!(await origin.designSync)) throw new ContractError("stale");
+        claim.assertCurrent();
+      }
       return await body(claim);
     } finally {
       if (mutation === claim) mutation = undefined;
@@ -579,22 +522,34 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     body: (claim: Mutation) => Promise<T>,
   ) => changing(ctx, body, true);
-  let permission: { id: string; digest: string; at: number } | undefined;
   let allowStart = false,
     reattach = false;
+  let ownerRevision = 0,
+    ownerControlSupported = false,
+    announcedSettledRun: string | undefined;
+  let pendingDismissDiscuss: { id: string; revision: number } | undefined;
+  // A cold /cadence may defer its single enable until the first owner tool.
+  // Reconnection alone never authorizes enabling a newer, disabled record.
+  let entryRevision: number | undefined;
+  const acknowledgeWrite = (expected: number, revision: number) => {
+    if (send?.revision === expected) send.revision = revision;
+    ownerRevision = revision;
+  };
   let attaching: Promise<void> | undefined,
     selecting: Promise<void> | undefined;
   let unsubscribe: (() => void) | undefined,
     poll: ReturnType<typeof setInterval> | undefined;
   let polling = false,
     warnedPreferences = false;
-  /** Tools to restore while this session shows only Cadence tools. */
+  /** Tools to restore while this session shows only Cadence + readonly tools. */
   let applied: string[] | undefined;
+  /** Readonly Pi tools enabled alongside Cadence tools in this session. */
+  let activeReadonly: string[] = [];
   /** A run whose unknown outcome the user explicitly observed. */
   let acknowledgedUnknown: string | undefined;
   /** Workflow results that finished while Pi was busy, appended once idle. */
   let pending: { generation: number; content: string }[] = [];
-  const raw = new CadenceUserInput(),
+  const dialogGuard = new DialogGuard(),
     connection = new NativeConnection();
   const client = () => {
     if (!connection.client) throw new ContractError("unavailable");
@@ -609,9 +564,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       reply.error.detail,
     );
   };
-  // Proposal bodies stay in tool results; the entry restores mode only.
-  const persist = () =>
-    pi.appendEntry(CADENCE_MODE_ENTRY, { ...state, proposal: null });
+  const persist = () => pi.appendEntry(CADENCE_MODE_ENTRY, { ...state });
   /** Mode is engaged only in the trusted interactive terminal it belongs to;
    * elsewhere (print/RPC/untrusted) a saved mode is inert, never a lock. */
   const engaged = (ctx: ExtensionContext) =>
@@ -625,23 +578,63 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           ? `Cadence • ${text}`
           : "Cadence • inactive here",
     );
+  const readonlyTools = (
+    ctx: ExtensionContext,
+    previous: readonly string[],
+  ): string[] => {
+    const available =
+      typeof pi.getAllTools === "function"
+        ? new Set(pi.getAllTools().map((tool) => tool.name))
+        : null;
+    const fallback = () =>
+      previous.filter(
+        (name) =>
+          (READONLY_TOOLS as readonly string[]).includes(name) &&
+          (!available || available.has(name)),
+      );
+    let selected: string[] | undefined;
+    try {
+      const manager = SettingsManager.create(ctx.cwd, agentDir(), {
+        projectTrusted: ctx.isProjectTrusted(),
+      });
+      if (manager.drainErrors().length) return fallback();
+      selected = manager.getDefaultTools();
+    } catch {
+      return fallback();
+    }
+    const desired =
+      selected === undefined
+        ? [...READONLY_TOOLS]
+        : selected.filter((name) =>
+            (READONLY_TOOLS as readonly string[]).includes(name),
+          );
+    return available ? desired.filter((name) => available.has(name)) : desired;
+  };
   const hide = () => {
     const current = pi.getActiveTools();
-    if (current.some((n) => TOOLS.includes(n)))
-      pi.setActiveTools(current.filter((n) => !TOOLS.includes(n)));
+    if (current.some((n) => ALL_CADENCE_TOOLS.includes(n)))
+      pi.setActiveTools(current.filter((n) => !ALL_CADENCE_TOOLS.includes(n)));
   };
   const release = () => {
+    activeReadonly = [];
     if (!applied) return;
     const previous = applied;
     applied = undefined;
     pi.setActiveTools(previous);
   };
-  const engage = () => {
+  const engage = (ctx?: ExtensionContext) => {
     if (!applied) {
-      const current = pi.getActiveTools().filter((n) => !TOOLS.includes(n));
+      const current = pi
+        .getActiveTools()
+        .filter((n) => !ALL_CADENCE_TOOLS.includes(n));
       applied = state.previousTools.length ? state.previousTools : current;
     }
-    pi.setActiveTools(TOOLS);
+    activeReadonly = ctx
+      ? readonlyTools(ctx, applied)
+      : applied.filter((name) =>
+          (READONLY_TOOLS as readonly string[]).includes(name),
+        );
+    pi.setActiveTools([...activeReadonly, ...TOOLS]);
   };
   const stopPolling = () => {
     clearInterval(poll);
@@ -658,8 +651,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   const summarize = (run: WorkflowRun) =>
     `Cadence ${run.status} • ${run.goal}\nRun: ${run.id} · route revision ${run.revision ?? 0} · stepsBefore ${run.stepsBefore ?? 0}\n${workflowDiagnostics(run)}\n${readableDeliveryRun(run)}\n${run.steps.map((s) => `${s.kind} ${s.id}${s.investigation ? ` · investigation ${s.investigation}` : ""}: ${stepDisplayState(s)}${s.exitCode === null ? "" : ` (exit ${s.exitCode})`}\n${s.text}${s.truncated ? "\n[Preview truncated; full result retained by owner.]" : ""}`).join("\n")}\n${run.notice}${run.mergedCommit ? `\nLocal merge: ${run.mergedCommit}` : ""}${run.status === "unknown" ? "\nOutcome unknown: neither completed nor failed. Its actual effects are not inferred, and the owner keeps any fences." : ""}\n${!hasReviewHistory(run) ? "" : "Automatic review is not human review. "}Cadence mode remains enabled.`;
   const agentDir = () => getAgentDir();
-  /** The project's route table for this turn's system prompt. A turn never
-   * fails because the table, or the workspace it is in, cannot be read. */
   const routeTable = (ctx: ExtensionContext) => {
     try {
       return routeTableBrief(resolveWorkspace(ctx.cwd).root, []);
@@ -679,20 +670,17 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       throw new Error(
         "On-demand owner startup is disabled by CADENCE_AUTOSTART=0. Start the project explicitly or change that preference.",
       );
-    // service-cli needs Node; a compiled or Bun-run Pi has no Node execPath.
     const bun = !!process.versions.bun;
     const cli = fileURLToPath(new URL("./service-cli.mjs", import.meta.url));
     if (!existsSync(cli))
       throw new Error(
         `Cadence build output is missing (${cli}). If running from a local checkout, build it first with: bun run build`,
       );
-    // Explicit mode entry/current user Send only. No install or boot registration.
     const launched = await pi.exec(
       bun ? "node" : process.execPath,
       [cli, "project", "open", ctx.cwd, "--agent-dir", agentDir()],
       { timeout: 20000 },
     );
-    // A signal (including the timeout) reports code 0 from Pi's exec.
     if (launched.killed || launched.code !== 0)
       throw new Error(
         `Cadence project owner could not start${launched.killed ? " before its startup deadline" : ""}.${bun ? " Pi runs on Bun here; on-demand startup needs Node.js 22.19+ on PATH." : ""}${launched.stderr.trim() ? `\n${launched.stderr.trim().split("\n").slice(-3).join("\n")}` : ""}\nDetails: cadence doctor --workspace ${JSON.stringify(ctx.cwd)}`,
@@ -704,7 +692,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
       if (typeof report?.workspace === "string") workspace = report.workspace;
     } catch {
-      // The command succeeded; only the optional path detail is missing.
+      // Optional path detail only.
     }
     if (!announcedOwners.has(workspace)) {
       announcedOwners.add(workspace);
@@ -714,8 +702,372 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
     }
   };
-  /** Attach once; a dead, superseded or half-made attachment is replaced on
-   * the next call. A live owner and its configuration are never replaced. */
+  /** Pure-readonly check of Owner-persisted conversation control state when the
+   * Owner is offline. Never starts the Owner or writes to disk; corrupt records
+   * fail closed so Cadence never silently downgrades to ordinary editing tools. */
+  const readLocalOwnerControl = (
+    ctx: ExtensionContext,
+  ): { state: CadenceConversation } | { problem: true } | undefined => {
+    let sessionId: string;
+    try {
+      sessionId = decodeSessionId(ctx.sessionManager.getSessionId());
+    } catch {
+      return undefined;
+    }
+    let coord: ServiceCoordination;
+    try {
+      coord = new ServiceCoordination(effectiveWorkspace(ctx.cwd).workspace);
+    } catch {
+      return undefined;
+    }
+    if (!coord.files.directory(coord.directory)) return undefined;
+    const controlPath = join(
+      coord.directory,
+      "conversation-workflows-v1",
+      sessionId,
+      "state.json",
+    );
+    const linkPath = join(
+      coord.directory,
+      "conversations-v1",
+      "control-links",
+      `${sessionId}.json`,
+    );
+    try {
+      const linkSnap = coord.files.read(linkPath, 64 * 1024);
+      const stateSnap = coord.files.read(controlPath, 384 * 1024);
+      if (
+        !linkSnap &&
+        !stateSnap &&
+        !coord.files.directory(dirname(controlPath))
+      )
+        return undefined;
+      if (!linkSnap || !stateSnap) return { problem: true };
+      const link = closed(
+        parseWireJson(linkSnap.bytes.toString("utf8"), 64 * 1024),
+        ["schema", "conversationId"],
+      );
+      if (
+        link.schema !== "cadence-conversation-control/1" ||
+        link.conversationId !== sessionId
+      )
+        return { problem: true };
+      const record = closed(
+        parseWireJson(stateSnap.bytes.toString("utf8"), 384 * 1024),
+        ["schema", "state"],
+      );
+      const decoded = decodeCadenceConversation(record.state);
+      if (
+        record.schema !== "cadence-conversation-workflow/1" ||
+        decoded.id !== sessionId ||
+        decoded.notice !== undefined
+      )
+        return { problem: true };
+      return { state: decoded };
+    } catch {
+      return { problem: true };
+    }
+  };
+  const branchDesign = (ctx: ExtensionContext, draft?: DesignDraft) => {
+    const anchor = draft?.anchor;
+    if (!anchor) return draft;
+    try {
+      if (
+        anchor.session === ctx.sessionManager.getSessionId() &&
+        ctx.sessionManager
+          .getBranch()
+          .some((entry) => entry.id === anchor.entry)
+      )
+        return draft;
+    } catch {
+      /* An unreadable branch cannot supply choices. */
+    }
+    return undefined;
+  };
+  const applyOwnerState = (
+    ctx: ExtensionContext,
+    remote: CadenceConversation,
+  ) => {
+    ownerRevision = remote.revision;
+    if (remote.notice) {
+      if (!state.enabled) {
+        state = {
+          ...state,
+          enabled: true,
+          cwd: ctx.cwd,
+          previousTools: state.previousTools.length
+            ? state.previousTools
+            : pi.getActiveTools().filter((n) => !ALL_CADENCE_TOOLS.includes(n)),
+        };
+      }
+      if (engaged(ctx)) engage(ctx);
+      if (ctx.hasUI)
+        ctx.ui.notify(
+          "Cadence control state for this conversation is unreadable; keeping Cadence readonly mode active.",
+          "warning",
+        );
+      return;
+    }
+    if (remote.revision === 0) return;
+    const latestRun = remote.runs.at(-1) ?? state.runId;
+    const wasEnabled = state.enabled;
+    const dismissed =
+      pendingDismissDiscuss !== undefined &&
+      remote.design?.submitted === true &&
+      remote.design.next === "discuss" &&
+      remote.design.id === pendingDismissDiscuss.id &&
+      remote.design.revision === pendingDismissDiscuss.revision;
+    if (!dismissed) pendingDismissDiscuss = undefined;
+    state = {
+      ...state,
+      enabled: remote.enabled,
+      cwd: remote.enabled ? ctx.cwd : state.cwd,
+      design: dismissed ? undefined : branchDesign(ctx, remote.design),
+      runId: latestRun,
+      previousTools:
+        remote.enabled && !state.previousTools.length
+          ? pi.getActiveTools().filter((n) => !ALL_CADENCE_TOOLS.includes(n))
+          : state.previousTools,
+    };
+    if (engaged(ctx)) engage(ctx);
+    else if (wasEnabled) {
+      release();
+      hide();
+    }
+    status();
+  };
+  const readOwnerConversation = async (
+    ctx: ExtensionContext,
+  ): Promise<CadenceConversation | undefined> => {
+    if (!connection.client) return undefined;
+    let sessionId: string;
+    try {
+      sessionId = decodeSessionId(ctx.sessionManager.getSessionId());
+    } catch {
+      return undefined;
+    }
+    const expected = generation;
+    const reply = await connection.client.workbenchRead({
+      kind: "cadence-conversation",
+      id: sessionId,
+    });
+    if (
+      generation !== expected ||
+      reply.kind !== "ok" ||
+      reply.value.kind !== "cadence-conversation"
+    )
+      return undefined;
+    ownerControlSupported = true;
+    return reply.value.state;
+  };
+  const syncFromOwner = async (
+    ctx: ExtensionContext,
+    enableAt?: number,
+  ): Promise<CadenceConversation | undefined> => {
+    const expected = generation;
+    const remote = await readOwnerConversation(ctx);
+    if (generation !== expected) throw new ContractError("stale");
+    if (!remote) return undefined;
+    if (
+      enableAt === remote.revision &&
+      state.enabled &&
+      !remote.enabled &&
+      !remote.notice &&
+      connection.client
+    ) {
+      const pushed = await connection.client.workbenchCommand({
+        kind: "cadence-mode",
+        commandId: randomUUID(),
+        conversationId: remote.id,
+        enabled: true,
+        expectedRevision: remote.revision,
+      });
+      if (generation !== expected) throw new ContractError("stale");
+      if (
+        pushed.kind === "ok" &&
+        (pushed.value.kind === "cadence-mode" ||
+          pushed.value.kind === "cadence-conversation")
+      ) {
+        acknowledgeWrite(remote.revision, pushed.value.state.revision);
+        applyOwnerState(ctx, pushed.value.state);
+        return pushed.value.state;
+      }
+      if (pushed.kind === "error" && pushed.error.code === "stale") {
+        const latest = await readOwnerConversation(ctx);
+        if (latest && generation === expected) {
+          applyOwnerState(ctx, latest);
+          return latest;
+        }
+      }
+      throw new ContractError(
+        pushed.kind === "error" ? pushed.error.code : "invalid",
+      );
+    }
+    applyOwnerState(ctx, remote);
+    return remote;
+  };
+  const ownerRunning = (ctx: ExtensionContext): boolean => {
+    try {
+      const observed = new ServiceCoordination(
+        effectiveWorkspace(ctx.cwd).workspace,
+      ).inspect();
+      return (
+        observed.status !== "absent" &&
+        observed.status !== "stopped" &&
+        "epoch" in observed &&
+        !!observed.epoch
+      );
+    } catch {
+      return false;
+    }
+  };
+  const disableOwnerMode = async (ctx: ExtensionContext, expected: number) => {
+    if (!connection.client || !ownerControlSupported || generation !== expected)
+      return;
+    let sessionId: string;
+    try {
+      sessionId = decodeSessionId(ctx.sessionManager.getSessionId());
+    } catch {
+      return;
+    }
+    const reply = await connection.client.workbenchCommand({
+      kind: "cadence-mode",
+      commandId: randomUUID(),
+      conversationId: sessionId,
+      enabled: false,
+      expectedRevision: ownerRevision,
+    });
+    if (generation !== expected) return;
+    if (reply.kind === "ok" && reply.value.kind === "cadence-mode") {
+      ownerRevision = reply.value.state.revision;
+      return;
+    }
+    if (reply.kind === "error" && reply.error.code === "stale") {
+      const remote = await readOwnerConversation(ctx);
+      if (generation !== expected || !remote || !connection.client) return;
+      ownerRevision = remote.revision;
+      if (remote.enabled && !remote.notice) {
+        const retried = await connection.client.workbenchCommand({
+          kind: "cadence-mode",
+          commandId: randomUUID(),
+          conversationId: sessionId,
+          enabled: false,
+          expectedRevision: ownerRevision,
+        });
+        if (
+          generation === expected &&
+          retried.kind === "ok" &&
+          retried.value.kind === "cadence-mode"
+        )
+          ownerRevision = retried.value.state.revision;
+      }
+    }
+  };
+  /** Publish or revise one batch. Do not use a newer receipt for older choices. */
+  const syncDesign = async (
+    ctx: ExtensionContext,
+    draft: DesignDraft,
+    publish = false,
+  ) => {
+    const expected = generation,
+      revision = ownerRevision;
+    const identity = {
+      commandId: randomUUID(),
+      conversationId: decodeSessionId(ctx.sessionManager.getSessionId()),
+    };
+    const reply = await client().workbenchCommand(
+      publish
+        ? {
+            kind: "cadence-design-publish",
+            ...identity,
+            expectedRevision: revision,
+            design: draft,
+          }
+        : {
+            kind: "cadence-design-edit",
+            ...identity,
+            revision,
+            designId: draft.id,
+            answers: draft.answers,
+            head: ctx.sessionManager.getLeafId?.() ?? null,
+            ...(draft.submitted ? { submit: true } : {}),
+          },
+    );
+    if (expected !== generation) throw new ContractError("stale");
+    if (
+      reply.kind === "ok" &&
+      (reply.value.kind ===
+        (publish ? "cadence-design-published" : "cadence-design-edited") ||
+        reply.value.kind === "cadence-conversation")
+    ) {
+      const next = reply.value.state;
+      if (
+        next.id !== identity.conversationId ||
+        !next.enabled ||
+        next.revision !== revision + 1 ||
+        (!publish &&
+          (!next.design || canonicalJson(next.design) !== canonicalJson(draft)))
+      )
+        throw new ContractError("stale");
+      acknowledgeWrite(revision, next.revision);
+      return;
+    }
+    if (reply.kind === "error" && reply.error.code === "stale") {
+      await syncFromOwner(ctx);
+      if (ctx.hasUI)
+        ctx.ui.notify(
+          "Design choices were updated from another client; refreshed latest state.",
+          "info",
+        );
+    }
+    throw new ContractError(
+      reply.kind === "error" ? reply.error.code : "invalid",
+    );
+  };
+  /** Clear a finished discuss-only batch on an already-connected Owner by exact
+   * identity and revision. Never starts a stopped Owner. */
+  const clearDiscussDesign = async (
+    ctx: ExtensionContext,
+    design: DesignDraft,
+    revision: number,
+    expected: number,
+  ): Promise<boolean> => {
+    if (!connection.client || !ownerControlSupported || generation !== expected)
+      return true;
+    let sessionId: string;
+    try {
+      sessionId = decodeSessionId(ctx.sessionManager.getSessionId());
+    } catch {
+      return true;
+    }
+    const reply = await connection.client.workbenchCommand({
+      kind: "cadence-design-clear",
+      commandId: randomUUID(),
+      conversationId: sessionId,
+      expectedRevision: revision,
+      designId: design.id,
+      designRevision: design.revision,
+    });
+    if (generation !== expected) return false;
+    if (
+      reply.kind === "ok" &&
+      (reply.value.kind === "cadence-design-cleared" ||
+        reply.value.kind === "cadence-conversation")
+    ) {
+      acknowledgeWrite(revision, reply.value.state.revision);
+      if (
+        pendingDismissDiscuss?.id === design.id &&
+        pendingDismissDiscuss.revision === design.revision
+      )
+        pendingDismissDiscuss = undefined;
+      return true;
+    }
+    if (reply.kind === "error" && reply.error.code === "stale") {
+      await syncFromOwner(ctx);
+      return false;
+    }
+    return true;
+  };
   const ensureAttached = (ctx: ExtensionContext) => {
     if (attaching) return attaching;
     const expected = generation;
@@ -744,8 +1096,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           reattach = true;
           throw error;
         }
-        // A registration left by an owner that died (machine restart, crash)
-        // does not answer; opening the project recovers it automatically.
         await launchOwner(ctx);
         check();
         connection.forgetSuperseded(ctx.cwd);
@@ -757,14 +1107,19 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         }
       }
       check();
+      const enableAt = entryRevision;
+      entryRevision = undefined;
+      if (!(await syncFromOwner(ctx, enableAt))) {
+        reattach = true;
+        throw new ContractError("unavailable");
+      }
+      check();
     })();
     attaching = operation;
     return operation.finally(() => {
       if (attaching === operation) attaching = undefined;
     });
   };
-  /** The remembered (or current Pi) model on the owner, shared in flight, so
-   * a model-selecting caller never inherits an attach-only connection. */
   const ensureModel = (ctx: ExtensionContext) => {
     if (selecting) return selecting;
     const expected = generation;
@@ -801,8 +1156,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         if (catalogOffers(catalog.entries, saved)) {
           selected = saved;
         } else {
-          // The model may remain while its thinking options narrow: align to
-          // the nearest selectable level instead of failing the restore.
           const entry = catalog.entries.find(
             (e) =>
               e.provider === saved.provider &&
@@ -869,23 +1222,41 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   const request = async (
     ctx: ExtensionContext,
     input: WorkflowRequest,
-    commandId = randomUUID(),
+    commandId: string = randomUUID(),
     sending?: () => void,
     claim?: Mutation,
+    control?: {
+      consumedDesign?: { id: string; revision: number };
+      dismissedDesign?: { id: string; revision: number };
+    },
   ): Promise<WorkflowResponse> => {
     claim?.assertCurrent();
     const expected = generation;
     await connect(
       ctx,
-      input.action === "research" || input.action === "propose",
+      input.action === "research" || input.action === "deliver",
     );
     if (!connection.client || !connection.session)
       throw new ContractError("unavailable");
+    const revision = ownerRevision;
+    if (input.action === "deliver" && send?.revision !== revision)
+      throw new ContractError("stale");
     const command = {
       kind: "workflow" as const,
       commandId,
       epoch: connection.session.epoch,
       request: input,
+      ...(input.action === "deliver"
+        ? {
+            expectedRevision: revision,
+            ...(control?.consumedDesign
+              ? { consumedDesign: control.consumedDesign }
+              : {}),
+            ...(control?.dismissedDesign
+              ? { dismissedDesign: control.dismissedDesign }
+              : {}),
+          }
+        : {}),
     };
     if (expected !== generation) throw new ContractError("stale");
     claim?.assertCurrent();
@@ -893,43 +1264,40 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     // Everything before this point had no owner effect.
     sending?.();
     const reply = await connection.client.workbenchCommand(command);
-    // Only a definite, explained rejection of the proposal can be corrected.
-    // In particular, leave research refusal effects intact for run tracking.
-    if (
-      input.action === "propose" &&
-      generation === expected &&
-      reply.kind === "error" &&
-      reply.error.effect === "none" &&
-      reply.error.code === "invalid" &&
-      reply.error.detail
-    ) {
-      claim?.assertCurrent();
-      return guardCalls.reject("cadence_plan", input.plan, reply.error.detail);
-    }
     const r = value(reply);
     if (generation !== expected) throw new ContractError("stale");
     claim?.assertCurrent();
     if (r.kind !== "workflow") throw new ContractError("invalid");
     const response = r.response;
     if (
-      ((input.action === "execute" || input.action === "research") &&
+      ((input.action === "deliver" || input.action === "research") &&
         (response.type !== "run" || response.run.id !== commandId)) ||
       (input.action === "cancel" &&
-        (response.type !== "run" || response.run.id !== input.runId)) ||
-      // The owner may redact credential-like text; its proposal is the exact
-      // plan that would run and is what the user sees and approves.
-      (input.action === "propose" &&
-        (response.type !== "proposal" || response.proposal.id !== commandId)) ||
-      (input.action === "prepare" &&
-        (response.type !== "grant" ||
-          response.proposal.id !== input.proposalId ||
-          response.proposal.digest !== input.digest))
+        (response.type !== "run" || response.run.id !== input.runId))
     )
       throw new ContractError("unavailable");
+    if (
+      (input.action === "deliver" || input.action === "research") &&
+      ownerControlSupported
+    ) {
+      const remote = await readOwnerConversation(ctx).catch(() => undefined);
+      if (
+        generation === expected &&
+        remote &&
+        remote.revision > ownerRevision
+      ) {
+        // linkAdmittedRun writes exactly once. A larger jump also includes
+        // another client's control change, not a revision this Send can use.
+        if (
+          remote.revision === revision + 1 &&
+          remote.runs.at(-1) === commandId
+        )
+          acknowledgeWrite(revision, remote.revision);
+        else applyOwnerState(ctx, remote);
+      }
+    }
     return response;
   };
-  /** A run, or proof that the owner never accepted it: a reachable owner that
-   * has no record of the ID and does not list it as active. */
   const observe = async (
     ctx: ExtensionContext,
     id: string,
@@ -961,7 +1329,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     persist();
     return `Attempted run ${id} is not known to the owner and is not active, so it was never accepted. Cadence forgot it; nothing was replayed.\n`;
   };
-  /** Returns a notice when an attempted run was proven absent and forgotten. */
   const requireSettledRun = async (ctx: ExtensionContext, claim: Mutation) => {
     claim.assertCurrent();
     const id = state.runId;
@@ -976,16 +1343,16 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
     if (previous.status === "unknown" && acknowledgedUnknown !== previous.id)
       throw new Error(
-        `Workflow ${previous.id} has an unknown outcome (for example, its owner stopped while it ran); it is neither completed nor failed. Call cadence_status to observe it explicitly; after that research or a new plan may continue.`,
+        `Workflow ${previous.id} has an unknown outcome (for example, its owner stopped while it ran); it is neither completed nor failed. Call cadence_status to observe it explicitly; after that research or a new delivery may continue.`,
       );
     return "";
   };
-  const deliver = (ctx: ExtensionContext, run: WorkflowRun) => {
+  const deliverNotice = (ctx: ExtensionContext, run: WorkflowRun) => {
+    announcedSettledRun = run.id;
     ctx.ui.notify(
       `Cadence workflow ${run.status}: ${run.goal.slice(0, 160)}`,
       run.status === "completed" ? "info" : "warning",
     );
-    // A message appended mid-turn would split a tool call from its result.
     if (ctx.isIdle())
       pi.sendMessage(
         {
@@ -1035,7 +1402,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           );
           if (!["running", "queued"].includes(run.status)) {
             stopPolling();
-            deliver(ctx, run);
+            deliverNotice(ctx, run);
           }
         })
         .catch(() => {
@@ -1049,20 +1416,20 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     poll.unref?.();
   };
   let consentEpoch = 0;
-  /** A model-opened selection counts only with a typed, non-paste Enter
-   * after the dialog settled; anything else reads as no selection. */
+  /** High-impact confirmation dialogs (Cancel, Model switch) require a typed,
+   * non-paste Enter after the dialog settled. */
   const pick = async (
     ctx: ExtensionContext,
     title: string,
     options: string[],
   ) => {
     const expected = consentEpoch;
-    raw.openDialog();
+    dialogGuard.open();
     let choice: string | undefined;
     try {
       choice = await ctx.ui.select(title, options);
     } finally {
-      if (expected === consentEpoch && !raw.closeDialog()) choice = undefined;
+      if (expected === consentEpoch && !dialogGuard.close()) choice = undefined;
     }
     if (expected !== consentEpoch) throw new ContractError("stale");
     return choice;
@@ -1076,13 +1443,14 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   ) => (await pick(ctx, `${title}\n${message}`, [safe, act])) === act;
   const revokeConsent = () => {
     ++consentEpoch;
-    raw.clear();
-    raw.closeDialog();
-    permission = undefined;
+    dialogGuard.close();
     allowStart = false;
+    entryRevision = undefined;
   };
   const leave = async () => {
     ++generation;
+    ownerControlSupported = false;
+    pendingDismissDiscuss = undefined;
     forgetSend();
     revokeConsent();
     pending = [];
@@ -1100,163 +1468,111 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     }
     release();
     hide();
-    state = { ...state, enabled: false, proposal: null };
+    state = { ...state, enabled: false };
     if (state.design) state.design = clearDesignInvestigations(state.design);
     persist();
     status();
-    void leave().catch(() => {});
+    const expected = ++generation;
+    pendingDismissDiscuss = undefined;
+    forgetSend();
+    revokeConsent();
+    pending = [];
+    stopPolling();
+    void disableOwnerMode(ctx, expected)
+      .catch(() => {})
+      .finally(() => {
+        if (generation === expected) {
+          ownerControlSupported = false;
+          reattach = true;
+          void connection.detach().catch(() => {});
+        }
+      });
     ctx.ui.notify(
       "Cadence mode disabled. Accepted work, if any, continues; exit is not Cancel.",
       "info",
     );
   };
-  // The Send that showed this draft identifies its original reply. Later chat
-  // can advance the departure position without moving that reply.
-  let designReply: string | undefined;
-  const designPosition = (
-    ctx: ExtensionContext,
-    design: DesignDraft,
-    leaf: string,
-  ) => {
-    const manager = ctx.sessionManager;
-    const key = hash(
-      JSON.stringify([sessionSource?.key, manager.getSessionId(), design.id]),
-    );
-    // Display names and labels annotate a position. Follow their actual
-    // parents, never a label's target (which may be on another branch).
-    let entry = manager.getEntry(leaf);
-    while (
-      (entry?.type === "session_info" || entry?.type === "label") &&
-      entry.parentId
-    )
-      entry = manager.getEntry(entry.parentId);
-    if (!entry) return;
-    return {
-      key,
-      at: hash(
-        JSON.stringify([
-          key,
-          ctx.cwd,
-          entry.id,
-          design.revision,
-          design.investigations,
-        ]),
-      ),
-    };
-  };
-  const rememberDesignReply = (ctx: ExtensionContext, replyEntry?: string) => {
-    const published = send?.published;
-    if (
-      !published ||
-      state.design !== published ||
-      (!replyEntry && designReply) ||
-      !onSessionFile(ctx)
-    )
-      return;
-    const leaf = replyEntry ?? ctx.sessionManager.getLeafId();
-    if (leaf) designReply = designPosition(ctx, published, leaf)?.at;
-  };
-  // Pi reopens the last entry appended to a session file, not the last entry
-  // this terminal saw. Never append on departure. The bookmark holds only
-  // position hashes; taking it at either position takes the whole handoff.
-  const designCheckpoint = (
-    ctx: ExtensionContext,
-    operation: "save" | "take",
-    reason?: string,
-    outgoingLeaf?: string,
-  ) => {
-    const design = state.design;
-    if (!engaged(ctx) || !design) return false;
-    const manager: CheckpointManager = ctx.sessionManager;
-    const file = manager.getSessionFile();
-    const memoryOnly = !file || !!sessionSource?.release;
-    if (memoryOnly && reason !== "tree" && reason !== "reload") return false;
-    const leaf = outgoingLeaf ?? manager.getLeafId();
-    if (!design.investigations || !leaf || (file && !sessionSource))
-      return false;
-    if (file && operation === "take" && !onSessionFile(ctx)) return false;
-    try {
-      const position = designPosition(ctx, design, leaf);
-      if (!position) return false;
-      const { key, at } = position;
-      const positions = designReply ? `${at}\n${designReply}` : at;
-      const matches = (saved?: string) => {
-        const [departure, reply] = saved?.split("\n") ?? [];
-        if (at !== departure && at !== reply) return false;
-        designReply = reply;
-        return true;
-      };
-      if (memoryOnly) {
-        manager[MEMORY_CHECKPOINTS] ??= new Map();
-        const memory = manager[MEMORY_CHECKPOINTS];
-        if (operation === "save") memory.set(key, positions);
-        else if (matches(memory.get(key))) return memory.delete(key);
-        return false;
-      }
-      const files = new PrivateFiles(
-        canonicalAmbientRoot(getAgentDir()),
-        false,
-      );
-      const bookmark = join(
-        files.namespace,
-        "cadence",
-        "design-checkpoints",
-        key,
-      );
-      const saved = files.read(bookmark);
-      if (operation === "save") {
-        if (!saved) files.create(bookmark, positions);
-        else if (saved.bytes.toString() !== positions)
-          files.replace(bookmark, saved, positions);
-      } else if (saved && matches(saved.bytes.toString())) {
-        files.remove(bookmark, saved);
-        return true;
-      }
-    } catch {
-      // An unavailable local position cannot authorize inheritance or stop Pi.
-    }
-    return false;
-  };
-  const rebind = (
-    ctx: ExtensionContext,
-    reason?: SessionStartEvent["reason"] | "tree",
-  ) => {
+  const rebind = (ctx: ExtensionContext) => {
     context = ctx;
     const manager = ctx.sessionManager;
-    designReply = undefined;
+    ownerRevision = 0;
+    ownerControlSupported = false;
+    pendingDismissDiscuss = undefined;
     state = restoreCadenceMode(manager.getBranch(), ctx.cwd);
-    if (state.design?.investigations) {
-      if (
-        !(
-          reason === "startup" ||
-          reason === "resume" ||
-          reason === "reload" ||
-          reason === "tree"
-        ) ||
-        !designCheckpoint(ctx, "take", reason)
-      )
-        state.design = clearDesignInvestigations(state.design);
+    state.design = branchDesign(ctx, state.design);
+    const localControl = guard(ctx) ? readLocalOwnerControl(ctx) : undefined;
+    if (localControl && "problem" in localControl) {
+      state = {
+        ...state,
+        enabled: true,
+        cwd: ctx.cwd,
+        previousTools: state.previousTools.length
+          ? state.previousTools
+          : pi.getActiveTools().filter((n) => !ALL_CADENCE_TOOLS.includes(n)),
+      };
+      if (ctx.hasUI)
+        ctx.ui.notify(
+          "Cadence control state for this conversation could not be read; keeping Cadence readonly mode active.",
+          "warning",
+        );
+    } else if (localControl && "state" in localControl) {
+      ownerRevision = localControl.state.revision;
+      const remote = localControl.state;
+      state = {
+        ...state,
+        enabled: remote.enabled,
+        cwd: remote.enabled ? ctx.cwd : state.cwd,
+        design: branchDesign(ctx, remote.design),
+        runId: remote.runs.at(-1) ?? state.runId,
+        previousTools:
+          remote.enabled && !state.previousTools.length
+            ? pi.getActiveTools().filter((n) => !ALL_CADENCE_TOOLS.includes(n))
+            : state.previousTools,
+      };
     }
     acknowledgedUnknown = undefined;
-    if (engaged(ctx)) engage();
+    if (engaged(ctx)) engage(ctx);
     else {
-      // Only a session that showed Cadence tools changes the active set.
       release();
       hide();
     }
+  };
+  const syncRunningOwner = (ctx: ExtensionContext) => {
+    if (!guard(ctx)) return;
+    if (!ownerRunning(ctx)) return;
+    const expected = generation;
+    void connection
+      .attach(ctx.cwd)
+      .then(async () => {
+        if (generation !== expected) return;
+        await syncFromOwner(ctx);
+        if (generation !== expected || !state.enabled || !state.runId) return;
+        const seen = await observe(ctx, state.runId);
+        if (generation !== expected || "absent" in seen) return;
+        const run = seen.run;
+        if (["queued", "running"].includes(run.status)) {
+          status(run.stage ? `${run.stage} · ${run.phase}` : run.phase);
+          watch(ctx, run.id);
+        } else if (announcedSettledRun !== run.id && ctx.hasUI) {
+          announcedSettledRun = run.id;
+          ctx.ui.notify(
+            `Cadence workflow ${run.status}: ${run.goal.slice(0, 160)}`,
+            run.status === "completed" ? "info" : "warning",
+          );
+        }
+      })
+      .catch(() => {});
   };
   pi.on("session_start", (event, ctx) => {
     void leave().catch(() => {});
     unsubscribe?.();
     unsubscribe = undefined;
-    const manager: CheckpointManager = ctx.sessionManager;
-    if (event.reason !== "reload" || !guard(ctx)) {
-      releaseFile(manager);
-      delete manager[MEMORY_CHECKPOINTS];
-    }
+    const manager: TrackedManager = ctx.sessionManager;
+    if (event.reason !== "reload" || !guard(ctx)) releaseFile(manager);
     sessionSource = undefined;
     if (guard(ctx)) bindFile(manager);
-    rebind(ctx, event.reason);
+    rebind(ctx);
+    syncRunningOwner(ctx);
     if (state.enabled && !engaged(ctx) && ctx.hasUI)
       ctx.ui.notify(
         `Cadence mode is saved for this conversation but inactive here: it needs a trusted interactive Pi terminal. Ordinary tools remain available; to leave the mode, ${EXIT_HINT}.`,
@@ -1264,146 +1580,154 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
     status(state.runId ? "retained work; ask for status" : "ready");
     if (ctx.mode === "tui")
-      unsubscribe = commandTerminalInput(
-        ctx,
-        "cadence",
-        (data) =>
-          raw.input(
-            data,
-            ctx.ui.getEditorText(),
-            guard(ctx) && ctx.isIdle() && !ctx.hasPendingMessages(),
-          ),
-        (before, after) => raw.completeCommand(before, after),
-      );
+      unsubscribe = ctx.ui.onTerminalInput((data) => {
+        dialogGuard.input(data);
+        return undefined;
+      });
   });
   pi.on("session_shutdown", async (event, ctx) => {
     try {
-      designCheckpoint(ctx, "save", event.reason);
-    } finally {
       if (event.reason !== "reload") releaseFile(ctx.sessionManager);
       unsubscribe?.();
       unsubscribe = undefined;
       release();
       await departure(leave());
+    } catch {
+      /* Shutdown best effort only. */
     }
   });
-  // Opening a picker may invalidate terminal consent, but doesn't change the
-  // running agent, its connection, or the message it is answering.
   pi.on("session_before_switch", revokeConsent);
   pi.on("session_before_fork", revokeConsent);
   pi.on("session_before_tree", revokeConsent);
-  pi.on("session_tree", (event, ctx) => {
-    // Pi has already moved its leaf, but the outgoing state still owns its
-    // draft. Park that exact position before restoring the selected branch.
-    const navigated = event.newLeafId === ctx.sessionManager.getLeafId();
-    if (navigated && event.oldLeafId)
-      designCheckpoint(ctx, "save", "tree", event.oldLeafId);
+  pi.on("session_tree", (_event, ctx) => {
     void leave().catch(() => {});
-    rebind(ctx, navigated ? "tree" : undefined);
+    rebind(ctx);
+    syncRunningOwner(ctx);
     status();
   });
-  // Pi supplies the persisted entries before any after-turn annotations. If
-  // the Send ends without a turn boundary, use its last observed position.
   const resetGuard = (ctx: ExtensionContext) => {
-    if (guardCalls.stopped && engaged(ctx)) engage();
+    if (guardCalls.stopped && engaged(ctx)) engage(ctx);
     guardCalls = new CoordinatorGuard();
   };
   pi.on("turn_end", (event, ctx) => {
-    // Native extensions cannot wrap the owning agent. After the completed batch
-    // withhold the tools for the final response, including pre-hook SDK errors.
     if (
       engaged(ctx) &&
       !guardCalls.stopped &&
       event?.toolResults &&
       guardCalls.finish(event.toolResults)
     ) {
-      hide();
+      activeReadonly = [];
+      pi.setActiveTools([]);
       ctx.ui.notify(loopNotice(guardCalls.lastError), "warning");
     }
-    if (send?.published)
-      rememberDesignReply(
-        ctx,
-        event.toolResultEntryIds.at(-1) ?? event.messageEntryId,
-      );
   });
   pi.on("agent_settled", (_event, ctx) => {
     resetGuard(ctx);
-    rememberDesignReply(ctx);
     forgetSend();
     flush(ctx);
   });
-  const submitDesign = (ctx: ExtensionContext, draft: DesignDraft) => {
-    const design = reviseDesign(draft, draft.answers, true);
-    // Submitting choices is allowed on a copy. It cannot mint a confirmation
-    // for the original's research, even if that file returns before delivery.
-    const confirmed = onSessionFile(ctx) ? design : undefined;
+  const submitRecommendations = async (
+    ctx: ExtensionContext,
+    design: DesignDraft,
+    revision: number,
+  ) => {
+    await connect(ctx, false);
+    if (
+      revision !== ownerRevision ||
+      state.design?.id !== design.id ||
+      state.design.revision + 1 !== design.revision
+    )
+      throw new ContractError("stale");
+    await syncDesign(ctx, design);
     state.design = design;
-    state.proposal = null;
-    permission = undefined;
     persist();
-    return { design, confirmed };
+    return true;
   };
   pi.on("input", (event, ctx) => {
     if (!state.enabled) return;
     context = ctx;
-    // Exit is never consent and never cancels work: honored from the user's
-    // terminal or RPC client even while Pi is busy, never from an extension.
     if (event.source !== "extension" && exiting(event.text)) {
       exit(ctx);
       return { action: "handled" as const };
     }
     if (!engaged(ctx)) return;
-    permission = undefined;
-    // A queue notification is neither the initial prompt nor a submission.
-    // It can even arrive while Pi is preparing that prompt.
-    if (event.streamingBehavior) {
-      raw.clear();
-      return;
+    if (!ctx.hasPendingMessages()) clearQueues();
+    const dispatch = cadenceDispatch.getStore();
+    const isInteractive = event.source === "interactive";
+    const isCadenceDispatch =
+      event.source === "extension" && !!dispatch && !dispatch.used;
+    if (!isInteractive && !isCadenceDispatch) {
+      if (event.streamingBehavior) {
+        const queue =
+          event.streamingBehavior === "steer" ? queuedSteers : queuedFollowUps;
+        queue.push({
+          authorized: false,
+          behavior: event.streamingBehavior,
+          text: event.text,
+        });
+      } else {
+        pendingInput = undefined;
+      }
+      return undefined;
     }
-    submittedInput = undefined;
-    const human = event.source === "interactive" && raw.consume(event.text);
-    const dispatch = designDispatch.getStore();
-    if (human) allowStart = true;
-    if (human && state.design && recommendsDesign(event.text)) {
-      const { confirmed } = submitDesign(ctx, state.design);
-      if (confirmed) submittedInput = { design: confirmed, text: event.text };
-    } else if (
-      event.source === "extension" &&
-      state.design?.submitted &&
-      dispatch?.design === state.design &&
-      event.text === designSummary(state.design)
-    ) {
-      delete dispatch.design;
-      if (onSessionFile(ctx))
-        submittedInput = { design: state.design, text: event.text, dispatch };
-    }
+    allowStart = true;
+    const sendId = isCadenceDispatch ? dispatch.sendId : randomUUID();
+    if (isCadenceDispatch) dispatch.used = true;
+    let submitted: DesignDraft | undefined;
+    let submit: PendingUserInput["submit"];
+    let discussOnly = false;
     if (
-      human &&
-      approved(event.text) &&
-      state.proposal &&
-      !isArchivedPlan(state.proposal.plan)
-    )
-      permission = {
-        id: state.proposal.id,
-        digest: state.proposal.digest,
-        at: Date.now(),
-      };
+      isInteractive &&
+      state.design &&
+      !state.design.submitted &&
+      recommendsDesign(event.text)
+    ) {
+      const revision = ownerRevision;
+      const revised = reviseDesign(state.design, state.design.answers, true);
+      const design = { ...revised, next: revised.next ?? "deliver" };
+      submitted = onSessionFile(ctx) ? design : undefined;
+      discussOnly = design.next === "discuss";
+      // Submit only when Pi delivers this input, not while it can be withdrawn.
+      submit = () =>
+        submitRecommendations(ctx, design, revision).catch(() => false);
+    } else if (
+      isCadenceDispatch &&
+      dispatch.kind === "design" &&
+      dispatch.design
+    ) {
+      submitted = onSessionFile(ctx) ? dispatch.design : undefined;
+      discussOnly = dispatch.design.next === "discuss";
+    }
+    const entry: PendingUserInput = {
+      sendId,
+      text: event.text,
+      ...(submitted ? { design: submitted } : {}),
+      ...(submit ? { submit } : {}),
+      ...(discussOnly ? { discussOnly: true } : {}),
+      ...(isCadenceDispatch ? { dispatch } : {}),
+    };
+    if (event.streamingBehavior) {
+      const queue =
+        event.streamingBehavior === "steer" ? queuedSteers : queuedFollowUps;
+      queue.push({
+        authorized: true,
+        behavior: event.streamingBehavior,
+        ...entry,
+      });
+    } else {
+      pendingInput = entry;
+    }
     return undefined;
   });
-  // The shared policy and static route table live in the per-turn system prompt
-  // for prefix-cache reuse; one bounded working-memory message per turn is kept
-  // and older copies are filtered from the context.
   pi.on("before_agent_start", (event, ctx) => {
     if (!engaged(ctx)) return;
-    const input = submittedInput;
-    submittedInput = undefined;
-    firstConfirmation =
+    const input = pendingInput;
+    pendingInput = undefined;
+    activePrompt =
       event.messageType === "user" &&
       input &&
       input.text === event.prompt &&
-      (!input.dispatch || input.dispatch === designDispatch.getStore()) &&
-      input.design === state.design &&
-      onSessionFile(ctx)
+      (!input.dispatch || input.dispatch === cadenceDispatch.getStore())
         ? input
         : undefined;
     return {
@@ -1416,21 +1740,17 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             lastObserved && lastObserved.id === state.runId
               ? [lastObserved]
               : [],
-          proposal: state.proposal,
-          design: state.design,
+          proposal: null,
+          design: activePrompt?.design ?? state.design,
           surface: "native",
         }),
         display: false,
       },
     };
   });
-  // Idle custom-message runs have no user message_start. Prompt preparation
-  // (including that for an ordinary send) never displaces a delivered message.
   pi.on("agent_start", (_event, ctx) => {
     if (engaged(ctx)) send ??= beginSend(ctx);
   });
-  // Steers/follow-ups arrive inside the running agent loop, without a new
-  // before_agent_start. Claim their scope only when Pi delivers the message.
   pi.on("message_start", (event, ctx) => {
     if (typeof send?.delivery === "function") boundSend(ctx);
     if (event.message.role === "custom" || event.message.role === "user")
@@ -1444,21 +1764,54 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             .filter((b) => b.type === "text")
             .map((b) => b.text)
             .join("");
-    rememberDesignReply(ctx);
     resetGuard(ctx);
     send = beginSend(ctx);
-    const expected = firstConfirmation?.text;
-    if (
-      firstConfirmation &&
-      expected === deliveredText() &&
-      send.delivery !== "unbound"
-    ) {
-      send.confirmed = firstConfirmation.design;
-      // An extension can replace the prompt before Pi persists it. Only the
-      // actual submission can spend the card; a shallow copy changes nothing.
-      send.matchesSubmission = () => expected === deliveredText();
+    const text = deliveredText();
+    let matched = activePrompt;
+    activePrompt = undefined;
+    if (!matched) {
+      const take = (queue: QueuedEntry[]) => {
+        const idx = queue.findIndex((item) => item.text === text);
+        if (idx < 0) return undefined;
+        // Drop any withdrawn/skipped entries ahead of the delivered FIFO entry.
+        const [item] = queue.splice(0, idx + 1).slice(-1);
+        return item;
+      };
+      const queued = take(queuedSteers) ?? take(queuedFollowUps);
+      if (queued?.authorized) matched = queued;
     }
-    firstConfirmation = undefined;
+    if (matched && matched.text === text) {
+      send.sendId = matched.sendId;
+      send.designSync = matched.submit?.();
+      send.discussOnly = matched.discussOnly;
+      if (matched.design && send.delivery !== "unbound") {
+        send.confirmed = matched.design;
+        send.matchesSubmission = () => matched.text === deliveredText();
+      }
+    }
+    if (
+      !send.discussOnly &&
+      state.design?.submitted &&
+      state.design.next === "discuss"
+    ) {
+      const staleDiscuss = state.design;
+      state.design = undefined;
+      pendingDismissDiscuss = {
+        id: staleDiscuss.id,
+        revision: staleDiscuss.revision,
+      };
+      persist();
+      if (connection.client && ownerControlSupported) {
+        const clearRev = ownerRevision;
+        const expected = generation;
+        send.designSync = clearDiscussDesign(
+          ctx,
+          staleDiscuss,
+          clearRev,
+          expected,
+        ).catch(() => true);
+      }
+    }
   });
   pi.on("context", (event, ctx) => {
     if (typeof send?.delivery === "function") boundSend(ctx);
@@ -1496,58 +1849,15 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           terminate: true,
           reason: loopNotice(guardCalls.lastError),
         }
-      : engaged(ctx) && !TOOLS.includes(event.toolName)
+      : engaged(ctx) &&
+          !TOOLS.includes(event.toolName) &&
+          !activeReadonly.includes(event.toolName)
         ? {
             block: true,
-            reason: `Cadence uses coordinated readonly investigation and approved service execution. Use cadence_research/plan/status; to use ordinary host tools the user must leave Cadence (${EXIT_HINT}).`,
+            reason: `Cadence uses readonly project tools and coordinated service execution. Use read/grep/find/ls or cadence_* tools; to edit files directly or run shell commands, leave Cadence (${EXIT_HINT}).`,
           }
         : undefined,
   );
-  const publishPlan = async (
-    ctx: ExtensionContext,
-    claim: Mutation,
-    plan: ProposalInput,
-    design: DesignDraft | undefined,
-    confirmed: DesignDraft | undefined,
-    requiresFile: boolean,
-    signal?: AbortSignal,
-  ) => {
-    const check = () => {
-      claim.assertCurrent();
-      if (
-        signal?.aborted ||
-        state.design !== design ||
-        (requiresFile && !onSessionFile(ctx))
-      )
-        throw new ContractError("stale");
-    };
-    await connect(ctx);
-    check();
-    permission = undefined;
-    const notice = await requireSettledRun(ctx, claim);
-    const response = await request(
-      ctx,
-      {
-        action: "propose",
-        plan,
-        model: value(await client().models(undefined, conversation(ctx)))
-          .version,
-      },
-      undefined,
-      check,
-      claim,
-    );
-    check();
-    if (response.type !== "proposal") throw new ContractError("invalid");
-    state.proposal = response.proposal;
-    if (confirmed && state.design === confirmed) {
-      state.design = clearDesignInvestigations(confirmed);
-      if (send) send.confirmed = undefined;
-    }
-    persist();
-    status("awaiting plan approval");
-    return { notice, response };
-  };
   const coordinatorInput = <T>(
     name: string,
     input: unknown,
@@ -1581,7 +1891,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           }`,
       );
       const submit =
-        "Prepare result and execution scope (use recommendations for unanswered questions)";
+        d.next === "discuss"
+          ? "Submit choices and continue discussion (use recommendations for unanswered)"
+          : "Submit choices and start implementation (use recommendations for unanswered)";
       const selected = await ctx.ui.select("Design choices", [
         ...labels,
         submit,
@@ -1590,17 +1902,23 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       valid();
       if (!selected) return;
       if (selected === "Use all recommendations") {
-        state.design = reviseDesign(
-          d,
-          selectDesign(d.questions, [], true),
-          false,
-        );
-        state.proposal = null;
-        permission = undefined;
+        const answers = selectDesign(d.questions, [], true);
+        const revised = reviseDesign(d, answers, false);
+        await syncDesign(ctx, revised);
+        valid();
+        state.design = revised;
         persist();
         continue;
       }
-      if (selected === submit) return submitDesign(ctx, d);
+      if (selected === submit) {
+        const revised = reviseDesign(d, d.answers, true);
+        const design = { ...revised, next: revised.next ?? "deliver" };
+        await syncDesign(ctx, design);
+        valid();
+        state.design = design;
+        persist();
+        return { design, confirmed: onSessionFile(ctx) ? design : undefined };
+      }
       const q = rows[labels.indexOf(selected)];
       if (!q) throw new ContractError("invalid");
       const options = q.options.map(
@@ -1624,40 +1942,69 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           : { question: q.id, option: q.options[options.indexOf(picked)].id };
       valid();
       if ("other" in a && !a.other) continue;
-      state.design = decodeDesign(
-        reviseDesign(
-          d,
-          [...d.answers.filter((old) => old.question !== q.id), a],
-          false,
-        ),
-      );
-      state.proposal = null;
-      permission = undefined;
+      const nextAnswers = [
+        ...d.answers.filter((old) => old.question !== q.id),
+        a,
+      ];
+      const revised = decodeDesign(reviseDesign(d, nextAnswers, false));
+      await syncDesign(ctx, revised);
+      valid();
+      state.design = revised;
       persist();
     }
   };
   pi.registerCommand("cadence", {
     description:
-      "Enable Cadence for this conversation: /cadence [goal]. It stays on until you type 退出 Cadence / exit cadence or run /cadence exit.",
+      "Enable Cadence for this conversation: /cadence [goal | design | status | exit]. Stays on until you leave.",
     handler: async (args, ctx) => {
-      if (EXIT_ARGS.has(args.trim().toLowerCase())) {
+      const trimmed = args.trim();
+      if (EXIT_ARGS.has(trimmed.toLowerCase())) {
         exit(ctx);
         return;
       }
-      if (!guard(ctx) || !ctx.isIdle() || ctx.hasPendingMessages()) {
-        raw.clear();
+      if (!guard(ctx)) {
         if (ctx.hasUI)
           ctx.ui.notify(
-            guard(ctx)
-              ? "Cadence: wait until Pi is idle, then enter /cadence again."
-              : "Cadence mode needs a trusted interactive Pi terminal.",
+            "Cadence mode needs a trusted interactive Pi terminal.",
             "info",
           );
         return;
       }
-      if (!raw.consumeCommand(args)) return;
+      if (trimmed.toLowerCase() === "status") {
+        if (!state.runId) {
+          ctx.ui.notify(
+            state.enabled
+              ? "Cadence mode is ON; no workflow run recorded yet."
+              : "Cadence mode is OFF; no workflow run recorded.",
+            "info",
+          );
+          return;
+        }
+        try {
+          const seen = await observe(ctx, state.runId);
+          ctx.ui.notify(
+            "absent" in seen
+              ? `Run ${state.runId} is not known to the owner.`
+              : summarize(seen.run),
+            "info",
+          );
+        } catch {
+          ctx.ui.notify(
+            `Could not observe workflow ${state.runId}; check cadence doctor or try again.`,
+            "warning",
+          );
+        }
+        return;
+      }
+      if (!ctx.isIdle() || ctx.hasPendingMessages()) {
+        if (ctx.hasUI)
+          ctx.ui.notify(
+            "Cadence: wait until Pi is idle, then enter /cadence again.",
+            "info",
+          );
+        return;
+      }
       context = ctx;
-      permission = undefined;
       allowStart = true;
       if (state.enabled) reattach = true;
       else {
@@ -1667,21 +2014,46 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           cwd: ctx.cwd,
           runId: state.runId,
           design: state.design,
-          previousTools: pi.getActiveTools().filter((n) => !TOOLS.includes(n)),
+          previousTools: pi
+            .getActiveTools()
+            .filter((n) => !ALL_CADENCE_TOOLS.includes(n)),
         };
         persist();
       }
-      engage();
+      engage(ctx);
       status();
-      if (args.trim() === "design" && state.design) {
+      const expected = generation;
+      if (connection.client && ownerControlSupported) {
+        await syncFromOwner(ctx, ownerRevision);
+      } else {
+        entryRevision = ownerRevision;
+        if (ownerRunning(ctx)) await ensureAttached(ctx);
+      }
+      if (generation !== expected || !state.enabled) return;
+      if (trimmed === "design") {
+        if (!state.design) {
+          ctx.ui.notify(
+            "No active design choices in this conversation.",
+            "info",
+          );
+          return;
+        }
         await changingSend(ctx, async (claim) => {
+          await connect(ctx, false);
+          claim.assertCurrent();
           const submission = await editDesign(ctx, claim.assertCurrent);
           if (!submission) return;
           claim.assertCurrent();
-          designDispatch.run({ design: submission.confirmed }, () =>
-            pi.sendUserMessage(designSummary(submission.design), {
-              expandPromptTemplates: false,
-            }),
+          cadenceDispatch.run(
+            {
+              sendId: randomUUID(),
+              kind: "design",
+              design: submission.design,
+            },
+            () =>
+              pi.sendUserMessage(designSummary(submission.design), {
+                expandPromptTemplates: false,
+              }),
           );
         });
         return;
@@ -1689,19 +2061,20 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       pi.sendMessage(
         {
           customType: "cadence-mode",
-          content: `Cadence mode is ON for this conversation until you explicitly leave it (${EXIT_HINT}). I will investigate and clarify first; implementation requires approval of the final plan. No task-manager menu or repeated /cadence is needed.`,
+          content: `Cadence mode is ON for this conversation until you explicitly leave it (${EXIT_HINT}).`,
           display: true,
         },
         { triggerTurn: false },
       );
-      if (args.trim())
-        pi.sendUserMessage(args.trim(), { expandPromptTemplates: false });
-      // This turn starts without a prompt, so it carries the policy itself.
+      if (trimmed)
+        cadenceDispatch.run({ sendId: randomUUID(), kind: "goal" }, () =>
+          pi.sendUserMessage(trimmed, { expandPromptTemplates: false }),
+        );
       else
         pi.sendMessage(
           {
             customType: READY,
-            content: `${INSTRUCTIONS}\n${NATIVE}\nCadence mode is enabled. Continue the current goal if clear; otherwise ask what the user wants to accomplish. Do not create or execute a plan merely because mode was enabled.`,
+            content: `${INSTRUCTIONS}\n${NATIVE}\nCadence mode is enabled. Continue the current goal if clear; otherwise ask what the user wants to accomplish. Do not start implementation merely because mode was enabled.`,
             display: false,
           },
           { triggerTurn: true },
@@ -1713,7 +2086,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     constrainedSampling: PREFER_STRICT,
     label: "Read project knowledge",
     description:
-      "Read current checkout preparation facts, a project heading, a literal in a named source file, or a retained investigation without a research worker.",
+      "Read current checkout dependency/Git placement facts ({checkout}), recheck a retained investigation ({investigation}), or read a project doc/literal. Prefer read/grep/find/ls directly for ordinary source inspection.",
     parameters: KNOWLEDGE_PARAMETERS,
     prepareArguments: (raw) =>
       guardCalls.prepare("cadence_knowledge", raw, knowledgeToolInput),
@@ -1734,7 +2107,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     constrainedSampling: PREFER_STRICT,
     label: "Design choices",
     description:
-      "Show one editable batch of material product decisions, option costs, recommendations and acceptance. Wait for the user's batch submission.",
+      'Show one editable batch of material product decisions, option costs, recommendations and acceptance. Set next: "discuss" to continue discussing after choices, or omit / "deliver" to start implementation right after submission.',
     parameters: DESIGN_PARAMETERS,
     async execute(_id, input, signal, _update, ctx) {
       return changingSend(ctx, async (claim) => {
@@ -1744,26 +2117,34 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           if (signal?.aborted) throw new ContractError("stale");
         };
         check();
-        state.design = coordinatorInput("cadence_design", input, () =>
+        const draft = coordinatorInput("cadence_design", input, () =>
           newDesign(randomUUID(), input, state.design, Date.now(), [
             ...(boundSend(ctx)?.investigations ?? []),
           ]),
         );
-        designReply = undefined;
-        state.proposal = null;
-        permission = undefined;
+        await connect(ctx, false);
+        check();
+        const entry = ctx.sessionManager.getLeafId();
+        if (!entry) throw new ContractError("stale");
+        draft.anchor = { session: ctx.sessionManager.getSessionId(), entry };
+        if (send && send.revision !== ownerRevision)
+          throw new ContractError("stale");
+        await syncDesign(ctx, draft, true);
+        check();
+        state.design = draft;
         persist();
         const submitted = await editDesign(ctx, check);
         check();
-        if (send) {
-          send.published = state.design?.investigations
-            ? state.design
-            : undefined;
-          send.confirmed = submitted?.confirmed;
+        if (send && submitted && state.design) {
+          send.confirmed = submitted.confirmed;
+          send.discussOnly = state.design.next === "discuss";
         }
         return result(
           submitted && state.design
-            ? "User submitted the design. Publish the final plan.\n" +
+            ? state.design.next === "discuss"
+              ? 'User submitted the design for discussion (next: "discuss"). Continue discussing without calling cadence_deliver.\n' +
+                designSummary(state.design)
+              : "User submitted the design. Proceed straight to cadence_deliver.\n" +
                 designSummary(state.design)
             : "Draft saved. The user can resume with /cadence design. End this turn.",
         );
@@ -1775,10 +2156,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     constrainedSampling: PREFER_STRICT,
     label: "Investigate project",
     description:
-      "Delegate focused, independent readonly investigations, as many as the goal needs; the service asks all of them at once. Each answer is recorded under its investigation identity. Cite project evidence and consolidate questions in the main conversation. No code editing or task UI.",
+      "Delegate broad, multi-module, or parallel readonly investigations to subagents (up to 4 concurrently); returns each question's recorded answer and investigation identity. For quick targeted lookups in the project, use read/grep/find/ls directly. No code editing or task UI.",
     parameters: RESEARCH_PARAMETERS,
     async execute(_id, input, signal, update, ctx) {
-      // Refused by field name before anything is asked of the service.
       const asked = coordinatorInput("cadence_research", input, () =>
         researchInput(input),
       );
@@ -1803,8 +2183,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
             () => {
               if (signal?.aborted) throw new ContractError("stale");
               if (answers && !onSessionFile(ctx)) answers = undefined;
-              // Retain the attempted identity before transport: a lost reply is
-              // observed, never replaced with another research request.
               state.runId = commandId;
               persist();
               sent = true;
@@ -1871,232 +2249,133 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     },
   });
   pi.registerTool({
-    name: "cadence_plan",
-    label: "Propose implementation plan",
+    name: "cadence_deliver",
+    label: "Deliver implementation",
     description:
-      "Publish a readable delivery agreement: goal, high-level technical design, explicit decisions, assumptions, acceptance, checks, optional links/setup/build/documents/areas and delivery policy. Use parallel only for independent worktrees. After approval the Engineer completes the change and the service verifies it. Does not execute.",
+      "Validate and immediately start implementation, verification, and agreed delivery under the persistent owner. Call only for explicit implementation requests once requirements are aligned (never for discussion, review, or read-only requests).",
     parameters: PLAN_PARAMETERS,
     prepareArguments: (raw) =>
-      guardCalls.prepare("cadence_plan", raw, preparePlanArguments),
+      guardCalls.prepare("cadence_deliver", raw, preparePlanArguments),
     async execute(_id, input, signal, _update, ctx) {
-      // Refused by field name before anything is asked of the service.
-      if (state.design && !state.design.submitted)
+      active(ctx);
+      const origin = send;
+      if (!origin?.sendId)
         throw new Error(
-          "Design choices are open. Wait for the user to submit /cadence design.",
+          "Cadence delivery requires a direct user request in this session; nothing was started.",
         );
-      const origin = boundSend(ctx);
-      const confirmed =
-        origin?.confirmed === state.design ? origin?.confirmed : undefined;
-      const design = state.design;
-      const plan = coordinatorInput("cadence_plan", input, () =>
-        workflowProposalInput(input, {
-          projectChecks: (extra) =>
-            projectChecks(resolveWorkspace(ctx.cwd).root, extra),
-          answers: design?.submitted ? submittedChoices(design) : undefined,
-          design: confirmed?.investigations,
-          current: [...(origin?.investigations ?? [])],
-        }),
-      );
+      if (origin.discussOnly)
+        throw new Error(
+          'This design batch was submitted for discussion (next: "discuss"). Continue discussing without starting implementation.',
+        );
+      if (origin.deliveryClaimed)
+        throw new Error(
+          "A delivery was already started or attempted for this message. Use cadence_status to observe it.",
+        );
+      const commandId = deriveDeliveryRunId(origin.sendId);
       return changingSend(ctx, async (claim) => {
-        const { notice, response } = await publishPlan(
-          ctx,
-          claim,
-          plan,
-          design,
-          confirmed,
-          !!(confirmed?.investigations || origin?.investigations.size),
-          signal,
-        );
-        const shown = readableProposal(response.proposal);
-        const requested = "goal" in plan ? plan : response.proposal.plan;
-        const baseline = {
-          ...requested,
-          ...(response.proposal.plan.runnerInputs
-            ? { runnerInputs: response.proposal.plan.runnerInputs }
-            : {}),
-          ...(response.proposal.plan.testFiles
-            ? { testFiles: response.proposal.plan.testFiles }
-            : {}),
-          ...(response.proposal.plan.testFile
-            ? { testFile: response.proposal.plan.testFile }
-            : {}),
-          ...(requested.links === undefined &&
-          response.proposal.plan.links !== undefined
-            ? { links: response.proposal.plan.links }
-            : {}),
-          ...(requested.build === undefined &&
-          response.proposal.plan.build !== undefined
-            ? { build: response.proposal.plan.build }
-            : {}),
-        };
-        const redacted =
-          canonicalJson(response.proposal.plan) !== canonicalJson(baseline);
-        const linksLine = response.proposal.plan.links?.length
-          ? `Managed links: ${response.proposal.plan.links.map((l) => l.path).join(", ")}\n`
-          : "";
-        const continuationLine = response.proposal.continuation
-          ? `${readableContinuation(response.proposal.continuation)}\n`
-          : "";
-        // The plan is displayed by this tool's own result: a message sent now
-        // would land between this tool call and its result.
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `${notice}${shown}\nPlan identity: ${response.proposal.digest}\n${redacted ? "The owner redacted credential-like text; the plan above is exactly what would run.\n" : ""}The user sees this complete plan. They can type 按计划实施 to approve these exact bytes; vague agreement is not execution consent. Existing unrelated working-copy changes are not imported into isolated candidates.`,
-            },
-          ],
-          details: {
-            plan: shown,
-            summary: `# ${response.proposal.plan.goal}${readableOutcomes(response.proposal.plan)}\n\n${response.proposal.plan.decisions}\n\nAcceptance: ${response.proposal.plan.acceptance}\n\n${response.proposal.cwd} · ${response.proposal.display?.model ?? ""}\n${readableRoleModels(response.proposal.roleModels, response.proposal.display?.model ?? "not recorded")}\n${readableDelivery(response.proposal.delivery, response.proposal.continuation?.base)}\n${continuationLine}${response.proposal.plan.policy?.installs ? "Dependency installation: allowed.\n" : ""}${linksLine}${response.proposal.plan.runnerInputs?.length ? `Fixed runner inputs: ${JSON.stringify(response.proposal.plan.runnerInputs)}\n` : ""}${response.proposal.plan.baselineChecks.length ? `Before editing: ${response.proposal.plan.baselineChecks.map((c) => c.name).join(", ")}\n` : ""}${response.proposal.plan.testFiles || response.proposal.plan.testFile ? `Test argv: ${JSON.stringify(response.proposal.plan.testFiles ?? response.proposal.plan.testFile)}\n` : ""}Checks: ${response.proposal.plan.checks.map((c) => c.name).join(", ")}\nExpand the tool result for full plan details, setup and check commands.`,
-            digest: response.proposal.digest,
-            redacted,
-          },
-        };
-      });
-    },
-    renderResult(output, options) {
-      const d = output.details as
-        | {
-            plan?: unknown;
-            summary?: unknown;
-            digest?: unknown;
-            redacted?: unknown;
-          }
-        | undefined;
-      if (typeof d?.plan === "string" && typeof d.digest === "string")
-        return planComponent(
-          `${options.expanded || typeof d.summary !== "string" ? d.plan : d.summary}\nPlan identity: ${d.digest}\n${d.redacted === true ? "Credential-like text was redacted by the owner; this is exactly what would run.\n" : ""}Type 按计划实施 to approve these exact bytes, or keep discussing.`,
-        );
-      return new Text(
-        diagnosticText(
-          output.content
-            .map((c) => (c.type === "text" ? c.text : ""))
-            .join("\n"),
-          Number.MAX_SAFE_INTEGER,
-        ),
-        0,
-        0,
-      );
-    },
-  });
-  pi.registerTool({
-    name: "cadence_start",
-    label: "Deliver approved goal",
-    description:
-      "Start the current exact plan after fresh user approval. The service automatically implements, verifies fixed tests, recovers settled failures, adapts implementation, maintains project knowledge and delivers; client departure only detaches.",
-    parameters: Type.Object({}),
-    async execute(_id, _input, signal, _update, ctx) {
-      return changing(ctx, async (claim) => {
-        active(ctx);
-        const proposal = state.proposal;
-        if (proposal && isArchivedPlan(proposal.plan))
+        if (origin.revision !== ownerRevision) throw new ContractError("stale");
+        if (state.design && !state.design.submitted)
           throw new Error(
-            "This retained agreement is read-only. Publish a new agreement before starting.",
+            "Design choices are open. Wait for the user to submit /cadence design.",
           );
-        if (!proposal)
-          throw new Error("No current plan. Clarify and propose it first.");
-        if (
-          canonicalJson(proposal.model.conversation ?? null) !==
-          canonicalJson(conversation(ctx))
-        )
-          throw new ContractError("stale");
-        const expected = consentEpoch;
-        const checkConsent = () => {
-          claim.assertCurrent();
-          if (consentEpoch !== expected || signal?.aborted)
-            throw new ContractError("stale");
-        };
-        const fromInput =
-          permission?.id === proposal.id &&
-          permission.digest === proposal.digest &&
-          Date.now() >= permission.at &&
-          Date.now() - permission.at < 120000;
-        permission = undefined;
-        if (
-          !fromInput &&
-          !(await confirm(
-            ctx,
-            "Implement this plan automatically?",
-            `${readableProposal(proposal)}\nNo push or deployment. Keeping the discussion changes nothing.`,
-            "Keep discussing (do not start)",
-            "Start this exact plan",
-          ))
-        )
-          return result(
-            "Not started. Cadence remains enabled for further discussion.",
-          );
-        checkConsent();
-        if (state.proposal?.digest !== proposal.digest)
-          throw new ContractError("stale");
-        // The grant is fresh after consent, so reading the plan never expires it.
-        const prepared = await request(
-          ctx,
-          {
-            action: "prepare",
-            proposalId: proposal.id,
-            digest: proposal.digest,
-          },
-          undefined,
-          checkConsent,
-          claim,
+        const bound = boundSend(ctx);
+        const confirmed =
+          bound?.confirmed === state.design ? bound?.confirmed : undefined;
+        const design = state.design;
+        const deliverDesign =
+          design?.submitted && design.next === "deliver" ? design : undefined;
+        const plan = coordinatorInput("cadence_deliver", input, () =>
+          workflowProposalInput(input, {
+            projectChecks: (extra) =>
+              projectChecks(resolveWorkspace(ctx.cwd).root, extra),
+            answers: deliverDesign
+              ? submittedChoices(deliverDesign)
+              : undefined,
+            design: confirmed?.investigations,
+            current: [...(bound?.investigations ?? [])],
+          }),
         );
-        if (
-          prepared.type !== "grant" ||
-          canonicalJson(prepared.proposal) !== canonicalJson(proposal)
-        )
-          throw new ContractError("stale");
-        const commandId = randomUUID(),
-          before = { runId: state.runId, proposal, design: state.design };
-        let sent = false,
-          started: WorkflowResponse;
+        origin.deliveryClaimed = true;
+        const before = { runId: state.runId, design: state.design };
+        let sent = false;
         try {
-          started = await request(
+          await connect(ctx);
+          claim.assertCurrent();
+          const currentDesign = state.design;
+          if (
+            signal?.aborted ||
+            currentDesign?.id !== design?.id ||
+            currentDesign?.revision !== design?.revision ||
+            ((confirmed?.investigations || bound?.investigations.size) &&
+              !onSessionFile(ctx))
+          )
+            throw new ContractError("stale");
+          const notice = await requireSettledRun(ctx, claim);
+          const model = value(
+            await client().models(undefined, conversation(ctx)),
+          ).version;
+          const started = await request(
             ctx,
-            {
-              action: "execute",
-              proposalId: proposal.id,
-              digest: proposal.digest,
-              grant: prepared.grant,
-            },
+            { action: "deliver", plan, model },
             commandId,
             () => {
-              checkConsent();
-              // Retain the exact attempted identity before transport; a lost
-              // reply is observed, never replaced with another Start or a
-              // revived approval.
+              if (signal?.aborted) throw new ContractError("stale");
               state.runId = commandId;
-              state.proposal = null;
-              state.design = undefined;
               persist();
               sent = true;
             },
             claim,
+            deliverDesign || pendingDismissDiscuss
+              ? {
+                  ...(deliverDesign
+                    ? {
+                        consumedDesign: {
+                          id: deliverDesign.id,
+                          revision: deliverDesign.revision,
+                        },
+                      }
+                    : {}),
+                  ...(pendingDismissDiscuss
+                    ? { dismissedDesign: pendingDismissDiscuss }
+                    : {}),
+                }
+              : undefined,
+          );
+          if (started.type !== "run") throw new ContractError("invalid");
+          state.runId = started.run.id;
+          pendingDismissDiscuss = undefined;
+          if (
+            design &&
+            state.design?.id === design.id &&
+            state.design.revision === design.revision
+          ) {
+            state.design = undefined;
+            if (send) send.confirmed = undefined;
+          }
+          persist();
+          status("executing");
+          watch(ctx, started.run.id);
+          return result(
+            `${notice}Accepted and started. Implementation, verification and agreed delivery now run under the persistent owner. ${started.run.id}\nCadence remains enabled. Closing/switching the conversation does not cancel this work.`,
           );
         } catch (error) {
-          // A proven refusal had no effect: keep the plan for a fresh approval.
-          if (
-            generation === claim.generation &&
-            (!sent || definite(error)) &&
-            state.runId === commandId
-          ) {
-            state.runId = before.runId;
-            state.proposal = before.proposal;
-            state.design = before.design;
-            persist();
+          if (generation === claim.generation && (!sent || definite(error))) {
+            origin.deliveryClaimed = false;
+            if (state.runId === commandId) {
+              state.runId = before.runId;
+              state.design = before.design;
+              persist();
+            }
+            if (
+              error instanceof CadenceRefusal &&
+              error.effect === "none" &&
+              error.code === "invalid" &&
+              error.detail
+            )
+              return guardCalls.reject("cadence_deliver", input, error.detail);
           }
           throw error;
         }
-        if (started.type !== "run") throw new ContractError("invalid");
-        state.runId = started.run.id;
-        state.proposal = null;
-        state.design = undefined;
-        persist();
-        status("executing");
-        watch(ctx, started.run.id);
-        return result(
-          `Accepted. Implementation, verification and agreed delivery now run under the persistent owner. No further routine approval is needed. ${started.run.id}\nCadence remains enabled. Closing/switching the conversation does not cancel this work.`,
-        );
       });
     },
   });
@@ -2107,9 +2386,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     prepareArguments: (raw) =>
       guardCalls.prepare("cadence_status", raw, nativeStatusToolInput),
     description:
-      "Read the current pending proposal (proposal: true) or a retained workflow without replaying any action. Use runId + continuation: true for a continuation summary. Specify runId for earlier runs; otherwise selects the current run. With stepId read its result, or transcript: true for its transcript. If stepsBefore is nonzero, use before: stepsBefore to read earlier steps.",
+      "Read the active design (design: true) or a retained workflow without replaying any action. Use runId + continuation: true for a continuation summary. Specify runId for earlier runs; otherwise selects the current run. With stepId read its result, or transcript: true for its transcript. If stepsBefore is nonzero, use before: stepsBefore to read earlier steps.",
     parameters: Type.Object({
-      proposal: Type.Optional(Type.Boolean()),
       design: Type.Optional(Type.Boolean()),
       continuation: Type.Optional(Type.Boolean()),
       runId: Type.Optional(Type.String()),
@@ -2131,12 +2409,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           state.design
             ? designSummary(state.design)
             : "No current design choices.",
-        );
-      if (input.proposal)
-        return result(
-          state.proposal
-            ? `${readableProposal(state.proposal)}\nPlan identity: ${state.proposal.digest}`
-            : "No current pending proposal.",
         );
       const id =
         input.runId === undefined ? state.runId : decodeId(input.runId);
@@ -2226,7 +2498,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       if (id === state.runId && run.status === "unknown")
         acknowledgedUnknown = run.id;
       return result(
-        `${summarize(run)}${run.status === "unknown" && id === state.runId ? "\nThis explicit observation is recorded: research or a new plan may now continue. A new plan observes the current files; nothing about this run is assumed." : ""}`,
+        `${summarize(run)}${run.status === "unknown" && id === state.runId ? "\nThis explicit observation is recorded: research or a new delivery may now continue. A new delivery observes the current files; nothing about this run is assumed." : ""}`,
       );
     },
   });
@@ -2283,7 +2555,6 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         active(ctx);
         if (consentEpoch !== expected) throw new ContractError("stale");
       };
-      // Preference selection must never block observation/cancellation or the picker.
       await connect(ctx, false);
       current();
       const catalog = value(await client().models(undefined, location, true));
@@ -2323,11 +2594,8 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         ),
       );
       current();
-      // An explicit selection may atomically rewrite a corrupt preference.
       new CadencePreferences(agentDir()).choose(choice);
       warnedPreferences = false;
-      state.proposal = null;
-      permission = undefined;
       persist();
       return result(
         "Cadence model preference saved. It does not copy credentials or change an already accepted run.",

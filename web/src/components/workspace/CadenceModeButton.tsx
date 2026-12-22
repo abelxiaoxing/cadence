@@ -18,7 +18,7 @@ const titles = {
   armed: "Your next message turns on Cadence mode. Click to cancel.",
   leaving:
     "Your next message exits Cadence mode and sends normally. Click to stay in Cadence.",
-  off: "Turn on Cadence mode on your next message: agree on a plan before implementation.",
+  off: "Turn on Cadence mode on your next message for coordinated development and isolated delivery.",
 } as const;
 const classes = {
   unknown: "unknown",
@@ -29,7 +29,7 @@ const classes = {
 } as const;
 export const modeHints = {
   unknown: "Cadence state unavailable",
-  on: "Cadence stays on. Confirm one plan before implementation.",
+  on: "Cadence stays on until you exit.",
   armed: "Your next message turns on Cadence mode.",
   leaving: "Your next message exits Cadence mode and sends normally.",
   off: null,

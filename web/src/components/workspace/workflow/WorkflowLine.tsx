@@ -189,9 +189,16 @@ export function WorkflowOutcome({
         branch: unmerged.binding.target.branch,
       })
     : "";
+  const changedFiles = run.changedFiles ?? [];
+  const changedTotal = Math.max(
+    run.changedFilesTotal ?? 0,
+    changedFiles.length,
+  );
+  const changedTruncated = changedTotal > changedFiles.length;
   const facts =
     commit ||
     unmerged ||
+    changedTotal > 0 ||
     d?.acceptance ||
     duration ||
     sync?.backup ||
@@ -222,7 +229,7 @@ export function WorkflowOutcome({
             </button>
           ) : (
             t(
-              "Ask Cadence to check whether the preserved work can be continued under a new approval.",
+              "Ask Cadence to check whether the preserved work can be continued in a new delivery.",
             )
           )}
         </p>
@@ -282,6 +289,50 @@ export function WorkflowOutcome({
               <dd>{acceptanceLabel(d.acceptance, t)}</dd>
             </>
           )}
+          {changedTotal > 0 && (
+            <>
+              <dt>{t("Changed files ({count})", { count: changedTotal })}</dt>
+              <dd>
+                {changedFiles.slice(0, 5).map((path, index) => (
+                  <span key={path}>
+                    {index > 0 ? ", " : ""}
+                    <code>{path}</code>
+                  </span>
+                ))}
+                {changedFiles.length > 5 && (
+                  <details className="workflow-changed-more">
+                    <summary>
+                      {t("+{count} more files", {
+                        count: changedFiles.length - 5,
+                      })}
+                    </summary>
+                    <ul>
+                      {changedFiles.slice(5).map((path) => (
+                        <li key={path}>
+                          <code>{path}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {changedTruncated &&
+                  (changedFiles.length === 0 ? (
+                    <span>
+                      {t("Summary truncated ({total} files changed).", {
+                        total: changedTotal,
+                      })}
+                    </span>
+                  ) : (
+                    <p className="inspector-note">
+                      {t(
+                        "Showing {shown} of {total} changed files (summary truncated).",
+                        { shown: changedFiles.length, total: changedTotal },
+                      )}
+                    </p>
+                  ))}
+              </dd>
+            </>
+          )}
           {duration && (
             <>
               <dt>{t("Time elapsed")}</dt>
@@ -298,6 +349,7 @@ export function WorkflowOutcome({
 export function WorkflowLine({
   client,
   run,
+  defaultExpanded = false,
   canCancelWorkflow,
   onOpen,
   onOpenStep,
@@ -306,6 +358,7 @@ export function WorkflowLine({
 }: {
   client: ServiceClient;
   run: WorkflowRun;
+  defaultExpanded?: boolean;
   canCancelWorkflow?: CanCancelWorkflow;
   onOpen(): void;
   onOpenStep?(step: WorkflowStep): void;
@@ -315,7 +368,10 @@ export function WorkflowLine({
   const { t, tx } = useT();
   const goal = useId();
   const bodyId = useId();
-  const [expanded, setExpanded] = useState(false);
+  // Preserve explicit user collapse/expand across live polls while allowing a
+  // running delivery that settles into the latest outcome to auto-expand once.
+  const [userToggled, setUserToggled] = useState<boolean | null>(null);
+  const expanded = userToggled ?? defaultExpanded;
   const { busy, error, stop } = useWorkflowStop(
     client,
     run,
@@ -372,7 +428,7 @@ export function WorkflowLine({
           title={
             expanded ? t("Hide workflow progress") : t("Show workflow progress")
           }
-          onClick={() => setExpanded((shown) => !shown)}
+          onClick={() => setUserToggled((shown) => !(shown ?? defaultExpanded))}
         >
           <span className={`agent-dot ${run.status}`} aria-hidden="true" />
           <span className="workflow-line-goal" id={goal}>

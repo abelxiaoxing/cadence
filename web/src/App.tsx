@@ -693,7 +693,6 @@ export function App({
                     : undefined
                 }
                 prepareForSend={conn.prepareSend}
-                prepareForPlan={conn.preparePlan}
                 actionsReady={caps.chatActionsReady}
                 viewer={conn.ticket}
                 access={conn.access}

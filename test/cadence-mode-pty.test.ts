@@ -190,7 +190,7 @@ it.skipIf(process.platform === "win32")(
       );
       const last = requests.at(-1).tools.map((t: any) => t.function.name);
       expect(last).toContain("write");
-      expect(last).not.toContain("cadence_start");
+      expect(last).not.toContain("cadence_deliver");
       expect(
         JSON.parse(readFileSync(join(agent, "cadence/settings.json"), "utf8"))
           .model,

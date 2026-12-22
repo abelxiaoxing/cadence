@@ -132,7 +132,6 @@ it.each(["empty", "blocked", "another-recent-project"])(
               enabled: true,
               head,
               runs: [run.id],
-              proposal: null,
             },
           };
           break;

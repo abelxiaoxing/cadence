@@ -1,13 +1,11 @@
-/** Draft persistence, image attachments, send-anchor parking, and plan-phrase origin safety. */
+/** Draft persistence, image attachments, and send-anchor parking. */
 import {
   type RefObject,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
-import type { WorkflowProposal } from "../../../../../src/service/contracts/workflow.ts";
 import {
   decodeModelSelector,
   type ModelSelector,
@@ -20,40 +18,6 @@ import { type ComposerDraft, useSendAnchor } from "../use-send-anchor";
 import { stored } from "./types";
 
 export type DraftEntry = ComposerDraft & { parked?: ComposerDraft };
-
-// Native Undo returns text, not an edit ID. If every nonempty draft belonged
-// to one discussion, so does a restored edit, regardless of its length or
-// wording. In mixed histories only an unambiguous recorded value can prove
-// that origin. Neither proof ever carries a plan-confirmation binding.
-const MAX_ORIGIN_KEYS = 512;
-const MAX_ORIGIN_TEXT = 32;
-
-export type DraftOrigins = {
-  common?: symbol | null;
-  short: ReadonlyMap<string, symbol | null>;
-};
-
-function rememberDraft(origins: DraftOrigins, entry: DraftEntry): DraftOrigins {
-  const key = entry.text.trim();
-  if (!key) return origins;
-  const source =
-    !entry.parked && typeof entry.source === "symbol" ? entry.source : null;
-  const common =
-    origins.common === undefined || origins.common === source ? source : null;
-  let short = origins.short;
-  const previous = short.get(key);
-  // Never evict a conflict to make space: missing evidence fails closed.
-  if (
-    key.length <= MAX_ORIGIN_TEXT &&
-    (previous !== undefined || short.size < MAX_ORIGIN_KEYS)
-  ) {
-    const known = previous === undefined || previous === source ? source : null;
-    if (previous !== known) short = new Map(short).set(key, known);
-  }
-  return short === origins.short && common === origins.common
-    ? origins
-    : { common, short };
-}
 
 export function useChatDraft({
   draftKey,
@@ -69,25 +33,9 @@ export function useChatDraft({
   refuse(text: string): void;
 }) {
   const { t } = useT();
-  // Only text survives draft storage.
-  // Restored text alone cannot establish a discussion origin.
-  const [{ entry }, updateEditor] = useState<{
-    entry: DraftEntry;
-    origins: DraftOrigins;
-  }>(() => ({
-    entry: { text: stored(draftKey, initialDraft?.text) },
-    origins: { short: new Map() },
+  const [entry, setEntry] = useState<DraftEntry>(() => ({
+    text: stored(draftKey, initialDraft?.text),
   }));
-  const setEntry = useCallback(
-    (edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry) => {
-      updateEditor((prior) => {
-        const origins = rememberDraft(prior.origins, prior.entry);
-        const next = edit(prior.entry, origins);
-        return next === prior.entry ? prior : { entry: next, origins };
-      });
-    },
-    [],
-  );
   const draft = entry.text;
   const setDraft = useCallback(
     (update: string | ((text: string) => string)) => {
@@ -97,7 +45,7 @@ export function useChatDraft({
         return text === previous.text ? previous : { text };
       });
     },
-    [setEntry],
+    [],
   );
 
   useEffect(() => {
@@ -189,16 +137,8 @@ export function useChatDraft({
 }
 
 export function useDraftEditing({
-  id,
-  entry,
   setEntry,
   imageDraft,
-  running,
-  liveRun,
-  nextCadence,
-  cadence,
-  approvalAction,
-  proposal,
   reference,
   onReferenceUsed,
   textarea,
@@ -206,18 +146,8 @@ export function useDraftEditing({
   refuse,
   clearError,
 }: {
-  id: string;
-  entry: DraftEntry;
-  setEntry(
-    edit: (prior: DraftEntry, origins: DraftOrigins) => DraftEntry,
-  ): void;
+  setEntry(edit: (prior: DraftEntry) => DraftEntry): void;
   imageDraft: ReturnType<typeof useImageDraft>;
-  running: boolean;
-  liveRun?: { commandId: string; epoch: string; startedAt?: number };
-  nextCadence: boolean;
-  cadence: boolean;
-  approvalAction: string;
-  proposal: WorkflowProposal | null | undefined;
   reference?: string;
   onReferenceUsed(): void;
   textarea: RefObject<HTMLTextAreaElement | null>;
@@ -225,39 +155,15 @@ export function useDraftEditing({
   refuse(text: string): void;
   clearError(): void;
 }) {
-  const { t, tx } = useT();
+  const { tx } = useT();
 
-  // An exact phrase can also be ordinary discussion (including steering a
-  // live reply). Never reinterpret a draft across these two input paths.
-  const discussionPath = running
-    ? liveRun &&
-      JSON.stringify([id, liveRun.commandId, liveRun.epoch, liveRun.startedAt])
-    : nextCadence
-      ? cadence
-        ? undefined
-        : "cadence"
-      : "chat";
-  const discussionSource = useMemo(
-    () => (discussionPath ? Symbol(discussionPath) : undefined),
-    [discussionPath],
-  );
-  const recoveredSource =
-    discussionPath === "chat" || liveRun ? discussionSource : undefined;
-
-  // File references and recovered messages are local discussion edits, never
-  // plan confirmation. Appending cannot re-author older text.
   const appendDiscussion = useCallback(
     (text: string) => {
-      setEntry((prior) => {
-        if (!prior.text) return { text, source: recoveredSource };
-        return {
-          text: `${prior.text}\n${text}`,
-          source:
-            prior.source === recoveredSource ? recoveredSource : undefined,
-        };
-      });
+      setEntry((prior) => ({
+        text: prior.text ? `${prior.text}\n${text}` : text,
+      }));
     },
-    [setEntry, recoveredSource],
+    [setEntry],
   );
 
   useEffect(() => {
@@ -268,17 +174,13 @@ export function useDraftEditing({
     }
   }, [reference, onReferenceUsed, appendDiscussion, textarea]);
 
-  const currentDiscussion = useRef(discussionSource);
-  currentDiscussion.current = discussionSource;
   const editDraft: ChatComposerProps["onDraft"] = useCallback(
     (text, origin = "edit") => {
       if (origin === "history") {
-        // Up selects a message this tab actually sent. It may be discussed
-        // again, never used as plan confirmation. Down/Escape return to the
-        // separate draft, even when its spelling is identical.
+        // Up selects a message this tab actually sent; Down/Escape return to
+        // the parked draft, even when its spelling is identical.
         setEntry((prior) => ({
           text,
-          source: recoveredSource,
           parked: prior.parked ?? prior,
         }));
       } else if (origin === "restore") {
@@ -286,56 +188,10 @@ export function useDraftEditing({
           prior.parked?.text === text ? prior.parked : { text },
         );
       } else {
-        setEntry((prior, origins) => {
-          if (origin === "native-history")
-            return {
-              text,
-              source:
-                (origins.common ?? origins.short.get(text.trim())) ===
-                recoveredSource
-                  ? recoveredSource
-                  : undefined,
-            };
-          const source = discussionSource;
-          // The whole phrase (including intermediate keystrokes) must come
-          // from this context. Editing its margins doesn't re-author the text.
-          if (origin === "replace" || !prior.text.trim())
-            return { text, source };
-          return {
-            text,
-            source:
-              prior.text.trim() === text.trim() || prior.source === source
-                ? prior.source
-                : undefined,
-          };
-        });
+        setEntry(() => ({ text }));
       }
     },
-    [setEntry, recoveredSource, discussionSource],
-  );
-
-  const belongsToDiscussion = useCallback(
-    () =>
-      !!entry.source &&
-      entry.source === discussionSource &&
-      discussionSource === currentDiscussion.current,
-    [entry.source, discussionSource],
-  );
-
-  const refusePhrase = useCallback(
-    (exitingOrdinary = false) =>
-      refuse(
-        t(
-          exitingOrdinary
-            ? "This approval phrase was entered before turning Cadence off; edit the message to send normally."
-            : !proposal
-              ? "No plan is awaiting approval."
-              : approvalAction === "readonly"
-                ? "This plan is read-only; implementation needs a new proposal."
-                : "Use Start implementation on the plan card. Your draft was not sent.",
-        ),
-      ),
-    [refuse, t, proposal, approvalAction],
+    [setEntry],
   );
 
   const addImages = (files: File[]) => {
@@ -349,12 +205,8 @@ export function useDraftEditing({
   };
 
   return {
-    discussionSource,
-    recoveredSource,
     appendDiscussion,
     editDraft,
-    belongsToDiscussion,
-    refusePhrase,
     addImages,
   };
 }
