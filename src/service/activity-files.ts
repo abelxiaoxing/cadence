@@ -4,6 +4,7 @@ import { opendirSync, renameSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { canonicalAmbientRoot, defaultStateHome } from "../workspace.ts";
+import { ACTIVITY_TITLE_CHARS } from "./contracts/activity.ts";
 import {
   closed,
   decodeHash,
@@ -33,6 +34,9 @@ export const ACTIVITY_FRESH_MS = 15000;
 export const ACTIVITY_RETAIN_MS = 120000;
 /** Per configuration/host scan and response bound; overflow is explicitly partial. */
 export const ACTIVITY_FILES = 256;
+export { ACTIVITY_TITLE_CHARS };
+
+const ACTIVITY_TITLE_BYTES = 4 * ACTIVITY_TITLE_CHARS;
 export interface NativeActivity {
   schema: "cadence-pi-activity/1";
   instance: string;
@@ -43,10 +47,13 @@ export interface NativeActivity {
   cwd: string;
   sessionId: string;
   leaf: string | null;
+  title?: string | null;
   startedAt: number;
   renewedAt: number;
 }
 export function decodeNativeActivity(value: unknown): NativeActivity {
+  const hasTitle =
+    !!value && typeof value === "object" && Object.hasOwn(value, "title");
   const o = closed(value, [
     "schema",
     "instance",
@@ -57,6 +64,7 @@ export function decodeNativeActivity(value: unknown): NativeActivity {
     "cwd",
     "sessionId",
     "leaf",
+    ...(hasTitle ? ["title"] : []),
     "startedAt",
     "renewedAt",
   ]);
@@ -71,6 +79,11 @@ export function decodeNativeActivity(value: unknown): NativeActivity {
     "boot",
     "started",
   ]);
+  const title = !hasTitle
+    ? undefined
+    : o.title === null
+      ? null
+      : text(o.title, ACTIVITY_TITLE_BYTES, true);
   return {
     schema: literal(o.schema, "cadence-pi-activity/1"),
     instance: decodeId(o.instance),
@@ -89,6 +102,7 @@ export function decodeNativeActivity(value: unknown): NativeActivity {
     cwd: text(o.cwd, 4096, true),
     sessionId: decodeSessionId(o.sessionId),
     leaf: o.leaf === null ? null : text(o.leaf, 128, true),
+    ...(hasTitle ? { title } : {}),
     startedAt: integer(o.startedAt, 0),
     renewedAt: integer(o.renewedAt, 0),
   };

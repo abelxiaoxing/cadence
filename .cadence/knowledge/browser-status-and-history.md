@@ -27,8 +27,9 @@ Anchors: `web/src/client/project-route.ts#restoreLoginReturn`, `web/src/client/p
 A change only to discovery or row `observedAt` refreshes the retained clocks without publishing to the workbench.
 Failures age rows from those clocks; changes to identity, freshness, completeness or error still publish.
 Access refusal clears retained activity and stops the subscription.
+`ActivityList` docks below history as collapsible `.activity-dock` with `shortestUniqueFolderLabel` + title cards.
 
-Anchors: `web/src/client/activity.ts#observeActivity`, `web/src/client/activity.ts#staleActivity`, `test/web/activity-publication.test.tsx`
+Anchors: `web/src/client/activity.ts#observeActivity`, `web/src/client/activity.ts#staleActivity`, `web/src/components/workspace/ActivityList.tsx#ActivityList`, `test/web/activity-publication.test.tsx`, `test/web/activity.test.tsx`
 
 ### A healthy repeat selection closes the drawer without retiring the reader
 

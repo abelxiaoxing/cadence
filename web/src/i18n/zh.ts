@@ -166,9 +166,12 @@ export const zh = {
     "历史读取配置不同；此活动只读。",
   "Discovered session": "发现的会话",
   "Active Pi work": "Pi 活动工作",
+  "Other folders": "其他文件夹",
+  "Active folders": "活跃文件夹",
   "Activity list may be incomplete; work not shown here may still be running.":
     "活动列表可能不完整；未显示的工作可能仍在运行。",
   "Unattributed work": "无法归属的工作",
+  Terminal: "终端",
   "Terminal turn (read-only)": "终端回合（只读）",
   "Cadence turn": "Cadence 回合",
   "Cadence workflow": "Cadence 工作流",

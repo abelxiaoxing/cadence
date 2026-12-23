@@ -75,7 +75,11 @@ export function ProjectPicker({
 }: {
   client: Pick<ServiceClient, "workbenchRead"> &
     Partial<Pick<ServiceClient, "workbenchCommand">>;
-  projects?: { path: string; current: boolean }[];
+  projects?: {
+    path: string;
+    current: boolean;
+    activity?: "live" | "stale";
+  }[];
   current: string;
   initial?: string;
   /** The service account's home, when known; the location trail starts there. */
@@ -323,6 +327,22 @@ export function ProjectPicker({
                   <span className="cwd-recent-name">{name}</span>
                   {parent && (
                     <span className="cwd-recent-parent">{parent}</span>
+                  )}
+                  {project.activity && (
+                    <span
+                      className={`status-dot ${project.activity === "live" ? "live" : "busy"} cwd-recent-activity`}
+                      role="img"
+                      aria-label={
+                        project.activity === "live"
+                          ? t("Working")
+                          : t("Status out of date")
+                      }
+                      title={
+                        project.activity === "live"
+                          ? t("Working")
+                          : t("Status out of date")
+                      }
+                    />
                   )}
                 </button>
               );

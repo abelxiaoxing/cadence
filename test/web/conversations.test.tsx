@@ -539,10 +539,11 @@ it("joins shared terminal reports to their project's history without consuming u
       },
     });
   };
-  const [outside, above, history] = draw([terminal, second], true, [
+  const [mainHtml, outside = ""] = draw([terminal, second], true, [
     flow,
     otherFlow,
-  ]).split(
+  ]).split(/<section class="lp-section activity-dock\b/);
+  const [, above, history] = mainHtml.split(
     /<section class="lp-section grow"|<header class="lp-section-header"/,
   );
   expect(above).not.toContain(listed.title);
@@ -601,8 +602,8 @@ it("promotes the session from owner discovery alone; only matching viewer runs a
     observedAt: 100,
     freshness: "current",
   });
-  const draw = (local: Activity[], roster?: WorkflowRun[], linked = true) =>
-    historyView({
+  const draw = (local: Activity[], roster?: WorkflowRun[], linked = true) => {
+    const html = historyView({
       chats: [listed],
       workflows: roster,
       workflowLinks: linked
@@ -633,9 +634,15 @@ it("promotes the session from owner discovery alone; only matching viewer runs a
           ],
         },
       },
-    }).split(
+    });
+    const [mainHtml, outside = ""] = html.split(
+      /<section class="lp-section activity-dock\b/,
+    );
+    const [, above = "", history = ""] = mainHtml.split(
       /<section class="lp-section grow"|<header class="lp-section-header"/,
     );
+    return [outside, above, history] as const;
+  };
   const reports = [report(a), report(b)];
   for (const roster of [undefined, [a], [b, a]]) {
     const [outside, above, history] = draw(reports, roster);

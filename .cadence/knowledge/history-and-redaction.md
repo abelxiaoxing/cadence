@@ -9,6 +9,13 @@ Branch context size walks back at most `USAGE_WALK` (256) entries and becomes un
 
 Anchors: `src/service/pi-sessions.ts#USAGE_WALK`, `src/service/conversation-records.ts`, `test/pi-sessions.test.ts`
 
+### Automatic session naming writes standard `session_info` and projects sanitized activity titles
+
+Unnamed TUI sessions (`registerSessionAutoTitle`) automatically generate a concise plain title using the session's own model with thinking off (or its lowest supported level), deferring low-signal greetings and short attachment-led prompts and never overwriting user-set names.
+Native activity files and owner activity projections carry an optional sanitized `title` field without scanning other projects' history.
+
+Anchors: `src/session-title.ts#generateSessionTitle`, `src/session-auto-title.ts#registerSessionAutoTitle`, `src/service/activity-discovery.ts`, `test/session-title.test.ts`, `test/activity-discovery.test.ts`
+
 ### Live capture handoff and tool association bind exact private call identity, never display names
 
 `cadence-browser-command/1` links finalized Pi messages via `captureMessageId` and independent executions via `captureResultCallId` so live previews never duplicate or drop turns across marker/final ordering.

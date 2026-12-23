@@ -726,3 +726,28 @@ it("R7: an incomplete owner roster is never settlement evidence for a missing or
     freshness: "unknown",
   });
 });
+
+it("carries optional sanitized titles through native files and discovery without dropping secrets-bearing titles' activities", async () => {
+  const f = fixture();
+  f.options.secrets = () => ["super-secret-token"];
+  const clean = f.record({ title: "优化左侧栏多仓库展示" });
+  const leaky = f.record({ title: "Fix super-secret-token leak" });
+  const legacy = f.record();
+  f.files.publish(clean);
+  f.files.publish(leaky);
+  f.files.publish(legacy);
+  const reader = new ActivityDiscoveryReader(f.options);
+  const discovered = await reader.read();
+  const decoded = decodeActivityDiscovery(discovered);
+  const activities = decoded.projects[0].activities;
+  expect(activities).toHaveLength(3);
+  expect(activities.find((a) => a.id === clean.activity)?.title).toBe(
+    "优化左侧栏多仓库展示",
+  );
+  const redacted = activities.find((a) => a.id === leaky.activity);
+  expect(redacted).toBeDefined();
+  expect(redacted?.title).not.toContain("super-secret-token");
+  expect(
+    activities.find((a) => a.id === legacy.activity)?.title,
+  ).toBeUndefined();
+});

@@ -100,7 +100,7 @@ export function FolderSetup({
       navigation={
         <aside className="panel panel-left lp-panel">
           <ConversationActions disabled={!ready} onConversation={choose} />
-          {discovery && <ActivityList {...discovery} />}
+          {discovery && <ActivityList {...discovery} setup />}
           <section className="lp-section grow">
             <header className="lp-section-header">
               <span className="lp-section-title">

@@ -21,7 +21,7 @@ function isWindowsPath(path: string): boolean {
   );
 }
 
-function canonicalKey(path: string): string {
+export function canonicalPathKey(path: string): string {
   const norm = trimTrailingSeparators(path).replaceAll("\\", "/");
   return isWindowsPath(path) ? norm.toLowerCase() : norm;
 }
@@ -57,7 +57,7 @@ export function shortestUniqueFolderLabel(
   const segments = splitSegments(path);
   if (segments.length === 0) return { prefix: "", name: path, separator: sep };
 
-  const selfKey = canonicalKey(path);
+  const selfKey = canonicalPathKey(path);
   const caseFold = isWindowsPath(path);
   const compareKey = (parts: readonly string[]) => {
     const joined = parts.join("/");
@@ -67,7 +67,7 @@ export function shortestUniqueFolderLabel(
   const seen = new Set<string>([selfKey]);
   for (const candidate of allPaths) {
     if (!candidate) continue;
-    const key = canonicalKey(candidate);
+    const key = canonicalPathKey(candidate);
     if (seen.has(key)) continue;
     seen.add(key);
     others.push(splitSegments(candidate));

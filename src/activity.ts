@@ -10,6 +10,7 @@ import {
   ActivityFiles,
   type NativeActivity,
 } from "./service/activity-files.ts";
+import { normalizeActivityTitle } from "./service/contracts/activity.ts";
 import { selfMark } from "./service/liveness.ts";
 import { type FileSnapshot, hash } from "./service/private-files.ts";
 import {
@@ -26,11 +27,15 @@ export interface ActivityPublisherOptions {
   now?: () => number;
   canonical?: (cwd: string, signal: AbortSignal) => string | Promise<string>;
 }
+export interface ActivityPublisherHandle {
+  notifyTitle(sessionId: string, title: string): void;
+}
+
 export function registerActivity(
   pi: ExtensionAPI,
   options: ActivityPublisherOptions = {},
-): void {
-  if (process.env.CADENCE_SUBAGENT_CHILD === "1") return;
+): ActivityPublisherHandle {
+  if (process.env.CADENCE_SUBAGENT_CHILD === "1") return { notifyTitle() {} };
   const instance = randomUUID();
   const now = options.now ?? Date.now;
   let active:
@@ -41,6 +46,8 @@ export function registerActivity(
         record?: NativeActivity;
         saved?: FileSnapshot;
         store?: ReturnType<NonNullable<ActivityPublisherOptions["store"]>>;
+        title?: string;
+        publishNow?: () => void;
       }
     | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -75,8 +82,18 @@ export function registerActivity(
       active = current;
       // Lifecycle hooks never await publication. One callback at a time; timers
       // neither keep Pi alive nor run after settlement/session replacement.
+      let publishing = false;
+      let publishAgain = false;
       const publish = async () => {
         if (active !== current || retired) return;
+        if (publishing) {
+          publishAgain = true;
+          return;
+        }
+        publishing = true;
+        clearTimeout(timer);
+        timer = undefined;
+        let published = false;
         try {
           if (!current.store) {
             current.store =
@@ -111,13 +128,38 @@ export function registerActivity(
           const record = current.record;
           if (!record) return;
           record.leaf = ctx.sessionManager.getLeafId();
+          const title = normalizeActivityTitle(
+            ctx.sessionManager.getSessionName?.() ?? current.title,
+          );
+          if (title) record.title = title;
+          else delete record.title;
           record.renewedAt = now();
           current.saved = current.store.publish(record, current.saved);
-          timer = setTimeout(publish, ACTIVITY_RENEW_MS);
-          timer.unref?.();
+          published = true;
         } catch {
           /* Observation failures do not fail, cancel or retry Pi work. */
+        } finally {
+          publishing = false;
+          if (!published) {
+            publishAgain = false;
+            current.publishNow = undefined;
+          } else if (active === current && !retired) {
+            const delay = publishAgain ? 0 : ACTIVITY_RENEW_MS;
+            publishAgain = false;
+            timer = setTimeout(publish, delay);
+            timer.unref?.();
+          }
         }
+      };
+      current.publishNow = () => {
+        if (active !== current || retired) return;
+        if (publishing) {
+          publishAgain = true;
+          return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(publish, 0);
+        timer.unref?.();
       };
       timer = setTimeout(publish, 0);
       timer.unref?.();
@@ -144,4 +186,13 @@ export function registerActivity(
     retired = true;
     stop();
   });
+  return {
+    notifyTitle(sessionId: string, title: string) {
+      if (retired || !active || active.sessionId !== sessionId) return;
+      const clean = normalizeActivityTitle(title);
+      if (!clean || active.title === clean) return;
+      active.title = clean;
+      active.publishNow?.();
+    },
+  };
 }

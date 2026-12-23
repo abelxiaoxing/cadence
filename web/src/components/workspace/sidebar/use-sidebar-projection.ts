@@ -184,7 +184,13 @@ export function useSidebarProjection({
     (chatActivityKnown && !workflowError && activeRuns?.status === "complete");
 
   const shownPinned = orderedPinned.filter((id) => {
-    const title = summaries.get(id)?.title ?? t("Conversation {id}", { id });
+    const title =
+      summaries.get(id)?.title ??
+      discovered
+        .get(id)
+        ?.find((a) => a.title?.trim())
+        ?.title?.trim() ??
+      t("Conversation {id}", { id });
     return matchesFilter(title, filter);
   });
   const shownChats = pastChats.filter((chat) =>

@@ -478,6 +478,9 @@ export class WorkflowQueries {
   }
 
   activity() {
+    const secrets = this.store.active.size
+      ? (this.store.o.secrets?.() ?? [])
+      : [];
     return [...this.store.active.values()].map((live) =>
       managedActivity({
         id: live.run.id,
@@ -486,6 +489,7 @@ export class WorkflowQueries {
         root: this.store.o.coordination.store.root,
         epoch: live.run.epoch,
         now: Date.now(),
+        title: live.run.goal ? sanitizeText(live.run.goal, secrets) : null,
         executionCwd: live.run.delivery?.worktreeRoot ?? null,
         phase: live.abort.signal.aborted
           ? "stopping"

@@ -144,6 +144,7 @@ it("publication/withdraw failures never escape or schedule an idle retry", () =>
   expect(() => {
     f.emit("agent_start");
     vi.advanceTimersByTime(0);
+    expect(vi.getTimerCount()).toBe(0);
     f.emit("agent_settled");
   }).not.toThrow();
   expect(vi.getTimerCount()).toBe(0);

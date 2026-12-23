@@ -1,20 +1,52 @@
-import type { ReactNode } from "react";
-import { FiChevronRight } from "react-icons/fi";
+import { type ReactNode, useState } from "react";
+import {
+  FiChevronDown,
+  FiChevronRight,
+  FiCpu,
+  FiFolder,
+  FiMessageSquare,
+  FiTerminal,
+} from "react-icons/fi";
 import type {
   Activity,
   ActivityDiscovery,
   ActivityProject,
 } from "../../../../src/service/contracts/activity.ts";
 import { useT } from "../../i18n/locale";
+import {
+  canonicalPathKey,
+  shortestUniqueFolderLabel,
+} from "../../navigation/folder-labels";
 import { ConversationRow } from "./ConversationRow";
 
 export interface ActivityListProps {
   value?: ActivityDiscovery;
   project?: string;
+  knownPaths?: readonly string[];
   error: string;
   opening: boolean;
   onOpen(path: string, activity: Activity): void;
 }
+
+interface FolderLabel {
+  prefix: string;
+  name: string;
+  separator: string;
+}
+
+function relativeSubpath(root: string, target: string): string | null {
+  const rootKey = canonicalPathKey(root);
+  const targetKey = canonicalPathKey(target);
+  if (rootKey === targetKey) return null;
+  const prefix = rootKey.endsWith("/") ? rootKey : `${rootKey}/`;
+  if (targetKey.startsWith(prefix)) {
+    const raw = target.replace(/[\\/]+$/, "");
+    const cleanRoot = root.replace(/[\\/]+$/, "");
+    return raw.slice(cleanRoot.length).replace(/^[\\/]+/, "") || null;
+  }
+  return target;
+}
+
 /** Session IDs group display rows. Only the producer and work identity can
  * remove a particular observation from discovery. */
 export function activityKey(
@@ -97,16 +129,31 @@ export function SessionWorkDetails({
   );
 }
 
+function renderSourceIcon(source: Activity["source"]) {
+  if (source === "terminal") return <FiTerminal aria-hidden="true" />;
+  if (source === "workflow") return <FiCpu aria-hidden="true" />;
+  return <FiMessageSquare aria-hidden="true" />;
+}
+
 export function ActivityRow({
   path,
   activity,
   opening,
   onOpen,
   grouped = false,
+  projectLabel,
+  disambiguate = false,
+  stale = false,
 }: Pick<ActivityListProps, "onOpen" | "opening"> & {
   path: string;
   activity: Activity;
   grouped?: boolean;
+  /** When set, this row represents the whole project (single-activity card). */
+  projectLabel?: FolderLabel;
+  /** Show a short session suffix when multiple untitled rows share one project. */
+  disambiguate?: boolean;
+  /** True when the discovery read failed so cached freshness is degraded. */
+  stale?: boolean;
 }) {
   const { t, tx } = useT();
   const source =
@@ -121,111 +168,194 @@ export function ActivityRow({
       : activity.freshness === "stale"
         ? t("Status out of date")
         : t("Unknown activity");
+  const live = !stale && activity.freshness === "current";
+  const badgeText =
+    stale || activity.freshness === "stale"
+      ? t("Status out of date")
+      : activity.freshness === "unknown"
+        ? t("Unknown activity")
+        : activity.source === "terminal"
+          ? t("Terminal")
+          : tx(activity.phase);
   // Already under the session title: identify the particular work and its
   // producer, not just the session (or a terminal leaf shared by two turns).
   const producer =
     activity.source === "terminal" ? activity.instance : activity.epoch;
-  // Discovery carries identity and location, not access to this owner's run.
-  const item =
-    grouped &&
-    activity.source === "terminal" &&
-    activity.history === "unavailable" ? (
-      <p className="panel-hint" style={{ overflowWrap: "anywhere" }}>
-        {source} · {tx(activity.phase)} · {fresh}
-        <br />
-        {activity.cwd}
-        {activity.sessionId && ` · ${activity.sessionId}`}
-        <br />
-        <code>instance: {activity.instance}</code>
-        <br />
-        <code>id: {activity.id}</code>
-        {activity.leaf && (
-          <>
-            <br />
-            <code>leaf: {activity.leaf}</code>
-          </>
-        )}
-        <br />
-        {t("History configuration differs; this activity is read-only.")}
-      </p>
-    ) : grouped && !activity.sessionId ? (
-      <p className="panel-hint">
-        {source} · <code>{activity.id}</code>
-        <br />
-        {tx(activity.phase)} · {fresh} · {activity.cwd}
-        {activity.executionCwd ? ` → ${activity.executionCwd}` : ""}
-      </p>
-    ) : (
-      <button
-        type="button"
-        className="session-item"
-        disabled={
-          opening || !activity.sessionId || activity.history !== "shared"
-        }
-        title={
-          grouped
-            ? `${source} · ${activity.cwd} · ${activity.leaf ?? activity.sessionId} · ${producer} · ${activity.id}`
-            : undefined
-        }
-        onClick={() => onOpen(path, activity)}
-      >
-        <span className="session-info">
-          <span className="session-title">
-            {grouped
-              ? [activity.leaf, source].filter(Boolean).join(" · ")
-              : (activity.sessionId ?? t("Unattributed work"))}
-          </span>
-          <span className="session-sub">
-            {grouped
-              ? `${fresh} · ${producer?.slice(0, 8)} · ${activity.id.slice(0, 8)}`
-              : `${source} · ${tx(activity.phase)} · ${fresh}`}
-          </span>
-          {activity.history === "unavailable" && (
-            <span className="session-sub">
-              {t("History configuration differs; this activity is read-only.")}
-            </span>
+  const subLocation = relativeSubpath(path, activity.cwd);
+  const executionNote = activity.executionCwd
+    ? `→ ${relativeSubpath(path, activity.executionCwd) ?? activity.executionCwd}`
+    : null;
+  const locationHint = [subLocation, executionNote].filter(Boolean).join(" ");
+  const fullLocation = `${activity.cwd}${activity.executionCwd ? ` → ${activity.executionCwd}` : ""}`;
+  const titleText = activity.title?.trim() || "";
+  const disabled =
+    opening || !activity.sessionId || activity.history !== "shared";
+
+  if (grouped) {
+    const item =
+      activity.source === "terminal" && activity.history === "unavailable" ? (
+        <p className="panel-hint" style={{ overflowWrap: "anywhere" }}>
+          {source} · {tx(activity.phase)} · {fresh}
+          <br />
+          {activity.cwd}
+          {activity.sessionId && ` · ${activity.sessionId}`}
+          <br />
+          <code>instance: {activity.instance}</code>
+          <br />
+          <code>id: {activity.id}</code>
+          {activity.leaf && (
+            <>
+              <br />
+              <code>leaf: {activity.leaf}</code>
+            </>
           )}
-          <span className="session-sub">
-            {activity.cwd}
-            {activity.executionCwd ? ` → ${activity.executionCwd}` : ""}
+          <br />
+          {t("History configuration differs; this activity is read-only.")}
+        </p>
+      ) : !activity.sessionId ? (
+        <p className="panel-hint">
+          {source} · <code>{activity.id}</code>
+          <br />
+          {tx(activity.phase)} · {fresh} · {fullLocation}
+        </p>
+      ) : (
+        <button
+          type="button"
+          className="session-item"
+          disabled={disabled}
+          title={`${source} · ${fullLocation} · ${activity.leaf ?? activity.sessionId} · ${producer} · ${activity.id}`}
+          onClick={() => onOpen(path, activity)}
+        >
+          <span className="session-info">
+            <span className="session-title">
+              {[activity.leaf, source].filter(Boolean).join(" · ")}
+            </span>
+            <span className="session-sub">
+              {`${live ? tx(activity.phase) : fresh} · ${producer?.slice(0, 8)} · ${activity.id.slice(0, 8)}`}
+            </span>
+            {locationHint && (
+              <span className="session-sub">{locationHint}</span>
+            )}
+          </span>
+        </button>
+      );
+    return (
+      <div
+        className={
+          activity.source === "terminal"
+            ? "history-run history-terminal"
+            : "history-run"
+        }
+      >
+        {item}
+      </div>
+    );
+  }
+
+  const tooltip = [
+    titleText,
+    source,
+    tx(activity.phase),
+    fresh,
+    fullLocation,
+    activity.sessionId,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const untitledFallback = !activity.sessionId
+    ? t("Unattributed work")
+    : disambiguate
+      ? `${activity.source === "terminal" ? t("Terminal") : source} · ${activity.sessionId.slice(0, 6)}`
+      : activity.source === "terminal"
+        ? t("Terminal")
+        : source;
+
+  const secondaryLine = projectLabel
+    ? titleText || (!activity.sessionId ? t("Unattributed work") : locationHint)
+    : locationHint;
+  const extraLocationLine =
+    projectLabel && titleText && locationHint ? locationHint : "";
+
+  return (
+    <button
+      type="button"
+      className={`session-item activity-row ${live ? "running" : "stale-running"}`}
+      disabled={disabled}
+      title={tooltip}
+      onClick={() => onOpen(path, activity)}
+    >
+      <span className="session-icon" aria-hidden="true">
+        {renderSourceIcon(activity.source)}
+      </span>
+      <span className="session-info">
+        <span className="activity-row-head">
+          <span className="session-title">
+            {projectLabel ? (
+              <>
+                {projectLabel.prefix && (
+                  <span className="activity-project-prefix">
+                    {projectLabel.prefix}
+                    {projectLabel.separator}
+                  </span>
+                )}
+                <span className="activity-project-name">
+                  {projectLabel.name}
+                </span>
+              </>
+            ) : (
+              titleText || untitledFallback
+            )}
+          </span>
+          <span className={`activity-badge${live ? "" : " stale"}`}>
+            <span
+              className={`status-dot ${live ? "live" : "busy"}`}
+              aria-hidden="true"
+            />
+            <span>{badgeText}</span>
           </span>
         </span>
-      </button>
-    );
-  return grouped ? (
-    <div
-      className={
-        activity.source === "terminal"
-          ? "history-run history-terminal"
-          : "history-run"
-      }
-    >
-      {item}
-    </div>
-  ) : (
-    item
+        {secondaryLine && <span className="session-sub">{secondaryLine}</span>}
+        {extraLocationLine && (
+          <span className="session-sub">{extraLocationLine}</span>
+        )}
+        {activity.history === "unavailable" && (
+          <span className="session-sub">
+            {t("History configuration differs; this activity is read-only.")}
+          </span>
+        )}
+      </span>
+    </button>
   );
 }
 
-/** One list of working projects/sessions, not a terminal management surface. */
+/** Compact docked list of active Pi folders/sessions, never an execution control surface. */
 export function ActivityList({
   value,
   project,
+  knownPaths,
   error,
   opening,
   onOpen,
   represented,
   awaitingHistory,
+  setup = false,
 }: ActivityListProps & {
   represented?: ReadonlySet<string>;
   awaitingHistory?: boolean;
+  setup?: boolean;
 }) {
   const { t } = useT();
+  const [open, setOpen] = useState(true);
   const seen = new Set(represented);
+  const projectKey = project ? canonicalPathKey(project) : undefined;
+  const isCurrentProject = (path: string) =>
+    projectKey !== undefined && canonicalPathKey(path) === projectKey;
+
   const visible = value?.projects
     .map((p) => {
       const { sessions, unlinked } = groupProjectActivity(
-        p.path === project ? p : undefined,
+        isCurrentProject(p.path) ? p : undefined,
         seen,
         "discovery",
       );
@@ -239,11 +369,43 @@ export function ActivityList({
   // every poll. Keep the selected history prefix in place above other paths.
   if (awaitingHistory)
     visible?.sort(
-      (a, b) => Number(b.path === project) - Number(a.path === project),
+      (a, b) =>
+        Number(isCurrentProject(b.path)) - Number(isCurrentProject(a.path)),
     );
   const partial = !!error || value?.completeness === "partial";
   if (!visible?.length && !partial) return null;
-  const row = (path: string, activity: Activity, grouped = false) => (
+
+  const allPaths = [
+    ...(knownPaths ?? []),
+    ...(project ? [project] : []),
+    ...(visible?.map((p) => p.path) ?? []),
+  ];
+  let totalActivities = 0;
+  let allCurrent = !partial;
+  for (const item of visible ?? []) {
+    const reports = [
+      ...item.rows,
+      ...[...item.sessions.values()].flat(),
+      ...item.unlinked,
+    ];
+    totalActivities += reports.length;
+    if (reports.some((a) => a.freshness !== "current")) allCurrent = false;
+  }
+
+  const includesCurrent =
+    !project ||
+    awaitingHistory ||
+    Boolean(visible?.some((p) => isCurrentProject(p.path)));
+  const heading =
+    setup || includesCurrent ? t("Active folders") : t("Other folders");
+
+  const row = (
+    path: string,
+    activity: Activity,
+    grouped = false,
+    projectLabel?: FolderLabel,
+    disambiguate = false,
+  ) => (
     <ActivityRow
       key={activityKey(path, activity)}
       path={path}
@@ -251,75 +413,149 @@ export function ActivityList({
       opening={opening}
       onOpen={onOpen}
       grouped={grouped}
+      projectLabel={projectLabel}
+      disambiguate={disambiguate}
+      stale={!!error}
     />
   );
+
   return (
-    <section className="lp-section" aria-label={t("Active Pi work")}>
-      <div className="lp-section-body">
+    <section
+      className={`lp-section activity-dock${open ? "" : " collapsed"}${setup ? " activity-dock-setup" : ""}`}
+      aria-label={t("Active Pi work")}
+    >
+      <header className="lp-section-header activity-dock-header">
+        <button
+          type="button"
+          className="lp-section-heading"
+          aria-expanded={open}
+          onClick={() => setOpen((current) => !current)}
+        >
+          {open ? (
+            <FiChevronDown aria-hidden="true" />
+          ) : (
+            <FiChevronRight aria-hidden="true" />
+          )}
+          <span className="lp-section-title">{heading}</span>
+          {totalActivities > 0 ? (
+            <span
+              className={`lp-live-pill${allCurrent ? "" : " stale"}`}
+              aria-hidden="true"
+            >
+              <span className={`status-dot ${allCurrent ? "live" : "busy"}`} />
+              {totalActivities}
+            </span>
+          ) : (
+            partial && <span className="status-dot busy" aria-hidden="true" />
+          )}
+        </button>
+      </header>
+      <div className="lp-section-body activity-dock-body" hidden={!open}>
         {partial && (
-          <p role="status" className="panel-hint">
-            {t(
-              "Activity list may be incomplete; work not shown here may still be running.",
-            )}
-            {error ? ` (${error})` : ""}
+          <p role="status" className="activity-dock-warning">
+            <span className="status-dot busy" aria-hidden="true" />
+            <span>
+              {t(
+                "Activity list may be incomplete; work not shown here may still be running.",
+              )}
+              {error ? ` (${error})` : ""}
+            </span>
           </p>
         )}
-        {visible?.map(({ path, rows, sessions, unlinked }) => (
-          <div key={path}>
-            <p className="panel-hint">{path}</p>
-            {[...sessions]
-              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-              .map(([id, reports]) => {
-                const title = t("Conversation {id}", { id });
-                return (
-                  <div key={id} className="history-entry has-workflows">
-                    <ConversationRow
-                      chat={{ id, title }}
-                      selected={false}
-                      activityLabel={
-                        !error && reports.some((a) => a.freshness === "current")
+        {visible?.map(({ path, rows, sessions, unlinked }) => {
+          const label = shortestUniqueFolderLabel(path, allPaths);
+          const singleCard =
+            rows.length === 1 && sessions.size === 0 && unlinked.length === 0;
+          if (singleCard) {
+            return (
+              <div key={path} className="activity-project-single">
+                {row(path, rows[0], false, label, false)}
+              </div>
+            );
+          }
+          const projectTotal =
+            rows.length +
+            [...sessions.values()].reduce((n, list) => n + list.length, 0) +
+            unlinked.length;
+          const untitledRows = rows.filter(
+            (a) => !a.title?.trim() && a.sessionId,
+          ).length;
+          return (
+            <div key={path} className="activity-project-group">
+              <div className="activity-project-header" title={path}>
+                <FiFolder aria-hidden="true" />
+                <span className="activity-project-label">
+                  {label.prefix && (
+                    <span className="activity-project-prefix">
+                      {label.prefix}
+                      {label.separator}
+                    </span>
+                  )}
+                  <span className="activity-project-name">{label.name}</span>
+                </span>
+                <span className="activity-project-count">{projectTotal}</span>
+              </div>
+              {[...sessions]
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([id, reports]) => {
+                  const title =
+                    reports.find((a) => a.title?.trim())?.title?.trim() ||
+                    t("Conversation {id}", { id });
+                  return (
+                    <div key={id} className="history-entry has-workflows">
+                      <ConversationRow
+                        chat={{ id, title }}
+                        selected={false}
+                        activityLabel={
+                          !error &&
+                          reports.some((a) => a.freshness === "current")
+                            ? t("Working")
+                            : t("Status out of date")
+                        }
+                        activityState={
+                          !error &&
+                          reports.some((a) => a.freshness === "current")
+                            ? "live"
+                            : "stale"
+                        }
+                        onOpen={() => {
+                          if (!opening) onOpen(path, reports[0]);
+                        }}
+                      />
+                      <SessionWorkDetails
+                        label={t("Details")}
+                        title={title}
+                        count={reports.length}
+                      >
+                        {reports.map((a) => row(path, a, true))}
+                      </SessionWorkDetails>
+                    </div>
+                  );
+                })}
+              {unlinked.length > 0 && (
+                <details className="history-unlinked">
+                  <summary>
+                    <span
+                      className="status-dot busy"
+                      role="img"
+                      aria-label={
+                        !error &&
+                        unlinked.some((a) => a.freshness === "current")
                           ? t("Working")
                           : t("Status out of date")
                       }
-                      activityState={
-                        !error && reports.some((a) => a.freshness === "current")
-                          ? "live"
-                          : "stale"
-                      }
-                      onOpen={() => {
-                        if (!opening) onOpen(path, reports[0]);
-                      }}
                     />
-                    <SessionWorkDetails
-                      label={t("Details")}
-                      title={title}
-                      count={reports.length}
-                    >
-                      {reports.map((a) => row(path, a, true))}
-                    </SessionWorkDetails>
-                  </div>
-                );
-              })}
-            {unlinked.length > 0 && (
-              <details className="history-unlinked">
-                <summary>
-                  <span
-                    className="status-dot busy"
-                    role="img"
-                    aria-label={
-                      !error && unlinked.some((a) => a.freshness === "current")
-                        ? t("Working")
-                        : t("Status out of date")
-                    }
-                  />
-                  {t("Unattributed work")} · {unlinked.length}
-                </summary>
-                {unlinked.map((a) => row(path, a, true))}
-              </details>
-            )}
-            {rows.map((a) => row(path, a))}
-          </div>
-        ))}
+                    {t("Unattributed work")} · {unlinked.length}
+                  </summary>
+                  {unlinked.map((a) => row(path, a, true))}
+                </details>
+              )}
+              {rows.map((a) =>
+                row(path, a, false, undefined, untitledRows > 1),
+              )}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

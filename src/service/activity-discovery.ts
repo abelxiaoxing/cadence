@@ -20,6 +20,7 @@ import {
   type Activity,
   type ActivityDiscovery,
   decodeOwnerActivity,
+  normalizeActivityTitle,
 } from "./contracts/activity.ts";
 import { ServiceCoordination } from "./coordination.ts";
 import {
@@ -144,7 +145,15 @@ export class ActivityDiscoveryReader {
     const safe = (value: string) =>
       sanitizeText(value, o.secrets()) === value &&
       [...value].every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127);
-    const add = (path: string, activity: Activity) => {
+    const add = (path: string, rawActivity: Activity) => {
+      const cleanTitle = rawActivity.title
+        ? normalizeActivityTitle(sanitizeText(rawActivity.title, o.secrets()))
+        : null;
+      const activity: Activity = cleanTitle
+        ? { ...rawActivity, title: cleanTitle }
+        : rawActivity.title !== undefined
+          ? (({ title: _dropped, ...rest }) => rest)(rawActivity)
+          : rawActivity;
       const size = Buffer.byteLength(JSON.stringify([path, activity]));
       if (
         (!projectPaths.has(path) && projectPaths.size >= 128) ||
@@ -156,6 +165,7 @@ export class ActivityDiscoveryReader {
           activity.executionCwd ?? "",
           activity.sessionId ?? "",
           activity.leaf ?? "",
+          activity.title ?? "",
         ].every(safe)
       ) {
         unavailable++;
@@ -259,6 +269,7 @@ export class ActivityDiscoveryReader {
                   sessionId: record.sessionId,
                   cwd: record.cwd,
                   leaf: record.leaf,
+                  ...(record.title ? { title: record.title } : {}),
                   history:
                     record.sessionScope ===
                     hash(sessionDirectory(record.cwd, o.agentDir))

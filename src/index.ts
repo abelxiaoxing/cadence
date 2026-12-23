@@ -6,6 +6,7 @@ import { registerCadenceAgentFeed } from "./agent-panel-cadence.ts";
 import { registerCadenceMode } from "./cadence-mode.ts";
 import { registerHistoryShell } from "./history-shell.ts";
 import { autostartNotice } from "./native-client.ts";
+import { registerSessionAutoTitle } from "./session-auto-title.ts";
 import { registerSessionSharing } from "./session-sharing.ts";
 import { CONFIG_MISSING, startupCardLines } from "./startup-card.ts";
 
@@ -13,7 +14,10 @@ import { CONFIG_MISSING, startupCardLines } from "./startup-card.ts";
  * actual host binding belongs to the readonly history shell’s session_start. */
 export default function register(pi: ExtensionAPI): void {
   if (process.env.CADENCE_SUBAGENT_CHILD === "1") return;
-  registerActivity(pi);
+  const activity = registerActivity(pi);
+  registerSessionAutoTitle(pi, {
+    onTitle: (sessionId, title) => activity.notifyTitle(sessionId, title),
+  });
   registerHistoryShell(pi);
   registerCadenceMode(pi);
   // Readonly: notices the browser continuing the session this terminal holds.

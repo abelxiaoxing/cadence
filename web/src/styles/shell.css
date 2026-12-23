@@ -1266,6 +1266,11 @@ button.status-cwd:disabled {
   color: var(--text-faint);
   font-size: var(--workspace-meta-size);
 }
+.cwd-recent-activity {
+  margin-inline-start: auto;
+  margin-inline-end: 2px;
+  flex: none;
+}
 .legacy-migration {
   margin: 6px 0;
 }

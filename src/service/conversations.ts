@@ -587,8 +587,12 @@ export class Conversations {
     }
   };
   activity() {
-    return [...this.active.values()].map((live) =>
-      managedActivity({
+    const secrets = this.active.size ? (this.o.secrets?.() ?? []) : [];
+    return [...this.active.values()].map((live) => {
+      const sessionName = this.records?.sessions?.find(live.accepted.session)
+        ?.summary.name;
+      const rawTitle = sessionName ?? live.title;
+      return managedActivity({
         id: live.commandId,
         source: "turn",
         execution: live.execution,
@@ -596,13 +600,17 @@ export class Conversations {
         epoch: live.epoch,
         now: Date.now(),
         leaf: live.accepted.parent,
+        title:
+          rawTitle && rawTitle !== "Conversation"
+            ? sanitizeText(rawTitle, secrets)
+            : null,
         phase: live.abort.signal.aborted
           ? "stopping"
           : isLiveChatStatus(live.state.status)
             ? live.state.status
             : "settling",
-      }),
-    );
+      });
+    });
   }
   constructor(private readonly o: Options) {
     this.records = new ConversationRecords({

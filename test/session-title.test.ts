@@ -1,0 +1,344 @@
+import type {
+  Api,
+  AssistantMessage,
+  Context,
+  Model,
+  SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { expect, it, vi } from "vitest";
+import { registerSessionAutoTitle } from "../src/session-auto-title.ts";
+import {
+  extractGeneratedTitle,
+  formatTitleConversationContext,
+  generateSessionTitle,
+  isAttachmentOnlyTitleInput,
+  isLowSignalTitleInput,
+  normalizeGeneratedTitle,
+  preprocessTitleInput,
+  resolveTitleReasoning,
+} from "../src/session-title.ts";
+
+function fakeModel(
+  overrides: Partial<Model<Api>> & {
+    thinkingLevels?: Record<string, string | null>;
+  } = {},
+): Model<Api> {
+  return {
+    id: "test-model",
+    name: "Test Model",
+    api: "openai-completions",
+    provider: "test",
+    baseUrl: "http://127.0.0.1:1/v1",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: 4096,
+    ...overrides,
+  } as Model<Api>;
+}
+
+function reply(
+  text: string,
+  stopReason: AssistantMessage["stopReason"] = "stop",
+): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "openai-completions",
+    provider: "test",
+    model: "test-model",
+    usage: {
+      input: 10,
+      output: 5,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 15,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason,
+    timestamp: Date.now(),
+  };
+}
+
+it("filters low-signal greetings in English and Chinese while keeping real tasks", () => {
+  for (const filler of [
+    "",
+    "   ",
+    "hi",
+    "Hello!",
+    "ok thanks",
+    "12345",
+    "你好",
+    "在吗？",
+    "好的，谢谢",
+    "测试一下",
+    "嗯嗯",
+  ]) {
+    expect(isLowSignalTitleInput(filler), filler).toBe(true);
+  }
+  for (const task of [
+    "Fix retry queue dropping jobs",
+    "你好，帮我优化 WebUI 左侧栏多仓库展示",
+    "排查 OAuth 刷新超时问题",
+    "test why vitest hangs on windows",
+  ]) {
+    expect(isLowSignalTitleInput(task), task).toBe(false);
+  }
+});
+
+it("detects attachment-only prompts in English and Chinese", () => {
+  expect(isAttachmentOnlyTitleInput("fix [Image #1, 640x480]")).toBe(true);
+  expect(isAttachmentOnlyTitleInput("帮我看看这张图", true)).toBe(true);
+  expect(isAttachmentOnlyTitleInput("这个报错怎么回事", true)).toBe(true);
+  expect(isAttachmentOnlyTitleInput("", true)).toBe(true);
+  expect(
+    isAttachmentOnlyTitleInput("WebUI 左侧栏太丑了，帮我优化排版", true),
+  ).toBe(false);
+  expect(isAttachmentOnlyTitleInput("帮我看看这张图", false)).toBe(false);
+});
+
+it("strips fenced code blocks, ANSI escapes, XML envelopes, long hashes, and middle-truncates", () => {
+  const input = [
+    "\u001b[31mFix\u001b[0m regression from 1234567890abcdef1234567890",
+    "<tool_output>noisy payload</tool_output>",
+    "```ts\nconst giantNoise = 'Welcome to Example App';\n```",
+    "in sidebar layout",
+  ].join("\n");
+  const cleaned = preprocessTitleInput(input);
+  expect(cleaned).toContain("Fix regression from 1234567");
+  expect(cleaned).toContain("in sidebar layout");
+  expect(cleaned).not.toContain("Welcome to Example App");
+  expect(cleaned).not.toContain("noisy payload");
+  expect(cleaned).not.toContain("\u001b");
+
+  // Pure code fallback keeps the snippet instead of producing empty text.
+  const codeOnly = "```ts\nexport function parseAuthHeader() {}\n```";
+  expect(preprocessTitleInput(codeOnly)).toContain("parseAuthHeader");
+
+  const huge = `${"A".repeat(1800)} MIDDLE ${"Z".repeat(1800)}`;
+  const truncated = preprocessTitleInput(huge);
+  expect(truncated.length).toBeLessThanOrEqual(2000);
+  expect(truncated.startsWith("AAA")).toBe(true);
+  expect(truncated.endsWith("ZZZ")).toBe(true);
+  expect(truncated).toContain("chars omitted");
+});
+
+it("prefers thinking disabled on the same model, or the lowest supported thinking level", () => {
+  expect(
+    resolveTitleReasoning(fakeModel({ reasoning: false })),
+  ).toBeUndefined();
+  expect(resolveTitleReasoning(fakeModel({ reasoning: true }))).toBeUndefined();
+  expect(
+    resolveTitleReasoning(
+      fakeModel({
+        reasoning: true,
+        thinkingLevels: { off: "none", minimal: "minimal", low: "low" },
+      }),
+    ),
+  ).toBeUndefined();
+  expect(
+    resolveTitleReasoning(
+      fakeModel({
+        reasoning: true,
+        thinkingLevels: { off: null, minimal: "minimal", low: "low" },
+      }),
+    ),
+  ).toBe("minimal");
+  expect(
+    resolveTitleReasoning(
+      fakeModel({
+        reasoning: true,
+        thinkingLevels: { off: null, minimal: null, low: "low", high: "high" },
+      }),
+    ),
+  ).toBe("low");
+});
+
+it("extracts marked titles cleanly, rejects leaked thinking, prompt copies, and unmarked prose", () => {
+  expect(
+    extractGeneratedTitle(
+      reply(
+        "<think>drafting <title>wrong</title></think>\n<title>优化多仓库侧边栏</title>",
+      ).content,
+    ),
+  ).toBe("优化多仓库侧边栏");
+  expect(
+    extractGeneratedTitle(reply('{"title": "Fix OAuth refresh"}').content),
+  ).toBe("Fix OAuth refresh");
+  expect(extractGeneratedTitle(reply("<title/>").content)).toBeNull();
+  expect(
+    extractGeneratedTitle(reply("<title>none</title>").content),
+  ).toBeNull();
+  // Unmarked prose (such as a stub server returning "Done") is rejected.
+  expect(extractGeneratedTitle(reply("Done").content)).toBeNull();
+  expect(
+    extractGeneratedTitle(
+      reply("<think>still thinking without closing").content,
+    ),
+  ).toBeNull();
+
+  // Prompt examples are rejected so small models cannot echo examples verbatim.
+  expect(
+    normalizeGeneratedTitle("Fix retry queue dropping jobs", "some other task"),
+  ).toBeNull();
+  expect(
+    normalizeGeneratedTitle("优化左侧栏多仓库任务排版", "some other task"),
+  ).toBeNull();
+
+  // Strips quotes and trailing punctuation.
+  expect(
+    normalizeGeneratedTitle("“优化左侧栏多仓库展示。”", "优化左侧栏"),
+  ).toBe("优化左侧栏多仓库展示");
+  // Rejects overlong replies.
+  expect(normalizeGeneratedTitle("x".repeat(80), "long")).toBeNull();
+});
+
+it("calls the session model with temperature 0 when thinking is off, and omits temperature when thinking is forced", async () => {
+  const seen: SimpleStreamOptions[] = [];
+  const complete = vi.fn(
+    async (_model: Model<Api>, _ctx: unknown, opts?: SimpleStreamOptions) => {
+      if (opts) seen.push(opts);
+      return reply("<title>优化活动栏布局</title>");
+    },
+  );
+  const title1 = await generateSessionTitle(
+    "优化多仓库活动栏布局",
+    fakeModel({ reasoning: true }),
+    complete,
+  );
+  expect(title1).toBe("优化活动栏布局");
+  expect(seen[0]).toMatchObject({ temperature: 0 });
+  expect(seen[0].reasoning).toBeUndefined();
+
+  const title2 = await generateSessionTitle(
+    "优化多仓库活动栏布局",
+    fakeModel({
+      reasoning: true,
+      thinkingLevels: { off: null, minimal: null, low: "low" },
+    }),
+    complete,
+  );
+  expect(title2).toBe("优化活动栏布局");
+  expect(seen[1].reasoning).toBe("low");
+  expect(seen[1].temperature).toBeUndefined();
+});
+
+it("auto-titles TUI sessions on first meaningful turn, defers attachment-only turns, and never overwrites user names", async () => {
+  const handlers = new Map<string, (...args: any[]) => unknown>();
+  let sessionId = "session-1";
+  let sessionName: string | undefined;
+  let branch: any[] = [];
+  const pi = {
+    on: (event: string, fn: (...args: any[]) => unknown) => {
+      handlers.set(event, fn);
+      return () => {};
+    },
+    setSessionName: vi.fn((name: string) => {
+      sessionName = name;
+    }),
+  } as unknown as ExtensionAPI;
+
+  const titles: [string, string][] = [];
+  const complete = vi.fn(async (_m: Model<Api>, ctx: Context) => {
+    const content = ctx.messages[0]?.content;
+    const prompt = typeof content === "string" ? content : "";
+    if (prompt.includes("<chat>"))
+      return reply("<title>修复截图中的样式错位</title>");
+    return reply("<title>优化多仓库活动栏布局</title>");
+  });
+  registerSessionAutoTitle(pi, {
+    complete,
+    onTitle: (id, title) => titles.push([id, title]),
+  });
+
+  const makeCtx = () => ({
+    mode: "tui" as const,
+    hasUI: true,
+    model: fakeModel(),
+    modelRegistry: {},
+    sessionManager: {
+      getSessionId: () => sessionId,
+      getSessionName: () => sessionName,
+      getBranch: () => branch,
+    },
+  });
+
+  // 1. Greeting is skipped without calling the model.
+  handlers.get("input")?.({ text: "你好", images: [] }, makeCtx());
+  handlers.get("agent_start")?.({}, makeCtx());
+  await Promise.resolve();
+  expect(complete).not.toHaveBeenCalled();
+  expect(sessionName).toBeUndefined();
+
+  // 2. Meaningful next turn generates and applies the title immediately.
+  handlers.get("input")?.(
+    { text: "优化多仓库活动栏布局", images: [] },
+    makeCtx(),
+  );
+  handlers.get("agent_start")?.({}, makeCtx());
+  await vi.waitFor(() => expect(sessionName).toBe("优化多仓库活动栏布局"));
+  expect(titles).toEqual([["session-1", "优化多仓库活动栏布局"]]);
+
+  // 3. Already-named session is never overwritten.
+  complete.mockClear();
+  handlers.get("input")?.(
+    { text: "再改一下另一处样式", images: [] },
+    makeCtx(),
+  );
+  handlers.get("agent_start")?.({}, makeCtx());
+  await Promise.resolve();
+  expect(complete).not.toHaveBeenCalled();
+
+  // 4. New session with image-only prompt defers until agent_settled.
+  sessionId = "session-2";
+  sessionName = undefined;
+  branch = [
+    {
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "帮我看看这张图" },
+          { type: "image", data: "x", mimeType: "image/png" },
+        ],
+      },
+    },
+  ];
+  handlers.get("session_start")?.({ reason: "new" }, makeCtx());
+  handlers.get("input")?.(
+    { text: "帮我看看这张图", images: [{ type: "image" }] },
+    makeCtx(),
+  );
+  handlers.get("agent_start")?.({}, makeCtx());
+  await Promise.resolve();
+  expect(complete).not.toHaveBeenCalled();
+
+  branch.push({
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "截图中显示的是左侧栏多仓库卡片的垂直间距和路径重复导致的样式错位问题，我来帮你整理一下优化方案。",
+        },
+      ],
+    },
+  });
+  handlers.get("agent_settled")?.({}, makeCtx());
+  await vi.waitFor(() => expect(sessionName).toBe("修复截图中的样式错位"));
+  expect(titles.at(-1)).toEqual(["session-2", "修复截图中的样式错位"]);
+});
+
+it("formats multi-turn conversation context for deferred titling", () => {
+  const ctx = formatTitleConversationContext([
+    { role: "user", text: "帮我看这张图" },
+    { role: "assistant", text: "截图里是 OAuth 回调端口冲突导致的登录失败。" },
+  ]);
+  expect(ctx).toContain("<chat>");
+  expect(ctx).toContain("<user>");
+  expect(ctx).toContain("<assistant>");
+  expect(ctx).toContain("OAuth 回调端口冲突");
+});

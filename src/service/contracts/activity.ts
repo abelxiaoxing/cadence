@@ -33,12 +33,30 @@ export const ACTIVITY_PHASES = [
   "stopping",
   "settling",
 ] as const;
+export const ACTIVITY_TITLE_CHARS = 100;
+const ACTIVITY_TITLE_BYTES = 4 * ACTIVITY_TITLE_CHARS;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: normalize control chars in display titles
+const ACTIVITY_TITLE_CONTROLS = /[\u0000-\u001f\u007f-\u009f]+/g;
+
+export function normalizeActivityTitle(
+  value: string | null | undefined,
+): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(ACTIVITY_TITLE_CONTROLS, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  return [...cleaned].slice(0, ACTIVITY_TITLE_CHARS).join("");
+}
+
 export interface Activity {
   id: string;
   source: "terminal" | "turn" | "workflow";
   sessionId: string | null;
   cwd: string;
   leaf: string | null;
+  title?: string | null;
   history: "shared" | "unavailable";
   phase: (typeof ACTIVITY_PHASES)[number];
   freshness: "current" | "stale" | "unknown";
@@ -49,12 +67,15 @@ export interface Activity {
   executionCwd: string | null;
 }
 export function decodeActivity(value: unknown): Activity {
+  const hasTitle =
+    !!value && typeof value === "object" && Object.hasOwn(value, "title");
   const o = closed(value, [
     "id",
     "source",
     "sessionId",
     "cwd",
     "leaf",
+    ...(hasTitle ? ["title"] : []),
     "history",
     "phase",
     "freshness",
@@ -63,12 +84,18 @@ export function decodeActivity(value: unknown): Activity {
     "instance",
     "executionCwd",
   ]);
+  const title = !hasTitle
+    ? undefined
+    : o.title === null
+      ? null
+      : text(o.title, ACTIVITY_TITLE_BYTES, true);
   return {
     id: decodeId(o.id),
     source: oneOf(o.source, ["terminal", "turn", "workflow"]),
     sessionId: o.sessionId === null ? null : decodeSessionId(o.sessionId),
     cwd: text(o.cwd, 4096, true),
     leaf: o.leaf === null ? null : text(o.leaf, 128, true),
+    ...(hasTitle ? { title } : {}),
     history: oneOf(o.history, ["shared", "unavailable"]),
     phase: oneOf(o.phase, ACTIVITY_PHASES),
     freshness: oneOf(o.freshness, ["current", "stale", "unknown"]),
@@ -154,6 +181,7 @@ export function managedActivity(input: {
   phase: Activity["phase"];
   now: number;
   leaf?: string | null;
+  title?: string | null;
   executionCwd?: string | null;
 }): Activity {
   const e = input.execution;
@@ -162,12 +190,14 @@ export function managedActivity(input: {
     e?.checkoutRoot === input.root &&
     e.version.epoch === input.epoch &&
     location?.cwd === e.cwd;
+  const title = normalizeActivityTitle(input.title);
   return {
     id: input.id,
     source: input.source,
     sessionId: attributed ? location.id : null,
     cwd: attributed ? e.cwd : input.root,
     leaf: input.leaf ?? null,
+    ...(title ? { title } : {}),
     history: "shared",
     phase: input.phase,
     freshness: "current",

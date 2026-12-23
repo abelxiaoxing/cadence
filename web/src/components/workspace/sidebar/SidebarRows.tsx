@@ -146,7 +146,9 @@ export function renderConversationSidebarRow({
   const showActions = !!chat && !replying && !unsettled(status);
   const label = chat ?? {
     id,
-    title: t("Conversation {id}", { id }),
+    title:
+      reports?.find((a) => a.title?.trim())?.title?.trim() ||
+      t("Conversation {id}", { id }),
   };
   return (
     <div

@@ -182,7 +182,7 @@ it("groups the selected project's associated work on first discovery, before his
     true,
   );
   expect(next.indexOf(">Conversation pi-session<")).toBeLessThan(
-    next.indexOf(">/other<"),
+    next.indexOf('title="/other"'),
   );
   const primary = (html: string) =>
     html.match(/<div class="conversation-row">(.*?)<\/button>/s)?.[1];
@@ -211,27 +211,27 @@ it("groups the selected project's associated work on first discovery, before his
   expect(details).not.toMatch(/<button|Stop|Cancel/i);
   // The other directory keeps its ordinary rows, even for the very same
   // producer, session and run. Only its unattributed one is disabled.
-  expect(list.match(/<button/g)).toHaveLength(6);
-  const other = list.split('<p class="panel-hint">/other</p>')[1];
+  expect(list.match(/<button\b[^>]*class="session-item/g)).toHaveLength(6);
+  const other = list.split('title="/other"')[1];
   const buttons = [...other.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)];
   expect(buttons).toHaveLength(2);
-  for (const [disabled, title, phase] of [
+  for (const [disabled, label, phase] of [
     [true, "Unattributed work", "implementing"],
-    [false, "pi-session", "turn"],
+    [false, "Cadence workflow", "turn"],
   ] as const) {
     const rows = buttons.filter(
       ([, attrs]) => /\sdisabled(?:=|\s|$)/.test(attrs) === disabled,
     );
     expect(rows).toHaveLength(1);
     const [, attrs, body] = rows[0];
-    expect(attrs).toContain('class="session-item"');
-    expect(body).toContain(
-      `<span class="session-info"><span class="session-title">${title}</span>`,
-    );
-    expect(body).toContain(
-      `<span class="session-sub">Cadence workflow · ${phase} · Status up to date</span>`,
-    );
-    expect(body).toContain('<span class="session-sub">/other</span>');
+    expect(attrs).toContain('class="session-item activity-row running"');
+    expect(attrs).toContain(`Cadence workflow · ${phase}`);
+    expect(attrs).toContain("/other");
+    expect(body).toContain(`<span class="session-title">${label}</span>`);
+    expect(body).toContain(`<span>${phase}</span>`);
+    // Root path and routine "Status up to date" are never repeated in the row body.
+    expect(body).not.toContain(">/other<");
+    expect(body).not.toContain("Status up to date");
   }
 });
 it("requires shared history and the matching kind of producer identity to group cold reports", () => {
@@ -255,7 +255,7 @@ it("requires shared history and the matching kind of producer identity to group 
   expect(html).toContain('aria-label="Details · Conversation pi-session (2)"');
   for (const a of [terminal, second])
     expect(html).toContain(`${a.instance} · ${a.id}"`);
-  expect(html.match(/class="session-title">pi-session</g)).toHaveLength(
+  expect(html.match(/class="session-item activity-row/g)).toHaveLength(
     raw.length,
   );
 });
@@ -492,7 +492,12 @@ it("pins only the selected directory's exact work through expired and incomplete
     ).toHaveLength(count);
     if (label) expect(html).toContain(`role="img" aria-label="${label}"`);
     if (label !== "Working") expect(html).not.toContain('aria-label="Working"');
-    expect(html.includes(">/other<")).toBe(other);
+    expect(html.includes('title="/other"')).toBe(other);
+    if (other) {
+      expect(html.indexOf("activity-dock")).toBeGreaterThan(
+        html.indexOf('class="task-list"'),
+      );
+    }
     expect(html).not.toMatch(/conversation-stop|Cancel workflow|Cancel run/);
     return html;
   };
@@ -777,4 +782,65 @@ it("R6: an incompatible history scope displays the activity and disables transcr
   expect(html).toContain("History configuration differs");
   expect(html).toContain("disabled");
   expect(html).toContain("pi-session");
+});
+
+it("docks other-folder activity below history with concise folder cards, titles, and no repeated paths or raw UUID titles", () => {
+  const value: ActivityDiscovery = {
+    kind: "activity-discovery",
+    epoch,
+    observedAt: Date.now(),
+    completeness: "complete",
+    unavailable: 0,
+    projects: [
+      {
+        path: "C:\\work\\cadence",
+        activities: [
+          activity({
+            cwd: "C:\\work\\cadence",
+            sessionId: "01a2a1c6-a2b6-7489-8286-111111111111",
+            title: "优化左侧栏多仓库展示",
+          }),
+        ],
+      },
+      {
+        path: "C:\\tools\\whisper",
+        activities: [
+          activity({
+            cwd: "C:\\tools\\whisper",
+            sessionId: "01a2a1f9-b841-7719-a2fc-222222222222",
+            title: null,
+          }),
+        ],
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <ActivityList
+        project="C:\\work\\other"
+        value={value}
+        error=""
+        opening={false}
+        onOpen={() => {}}
+      />
+    </LocaleProvider>,
+  );
+  expect(html).toContain("其他文件夹");
+  expect(html).toContain('class="activity-project-name">cadence</span>');
+  expect(html).toContain('class="activity-project-name">whisper</span>');
+  expect(html).toContain(
+    '<span class="session-sub">优化左侧栏多仓库展示</span>',
+  );
+  // Single-activity folders merge into one compact card without a separate group header or repeated path text.
+  expect(html).not.toContain("activity-project-header");
+  expect(html).not.toContain(">C:\\work\\cadence<");
+  expect(html).not.toContain(">C:\\tools\\whisper<");
+  // Healthy rows show a compact stage badge without redundant "状态最新" text or raw UUID titles.
+  expect(html).toContain("<span>终端</span>");
+  expect(html).not.toContain(">状态最新<");
+  expect(html).not.toContain(">01a2a1c6-a2b6-7489-8286-111111111111<");
+  expect(html).not.toContain(">01a2a1f9-b841-7719-a2fc-222222222222<");
+  // Full diagnostics remain accessible in button tooltips.
+  expect(html).toContain("C:\\work\\cadence");
+  expect(html).toContain("01a2a1f9-b841-7719-a2fc-222222222222");
 });

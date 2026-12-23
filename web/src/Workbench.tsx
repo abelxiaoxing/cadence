@@ -54,6 +54,7 @@ import { readEntry } from "./client/workbench-entry";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { FolderSetup } from "./components/workspace/FolderSetup";
 import { describeError, useT } from "./i18n/locale";
+import { canonicalPathKey } from "./navigation/folder-labels";
 
 /** Entry discovery and directory selection never start execution. Only an
  * explicit Send prepares a project owner.
@@ -432,6 +433,7 @@ export function Workbench() {
             error: activities.error,
             opening: !!opening,
             project: selectedProjectPath,
+            knownPaths: entry.projects.map((p) => p.path),
             onOpen: onOpenActivity,
           }
         : undefined,
@@ -537,10 +539,24 @@ export function Workbench() {
       selectOnly
       client={directories}
       current={project?.cwd ?? ""}
-      projects={entry.projects.map((p) => ({
-        path: p.cwd,
-        current: p.id === selected,
-      }))}
+      projects={entry.projects.map((p) => {
+        const targetKey = canonicalPathKey(p.path);
+        const matched = activities.value?.projects.find(
+          (item) => canonicalPathKey(item.path) === targetKey,
+        );
+        const activityState: "live" | "stale" | undefined =
+          matched && matched.activities.length > 0
+            ? !activities.error &&
+              matched.activities.some((a) => a.freshness === "current")
+              ? "live"
+              : "stale"
+            : undefined;
+        return {
+          path: p.cwd,
+          current: p.id === selected,
+          ...(activityState ? { activity: activityState } : {}),
+        };
+      })}
       initial={picker}
       home={entry.home}
       epoch={entry.epoch}

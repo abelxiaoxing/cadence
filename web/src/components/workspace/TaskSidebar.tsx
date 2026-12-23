@@ -430,13 +430,6 @@ export function TaskSidebar({
   } = projection;
   return (
     <aside className="panel panel-left lp-panel">
-      {!signInRequired && discovery && (
-        <ActivityList
-          {...discovery}
-          represented={awaitingHistory ? undefined : represented}
-          awaitingHistory={awaitingHistory}
-        />
-      )}
       {legacy.runStripSlot}
       <ConversationActions
         disabled={signInRequired || awaitingHistory}
@@ -688,6 +681,13 @@ export function TaskSidebar({
           {legacy.orphanConversationsSlot}
         </div>
       </section>
+      {!signInRequired && discovery && (
+        <ActivityList
+          {...discovery}
+          represented={awaitingHistory ? undefined : represented}
+          awaitingHistory={awaitingHistory}
+        />
+      )}
     </aside>
   );
 }
