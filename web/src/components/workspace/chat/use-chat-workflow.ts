@@ -45,7 +45,6 @@ export function useChatWorkflow({
   running,
   context,
   workflowRefresh,
-  workflowError,
   planRead,
   state,
   latestState,
@@ -79,7 +78,6 @@ export function useChatWorkflow({
   running: boolean;
   context?: ConversationContext;
   workflowRefresh(): void;
-  workflowError?: string;
   planRead?: Pick<ReturnType<typeof useWorkbench>, "value">;
   state?: CadenceConversation;
   latestState: RefObject<CadenceConversation | undefined>;
@@ -204,8 +202,6 @@ export function useChatWorkflow({
     workflowRefresh,
   });
 
-  const modeUnavailable = !cadenceKnown && !!workflowError;
-
   return {
     retire: design.retire,
     runs: runObservation.runs,
@@ -222,6 +218,5 @@ export function useChatWorkflow({
     designRequest: design.designRequest,
     designSlot: design.designSlot,
     editDesign: design.editDesign,
-    modeUnavailable,
   };
 }

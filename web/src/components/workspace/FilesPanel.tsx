@@ -406,8 +406,9 @@ export function FilesPanel({
             <p className="panel-empty">{t("No matching files")}</p>
           )
         ) : !state.listing && !state.listError ? (
-          <p className="panel-empty" role="status">
-            {t("Reading files…")}
+          <p className="quiet-loading" role="status">
+            <span className="working-spin" aria-hidden="true" />
+            <span className="visually-hidden">{t("Reading files…")}</span>
           </p>
         ) : (
           <FileDirectoryList

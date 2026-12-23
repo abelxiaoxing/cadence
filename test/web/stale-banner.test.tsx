@@ -734,7 +734,7 @@ function expectReady(
     ),
   );
   expect(view.summary).toContain(
-    `<span class="status-latency">${placeholder}</span>`,
+    `<span class="status-latency visually-hidden">${placeholder}</span>`,
   );
   expect(view.summary).not.toMatch(/<svg|<button/);
 }
@@ -757,7 +757,11 @@ function expectStatement(
   text: string,
 ) {
   expect(view.details).toBeUndefined();
-  expect(view.summary).toContain(`role="status">${text}</span>`);
+  expect(view.summary).toMatch(
+    new RegExp(
+      `role="status">(?:<span class="visually-hidden">)?${text}(?:</span>)?</span>`,
+    ),
+  );
   expect(view.summary).not.toMatch(/<svg|<button/);
 }
 afterEach(() => {

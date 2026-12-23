@@ -636,7 +636,7 @@ it("expanding Earlier or typing a filter asks for the pages not shown yet, one a
   tree = await setMore({ hasMore: true, loading: true, loadMore });
   const busy = renderToStaticMarkup(tree);
   expect(busy).toContain(
-    '<p class="panel-hint" role="status">Loading older conversations…</p>',
+    '<p class="quiet-loading" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Loading older conversations…</span></p>',
   );
   expect(busy.match(/Loading older conversations…/g)).toHaveLength(1);
   expect(loadMore).toHaveBeenCalledTimes(1);
@@ -860,6 +860,66 @@ it("the sidebar history offers no paging buttons: a failed read keeps its statem
     expect(html).not.toMatch(
       /Newer conversations|Latest conversations|Older conversations/,
     );
+});
+
+it("localizes sidebar history errors inside the styled error banner instead of raw error codes", () => {
+  const no = () => {};
+  const listed = { ...chat(id(), 2), title: "Kept session" };
+  const zhHtml = renderToStaticMarkup(
+    <LocaleProvider initial="zh">
+      <AppSidebar
+        client={new ServiceClient(transport())}
+        showSidebar
+        activeRuns={[]}
+        activeRunsProjection={{
+          status: "complete",
+          storeId: id(),
+          workspaceId: id(),
+          epoch: id(),
+          runs: [],
+        }}
+        attached
+        canceling={new Set()}
+        onCancel={no}
+        executionStopped={false}
+        historyKey="k"
+        independent={false}
+        taskId={null}
+        scope={null}
+        runs={[]}
+        chats={{
+          entries: [listed],
+          error: "unavailable",
+          loading: false,
+          loadingMore: false,
+          hasMore: false,
+          loadMore: no,
+          refresh: no,
+        }}
+        chatActivityKnown
+        chatId={null}
+        onSelectChat={no}
+        actionCurrent={() => true}
+        historyActionsUnavailable=""
+        onConversationsChanged={no}
+        workflowError={false}
+        agent={null}
+        onSelectWorkflow={no}
+        canCancelWorkflow={() => false}
+        onCancelWorkflow={async () => {}}
+        onSelectTask={no}
+        onSelectScope={no}
+        workspacePresent
+        signInRequired={false}
+        hasBackgroundWorkflows
+        onOpenChatAgent={no}
+      />
+    </LocaleProvider>,
+  );
+  expect(zhHtml).toContain('class="lp-history-error"');
+  expect(zhHtml).toContain("服务暂时不可用（unavailable）。");
+  expect(zhHtml).toContain('class="ghost lp-history-refresh"');
+  expect(zhHtml).toContain(">刷新</button>");
 });
 
 it("treats error-free owner handoff or initial attachment as loading rather than flashing stale sidebar status", () => {

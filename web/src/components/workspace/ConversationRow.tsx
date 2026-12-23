@@ -467,16 +467,28 @@ export function ArchivedList({
         />
       )}
       {list.error && (
-        <p role="alert" className="panel-hint">
-          {t(
-            "Archived conversations could not be read; this is not an empty list.",
-          )}{" "}
-          {describeError(t, list.error)}
-        </p>
+        <div className="lp-history-error">
+          <p role="alert" className="lp-history-error-text">
+            {t(
+              "Archived conversations could not be read; this is not an empty list.",
+            )}{" "}
+            {describeError(t, list.error)}
+          </p>
+          <button
+            type="button"
+            className="ghost lp-history-refresh"
+            onClick={list.refresh}
+          >
+            {t("Refresh")}
+          </button>
+        </div>
       )}
       {list.loading && (
-        <p className="panel-hint" role="status">
-          {t("Reading archived conversations…")}
+        <p className="quiet-loading" role="status">
+          <span className="working-spin" aria-hidden="true" />
+          <span className="visually-hidden">
+            {t("Reading archived conversations…")}
+          </span>
         </p>
       )}
       {shown.map(row)}
@@ -497,14 +509,12 @@ export function ArchivedList({
         </button>
       )}
       {list.loadingMore && (
-        <p className="panel-hint" role="status">
-          {t("Loading older conversations…")}
+        <p className="quiet-loading" role="status">
+          <span className="working-spin" aria-hidden="true" />
+          <span className="visually-hidden">
+            {t("Loading older conversations…")}
+          </span>
         </p>
-      )}
-      {list.error && (
-        <button type="button" onClick={list.refresh}>
-          {t("Refresh")}
-        </button>
       )}
     </nav>
   );

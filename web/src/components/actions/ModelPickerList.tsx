@@ -144,8 +144,9 @@ export function renderModelPickerList({
       ref={listRef}
     >
       {loading && (
-        <p className="model-empty" role="status">
-          {t("Reading models…")}
+        <p className="model-empty quiet-loading" role="status">
+          <span className="working-spin" aria-hidden="true" />
+          <span className="visually-hidden">{t("Reading models…")}</span>
         </p>
       )}
       {recentEntries.length > 0 && (

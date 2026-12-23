@@ -28,7 +28,7 @@ const classes = {
   off: "off",
 } as const;
 export const modeHints = {
-  unknown: "Cadence state unavailable",
+  unknown: null,
   on: "Cadence stays on until you exit.",
   armed: "Your next message turns on Cadence mode.",
   leaving: "Your next message exits Cadence mode and sends normally.",
@@ -62,7 +62,7 @@ export function CadenceModeButton({
       onClick={onClick}
     >
       <FiZap className="mode-toggle-icon" aria-hidden="true" />
-      <span className="mode-toggle-label">{label}</span>
+      <span className="mode-toggle-label">Cadence</span>
       {state !== "unknown" && (
         <span className="mode-switch" aria-hidden="true" />
       )}

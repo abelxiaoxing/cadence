@@ -177,7 +177,7 @@ it.each(["en", "zh"] as const)(
       expect(html).toContain(`title="${neutral}"`);
       expect(html).toContain('class="mode-toggle-icon"');
       expect(html).toContain(
-        `<span class="mode-toggle-label">${neutral}</span></button>`,
+        '<span class="mode-toggle-label">Cadence</span></button>',
       );
       expect(html).not.toMatch(/aria-pressed=|class="mode-switch"/);
     }
@@ -432,7 +432,9 @@ it.each(["en", "zh"] as const)(
       );
     const reading = locale === "en" ? "Reading…" : "读取中…";
     const pending = render(true);
-    expect(pending).toContain(`<p role="status">${reading}</p>`);
+    expect(pending).toContain(
+      `<p class="quiet-loading" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">${reading}</span></p>`,
+    );
     expect(pending).toContain('title="notes.txt"');
     expect(pending).toContain(
       `aria-label="${locale === "en" ? "Close preview" : "关闭预览"}"`,

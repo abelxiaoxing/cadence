@@ -454,31 +454,38 @@ export function ModelPicker({
   const deferred =
     availability.status === "stopped" || availability.status === "not-started";
   const history = !catalog ? lastModel : null;
-  // Preparing is said by the button's name and tooltip, not by its text: the
-  // text's place holds the ring until a model is known.
-  const preparing = availability.status === "preparing";
-  const statusText =
-    read.preview ||
-    (read.loading && onPreviewChoice) ||
-    (catalogError && onPreviewChoice)
-      ? loading
-        ? t("Reading models…")
-        : catalogError
-          ? t("Model list unavailable")
-          : t("Choose a model")
-      : deferred
-        ? t("Choose a model")
-        : availability.status === "preparing"
-          ? t("Preparing execution…")
-          : availability.status === "connecting"
-            ? t("Checking execution state…")
-            : availability.status === "unavailable"
-              ? t("Execution state unavailable")
-              : loading
-                ? t("Reading models…")
-                : catalogError
-                  ? t("Model list unavailable")
-                  : t("Choose a model");
+  const previewSurface =
+    !!read.preview ||
+    (read.loading && !!onPreviewChoice) ||
+    (!!catalogError && !!onPreviewChoice);
+  // Transient read/connect/prepare states are said by the button's name and
+  // tooltip, not by visible text: the text's place holds the ring until a model
+  // or explicit error is known.
+  const quietSpinner = previewSurface
+    ? loading
+    : !deferred &&
+      (availability.status === "preparing" ||
+        availability.status === "connecting" ||
+        (availability.status === "ready" && loading));
+  const statusText = previewSurface
+    ? loading
+      ? t("Reading models…")
+      : catalogError
+        ? t("Model list unavailable")
+        : t("Choose a model")
+    : deferred
+      ? t("Choose a model")
+      : availability.status === "preparing"
+        ? t("Preparing execution…")
+        : availability.status === "connecting"
+          ? t("Checking execution state…")
+          : availability.status === "unavailable"
+            ? t("Execution state unavailable")
+            : loading
+              ? t("Reading models…")
+              : catalogError
+                ? t("Model list unavailable")
+                : t("Choose a model");
   const visualPlaceholder =
     !current &&
     !history &&
@@ -575,14 +582,13 @@ export function ModelPicker({
         <FiCpu aria-hidden="true" />
         <span className="model-trigger-text">
           {current?.model ??
-            (history
-              ? t("Last used: {model}", { model: history.model })
-              : (visualPlaceholder?.model ??
-                (preparing ? (
-                  <span className="working-spin" aria-hidden="true" />
-                ) : (
-                  statusText
-                ))))}
+            history?.model ??
+            visualPlaceholder?.model ??
+            (quietSpinner ? (
+              <span className="working-spin" aria-hidden="true" />
+            ) : (
+              statusText
+            ))}
         </span>
         {!canQuickThink && (
           <span className="model-trigger-level" title={t("Thinking")}>

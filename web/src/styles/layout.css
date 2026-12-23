@@ -286,6 +286,13 @@
   line-height: 1.45;
   color: var(--workspace-meta-fg);
 }
+.quiet-loading {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 4px 8px;
+}
 .panel-empty {
   margin: 0;
   padding: 16px 8px;
@@ -1044,10 +1051,15 @@
   flex: 1;
   min-width: 0;
   gap: 6px;
-  padding: 0;
+  padding: 2px 4px;
+  margin-inline-start: -4px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   text-align: left;
+}
+.lp-section-heading:focus-visible {
+  outline-offset: 1px;
 }
 .lp-section-heading:hover:not(:disabled) {
   background: transparent;

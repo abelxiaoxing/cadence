@@ -555,13 +555,20 @@ export function TaskSidebar({
                 {t("Sign-in required")}
               </p>
             ) : awaitingHistory ? (
-              <p className="panel-empty" role="status">
-                {historyReadError
-                  ? t(
-                      "Conversation history could not be read; this is not an empty history.",
-                    )
-                  : t("Reading conversation history…")}
-              </p>
+              historyReadError ? (
+                <p className="panel-empty" role="status">
+                  {t(
+                    "Conversation history could not be read; this is not an empty history.",
+                  )}
+                </p>
+              ) : (
+                <p className="quiet-loading" role="status">
+                  <span className="working-spin" aria-hidden="true" />
+                  <span className="visually-hidden">
+                    {t("Reading conversation history…")}
+                  </span>
+                </p>
+              )
             ) : (
               <>
                 {hasFilterable && (

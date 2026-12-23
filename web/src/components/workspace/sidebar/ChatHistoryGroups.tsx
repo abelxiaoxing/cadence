@@ -71,8 +71,11 @@ export function renderChatHistoryGroups({
           {earlierExpanded &&
             earlierChats.map((chat) => renderRow(chat.id, chat))}
           {earlierExpanded && loadingMore && (
-            <p className="panel-hint" role="status">
-              {t("Loading older conversations…")}
+            <p className="quiet-loading" role="status">
+              <span className="working-spin" aria-hidden="true" />
+              <span className="visually-hidden">
+                {t("Loading older conversations…")}
+              </span>
             </p>
           )}
         </div>

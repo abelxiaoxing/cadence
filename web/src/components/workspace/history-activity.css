@@ -215,3 +215,29 @@
 .lp-degraded-body > .panel-hint {
   padding: 4px 10px;
 }
+.lp-history-error {
+  margin: 6px 2px 4px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 24%, var(--border-soft));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--red) 6%, transparent);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lp-history-error-text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--workspace-meta-size);
+  line-height: 1.4;
+  color: var(--red-text);
+  overflow-wrap: anywhere;
+}
+.lp-history-refresh {
+  flex: none;
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 6px;
+  font-size: var(--workspace-meta-size);
+}

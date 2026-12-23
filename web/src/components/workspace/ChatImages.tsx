@@ -176,7 +176,10 @@ function RecordedImage({
           onError={() => setFailed(true)}
         />
       ) : (
-        <span className="inspector-note">{t("Loading image…")}</span>
+        <span className="quiet-loading" role="status">
+          <span className="working-spin" aria-hidden="true" />
+          <span className="visually-hidden">{t("Loading image…")}</span>
+        </span>
       )}
       {lightbox}
     </>

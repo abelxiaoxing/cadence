@@ -160,7 +160,7 @@ export function renderConversationSidebarRow({
         activityState={activityState}
         state={
           staleReply
-            ? t("Not read yet")
+            ? ""
             : status && status !== "completed" && !unsettled(status)
               ? tx(status)
               : ""

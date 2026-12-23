@@ -179,10 +179,7 @@ export function deriveComposerState({
       ? "Your next message exits Cadence mode."
       : modeHints[displayModeState];
 
-  const quietInitialRead =
-    waitingInitialRead &&
-    (!readingShown ||
-      (freshEntry && shownDraft.trim() === "" && shownImagesCount === 0));
+  const hasDraft = shownDraft.trim() !== "" || shownImagesCount > 0;
   const routine = routineSend || busy;
   const composerStatus =
     routine || matchedPending
@@ -192,7 +189,7 @@ export function deriveComposerState({
         : canPrepareOnly || canSend
           ? undefined
           : (waitingReason ??
-            (quietInitialRead
+            (waitingInitialRead || !hasDraft
               ? undefined
               : t(
                   "Sending is unavailable until the conversation is read; your draft stays here.",

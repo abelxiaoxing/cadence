@@ -89,7 +89,9 @@ export function ConnectionStatus({
         </span>
       )}
       {latency === null && latencyPlaceholder && (
-        <span className="status-latency">{latencyPlaceholder}</span>
+        <span className="status-latency visually-hidden">
+          {latencyPlaceholder}
+        </span>
       )}
     </span>
   );
@@ -108,17 +110,17 @@ export function ReplyStatus({ clock }: { clock: ReplyClock }) {
   const { t } = useT();
   if (clock === "unavailable")
     return (
-      <StatusItem tone="faint" role="status">
+      <span className="visually-hidden" role="status">
         {t("Conversation activity unavailable.")}
-      </StatusItem>
+      </span>
     );
   return clock === "idle" ? null : (
     <WorkingStatus since={clock} label={t("Working")} />
   );
 }
 
-/** A live reply: a spinner, its label and the time since the turn began.
- * `since` is the turn's recorded start (epoch ms); 0 shows no duration. */
+/** A live reply: a spinner and the elapsed time since the turn began, keeping
+ * the status label off-screen for assistive readers. */
 function WorkingStatus({ since, label }: { since: number; label: string }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -134,7 +136,7 @@ function WorkingStatus({ since, label }: { since: number; label: string }) {
       title={elapsed ? `${label} · ${elapsed}` : label}
     >
       <span className="working-spin" aria-hidden="true" />
-      <span className="bar-item-text">{label}</span>
+      <span className="bar-item-text visually-hidden">{label}</span>
       {elapsed && <span className="bar-item-duration">{elapsed}</span>}
     </span>
   );

@@ -72,6 +72,12 @@ it("shows observed generation, not a failure or retry, only while running", () =
     );
   expect(render("en")).toContain("Generating tool arguments");
   expect(render("zh")).toContain("正在生成工具参数");
+  // Normal generation phases keep the visual transcript quiet (ring + sr-only text),
+  // never rendering visible phase boilerplate under the reply.
+  expect(render("zh")).toContain(
+    '<span class="visually-hidden">正在生成工具参数</span>',
+  );
+  expect(render("zh")).not.toContain("chat-turn-retry");
   value.request.repetition = {
     block: "tool-input",
     periodBytes: 5,
@@ -83,10 +89,12 @@ it("shows observed generation, not a failure or retry, only while running", () =
   expect(render("en")).toContain("Repeating output");
   expect(render("en")).toContain("Generating tool arguments");
   expect(render("zh")).toContain("重复输出");
+  expect(render("zh")).toContain("chat-turn-retry");
   value.request.repetition.continuing = false;
   value.request.phase = "thinking";
   expect(render("zh")).toContain("模型正在思考");
   expect(render("zh")).not.toContain("重复输出");
+  expect(render("zh")).not.toContain("chat-turn-retry");
   value.status = "completed";
   expect(render("en")).not.toContain("Repeating output");
 });

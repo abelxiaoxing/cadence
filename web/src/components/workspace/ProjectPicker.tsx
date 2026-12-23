@@ -458,8 +458,9 @@ export function ProjectPicker({
         aria-busy={reading || undefined}
       >
         {reading && (
-          <p role="status" className="cwd-picker-note">
-            {t("Reading folder…")}
+          <p role="status" className="cwd-picker-note quiet-loading">
+            <span className="working-spin" aria-hidden="true" />
+            <span className="visually-hidden">{t("Reading folder…")}</span>
           </p>
         )}
         {listing?.parent && (

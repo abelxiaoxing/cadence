@@ -348,9 +348,9 @@ export function ChatTranscript({
           </p>
         )}
         {!available && !observed && !summary && history.rows.length === 0 && (
-          <p role="status" className="panel-hint">
+          <span role="status" className="visually-hidden">
             {t("Conversation content has not been read yet.")}
-          </p>
+          </span>
         )}
         {/* Only the silhouettes are seen while a slow read runs; the status
             word is for readers of the page. */}

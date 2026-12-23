@@ -147,7 +147,10 @@ export function ComposerMentionMenu({
             {describeError(t, error)}
           </p>
         ) : loading ? (
-          <p className="mention-menu-note">{t("Reading files…")}</p>
+          <p className="mention-menu-note quiet-loading" role="status">
+            <span className="working-spin" aria-hidden="true" />
+            <span className="visually-hidden">{t("Reading files…")}</span>
+          </p>
         ) : entries.length === 0 ? (
           <p className="mention-menu-note">{t("No matching files")}</p>
         ) : null}

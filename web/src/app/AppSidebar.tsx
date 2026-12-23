@@ -18,7 +18,7 @@ import {
 } from "../components/workspace/AgentDock";
 import { TaskSidebar } from "../components/workspace/TaskSidebar";
 import type { CanCancelWorkflow } from "../components/workspace/WorkflowPanel";
-import { useT } from "../i18n/locale";
+import { describeError, useT } from "../i18n/locale";
 import type { Scope } from "../types";
 
 export function AppSidebar({
@@ -182,14 +182,27 @@ export function AppSidebar({
         }}
         chatHistoryControls={
           <>
-            {chats.error && <p role="alert">{chats.error}</p>}
             {chats.loading && (
-              <p className="panel-hint">{t("Reading conversation history…")}</p>
+              <p className="quiet-loading" role="status">
+                <span className="working-spin" aria-hidden="true" />
+                <span className="visually-hidden">
+                  {t("Reading conversation history…")}
+                </span>
+              </p>
             )}
             {chats.error && (
-              <button type="button" onClick={chats.refresh}>
-                {t("Refresh")}
-              </button>
+              <div className="lp-history-error">
+                <p role="alert" className="lp-history-error-text">
+                  {describeError(t, chats.error)}
+                </p>
+                <button
+                  type="button"
+                  className="ghost lp-history-refresh"
+                  onClick={chats.refresh}
+                >
+                  {t("Refresh")}
+                </button>
+              </div>
             )}
           </>
         }

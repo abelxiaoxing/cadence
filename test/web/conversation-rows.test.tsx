@@ -363,7 +363,7 @@ it("the archived view appends its older pages on request, one read at a time, an
     /<button type="button" disabled="">Older conversations<\/button>/,
   );
   expect(busy).toMatch(
-    /<p class="panel-hint" role="status">Loading older conversations…<\/p>/,
+    /<p class="quiet-loading" role="status"><span class="working-spin" aria-hidden="true"><\/span><span class="visually-hidden">Loading older conversations…<\/span><\/p>/,
   );
   // The control asks the list for its next page, nothing else.
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

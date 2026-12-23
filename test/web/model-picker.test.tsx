@@ -227,9 +227,9 @@ it.each([
       { status },
       read(undefined, { error: "stale", loading: false }),
     );
-    // The state is the closed control's name and tooltip. Preparing is the
-    // one routine stage whose word is not written: its place holds the ring.
-    const written = status !== "preparing";
+    // The state is the closed control's name and tooltip. Preparing and
+    // connecting are routine states whose word stays behind the ring.
+    const written = status === "unavailable";
     expect(html).toContain(`aria-label="Model: ${message}"`);
     expect(html).toContain(`title="${message}"`);
     expect(html).toContain(
@@ -241,6 +241,17 @@ it.each([
     expect(html).not.toContain('role="option"');
   },
 );
+it("deferred execution without a preview callback shows Choose a model rather than a spinner even while read.loading is true", () => {
+  for (const status of ["stopped", "not-started"] as const) {
+    const html = picker({ status }, read(undefined, { loading: true }), {
+      open: false,
+    });
+    expect(html).toContain(
+      '<span class="model-trigger-text">Choose a model</span>',
+    );
+    expect(html).not.toContain("working-spin");
+  }
+});
 it("preparing shows only the ring until a model is known, and a known model's name stays", () => {
   const ring =
     '<span class="model-trigger-text"><span class="working-spin" aria-hidden="true"></span></span>';
@@ -274,9 +285,8 @@ it("preparing shows only the ring until a model is known, and a known model's na
     read(undefined, { loading: false }),
     { open: false, lastModel: catalog().remembered },
   );
-  expect(remembered).toContain(
-    '<span class="model-trigger-text">Last used: m</span>',
-  );
+  expect(remembered).toContain('<span class="model-trigger-text">m</span>');
+  expect(remembered).toContain('aria-label="Model: Last used: m · Low"');
   expect(remembered).not.toContain("working-spin");
 });
 it("only a failed live catalog read offers a retry; loading is neither failure nor no configured models", () => {

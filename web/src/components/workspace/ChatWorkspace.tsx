@@ -288,7 +288,6 @@ export function ChatWorkspace({
     running,
     context,
     workflowRefresh: workflow.refresh,
-    workflowError: workflow.error,
     planRead: workflow,
     state,
     latestState: readers.latestState,
@@ -871,7 +870,6 @@ export function ChatWorkspace({
           title={summary?.title}
           activitySelected={activitySelected}
           headStale={!!presence.headError && observed}
-          modeUnavailable={wf.modeUnavailable}
           status={status}
           archived={summary?.archived}
           branches={conversation.branches}

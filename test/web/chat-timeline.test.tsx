@@ -2469,9 +2469,7 @@ it.each(["en", "zh"] as const)(
         );
         workspace.modeError = "unavailable";
         const unknown = f.draw().composer;
-        expect(unknown.hint).toBe(
-          locale === "en" ? "Cadence state unavailable" : "Cadence 状态未确认",
-        );
+        expect(unknown.hint).toBe("");
         expect(unknown.cadence).toMatchObject({
           known: false,
           active,
@@ -2693,10 +2691,16 @@ it.each(["user", "assistant"] as const)(
     expect(draw()).toEqual([]);
     expect(detail).not.toHaveBeenCalled();
     step.clipped = true;
-    expect(draw()).toMatchObject([
+    const loadingNotes = draw();
+    expect(loadingNotes).toHaveLength(1);
+    expect(loadingNotes[0]).toMatchObject({
+      props: { className: "quiet-loading" },
+    });
+    expect(elements(loadingNotes[0], "span")).toMatchObject([
+      { props: { className: "working-spin", "aria-hidden": "true" } },
       {
         props: {
-          className: "inspector-note",
+          className: "visually-hidden",
           children: "Reading the rest of this message…",
         },
       },
@@ -3603,7 +3607,11 @@ it("expanding a long trace restores keyed steps, not their payloads; a focused s
   folded.summary.props.onFocusCapture();
   folded.head.onToggle();
   const unfolded = view();
-  expect(unfolded.rowKeys).toEqual(turn.steps.map((s) => s.renderId));
+  expect(unfolded.rowKeys).toEqual(
+    turn.steps
+      .filter((s) => !(s.role === "thinking" && s.parts === 0))
+      .map((s) => s.renderId),
+  );
   expect(unfolded.tools.every((tool) => !tool.head.open)).toBe(true);
   expect(detail).not.toHaveBeenCalled();
   const reading = required(
@@ -3632,7 +3640,11 @@ it("expanding a long trace restores keyed steps, not their payloads; a focused s
   const merged = view(updated);
   expect(merged.summary.key).toBe(folded.summary.key);
   expect(merged.head.open).toBe(true);
-  expect(merged.rowKeys).toEqual(updated.steps.map((s) => s.renderId));
+  expect(merged.rowKeys).toEqual(
+    updated.steps
+      .filter((s) => !(s.role === "thinking" && s.parts === 0))
+      .map((s) => s.renderId),
+  );
   expect(
     merged.tools.filter((tool) => tool.head.open).map((tool) => tool.step.id),
   ).toEqual(["pi-tool-3"]);
@@ -3825,7 +3837,7 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
     seen: [],
     hidden: ["Reading this conversation…"],
   });
-  expect(composerOf(slow).props.status).toContain("Sending is unavailable");
+  expect(composerOf(slow).props.status).toBeUndefined();
   expect(composerOf(slow).props.cadence.known).toBe(false);
   // Resolve all reads: reading chrome clears immediately and the empty welcome drops its header.
   for (const req of pendingReads) {
@@ -3882,8 +3894,8 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
 
   // On a freshNew conversation with a ready owner, models start ready in parallel
   // (refresh key uses revision 0) without waiting on contextRead or calling previewModels.
-  // Even past READING_GRACE_MS, an empty new conversation never flashes composer-status,
-  // while keeping Send gated and revealing the status as soon as a draft is entered.
+  // Even past READING_GRACE_MS, a slow initial read never flashes composer-status
+  // while keeping Send gated until the conversation is read.
   for (const cell of hooks.cells) cell.cleanup?.();
   hooks.cursor = 0;
   hooks.cells = [];
@@ -3905,9 +3917,7 @@ it("delays passive reading chrome for READING_GRACE_MS and avoids previewModels 
   expect(composerOf(freshSlowEmpty).props.canSend).toBe(false);
   composerOf(freshSlowEmpty).props.onDraft("hello");
   const freshSlowDraft = draw(true);
-  expect(composerOf(freshSlowDraft).props.status).toContain(
-    "Sending is unavailable",
-  );
+  expect(composerOf(freshSlowDraft).props.status).toBeUndefined();
   expect(composerOf(freshSlowDraft).props.canSend).toBe(false);
 });
 

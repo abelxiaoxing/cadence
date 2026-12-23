@@ -1899,13 +1899,15 @@ it("omits the header on an empty new conversation while keeping feedback mounted
     }
   }
 
-  // Genuine mode read failure still surfaces the abnormal unavailable notice.
+  // Genuine mode read failure keeps the header clean while disabling the
+  // mode button with its accessible/tooltip explanation.
   f.modeError = "unavailable";
   const degraded = w.draw(true, "zh").html;
-  expect(degraded).toContain('class="conversation-branch"');
+  expect(degraded).not.toContain('class="conversation-meta"');
   expect(degraded).toContain(
-    '<span class="conversation-meta">Cadence 状态未确认</span>',
+    'class="mode-toggle unknown" aria-label="Cadence 状态未确认" disabled="" title="Cadence 状态未确认"',
   );
+  expect(degraded).toContain('<span class="mode-toggle-label">Cadence</span>');
 });
 
 it("lingering pending mode reconciles with server state and can be cancelled during a running reply to unlock steer/queue", () => {

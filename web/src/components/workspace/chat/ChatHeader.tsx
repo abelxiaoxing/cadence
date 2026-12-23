@@ -10,7 +10,6 @@ export interface ChatHeaderProps {
   title?: string;
   activitySelected: boolean;
   headStale: boolean;
-  modeUnavailable: boolean;
   status?: ChatSummary["status"];
   archived?: boolean;
   branches: number;
@@ -28,7 +27,6 @@ export function ChatHeader({
   title,
   activitySelected,
   headStale,
-  modeUnavailable,
   status,
   archived,
   branches,
@@ -40,7 +38,6 @@ export function ChatHeader({
   onShowLatest,
 }: ChatHeaderProps) {
   const hasBranchControls =
-    modeUnavailable ||
     status === "starting" ||
     !!archived ||
     (!!onOpenBranches && (branches > 1 || pinned)) ||
@@ -67,11 +64,6 @@ export function ChatHeader({
       </div>
       {hasBranchControls && (
         <div className="conversation-branch">
-          {modeUnavailable && (
-            <span className="conversation-meta">
-              {t("Cadence state unavailable")}
-            </span>
-          )}
           {status === "starting" && (
             // Only the ring is seen; the status word is for readers of the page.
             <span className="ep-state starting" role="status">

@@ -64,9 +64,9 @@ Anchors: `web/src/components/workspace/DesignCard.tsx#foldedAt`
 
 ### Routine progress shows a ring; its word is visually hidden status text
 
-Use `aria-hidden` `working-spin` for reply start, header, earlier-page and jump reads; silhouettes before mount and during slow transcript reads.
-Keep progress, Send preparation and receipt in `.visually-hidden` status text (picker: `aria-label`/`title`); live workflow shows phase · ring · age.
-Never hide actions or server notices; assert with `words` (`seen`/`hidden`).
+Use `aria-hidden` `working-spin` (`.quiet-loading`) for reply start, header, history/file/model/image/step reads and picker connecting/preparing; silhouettes before mount and on slow transcript reads.
+Keep routine progress, non-repeating phase, body-free thinking (`parts === 0`), Send prep and receipt `.visually-hidden` (picker: `aria-label`/`title`); live workflow shows phase · ring · age.
+Never hide actions, repeating warnings or notices; assert with `words` (`seen`/`hidden`).
 
 Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.tsx#WorkingRow`, `web/src/components/workspace/WorkflowPanel.tsx#WorkflowLine`, `web/src/components/workspace/ChatWelcome.tsx#OrdinarySendFeedback`, `test/web/chat-timeline.test.tsx#words`
 
@@ -82,9 +82,9 @@ Anchors: `web/src/i18n/locale.tsx#MessageKey`, `web/src/i18n/zh.ts`, `test/web/l
 
 ### Activity, turn and read labels replaced the internal words on the normal path
 
-The normal-path labels are `Status up to date` / `Status out of date` / `Unknown activity` (ActivityList, TaskSidebar, and the AppSidebar/ActivityList hint `Activity list may be incomplete; work not shown here may still be running.`), `Cadence turn` / `Cadence workflow` / `Terminal turn (read-only)`, and `Not read yet` (history rows, files breadcrumb).
+Normal-path labels are `Status up to date` / `Status out of date` / `Unknown activity` (ActivityList, TaskSidebar, AppSidebar hint `Activity list may be incomplete; work not shown here may still be running.`) and `Cadence turn` / `Cadence workflow` / `Terminal turn (read-only)`; history omits stale-read filler and files breadcrumb falls back to `Files`.
 
-Anchors: `web/src/components/workspace/ActivityList.tsx#ActivityRow`, `web/src/components/workspace/TaskSidebar.tsx`, `web/src/app/AppSidebar.tsx`, `web/src/components/workspace/ConversationRow.tsx`, `web/src/components/workspace/files/use-files-panel.ts`, `test/web/activity.test.tsx`
+Anchors: `web/src/components/workspace/ActivityList.tsx#ActivityRow`, `web/src/components/workspace/TaskSidebar.tsx`, `web/src/app/AppSidebar.tsx`, `web/src/components/workspace/ConversationRow.tsx`, `web/src/components/workspace/files/use-file-listing.ts`, `test/web/activity.test.tsx`
 
 ### Turn, transcript and toast labels state the visible fact in plain words
 

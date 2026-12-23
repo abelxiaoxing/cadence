@@ -745,7 +745,12 @@ export function FilePreview({
         </div>
       )}
 
-      {loading && <p role="status">{t("Reading…")}</p>}
+      {loading && (
+        <p className="quiet-loading" role="status">
+          <span className="working-spin" aria-hidden="true" />
+          <span className="visually-hidden">{t("Reading…")}</span>
+        </p>
+      )}
       {!loading && error && <p role="alert">{error}</p>}
       {!error &&
         currentFile?.kind === "text" &&

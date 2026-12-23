@@ -109,6 +109,7 @@ export function WorkspaceConnection({
     !revoked &&
     !unavailable &&
     (phase === "chat" || phase === "task" || isStopped(phase));
+  const quietPending = !revoked && !unavailable && pending;
   const label = t(
     revoked
       ? "Sign-in required"
@@ -122,11 +123,13 @@ export function WorkspaceConnection({
   );
   const dot = revoked
     ? "error"
-    : pending || unavailable
-      ? ""
-      : phase === "task" || phase === "chat"
-        ? "ok"
-        : "";
+    : quietPending
+      ? "busy"
+      : pending || unavailable
+        ? ""
+        : phase === "task" || phase === "chat"
+          ? "ok"
+          : "";
   // A missing key returns to the password page by itself, once per refusal.
   // A refusal right after a sign-in return, or one a new key cannot fix,
   // leaves the way back to the inline button below.
@@ -144,7 +147,11 @@ export function WorkspaceConnection({
         pending || unavailable || revoked ? undefined : latencyPlaceholder
       }
     >
-      {quiet ? undefined : label}
+      {quiet ? undefined : quietPending ? (
+        <span className="visually-hidden">{label}</span>
+      ) : (
+        label
+      )}
     </ConnectionStatus>
   );
   // A refusal is never a disclosure: it states itself, and either returns

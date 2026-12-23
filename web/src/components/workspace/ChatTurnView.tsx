@@ -162,8 +162,16 @@ export const ChatTurnView = memo(function ChatTurnView({
     header.status === "running" &&
     !header.retry &&
     modelActivityLabel(header.request, tx);
+  const repeating =
+    header.status === "running" &&
+    !header.retry &&
+    !!header.request?.repetition?.continuing;
   const waiting =
-    live && !requestLabel && !replies.some(({ step }) => stepActive(step));
+    live &&
+    !replies.some(
+      ({ step }) =>
+        stepActive(step) && !(step.role === "thinking" && step.parts === 0),
+    );
   const time = header.at > 0 && (
     <time className="msg-time" dateTime={new Date(header.at).toISOString()}>
       {clock(header.at, locale)}
@@ -346,6 +354,9 @@ export const ChatTurnView = memo(function ChatTurnView({
     }
   }, [reading, turn.header.status, turn.steps, kept, expandedSteps]);
   function renderPart({ step, index, key }: IndexedStep, grouped = false) {
+    if (step.role === "thinking" && step.parts === 0) {
+      return <ThinkingStep key={key} turn={turn} index={index} step={step} />;
+    }
     if (step.role === "tool" || step.role === "thinking") {
       const keep = () =>
         setKept((prior) => (prior.has(key) ? prior : new Set(prior).add(key)));
@@ -472,7 +483,7 @@ export const ChatTurnView = memo(function ChatTurnView({
     const breakdown = [
       results > errors && `${t("Tool result recorded")}: ${results - errors}`,
       errors > 0 && `${t("Tool error recorded")}: ${errors}`,
-      count > results && `${t("Thinking activity ended")}: ${count - results}`,
+      count > results && `${t("Thinking")}: ${count - results}`,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -643,9 +654,10 @@ export const ChatTurnView = memo(function ChatTurnView({
             {waiting && (
               <WorkingRow
                 label={
-                  header.status === "running"
+                  (!repeating && requestLabel) ||
+                  (header.status === "running"
                     ? t("Working…")
-                    : tx(header.status)
+                    : tx(header.status))
                 }
               />
             )}
@@ -657,11 +669,16 @@ export const ChatTurnView = memo(function ChatTurnView({
           </div>
         </article>
       )}
-      {requestLabel && (
-        <p className="inspector-note chat-turn-retry" role="status">
-          {requestLabel}
-        </p>
-      )}
+      {requestLabel &&
+        (repeating ? (
+          <p className="inspector-note chat-turn-retry" role="status">
+            {requestLabel}
+          </p>
+        ) : !waiting ? (
+          <span className="visually-hidden" role="status">
+            {requestLabel}
+          </span>
+        ) : null)}
       {header.status === "running" && header.retry && (
         <p className="inspector-note chat-turn-retry" role="status">
           {header.retry.phase === "waiting"

@@ -488,9 +488,11 @@ it("a readable thinking block is a folded card in its recorded place, never the 
       }}
     />,
   );
-  expect(recording).toContain("Thinking in progress");
+  expect(recording).toContain(
+    '<span class="visually-hidden" role="status">Thinking in progress</span>',
+  );
   expect(recording).not.toContain('title="Show thinking"');
-  expect(recording).not.toContain("msg-working");
+  expect(recording).toContain("msg-working");
   expect(recording).not.toContain("Working it out");
 });
 it("a turn names its speakers, start time and the context fixed when the reply started", () => {
@@ -1507,9 +1509,10 @@ it.each(["en", "zh"] as const)(
       </LocaleProvider>,
     );
     expect(activity).toContain(
-      locale === "en" ? "Thinking in progress" : "思考进行中",
+      `<span class="visually-hidden" role="status">${locale === "en" ? "Thinking in progress" : "思考进行中"}</span>`,
     );
-    expect(activity).toContain('class="thinking run"');
+    expect(activity).toContain("msg-working");
+    expect(activity).not.toContain('class="thinking run"');
     expect(activity).not.toContain("aria-expanded");
     expect(activity).not.toContain("thinking-body");
     const ended = {
@@ -1523,12 +1526,11 @@ it.each(["en", "zh"] as const)(
       </LocaleProvider>,
     );
     expect(unavailable).toContain(
-      locale === "en" ? "Thinking content unavailable" : "思考内容不可用",
+      `<span class="visually-hidden" role="status">${locale === "en" ? "Thinking content unavailable" : "思考内容不可用"}</span>`,
     );
     expect(unavailable).not.toContain("aria-expanded");
     expect(unavailable).not.toContain('class="thinking run"');
-    expect(unavailable).toContain('class="chead-icon thinking-icon"');
-    expect(unavailable).toContain('class="chead-title thinking-label"');
+    expect(unavailable).not.toContain('class="chead-icon thinking-icon"');
     const durable = {
       ...source,
       steps: source.steps.map((s) => ({

@@ -17,7 +17,6 @@ import {
   FiFolder,
   FiMinus,
   FiSearch,
-  FiSlash,
   FiSliders,
   FiTerminal,
   FiTool,
@@ -170,10 +169,17 @@ export function StepText({
         </div>
       )}
       {step.clipped && settled && !full.value && (
-        <p className={full.error ? "banner-notice" : "inspector-note"}>
-          {full.error
-            ? describeError(t, full.error)
-            : t("Reading the rest of this message…")}
+        <p className={full.error ? "banner-notice" : "quiet-loading"}>
+          {full.error ? (
+            describeError(t, full.error)
+          ) : (
+            <>
+              <span className="working-spin" aria-hidden="true" />
+              <span className="visually-hidden">
+                {t("Reading the rest of this message…")}
+              </span>
+            </>
+          )}
         </p>
       )}
     </>
@@ -503,8 +509,15 @@ export function ToolStep({
               )}
             </>
           ) : (
-            <p className={detail.error ? "banner-notice" : "inspector-note"}>
-              {detail.error ? describeError(t, detail.error) : t("Reading…")}
+            <p className={detail.error ? "banner-notice" : "quiet-loading"}>
+              {detail.error ? (
+                describeError(t, detail.error)
+              ) : (
+                <>
+                  <span className="working-spin" aria-hidden="true" />
+                  <span className="visually-hidden">{t("Reading…")}</span>
+                </>
+              )}
             </p>
           )}
           {detail.value && detail.error && (
@@ -543,30 +556,15 @@ export function ThinkingStep({
   const row = `thinking${recording ? " run" : ""}`;
   if (step.parts === 0)
     return (
-      <div className={row}>
-        <div
-          className="chead thinking-head"
-          title={t(
-            "Thinking content is not streamed. Readable recorded thinking can be opened after it is saved.",
-          )}
-        >
-          <span className="chead-main trace-note">
-            <span className="chead-icon thinking-icon" aria-hidden="true">
-              {recording ? <FiCpu /> : <FiSlash />}
-            </span>
-            <span className="chead-title thinking-label" role="status">
-              {t(
-                recording
-                  ? "Thinking in progress"
-                  : step.state === "completed"
-                    ? "Thinking activity ended"
-                    : "Thinking content unavailable",
-              )}
-            </span>
-            {recording && <HalfRingSpinner />}
-          </span>
-        </div>
-      </div>
+      <span className="visually-hidden" role="status">
+        {t(
+          recording
+            ? "Thinking in progress"
+            : step.state === "completed"
+              ? "Thinking activity ended"
+              : "Thinking content unavailable",
+        )}
+      </span>
     );
   const text = detail.value?.text.trim() ?? "";
   return (
@@ -586,12 +584,25 @@ export function ThinkingStep({
       {open && (
         <div className="thinking-body">
           {text || (
-            <p className={detail.error ? "banner-notice" : "inspector-note"}>
-              {detail.error
-                ? describeError(t, detail.error)
-                : detail.value
-                  ? t("No thinking text is recorded for this block.")
-                  : t("Reading…")}
+            <p
+              className={
+                detail.error
+                  ? "banner-notice"
+                  : detail.value
+                    ? "inspector-note"
+                    : "quiet-loading"
+              }
+            >
+              {detail.error ? (
+                describeError(t, detail.error)
+              ) : detail.value ? (
+                t("No thinking text is recorded for this block.")
+              ) : (
+                <>
+                  <span className="working-spin" aria-hidden="true" />
+                  <span className="visually-hidden">{t("Reading…")}</span>
+                </>
+              )}
             </p>
           )}
         </div>

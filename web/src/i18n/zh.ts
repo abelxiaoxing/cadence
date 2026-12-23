@@ -55,8 +55,6 @@ export const zh = {
   "Show steps": "展开过程",
   "Hide steps": "收起过程",
   "Thinking content unavailable": "思考内容不可用",
-  "Thinking content is not streamed. Readable recorded thinking can be opened after it is saved.":
-    "不传输思考正文；可读取的思考内容落盘后可展开查看。",
   "Incomplete model response": "未完成的模型响应",
   "Waiting for model output": "正在等待模型输出",
   "Model is thinking": "模型正在思考",
@@ -134,7 +132,6 @@ export const zh = {
     "读取会话前无法发送，草稿会留在这里。",
   "Conversation state is not current. Previously read content may be shown; this does not mean work has stopped.":
     "会话状态尚未更新。页面可能显示之前读取的内容，这不表示工作已停止。",
-  "Not read yet": "尚未读取",
   "Turns in this conversation: {count}": "本会话轮次：{count}",
   "Context {used} / {window} · {percent}%":
     "上下文 {used} / {window} · {percent}%",

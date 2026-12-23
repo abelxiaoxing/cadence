@@ -264,7 +264,7 @@ it.each(["en", "zh"] as const)(
     // Without a sample the measuring label takes the figure's slot, plain.
     const unknown = render(null, "busy");
     expect(unknown).toContain(
-      `<span class="status-latency">${placeholder}</span>`,
+      `<span class="status-latency visually-hidden">${placeholder}</span>`,
     );
     expect(unknown).toContain('title="Tip."');
     // No placeholder (pending or unavailable): the item is its statement alone.
@@ -298,7 +298,7 @@ it.each(["en", "zh"] as const)(
       );
     // Stable phase, no sample: the measuring label fills the figure slot.
     expect(render("chat")).toContain(
-      `<span class="status-latency">${placeholder}</span>`,
+      `<span class="status-latency visually-hidden">${placeholder}</span>`,
     );
     // While connecting or updating the figure slot stays empty.
     for (const phase of ["connecting", "updating"] as const)
@@ -341,7 +341,7 @@ it.each(["en", "zh"] as const)(
       </LocaleProvider>,
     );
     expect(html).toContain(
-      `<span class="status-latency">${placeholder}</span>`,
+      `<span class="status-latency visually-hidden">${placeholder}</span>`,
     );
   },
 );
@@ -392,7 +392,7 @@ it.each(["en", "zh"] as const)(
     // name alone states the stop.
     expect(stopped).toMatch(
       new RegExp(
-        `^<div class="workspace-connection" role="group" aria-label="${zh ? "连接状态：执行服务已停止" : "Connection status: Execution stopped"}"><span class="status-item status-conn" title="[^"]*"><span class="status-dot " aria-hidden="true"></span><span class="bar-item-text" role="status"></span><span class="status-latency">${zh ? "正在测量延迟" : "Measuring latency"}</span></span></div>`,
+        `^<div class="workspace-connection" role="group" aria-label="${zh ? "连接状态：执行服务已停止" : "Connection status: Execution stopped"}"><span class="status-item status-conn" title="[^"]*"><span class="status-dot " aria-hidden="true"></span><span class="bar-item-text" role="status"></span><span class="status-latency visually-hidden">${zh ? "正在测量延迟" : "Measuring latency"}</span></span></div>`,
       ),
     );
     // A running service that observes no reply states that problem.
@@ -661,7 +661,7 @@ it.each(["en", "zh"] as const)(
         `<div class="workspace-connection" role="group" aria-label="${t("Connection status: ", "连接状态：")}${name}"><span class="status-item status-conn" title="`,
       );
       expect(quiet).toContain(
-        `${dot(dotState)}${statement("")}<span class="status-latency">${placeholder}</span></span></div>`,
+        `${dot(dotState)}${statement("")}<span class="status-latency visually-hidden">${placeholder}</span></span></div>`,
       );
       const sampled = (await item({ phase, latency: 23 })).html;
       expect(sampled).toContain('<span class="status-latency ok">23ms</span>');
@@ -680,16 +680,20 @@ it.each(["en", "zh"] as const)(
       expect(html).toMatch(
         /^<div class="workspace-connection"><span class="status-item status-conn"/,
       );
-      expect(html).toContain(`${dot("")}${statement(label)}`);
+      if (phase === "connecting" || phase === "updating") {
+        expect(html).toContain(
+          `${dot("busy")}${statement(`<span class="visually-hidden">${label}</span>`)}`,
+        );
+        expect(html).not.toContain("status-latency");
+      } else {
+        expect(html).toContain(`${dot("")}${statement(label)}`);
+        expect(html).toContain(
+          `<span class="status-latency visually-hidden">${placeholder}</span>`,
+        );
+      }
       expect(html).not.toMatch(
         /<details|<summary|<svg|<button|aria-label|status-dot ok/,
       );
-      if (phase === "connecting" || phase === "updating")
-        expect(html).not.toContain("status-latency");
-      else
-        expect(html).toContain(
-          `<span class="status-latency">${placeholder}</span>`,
-        );
     }
     // A read error or a stale observation: the same statement, opening the
     // diagnostic disclosure whose one action reads the current state again.

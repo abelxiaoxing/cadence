@@ -4,15 +4,15 @@
 
 ### A ready or positively stopped connection is a dot and its latency; only a diagnosed problem opens a disclosure
 
-Quiet (no refusal, cause or read error) in phase chat, task, stopped or not-started is a `role="group"` `div.workspace-connection` named by `aria-label` ("Connection status: Connected / Execution stopped / Execution not started"), the one place a stop is stated, so a no-visible-text assertion strips the `aria-label="…"` attribute first; the dot is `ok` for chat/task and plain for a stop, the figure the sample or `AppStatusBar`'s "Measuring latency" placeholder.
-Every other phase is a `div` with text; any cause or read error, a stopped service's failed project read too, opens `<details>` whose one button is "Refresh".
+Quiet (no refusal, cause or read error) in phase chat, task, stopped or not-started is a `role="group"` `div.workspace-connection` named by `aria-label` ("Connection status: Connected / Execution stopped / Execution not started"), so a no-visible-text assertion strips `aria-label="…"` first; the dot is `ok` for chat/task and plain for a stop, the figure the sample or visually hidden `Measuring latency`.
+Pending phases (`connecting`/`updating`) show a `busy` dot with visually hidden text; any cause or read error opens `<details>` with one "Refresh" button.
 
 Anchors: `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/layout/StatusItem.tsx#ConnectionStatus`, `test/web/stale-banner.test.tsx#expectReady`, `test/web/statusbar.test.tsx#commitConnection`
 
 ### An idle footer renders nothing it need not: no stop statement, unreadable reply clock or valueless context/cache item
 
-An idle page (a new conversation, or a stopped or not-started service with no task) shows only what concerns the user: such a service observes no execution, so `AppStatusBar` mounts `ReplyStatus` only while it runs, while a running one that cannot read the reply clock still states `Conversation activity unavailable.`; `ContextStatus` and `CacheStatus` return `null` without a value, before a running conversation's first reply too.
-A stop is explained only at its action points (the history-row tooltip, "Preparing execution for this Send…", `historyPlaceholder`), so the `Execution stopped` / `Execution not started` keys stay referenced.
+An idle page (new conversation, or stopped/not-started service with no task) shows only what concerns the user: `AppStatusBar` mounts `ReplyStatus` only while running, where `Working` and `Conversation activity unavailable.` keep their words `.visually-hidden` (with spinner + elapsed time when live); `ContextStatus` and `CacheStatus` return `null` without a value.
+A stop is explained only at its action points (history-row tooltip, "Preparing execution for this Send…", `historyPlaceholder`), keeping `Execution stopped` / `Execution not started` referenced.
 
 Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-app-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`
 
@@ -59,9 +59,9 @@ Anchors: `web/src/client/use-conversation-history.ts#movedOn`, `test/web/convers
 
 ### Expanding "Earlier" appends every unread history page; a cleared failure releases the asks again
 
-`TaskSidebar` calls `loadMore` from an effect while "Earlier" is expanded by click or filter and pages remain, showing only "Loading older conversations…" while a page is read.
-It also lists `loadingMore` (any walk, so it re-runs after a re-read) and `failed` (`error`): a failed read stops the asks until "Refresh" clears it; pages then load in turn until `next` is empty.
-The notice "No listed conversation matches; pages not loaded are not searched." shows only when nothing matches and pages remain unread.
+`TaskSidebar` calls `loadMore` from an effect while "Earlier" is expanded by click or filter and pages remain, showing a `.quiet-loading` spinner with visually hidden "Loading older conversations…" while reading.
+It lists `loadingMore` and `failed` (`error`): a failure pauses asks until "Refresh" or reconnect/head recovery clears it; pages then load in turn until `next` is empty.
+"No listed conversation matches; pages not loaded are not searched." shows only when nothing matches and pages remain unread.
 Only `ArchivedList` keeps an "Older conversations" button and a post-failure "Refresh".
 
 Anchors: `web/src/components/workspace/TaskSidebar.tsx#earlierExpanded`, `web/src/components/workspace/ConversationRow.tsx#ArchivedList`, `web/src/app/AppSidebar.tsx#chatHistoryControls`, `test/web/conversation-history.test.tsx`

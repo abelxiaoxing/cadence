@@ -136,7 +136,7 @@ export function useFileListing({
   }, [listing, showHidden]);
 
   const crumbs = useMemo(
-    () => breadcrumbsFor(baseCwd || undefined, currentPath, t("Not read yet")),
+    () => breadcrumbsFor(baseCwd || undefined, currentPath, t("Files")),
     [baseCwd, currentPath, t],
   );
 
