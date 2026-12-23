@@ -52,9 +52,13 @@ export class ConversationContextRecords {
       `${decodeSessionId(id)}.json`,
     );
   }
-  read(location: ConversationLocation): {
+  read(
+    location: ConversationLocation,
+    found?: ReturnType<PiSessions["find"]> | null,
+  ): {
     context: ConversationContext;
     file?: FileSnapshot;
+    session?: ReturnType<PiSessions["find"]>;
   } {
     const input = decodeConversationLocation(location);
     assertSupportedConversation(this.c, input.id);
@@ -76,7 +80,10 @@ export class ConversationContextRecords {
         model: null,
       };
     this.sessions?.directoryFor(context.cwd);
-    const session = this.sessions?.find(input.id);
+    const session =
+      found === undefined
+        ? this.sessions?.find(input.id)
+        : (found ?? undefined);
     if (session) {
       if (file && context.cwd !== session.summary.cwd)
         throw new ContractError("corrupt-selected");
@@ -88,10 +95,11 @@ export class ConversationContextRecords {
     )
       throw new ContractError("forbidden");
     this.c.files.assert(this.path(input.id), file, BYTES);
-    return { context, file };
+    return { context, file, session };
   }
 }
 interface VerifiedGitRoot {
+  kind: "git";
   root: string;
   gitDev: number;
   gitIno: number;
@@ -99,6 +107,11 @@ interface VerifiedGitRoot {
   headIno: number;
   configStamp: string;
 }
+interface VerifiedNonGitRoot {
+  kind: "non-git";
+  root: string;
+}
+type VerifiedRoot = VerifiedGitRoot | VerifiedNonGitRoot;
 function readGitRootStamp(root: string): VerifiedGitRoot | null {
   try {
     const git = lstatSync(join(root, ".git"));
@@ -108,6 +121,7 @@ function readGitRootStamp(root: string): VerifiedGitRoot | null {
     const config = lstatSync(join(root, ".git", "config"));
     if (!config.isFile() || config.isSymbolicLink()) return null;
     return {
+      kind: "git",
       root,
       gitDev: git.dev,
       gitIno: git.ino,
@@ -120,16 +134,33 @@ function readGitRootStamp(root: string): VerifiedGitRoot | null {
   }
 }
 /** Fast-path verification when a previously confirmed `.git` directory checkout
- * and every intermediate ancestor between `cwd` and `root` are unchanged. Any
- * mismatch, symlink, worktree `.git` file or nested `.git` falls back to git. */
-function fastVerifiedGitDirectory(
+ * (or plain non-Git directory) and every relevant ancestor `.git` slot are
+ * unchanged. Any mismatch, symlink, worktree `.git` file or newly created
+ * `.git` falls back to `resolveWorkspace(cwd)`. */
+function fastVerifiedDirectory(
   root: string,
   cwd: string,
-  verified: VerifiedGitRoot | null,
+  verified: VerifiedRoot | null,
 ): boolean {
   if (!verified || verified.root !== root) return false;
   try {
     if (realpathSync(cwd) !== cwd || !withinWorkspace(root, cwd)) return false;
+    if (verified.kind === "non-git") {
+      if (cwd !== root) return false;
+      let at = cwd;
+      for (;;) {
+        try {
+          lstatSync(join(at, ".git"));
+          return false;
+        } catch (error) {
+          if (!absent(error)) return false;
+        }
+        const parent = dirname(at);
+        if (parent === at) break;
+        at = parent;
+      }
+      return true;
+    }
     const current = readGitRootStamp(root);
     if (
       !current ||
@@ -164,9 +195,9 @@ export function assertConversationDirectory(
   root: string,
   cwd: string,
   secrets?: readonly string[],
-  verifiedGit?: { current: VerifiedGitRoot | null },
+  verifiedGit?: { current: VerifiedRoot | null },
 ): void {
-  if (!fastVerifiedGitDirectory(root, cwd, verifiedGit?.current ?? null)) {
+  if (!fastVerifiedDirectory(root, cwd, verifiedGit?.current ?? null)) {
     let actual: ReturnType<typeof resolveWorkspace>;
     try {
       actual = resolveWorkspace(cwd);
@@ -175,7 +206,11 @@ export function assertConversationDirectory(
     }
     if (actual.cwd !== cwd || actual.root !== root)
       throw new ContractError("stale");
-    if (verifiedGit) verifiedGit.current = readGitRootStamp(root);
+    if (verifiedGit)
+      verifiedGit.current = readGitRootStamp(root) ?? {
+        kind: "non-git",
+        root,
+      };
   }
   if (secrets && sanitizeText(cwd, secrets) !== cwd)
     throw new ContractError("forbidden");
@@ -183,7 +218,7 @@ export function assertConversationDirectory(
 export class ConversationContexts {
   readonly records: ConversationContextRecords;
   private readonly seed = randomUUID();
-  private readonly verifiedGit: { current: VerifiedGitRoot | null } = {
+  private readonly verifiedGit: { current: VerifiedRoot | null } = {
     current: null,
   };
   private preferencePending: ModelSelector | null = null;
@@ -212,6 +247,21 @@ export class ConversationContexts {
       checkSecrets ? this.o.secrets() : undefined,
       this.verifiedGit,
     );
+  }
+  /** Fast-path verification that `cwd` still resolves inside this checkout
+   * without spawning `git rev-parse` on every auth/preparation check. */
+  isCurrentDirectory(cwd: string): boolean {
+    try {
+      assertConversationDirectory(
+        this.o.coordination.store.root,
+        cwd,
+        undefined,
+        this.verifiedGit,
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
   private queuePreference(model: ModelSelector): void {
     if (!this.o.agentDir) return;
@@ -263,9 +313,12 @@ export class ConversationContexts {
       },
     };
   }
-  snapshot(location: ConversationLocation): ModelChoiceState {
+  snapshot(
+    location: ConversationLocation,
+    found?: ReturnType<PiSessions["find"]> | null,
+  ): ModelChoiceState {
     this.o.owner.lease.assert();
-    const { context } = this.records.read(location);
+    const { context } = this.records.read(location, found);
     return this.snapshotOf(context);
   }
   catalog(location: ConversationLocation): ModelCatalog {
@@ -411,9 +464,13 @@ export class ConversationContexts {
   }
   /** Low-level native requests may explicitly use the owner's default slot.
    * Native Pi and browser conversations always use their own location. */
-  capture(version: ChoiceVersion, reply = false): ExecutionContext {
+  capture(
+    version: ChoiceVersion,
+    reply = false,
+    found?: ReturnType<PiSessions["find"]> | null,
+  ): ExecutionContext {
     const state = version.conversation
-      ? this.snapshot(version.conversation)
+      ? this.snapshot(version.conversation, found)
       : this.o.choice.snapshot();
     const cwd = version.conversation?.cwd ?? resolveWorkspace(this.o.cwd).cwd;
     // Exit records no model execution and must work even when model sources

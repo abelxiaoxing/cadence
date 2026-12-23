@@ -73,6 +73,8 @@ export class Workbench implements WorkbenchPort {
       checkEnvironment?: Readonly<NodeJS.ProcessEnv>;
       /** Where the project's Pi sessions live; defaults to Pi's own resolution. */
       sessionDir?: string;
+      /** Optional hook invoked after a live conversation turn settles while idle. */
+      onTurnSettled?: (cwd: string) => void;
     },
   ) {
     const { gate, ...common } = o;
@@ -512,13 +514,13 @@ export class Workbench implements WorkbenchPort {
       if (request.epoch !== this.o.owner.lease.registration.epoch)
         throw new ContractError("stale");
       if (request.location) {
-        this.contexts.restore(
+        const choice = this.contexts.restore(
           request.location,
           request.expected,
           request.choice,
         );
         this.stream?.emitDirty(["context"], request.location.id);
-        return { kind: "accepted", commandId: request.commandId };
+        return { kind: "accepted", commandId: request.commandId, choice };
       }
       const before = this.o.choice.snapshot();
       if (!before.selected) {
@@ -541,10 +543,10 @@ export class Workbench implements WorkbenchPort {
       request.kind === "cadence-exit"
     ) {
       const result = this.send(request, caller);
-      this.stream?.emitDirty(
-        ["conversations", "conversation-active", "conversation", "cadence"],
-        request.conversationId,
-      );
+      // `conversations.send` already emitted conversations/conversation-active/conversation;
+      // emit `cadence` only when Cadence mode state may have changed.
+      if (request.kind !== "send" || request.exitRevision !== undefined)
+        this.stream?.emitDirty(["cadence"], request.conversationId);
       return result;
     }
     if (request.kind === "cadence-mode") {

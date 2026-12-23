@@ -8,6 +8,50 @@ import {
 const marker = "[redacted]";
 const sensitive =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|credentials|headers|env)$/i;
+const HEURISTIC_KEYWORDS = [
+  "bearer",
+  "authorization",
+  "apikey",
+  "api-key",
+  "api_key",
+  "accesstoken",
+  "access-token",
+  "access_token",
+  "refreshtoken",
+  "refresh-token",
+  "refresh_token",
+  "password",
+  "passwd",
+  "secret",
+  "token",
+] as const;
+const MAX_HEURISTIC_KEYWORD_LEN = 13;
+const TRAILING_URL_PREFIX = /h(?:t(?:t(?:p(?:s?(?::(?:\/)?)?)?)?)?)?$/i;
+const TRAILING_KEYWORD_SPACE =
+  /\b(?:Bearer|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token|authorization)\s*$/i;
+
+/** Exact minimum trailing suffix of `buf` that could still form a cross-chunk
+ * URL authority or heuristic secret match once more text arrives. Ordinary
+ * prose that does not end on a partial keyword or `https?://` prefix holds 0
+ * characters so tokens stream immediately without a 64-char buffer stall. */
+function trailingCandidateLength(buf: string, heuristics: boolean): number {
+  let keep = 0;
+  const urlPrefix = TRAILING_URL_PREFIX.exec(buf);
+  if (urlPrefix) keep = Math.max(keep, urlPrefix[0].length);
+  if (!heuristics) return keep;
+  const spaced = TRAILING_KEYWORD_SPACE.exec(buf);
+  if (spaced) keep = Math.max(keep, buf.length - spaced.index);
+  const start = Math.max(0, buf.length - MAX_HEURISTIC_KEYWORD_LEN);
+  for (let i = start; i < buf.length; i++) {
+    if (i > 0 && /[A-Za-z0-9_]/.test(buf[i - 1])) continue;
+    const tail = buf.slice(i).toLowerCase();
+    if (HEURISTIC_KEYWORDS.some((kw) => kw.startsWith(tail))) {
+      keep = Math.max(keep, buf.length - i);
+      break;
+    }
+  }
+  return keep;
+}
 
 /** Loopback providers (Ollama, LM Studio, vLLM, Magpie) conventionally set
  * `models.json` `apiKey` to the provider's own name as a non-secret placeholder
@@ -352,17 +396,11 @@ export class TextSanitizer {
       } else {
         // Finite heuristic names plus delimiters. Potentially unbounded whitespace
         // after a candidate is held/refused, never released as an exposed value.
-        const candidate = this.heuristics
-          ? /(?:Bearer|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|secret|token|authorization)\s*$/i.exec(
-              this.heuristic,
-            )
-          : null;
+        // Ordinary text not ending on a possible URL/keyword prefix releases
+        // immediately (keep === 0) so live replies stream token-by-token.
         const keep = final
           ? 0
-          : Math.max(
-              64,
-              candidate ? this.heuristic.length - candidate.index : 0,
-            );
+          : trailingCandidateLength(this.heuristic, this.heuristics);
         if (keep > 8192) throw new ContractError("oversize");
         let take = Math.max(0, this.heuristic.length - keep);
         // The held heuristic suffix is measured in JS code units, but each

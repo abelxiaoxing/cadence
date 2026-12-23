@@ -1604,10 +1604,8 @@ export class PiSessions {
     const seenDirectories = new Set<string>();
     for (const directory of this.roots()) {
       try {
-        if (
-          !lstatSync(directory).isDirectory() ||
-          lstatSync(directory).isSymbolicLink()
-        )
+        const st = lstatSync(directory);
+        if (!st.isDirectory() || st.isSymbolicLink())
           throw new ContractError("forbidden");
         // A configured parent alias and Pi's default group can name the same
         // directory. They are one source, not conflicting session identities.

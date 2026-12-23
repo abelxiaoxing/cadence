@@ -5,7 +5,7 @@
 ### Register guarded definitions before Pi builds each tool loadout
 
 `createWorkerToolkit` binds guards and stream accounting to tool definitions, never the transient agent state array.
-`openWorkerSession` uses the official loader and runtime for editable Pi sessions.
+`openWorkerSession` uses the official loader/runtime for editable Pi sessions, skipping Cadence's own no-op `src/index.ts` while keeping its skills.
 Only editing and ordinary conversation load trusted extensions, Codemode, tool-search and MCP.
 Across reports only protected paths and conflict scope change, never the session or tools.
 `scopedFileOperations` authorizes Pi's resolved file path, including `@` and Unicode spaces.
@@ -14,6 +14,13 @@ Only an acknowledged final report can end an Engineer run without a separate pro
 Runtime disposal sends session shutdown before invalidation.
 
 Anchors: `src/worker-session.ts#openWorkerSession`, `src/worker-toolkit.ts#createWorkerToolkit`, `src/sdk-worker-entry.ts`, `test/worker-toolkit.test.mjs`
+
+### Live service hosts pre-warm one stateless standby worker without weakening isolation
+
+`WorkerStandbyPool` holds at most one credential-free, session-free `sdk-worker.mjs` waiting on stdin, tracked by `ProcessObserver`.
+`runProcess` claims it only once spawned on exact script-stamp, `cwd` and canonical env match; adopted turns remain one-shot isolated children, and idle or stopping hosts close it cleanly.
+
+Anchors: `src/subagent-process.ts#WorkerStandbyPool`, `src/service/host.ts#createServiceHost`, `src/sdk-worker-entry.ts`, `test/worker-standby.test.ts`
 
 ### A readonly planner submits only a DAG or blocker
 

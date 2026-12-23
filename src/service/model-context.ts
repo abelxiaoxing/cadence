@@ -1026,7 +1026,7 @@ export class OwnerModelContext {
               input.cwd ?? this.#options.cwd,
               selected.selection,
             );
-        check();
+        if (!input.runtime) check();
         effectStarted = true;
         await recordPreparation({
           operationId,

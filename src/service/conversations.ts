@@ -32,7 +32,6 @@ import {
   separateMessage,
 } from "../worker-public.ts";
 import { DetailSanitizer, sanitizeText } from "../worker-redaction.ts";
-import { resolveWorkspace } from "../workspace.ts";
 import { managedActivity } from "./contracts/activity.ts";
 import { ContractError, canonicalJson } from "./contracts/core.ts";
 import type { ExecutionContext } from "./contracts/models.ts";
@@ -115,6 +114,8 @@ interface Options {
   sessionDir?: string;
   /** Optional owner WS event hub for live streaming and dirty invalidation. */
   stream?: WorkbenchStreamHub;
+  /** Optional hook invoked after a live turn settles cleanly while owner is idle. */
+  onTurnSettled?: (cwd: string) => void;
 }
 
 export { conversationContextLine };
@@ -245,6 +246,10 @@ export class LiveCapture {
     for (const detail of this.details.values())
       if (detail.text.length > max) max = detail.text.length;
     return max;
+  }
+  /** Whether `detailId` belongs to a live visible block (vs ignored context/handoff). */
+  tracksDetail(detailId: string): boolean {
+    return this.details.has(detailId);
   }
   omittedFor(index: number): ChatTurn["omitted"] {
     return (
@@ -624,10 +629,7 @@ export class Conversations {
       new ConversationContexts({ ...o, sessions: this.records.sessions });
   }
   private currentDirectory(cwd: string): boolean {
-    const current = resolveWorkspace(cwd);
-    return (
-      current.root === this.o.coordination.store.root && current.cwd === cwd
-    );
+    return this.contexts.isCurrentDirectory(cwd);
   }
   private get files() {
     return this.o.coordination.files;
@@ -775,11 +777,27 @@ export class Conversations {
     // A rename child is appending to this session; a turn would branch beside it.
     if (this.renaming.has(input.conversationId))
       throw new ContractError("conflict");
-    const execution = this.contexts.capture(input.model, !!control?.reply);
-    const context = this.contexts.records.read({
-      id: input.conversationId,
-      cwd: execution.cwd,
-    }).context;
+    let execution: ExecutionContext;
+    let context: ReturnType<ConversationContexts["records"]["read"]>["context"];
+    let listed: ReturnType<ConversationContexts["records"]["read"]>["session"];
+    if (input.model.conversation) {
+      const read = this.contexts.records.read(input.model.conversation);
+      listed = read.session;
+      context = read.context;
+      execution = this.contexts.capture(
+        input.model,
+        !!control?.reply,
+        listed ?? null,
+      );
+    } else {
+      execution = this.contexts.capture(input.model, !!control?.reply);
+      const read = this.contexts.records.read({
+        id: input.conversationId,
+        cwd: execution.cwd,
+      });
+      listed = read.session;
+      context = read.context;
+    }
     if (
       context.cwd !== execution.cwd ||
       (!input.model.conversation && context.model)
@@ -790,7 +808,6 @@ export class Conversations {
     if (this.records.liveFor(input.conversationId))
       throw new ContractError("conflict");
     const index = this.records.index(input.conversationId);
-    const listed = this.records.sessions.find(input.conversationId);
     const session = this.records.sessions.session(
       input.conversationId,
       listed ?? null,
@@ -1428,10 +1445,13 @@ export class Conversations {
             },
             onFrame: (frame, secrets) => {
               credentials = secrets;
+              const kind = frame.event.kind;
+              const trackedBefore =
+                kind === "detail-end" &&
+                capture.tracksDetail(frame.event.detailId);
               capture.accept(frame);
               // The worker listens from its ready frame and takes nothing
               // after its final one.
-              const kind = frame.event.kind;
               if (kind === "ready") {
                 live.ready = true;
                 this.dispatch(live);
@@ -1485,6 +1505,15 @@ export class Conversations {
               }
               const base = live.streamBase;
               if (!base) return;
+              // Context/handoff/message-final details are ignored by LiveCapture;
+              // skip redundant tail projections and WS frames for them.
+              if (
+                (kind === "detail-begin" ||
+                  kind === "detail-chunk" ||
+                  kind === "detail-end") &&
+                !(trackedBefore || capture.tracksDetail(frame.event.detailId))
+              )
+                return;
               const large =
                 kind === "detail-chunk" &&
                 capture.latestDetailBytes > LARGE_LIVE_TEXT_BYTES;
@@ -1567,6 +1596,12 @@ export class Conversations {
         ],
         accepted.session,
       );
+      if (this.o.owner.state === "idle" && !control?.reply)
+        try {
+          this.o.onTurnSettled?.(live.execution.cwd);
+        } catch {
+          /* Best-effort standby replenishment only. */
+        }
     }
     return { status: uncertain ? "uncertain" : "settled" };
   }

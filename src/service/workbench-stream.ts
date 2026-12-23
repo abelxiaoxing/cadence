@@ -54,6 +54,7 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
       build: () => ConversationLiveFrame | null;
     }
   >();
+  private readonly lastLiveSent = new Map<string, number>();
   private readonly dirtyTimers = new Map<
     string,
     {
@@ -151,35 +152,43 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
     return false;
   }
 
-  /** Coalesce live tail-step projection at 40ms (80ms when active text >8KiB)
-   * and flush immediately on structural boundaries when `immediate` is true. */
+  /** Leading+trailing live tail-step push: publishes immediately (0ms) when
+   * `immediate` is true or at least `40ms` (`80ms` when active text >8KiB) has
+   * elapsed since the last push for this conversation, and coalesces rapid
+   * bursts onto a bounded trailing timer. */
   scheduleLive(
     conversationId: string,
     build: () => ConversationLiveFrame | null,
     options?: { immediate?: boolean; large?: boolean },
   ): void {
     if (this.closed || !this.hasWatchersFor(conversationId)) return;
-    if (options?.immediate) {
-      const pending = this.liveTimers.get(conversationId);
-      if (pending) {
-        clearTimeout(pending.timer);
+    const delay = options?.large ? LIVE_LARGE_COALESCE_MS : LIVE_COALESCE_MS;
+    const existing = this.liveTimers.get(conversationId);
+    const now = performance.now();
+    const last = this.lastLiveSent.get(conversationId);
+    const leading = !existing && (last === undefined || now - last >= delay);
+    if (options?.immediate || leading) {
+      if (existing) {
+        clearTimeout(existing.timer);
         this.liveTimers.delete(conversationId);
       }
+      this.lastLiveSent.set(conversationId, now);
       this.publishLive(build);
       return;
     }
-    const existing = this.liveTimers.get(conversationId);
     if (existing) {
       existing.build = build;
       return;
     }
-    const delay = options?.large ? LIVE_LARGE_COALESCE_MS : LIVE_COALESCE_MS;
+    const wait = Math.max(1, Math.ceil(delay - (now - (last ?? now))));
     const timer = setTimeout(() => {
       const entry = this.liveTimers.get(conversationId);
       this.liveTimers.delete(conversationId);
-      if (!this.closed && entry && this.hasWatchersFor(conversationId))
+      if (!this.closed && entry && this.hasWatchersFor(conversationId)) {
+        this.lastLiveSent.set(conversationId, performance.now());
         this.publishLive(entry.build);
-    }, delay);
+      }
+    }, wait);
     timer.unref?.();
     this.liveTimers.set(conversationId, { timer, build });
   }
@@ -190,6 +199,7 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
       clearTimeout(pending.timer);
       this.liveTimers.delete(conversationId);
     }
+    this.lastLiveSent.delete(conversationId);
   }
 
   private publishLive(build: () => ConversationLiveFrame | null): void {
@@ -316,6 +326,7 @@ export class WorkbenchStreamHub implements WorkbenchStreamPort {
     this.closed = true;
     for (const pending of this.liveTimers.values()) clearTimeout(pending.timer);
     this.liveTimers.clear();
+    this.lastLiveSent.clear();
     for (const pending of this.dirtyTimers.values())
       clearTimeout(pending.timer);
     this.dirtyTimers.clear();

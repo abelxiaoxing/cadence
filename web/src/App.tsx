@@ -300,10 +300,8 @@ export function App({
     // never tear down the project/workspace observation on switch.
   }, []);
   const onChatChanged = useCallback(() => {
+    rostersRef.current.chatActivity.refresh();
     rostersRef.current.chats.refresh();
-    const c = connRef.current;
-    c.actions.current.depart();
-    c.workspace.refresh();
   }, []);
   const onBackFromAgent = useCallback(() => {
     if (!closePreviewForNav()) return;

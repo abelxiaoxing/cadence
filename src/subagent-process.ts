@@ -1,5 +1,6 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -201,6 +202,328 @@ let processObserver: ProcessObserver | undefined;
 export function observeProcesses(observer: ProcessObserver | undefined): void {
   processObserver = observer;
 }
+
+const STANDBY_IDLE_MS = 10 * 60 * 1000;
+const STANDBY_GRACE_MS = 150;
+const STANDBY_KILL_MS = 1000;
+const DEFAULT_WORKER_SCRIPT = fileURLToPath(
+  new URL("./sdk-worker.mjs", import.meta.url),
+);
+
+function standbyEnvKey(env: NodeJS.ProcessEnv | undefined): string {
+  const source = env ?? safeChildEnv();
+  return JSON.stringify(
+    Object.entries(source)
+      .filter(([k, v]) => v !== undefined && k !== "CADENCE_STANDBY_WORKER")
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
+function scriptStamp(path: string): string | null {
+  try {
+    const st = statSync(path);
+    return st.isFile() ? `${st.size}:${st.mtimeMs}` : null;
+  } catch {
+    return null;
+  }
+}
+
+interface StandbyEntry {
+  child: ChildProcessByStdio<Writable, Readable, Readable>;
+  script: string;
+  stamp: string;
+  cwd: string;
+  envKey: string;
+  spawned: boolean;
+  tainted: boolean;
+  claimed: boolean;
+  closed: Promise<void>;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  detachListeners(): void;
+}
+
+/** Single-slot pre-warmed stateless `sdk-worker` pool owned by a live host.
+ * Holds at most one credential-free, session-free worker that has already
+ * paid Node/Pi SDK module import cost while waiting on stdin. Adopted workers
+ * remain one-shot isolated children that exit after a single turn; idle or
+ * mismatched workers are cleanly closed and tracked via `processObserver`. */
+export class WorkerStandbyPool {
+  private slot: StandbyEntry | undefined;
+  private closed = false;
+  private readonly disposals = new Set<Promise<void>>();
+  private readonly script: string;
+  private readonly idleMs: number;
+
+  constructor(options?: { script?: string; idleMs?: number }) {
+    this.script = options?.script ?? DEFAULT_WORKER_SCRIPT;
+    this.idleMs = options?.idleMs ?? STANDBY_IDLE_MS;
+  }
+
+  private ready(entry: StandbyEntry | undefined): entry is StandbyEntry {
+    return !!(
+      entry &&
+      entry.spawned &&
+      !entry.claimed &&
+      !entry.tainted &&
+      entry.child.exitCode === null &&
+      !entry.child.killed &&
+      entry.child.connected &&
+      entry.child.stdin.writable
+    );
+  }
+
+  get hasStandby(): boolean {
+    return this.ready(this.slot);
+  }
+
+  warm(cwd: string): void {
+    if (this.closed) return;
+    const stamp = scriptStamp(this.script);
+    if (!stamp) return;
+    let baseEnv: NodeJS.ProcessEnv;
+    try {
+      baseEnv = sdkNetworkEnvironment(
+        networkSnapshot(process.env),
+        networkSnapshot(undefined),
+      ).env;
+    } catch {
+      return;
+    }
+    const envKey = standbyEnvKey(baseEnv);
+    const existing = this.slot;
+    if (
+      existing &&
+      !existing.claimed &&
+      !existing.tainted &&
+      existing.child.exitCode === null &&
+      !existing.child.killed &&
+      existing.child.connected &&
+      existing.child.stdin.writable &&
+      existing.cwd === cwd &&
+      existing.envKey === envKey &&
+      existing.stamp === stamp
+    ) {
+      this.resetIdle(existing);
+      return;
+    }
+    if (existing) this.disposeEntry(existing);
+    let child: ChildProcessByStdio<Writable, Readable, Readable>;
+    try {
+      child = spawn(process.execPath, [this.script], {
+        cwd,
+        env: { ...baseEnv, CADENCE_STANDBY_WORKER: "1" },
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe", "pipe", "ipc"],
+      }) as ChildProcessByStdio<Writable, Readable, Readable>;
+    } catch {
+      return;
+    }
+    let resolveClosed!: () => void;
+    const closedPromise = new Promise<void>((resolve) => {
+      resolveClosed = resolve;
+    });
+    const fd3 = child.stdio[3] as Writable | null | undefined;
+    const entry: StandbyEntry = {
+      child,
+      script: this.script,
+      stamp,
+      cwd,
+      envKey,
+      spawned: false,
+      tainted: false,
+      claimed: false,
+      closed: closedPromise,
+      detachListeners: () => {},
+    };
+    const taint = () => {
+      if (entry.claimed) return;
+      entry.tainted = true;
+      if (this.slot === entry) this.disposeEntry(entry);
+    };
+    const onSpawn = () => {
+      entry.spawned = true;
+      if (child.pid)
+        try {
+          processObserver?.launched(child.pid);
+        } catch {
+          /* evidence only */
+        }
+    };
+    const onError = () => {
+      if (entry.claimed) return;
+      entry.tainted = true;
+      // A failed spawn never emits `close`; settle immediately so pool.close()
+      // never waits on a process that never started.
+      if (!entry.spawned) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+        if (this.slot === entry) this.slot = undefined;
+        resolveClosed();
+        return;
+      }
+      if (this.slot === entry) this.disposeEntry(entry);
+    };
+    child.once("spawn", onSpawn);
+    child.stdout.on("data", taint);
+    child.stderr.on("data", taint);
+    child.on("message", taint);
+    child.on("disconnect", taint);
+    child.on("error", onError);
+    child.stdin.on("error", taint);
+    fd3?.on("error", taint);
+    child.once("close", () => {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+      if (this.slot === entry) this.slot = undefined;
+      if (entry.spawned && !entry.claimed && child.pid)
+        try {
+          processObserver?.closed(child.pid);
+        } catch {
+          /* evidence only */
+        }
+      resolveClosed();
+    });
+    entry.detachListeners = () => {
+      child.off("spawn", onSpawn);
+      child.stdout.off("data", taint);
+      child.stderr.off("data", taint);
+      child.off("message", taint);
+      child.off("disconnect", taint);
+      child.off("error", onError);
+      child.stdin.off("error", taint);
+      fd3?.off("error", taint);
+    };
+    this.slot = entry;
+    this.resetIdle(entry);
+  }
+
+  claim(spec: {
+    command: string;
+    args: string[];
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+  }): ChildProcessByStdio<Writable, Readable, Readable> | undefined {
+    const entry = this.slot;
+    if (
+      this.closed ||
+      !this.ready(entry) ||
+      spec.command !== process.execPath ||
+      spec.args.length !== 1 ||
+      spec.args[0] !== entry.script ||
+      spec.cwd !== entry.cwd ||
+      standbyEnvKey(spec.env) !== entry.envKey ||
+      scriptStamp(entry.script) !== entry.stamp
+    )
+      return undefined;
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+    entry.claimed = true;
+    this.slot = undefined;
+    entry.detachListeners();
+    return entry.child;
+  }
+
+  private resetIdle(entry: StandbyEntry): void {
+    clearTimeout(entry.idleTimer);
+    if (this.idleMs <= 0) return;
+    entry.idleTimer = setTimeout(() => {
+      if (this.slot === entry && !entry.claimed) this.disposeEntry(entry);
+    }, this.idleMs);
+    entry.idleTimer.unref?.();
+  }
+
+  private disposeEntry(entry: StandbyEntry): Promise<void> {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+    if (this.slot === entry) this.slot = undefined;
+    if (entry.claimed) return Promise.resolve();
+    const { child } = entry;
+    const fd3 = child.stdio[3] as Writable | null | undefined;
+    const silent = () => {};
+    child.stdin.on("error", silent);
+    fd3?.on("error", silent);
+    try {
+      child.stdin.end();
+    } catch {
+      /* ignore closed pipe */
+    }
+    try {
+      fd3?.end();
+    } catch {
+      /* ignore closed pipe */
+    }
+    if (child.exitCode !== null) return entry.closed;
+    const task = new Promise<void>((resolve) => {
+      let done = false;
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      let force: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(grace);
+        clearTimeout(force);
+        resolve();
+      };
+      void entry.closed.then(finish);
+      const signalChild = (sig: NodeJS.Signals) => {
+        if (done || child.exitCode !== null) return;
+        if (process.platform === "win32") {
+          if (child.pid)
+            terminateWindowsTree(child.pid, () => {
+              try {
+                child.kill();
+              } catch {
+                /* already exited */
+              }
+            });
+          else
+            try {
+              child.kill();
+            } catch {
+              /* already exited */
+            }
+          return;
+        }
+        try {
+          if (child.pid) process.kill(-child.pid, sig);
+          else child.kill(sig);
+        } catch {
+          try {
+            child.kill(sig);
+          } catch {
+            /* already exited */
+          }
+        }
+      };
+      grace = setTimeout(() => {
+        signalChild("SIGTERM");
+        force = setTimeout(() => signalChild("SIGKILL"), STANDBY_KILL_MS);
+        force.unref?.();
+      }, STANDBY_GRACE_MS);
+      grace.unref?.();
+    });
+    this.disposals.add(task);
+    void task.finally(() => this.disposals.delete(task));
+    return task;
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    const active = this.slot;
+    if (active) this.disposeEntry(active);
+    await Promise.all([...this.disposals]);
+  }
+}
+
+let standbyPool: WorkerStandbyPool | undefined;
+export function setStandbyPool(
+  pool: WorkerStandbyPool | undefined,
+  expected?: WorkerStandbyPool,
+): void {
+  if (expected !== undefined && standbyPool !== expected) return;
+  standbyPool = pool;
+}
 export function runProcess(spec: ProcessSpec): Promise<RunResult> {
   const started = Date.now();
   const early = (outcome: RunResult["outcome"], text: string): RunResult => ({
@@ -249,33 +572,43 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
     spec.onRouteCheck
   );
   return new Promise((resolve) => {
-    const child = spawn(spec.command, spec.args, {
-      cwd: spec.cwd,
-      env: spec.env ?? safeChildEnv(),
-      detached: process.platform !== "win32",
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-      // No payload means EOF, not an empty write to an unused transport.
-      // Explicit empty input still requests strict pipe delivery.
-      stdio: [
-        spec.input === undefined ? "ignore" : "pipe",
-        "pipe",
-        "pipe",
-        // Large text and images use fd 3; owner IPC (auth, coordinator calls and
-        // messages for a running reply) retains fd 4.
-        ...(spec.conversationPayload !== undefined || ipc
-          ? [
-              spec.conversationPayload !== undefined
-                ? ("pipe" as const)
-                : ("ignore" as const),
-            ]
-          : []),
-        ...(ipc ? ["ipc" as const] : []),
-      ],
-    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    const adopted =
+      spec.protocol && spec.input !== undefined && ipc
+        ? standbyPool?.claim({
+            command: spec.command,
+            args: spec.args,
+            cwd: spec.cwd,
+            env: spec.env,
+          })
+        : undefined;
+    const child = (adopted ??
+      spawn(spec.command, spec.args, {
+        cwd: spec.cwd,
+        env: spec.env ?? safeChildEnv(),
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
+        // No payload means EOF, not an empty write to an unused transport.
+        // Explicit empty input still requests strict pipe delivery.
+        stdio: [
+          spec.input === undefined ? "ignore" : "pipe",
+          "pipe",
+          "pipe",
+          // Large text and images use fd 3; owner IPC (auth, coordinator calls and
+          // messages for a running reply) retains fd 4.
+          ...(spec.conversationPayload !== undefined || ipc
+            ? [
+                spec.conversationPayload !== undefined
+                  ? ("pipe" as const)
+                  : ("ignore" as const),
+              ]
+            : []),
+          ...(ipc ? ["ipc" as const] : []),
+        ],
+      })) as ChildProcessByStdio<Writable | null, Readable, Readable>;
     let settled = false;
     let nativeClosed = false;
-    let launched = false;
+    let launched = !!adopted;
     const observeLifecycle = (event: ProcessObservation) => {
       if (settled) return;
       try {
@@ -284,16 +617,18 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         stop("failed");
       }
     };
-    child.once("spawn", () => {
-      launched = true;
-      if (child.pid)
-        try {
-          processObserver?.launched(child.pid);
-        } catch {
-          /* evidence only */
-        }
-      observeLifecycle({ kind: "spawned", at: Date.now() });
-    });
+    if (!adopted) {
+      child.once("spawn", () => {
+        launched = true;
+        if (child.pid)
+          try {
+            processObserver?.launched(child.pid);
+          } catch {
+            /* evidence only */
+          }
+        observeLifecycle({ kind: "spawned", at: Date.now() });
+      });
+    }
     const ingressStop = new AbortController();
     let stopping: RunResult["outcome"] | undefined;
     let stopCause: StopCause | undefined;
@@ -1015,6 +1350,21 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
         );
       else close();
     });
+    if (adopted) {
+      observeLifecycle({ kind: "spawned", at: Date.now() });
+      if (settled || stopping) return;
+    }
+    if (adopted && spec.conversationPayload === undefined) {
+      const pipe = child.stdio[3] as Writable | null | undefined;
+      if (pipe) {
+        pipe.on("error", () => {});
+        try {
+          pipe.end();
+        } catch {
+          /* unused standby payload pipe */
+        }
+      }
+    }
     if (spec.conversationPayload !== undefined) {
       const pipe = child.stdio[3] as Writable;
       pipe.on("error", () => {

@@ -21,7 +21,11 @@ import {
   decodeId,
   publicError,
 } from "../service-contract.ts";
-import { observeProcesses } from "../subagent-process.ts";
+import {
+  observeProcesses,
+  setStandbyPool,
+  WorkerStandbyPool,
+} from "../subagent-process.ts";
 import { legacyTaskStore, type TaskStore } from "../task-store.ts";
 import type { TaskRecord } from "../task-types.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
@@ -299,6 +303,7 @@ export async function createServiceHost(
   });
   const endpoint = await http.listen(); // bind before metadata, credential runtime, or auth
   let owner: ServiceOwner | undefined;
+  let standby: WorkerStandbyPool | undefined;
   let stage: StartupStage = "service";
   try {
     const resolved = {
@@ -345,6 +350,19 @@ export async function createServiceHost(
       launched: (pid) => ledger.add(pid),
       closed: (pid) => ledger.remove(pid),
     });
+    const useStandby =
+      !sourceBuild?.deferRuntime &&
+      process.env.CADENCE_STANDBY_WORKER !== "0" &&
+      (lifetime === processLifetime ||
+        process.env.CADENCE_STANDBY_WORKER === "1");
+    standby = useStandby ? new WorkerStandbyPool() : undefined;
+    if (standby) setStandbyPool(standby);
+    const closeStandby = async () => {
+      const pool = standby;
+      if (!pool) return;
+      setStandbyPool(undefined, pool);
+      await pool.close();
+    };
     let ready = false,
       ending = false;
     /** After a fault (or an uncertain Stop) let original work settle, stop
@@ -354,6 +372,7 @@ export async function createServiceHost(
       if (ending || !lifetime) return;
       ending = true;
       void (async () => {
+        await closeStandby().catch(() => {});
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           owner?.idle(),
@@ -392,10 +411,11 @@ export async function createServiceHost(
         workbench?.closeReads();
         live?.close();
         // Both originals are started/handled independently. No lock release until
-        // the owned dispatcher AND listener actually close.
+        // the owned dispatcher, standby worker AND listener actually close.
         const results = await Promise.allSettled([
           network.close(),
           http.close(),
+          closeStandby(),
         ]);
         if (results.some((r) => r.status === "rejected"))
           throw new ContractError("quarantine");
@@ -465,6 +485,17 @@ export async function createServiceHost(
       ...network.literals,
       ...models.viewRedactionLiterals(workspace ? "installed" : "text"),
     ];
+    const warmStandby = (cwd?: string) => {
+      if (
+        !standby ||
+        !ready ||
+        heldOwner.state !== "idle" ||
+        explicitStopRequested ||
+        heldOwner.acceptedPending > 0
+      )
+        return;
+      standby.warm(cwd ?? input.config.cwd);
+    };
     workbench = !sourceBuild?.deferRuntime
       ? new Workbench({
           coordination: c,
@@ -482,6 +513,15 @@ export async function createServiceHost(
             import.meta.url,
           ),
           secrets: ownerLiterals,
+          ...(standby
+            ? {
+                onTurnSettled: (cwd) => {
+                  // Defer past live.original settlement so acceptedPending has
+                  // dropped to 0 before warming the next standby worker.
+                  setImmediate(() => warmStandby(cwd));
+                },
+              }
+            : {}),
         })
       : null;
     const unavailable = (taskId: string | null): ControlContext => ({
@@ -684,6 +724,7 @@ export async function createServiceHost(
     if (owner.state !== "idle") throw new ContractError("quarantine");
     ready = true;
     http.admit();
+    if (standby) setImmediate(() => warmStandby());
     return {
       gate,
       workbench,
@@ -701,6 +742,10 @@ export async function createServiceHost(
       checkEnvironment,
     };
   } catch (error) {
+    if (standby) {
+      setStandbyPool(undefined, standby);
+      await standby.close().catch(() => {});
+    }
     if (owner) {
       owner.quarantine();
       // A registered owner that failed to start leaves nothing it cannot

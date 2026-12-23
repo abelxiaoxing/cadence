@@ -297,9 +297,14 @@ export class ConversationReader {
     if (this.closed || !this.active || frame.conversationId !== this.id) return;
     if (this.pinned !== null && this.pinned !== frame.leaf) return;
     const existing = this.turns.get(frame.ordinal);
+    const sameTurn =
+      !!existing &&
+      (existing.header.id === frame.header.id ||
+        (existing.header.id === frame.commandId &&
+          unsettled(existing.header.status)));
     if (
       !existing ||
-      existing.header.id !== frame.header.id ||
+      !sameTurn ||
       (this.leaf !== null && frame.leaf !== null && this.leaf !== frame.leaf) ||
       frame.start > existing.steps.length
     ) {

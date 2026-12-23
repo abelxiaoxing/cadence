@@ -3165,13 +3165,7 @@ it.each([true, false])(
     );
     submit?.();
     await flush();
-    if (project) {
-      expect(prepare).toHaveBeenCalledOnce();
-      expect(models).not.toHaveBeenCalled();
-      attachViewer(); // the allocation requested by the explicit Send
-      f.draw();
-      await flush();
-    }
+    expect(prepare).not.toHaveBeenCalled();
     expect(models).toHaveBeenCalledOnce();
     attachViewer(); // same epoch again, before the outstanding body settles
     finish();
@@ -3182,6 +3176,8 @@ it.each([true, false])(
 );
 it("a cold prepared Send restores the conversation model before dispatching its one original message", async () => {
   const f = openedChat(true);
+  observed("stopped");
+  retireViewer();
   await f.settle();
   const installed = sendCatalog();
   const { sourceSelectionId: _source, ...choice } = installed.value.selected;
@@ -3212,6 +3208,7 @@ it("a cold prepared Send restores the conversation model before dispatching its 
   submit?.();
   await flush();
   expect(command).not.toHaveBeenCalled();
+  observed("running");
   attachViewer();
   ready(); // a composed workbench, still without an unscoped model
   await f.settle();
@@ -3234,6 +3231,8 @@ it("a cold prepared Send restores the conversation model before dispatching its 
 
 it("a confirmed preparation that times out waiting for the committed viewer keeps the draft and does not report stale", async () => {
   const f = openedChat(true);
+  observed("stopped");
+  retireViewer();
   await f.settle();
   prepare.mockImplementationOnce(
     async (_purpose, _signal, _location, progress) => {
@@ -3256,6 +3255,8 @@ it("a confirmed preparation that times out waiting for the committed viewer keep
 
 it("one explicit prepared Send uses only its own newly confirmed viewer, and its uncertain reply remains visible after a read retry", async () => {
   const f = openedChat(true);
+  observed("stopped");
+  retireViewer();
   await f.settle();
   const models = vi
     .spyOn(f.api.client, "models")
@@ -3276,6 +3277,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   expect(chatSurface(preparing.html)).toMatch(lockedEmpty);
   expect(preparing.html).not.toContain("Send outcome not yet confirmed");
   expect(command).not.toHaveBeenCalled();
+  observed("running");
   attachViewer();
   ready();
   await f.settle();

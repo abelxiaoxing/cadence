@@ -900,7 +900,7 @@ export type WorkbenchResult =
       roles: RoleMap<ModelSelector>;
     }
   | { kind: "projects"; entries: { path: string; current: boolean }[] }
-  | { kind: "accepted"; commandId: string }
+  | { kind: "accepted"; commandId: string; choice?: ModelChoiceState }
   | { kind: "project"; commandId: string; path: string; link: string };
 export interface WorkbenchPort {
   read(
@@ -2279,8 +2279,18 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
     };
   }
   if (kind === "accepted") {
-    const o = closed(v, ["kind", "commandId"]);
-    return { kind, commandId: decodeId(o.commandId) };
+    const hasChoice =
+      v !== null && typeof v === "object" && Object.hasOwn(v, "choice");
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      ...(hasChoice ? ["choice"] : []),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(hasChoice ? { choice: decodeModelChoiceState(o.choice) } : {}),
+    };
   }
   const o = closed(v, ["kind", "commandId", "path", "link"]);
   return {

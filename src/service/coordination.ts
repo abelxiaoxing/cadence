@@ -1047,7 +1047,7 @@ export class OwnerLease {
     ] as const)
       c.files.assert(c.path(name), snapshot, undefined, walks);
     c.files.assert(c.store.lockPath, this.selected.checkout, 8192, walks);
-    c.store.assertOwner(this.checkout);
+    if (!this.selected.checkout) c.store.assertOwner(this.checkout);
   }
   phase(phase: OwnerPhase): void {
     this.assert();

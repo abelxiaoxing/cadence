@@ -145,7 +145,7 @@ it("one-byte literal expansion is charged before source copying and held across 
   const { queue, prefix, iterator } = projection("x".repeat(1024), ["x"]);
   expect(iterator.next().value).toBe('"');
   const next = iterator.next();
-  expect(next.value).toBe("[redacted]".repeat(1024).slice(0, -64)); // heuristic tail retained
+  expect(next.value).toBe("[redacted]".repeat(1024));
   expect(queue.bytes).toBeGreaterThan(prefix.bytes + 10240);
   iterator.return(undefined);
   expect(queue.bytes).toBe(prefix.bytes);
@@ -160,7 +160,7 @@ for (const close of ["return", "throw"] as const)
     });
     for (let i = 0; i < 7; i++) expect(iterator.next().done).toBe(false);
     // Three tables, three comparison keys, one source slice and the prefix.
-    expect(iterator.next().value).toBe("p".repeat(960));
+    expect(iterator.next().value).toBe("p".repeat(1024));
     expect(queue.frames).toBe(8);
     expect(queue.bytes).toBeGreaterThan(prefix.bytes + 3 * 1500 * 24 + 36000);
     let opaqueReads = 0;

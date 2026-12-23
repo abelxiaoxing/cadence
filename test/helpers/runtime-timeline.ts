@@ -25,9 +25,9 @@ export interface TimelineIds {
   call: string;
 }
 export const timelineText = "Visible repeated body. ".repeat(8);
-// This delta traverses two bounded redaction streams before finalization.
-// It is a fixture expectation, not a rule for deriving identity from text.
-export const timelinePreview = timelineText.slice(0, -128);
+// Ordinary prose without a trailing URL/keyword prefix flushes immediately
+// through both streaming redaction stages before finalization.
+export const timelinePreview = timelineText;
 // Valid closed-DTO hashes used as opaque equality/change tokens, not expected
 // digests. The root test requires distinct actual versions for distinct tokens.
 export const timelineVersions = {
@@ -186,7 +186,7 @@ export function timelineResults(
         id: blockId(0),
         renderId: renderId(0),
         role: "assistant",
-        version: timelineVersions[full ? "text-final" : "text-preview"],
+        version: timelineVersions["text-final"],
         state: full ? "completed" : "streaming",
         text: full ? timelineText : timelinePreview,
       }),

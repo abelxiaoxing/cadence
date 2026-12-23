@@ -1,5 +1,8 @@
 /** One Pi loadout per editable worker. The owner can freeze additional paths,
  * never reload a running session or hand a plugin approval authority. */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   type CreateAgentSessionOptions,
   createAgentSession,
@@ -13,6 +16,126 @@ import {
 import type { EngineerRecovery } from "./worker-recovery.ts";
 import type { WorkerToolkit } from "./worker-toolkit.ts";
 import type { ToolIngress } from "./worker-tools.ts";
+
+const CADENCE_PACKAGE = "@abelxiaoxing/cadence";
+const CADENCE_NPM_SPEC = /^npm:@abelxiaoxing\/cadence(?:@|$)/;
+
+function expandLocalPath(spec: string, baseDir: string): string | null {
+  if (/^(?:npm:|git:|https?:\/\/|ssh:\/\/|builtin:)/i.test(spec)) return null;
+  if (spec === "~") return homedir();
+  if (spec.startsWith("~/") || spec.startsWith("~\\"))
+    return join(homedir(), spec.slice(2));
+  return isAbsolute(spec) ? spec : resolve(baseDir, spec);
+}
+
+function isCadencePackageDir(dir: string): boolean {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(join(dir, "package.json"), "utf8"),
+    ) as { name?: unknown };
+    return manifest?.name === CADENCE_PACKAGE;
+  } catch {
+    return false;
+  }
+}
+
+function isCadencePackageSource(source: string, baseDir: string): boolean {
+  if (CADENCE_NPM_SPEC.test(source)) return true;
+  const resolved = expandLocalPath(source, baseDir);
+  return resolved !== null && isCadencePackageDir(resolved);
+}
+
+function isCadenceExtensionEntry(entry: string, baseDir: string): boolean {
+  if (/^[!+-]/.test(entry)) return false;
+  const resolved = expandLocalPath(entry, baseDir);
+  if (!resolved) return false;
+  if (
+    basename(resolved) !== "index.ts" ||
+    basename(dirname(resolved)) !== "src"
+  )
+    return false;
+  return isCadencePackageDir(dirname(dirname(resolved)));
+}
+
+/** Cadence's own Pi extension (`src/index.ts`) exits immediately when
+ * `CADENCE_SUBAGENT_CHILD=1`, so transpiling its full TypeScript graph via
+ * jiti on every worker boot is wasted work. Disable only Cadence's extension
+ * in the worker's readonly resource-discovery settings while keeping its
+ * skills and all other user packages/extensions intact. */
+export function filterCadenceExtensionSettings(
+  raw: string | undefined,
+  baseDir: string,
+): string | undefined {
+  if (!raw) return raw;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return raw;
+  const record = { ...(parsed as Record<string, unknown>) };
+  let changed = false;
+  if (Array.isArray(record.packages)) {
+    const nextPackages = record.packages.map((entry) => {
+      const source =
+        typeof entry === "string"
+          ? entry
+          : entry &&
+              typeof entry === "object" &&
+              typeof (entry as { source?: unknown }).source === "string"
+            ? (entry as { source: string }).source
+            : null;
+      if (!source || !isCadencePackageSource(source, baseDir)) return entry;
+      changed = true;
+      return typeof entry === "string"
+        ? { source: entry, extensions: [] }
+        : { ...(entry as Record<string, unknown>), extensions: [] };
+    });
+    if (changed) record.packages = nextPackages;
+  }
+  if (Array.isArray(record.extensions)) {
+    const nextExtensions = record.extensions.filter((entry) => {
+      if (typeof entry !== "string") return true;
+      if (!isCadenceExtensionEntry(entry, baseDir)) return true;
+      changed = true;
+      return false;
+    });
+    if (changed) record.extensions = nextExtensions;
+  }
+  return changed ? JSON.stringify(record) : raw;
+}
+
+function createWorkerLoaderSettings(
+  cwd: string,
+  agentDir: string,
+  projectTrusted: boolean,
+): SettingsManager {
+  const readSettings = (file: string, baseDir: string): string | undefined => {
+    try {
+      return filterCadenceExtensionSettings(
+        readFileSync(file, "utf8"),
+        baseDir,
+      );
+    } catch {
+      return undefined;
+    }
+  };
+  const projectBase = join(cwd, ".pi");
+  return SettingsManager.fromStorage(
+    {
+      withLock(scope, fn) {
+        if (scope === "global")
+          fn(readSettings(join(agentDir, "settings.json"), agentDir));
+        else if (projectTrusted)
+          fn(readSettings(join(projectBase, "settings.json"), projectBase));
+        else fn(undefined);
+      },
+    },
+    { projectTrusted },
+  );
+}
 
 type Options = Required<
   Pick<
@@ -52,9 +175,11 @@ export async function openWorkerSession(
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
-    settingsManager: SettingsManager.create(cwd, agentDir, {
-      projectTrusted: settingsManager.isProjectTrusted(),
-    }),
+    settingsManager: createWorkerLoaderSettings(
+      cwd,
+      agentDir,
+      settingsManager.isProjectTrusted(),
+    ),
     noThemes: true,
     noPromptTemplates: true,
     ...(conversation

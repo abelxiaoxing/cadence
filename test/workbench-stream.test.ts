@@ -299,4 +299,73 @@ describe("workbench WebSocket wire protocol & stream hub", () => {
     await closed;
     hub.close();
   });
+
+  it("scheduleLive flushes leading-edge chunks immediately after idle gaps and coalesces rapid bursts", async () => {
+    const convId = randomUUID();
+    const epoch = randomUUID();
+    const cmdId = randomUUID();
+    const hub = new WorkbenchStreamHub(
+      () => epoch,
+      () => "",
+    );
+    const received: SocketOutput[] = [];
+    const sub = hub.subscribe({ conversationId: convId, leaf: null }, (event) =>
+      received.push(event),
+    );
+    const makeFrame = (text: string) => ({
+      kind: "conversation-live" as const,
+      epoch,
+      conversationId: convId,
+      commandId: cmdId,
+      leaf: null,
+      ordinal: 0,
+      start: 0,
+      header: {
+        id: cmdId,
+        status: "running" as const,
+        notice: "",
+        omitted: { thinking: false, media: false, other: false },
+        steps: 1,
+        stable: 0,
+        entry: null,
+        parent: null,
+        at: 1000,
+      },
+      steps: [
+        {
+          id: "step-1",
+          renderId: "capture:step-1",
+          role: "assistant" as const,
+          text,
+          clipped: false,
+          name: "",
+          target: "",
+          error: false,
+          parts: 0,
+          state: "streaming" as const,
+        },
+      ],
+    });
+
+    // First token publishes synchronously on the leading edge (0ms delay).
+    hub.scheduleLive(convId, () => makeFrame("H"));
+    expect(received).toHaveLength(1);
+    expect(
+      received[0].kind === "conversation-live" && received[0].steps[0].text,
+    ).toBe("H");
+
+    // Rapid follow-up chunks within the 40ms window coalesce to a single trailing flush.
+    hub.scheduleLive(convId, () => makeFrame("He"));
+    hub.scheduleLive(convId, () => makeFrame("Hel"));
+    hub.scheduleLive(convId, () => makeFrame("Hello"));
+    expect(received).toHaveLength(1);
+
+    await expect.poll(() => received.length, { interval: 10 }).toBe(2);
+    expect(
+      received[1].kind === "conversation-live" && received[1].steps[0].text,
+    ).toBe("Hello");
+
+    sub.unsubscribe();
+    hub.close();
+  });
 });

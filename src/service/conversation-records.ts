@@ -1367,7 +1367,7 @@ export class ConversationRecords {
   /** Refresh persisted turn prefix ONLY on structural boundaries (ready,
    * message-start/end, tool-end, writer pin), never on every 40ms chunk. */
   prepareLiveBase(live: LiveTurn): LiveStreamBase | null {
-    const view = this.branch(live.accepted.session, null, true);
+    const view = this.branch(live.accepted.session, null, false);
     if (!view.live || view.live.commandId !== live.commandId) return null;
     const secrets = this.readSecrets();
     const parts = view.parts ?? this.written(view.session, live);

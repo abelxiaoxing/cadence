@@ -288,6 +288,18 @@ try {
     process.env.PI_OFFLINE !== "1"
   )
     refuse("guards", "guards-required");
+  const standby = process.env.CADENCE_STANDBY_WORKER === "1";
+  delete process.env.CADENCE_STANDBY_WORKER;
+  // Stop and timeout signal the process group. Register before waiting on
+  // stdin so an idle pre-warmed worker exits promptly on SIGTERM too.
+  sigtermHandler = () => {
+    if (!session) process.exit(143);
+    abortForFailure();
+  };
+  process.once("SIGTERM", sigtermHandler);
+  // Preload static runtime dependencies while waiting for the stdin envelope.
+  // Pure ESM module imports only: no network, credentials, or dispatcher setup.
+  const undiciPromise = import("undici").catch(() => undefined);
   // Only the parent's validated uppercase projection is input here. Capture in
   // RAM before asynchronous setup; literal auth.env is never process routing.
   let proxy:
@@ -322,6 +334,13 @@ try {
     inputBytes += buffer.length;
     if (inputBytes > 128 * 1024) refuse("parse", "input-bound");
     chunks.push(buffer);
+  }
+  // An idle standby worker whose stdin was closed without a request exits cleanly.
+  if (inputBytes === 0 && standby) {
+    cleanupSettled = true;
+    process.removeListener("SIGTERM", sigtermHandler);
+    if (process.connected) process.disconnect();
+    process.exit(0);
   }
   const parsed = parseWireJson(
     new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
@@ -362,14 +381,6 @@ try {
   const rawTarget = conversation
     ? closed(conversation.session, ["id", "dir", "file", "head"])
     : null;
-  // Stop and timeout signal the process group. Abort the Pi session first so
-  // conversation sessions record the interrupted reply and every worker aborts
-  // active host tools (including Pi's detached bash tree) and settles cleanup.
-  sigtermHandler = () => {
-    if (!session) process.exit(143);
-    abortForFailure();
-  };
-  process.once("SIGTERM", sigtermHandler);
   if (
     conversation &&
     (!rawTarget ||
@@ -466,7 +477,8 @@ try {
     // Own both direct and proxy stream-idle timeouts in this disposable child.
     // The dispatcher carries inert 'error' listeners so undici socket errors
     // cannot crash this child and skip its finally cleanup.
-    const { setGlobalDispatcher, getGlobalDispatcher } = await import("undici");
+    const { setGlobalDispatcher, getGlobalDispatcher } =
+      (await undiciPromise) ?? (await import("undici"));
     if (
       typeof setGlobalDispatcher !== "function" ||
       typeof getGlobalDispatcher !== "function"
@@ -543,6 +555,35 @@ try {
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
+  // Pi's ModelRuntime invokes auth.resolve() multiple times within a few ms
+  // during a single session startup + prompt dispatch. Coalesce those burst
+  // calls onto one parent IPC round-trip (invalidated on retry, compaction, or
+  // any subsequent prompt) so owner liveness/freshness checks run once per
+  // model request instead of 4x back-to-back.
+  const AUTH_BURST_MS = 1000;
+  let cachedOwnerAuth: { payload: OwnerAuthPayload; at: number } | undefined;
+  let pendingOwnerAuth: Promise<OwnerAuthPayload> | undefined;
+  const invalidateOwnerAuth = () => {
+    cachedOwnerAuth = undefined;
+  };
+  const resolveOwnerAuth = async (): Promise<OwnerAuthPayload> => {
+    if (!authChannel) return auth as OwnerAuthPayload;
+    const now = performance.now();
+    if (cachedOwnerAuth && now - cachedOwnerAuth.at < AUTH_BURST_MS)
+      return cachedOwnerAuth.payload;
+    if (!pendingOwnerAuth) {
+      pendingOwnerAuth = authChannel
+        .resolve()
+        .then((resolved) => {
+          cachedOwnerAuth = { payload: resolved, at: performance.now() };
+          return resolved;
+        })
+        .finally(() => {
+          pendingOwnerAuth = undefined;
+        });
+    }
+    return pendingOwnerAuth;
+  };
   runtime.registerNativeProvider(
     createProvider({
       id: model.provider,
@@ -552,7 +593,7 @@ try {
         apiKey: {
           name: "Resolved parent request",
           resolve: async () => {
-            const current = authChannel ? await authChannel.resolve() : auth;
+            const current = await resolveOwnerAuth();
             return {
               auth: {
                 apiKey: current.apiKey,
@@ -796,6 +837,12 @@ try {
         },
       );
     }
+    if (
+      event.type === "turn_end" ||
+      event.type === "auto_retry_start" ||
+      event.type === "compaction_start"
+    )
+      invalidateOwnerAuth();
     if (!conversation && event.type === "compaction_start")
       return activeEmitter
         .emit({ kind: "compaction-start" })
@@ -1151,6 +1198,7 @@ try {
     const correction = planning?.correction();
     if (planning?.stop) refuse("prompt", "route-not-accepted");
     if (correction) {
+      invalidateOwnerAuth();
       stage = "prompt";
       terminalStopReason = "UNKNOWN";
       await activeSession.prompt(correction, { expandPromptTemplates: false });
@@ -1158,6 +1206,7 @@ try {
     }
     const next = inputs?.next();
     if (!next) break;
+    invalidateOwnerAuth();
     stage = "prompt";
     command = next.id;
     recordedUser = null;

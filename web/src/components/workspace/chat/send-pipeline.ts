@@ -170,23 +170,39 @@ export async function runSendPipeline(
   };
 
   try {
-    if (!retained && ctx.prepareForSend) {
+    const runPreparation = async () => {
+      if (!ctx.prepareForSend) return;
       ctx.setPreparing(true);
-      await waitForPreparation(
-        async (...args) => {
-          authority = (await ctx.prepareForSend?.(...args)) || undefined;
-          if (ctx.viewer && !authority) throw new Error("stale");
-        },
-        ctx.departureSignal,
-        intent.location,
-        (stage) => {
-          preparation = stage;
-        },
-      );
-      if (current()) {
-        ctx.setPreparing(false);
-        ctx.setModelReads((n) => n + 1);
+      try {
+        await waitForPreparation(
+          async (...args) => {
+            authority = (await ctx.prepareForSend?.(...args)) || undefined;
+            if (ctx.viewer && !authority) throw new Error("stale");
+          },
+          ctx.departureSignal,
+          intent.location,
+          (stage) => {
+            preparation = stage;
+          },
+        );
+      } finally {
+        if (current()) ctx.setPreparing(false);
       }
+      if (current()) ctx.setModelReads((n) => n + 1);
+    };
+    // Skip redundant gateway prepare-send and workspace reconnect when the
+    // viewer is already attached and ready on this exact owner epoch.
+    const alreadyAttached =
+      intent.command.kind !== "cadence-exit" &&
+      !!authority &&
+      authority.current() &&
+      !!authority.epoch &&
+      ctx.latestAvailability.current.status === "ready" &&
+      ctx.latestAvailability.current.epoch === authority.epoch;
+    let prepared = false;
+    if (!retained && ctx.prepareForSend && !alreadyAttached) {
+      await runPreparation();
+      prepared = true;
     }
     if (!current()) return;
     check();
@@ -198,18 +214,18 @@ export async function runSendPipeline(
     }
     const chooseFirst = (epoch?: string) => {
       const observedAvail = ctx.latestAvailability.current;
-      const prepared =
+      const preparedEpoch =
         epoch ??
         (observedAvail.status === "ready" ? observedAvail.epoch : undefined);
       if (
-        prepared &&
+        preparedEpoch &&
         modelWaitDisposition(
-          waitingModelSend(intent, prepared),
+          waitingModelSend(intent, preparedEpoch),
           observedAvail,
         ) !== "cancel"
       ) {
         ctx.waitingViewer.current = authority;
-        ctx.waitingSend.current = waitingModelSend(intent, prepared);
+        ctx.waitingSend.current = waitingModelSend(intent, preparedEpoch);
         ctx.apply({ type: "model", id: intent.command.commandId });
       } else {
         ctx.clearModelWait();
@@ -224,6 +240,24 @@ export async function runSendPipeline(
     };
     let catalog = await ctx.client.models(undefined, intent.location);
     if (!current()) return;
+    check();
+    // If the warm fast-path encountered a silently stopped or restarted owner
+    // before any command was dispatched, fall back once to explicit preparation.
+    if (
+      !retained &&
+      !prepared &&
+      ctx.prepareForSend &&
+      (catalog.kind === "error"
+        ? !["unauthenticated", "forbidden"].includes(catalog.error.code)
+        : !!authority?.epoch && catalog.value.version.epoch !== authority.epoch)
+    ) {
+      await runPreparation();
+      prepared = true;
+      if (!current()) return;
+      check();
+      catalog = await ctx.client.models(undefined, intent.location);
+      if (!current()) return;
+    }
     check(catalog.kind === "ok" ? catalog.value.version.epoch : undefined);
     if (
       intent.preparedEpoch &&
@@ -288,8 +322,22 @@ export async function runSendPipeline(
         chooseFirst(catalog.value.version.epoch);
         return;
       }
-      catalog = await ctx.client.models(undefined, intent.location);
-      if (!current()) return;
+      if (
+        restored.value.kind === "accepted" &&
+        restored.value.choice?.selected
+      ) {
+        catalog = {
+          kind: "ok",
+          value: {
+            ...catalog.value,
+            selected: restored.value.choice.selected,
+            version: restored.value.choice.version,
+          },
+        };
+      } else {
+        catalog = await ctx.client.models(undefined, intent.location);
+        if (!current()) return;
+      }
       ctx.setModelReads((n) => n + 1);
     }
     if (catalog.kind !== "ok" || !catalog.value.selected) {

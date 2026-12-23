@@ -12,9 +12,9 @@ Anchors: `src/service/http.ts#ServiceHttpServer`, `src/service/workbench-stream.
 
 ### Live tail projection avoids disk rescans and preserves secondary redaction
 
-`Conversations` refreshes `prepareLiveBase` only on structural frame boundaries, never per chunk, and pushes 40ms/80ms coalesced `projectLiveTail` frames via `projectChatStep`.
-`OwnerModelContext.viewRedactionLiterals` caches literals by `lstatSync` file fingerprints of `authPath` and `modelsPath` while still merging live worker credentials.
-Leaf or ordinal jumps and overflow fold cleanly to `workbench-dirty` for authoritative HTTP sync, and an on-demand non-persistent `fs.watch` on `sessionDir` propagates terminal writes while watchers are attached.
+`Conversations` refreshes `prepareLiveBase` only on structural boundaries and pushes leading+40ms/80ms `projectLiveTail` frames via `projectChatStep`.
+`OwnerModelContext.viewRedactionLiterals` caches literals by `lstatSync` fingerprints of `authPath`/`modelsPath` while merging live worker credentials.
+`ConversationReader.applyLive` adopts the `commandId`-to-entry-ID handoff on unsettled turns without HTTP refresh; leaf/ordinal jumps fold to `workbench-dirty`, and an on-demand `fs.watch` on `sessionDir` propagates terminal writes while watchers attach.
 
 Anchors: `src/service/conversation-records.ts#ConversationRecords`, `src/service/pi-sessions.ts#projectChatStep`, `src/service/model-context.ts#OwnerModelContext`, `web/src/client/conversation-reader.ts#ConversationReader`
 
@@ -53,7 +53,8 @@ Anchors: `web/src/layout/SectionBoundary.tsx#SectionBoundary`, `web/src/app/use-
 
 ### Synchronous Send admission and ordered retire
 
-`useChatSend` separates synchronous `beginSend` admission (clearing `waitingSend` synchronously on resume and excluding design submits from `canPrepareOnly`) from `runSendPipeline`; branch switches retire synchronously in strict order (`sendState.retire()` before `wf.retire()` and `presence.retire()`).
+`useChatSend` separates synchronous `beginSend` admission (clearing `waitingSend` synchronously on resume and excluding design submits from `canPrepareOnly`) from `runSendPipeline`; branch switches retire in order (`sendState` before `wf` and `presence`).
+An already-attached ready viewer skips `prepareForSend` (falling back once if pre-dispatch `models()` sees a stopped/restarted owner) and uses `restore-model`'s inline `choice` directly.
 
 Anchors: `web/src/components/workspace/chat/use-chat-send.ts#beginSend`, `web/src/components/workspace/chat/send-pipeline.ts#runSendPipeline`, `test/web/send-pipeline-and-fence.test.tsx`
 

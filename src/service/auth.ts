@@ -19,6 +19,7 @@ import { type HttpPolicy, loopbackAddress } from "./config.ts";
 import { closed, integer, literal, oneOf } from "./contracts/core.ts";
 import type { Caller } from "./ports.ts";
 import {
+  DirectoryWalks,
   encoded,
   type FileSnapshot,
   json,
@@ -354,11 +355,19 @@ export class AccessMaterial {
   }
   private assert(): void {
     if (this.fenced) throw new ContractError("quarantine");
+    const walks = new DirectoryWalks();
     this.files.assert(
       join(this.directory, "access-config.json"),
       this.configFile,
+      undefined,
+      walks,
     );
-    this.files.assert(join(this.directory, "access.json"), this.accessFile);
+    this.files.assert(
+      join(this.directory, "access.json"),
+      this.accessFile,
+      undefined,
+      walks,
+    );
     if (this.config.source === "file" && this.config.path)
       this.external?.assert(this.config.path, this.externalFile, TOKEN_BYTES);
   }

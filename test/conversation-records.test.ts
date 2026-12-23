@@ -1783,9 +1783,9 @@ it.each(
       ] as const) {
         const step = value.steps[index];
         if (step)
-          // Genuine capture retains these short deltas in its sanitizer tail
-          // until message-end; durable/final text must then be complete.
-          expect(step.text).toBe(step.state === "streaming" ? "" : text);
+          // Short ordinary deltas stream immediately through the exact-prefix
+          // sanitizer without waiting for message-end.
+          expect(step.text).toBe(text);
       }
       expect(value.steps.slice(1).map((step) => step.renderId)).toEqual(
         [0, 1, 2]
@@ -2421,4 +2421,95 @@ it("branchContains accurately distinguishes ancestors on the same branch from si
   expect(f.records.branchContains(id, branchB1, branchA1)).toBe(false);
   expect(f.records.branchContains(id, root, branchA1)).toBe(false);
   expect(f.records.branchContains(id, null, branchA1)).toBe(false);
+});
+
+it("prepareLiveBase resolves follow-up turns with a non-null parent leaf so WS live frames stream on turn 2+", () => {
+  const f = fixture();
+  const id = randomUUID();
+  const directory = sessionDirectory(f.cwd, f.agentDir);
+  mkdirSync(directory, { recursive: true });
+  const at = "2026-11-02T00:00:00.000Z";
+  const u1 = "11111111",
+    a1 = "22222222";
+  const sessionFile = join(directory, `2026-11-02T00-00-00-000Z_${id}.jsonl`);
+  writeFileSync(
+    sessionFile,
+    [
+      { type: "session", version: 3, id, timestamp: at, cwd: f.cwd },
+      {
+        type: "message",
+        id: u1,
+        parentId: null,
+        timestamp: at,
+        message: { role: "user", content: [{ type: "text", text: "first" }] },
+      },
+      {
+        type: "message",
+        id: a1,
+        parentId: u1,
+        timestamp: at,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "first reply" }],
+          stopReason: "stop",
+        },
+      },
+    ]
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join(""),
+  );
+
+  const commandId = randomUUID();
+  const epoch = randomUUID();
+  const live = {
+    commandId,
+    epoch,
+    title: "second",
+    accepted: {
+      command: {
+        kind: "send",
+        commandId,
+        conversationId: id,
+        head: a1,
+        text: "second",
+        model: {
+          epoch,
+          accessGeneration: 1,
+          configRev: 1,
+          catalogId: randomUUID(),
+        },
+      },
+      at: 2,
+      session: id,
+      parent: a1,
+      offset: 0,
+      directory,
+      file: sessionFile,
+    },
+    state: {
+      status: "running",
+      notice: "",
+      user: null,
+      omitted: { thinking: false, media: false, other: false },
+    },
+    capture: new LiveCapture(() => []),
+    inputs: [],
+    abort: new AbortController(),
+    ready: true,
+    ended: false,
+  } as unknown as LiveTurn;
+  f.active.set(commandId, live);
+
+  const base = f.records.prepareLiveBase(live);
+  expect(base).not.toBeNull();
+  expect(base?.leaf).toBe(a1);
+  expect(base?.ordinal).toBe(1);
+  const frame = base ? f.records.projectLiveTail(live, base, []) : null;
+  expect(frame).toMatchObject({
+    kind: "conversation-live",
+    conversationId: id,
+    commandId,
+    leaf: a1,
+    ordinal: 1,
+  });
 });
