@@ -633,6 +633,33 @@ export async function createGateway(
       projectPrepQueues.delete(projectPath);
     }
   }
+  /** Wait for an already-admitted preparation of this project to finish so a
+   * concurrent readonly poll does not flash 503 during owner startup. */
+  async function awaitInFlightPreparation(
+    projectPath: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const active = [...inFlightPreparations.values()].find(
+      (prep) => prep.projectPath === projectPath,
+    );
+    if (!active) return false;
+    if (signal.aborted) throw new ContractError("unavailable");
+    await new Promise<void>((resolveWait, rejectWait) => {
+      const onAbort = () => rejectWait(new ContractError("unavailable"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      void active.result.then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolveWait();
+        },
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolveWait();
+        },
+      );
+    });
+    return true;
+  }
   /** Explicit Send or plan validation may prepare the selected owner. This
    * boundary cannot send, choose a model, grant approval or execute a plan. */
   async function prepareExecution(
@@ -1277,7 +1304,19 @@ export async function createGateway(
           res.once("close", onClose);
           let retained: Awaited<ReturnType<typeof conversations.read>>;
           try {
-            retained = await conversations.read(selected, read, abort.signal);
+            try {
+              retained = await conversations.read(selected, read, abort.signal);
+            } catch (error) {
+              if (
+                error instanceof ContractError &&
+                error.code === "stale" &&
+                (await awaitInFlightPreparation(selected.path, abort.signal))
+              ) {
+                retained = undefined;
+              } else {
+                throw error;
+              }
+            }
           } finally {
             relays.delete(cancel);
             res.off("close", onClose);
@@ -1377,10 +1416,70 @@ export async function createGateway(
           });
           return;
         }
-        const { original, value: b } = await openBinding(
-          project.id,
-          historyCsrf === undefined,
-        );
+        let binding: { original: Promise<Binding>; value: Binding };
+        try {
+          binding = await openBinding(project.id, historyCsrf === undefined);
+        } catch (error) {
+          const selected = store.projects().find((p) => p.id === project.id);
+          if (
+            selected &&
+            route.operation === "workbenchRead" &&
+            req.method === "GET" &&
+            error instanceof ContractError &&
+            error.code === "unavailable"
+          ) {
+            const abort = new AbortController();
+            const cancel = () => abort.abort();
+            const onClose = () => {
+              if (!res.writableEnded) abort.abort();
+            };
+            relays.add(cancel);
+            res.once("close", onClose);
+            let fallback: Awaited<ReturnType<typeof conversations.read>>;
+            try {
+              const waited = await awaitInFlightPreparation(
+                selected.path,
+                abort.signal,
+              );
+              if (!waited) throw error;
+              auth.current(caller);
+              assert();
+              const refreshed = store
+                .projects()
+                .find((p) => p.id === project.id);
+              const read = decodeWorkbenchRead(
+                parseWireJson(route.input ?? "null"),
+              );
+              if (read.kind === "workflow-role-settings")
+                assertRoleSource(project.id);
+              fallback = refreshed
+                ? await conversations.read(refreshed, read, abort.signal)
+                : undefined;
+            } finally {
+              relays.delete(cancel);
+              res.off("close", onClose);
+            }
+            if (fallback) {
+              if (abort.signal.aborted) throw new ContractError("unavailable");
+              auth.current(caller);
+              assert();
+              reply(
+                res,
+                200,
+                {
+                  kind: "ok",
+                  value: decodeWorkbenchResult(fallback),
+                },
+                LIMITS.pageBytes,
+              );
+              return;
+            }
+            binding = await openBinding(project.id, historyCsrf === undefined);
+          } else {
+            throw error;
+          }
+        }
+        const { original, value: b } = binding;
         auth.current(caller);
         assert();
         // Do not forward an old epoch's CSRF/attachment through a new owner's

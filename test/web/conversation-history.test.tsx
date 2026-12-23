@@ -18,6 +18,13 @@ import type {
 import { ServiceClient } from "../../src/service-client.ts";
 import { publicError } from "../../src/service-contract.ts";
 import { AppSidebar } from "../../web/src/app/AppSidebar";
+import { deriveAppShellCapabilities } from "../../web/src/app/app-capabilities";
+import { EMPTY_ACTIVE_RUNS } from "../../web/src/app/use-app-connection";
+import { useAppRosters } from "../../web/src/app/use-app-rosters";
+import {
+  ObservationAccess,
+  type WorkbenchStreamClient,
+} from "../../web/src/client/observer";
 import { useConversationHistory } from "../../web/src/client/use-conversation-history";
 import { TaskSidebar } from "../../web/src/components/workspace/TaskSidebar";
 import { LocaleProvider } from "../../web/src/i18n/locale";
@@ -853,4 +860,271 @@ it("the sidebar history offers no paging buttons: a failed read keeps its statem
     expect(html).not.toMatch(
       /Newer conversations|Latest conversations|Older conversations/,
     );
+});
+
+it("treats error-free owner handoff or initial attachment as loading rather than flashing stale sidebar status", () => {
+  const base = {
+    hasProject: true,
+    projectObserved: true,
+    hasCachedChat: false,
+    chatId: "chat-1",
+    draftNamespace: "checkout:/project",
+    signInRequired: false,
+    hasAgent: false,
+    conversationAvailable: true,
+    hasActivity: true,
+    hasActiveRunsProjection: false,
+    wrongWorkspace: false,
+    independent: false,
+    executionStopped: false,
+    chatActivityLoading: false,
+    hasBackgroundWorkflows: false,
+    workflowActivityLoading: false,
+    actionsReady: false,
+    hasPrepareSend: true,
+    handoffs: false,
+    hasWorkspace: false,
+    workspaceAttached: false,
+    executionReadiness: "running",
+    executionStatus: "running",
+  };
+  // During initial attachment / Send handoff with no errors, activity rosters stay loading.
+  const connecting = deriveAppShellCapabilities(base);
+  expect(connecting.activeRunsLoading).toBe(true);
+  expect(connecting.chatActivityLoading).toBe(true);
+  expect(connecting.workflowLoading).toBe(true);
+
+  const handingOff = deriveAppShellCapabilities({
+    ...base,
+    hasWorkspace: true,
+    workspaceAttached: true,
+    handoffs: true,
+  });
+  expect(handingOff.chatActivityLoading).toBe(true);
+  expect(handingOff.workflowLoading).toBe(true);
+
+  // Any actual error or unassociated independent owner immediately stops loading and discloses degraded status.
+  const failed = deriveAppShellCapabilities({
+    ...base,
+    viewerError: "unavailable",
+  });
+  expect(failed.activeRunsLoading).toBe(false);
+  expect(failed.chatActivityLoading).toBe(false);
+  expect(failed.workflowLoading).toBe(false);
+
+  const independent = deriveAppShellCapabilities({
+    ...base,
+    independent: true,
+  });
+  expect(independent.activeRunsLoading).toBe(false);
+  expect(independent.chatActivityLoading).toBe(false);
+  expect(independent.workflowLoading).toBe(false);
+});
+
+it("recovers transient history head and older-page errors when the stream reconnects or the head recovers", async () => {
+  vi.useFakeTimers();
+  const a = chat("Newest", DAY);
+  const b = chat("Older", DAY - 1000);
+  let headFails = false;
+  let olderFails = true;
+  const source = history({
+    "": () =>
+      headFails
+        ? { kind: "error", error: publicError("unavailable") }
+        : cut([a], true),
+    [a.id]: () =>
+      olderFails
+        ? { kind: "error", error: publicError("unavailable") }
+        : cut([b]),
+  });
+  const makeStream = (connected: boolean): WorkbenchStreamClient => ({
+    connected,
+    sessionWatchActive: false,
+    onEvent: () => no,
+    watch: () => no,
+  });
+  const hook = mount((props: { stream: WorkbenchStreamClient }) =>
+    useConversationHistory(source.client, true, false, props.stream),
+  );
+  try {
+    await hook.render({ stream: makeStream(false) });
+    expect(titles(hook.get().entries)).toEqual(["Newest"]);
+    // Trigger an older-page failure while disconnected.
+    await act(async () => {
+      hook.get().loadMore();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hook.get().error).toBe("unavailable");
+    // Stream reconnection clears the stale olderError without requiring a manual Refresh.
+    olderFails = false;
+    await hook.render({ stream: makeStream(true) });
+    expect(hook.get().error).toBeUndefined();
+    await act(async () => {
+      hook.get().loadMore();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(titles(hook.get().entries)).toEqual(["Newest", "Older"]);
+
+    // A transient head error is immediately nudged once the stream reconnects.
+    headFails = true;
+    await hook.render({ stream: makeStream(false) });
+    await hook.tick(2000);
+    expect(hook.get().error).toBe("unavailable");
+    headFails = false;
+    await hook.render({ stream: makeStream(true) });
+    await hook.tick(0);
+    expect(hook.get().error).toBeUndefined();
+    expect(titles(hook.get().entries)).toEqual(["Newest", "Older"]);
+  } finally {
+    await hook.close();
+  }
+});
+
+it("suppresses transient unavailable history errors during active Send handoffs and nudges once settled", async () => {
+  vi.useFakeTimers();
+  const a = chat("Kept during handoff", DAY);
+  let failHead = false;
+  let headCalls = 0;
+  const client = new ServiceClient({
+    ...transport(),
+    workbenchRead: vi.fn(async (req: WorkbenchRead) => {
+      if (req.kind === "conversations") {
+        headCalls++;
+        if (failHead)
+          return { kind: "error" as const, error: publicError("unavailable") };
+        return cut([a]) as ReturnType<
+          typeof transport
+        >["workbenchRead"] extends (...args: never[]) => Promise<infer R>
+          ? R
+          : never;
+      }
+      return { kind: "error" as const, error: publicError("unavailable") };
+    }),
+  });
+  const access = new ObservationAccess();
+  const baseConn = {
+    api: { client },
+    access,
+    entryRevoked: false,
+    execution: {
+      readiness: "running",
+      value: { epoch: "e1", workspaceId: "ws1", status: "running" },
+      refresh: vi.fn(),
+    },
+    independent: false,
+    executionStopped: false,
+    executionEpoch: "e1",
+    observeExecution: false,
+    workspace: {
+      attached: false,
+      workspace: undefined,
+      stream: undefined,
+      attachmentVersion: 1,
+      allocationSignal: new AbortController().signal,
+      epoch: "e1",
+      refresh: vi.fn(),
+    },
+    expectedWorkspace: "ws1",
+    wrongWorkspace: false,
+    projectError: undefined,
+    viewerError: undefined,
+    projectObserved: true,
+    signInRequired: false,
+    conversationAvailable: true,
+    retained: { refresh: vi.fn() },
+    chatWorkspace: { current: "ws1" },
+    activeRuns: EMPTY_ACTIVE_RUNS,
+    observationFresh: true,
+    allocated: () => true,
+    actions: { current: { depart: vi.fn() } },
+    chatKey: "p1:chat-1",
+    readSelected: () => true,
+    connecting: false,
+  };
+  const nav = {
+    detached: false,
+    chatId: "chat-1",
+    freshChatId: null,
+    newConversationCwd: "/project",
+    reported: undefined,
+    currentChatLocation: undefined,
+    agent: null,
+    scope: null,
+    taskTitle: "",
+    scopeTitle: "",
+    setError: vi.fn(),
+  } as unknown as Parameters<typeof useAppRosters>[0]["nav"];
+
+  let rosters!: ReturnType<typeof useAppRosters>;
+  function Probe({ handoffs }: { handoffs: number }) {
+    rosters = useAppRosters({
+      conn: {
+        ...baseConn,
+        handoffs,
+      } as unknown as Parameters<typeof useAppRosters>[0]["conn"],
+      nav,
+    });
+    return null;
+  }
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", {
+    location: new URL("http://localhost/app"),
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal(
+    "document",
+    Object.assign(new EventTarget(), {
+      hidden: false,
+      documentElement: {},
+      title: "",
+    }),
+  );
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  try {
+    await act(async () => {
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe handoffs={0} />
+        </LocaleProvider>,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(titles(rosters.chats.entries)).toEqual(["Kept during handoff"]);
+    expect(rosters.chats.error).toBeUndefined();
+
+    // Handoff begins and a poll hits a transient 503 unavailable: kept rows stay clean.
+    failHead = true;
+    await act(async () => {
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe handoffs={1} />
+        </LocaleProvider>,
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(titles(rosters.chats.entries)).toEqual(["Kept during handoff"]);
+    expect(rosters.chats.error).toBeUndefined();
+
+    // Once the handoff settles, useAppRosters nudges an immediate refresh.
+    const callsBeforeSettle = headCalls;
+    failHead = false;
+    await act(async () => {
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe handoffs={0} />
+        </LocaleProvider>,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(headCalls).toBeGreaterThan(callsBeforeSettle);
+    expect(rosters.chats.error).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

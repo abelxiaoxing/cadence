@@ -58,6 +58,7 @@ export function deriveAppShellCapabilities(input: {
   hasPrepareSend: boolean;
   handoffs: boolean;
   hasWorkspace: boolean;
+  workspaceAttached?: boolean;
   executionReadiness: string;
   executionStatus?: string;
 }): AppShellCapabilities {
@@ -77,12 +78,13 @@ export function deriveAppShellCapabilities(input: {
 
   const noBlockingError =
     !input.wrongWorkspace && !input.projectError && !input.viewerError;
+  const awaitingAttachment =
+    noBlockingError && !input.independent && !input.executionStopped;
+  const transitioningAttachment =
+    !input.hasWorkspace || input.workspaceAttached === false || input.handoffs;
 
   const activeRunsLoading =
-    !input.hasActiveRunsProjection &&
-    noBlockingError &&
-    !input.independent &&
-    !input.executionStopped;
+    !input.hasActiveRunsProjection && awaitingAttachment;
 
   const chatActivityKnown =
     input.chatActivityKind === "conversation-active" &&
@@ -90,7 +92,10 @@ export function deriveAppShellCapabilities(input: {
     !input.wrongWorkspace;
 
   const chatActivityLoading =
-    input.chatActivityLoading && !input.chatActivityError && noBlockingError;
+    !chatActivityKnown &&
+    !input.chatActivityError &&
+    awaitingAttachment &&
+    (input.chatActivityLoading || transitioningAttachment);
 
   const workflowError =
     !input.hasBackgroundWorkflows ||
@@ -98,9 +103,10 @@ export function deriveAppShellCapabilities(input: {
     input.wrongWorkspace;
 
   const workflowLoading =
-    input.workflowActivityLoading &&
+    workflowError &&
     !input.workflowActivityError &&
-    noBlockingError;
+    awaitingAttachment &&
+    (input.workflowActivityLoading || transitioningAttachment);
 
   const chatActionsReady =
     !input.hasProject || input.projectObserved ? input.actionsReady : false;

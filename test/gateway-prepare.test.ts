@@ -310,7 +310,7 @@ async function startGateway(dir: string, stateHome: string, agentDir: string) {
     expect(res.status, res.text).toBe(200);
     return decodeProjectEntry(JSON.parse(res.text).project);
   };
-  return { gateway, entry, post, select };
+  return { gateway, entry, headers, post, select };
 }
 
 it("waitForRegistry backs off while a live holder owns registry.lock, never breaks a live lock, and fails fast on a dead lock", async () => {
@@ -977,6 +977,142 @@ it("a live gateway closes but reports a refused associated Stop to its manager",
     next.release();
   } finally {
     await owner.close();
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("waits for an in-flight Send preparation instead of returning 503 unavailable to concurrent readonly conversation polls", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-prep-read-"));
+  const stateHome = join(dir, "state");
+  const agentDir = join(dir, "agent");
+  const projectDir = join(dir, "project");
+  for (const p of [stateHome, agentDir, projectDir])
+    mkdirSync(p, { mode: 0o700 });
+  const { gateway, headers, post, select } = await startGateway(
+    dir,
+    stateHome,
+    agentDir,
+  );
+  let ready = false;
+  let ownerServer: Server | undefined;
+  let ownerCoord: ServiceCoordination | undefined;
+  let ownerLease: ReturnType<ServiceCoordination["acquire"]> | undefined;
+  const releasePrep = deferred<void>();
+  try {
+    const project = await select(projectDir);
+    const ownerToken = "prep-owner-token";
+    const ownerCookie = "cadence_owner=ready";
+    ownerCoord = new ServiceCoordination(projectDir, stateHome);
+    let capability = "";
+    let epoch = "";
+    ownerServer = createServer((req, res) => {
+      if (!ready) {
+        res.statusCode = 503;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            kind: "error",
+            error: { code: "unavailable", effect: "none", recovery: "retry" },
+          }),
+        );
+        return;
+      }
+      if (
+        req.url === "/local/v1/admin/token-link" &&
+        req.headers["x-cadence-local"] === capability
+      ) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            kind: "ok",
+            value: { link: `${ownerEndpoint}/?token=${ownerToken}` },
+          }),
+        );
+        return;
+      }
+      if (req.url === `/?token=${ownerToken}`) {
+        res.statusCode = 303;
+        res.setHeader("Set-Cookie", ownerCookie);
+        res.setHeader("Location", "/");
+        res.end();
+        return;
+      }
+      if (
+        req.url?.startsWith("/api/v1/workbench/read") &&
+        req.headers.cookie === ownerCookie
+      ) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            kind: "ok",
+            value: { kind: "conversations", entries: [], next: null },
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end("{}");
+    });
+    ownerServer.listen(0, "127.0.0.1");
+    await once(ownerServer, "listening");
+    const addr = ownerServer.address();
+    if (!addr || typeof addr === "string") throw Error("owner port");
+    const ownerEndpoint = `http://127.0.0.1:${addr.port}`;
+    const registered = deferred<void>();
+    openProjectMock.fn = async (directory) => {
+      // Simulate real host startup: acquire registration first while HTTP
+      // admission is still closed (503) until SDK/model loading finishes.
+      ownerLease = ownerCoord!.acquire({
+        schema: "cadence-service-owner-config/1",
+        endpoint: ownerEndpoint,
+        policyIdentity: hash(`prep-read-${directory}`),
+      });
+      HistoryFiles.initialize(ownerLease);
+      ({ capability, epoch } = ownerCoord!.localAccess());
+      registered.resolve();
+      await releasePrep.promise;
+      ready = true;
+      return {
+        path: ownerCoord!.store.root,
+        link: `${ownerEndpoint}/?token=${ownerToken}`,
+      };
+    };
+
+    const prepPromise = post("prepare-send", {
+      commandId: randomUUID(),
+      projectId: project.id,
+    });
+    await registered.promise;
+    // Concurrent readonly conversations poll arrives while the owner is
+    // registered in the registry but still refusing HTTP (503).
+    const readPromise = request(
+      gateway.endpoint,
+      `/projects/${project.id}/api/v1/workbench/read?request=${encodeURIComponent(JSON.stringify({ kind: "conversations" }))}`,
+      { headers: { ...headers, Origin: gateway.endpoint } },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    releasePrep.resolve();
+    const [prepRes, readRes] = await Promise.all([prepPromise, readPromise]);
+    expect(prepRes.status).toBe(200);
+    expect(readRes.status).toBe(200);
+    expect(JSON.parse(readRes.text)).toEqual({
+      kind: "ok",
+      value: { kind: "conversations", entries: [], next: null },
+    });
+    expect(epoch).toBeTruthy();
+  } finally {
+    releasePrep.resolve();
+    if (ownerCoord && ownerLease) {
+      try {
+        ownerCoord.release(ownerLease);
+      } catch {}
+    }
+    if (ownerServer)
+      await new Promise<void>((resolve) => ownerServer!.close(() => resolve()));
     gateway.stop();
     await vi.waitFor(() =>
       expect(gateway.store.inspect().status).toBe("stopped"),

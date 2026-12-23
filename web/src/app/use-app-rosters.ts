@@ -63,6 +63,7 @@ export function useAppRosters({
     chatKey,
     readSelected,
     connecting,
+    handoffs,
   } = conn;
 
   const discovery = useHistoryDiscovery(
@@ -71,12 +72,26 @@ export function useAppRosters({
   );
   const stream = workspace.stream;
   const streamConnected = !!stream?.connected;
-  const chats = useConversationHistory(
+  const rawChats = useConversationHistory(
     api.client,
     conversationAvailable,
     false,
     stream,
     signInRequired || nav.detached ? undefined : initialChatsHead,
+  );
+  const rawChatsNudge = rawChats.nudge;
+  const prevHandoffs = useRef(handoffs);
+  useEffect(() => {
+    const settled = prevHandoffs.current > 0 && handoffs === 0;
+    prevHandoffs.current = handoffs;
+    if (settled && rawChats.error) rawChatsNudge();
+  }, [handoffs, rawChats.error, rawChatsNudge]);
+  const chats = useMemo(
+    () =>
+      handoffs > 0 && rawChats.entries && rawChats.error === "unavailable"
+        ? { ...rawChats, error: undefined }
+        : rawChats,
+    [handoffs, rawChats],
   );
   const observingRoster =
     workspace.attached &&

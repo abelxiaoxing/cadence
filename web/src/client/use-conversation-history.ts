@@ -46,7 +46,8 @@ function movedOn(older: Loaded[], firstCursor?: ChatCursor): number {
  * list stays whole while it is shown; `refresh` reads the first page and every
  * loaded page again the same way, so a renamed or archived session shows as
  * recorded. A failed read keeps the rows shown and asks for nothing until the
- * next `refresh`. `archived` lists the conversations the history leaves out
+ * next `refresh`, or until connectivity returns (stream reconnect or first-page
+ * error recovery). `archived` lists the conversations the history leaves out
  * instead; that list is read when shown and on `refresh`, never on a timer.
  */
 export function useConversationHistory(
@@ -71,6 +72,7 @@ export function useConversationHistory(
     interval,
   );
   const firstNudge = first.nudge;
+  const streamConnected = !!stream?.connected;
   useEffect(() => {
     if (!enabled || archived || !stream) return;
     return stream.onEvent((event) => {
@@ -104,6 +106,8 @@ export function useConversationHistory(
   }
   const reading = useRef<AbortController | undefined>(undefined);
   const firstRefresh = first.refresh;
+  const hadFirstError = useRef(false);
+  const wasStreamConnected = useRef(streamConnected);
   const latest = useRef({
     enabled,
     head,
@@ -120,6 +124,34 @@ export function useConversationHistory(
     olderError,
     firstRefresh,
   };
+  // Recover transient paging/head errors automatically once connectivity returns
+  // (e.g. after a service restart or owner handoff), without retry-looping on a
+  // persistent static failure.
+  useEffect(() => {
+    if (!enabled || archived) {
+      hadFirstError.current = false;
+      wasStreamConnected.current = streamConnected;
+      return;
+    }
+    const reconnected = !wasStreamConnected.current && streamConnected;
+    wasStreamConnected.current = streamConnected;
+    const recoveredHead = hadFirstError.current && !!head && !first.error;
+    hadFirstError.current = !!first.error;
+    if (reconnected) {
+      if (first.error) firstNudge();
+      if (olderError) setOlderError(undefined);
+    } else if (recoveredHead && olderError) {
+      setOlderError(undefined);
+    }
+  }, [
+    enabled,
+    archived,
+    streamConnected,
+    head,
+    first.error,
+    olderError,
+    firstNudge,
+  ]);
   useEffect(() => {
     if (!enabled || olderError || first.loading) return;
     const cursor =

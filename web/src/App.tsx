@@ -363,6 +363,7 @@ export function App({
     hasPrepareSend: !!conn.prepareSend,
     handoffs: !!conn.handoffs,
     hasWorkspace: !!conn.workspace.workspace,
+    workspaceAttached: conn.workspace.attached,
     executionReadiness: conn.execution.readiness,
     executionStatus: conn.execution.value?.status,
   });

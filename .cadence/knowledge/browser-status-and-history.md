@@ -42,7 +42,7 @@ Anchors: `web/src/app/use-app-navigation.ts#selectChat`, `web/src/components/wor
 
 `useConversationHistory` keeps each older page as `{ after, page }`, read behind the cursor the page before it ended with (the first page's `next` for the first of them).
 The first page polls every 2 s (the archived list never polls), and a walk reads one page at a time: `loadMore` appends one page, and `refresh` re-reads them all from the first while an append still owed stays owed.
-Rows dedupe by id at their newest position, `hasMore` is the last page's `next`, and a failed read keeps the rows and sets `olderError` until the next `refresh`.
+Rows dedupe by id at their newest position, `hasMore` is the last page's `next`, and a failed read keeps rows and sets `olderError` until `refresh` or reconnect/head recovery.
 
 Anchors: `web/src/client/use-conversation-history.ts#useConversationHistory`, `test/web/conversation-history.test.tsx`
 
@@ -52,7 +52,7 @@ A page whose `after` no longer matches the cursor before it (`movedOn`) is re-re
 A Send lifts a session into the first page and leaves the first page's last session behind, between the head and the page appended behind the head's old end; only a re-read from the new end shows it.
 A chain that ends early (`next` null) drops the pages after it.
 Only the head cursor's `id` and `updatedAt` drive an older read, not the head object.
-A changed boundary retires a pending append and repairs its prefix before continuing; an older-page failure blocks even cursor repair until refresh.
+A changed boundary retires a pending append and repairs its prefix before continuing; an older-page failure blocks cursor repair until `refresh` or reconnect/head recovery.
 Client, enabled or archive changes start a new list without the previous rows or error.
 
 Anchors: `web/src/client/use-conversation-history.ts#movedOn`, `test/web/conversation-history.test.tsx`

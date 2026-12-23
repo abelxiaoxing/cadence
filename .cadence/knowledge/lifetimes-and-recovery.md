@@ -4,9 +4,9 @@
 
 ### Gateway preparation serializes per project root and runs up to 4 projects concurrently
 
-Replacing the old global boolean lock, `gateway.ts` queues pre-admission waiters per canonical project root without counting them (`effect: "none"` on pre-admission refusal, disconnect abort or Stop), coalesces cold-to-warm tabs onto the warm fast-path without extra `commands/*.json`, runs up to `MAX_CONCURRENT_PREPARATIONS` (4) distinct projects at once, and evicts settled preparation failures past `MAX_SETTLED_PREP_FAILURES` (64 FIFO) while keeping disk intent receipts fail-closed.
+Replacing the old global boolean lock, `gateway.ts` queues pre-admission waiters per canonical project root without counting them (`effect: "none"` on pre-admission refusal, disconnect abort or Stop), coalesces cold-to-warm tabs onto the warm fast-path without extra `commands/*.json`, runs up to `MAX_CONCURRENT_PREPARATIONS` (4) distinct projects at once, lets concurrent readonly `workbenchRead` polls wait via `awaitInFlightPreparation` instead of flashing 503 during startup, and evicts settled preparation failures past `MAX_SETTLED_PREP_FAILURES` (64 FIFO) while keeping disk intent receipts fail-closed.
 
-Anchors: `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`, `src/service/gateway.ts#MAX_SETTLED_PREP_FAILURES`, `src/service/gateway.ts#associatedWork`, `test/gateway-prepare.test.ts`
+Anchors: `src/service/gateway.ts#MAX_CONCURRENT_PREPARATIONS`, `src/service/gateway.ts#MAX_SETTLED_PREP_FAILURES`, `src/service/gateway.ts#awaitInFlightPreparation`, `src/service/gateway.ts#associatedWork`, `test/gateway-prepare.test.ts`
 
 ### waitForRegistry retries live contention and transient lock reads without reclaiming
 
