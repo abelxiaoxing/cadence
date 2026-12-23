@@ -10,10 +10,11 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { type AutostartSystem, agentDirectory } from "./autostart.ts";
 import type { ServiceEntry } from "./contracts/gateway.ts";
 
@@ -28,20 +29,84 @@ export type PackageCommand = (
 ) => Promise<{ status: number | null; stdout: string }>;
 export type PackageCommands = Record<"npm" | "bun", PackageCommand>;
 
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+function sameFsPath(a: string, b: string, platform: NodeJS.Platform): boolean {
+  return platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+function windowsPathDirs(env: NodeJS.ProcessEnv): string[] {
+  const key = Object.keys(env).find((name) => name.toLowerCase() === "path");
+  const raw = key ? env[key] : undefined;
+  if (!raw) return [];
+  return raw
+    .split(win32.delimiter)
+    .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+}
+/** Resolve the package manager executable without invoking cmd.exe / shell.
+ * On Windows, Node 22+ refuses spawning `.cmd` without a shell (CVE-2024-27980),
+ * so npm is run directly through `s.node` and `npm-cli.js`, while Bun runs its
+ * native `bun.exe`. */
+export function resolvePackageCommand(
+  s: AutostartSystem,
+  name: "npm" | "bun",
+): { command: string; prefixArgs: string[] } {
+  if (s.platform !== "win32") return { command: name, prefixArgs: [] };
+  const pathDirs = windowsPathDirs(s.env);
+  if (name === "npm") {
+    const candidates = [dirname(s.node), ...pathDirs];
+    for (const dir of candidates) {
+      const cli = join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+      if (isRegularFile(cli)) return { command: s.node, prefixArgs: [cli] };
+    }
+    return { command: "npm.cmd", prefixArgs: [] };
+  }
+  const bunBin = s.env.BUN_INSTALL_BIN;
+  const bunHome = s.env.BUN_INSTALL;
+  const candidates = [
+    ...(bunBin && (win32.isAbsolute(bunBin) || isAbsolute(bunBin))
+      ? [join(bunBin, "bun.exe")]
+      : []),
+    ...pathDirs.map((dir) => join(dir, "bun.exe")),
+    ...(bunHome && (win32.isAbsolute(bunHome) || isAbsolute(bunHome))
+      ? [join(bunHome, "bin", "bun.exe")]
+      : []),
+    join(s.home, ".bun", "bin", "bun.exe"),
+  ];
+  for (const candidate of candidates)
+    if (isRegularFile(candidate)) return { command: candidate, prefixArgs: [] };
+  return { command: "bun.exe", prefixArgs: [] };
+}
+
 /** Use the service account's configuration, never the agent's project cwd.
  * Shown package output goes to stderr; stdout remains the CLI result. */
 export function packageCommands(s: AutostartSystem): PackageCommands {
   const command =
-    (name: string): PackageCommand =>
+    (name: "npm" | "bun"): PackageCommand =>
     (args, show = false, options) =>
       new Promise((resolve) => {
-        const child = spawn(name, args, {
-          cwd: options?.cwd ?? s.home,
-          env: { ...s.env, HOME: s.home, ...options?.env },
-          stdio: ["ignore", show ? 2 : "pipe", show ? 2 : "ignore"],
-          timeout: show ? INSTALL_MS : VIEW_MS,
-          windowsHide: true,
-        });
+        const resolved = resolvePackageCommand(s, name);
+        const child = spawn(
+          resolved.command,
+          [...resolved.prefixArgs, ...args],
+          {
+            cwd: options?.cwd ?? s.home,
+            env: {
+              ...s.env,
+              HOME: s.home,
+              ...(s.platform === "win32" ? { USERPROFILE: s.home } : {}),
+              ...options?.env,
+            },
+            stdio: ["ignore", show ? 2 : "pipe", show ? 2 : "ignore"],
+            timeout: show ? INSTALL_MS : VIEW_MS,
+            windowsHide: true,
+          },
+        );
         let stdout = "";
         child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
           if (stdout.length < 1 << 20) stdout += chunk;
@@ -68,15 +133,23 @@ const unsupported = (): InstallationResult => ({
   route: "unsupported-install",
 });
 
-function sameCopy(modules: string, root: string): boolean {
+function sameCopy(
+  modules: string,
+  root: string,
+  platform: NodeJS.Platform,
+): boolean {
   try {
     const path = join(modules, ...PACKAGE.split("/"));
     // npm link / isolated-store symlinks do not identify a replaceable copy
     // at the service's fixed path. Never turn a checkout into an npm install.
     return (
       !lstatSync(path).isSymbolicLink() &&
-      realpathSync(path) === realpathSync(root) &&
-      realpathSync(path) === join(realpathSync(modules), ...PACKAGE.split("/"))
+      sameFsPath(realpathSync(path), realpathSync(root), platform) &&
+      sameFsPath(
+        realpathSync(path),
+        join(realpathSync(modules), ...PACKAGE.split("/")),
+        platform,
+      )
     );
   } catch {
     return false;
@@ -136,7 +209,7 @@ export async function installation(
 ): Promise<InstallationResult> {
   const agent = agentDirectory(s),
     piPrefix = join(agent, "npm");
-  if (sameCopy(join(piPrefix, "node_modules"), s.root)) {
+  if (sameCopy(join(piPrefix, "node_modules"), s.root, s.platform)) {
     try {
       const settings = JSON.parse(
         readFileSync(join(agent, "settings.json"), "utf8"),
@@ -201,13 +274,18 @@ export async function installation(
   // Ask Bun for its actual global directory (including custom bunfig.toml),
   // not a guess derived from ~/.bun/bin. A sibling copy is never selected.
   const bun = await commands.bun(["pm", "ls", "--global"]);
+  const bunPattern =
+    s.platform === "win32"
+      ? /^((?:[A-Za-z]:[\\/]|\/)[^\r\n]+) node_modules(?: \(\d+(?: installed)?\))?\r?$/
+      : /^(\/[^\r\n]+) node_modules(?: \(\d+(?: installed)?\))?\r?$/;
   const bunPrefix =
     bun.status === 0
-      ? /^(\/[^\r\n]+) node_modules(?: \(\d+(?: installed)?\))?\r?$/.exec(
-          bun.stdout.split("\n")[0],
-        )?.[1]
+      ? bunPattern.exec(bun.stdout.split("\n")[0])?.[1]
       : undefined;
-  if (bunPrefix && sameCopy(join(bunPrefix, "node_modules"), s.root)) {
+  if (
+    bunPrefix &&
+    sameCopy(join(bunPrefix, "node_modules"), s.root, s.platform)
+  ) {
     const manager = prefixManager(bunPrefix);
     if (manager === "bun")
       return writable(
@@ -221,12 +299,19 @@ export async function installation(
   }
   const npm = await commands.npm(["root", "--global"]);
   const modules = npm.status === 0 ? npm.stdout.trim() : "";
-  const prefix = dirname(dirname(modules));
-  // Linux npm global layout; never accept malformed/relative output.
+  const prefix =
+    s.platform === "win32" ? dirname(modules) : dirname(dirname(modules));
+  const expectedModules =
+    s.platform === "win32"
+      ? join(prefix, "node_modules")
+      : join(prefix, "lib", "node_modules");
+  // Platform npm global layout; never accept malformed/relative output.
   if (
-    isAbsolute(modules) &&
-    modules === join(prefix, "lib", "node_modules") &&
-    sameCopy(modules, s.root)
+    (s.platform === "win32"
+      ? win32.isAbsolute(modules) || isAbsolute(modules)
+      : isAbsolute(modules)) &&
+    sameFsPath(modules, expectedModules, s.platform) &&
+    sameCopy(modules, s.root, s.platform)
   )
     return writable({ route: "npm", manager: "npm", prefix }, modules, s.root);
   // Direct local installs need a top-level declaration and one manager's
@@ -234,7 +319,7 @@ export async function installation(
   // cannot be inferred from a node_modules-looking path alone.
   if (
     basename(localModules) !== "node_modules" ||
-    !sameCopy(localModules, s.root)
+    !sameCopy(localModules, s.root, s.platform)
   )
     return unsupported();
   try {

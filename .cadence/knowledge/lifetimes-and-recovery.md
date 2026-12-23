@@ -46,12 +46,12 @@ Anchors: `src/worker-model.ts#UNATTENDED_RETRY`, `src/service/model-context.ts#p
 
 ## Stop, maintenance units and startup self-healing
 
-### Service commands refuse inside their own unit; WebUI restarts via a transient unit
+### Service commands refuse inside their own unit; WebUI restarts outside the service
 
-Stopping a systemd unit kills every process in its cgroup regardless of `nohup`/`setsid`, so `server install|restart|stop|uninstall|upgrade` compare `/proc/self/cgroup` against the unit's `ControlGroup` and refuse inside it.
-WebUI restart/upgrade proves its unit and launches `systemd-run --collect` outside the cgroup after a confirmation digest naming all stopped work; rollbacks require confirmed Stop of the new owner first.
+Stopping a systemd unit kills every process in its cgroup regardless of `nohup`/`setsid`, so `server install|restart|stop|uninstall|upgrade` compare `/proc/self/cgroup` against `ControlGroup` and refuse inside it.
+WebUI restart/upgrade proves its service (`systemd` `InvocationID` or Windows `windows-run` `cadence.vbs` + config/stateHome) and runs outside it — via `systemd-run --collect` on Linux, or a detached process outside the package tree tracked by `maintenance.lock` (`jobRunningAsync`, `claimMaintenanceLock`, `waitForProcessExit`) on Windows — after confirming stopped work; rollbacks stop the new owner first.
 
-Anchors: `src/service/maintenance.ts#insideUnit`, `src/service/installation.ts`, `test/service-maintenance.test.ts`
+Anchors: `src/service/maintenance.ts#insideUnit`, `src/service/maintenance.ts#jobRunningAsync`, `src/service/maintenance.ts#waitForProcessExit`, `src/service/installation.ts#resolvePackageCommand`, `test/service-maintenance.test.ts`
 
 ### Startup self-healing uses exact identity, scoped grants and conflict checks
 

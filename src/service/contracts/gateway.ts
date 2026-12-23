@@ -263,13 +263,19 @@ function decodeMaintenanceWork(value: unknown): MaintenanceWork {
     }),
   };
 }
+export const SERVICE_MANAGERS = ["systemd", "windows-run"] as const;
+export type ServiceManager = (typeof SERVICE_MANAGERS)[number];
 export interface ServiceEntry {
   kind: "service";
   /** The running package version. */
   version: string;
-  /** The generated systemd unit this workbench runs in; without one the
-   * WebUI cannot restart or upgrade it. */
-  unit: { name: string; scope: "user" | "system" } | null;
+  /** The generated background service this workbench runs under; without one
+   * the WebUI cannot restart or upgrade it. */
+  unit: {
+    name: string;
+    scope: "user" | "system";
+    manager: ServiceManager;
+  } | null;
   upgrade: (typeof UPGRADE_ROUTES)[number];
   /** The exact work an orderly Stop would end, or null if unconfirmed. */
   work: MaintenanceWork | null;
@@ -287,10 +293,11 @@ export function decodeServiceEntry(value: unknown): ServiceEntry {
   ]);
   let unit: ServiceEntry["unit"] = null;
   if (o.unit !== null) {
-    const u = closed(o.unit, ["name", "scope"]);
+    const u = closed(o.unit, ["name", "scope", "manager"]);
     unit = {
       name: text(u.name, 96, true),
       scope: oneOf(u.scope, ["user", "system"] as const),
+      manager: oneOf(u.manager, SERVICE_MANAGERS),
     };
   }
   return {

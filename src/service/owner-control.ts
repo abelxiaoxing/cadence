@@ -25,6 +25,7 @@ import {
   waitForControlLock,
 } from "./gateway-store.ts";
 import { holderState } from "./liveness.ts";
+import { waitForProcessExit } from "./maintenance.ts";
 import {
   type AskRecovery,
   collectScopedGrants,
@@ -2008,7 +2009,12 @@ async function stopObserved(
   if (!hasEpoch(observed) || observed.epoch !== expected) return "unconfirmed";
   if (c instanceof GatewayStore && !inspectAssociatedProjects(c).ok)
     return badAssociations();
+  const holder =
+    process.platform === "win32" && c instanceof GatewayStore
+      ? c.holderMark()
+      : undefined;
   const reply = await stopService(c, undefined, observed.epoch);
+  if (reply.status === "stopped" && holder) await waitForProcessExit(holder);
   if (reply.status === "stale") return "unconfirmed";
 
   // A live gateway has no interactive terminal. When it closed itself cleanly

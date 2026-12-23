@@ -1,5 +1,6 @@
-/** Restart or upgrade the Cadence service this workbench runs in. The job runs
- * in its own systemd unit outside the service, so this page only observes it:
+/** Restart or upgrade the Cadence service this workbench runs under. The job
+ * runs outside the service (a transient systemd unit on Linux, or a
+ * lock-tracked detached process on Windows), so this page only observes it:
  * the old service stops, a new one starts, and the job records its outcome. */
 import { useEffect, useState } from "react";
 import { FiArrowUpCircle, FiRefreshCw } from "react-icons/fi";
@@ -104,10 +105,12 @@ export function ServiceDialog({
   epoch,
   csrf,
   onClose,
+  onSettled,
 }: {
   epoch: string;
   csrf: string;
   onClose(): void;
+  onSettled?(): void;
 }) {
   const { t } = useT();
   const [service, setService] = useState<ServiceEntry>();
@@ -201,10 +204,14 @@ export function ServiceDialog({
       (typeof result === "string" || result.state !== "ready");
     const kept = typeof result === "object" && unchanged(result);
     const unit = service?.unit;
+    const dismiss = () => {
+      if (!kept && result !== "access-denied") onSettled?.();
+      onClose();
+    };
     return (
       <ActionDialog
         title={t("Cadence service")}
-        onClose={result ? onClose : undefined}
+        onClose={result ? dismiss : undefined}
       >
         <section className="service-progress">
           {result === undefined ? (
@@ -255,12 +262,18 @@ export function ServiceDialog({
               {t("Details in a terminal:")}{" "}
               <code>
                 cadence server status
-                {unit.scope === "system" ? " --system" : ""}
+                {unit.manager === "systemd" && unit.scope === "system"
+                  ? " --system"
+                  : ""}
               </code>{" "}
-              <code>
-                journalctl {unit.scope === "system" ? "" : "--user "}-u{" "}
-                {unit.name.replace(/\.service$/, ".maintenance.service")}
-              </code>
+              {unit.manager === "systemd" ? (
+                <code>
+                  journalctl {unit.scope === "system" ? "" : "--user "}-u{" "}
+                  {unit.name.replace(/\.service$/, ".maintenance.service")}
+                </code>
+              ) : (
+                <code>%LOCALAPPDATA%\cadence-server\maintenance.log</code>
+              )}
             </p>
           )}
         </section>
@@ -361,12 +374,16 @@ export function ServiceDialog({
             <p>{installationMessage(t, service.upgrade)}</p>
             <p>
               {service.unit
-                ? t("Runs as {unit} ({scope} systemd service).", {
-                    unit: service.unit.name,
-                    scope: service.unit.scope,
-                  })
+                ? service.unit.manager === "windows-run"
+                  ? t("Runs as {unit} (Windows login startup).", {
+                      unit: service.unit.name,
+                    })
+                  : t("Runs as {unit} ({scope} systemd service).", {
+                      unit: service.unit.name,
+                      scope: service.unit.scope,
+                    })
                 : t(
-                    "Cadence is not running as a systemd service here, so this page cannot restart or upgrade it. Use cadence server restart in a terminal.",
+                    "Cadence is not running as a managed background service here, so this page cannot restart or upgrade it. Use cadence server install or cadence server restart in a terminal.",
                   )}
             </p>
             {service.job && (

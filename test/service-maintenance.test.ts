@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type AutostartSystem,
   buildUnit,
+  serviceConfigPath,
   unitPath,
   write,
 } from "../src/service/autostart.ts";
@@ -16,16 +24,33 @@ import type { MaintenanceJob } from "../src/service/contracts/gateway.ts";
 import { maintenanceWorkDigest } from "../src/service/gateway.ts";
 import { GatewayStore } from "../src/service/gateway-store.ts";
 import type { PackageCommand } from "../src/service/installation.ts";
+import { selfMark } from "../src/service/liveness.ts";
+import {
+  buildLauncher,
+  launcherDirectory,
+  launcherPath,
+  maintenanceLogPath,
+  RUN_VALUE,
+} from "../src/service/login-run.ts";
 import {
   cgroupPath,
+  claimMaintenanceLock,
   insideUnit,
   installedVersion,
   jobOutcome,
+  jobRunning,
+  jobRunningAsync,
+  launchJob,
   MaintenanceRecord,
+  maintenanceLockActive,
   release,
+  releaseMaintenanceLock,
   restartInstalled,
+  serviceUnitInfo,
   supervisingUnit,
   upgradeService,
+  waitForProcessExit,
+  writeMaintenanceLock,
 } from "../src/service/maintenance.ts";
 
 const roots: string[] = [];
@@ -652,5 +677,256 @@ it("records a CLI result as the WebUI outcome", () => {
   expect(jobOutcome("upgrade", { status: "not-writable" })).toEqual({
     state: "failed",
     reason: "refused",
+  });
+});
+
+describe("Windows maintenance", () => {
+  const utf16 = (text: string) =>
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+
+  function windowsFixture() {
+    const home = temporary();
+    const localAppData = join(home, "AppData", "Local");
+    const root = join(home, "pkg", "@abelxiaoxing", "cadence");
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ name: "@abelxiaoxing/cadence", version: "2.5.9" }),
+    );
+    const s: AutostartSystem = {
+      platform: "win32",
+      env: { PATH: process.env.PATH, LOCALAPPDATA: localAppData },
+      home,
+      node: process.execPath,
+      root,
+      unit: "cadence.service",
+      scope: "user",
+      uid: undefined,
+      cgroup: () => undefined,
+      systemctl: () => ({ status: 1, stdout: "" }),
+      linger: () => undefined,
+      enableLinger: () => false,
+      launchctl: () => ({ status: 1, stdout: "" }),
+      reg: () => ({ status: 1, stdout: "" }),
+      launch: () => false,
+      stopOwner: async () => "stopped",
+      ownerStatus: async () => "absent",
+    };
+    const writeLauncher = (
+      workspace: string | null = null,
+      cli = join(root, "src", "service-cli.mjs"),
+      serverConfig = serviceConfigPath(s),
+    ) => {
+      const path = launcherPath(s);
+      write(
+        path,
+        utf16(
+          buildLauncher({
+            node: s.node,
+            cli,
+            workspace,
+            serverConfig,
+            environment: [],
+            workingDirectory: dirname(path),
+          }),
+        ),
+      );
+      return path;
+    };
+    const store = new GatewayStore(serviceConfigPath(s), localAppData);
+    return { s, home, localAppData, root, store, writeLauncher };
+  }
+
+  it("identifies only a matching Windows workbench launcher and reports windows-run unit metadata", () => {
+    const f = windowsFixture();
+    const context = {
+      serverConfig: serviceConfigPath(f.s),
+      stateHome: f.localAppData,
+    };
+    expect(supervisingUnit({}, () => f.s, context)).toBeUndefined();
+
+    f.writeLauncher(null);
+    const managed = supervisingUnit({}, () => f.s, context);
+    expect(managed).toBeDefined();
+    expect(serviceUnitInfo(managed as AutostartSystem)).toEqual({
+      name: RUN_VALUE,
+      scope: "user",
+      manager: "windows-run",
+    });
+    expect(serviceUnitInfo(system().s)).toEqual({
+      name: "cadence.service",
+      scope: "user",
+      manager: "systemd",
+    });
+
+    // Reject a different config, state home, CLI copy, or single-project launcher.
+    expect(
+      supervisingUnit({}, () => f.s, {
+        ...context,
+        serverConfig: join(f.home, "other.env"),
+      }),
+    ).toBeUndefined();
+    expect(
+      supervisingUnit({}, () => f.s, {
+        ...context,
+        stateHome: join(f.home, "other-state"),
+      }),
+    ).toBeUndefined();
+    f.writeLauncher(null, join(f.home, "other-copy", "src", "service-cli.mjs"));
+    expect(supervisingUnit({}, () => f.s, context)).toBeUndefined();
+    f.writeLauncher(join(f.home, "project"));
+    expect(supervisingUnit({}, () => f.s, context)).toBeUndefined();
+  });
+
+  it("tracks Windows maintenance jobs with a liveness-verified lock and expires dead holders", async () => {
+    const f = windowsFixture();
+    const first = "11111111-1111-4111-8111-111111111111";
+    const second = "22222222-2222-4222-8222-222222222222";
+    expect(maintenanceLockActive(f.store)).toBe(false);
+    expect(jobRunning(f.s, f.store)).toBe(false);
+    expect(await jobRunningAsync(f.s, f.store)).toBe(false);
+
+    writeMaintenanceLock(f.store, first, selfMark());
+    expect(maintenanceLockActive(f.store)).toBe(true);
+    expect(jobRunning(f.s, f.store)).toBe(true);
+    expect(await jobRunningAsync(f.s, f.store)).toBe(true);
+    // claimMaintenanceLock only updates a matching job and never steals another.
+    claimMaintenanceLock(f.store, second);
+    expect(maintenanceLockActive(f.store)).toBe(true);
+    // Another job cannot release a lock it does not own.
+    releaseMaintenanceLock(f.store, second);
+    expect(maintenanceLockActive(f.store)).toBe(true);
+    releaseMaintenanceLock(f.store, first);
+    expect(maintenanceLockActive(f.store)).toBe(false);
+
+    // A lock from an earlier boot is immediately treated as dead/interrupted.
+    const deadMark = {
+      ...selfMark(),
+      boot: "earlier-boot-id",
+    };
+    writeMaintenanceLock(f.store, second, deadMark);
+    expect(maintenanceLockActive(f.store)).toBe(false);
+    expect(jobRunning(f.s, f.store)).toBe(false);
+    expect(await jobRunningAsync(f.s, f.store)).toBe(false);
+    await waitForProcessExit({ mark: deadMark }, 200);
+  });
+
+  it("runs restartInstalled on Windows without Linux-only flags and outside the package directory", async () => {
+    const f = windowsFixture();
+    f.writeLauncher(null);
+    const observed = join(f.home, "restart-args.json");
+    writeFileSync(
+      join(f.root, "src", "service-cli.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
+console.log(JSON.stringify({ status: "started", service: "alive" }));`,
+    );
+    expect(await restartInstalled(f.s)).toBe(true);
+    const data = JSON.parse(readFileSync(observed, "utf8")) as {
+      argv: string[];
+      cwd: string;
+    };
+    expect(data.argv).toEqual(["server", "restart"]);
+    expect(data.cwd).toBe(launcherDirectory(f.s));
+    expect(data.cwd).not.toBe(f.root);
+  });
+
+  it("launches a Windows maintenance job outside the package directory and writes maintenance.log", async () => {
+    const f = windowsFixture();
+    f.writeLauncher(null);
+    const report = join(f.home, "job-report.json");
+    writeFileSync(
+      join(f.root, "src", "service-cli.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(report)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
+console.log("maintenance-started");`,
+    );
+    const jobId = "33333333-3333-4333-8333-333333333333";
+    const digest = "a".repeat(64);
+    const job: MaintenanceJob = {
+      id: jobId,
+      action: "restart",
+      from: "2.5.9",
+      to: null,
+      state: "running",
+      reason: null,
+      version: null,
+      at: Date.now(),
+      endedAt: null,
+    };
+    new MaintenanceRecord(f.store).write(job);
+    expect(launchJob(f.s, job, digest, f.store)).toBe(true);
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(report) && Date.now() < deadline)
+      await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    expect(existsSync(report)).toBe(true);
+    const data = JSON.parse(readFileSync(report, "utf8")) as {
+      argv: string[];
+      cwd: string;
+    };
+    expect(data.argv).toEqual([
+      "server",
+      "restart",
+      "--job",
+      jobId,
+      "--confirmed-work",
+      digest,
+    ]);
+    expect(data.cwd).toBe(launcherDirectory(f.s));
+    expect(data.cwd).not.toBe(f.root);
+    // Wait briefly for log flush.
+    while (
+      (!existsSync(maintenanceLogPath(f.s)) ||
+        !readFileSync(maintenanceLogPath(f.s), "utf8").includes(
+          "maintenance-started",
+        )) &&
+      Date.now() < deadline
+    )
+      await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    expect(readFileSync(maintenanceLogPath(f.s), "utf8")).toContain(
+      "maintenance-started",
+    );
+  });
+
+  it("refuses a concurrent Windows maintenance launch while an active lock is held and preserves launcher env without injecting unset PI_CODING_AGENT_DIR", async () => {
+    const f = windowsFixture();
+    f.writeLauncher(null);
+    const report = join(f.home, "env-report.json");
+    writeFileSync(
+      join(f.root, "src", "service-cli.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(report)}, JSON.stringify({ agentDir: process.env.PI_CODING_AGENT_DIR ?? null, offline: process.env.PI_OFFLINE ?? null }));`,
+    );
+    const activeId = "44444444-4444-4444-8444-444444444444";
+    const blockedId = "55555555-5555-4555-8555-555555555555";
+    const digest = "b".repeat(64);
+    writeMaintenanceLock(f.store, activeId, selfMark());
+    const blockedJob: MaintenanceJob = {
+      id: blockedId,
+      action: "restart",
+      from: "2.5.9",
+      to: null,
+      state: "running",
+      reason: null,
+      version: null,
+      at: Date.now(),
+      endedAt: null,
+    };
+    expect(launchJob(f.s, blockedJob, digest, f.store)).toBe(false);
+    expect(existsSync(report)).toBe(false);
+
+    // Releasing the active lock allows launching; unset PI_CODING_AGENT_DIR
+    // is not synthesized into the child environment.
+    releaseMaintenanceLock(f.store, activeId);
+    f.s.env.PI_OFFLINE = "1";
+    new MaintenanceRecord(f.store).write(blockedJob);
+    expect(launchJob(f.s, blockedJob, digest, f.store)).toBe(true);
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(report) && Date.now() < deadline)
+      await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({
+      agentDir: null,
+      offline: null,
+    });
   });
 });

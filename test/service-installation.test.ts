@@ -28,6 +28,7 @@ import {
   type PackageCommand,
   type PackageCommands,
   registryCommand,
+  resolvePackageCommand,
 } from "../src/service/installation.ts";
 import {
   installedVersion,
@@ -238,6 +239,110 @@ describe("installation discovery", () => {
       expect(canUpgrade(dto.upgrade)).toBe(true);
     },
   );
+  it("resolves Windows npm via node + npm-cli.js and bun via bun.exe without a shell, and recognizes Windows global layouts", async () => {
+    const f = fixture("npm");
+    const winHome = mkdtempSync(join(tmpdir(), "cadence-win-install-"));
+    temporary.push(winHome);
+    const nodeDir = join(winHome, "nodejs");
+    const npmCli = join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js");
+    const bunBin = join(winHome, "bun-bin");
+    const bunExe = join(bunBin, "bun.exe");
+    mkdirSync(join(nodeDir, "node_modules", "npm", "bin"), { recursive: true });
+    mkdirSync(bunBin, { recursive: true });
+    writeFileSync(npmCli, "");
+    writeFileSync(bunExe, "");
+
+    const winGlobalPrefix = join(winHome, "AppData", "Roaming", "npm");
+    const winGlobalModules = join(winGlobalPrefix, "node_modules");
+    const winRoot = join(winGlobalModules, ...PACKAGE.split("/"));
+    mkdirSync(winRoot, { recursive: true });
+    writeFileSync(
+      join(winRoot, "package.json"),
+      JSON.stringify({ name: PACKAGE, version: "1.0.0" }),
+    );
+    const winSystem: AutostartSystem = {
+      ...f.s,
+      platform: "win32",
+      home: winHome,
+      node: join(nodeDir, "node.exe"),
+      root: winRoot,
+      env: { Path: bunBin },
+    };
+    expect(resolvePackageCommand(winSystem, "npm")).toEqual({
+      command: winSystem.node,
+      prefixArgs: [npmCli],
+    });
+    expect(resolvePackageCommand(winSystem, "bun")).toEqual({
+      command: bunExe,
+      prefixArgs: [],
+    });
+    expect(resolvePackageCommand(f.s, "npm")).toEqual({
+      command: "npm",
+      prefixArgs: [],
+    });
+    expect(
+      await installation(winSystem, {
+        bun: async () => ({ status: 1, stdout: "" }),
+        npm: async (args) =>
+          args[0] === "root"
+            ? { status: 0, stdout: `${winGlobalModules}\n` }
+            : { status: 1, stdout: "" },
+      }),
+    ).toEqual({
+      route: "npm",
+      manager: "npm",
+      prefix: winGlobalPrefix,
+    });
+    // Windows global Bun directory (no `lib` nesting, lockfile verified).
+    const winBunPrefix = join(winHome, ".bun", "install", "global");
+    const winBunRoot = join(
+      winBunPrefix,
+      "node_modules",
+      ...PACKAGE.split("/"),
+    );
+    mkdirSync(winBunRoot, { recursive: true });
+    writeFileSync(join(winBunPrefix, "bun.lock"), "{}");
+    writeFileSync(
+      join(winBunRoot, "package.json"),
+      JSON.stringify({ name: PACKAGE, version: "1.0.0" }),
+    );
+    expect(
+      await installation(
+        { ...winSystem, root: winBunRoot },
+        {
+          bun: async () => ({
+            status: 0,
+            stdout: `${winBunPrefix} node_modules (1)\r\n`,
+          }),
+          npm: async () => ({ status: 1, stdout: "" }),
+        },
+      ),
+    ).toEqual({
+      route: "bun",
+      manager: "bun",
+      prefix: winBunPrefix,
+    });
+    expect(
+      decodeServiceEntry({
+        kind: "service",
+        version: "1.0.0",
+        unit: { name: "Cadence", scope: "user", manager: "windows-run" },
+        upgrade: "pi-npm",
+        work: null,
+        job: null,
+      }).unit,
+    ).toEqual({ name: "Cadence", scope: "user", manager: "windows-run" });
+    expect(() =>
+      decodeServiceEntry({
+        kind: "service",
+        version: "1.0.0",
+        unit: { name: "Cadence", scope: "user", manager: "unknown" },
+        upgrade: "pi-npm",
+        work: null,
+        job: null,
+      }),
+    ).toThrow();
+  });
   it.each([
     [{ packages: [`npm:${PACKAGE}@1.0.0`] }, "pinned"],
     [{ packages: [{ source: `npm:${PACKAGE}@latest` }] }, "pinned"],

@@ -26,6 +26,7 @@ import { markedKeys } from "./coordination.ts";
 import {
   decodeMarkFields,
   holderState,
+  type ProcessMark,
   selfMark,
   stampTime,
 } from "./liveness.ts";
@@ -439,6 +440,26 @@ export class GatewayStore {
       epoch: value.epoch,
       capability: value.capability,
     };
+  }
+  /** Readonly snapshot of the current lock holder, for waiting on process exit
+   * after orderly Stop on platforms where lingering handles lock files or ports. */
+  holderMark(): { mark: ProcessMark; writtenAt?: number } | undefined {
+    try {
+      const file = this.files.read(this.path("gateway.lock"));
+      if (!file) return undefined;
+      const raw = json(file);
+      const o = closed(raw, markedKeys(raw, ["epoch", "pid", "host"]));
+      return {
+        mark: {
+          pid: integer(o.pid, 1, 2147483647),
+          host: text(o.host, 255, true),
+          ...decodeMarkFields(o),
+        },
+        writtenAt: stampTime(file.stamp),
+      };
+    } catch {
+      return undefined;
+    }
   }
   /** Authoritative readonly view of workbench state. When `stopSettlement`
    * exists, derives pending diagnosis from the verified settlement file rather

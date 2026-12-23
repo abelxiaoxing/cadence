@@ -112,7 +112,7 @@ A successful manager start request is not owner readiness: an unready owner repo
 Status also retains the manager's `active`/`activating`/`failed` observation separately.
 A definition whose project directory was removed gets a readable refusal (exit78, so the unit does not restart in a loop); `cadence server install` switches it to the workbench.
 `restart` rewrites an existing definition with the current Node and package paths, keeping its workspace and the user's disable choices, and starts it; run it after an npm upgrade or a Node change.
-The `upgrade` command (Linux) installs the latest version, or exactly `--to VERSION`, with the detected installation's package manager and restarts; see [Restart and upgrade from the WebUI](#restart-and-upgrade-from-the-webui) for its steps.
+The `upgrade` command (Linux and Windows) installs the latest version, or exactly `--to VERSION`, with the detected installation's package manager and restarts; see [Restart and upgrade from the WebUI](#restart-and-upgrade-from-the-webui) for its steps.
 Commands that change the service (`install`, `restart`, `stop`, `uninstall`, `upgrade`) refuse with `inside-service` when they run inside the service they would stop, for example from a tool of its own agent: stopping a systemd unit ends every process in it, so the command would die before it started the service again.
 Use the WebUI or a terminal outside the service instead.
 `stop` joins the workbench's accepted Send preparations and associated exact-epoch project owners, then closes the entry; unrelated project owners stay independent.
@@ -150,8 +150,8 @@ A machine without a supported user service manager and `CADENCE_AUTOSTART=0` kee
 
 ### Restart and upgrade from the WebUI
 
-On Linux the workbench has a **Cadence service** dialog: the server button on the entry page, or **More → Cadence service** in a project.
-It shows the running version and its systemd unit, shows its installation method, asks that package manager for the latest version only when you press **Check for updates**, and offers **Restart service** and **Upgrade to VERSION**.
+On Linux and Windows the workbench has a **Cadence service** dialog: the server button on the entry page, or **More → Cadence service** in a project.
+It shows the running version and its service manager (systemd unit on Linux, login startup entry on Windows), shows its installation method, asks that package manager for the latest version only when you press **Check for updates**, and offers **Restart service** and **Upgrade to VERSION**.
 **Upgrade to VERSION** is the final confirmation.
 If workflows or conversations are running, the dialog lists each one by project and ID, and the button says **Stop work and upgrade to VERSION**.
 Restart keeps its separate confirmation.
@@ -159,12 +159,12 @@ Both use orderly Stop.
 If the listed work changes before you confirm, the request is refused as stale and the dialog reads the service again.
 The job checks the same list again when it requests Stop, including after downloading an upgrade.
 
-The request runs outside the service, in a transient unit `cadence.maintenance.service` (`cadence-NAME.maintenance.service` for a named service), so closing or reloading the page does not interrupt it and one job runs at a time.
+The request runs outside the service — in a transient unit `cadence.maintenance.service` (`cadence-NAME.maintenance.service` for a named service) on Linux, or in a detached maintenance process tracked by a private liveness-verified lock file on Windows — so closing or reloading the page does not interrupt it and one job runs at a time.
 It runs the same `cadence server restart` or `cadence server upgrade`, then records its outcome.
 Leave the requesting tab open: it waits through temporary disconnections or proxy error pages and reloads the same address automatically once its upgrade is recorded as successful and the target version answers.
 No second click is needed.
 A restart still offers a reload; a failed, rolled-back or unconfirmed upgrade leaves the result on screen.
-If it reports nothing, see `journalctl --user -u cadence.maintenance.service` (without `--user` for a system service) and `cadence server status`.
+If it reports nothing, see `journalctl --user -u cadence.maintenance.service` (without `--user` for a system service) on Linux or `%LOCALAPPDATA%\cadence-server\maintenance.log` on Windows, alongside `cadence server status`.
 
 An upgrade fetches the exact release and previous version while the service still runs, so an unreachable registry changes nothing.
 Then it stops the service, installs the release in the **same prefix with the same package manager** and starts the new copy's own `server restart`.
@@ -197,7 +197,7 @@ Every npm query, fetch and install explicitly selects the same prefix and global
 A pinned, unwritable or unidentified installation reports that update information is unavailable rather than silently consulting another manager's registry.
 Newly generated definitions retain absolute `XDG_CONFIG_HOME`, `BUN_INSTALL`, `BUN_INSTALL_GLOBAL_DIR`, `BUN_INSTALL_BIN`, and npm prefix/userconfig environment paths when explicitly supplied; registry tokens are never baked into the unit.
 If an older service definition lacks those locations, restart it once from a terminal with the correct environment before using WebUI updates.
-A workbench that was not started by its systemd service, and services on macOS and Windows, show the version only; restart and upgrade them in a terminal.
+A workbench that was not started by a supported managed service, and services on macOS, show the version only; restart and upgrade them in a terminal.
 
 ### One copy for Pi and the service
 
@@ -323,7 +323,9 @@ At logout or shutdown launchd signals the job, which is not orderly Stop: runnin
 
 `install` writes `%LOCALAPPDATA%\cadence-server\cadence.vbs`, beside rather than inside the private state home, and the per-user value `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Cadence`, which runs it with `wscript.exe` at login; no administrator rights are needed.
 The launcher is UTF-16 with a byte-order mark, so non-ASCII paths work, and runs `workbench start` (or `start --workspace` for an explicit project) with window style 0, so no console window appears; the detached owner keeps running after the launcher exits.
-It bakes only a custom PI_CODING_AGENT_DIR, because the login environment already carries PATH and `%LOCALAPPDATA%`.
+For the unified workbench, the launcher uses `%LOCALAPPDATA%\cadence-server` (and the service host uses the `.env` directory) as its working directory rather than the package directory, so running the service does not hold a Windows directory lock over `node_modules/@abelxiaoxing/cadence` during upgrades.
+It bakes a custom `PI_CODING_AGENT_DIR` and any explicit package-manager path overrides (`XDG_CONFIG_HOME`, `BUN_INSTALL*`, `NPM_CONFIG_PREFIX`/`USERCONFIG`), because the login environment already carries PATH and `%LOCALAPPDATA%`.
+A workbench started for the generated launcher supports WebUI restart/upgrade and `cadence server upgrade`; maintenance jobs run in a detached process outside the package directory, log to `%LOCALAPPDATA%\cadence-server\maintenance.log` (never writing the private token), wait for the stopped gateway process to exit before package replacement, and run npm directly through `node` and `npm-cli.js` without invoking a shell.
 `install` also removes Task Manager's `StartupApproved` switch for the entry (undoing a disable there); `restart` keeps both the entry and that switch, and `status` reports a disabled entry.
 For an explicit single-project service, missing `auth.json` leaves the entry registered but starts nothing; the project-less workbench can start without Pi login.
 Nothing supervises the detached owner.

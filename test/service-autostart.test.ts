@@ -57,7 +57,11 @@ import { bootId, machineId, selfMark } from "../src/service/liveness.ts";
 import {
   buildLauncher,
   configureLoginRun,
+  launcherCliPath,
+  launcherEnvironment,
   launcherPath,
+  launcherServerConfig,
+  launcherWorkspace,
   loginRunStatus,
   RUN_KEY,
   removeLoginRun,
@@ -951,10 +955,38 @@ describe("Windows login Run entry", () => {
       `' Started at login by ${RUN_KEY}\\Cadence; window style 0 hides the console.`,
       'Set shell = CreateObject("WScript.Shell")',
       "' Cadence workbench gateway; no project workspace",
-      `shell.CurrentDirectory = "${f.s.root}"`,
+      `shell.CurrentDirectory = "${dirname(path)}"`,
       `shell.Run """/usr/bin/node"" ""${cli}"" workbench start --server-config ""${join(f.home, ".pi", "agent", "cadence", ".env")}""", 0, False`,
       "",
     ]);
+    expect(dirname(path)).not.toBe(f.s.root);
+    const launcherText = decode(path);
+    expect(launcherWorkspace(launcherText)).toBeNull();
+    expect(launcherCliPath(launcherText)).toBe(cli);
+    expect(launcherServerConfig(launcherText)).toBe(
+      join(f.home, ".pi", "agent", "cadence", ".env"),
+    );
+    expect(launcherEnvironment(launcherText)).toEqual([]);
+  });
+
+  it("preserves explicit non-secret package-manager path overrides in cadence.vbs without baking credentials", async () => {
+    const f = fake({ platform: "win32" });
+    Object.assign(f.s.env, {
+      BUN_INSTALL: join(f.home, "bun"),
+      NPM_CONFIG_PREFIX: join(f.home, "npm-global"),
+      NPM_TOKEN: "secret-token",
+      npm_config_registry: "https://secret@registry.invalid",
+    });
+    expect((await configureLoginRun(f.s, "install")).status).toBe("started");
+    const env = Object.fromEntries(
+      launcherEnvironment(decode(launcherPath(f.s))),
+    );
+    expect(env).toEqual({
+      BUN_INSTALL: join(f.home, "bun"),
+      NPM_CONFIG_PREFIX: join(f.home, "npm-global"),
+    });
+    expect(env.NPM_TOKEN).toBeUndefined();
+    expect(env.npm_config_registry).toBeUndefined();
   });
 
   it("a Run value or launcher that Cadence did not generate is left unchanged", async () => {

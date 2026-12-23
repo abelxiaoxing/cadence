@@ -528,6 +528,7 @@ export function Workbench() {
       epoch={entry.epoch}
       csrf={entry.csrf}
       onClose={() => setServiceOpen(false)}
+      onSettled={refreshEntry}
     />
   );
   const openService = () => setServiceOpen(true);

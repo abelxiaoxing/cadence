@@ -1,31 +1,50 @@
 /** Restart and upgrade that outlive the service they replace.
  *
- * Stopping a systemd unit ends every process in its cgroup. A management
- * command that the service's own agent started (however detached) therefore
- * dies at the stop and never starts the service again. The CLI refuses to run
- * inside the unit it would stop, and the WebUI hands the whole operation to a
- * separate transient unit that runs the same CLI outside that cgroup.
+ * On Linux, stopping a systemd unit ends every process in its cgroup, so the
+ * CLI refuses to run inside the unit it would stop and the WebUI hands the
+ * operation to a transient unit outside that cgroup. On Windows, the WebUI
+ * runs the same CLI in a detached process outside the package directory and
+ * tracks single-job exclusivity with a liveness-verified private lock file.
  * Management-only and SDK-free. */
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
+import { hostname } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   type AutostartResult,
   type AutostartSystem,
   generatedUnit,
+  serviceConfigPath,
   serviceName,
   unitActiveState,
   unitEnvironment,
   unitWorkspace,
 } from "./autostart.ts";
-import { ContractError, closed, literal } from "./contracts/core.ts";
+import {
+  ContractError,
+  closed,
+  decodeId,
+  integer,
+  literal,
+  text,
+} from "./contracts/core.ts";
 import {
   decodeMaintenanceJob,
   decodeVersion,
   type MaintenanceJob,
   type MaintenanceReason,
+  type ServiceEntry,
 } from "./contracts/gateway.ts";
-import type { GatewayStore } from "./gateway-store.ts";
+import { markedKeys } from "./coordination.ts";
+import { GatewayStore } from "./gateway-store.ts";
 import {
   fetchVersions,
   type InstallationResult,
@@ -36,16 +55,85 @@ import {
   type PackageCommands,
   registryCommand,
 } from "./installation.ts";
-import { encoded, json } from "./private-files.ts";
+import {
+  bootId,
+  decodeMarkFields,
+  holderState,
+  holderStatesAsync,
+  machineId,
+  type ProcessMark,
+  processStart,
+  selfMark,
+  stampTime,
+} from "./liveness.ts";
+import {
+  generatedLauncher,
+  launcherCliPath,
+  launcherDirectory,
+  launcherEnvironment,
+  launcherServerConfig,
+  launcherWorkspace,
+  maintenanceLogPath,
+  RUN_VALUE,
+} from "./login-run.ts";
+import { encoded, type FileSnapshot, json } from "./private-files.ts";
 
 /** systemd stops a job that runs longer; a restart takes seconds, npm minutes. */
 const JOB_SECONDS = 1800;
 /** A restart waits for its owner to become ready (see observeStarted). */
 const RESTART_MS = 5 * 60_000;
+const MAINTENANCE_LOCK_FILE = "maintenance.lock";
+const MAINTENANCE_LOCK_SCHEMA = "cadence-maintenance-lock/1";
+
+function canonicalComparePath(path: string, platform: NodeJS.Platform): string {
+  let normalized: string;
+  try {
+    normalized = realpathSync(path);
+  } catch {
+    normalized = resolve(path);
+  }
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+export function sameServicePath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return (
+    canonicalComparePath(a, platform) === canonicalComparePath(b, platform)
+  );
+}
+
+/** Wait briefly for a stopped Windows process to finish closing handles/ports
+ * after its orderly Stop released registration; never signals the process. */
+export async function waitForProcessExit(
+  holder: { mark: ProcessMark; writtenAt?: number } | undefined,
+  waitMs = 5000,
+): Promise<void> {
+  if (!holder) return;
+  const deadline = performance.now() + waitMs;
+  let delayMs = 50;
+  while (performance.now() < deadline) {
+    const [observed] = await holderStatesAsync([holder]);
+    if (observed?.state === "dead") return;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return;
+    await pause(Math.min(delayMs, remaining));
+    delayMs = Math.min(delayMs * 2, 200);
+  }
+}
+
+export function serviceUnitInfo(
+  s: AutostartSystem,
+): NonNullable<ServiceEntry["unit"]> {
+  return s.platform === "win32"
+    ? { name: RUN_VALUE, scope: "user", manager: "windows-run" }
+    : { name: s.unit, scope: s.scope ?? "user", manager: "systemd" };
+}
 
 /** The systemd hierarchy path in a /proc/<pid>/cgroup text. */
-export function cgroupPath(text: string | undefined): string | undefined {
-  const lines = text?.split("\n") ?? [];
+export function cgroupPath(textValue: string | undefined): string | undefined {
+  const lines = textValue?.split("\n") ?? [];
   const find = (pattern: RegExp) =>
     lines.map((line) => pattern.exec(line)?.[1]).find(Boolean);
   // Hybrid hosts track units in the named systemd hierarchy; v2 has only 0::.
@@ -63,16 +151,62 @@ export function insideUnit(s: AutostartSystem): boolean {
   return unit !== "" && (own === unit || own.startsWith(`${unit}/`));
 }
 
-/** The generated workbench unit this process runs in. systemd's InvocationID
- * proves the exact running instance, not just a unit with the same name. */
+export interface SupervisingContext {
+  serverConfig?: string;
+  stateHome?: string;
+}
+
+/** The generated workbench service this process runs under.
+ * On Linux, systemd's InvocationID proves the exact running instance.
+ * On Windows, the generated workbench `cadence.vbs` must match this exact
+ * package copy, server configuration and default state home. */
 export function supervisingUnit(
   env: NodeJS.ProcessEnv,
   system: (selection: {
     scope?: "user" | "system";
     name?: string;
   }) => AutostartSystem,
+  context?: SupervisingContext,
 ): AutostartSystem | undefined {
-  const path = cgroupPath(system({}).cgroup());
+  const probe = system({});
+  if (probe.platform === "win32") {
+    const launcher = generatedLauncher(probe);
+    if (typeof launcher !== "string" || launcherWorkspace(launcher) !== null)
+      return undefined;
+    const cli = launcherCliPath(launcher);
+    if (
+      !cli ||
+      !sameServicePath(cli, join(probe.root, "src", "service-cli.mjs"), "win32")
+    )
+      return undefined;
+    if (context?.serverConfig) {
+      if (
+        !sameServicePath(
+          serviceConfigPath(probe),
+          context.serverConfig,
+          "win32",
+        )
+      )
+        return undefined;
+      const configured = launcherServerConfig(launcher);
+      if (
+        configured &&
+        !sameServicePath(configured, context.serverConfig, "win32")
+      )
+        return undefined;
+    }
+    if (context?.stateHome) {
+      const local = probe.env.LOCALAPPDATA;
+      const expectedStateHome =
+        local && isAbsolute(local)
+          ? local
+          : join(probe.home, "AppData", "Local");
+      if (!sameServicePath(expectedStateHome, context.stateHome, "win32"))
+        return undefined;
+    }
+    return probe;
+  }
+  const path = cgroupPath(probe.cgroup());
   const match =
     path &&
     /\/cadence(?:-([A-Za-z0-9][A-Za-z0-9_-]{0,47}))?\.service$/.exec(path);
@@ -85,8 +219,8 @@ export function supervisingUnit(
     .systemctl(["show", "--property=InvocationID", "--value", s.unit])
     .stdout.trim();
   if (invocation !== env.INVOCATION_ID) return undefined;
-  const text = generatedUnit(s);
-  return typeof text === "string" && unitWorkspace(text) === null
+  const content = generatedUnit(s);
+  return typeof content === "string" && unitWorkspace(content) === null
     ? s
     : undefined;
 }
@@ -138,16 +272,232 @@ export class MaintenanceRecord {
   }
 }
 
-/** Runs `cadence server <action> --job <id>` in its own transient unit, with
- * the environment the service's definition bakes, so it observes the same
- * state home and Pi sources. The fixed name admits one job at a time. */
+interface MaintenanceLock {
+  schema: typeof MAINTENANCE_LOCK_SCHEMA;
+  jobId: string;
+  mark: ProcessMark;
+  at: number;
+}
+type MaintenanceLockRead =
+  | { kind: "absent" }
+  | { kind: "ok"; path: string; file: FileSnapshot; lock: MaintenanceLock }
+  | { kind: "corrupt"; path: string; file?: FileSnapshot };
+function encodeMaintenanceLock(jobId: string, mark: ProcessMark): string {
+  return encoded({
+    schema: MAINTENANCE_LOCK_SCHEMA,
+    jobId,
+    pid: mark.pid,
+    host: mark.host,
+    machine: mark.machine ?? null,
+    boot: mark.boot ?? null,
+    started: mark.started ?? null,
+    at: Date.now(),
+  });
+}
+function readMaintenanceLock(store: GatewayStore): MaintenanceLockRead {
+  const path = store.path(MAINTENANCE_LOCK_FILE);
+  let file: FileSnapshot | undefined;
+  try {
+    file = store.files.read(path);
+  } catch {
+    return { kind: "corrupt", path };
+  }
+  if (!file) return { kind: "absent" };
+  try {
+    const raw = json(file);
+    const o = closed(
+      raw,
+      markedKeys(raw, ["schema", "jobId", "pid", "host", "at"]),
+    );
+    literal(o.schema, MAINTENANCE_LOCK_SCHEMA);
+    const lock: MaintenanceLock = {
+      schema: MAINTENANCE_LOCK_SCHEMA,
+      jobId: decodeId(o.jobId),
+      mark: {
+        pid: integer(o.pid, 1, 2147483647),
+        host: text(o.host, 255, true),
+        ...decodeMarkFields(o),
+      },
+      at: integer(o.at, 0),
+    };
+    return { kind: "ok", path, file, lock };
+  } catch {
+    return { kind: "corrupt", path, file };
+  }
+}
+export function writeMaintenanceLock(
+  store: GatewayStore,
+  jobId: string,
+  mark: ProcessMark,
+): void {
+  const path = store.path(MAINTENANCE_LOCK_FILE);
+  const bytes = encodeMaintenanceLock(jobId, mark);
+  const current = store.files.read(path);
+  if (current) store.files.replace(path, current, bytes);
+  else store.files.create(path, bytes);
+}
+/** Claim a matching maintenance lock from the spawned maintenance worker so
+ * liveness tracks the worker's own verified ProcessMark instead of the parent
+ * gateway placeholder. */
+export function claimMaintenanceLock(store: GatewayStore, jobId: string): void {
+  const entry = readMaintenanceLock(store);
+  if (entry.kind !== "ok" || entry.lock.jobId !== jobId) return;
+  try {
+    store.files.replace(
+      entry.path,
+      entry.file,
+      encodeMaintenanceLock(jobId, selfMark()),
+    );
+  } catch {
+    /* already claimed, released or superseded */
+  }
+}
+export function releaseMaintenanceLock(
+  store: GatewayStore,
+  jobId: string,
+): void {
+  const entry = readMaintenanceLock(store);
+  if (entry.kind !== "ok" || entry.lock.jobId !== jobId) return;
+  try {
+    store.files.remove(entry.path, entry.file);
+  } catch {
+    /* already removed or superseded by a newer job */
+  }
+}
+export function maintenanceLockActive(store: GatewayStore): boolean {
+  const entry = readMaintenanceLock(store);
+  if (entry.kind !== "ok") return false;
+  return (
+    holderState(entry.lock.mark, stampTime(entry.file.stamp)).state !== "dead"
+  );
+}
+/** Non-blocking liveness check for high-frequency gateway polls on Windows. */
+export async function maintenanceLockActiveAsync(
+  store: GatewayStore,
+): Promise<boolean> {
+  const entry = readMaintenanceLock(store);
+  if (entry.kind !== "ok") return false;
+  const [observed] = await holderStatesAsync([
+    { mark: entry.lock.mark, writtenAt: stampTime(entry.file.stamp) },
+  ]);
+  return observed?.state !== "dead";
+}
+
+/** Runs `cadence server <action> --job <id>` outside the service with the
+ * environment the service's definition bakes, so it observes the same state
+ * home and Pi sources. One job runs at a time. */
 export function launchJob(
   s: AutostartSystem,
   job: MaintenanceJob,
   confirmedWork: string,
+  store?: GatewayStore,
 ): boolean {
-  const text = generatedUnit(s);
-  if (typeof text !== "string") return false;
+  if (s.platform === "win32") {
+    const launcher = generatedLauncher(s);
+    if (typeof launcher !== "string" || launcherWorkspace(launcher) !== null)
+      return false;
+    const targetStore = store ?? new GatewayStore(serviceConfigPath(s));
+    if (maintenanceLockActive(targetStore)) return false;
+    // Reserve the single-job lock with our own mark before spawning so a lock
+    // write failure never orphans a child and a fast child sees its own jobId.
+    try {
+      writeMaintenanceLock(targetStore, job.id, selfMark());
+    } catch {
+      return false;
+    }
+    const dir = launcherDirectory(s);
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      releaseMaintenanceLock(targetStore, job.id);
+      return false;
+    }
+    const env: NodeJS.ProcessEnv = {
+      ...s.env,
+      ...Object.fromEntries(launcherEnvironment(launcher)),
+    };
+    delete env.CADENCE_SUPERVISED;
+    delete env.PI_OFFLINE;
+    delete env.NO_COLOR;
+    let logFd: number;
+    try {
+      logFd = openSync(maintenanceLogPath(s), "w");
+    } catch {
+      releaseMaintenanceLock(targetStore, job.id);
+      return false;
+    }
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(
+        s.node,
+        [
+          join(s.root, "src", "service-cli.mjs"),
+          "server",
+          job.action,
+          ...(job.to ? ["--to", job.to] : []),
+          "--job",
+          job.id,
+          "--confirmed-work",
+          confirmedWork,
+        ],
+        {
+          cwd: dir,
+          env,
+          detached: true,
+          windowsHide: true,
+          stdio: ["ignore", logFd, logFd],
+        },
+      );
+    } catch {
+      releaseMaintenanceLock(targetStore, job.id);
+      return false;
+    } finally {
+      closeSync(logFd);
+    }
+    child.on("error", () => {});
+    if (!child.pid) {
+      releaseMaintenanceLock(targetStore, job.id);
+      return false;
+    }
+    child.unref();
+    try {
+      const settled = new MaintenanceRecord(targetStore).read();
+      if (settled?.id === job.id && settled.state !== "running") {
+        releaseMaintenanceLock(targetStore, job.id);
+      } else {
+        const current = readMaintenanceLock(targetStore);
+        if (
+          current.kind === "ok" &&
+          current.lock.jobId === job.id &&
+          current.lock.mark.pid === process.pid
+        ) {
+          const mark: ProcessMark = {
+            pid: child.pid,
+            host: hostname(),
+            machine: machineId(),
+            boot: bootId(),
+            started: processStart(child.pid),
+          };
+          const after = new MaintenanceRecord(targetStore).read();
+          if (after?.id === job.id && after.state !== "running") {
+            releaseMaintenanceLock(targetStore, job.id);
+          } else {
+            targetStore.files.replace(
+              current.path,
+              current.file,
+              encodeMaintenanceLock(job.id, mark),
+            );
+          }
+        }
+      }
+    } catch {
+      // Child already claimed/released the lock or exited; never report a
+      // spawned maintenance job as refused.
+    }
+    return true;
+  }
+  const content = generatedUnit(s);
+  if (typeof content !== "string") return false;
   const scope = s.scope === "system" ? "--system" : "--user";
   const name = serviceName(s);
   const result = spawnSync(
@@ -160,7 +510,7 @@ export function launchJob(
       "--quiet",
       `--property=RuntimeMaxSec=${JOB_SECONDS}`,
       // The gateway's HOME, which a user unit inherits from its manager.
-      ...[...new Map([["HOME", s.home], ...unitEnvironment(text)])].map(
+      ...[...new Map([["HOME", s.home], ...unitEnvironment(content)])].map(
         ([key, value]) => `--setenv=${key}=${value}`,
       ),
       "--",
@@ -181,14 +531,37 @@ export function launchJob(
   return !result.error && result.status === 0;
 }
 
-export function jobRunning(s: AutostartSystem): boolean {
+export function jobRunning(s: AutostartSystem, store?: GatewayStore): boolean {
+  if (s.platform === "win32")
+    return maintenanceLockActive(
+      store ?? new GatewayStore(serviceConfigPath(s)),
+    );
+  return unitActiveState(s, maintenanceUnit(s)).active;
+}
+/** Async counterpart for gateway routes so Windows liveness probes do not block
+ * the HTTP/WebSocket event loop. */
+export async function jobRunningAsync(
+  s: AutostartSystem,
+  store?: GatewayStore,
+): Promise<boolean> {
+  if (s.platform === "win32")
+    return maintenanceLockActiveAsync(
+      store ?? new GatewayStore(serviceConfigPath(s)),
+    );
   return unitActiveState(s, maintenanceUnit(s)).active;
 }
 
 type Run = { status: number | null; stdout: string };
-function run(command: string, args: string[], timeout: number): Promise<Run> {
-  return new Promise((resolve) => {
+function run(
+  command: string,
+  args: string[],
+  timeout: number,
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+): Promise<Run> {
+  return new Promise((resolveRun) => {
     const child = spawn(command, args, {
+      cwd: options?.cwd,
+      env: options?.env,
       stdio: ["ignore", "pipe", "ignore"],
       timeout,
       windowsHide: true,
@@ -197,8 +570,8 @@ function run(command: string, args: string[], timeout: number): Promise<Run> {
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       if (stdout.length < 1 << 20) stdout += chunk;
     });
-    child.once("error", () => resolve({ status: null, stdout: "" }));
-    child.once("close", (status) => resolve({ status, stdout }));
+    child.once("error", () => resolveRun({ status: null, stdout: "" }));
+    child.once("close", (status) => resolveRun({ status, stdout }));
   });
 }
 
@@ -275,16 +648,27 @@ export function releaseForInstallation(
  * carries the private link) is not forwarded into a journal. */
 export async function restartInstalled(s: AutostartSystem): Promise<boolean> {
   const name = serviceName(s);
+  const platformArgs =
+    s.platform === "linux"
+      ? [
+          s.scope === "system" ? "--system" : "--user",
+          ...(name ? ["--name", name] : []),
+        ]
+      : [];
+  const cwd =
+    s.platform === "win32" && existsSync(launcherDirectory(s))
+      ? launcherDirectory(s)
+      : s.home;
   const result = await run(
     s.node,
     [
       join(s.root, "src", "service-cli.mjs"),
       "server",
       "restart",
-      s.scope === "system" ? "--system" : "--user",
-      ...(name ? ["--name", name] : []),
+      ...platformArgs,
     ],
     RESTART_MS,
+    { cwd, env: s.env },
   );
   if (result.status !== 0) return false;
   try {

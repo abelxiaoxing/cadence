@@ -1103,8 +1103,10 @@ export const zh = {
   "Reading the service…": "正在读取服务状态…",
   "Runs as {unit} ({scope} systemd service).":
     "以 {unit} 运行（{scope} 级 systemd 服务）。",
-  "Cadence is not running as a systemd service here, so this page cannot restart or upgrade it. Use cadence server restart in a terminal.":
-    "此处的 Cadence 不是以 systemd 服务运行的，页面无法重启或升级它。请在终端中运行 cadence server restart。",
+  "Runs as {unit} (Windows login startup).":
+    "以 {unit} 运行（Windows 登录自启动）。",
+  "Cadence is not running as a managed background service here, so this page cannot restart or upgrade it. Use cadence server install or cadence server restart in a terminal.":
+    "此处的 Cadence 未以受管后台服务运行，页面无法重启或升级它。请在终端中运行 cadence server install 或 cadence server restart。",
   "Last request ({time}): {outcome}": "上次请求（{time}）：{outcome}",
   "Installation: npm global.": "安装方式：npm 全局安装。",
   "Installation: npm local.": "安装方式：npm 本地安装。",

@@ -1,7 +1,6 @@
 /** Explicit SDK-free workbench startup/control. No project is selected here. */
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { networkSnapshot } from "../sdk-network.ts";
 import { defaultStateHome } from "../workspace.ts";
 
@@ -140,7 +139,7 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
           store,
           foreground,
           hostUrl,
-          dirname(dirname(fileURLToPath(hostUrl))),
+          dirname(config),
           env,
           network,
         );

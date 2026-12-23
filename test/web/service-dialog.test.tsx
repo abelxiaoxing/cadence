@@ -1,6 +1,13 @@
 // The service dialog's static presentation; the restart itself is covered by
 // test/service-maintenance-systemd.test.ts against a real systemd manager.
-import { Children, isValidElement, type ReactElement } from "react";
+import {
+  act,
+  Children,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -326,5 +333,176 @@ it("describes every installation route in both languages and enables all support
     }
     expect(installationMessage(t, "pi-bun")).toContain("Pi");
     expect(installationMessage(t, "pi-bun")).toContain("Bun");
+  }
+});
+
+it("describes managed Linux systemd, Windows login startup and unmanaged states without blaming systemd on every platform", () => {
+  expect(
+    translate("en", "Runs as {unit} (Windows login startup).", {
+      unit: "Cadence",
+    }),
+  ).toBe("Runs as Cadence (Windows login startup).");
+  expect(
+    translate("zh", "Runs as {unit} (Windows login startup).", {
+      unit: "Cadence",
+    }),
+  ).toBe("以 Cadence 运行（Windows 登录自启动）。");
+  expect(
+    translate("zh", "Runs as {unit} ({scope} systemd service).", {
+      unit: "cadence.service",
+      scope: "user",
+    }),
+  ).toBe("以 cadence.service 运行（user 级 systemd 服务）。");
+  const unmanagedEn = translate(
+    "en",
+    "Cadence is not running as a managed background service here, so this page cannot restart or upgrade it. Use cadence server install or cadence server restart in a terminal.",
+  );
+  const unmanagedZh = translate(
+    "zh",
+    "Cadence is not running as a managed background service here, so this page cannot restart or upgrade it. Use cadence server install or cadence server restart in a terminal.",
+  );
+  expect(unmanagedEn).not.toContain("systemd");
+  expect(unmanagedZh).not.toContain("systemd");
+  expect(unmanagedZh).toContain("cadence server install");
+});
+
+it("renders Windows login startup metadata, Windows maintenance log path on failure, and invokes onSettled when dismissing a settled job", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("window", {
+    location: { reload: vi.fn() },
+    HTMLIFrameElement: class {},
+  });
+  vi.stubGlobal("document", { documentElement: {}, title: "" });
+  const digest = "c".repeat(64);
+  const winService: ServiceEntry = {
+    kind: "service",
+    version: "2.5.9",
+    unit: { name: "Cadence", scope: "user", manager: "windows-run" },
+    upgrade: "npm",
+    work: { digest, items: [] },
+    job: null,
+  };
+  const running = job({
+    id: "66666666-6666-4666-8666-666666666666",
+    action: "restart",
+    from: "2.5.9",
+    to: null,
+    state: "running",
+    version: null,
+    endedAt: null,
+  });
+  const failed = {
+    ...running,
+    state: "failed" as const,
+    reason: "not-ready" as const,
+    endedAt: 2,
+  };
+  const fetchMock = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(winService))
+    .mockResolvedValueOnce(Response.json({ kind: "service-job", job: running }))
+    .mockResolvedValueOnce(
+      Response.json({ kind: "service", version: "2.5.9", job: failed }),
+    );
+  vi.stubGlobal("fetch", fetchMock);
+  const onClose = vi.fn();
+  const onSettled = vi.fn();
+
+  let tree: ReactNode;
+  const Probe = () => {
+    tree = ServiceDialog({
+      epoch: "77777777-7777-4777-8777-777777777777",
+      csrf: "csrf-tok",
+      onClose,
+      onSettled,
+    });
+    return null;
+  };
+  const root = createRoot(
+    Object.assign(new EventTarget(), {
+      nodeType: 1,
+      tagName: "DIV",
+      ownerDocument: new EventTarget(),
+    }) as unknown as HTMLElement,
+  );
+  const findElements = (
+    node: ReactNode,
+    predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  ): ReactElement<Record<string, unknown>>[] => {
+    const out: ReactElement<Record<string, unknown>>[] = [];
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement<Record<string, unknown>>(child)) continue;
+      if (predicate(child)) out.push(child);
+      if (child.props.children)
+        out.push(...findElements(child.props.children as ReactNode, predicate));
+    }
+    return out;
+  };
+  try {
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(
+        <LocaleProvider initial="en">
+          <Probe />
+        </LocaleProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const initialHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">{tree}</LocaleProvider>,
+    );
+    expect(initialHtml).toContain("Runs as Cadence (Windows login startup).");
+    expect(initialHtml).not.toContain("systemd");
+
+    // Open restart confirmation and submit.
+    const restartBtn = findElements(
+      tree,
+      (el) =>
+        el.type === "button" &&
+        renderToStaticMarkup(
+          <LocaleProvider initial="en">{el}</LocaleProvider>,
+        ).includes("Restart service"),
+    )[0];
+    expect(restartBtn).toBeDefined();
+    await act(async () => {
+      (restartBtn.props.onClick as () => void)();
+    });
+    const confirmBtn = findElements(
+      tree,
+      (el) =>
+        el.type === "button" &&
+        renderToStaticMarkup(
+          <LocaleProvider initial="en">{el}</LocaleProvider>,
+        ).includes("Restart now"),
+    )[0];
+    expect(confirmBtn).toBeDefined();
+    await act(async () => {
+      (confirmBtn.props.onClick as () => void)();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Advance poll interval so observeMaintenance reads the failed outcome.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    const failedHtml = renderToStaticMarkup(
+      <LocaleProvider initial="en">{tree}</LocaleProvider>,
+    );
+    expect(failedHtml).toContain(
+      "%LOCALAPPDATA%\\cadence-server\\maintenance.log",
+    );
+    expect(failedHtml).not.toContain("journalctl");
+
+    // Dismissing the settled dialog notifies onSettled and onClose.
+    const dialog = findElements(tree, (el) => el.type === ActionDialog)[0];
+    expect(typeof dialog?.props.onClose).toBe("function");
+    await act(async () => {
+      (dialog.props.onClose as () => void)();
+    });
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
   }
 });

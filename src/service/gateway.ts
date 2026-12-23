@@ -42,7 +42,11 @@ import {
 } from "./auth.ts";
 import { loginNextPath, loginRetryPath, readLoginForm } from "./auth-form.ts";
 import { AUTH_PAGE_CSP, renderAuthPage } from "./auth-page.ts";
-import { hostSystem, serviceConfigPath } from "./autostart.ts";
+import {
+  type AutostartSystem,
+  hostSystem,
+  serviceConfigPath,
+} from "./autostart.ts";
 import { nativeCall, openProjectDirectory, serviceStatus } from "./cli.ts";
 import { localOrigin } from "./config.ts";
 import { decodeOwnerActivity } from "./contracts/activity.ts";
@@ -101,10 +105,12 @@ import {
 } from "./installation.ts";
 import {
   installedVersion,
-  jobRunning,
+  jobRunningAsync,
   launchJob,
   MaintenanceRecord,
   releaseForInstallation,
+  sameServicePath,
+  serviceUnitInfo,
   supervisingUnit,
 } from "./maintenance.ts";
 import { ModelPreviewProcesses } from "./model-preview-process.ts";
@@ -384,14 +390,28 @@ export async function createGateway(
   const root = dirname(dirname(fileURLToPath(hostUrl))),
     version = installedVersion(root),
     record = new MaintenanceRecord(store);
-  // Only the generated unit this workbench runs in can be restarted from here.
+  // Only the generated service this workbench runs under can be restarted here.
   const managed = (() => {
-    const s = supervisingUnit(process.env, (selection) =>
-      hostSystem(root, ownerControl, selection),
+    const s = supervisingUnit(
+      process.env,
+      (selection) => hostSystem(root, ownerControl, selection),
+      { serverConfig: input.serverConfig, stateHome: input.stateHome },
     );
-    return s && serviceConfigPath(s) === input.serverConfig ? s : undefined;
+    return s &&
+      sameServicePath(serviceConfigPath(s), input.serverConfig, s.platform)
+      ? s
+      : undefined;
   })();
-  const packageSystem = managed ?? hostSystem(root, ownerControl, {});
+  const withAgentDir = (s: AutostartSystem): AutostartSystem =>
+    s.env.PI_CODING_AGENT_DIR
+      ? s
+      : {
+          ...s,
+          env: { ...s.env, PI_CODING_AGENT_DIR: input.agentDir },
+        };
+  const packageSystem = withAgentDir(
+    managed ?? hostSystem(root, ownerControl, {}),
+  );
   const commands = packageCommands(packageSystem);
   let route: Promise<UpgradeRoute> | undefined,
     requesting = false;
@@ -468,10 +488,12 @@ export async function createGateway(
     if ((await associatedWork()).digest !== digest)
       throw new ContractError("stale");
   }
-  function latestJob(): MaintenanceJob | null {
+  async function latestJob(): Promise<MaintenanceJob | null> {
     const job = record.read();
     // Ended without reporting: killed, or stopped by its runtime bound.
-    return job?.state === "running" && managed && !jobRunning(managed)
+    return job?.state === "running" &&
+      managed &&
+      !(await jobRunningAsync(managed, store))
       ? { ...job, state: "failed", reason: "interrupted" }
       : job;
   }
@@ -480,12 +502,10 @@ export async function createGateway(
     return {
       kind: "service",
       version,
-      unit: managed
-        ? { name: managed.unit, scope: managed.scope ?? "user" }
-        : null,
+      unit: managed ? serviceUnitInfo(managed) : null,
       upgrade: await route,
       work: managed ? await associatedWork().catch(() => null) : null,
-      job: latestJob(),
+      job: await latestJob(),
     };
   }
   /** A request must name the exact state the browser confirmed. */
@@ -502,12 +522,14 @@ export async function createGateway(
     if (decodeId(o.epoch) !== auth.epoch || decodeVersion(o.from) !== version)
       throw new ContractError("stale");
     if (!managed) throw new ContractError("unsupported-context");
-    route = upgradeRoute(packageSystem, commands);
-    if (action === "upgrade" && !canUpgrade(await route))
-      throw new ContractError("unsupported-context");
-    if (requesting || jobRunning(managed)) throw new ContractError("conflict");
+    if (requesting) throw new ContractError("conflict");
     requesting = true;
     try {
+      route = upgradeRoute(packageSystem, commands);
+      if (action === "upgrade" && !canUpgrade(await route))
+        throw new ContractError("unsupported-context");
+      if (await jobRunningAsync(managed, store))
+        throw new ContractError("conflict");
       await assertConfirmedWork(work);
       current();
       assert();
@@ -523,7 +545,7 @@ export async function createGateway(
         endedAt: null,
       };
       record.write(job);
-      if (!launchJob(managed, job, work)) {
+      if (!launchJob(managed, job, work, store)) {
         record.finish(job.id, "failed", "refused", version);
         throw new ContractError("unavailable");
       }

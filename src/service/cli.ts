@@ -48,19 +48,25 @@ import {
 } from "./launchd.ts";
 import {
   configureLoginRun,
+  generatedLauncher,
   launcherPath,
+  launcherWorkspace,
   loginRunStatus,
+  maintenanceLogPath,
   removeLoginRun,
   stopLoginRun,
 } from "./login-run.ts";
 import {
+  claimMaintenanceLock,
   insideUnit,
   installedVersion,
   jobOutcome,
   MaintenanceRecord,
+  releaseMaintenanceLock,
   restartInstalled,
   type UpgradeResult,
   upgradeService,
+  waitForProcessExit,
 } from "./maintenance.ts";
 import {
   createOwnerControl,
@@ -497,14 +503,15 @@ async function serverAction(
       return { status: "unsupported" };
   }
 }
-/** Linux only: the WebUI's restart and upgrade use systemd's transient units,
- * and the other platforms' managers have not been qualified for it. */
+/** Linux (systemd) and Windows (login Run entry) support self-upgrade;
+ * macOS LaunchAgent has not been qualified for it yet. */
 function upgrade(
   s: AutostartSystem,
   to: string | undefined,
   stopConfirmed?: () => Promise<AutostartResult | undefined>,
 ): Promise<UpgradeResult> {
-  if (s.platform !== "linux") return Promise.resolve({ status: "unsupported" });
+  if (s.platform !== "linux" && s.platform !== "win32")
+    return Promise.resolve({ status: "unsupported" });
   return upgradeService(s, to, {
     commands: packageCommands(s),
     stop: async () => {
@@ -575,7 +582,7 @@ function managerDetail(s: AutostartSystem): string {
     case "darwin":
       return `see launchctl print gui/${s.uid}/${LABEL} and ~/Library/Logs/cadence.log`;
     default:
-      return `run its launcher to see why: wscript ${JSON.stringify(launcherPath(s))}`;
+      return `see ${maintenanceLogPath(s)} or run its launcher: wscript ${JSON.stringify(launcherPath(s))}`;
   }
 }
 const REASONS: Record<string, string> = {
@@ -613,7 +620,7 @@ function serverStatusGuidance(
       case "not-writable":
         return `The package manager cannot write ${s.root} as this account. ${terminal}\n`;
       case "unsupported":
-        return `Cadence upgrades itself only on Linux. ${terminal}\n`;
+        return `Cadence upgrades itself only on Linux and Windows. ${terminal}\n`;
       case "failed":
         return `Cadence was not upgraded: ${REASONS[result.reason ?? ""] ?? result.reason}. Installed version: ${result.version ?? "not confirmed"}; ${managerDetail(s)}.\n`;
     }
@@ -852,237 +859,276 @@ async function serverMain(argv: string[], hostUrl: URL): Promise<void> {
     return;
   }
   if (action === "install") process.stderr.write(researchTemplate(s.home));
-  // The definition starts with --server-config on the .env, so install and
-  // restart add missing keys and refuse an unusable file before any change.
-  if (action === "install" || action === "restart") {
+  const finishJobLock = () => {
+    if (!job || s.platform !== "win32") return;
     try {
-      const { added, exposed } = ensureServerConfig(s.home, {
-        name: serviceName(s),
-        port,
-      });
-      const path = serviceConfigPath(s);
-      if (added.length)
-        process.stderr.write(
-          `Cadence added ${added.map((key) => (key === PORT_KEY ? `${key}=${port ?? DEFAULT_PORT}` : `a random private ${key}`)).join(" and ")} to ${path}\n`,
-        );
-      // Not a refusal: the user's own mode, like Pi's sources.
-      if (exposed)
-        process.stderr.write(
-          `Note: other users can read ${path}; chmod 600 ${JSON.stringify(path)} keeps ${TOKEN_KEY} private.\n`,
-        );
-    } catch (error) {
-      if (error instanceof ServerConfigRefusal)
-        process.stderr.write(serverConfigHint(error));
-      throw error;
+      releaseMaintenanceLock(new GatewayStore(serviceConfigPath(s)), job);
+    } catch {
+      /* state home unreadable; liveness check expires dead locks */
     }
-  }
-  let result: UpgradeResult & {
-    service?: string;
-    endpoint?: string;
-    workspaceMissing?: boolean;
-    details?: Awaited<ReturnType<typeof statusDetails>>;
   };
-  const stopConfirmed =
-    confirmedWork && job
-      ? async () => {
-          try {
-            const unit = generatedUnit(s);
-            if (typeof unit !== "string" || unitWorkspace(unit) !== null)
-              return { status: "unconfirmed" };
-            const store = new GatewayStore(serviceConfigPath(s));
-            const epoch = store.localAccess().epoch;
-            const recorded = new MaintenanceRecord(store).read();
-            if (
-              recorded?.id !== job ||
-              recorded.state !== "running" ||
-              recorded.action !== action ||
-              recorded.to !== (to ?? null) ||
-              recorded.from !== installedVersion(s.root)
-            )
-              return { status: "unconfirmed" };
-            // The gateway rechecks the work at admission of its orderly Stop.
-            const reply = await stopService(store, confirmedWork, epoch);
-            if (reply.status === "stopped") return undefined;
-            if (reply.status === "gateway-stopped-partial")
+  try {
+    if (job && s.platform === "win32") {
+      try {
+        claimMaintenanceLock(new GatewayStore(serviceConfigPath(s)), job);
+      } catch {
+        /* state home unreadable; liveness check handles stale locks */
+      }
+    }
+    // The definition starts with --server-config on the .env, so install and
+    // restart add missing keys and refuse an unusable file before any change.
+    if (action === "install" || action === "restart") {
+      try {
+        const { added, exposed } = ensureServerConfig(s.home, {
+          name: serviceName(s),
+          port,
+        });
+        const path = serviceConfigPath(s);
+        if (added.length)
+          process.stderr.write(
+            `Cadence added ${added.map((key) => (key === PORT_KEY ? `${key}=${port ?? DEFAULT_PORT}` : `a random private ${key}`)).join(" and ")} to ${path}\n`,
+          );
+        // Not a refusal: the user's own mode, like Pi's sources.
+        if (exposed)
+          process.stderr.write(
+            `Note: other users can read ${path}; chmod 600 ${JSON.stringify(path)} keeps ${TOKEN_KEY} private.\n`,
+          );
+      } catch (error) {
+        if (error instanceof ServerConfigRefusal)
+          process.stderr.write(serverConfigHint(error));
+        throw error;
+      }
+    }
+    let result: UpgradeResult & {
+      service?: string;
+      endpoint?: string;
+      workspaceMissing?: boolean;
+      details?: Awaited<ReturnType<typeof statusDetails>>;
+    };
+    const stopConfirmed =
+      confirmedWork && job
+        ? async () => {
+            try {
+              const workbenchDefinition =
+                s.platform === "win32"
+                  ? (() => {
+                      const launcher = generatedLauncher(s);
+                      return (
+                        typeof launcher === "string" &&
+                        launcherWorkspace(launcher) === null
+                      );
+                    })()
+                  : (() => {
+                      const unit = generatedUnit(s);
+                      return (
+                        typeof unit === "string" && unitWorkspace(unit) === null
+                      );
+                    })();
+              if (!workbenchDefinition) return { status: "unconfirmed" };
+              const store = new GatewayStore(serviceConfigPath(s));
+              const epoch = store.localAccess().epoch;
+              const recorded = new MaintenanceRecord(store).read();
+              if (
+                recorded?.id !== job ||
+                recorded.state !== "running" ||
+                recorded.action !== action ||
+                recorded.to !== (to ?? null) ||
+                recorded.from !== installedVersion(s.root)
+              )
+                return { status: "unconfirmed" };
+              const holder =
+                s.platform === "win32" ? store.holderMark() : undefined;
+              // The gateway rechecks the work at admission of its orderly Stop.
+              const reply = await stopService(store, confirmedWork, epoch);
+              if (reply.status === "stopped") {
+                if (holder) await waitForProcessExit(holder);
+                return undefined;
+              }
+              if (reply.status === "gateway-stopped-partial")
+                return {
+                  status: "unconfirmed",
+                  workspace: null,
+                  diagnosis: reply.diagnosis,
+                  gateway: reply.gateway,
+                };
               return {
                 status: "unconfirmed",
                 workspace: null,
-                diagnosis: reply.diagnosis,
-                gateway: reply.gateway,
               };
-            return {
-              status: "unconfirmed",
-              workspace: null,
-            };
-          } catch {
-            return { status: "unconfirmed" };
+            } catch {
+              return { status: "unconfirmed" };
+            }
           }
-        }
-      : undefined;
-  try {
-    result =
-      action === "upgrade"
-        ? await upgrade(s, to, stopConfirmed)
-        : ((await stopConfirmed?.()) ??
-          (await serverAction(s, action, requested, linger)));
-  } catch (error) {
-    if (error instanceof ContractError && error.code === "invalid")
-      process.stderr.write(
-        "Cadence server install needs an existing absolute --workspace directory.\n",
-      );
-    throw error;
-  }
-  // A definition whose project directory was removed: say so, plainly.
-  const vanished =
-    typeof result.workspace === "string"
-      ? missingWorkspace(result.workspace)
-      : null;
-  let link: string | undefined;
-  if (result.status === "started" && result.workspace !== undefined) {
-    const workspace = result.workspace;
-    const observation = await observeStarted(
-      s,
-      workspace,
-      serviceConfigPath(s),
-    );
-    result = {
-      ...observedServerResult(result, observation.service),
-      ...observation,
-    };
-    // A job's output goes to the journal; the browser already holds its cookie.
-    if (result.service === "alive" && !job)
-      link = await privateLink(workspace, undefined, serviceConfigPath(s));
-  }
-  if (action === "status" && result.workspace !== undefined) {
-    if (vanished) {
-      const service = await s.ownerStatus(
-        result.workspace,
+        : undefined;
+    try {
+      result =
+        action === "upgrade"
+          ? await upgrade(s, to, stopConfirmed)
+          : ((await stopConfirmed?.()) ??
+            (await serverAction(s, action, requested, linger)));
+    } catch (error) {
+      if (error instanceof ContractError && error.code === "invalid")
+        process.stderr.write(
+          "Cadence server install needs an existing absolute --workspace directory.\n",
+        );
+      throw error;
+    }
+    // A definition whose project directory was removed: say so, plainly.
+    const vanished =
+      typeof result.workspace === "string"
+        ? missingWorkspace(result.workspace)
+        : null;
+    let link: string | undefined;
+    if (result.status === "started" && result.workspace !== undefined) {
+      const workspace = result.workspace;
+      const observation = await observeStarted(
+        s,
+        workspace,
         serviceConfigPath(s),
       );
       result = {
-        ...result,
-        service,
-        workspaceMissing: true,
-        ...(service === "quarantined"
-          ? { managerStatus: result.status, status: service }
-          : {}),
+        ...observedServerResult(result, observation.service),
+        ...observation,
       };
-    } else if (["active", "activating", "failed"].includes(result.status)) {
-      const target =
-        result.workspace === null
-          ? new GatewayStore(serviceConfigPath(s))
-          : new ServiceCoordination(result.workspace);
-      const observed = await serviceStatus(target).catch(() => ({
-        status: "unavailable",
-      }));
-      if (observed && typeof observed === "object" && "status" in observed) {
-        const service = String(observed.status);
+      // A job's output goes to the log/journal; the browser already holds its cookie.
+      if (result.service === "alive" && !job)
+        link = await privateLink(workspace, undefined, serviceConfigPath(s));
+    }
+    if (action === "status" && result.workspace !== undefined) {
+      if (vanished) {
+        const service = await s.ownerStatus(
+          result.workspace,
+          serviceConfigPath(s),
+        );
         result = {
           ...result,
           service,
+          workspaceMissing: true,
           ...(service === "quarantined"
             ? { managerStatus: result.status, status: service }
             : {}),
         };
+      } else if (["active", "activating", "failed"].includes(result.status)) {
+        const target =
+          result.workspace === null
+            ? new GatewayStore(serviceConfigPath(s))
+            : new ServiceCoordination(result.workspace);
+        const observed = await serviceStatus(target).catch(() => ({
+          status: "unavailable",
+        }));
+        if (observed && typeof observed === "object" && "status" in observed) {
+          const service = String(observed.status);
+          result = {
+            ...result,
+            service,
+            ...(service === "quarantined"
+              ? { managerStatus: result.status, status: service }
+              : {}),
+          };
+        }
       }
     }
-  }
-  if (
-    !result.diagnosis &&
-    result.workspace !== undefined &&
-    (["unavailable", "unconfirmed", "quarantined"].includes(result.status) ||
-      (action === "status" &&
-        (result.service === "unavailable" ||
-          result.status === "inactive" ||
-          result.status === "failed")))
-  ) {
-    const diagnosis = await s.diagnoseOwner?.(
-      result.workspace,
-      serviceConfigPath(s),
-    );
-    if (diagnosis) {
-      const stoppedGateway =
-        action === "status" &&
-        result.workspace === null &&
-        (() => {
-          try {
-            const inspected = new GatewayStore(serviceConfigPath(s)).inspect();
-            return inspected.status === "stopped" && !!inspected.diagnosis;
-          } catch {
-            return false;
-          }
-        })();
+    if (
+      !result.diagnosis &&
+      result.workspace !== undefined &&
+      (["unavailable", "unconfirmed", "quarantined"].includes(result.status) ||
+        (action === "status" &&
+          (result.service === "unavailable" ||
+            result.status === "inactive" ||
+            result.status === "failed")))
+    ) {
+      const diagnosis = await s.diagnoseOwner?.(
+        result.workspace,
+        serviceConfigPath(s),
+      );
+      if (diagnosis) {
+        const stoppedGateway =
+          action === "status" &&
+          result.workspace === null &&
+          (() => {
+            try {
+              const inspected = new GatewayStore(
+                serviceConfigPath(s),
+              ).inspect();
+              return inspected.status === "stopped" && !!inspected.diagnosis;
+            } catch {
+              return false;
+            }
+          })();
+        result = {
+          ...result,
+          diagnosis,
+          ...(stoppedGateway ? { gateway: "stopped" as const } : {}),
+        };
+      }
+    }
+    if (vanished && action !== "status")
       result = {
         ...result,
-        diagnosis,
-        ...(stoppedGateway ? { gateway: "stopped" as const } : {}),
+        workspaceMissing: true,
+        service: result.service ?? "workspace-missing",
       };
+    if (action === "status" && seen.has("--verbose")) {
+      const details = await statusDetails({
+        serverConfig: serviceConfigPath(s),
+        workspace: result.workspace ?? undefined,
+        agentDir: agentDirectory(s),
+      });
+      if (details.status === "attention") process.exitCode = 1;
+      result = { ...result, details };
     }
-  }
-  if (vanished && action !== "status")
-    result = {
-      ...result,
-      workspaceMissing: true,
-      service: result.service ?? "workspace-missing",
-    };
-  if (action === "status" && seen.has("--verbose")) {
-    const details = await statusDetails({
-      serverConfig: serviceConfigPath(s),
-      workspace: result.workspace ?? undefined,
-      agentDir: agentDirectory(s),
-    });
-    if (details.status === "attention") process.exitCode = 1;
-    result = { ...result, details };
-  }
-  if (job && (action === "restart" || action === "upgrade")) {
-    const { state, reason } = jobOutcome(action, result);
-    try {
-      new MaintenanceRecord(new GatewayStore(serviceConfigPath(s))).finish(
-        job,
-        state,
-        reason,
-        action === "upgrade"
-          ? (result.version ?? null)
-          : installedVersion(s.root),
-      );
-    } catch {
-      // Not recorded: the WebUI reads the ended job as interrupted.
+    if (job && (action === "restart" || action === "upgrade")) {
+      const { state, reason } = jobOutcome(action, result);
+      try {
+        new MaintenanceRecord(new GatewayStore(serviceConfigPath(s))).finish(
+          job,
+          state,
+          reason,
+          action === "upgrade"
+            ? (result.version ?? null)
+            : installedVersion(s.root),
+        );
+      } catch {
+        // Not recorded: the WebUI reads the ended job as interrupted.
+      }
     }
+    process.stderr.write(
+      vanished
+        ? result.diagnosis
+          ? `${vanished}${serverGuidance(s, action, result, link, managedPrepareRefused)}`
+          : vanished
+        : serverGuidance(s, action, result, link, managedPrepareRefused),
+    );
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (
+      [
+        "failed",
+        "foreign",
+        "unavailable",
+        "unsupported",
+        "unconfirmed",
+        "quarantined",
+        "missing-pi-sdk",
+        "root-required",
+        "scope-conflict",
+        "workspace-changed",
+        "project-running",
+        "environment-changed",
+        "inside-service",
+        "unsupported-install",
+        "pinned",
+        "not-writable",
+        "deprecated",
+        "rolled-back",
+      ].includes(result.status) ||
+      (result.status === "absent" &&
+        (action === "restart" || action === "stop")) ||
+      (action === "status" && result.diagnosis?.status === "blocked")
+    )
+      process.exitCode = 1;
+  } finally {
+    finishJobLock();
   }
-  process.stderr.write(
-    vanished
-      ? result.diagnosis
-        ? `${vanished}${serverGuidance(s, action, result, link, managedPrepareRefused)}`
-        : vanished
-      : serverGuidance(s, action, result, link, managedPrepareRefused),
-  );
-  process.stdout.write(`${JSON.stringify(result)}\n`);
-  if (
-    [
-      "failed",
-      "foreign",
-      "unavailable",
-      "unsupported",
-      "unconfirmed",
-      "quarantined",
-      "missing-pi-sdk",
-      "root-required",
-      "scope-conflict",
-      "workspace-changed",
-      "project-running",
-      "environment-changed",
-      "inside-service",
-      "unsupported-install",
-      "pinned",
-      "not-writable",
-      "deprecated",
-      "rolled-back",
-    ].includes(result.status) ||
-    (result.status === "absent" &&
-      (action === "restart" || action === "stop")) ||
-    (action === "status" && result.diagnosis?.status === "blocked")
-  )
-    process.exitCode = 1;
 }
 /** Explicit local project launch, not browser discovery or task admission.
  * Separate checkouts keep separate owner locks/history/ports; the current
@@ -1281,7 +1327,7 @@ export async function managementMain(
     }
     if (command === "--help" && !argv.length) {
       process.stdout.write(
-        "cadence setup lsp [--install] (inspect Pi language tools; --install authorizes a third-party Pi package)\ncadence start|status|stop|token-link --reveal|token-rotate [--workspace PATH] [--state-home PATH]\nWithout --workspace these commands address the unified workbench, never cwd; no default project directory is created.\ncadence workbench start|status|stop|token-link --reveal|token-rotate [--server-config PATH] [--state-home PATH]\ncadence status [--verbose] [--workspace PATH] [--state-home PATH] [--server-config PATH] [--agent-dir PATH]\nStatus is readonly. --verbose includes Pi source checks, account state, archives and recent recoveries. Starts recover automatically; only uncertain ownership or interrupting an unresponsive instance needs confirmation in the current operation.\ncadence server install [--workspace PATH] [--no-linger]|status [--verbose]|restart|stop|uninstall|upgrade [--to VERSION]\nUpgrade (Linux, identified Pi/npm/Bun installs) fetches the release while the service runs, then stops it, installs the release and restarts; a release that does not become ready is replaced by the previous version. Server commands that change the service refuse to run inside it; use the WebUI or a terminal.\nLinux server options: --system (root, no linger) or --user; --name NAME selects an independent service; install also accepts --port PORT (required for a new named service). Root defaults to --system. No automatic sudo or profile migration.\ncadence project open [PATH] [--create] [--agent-dir PATH] [--state-home PATH]\nProject open explicitly starts/reuses that checkout owner, selecting a private free port for a new project. It never creates or starts a task.\nStart is explicit, or the background service that server install registers: a system/root unit on Linux without linger, or --user with optional linger (--no-linger or CADENCE_LINGER=0 keeps user scope to login), a LaunchAgent on macOS and a Run entry on Windows, both started at login. Server restart, stop and uninstall use the orderly Stop. cadence-service is the same command. Default detached or --foreground. Start accepts --config, --agent-dir, --host, --port, --token-file, --server-config (the .env whose CADENCE_PORT and CADENCE_TOKEN the background service uses).\nReturn/quit detaches clients; only explicit Cancel/Stop requests stop.\n",
+        "cadence setup lsp [--install] (inspect Pi language tools; --install authorizes a third-party Pi package)\ncadence start|status|stop|token-link --reveal|token-rotate [--workspace PATH] [--state-home PATH]\nWithout --workspace these commands address the unified workbench, never cwd; no default project directory is created.\ncadence workbench start|status|stop|token-link --reveal|token-rotate [--server-config PATH] [--state-home PATH]\ncadence status [--verbose] [--workspace PATH] [--state-home PATH] [--server-config PATH] [--agent-dir PATH]\nStatus is readonly. --verbose includes Pi source checks, account state, archives and recent recoveries. Starts recover automatically; only uncertain ownership or interrupting an unresponsive instance needs confirmation in the current operation.\ncadence server install [--workspace PATH] [--no-linger]|status [--verbose]|restart|stop|uninstall|upgrade [--to VERSION]\nUpgrade (Linux and Windows, identified Pi/npm/Bun installs) fetches the release while the service runs, then stops it, installs the release and restarts; a release that does not become ready is replaced by the previous version. Server commands that change the service refuse to run inside it; use the WebUI or a terminal.\nLinux server options: --system (root, no linger) or --user; --name NAME selects an independent service; install also accepts --port PORT (required for a new named service). Root defaults to --system. No automatic sudo or profile migration.\ncadence project open [PATH] [--create] [--agent-dir PATH] [--state-home PATH]\nProject open explicitly starts/reuses that checkout owner, selecting a private free port for a new project. It never creates or starts a task.\nStart is explicit, or the background service that server install registers: a system/root unit on Linux without linger, or --user with optional linger (--no-linger or CADENCE_LINGER=0 keeps user scope to login), a LaunchAgent on macOS and a Run entry on Windows, both started at login. Server restart, stop and uninstall use the orderly Stop. cadence-service is the same command. Default detached or --foreground. Start accepts --config, --agent-dir, --host, --port, --token-file, --server-config (the .env whose CADENCE_PORT and CADENCE_TOKEN the background service uses).\nReturn/quit detaches clients; only explicit Cancel/Stop requests stop.\n",
       );
       return;
     }
