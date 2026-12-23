@@ -8,6 +8,41 @@ import {
 const marker = "[redacted]";
 const sensitive =
   /^(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|credentials|headers|env)$/i;
+
+/** Loopback providers (Ollama, LM Studio, vLLM, Magpie) conventionally set
+ * `models.json` `apiKey` to the provider's own name as a non-secret placeholder
+ * so the OpenAI SDK accepts it. Excluding that exact loopback placeholder from
+ * secret literals keeps those local providers selectable and avoids redacting
+ * the provider's own name in tool output, while remote providers, `auth.json`
+ * entries, and any non-placeholder key stay redacted verbatim. */
+export function isLoopbackPlaceholderApiKey(
+  provider: unknown,
+  apiKey: unknown,
+  baseUrl: unknown,
+): boolean {
+  if (
+    typeof provider !== "string" ||
+    !provider ||
+    typeof apiKey !== "string" ||
+    apiKey !== provider ||
+    typeof baseUrl !== "string"
+  )
+    return false;
+  try {
+    const url = new URL(baseUrl);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username &&
+      !url.password &&
+      (url.hostname === "127.0.0.1" ||
+        url.hostname === "localhost" ||
+        url.hostname === "[::1]" ||
+        url.hostname === "::1")
+    );
+  } catch {
+    return false;
+  }
+}
 /** Own data only. Deliberately never reads a getter, toJSON, exception or prototype method. */
 export function own(value: unknown, name: string): unknown {
   if (!value || typeof value !== "object") throw new ContractError();

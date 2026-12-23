@@ -217,3 +217,59 @@ it("reports missing credentials honestly without making a provider request", asy
     true,
   );
 });
+it("keeps loopback provider-name apiKey placeholders selectable while still withholding remote or auth.json credentials", async () => {
+  const f = fixture();
+  writeFileSync(f.auth, "{}");
+  writeFileSync(
+    f.models,
+    JSON.stringify({
+      providers: {
+        ollama: {
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "ollama",
+          models: [{ id: "local" }],
+        },
+        "remote-secret": {
+          api: "openai-completions",
+          baseUrl: "https://api.example.invalid/v1",
+          apiKey: "remote-secret",
+          models: [{ id: "hosted" }],
+        },
+      },
+    }),
+  );
+  const byProvider: Record<string, (typeof sdk.model)[]> = {
+    ollama: [{ ...sdk.model, provider: "ollama", id: "local" }],
+    "remote-secret": [
+      { ...sdk.model, provider: "remote-secret", id: "hosted" },
+    ],
+  };
+  sdk.create.mockImplementation(async () => ({
+    getError: () => undefined,
+    getRegisteredNativeProvider: () => undefined,
+    getRegisteredProviderConfig: () => undefined,
+    getModels: (p: string) => byProvider[p] ?? [],
+    getModel: (p: string, id: string) =>
+      (byProvider[p] ?? []).find((m) => m.id === id),
+    getProvider: () => ({ auth: { apiKey: {} } }),
+  }));
+  const catalog = await readModelPreview(f.input);
+  expect(catalog.withheld).toBe(1);
+  expect(catalog.entries).toHaveLength(1);
+  expect(catalog.entries[0]).toMatchObject({
+    provider: "ollama",
+    model: "local",
+    eligibility: "candidate",
+  });
+  expect(JSON.stringify(catalog)).not.toContain("remote-secret");
+
+  // If the same value is explicitly stored in auth.json, it remains a secret.
+  writeFileSync(
+    f.auth,
+    JSON.stringify({ ollama: { type: "api_key", key: "ollama" } }),
+  );
+  const authBound = await readModelPreview(f.input);
+  expect(authBound.withheld).toBe(2);
+  expect(authBound.entries).toEqual([]);
+});

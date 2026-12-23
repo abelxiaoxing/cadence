@@ -21,6 +21,7 @@ import {
   type WorkerPublicRequest,
 } from "../service-contract.ts";
 import { decodeWorkerRuntime, type WorkerRuntime } from "../worker-model.ts";
+import { isLoopbackPlaceholderApiKey } from "../worker-redaction.ts";
 import type { AuthNetwork } from "./auth-network.ts";
 import {
   exactEnvironment,
@@ -309,7 +310,14 @@ export class OwnerModelContext {
       ...strings(credential?.type === "oauth" ? credential.access : null),
       ...strings(credential?.type === "oauth" ? credential.refresh : null),
       ...strings(credential?.env),
-      ...strings(config?.apiKey),
+      ...(credential ||
+      !isLoopbackPlaceholderApiKey(
+        selection.provider,
+        config?.apiKey,
+        config?.baseUrl ?? selected.model.baseUrl,
+      )
+        ? strings(config?.apiKey)
+        : []),
       ...strings(config?.headers),
       ...strings(
         Array.isArray(config?.models)

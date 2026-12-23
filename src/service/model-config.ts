@@ -8,6 +8,7 @@ import {
   LIMITS,
   parseWireJson,
 } from "../service-contract.ts";
+import { isLoopbackPlaceholderApiKey } from "../worker-redaction.ts";
 import { type FileSnapshot, PrivateFiles } from "./private-files.ts";
 
 const CONFIG_BYTES = 1024 * 1024;
@@ -993,7 +994,11 @@ export function snapshotLiterals(
     if (credential.type === "api_key") templates(credential.key, provider);
   }
   for (const [provider, config] of Object.entries(snapshot.providers)) {
-    templates(config.apiKey, provider);
+    if (
+      snapshot.credentials[provider] ||
+      !isLoopbackPlaceholderApiKey(provider, config.apiKey, config.baseUrl)
+    )
+      templates(config.apiKey, provider);
     templates(config.headers, provider);
     for (const model of Array.isArray(config.models) ? config.models : [])
       templates(data(model).headers, provider);

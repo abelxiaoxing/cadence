@@ -94,7 +94,9 @@ write("models.json", {
         : {}),
       models,
     },
-    // The common Ollama placeholder: an apiKey equal to its provider ID.
+    // A loopback provider with apiKey equal to its own name (e.g. Ollama) is
+    // a standard non-secret placeholder and stays selectable; a remote provider
+    // with apiKey equal to its own name is still withheld as a credential literal.
     ...(scenario === "secret-id"
       ? {
           ollama: {
@@ -102,6 +104,12 @@ write("models.json", {
             api: "openai-completions",
             apiKey: "ollama",
             models: [{ id: "local", reasoning: false }],
+          },
+          "remote-secret": {
+            baseUrl: "https://api.example.invalid/v1",
+            api: "openai-completions",
+            apiKey: "remote-secret",
+            models: [{ id: "hosted", reasoning: false }],
           },
         }
       : {}),
@@ -226,15 +234,24 @@ try {
     assert.equal(catalog.status, "complete");
     assert.deepEqual(
       catalog.entries.map((e) => [e.provider, e.model, e.eligibility]),
-      [["fixture", "fixed", "candidate"]],
+      scenario === "secret-id"
+        ? [
+            ["fixture", "fixed", "candidate"],
+            ["ollama", "local", "candidate"],
+          ]
+        : [["fixture", "fixed", "candidate"]],
     );
     assert.equal(catalog.withheld, scenario === "secret-id" ? 2 : 1);
-    for (const hidden of [withheldId, key, "ollama"])
+    for (const hidden of [
+      withheldId,
+      key,
+      ...(scenario === "secret-id" ? ["remote-secret"] : []),
+    ])
       assert.ok(!JSON.stringify(catalog).includes(hidden));
     for (const refused of [
       { ...choice, model: withheldId },
       ...(scenario === "secret-id"
-        ? [{ ...choice, provider: "ollama", model: "local" }]
+        ? [{ ...choice, provider: "remote-secret", model: "hosted" }]
         : []),
     ])
       failed(

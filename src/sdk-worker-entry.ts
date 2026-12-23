@@ -65,7 +65,11 @@ import {
   parseWireJson,
 } from "./worker-public.ts";
 import { EngineerRecovery } from "./worker-recovery.ts";
-import { own, sanitizeText } from "./worker-redaction.ts";
+import {
+  isLoopbackPlaceholderApiKey,
+  own,
+  sanitizeText,
+} from "./worker-redaction.ts";
 import { openWorkerSession } from "./worker-session.ts";
 import { createWorkerToolkit, type WorkerToolkit } from "./worker-toolkit.ts";
 import { ToolIngress } from "./worker-tools.ts";
@@ -482,8 +486,16 @@ try {
     refuse("network", "unsupported-network");
   }
   stage = "setup";
+  const secretApiKey = (source: { apiKey?: string; baseUrl?: string }) =>
+    isLoopbackPlaceholderApiKey(
+      model.provider,
+      source.apiKey,
+      source.baseUrl ?? model.baseUrl,
+    )
+      ? ""
+      : (source.apiKey ?? "");
   const secrets: string[] = [
-    auth.apiKey ?? "",
+    secretApiKey(auth),
     ...Object.values(auth.headers ?? {}).filter(
       (v): v is string => typeof v === "string",
     ),
@@ -502,7 +514,7 @@ try {
       process as Parameters<typeof ownerAuth>[0],
       (next) => {
         for (const value of [
-          next.apiKey,
+          secretApiKey(next),
           ...Object.values(next.headers ?? {}),
           ...Object.values(next.env ?? {}),
         ]) {

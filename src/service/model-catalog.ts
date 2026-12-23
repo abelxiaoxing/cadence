@@ -186,8 +186,8 @@ export function projectModelCatalog(
     for (const model of models) {
       if (model.provider !== provider)
         throw new ContractError("unsupported-context");
-      // An ID that would reveal a credential literal (an Ollama apiKey
-      // "ollama" equal to its provider ID) withholds only that entry.
+      // An ID that would reveal a credential literal (e.g. a remote provider
+      // whose apiKey equals its provider ID) withholds only that entry.
       if (!providerSafe || !isPublicId(model.id)) {
         withheld++;
         continue;
