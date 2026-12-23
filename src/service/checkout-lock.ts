@@ -9,7 +9,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { object, validId } from "../data-shapes.ts";
 import {
@@ -23,7 +22,7 @@ import {
   retryWindowsFileOperation,
   safeDirectory,
 } from "../workspace.ts";
-import { selfMark } from "./liveness.ts";
+import { sameMachine, selfMark } from "./liveness.ts";
 export interface CheckoutLock {
   schema: "cadence-assistant-lock/1";
   token: string;
@@ -32,6 +31,7 @@ export interface CheckoutLock {
   runId: string;
   root: string;
   /** Liveness marks (absent in locks written by older releases). */
+  machine?: string | null;
   boot?: string | null;
   started?: string | null;
 }
@@ -110,8 +110,9 @@ export class CheckoutStore {
       token: randomUUID(),
       runId: randomUUID(),
       pid: process.pid,
-      host: hostname(),
+      host: mark.host,
       root: this.root,
+      machine: mark.machine,
       boot: mark.boot,
       started: mark.started,
     };
@@ -138,7 +139,7 @@ export class CheckoutStore {
       throw new Error("Coordination lock changed");
   }
   release(lock: CheckoutLock): void {
-    if (lock.pid !== process.pid || lock.host !== hostname())
+    if (lock.pid !== process.pid || !sameMachine(lock))
       throw new Error("Only the owning process may release a lock");
     this.assertOwner(lock);
     retryWindowsFileOperation(

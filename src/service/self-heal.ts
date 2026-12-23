@@ -1,18 +1,22 @@
-/** Startup self-healing. A Cadence process that ended without its orderly Stop
- * (power loss, shutdown, crash, kill) leaves its locks and registration behind.
- * Whatever this module can prove dead is reclaimed automatically, leftover
- * worker processes of a dead owner are stopped, and damaged private files are
- * archived before a clean start. Only a live holder, a holder on another host
- * or a running but unresponsive owner is left for the user to decide. */
+/** Startup self-healing and unified identity/evidence analysis.
+ * A Cadence process that ended without its orderly Stop (power loss, shutdown,
+ * crash, kill) leaves its locks and registration behind. Whatever this module
+ * can prove dead (without identity conflicts) is reclaimed automatically,
+ * leftover worker processes of a dead owner are stopped by exact identity, and
+ * damaged private files are archived before a clean start.
+ *
+ * Readonly inspection (`inspect*`) and actual mutation (`heal*`) are separated
+ * at the type level so a readonly `reclaimable` prediction can never be treated
+ * as completed settlement. Interactive recovery uses target-scoped, snapshot-
+ * bound `ScopedGrant` values rather than broad boolean flags. */
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, opendirSync, type Stats } from "node:fs";
+import { lstatSync, opendirSync } from "node:fs";
 import { hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { canonicalAmbientRoot } from "../workspace.ts";
 import {
   ContractError,
   closed,
-  decodeHash,
   decodeId,
   integer,
   text,
@@ -21,18 +25,24 @@ import {
   decodeOwnerConfig,
   decodeRegistration,
   decodeRegistryLock,
+  decodeReservation,
   markedKeys,
   type Registration,
+  type Reservation,
   rootsOverlap,
   type ServiceCoordination,
   waitForRegistry,
 } from "./coordination.ts";
 import type { GatewayStore } from "./gateway-store.ts";
 import {
+  bootId,
   decodeMarkFields,
   type Holder,
   holderState,
+  machineId,
+  machineRelation,
   type ProcessMark,
+  sameRecordedIdentity,
   selfMark,
   stampTime,
   stopProcessGroup,
@@ -40,6 +50,7 @@ import {
 import {
   encoded,
   type FileSnapshot,
+  hash,
   json,
   REGISTRY_ENTRIES,
 } from "./private-files.ts";
@@ -50,6 +61,7 @@ import {
   strayTemporaries,
 } from "./recovery-log.ts";
 import {
+  type AuthorizedDeliveryResource,
   deliveryResourceRoots,
   type ProjectDeliveryEpoch,
   projectDeliveryResourceEpochs,
@@ -57,35 +69,166 @@ import {
 } from "./repository-coordination.ts";
 
 export type HealBlock =
+  /** The user's decision applies to the observed holder, not its replacement. */
+  | "holder-changed"
   /** The recorded holder runs on another host (shared or copied state). */
   | "foreign-host"
   /** The owner process is running but does not answer. */
   | "owner-unresponsive"
-  /** A PID exists that can neither be identified nor shown absent. */
+  /** A PID or state record exists that can neither be identified nor shown absent. */
   | "holder-unknown"
-  /** Leftover worker processes did not stop. */
-  | "workers-running";
-export type HealOutcome =
-  | { status: "clean" }
-  | { status: "live" }
-  | { status: "healed"; event: RecoveryEvent }
-  | { status: "blocked"; reason: HealBlock; pid: number | null }
-  /** Readonly inspection: what a heal would do. */
-  | { status: "reclaimable"; cause: RecoveryEvent["cause"]; workers: number };
-export interface HealOptions {
-  /** Readonly inspection: classify only. */
-  inspect?: boolean;
+  /** Leftover worker processes did not stop or their ledger is unverifiable. */
+  | "workers-running"
+  /** Multiple valid active records contradict each other (split-brain/mixed state). */
+  | "state-conflict";
+
+export type HolderKey =
+  | "registry-lock"
+  | "workbench-control-lock"
+  | `workbench:${string}`
+  | `project-owner:${string}`
+  | `delivery-epoch:${string}`;
+
+export interface BlockedHolder {
+  key: HolderKey;
+  scope: "registry" | "workbench" | "project";
+  root: string | null;
+  reason: HealBlock;
+  /** Confirmable action for this exact holder, or null when never confirmable. */
+  action: "stop-unresponsive" | "take-over" | null;
+  epoch: string | null;
+  pid: number | null;
+  host?: string;
+  machine?: string | null;
+  /** Number of resources (e.g., shared delivery locks) tied to this holder. */
+  resourceCount?: number;
+  /** Number of exact-identity local same-boot worker processes that will be
+   * stopped if this confirmation is accepted (prompt must disclose signaling). */
+  localWorkersToStop?: number;
+  /** Number of foreign-host worker records archived without signaling. */
+  foreignWorkerRecords?: number;
+  /** Digest of the exact files observed for this holder. */
+  snapshotDigest: string;
+  /** Exact per-resource snapshots for delivery locks requiring explicit grant. */
+  deliveryResources?: ReadonlyMap<string, AuthorizedDeliveryResource>;
+  /** Human-oriented explanation for non-confirmable failures (e.g. conflicts). */
+  detail?: string;
+}
+
+/** Memory-only, single-operation authorization bound to one exact observed
+ * holder and its disk snapshots. Never persisted, never shared across targets. */
+export interface ScopedGrant {
+  readonly action: "stop-unresponsive" | "take-over";
+  readonly key: HolderKey;
+  readonly scope: "registry" | "workbench" | "project";
+  readonly root: string | null;
+  readonly epoch: string | null;
+  readonly pid: number | null;
+  readonly snapshotDigest: string;
+  readonly deliveryResources?: ReadonlyMap<string, AuthorizedDeliveryResource>;
+}
+
+/** Synchronous pre-mutation authority check supplied by outer coordinators
+ * (e.g. workbench stop settlement verifying gateway epoch & associations). */
+export interface AuthorityGuard {
+  assertCurrent(): boolean;
+}
+
+/** Readonly classification returned ONLY by `inspect*`. May contain
+ * `reclaimable` to preview what automatic recovery would do, and NEVER proves
+ * that any recovery or worker shutdown actually occurred. */
+export type InspectOutcome =
+  | { kind: "inspect"; status: "clean" }
+  | { kind: "inspect"; status: "live"; epoch: string | null }
+  | {
+      kind: "inspect";
+      status: "reclaimable";
+      cause: RecoveryEvent["cause"];
+      workers: number;
+      epoch: string | null;
+    }
+  | {
+      kind: "inspect";
+      status: "blocked";
+      reason: HealBlock;
+      pid: number | null;
+      host?: string;
+      primary: BlockedHolder;
+      holders: readonly BlockedHolder[];
+      snapshotDigest: string;
+    };
+
+/** Result of an actual recovery pass (`heal*`). Intentionally omits
+ * `reclaimable`: a caller cannot confuse a readonly prediction with real heal. */
+export type HealExecutionOutcome =
+  | { kind: "heal"; status: "clean" }
+  | { kind: "heal"; status: "live"; epoch: string | null }
+  | { kind: "heal"; status: "healed"; event: RecoveryEvent }
+  | {
+      kind: "heal";
+      status: "blocked";
+      reason: HealBlock;
+      pid: number | null;
+      host?: string;
+      detail?: string;
+    };
+
+export type HealOutcome = InspectOutcome | HealExecutionOutcome;
+
+export function grantFromBlocked(holder: BlockedHolder): ScopedGrant | null {
+  if (!holder.action) return null;
+  return {
+    action: holder.action,
+    key: holder.key,
+    scope: holder.scope,
+    root: holder.root,
+    epoch: holder.epoch,
+    pid: holder.pid,
+    snapshotDigest: holder.snapshotDigest,
+    ...(holder.deliveryResources
+      ? { deliveryResources: holder.deliveryResources }
+      : {}),
+  };
+}
+
+export function grantMap(
+  grants: Iterable<ScopedGrant>,
+): ReadonlyMap<HolderKey, ScopedGrant> {
+  const map = new Map<HolderKey, ScopedGrant>();
+  for (const grant of grants) map.set(grant.key, grant);
+  return map;
+}
+
+export interface InspectOptions {
+  /** Scope project inspection strictly to one exact associated epoch. */
+  expectedEpoch?: string;
   /** Answers true when the recorded owner replies on its authenticated route. */
   responsive?: () => Promise<boolean>;
-  /** Stop a running owner that does not answer, when it is provably Cadence's. */
-  stopUnresponsive?: boolean;
-  /** The user confirmed that a holder Cadence cannot observe (another host,
-   * or an unidentifiable PID) is gone: reclaim without touching processes. */
-  takeOver?: boolean;
-  /** Internal: an earlier pass of this recovery already stopped the owner,
-   * so the final event keeps the action. */
-  stoppedOwner?: boolean;
+  /** Short wait for a live short lock (registry/control) to clear (default 250ms). */
+  liveWaitMs?: number;
 }
+
+export interface HealOptions {
+  /** Scope recovery strictly to one exact associated epoch. */
+  expectedEpoch?: string;
+  /** Answers true when the recorded owner replies on its authenticated route. */
+  responsive?: () => Promise<boolean>;
+  /** Explicit per-holder authorizations obtained after inspecting this exact snapshot. */
+  grants?: ReadonlyMap<HolderKey, ScopedGrant>;
+  /** Full snapshot digest captured at inspection when grants were collected. */
+  expectedSnapshotDigest?: string;
+  /** Outer authority guard re-checked synchronously before every irreversible mutation. */
+  authority?: AuthorityGuard;
+  /** Short wait for a live short lock to clear (default 250ms). */
+  liveWaitMs?: number;
+}
+
+const healChangedHolder: HealExecutionOutcome = {
+  kind: "heal",
+  status: "blocked",
+  reason: "holder-changed",
+  pid: null,
+};
 
 interface Read<T> {
   path: string;
@@ -93,6 +236,36 @@ interface Read<T> {
   /** Null when the bytes cannot be decoded. */
   value: T | null;
 }
+
+/** Snapshot identity includes every byte (including tokens), inode and
+ * timestamps. For an unsafe entry compare lstat metadata without following it. */
+export function fileIdentity(
+  path: string,
+  file: Read<unknown> | FileSnapshot | "unreadable" | undefined,
+): string | null {
+  if (!file) return null;
+  if (file === "unreadable") {
+    try {
+      const st = lstatSync(path, { bigint: true });
+      return `unreadable:${st.dev}:${st.ino}:${st.size}:${st.mode}:${st.ctimeNs}:${st.mtimeNs}`;
+    } catch {
+      return "unreadable:missing";
+    }
+  }
+  const snap = "snapshot" in file ? file.snapshot : file;
+  return `${snap.identity}:${snap.stamp}`;
+}
+
+/** A confirmation must not outlive a change to the selected launch files,
+ * even when the owner registration itself was left in place. */
+function selectionIdentity(files: ServiceCoordination["files"], path: string) {
+  try {
+    return fileIdentity(path, files.read(path));
+  } catch {
+    return fileIdentity(path, "unreadable");
+  }
+}
+
 function attempt<T>(read: () => T): T | null {
   try {
     return read();
@@ -100,6 +273,7 @@ function attempt<T>(read: () => T): T | null {
     return null;
   }
 }
+
 function readFile<T>(
   files: ServiceCoordination["files"],
   path: string,
@@ -120,10 +294,19 @@ function readFile<T>(
     value: attempt(() => decode(json(bytes, maximum))),
   };
 }
-interface LockValue extends ProcessMark {
-  epoch: string | null;
+
+interface OwnerLockValue extends ProcessMark {
+  epoch: string;
+  token: string;
 }
-function decodeOwnerLock(value: unknown): LockValue {
+
+interface CheckoutLockValue extends ProcessMark {
+  epoch: null;
+  token?: string;
+  root?: string;
+}
+
+function decodeOwnerLock(value: unknown): OwnerLockValue {
   const o = closed(
     value,
     markedKeys(value, ["schema", "epoch", "token", "pid", "host"]),
@@ -132,24 +315,35 @@ function decodeOwnerLock(value: unknown): LockValue {
     throw new ContractError("corrupt-selected");
   return {
     epoch: decodeId(o.epoch),
+    token: decodeId(o.token),
     pid: integer(o.pid, 1, 2147483647),
     host: text(o.host, 255, true),
     ...decodeMarkFields(o),
   };
 }
-function decodeCheckoutLock(value: unknown): LockValue {
+
+function decodeCheckoutLock(value: unknown): CheckoutLockValue {
   if (!value || typeof value !== "object")
     throw new ContractError("corrupt-selected");
   const o = value as Record<string, unknown>;
   if (o.schema !== "cadence-assistant-lock/1")
     throw new ContractError("corrupt-selected");
+  const token =
+    typeof o.token === "string"
+      ? (attempt(() => decodeId(o.token)) ?? undefined)
+      : undefined;
+  const root =
+    typeof o.root === "string" && isAbsolute(o.root) ? o.root : undefined;
   return {
     epoch: null,
+    ...(token ? { token } : {}),
+    ...(root ? { root } : {}),
     pid: integer(o.pid, 1, 2147483647),
     host: text(o.host, 255, true),
     ...decodeMarkFields(o),
   };
 }
+
 function decodeRegistrationLenient(value: unknown): Registration {
   const o = value as Registration;
   if (
@@ -159,9 +353,11 @@ function decodeRegistrationLenient(value: unknown): Registration {
     throw new ContractError("corrupt-selected");
   integer(o.pid, 1, 2147483647);
   text(o.host, 255, true);
+  if (o.machine !== undefined && o.machine !== null) text(o.machine, 128, true);
   decodeId(o.epoch);
   return o;
 }
+
 /** Combine every recorded holder: all must be dead to reclaim. */
 function combine(holders: Holder[]): Holder & { worst: Holder["state"] } {
   const order: Holder["state"][] = ["foreign", "unknown", "live", "dead"];
@@ -173,17 +369,156 @@ function combine(holders: Holder[]): Holder & { worst: Holder["state"] } {
     reboot: holders.length > 0 && holders.every((h) => h.reboot),
   };
 }
-async function stopWorkers(
+
+const CORRUPT_LEDGER_DETAIL =
+  "worker tracking record is unreadable; wait for any running workers to finish or restart the machine";
+
+function blockedInspect(
+  holders: readonly BlockedHolder[],
+  snapshotDigest: string,
+): InspectOutcome {
+  const primary = holders.find((h) => h.action === null) ?? holders[0];
+  return {
+    kind: "inspect",
+    status: "blocked",
+    reason: primary.reason,
+    pid: primary.pid,
+    ...(primary.host ? { host: primary.host } : {}),
+    primary,
+    holders,
+    snapshotDigest,
+  };
+}
+
+function blockedOrChanged(
+  hasGrants: boolean,
+  reason: HealBlock,
+  pid: number | null,
+  host?: string,
+  detail?: string,
+): HealExecutionOutcome {
+  if (hasGrants) return healChangedHolder;
+  return {
+    kind: "heal",
+    status: "blocked",
+    reason,
+    pid,
+    ...(host ? { host } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+interface WorkerEvaluation {
+  stopped: number;
+  running: number;
+  corruptLedger: boolean;
+  archiveLedger: boolean;
+  restartRequested: boolean;
+  authorityFailed: boolean;
+  /** True when an unreadable or valid ledger file existed on disk for this epoch. */
+  hasLedgerFile: boolean;
+  /** Number of recorded workers on a foreign machine (never signaled locally). */
+  foreignWorkerRecords: number;
+}
+
+/** Inspect or actually stop workers listed in `process-ledger-v1/<epoch>.json`.
+ * Never treats a corrupt/wrong-epoch ledger as "zero workers", never trusts
+ * `boot` across foreign machines, never signals foreign or unverified PIDs,
+ * and NEVER lets a `take-over` grant skip local same-boot workers or archive
+ * a corrupt ledger on the same boot. */
+async function evaluateWorkers(
   ledger: ProcessLedger,
   epoch: string | null,
-  reboot: boolean,
-  inspect: boolean,
-): Promise<{ stopped: number; running: number }> {
-  if (!epoch || reboot) return { stopped: 0, running: 0 };
+  context: {
+    reboot: boolean;
+    host?: string;
+    machine?: string | null;
+    /** Only true for an explicit owner-level foreign/unknown takeover (NEVER
+     * for a dead local owner with a delivery-lock grant). Applies ONLY when
+     * the ledger itself is proven to belong to another machine. */
+    allowForeignTakeOver: boolean;
+    authority?: AuthorityGuard;
+  },
+  execute: boolean,
+): Promise<WorkerEvaluation> {
+  const empty: WorkerEvaluation = {
+    stopped: 0,
+    running: 0,
+    corruptLedger: false,
+    archiveLedger: false,
+    restartRequested: false,
+    authorityFailed: false,
+    hasLedgerFile: false,
+    foreignWorkerRecords: 0,
+  };
+  if (!epoch) return empty;
+  const inspected = ledger.inspect(epoch);
+  if (inspected.kind === "absent") return empty;
+  if (inspected.kind === "corrupt") {
+    // ONLY a proven reboot on this machine may archive a corrupt ledger;
+    // take-over NEVER bypasses an unreadable ledger (could hide live local workers).
+    if (context.reboot)
+      return { ...empty, archiveLedger: true, hasLedgerFile: true };
+    return { ...empty, running: 1, corruptLedger: true, hasLedgerFile: true };
+  }
+  const effectiveHost = inspected.host ?? context.host ?? hostname();
+  const effectiveMachine =
+    inspected.machine !== undefined
+      ? inspected.machine
+      : context.machine !== undefined
+        ? context.machine
+        : inspected.host === undefined && context.host === undefined
+          ? machineId()
+          : undefined;
+  const relation = machineRelation({
+    host: effectiveHost,
+    ...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
+  });
+  if (relation !== "same") {
+    if (inspected.workers.length === 0)
+      return {
+        ...empty,
+        restartRequested: inspected.restart,
+        hasLedgerFile: true,
+      };
+    if (context.allowForeignTakeOver)
+      return {
+        ...empty,
+        archiveLedger: true,
+        restartRequested: inspected.restart,
+        hasLedgerFile: true,
+        foreignWorkerRecords: inspected.workers.length,
+      };
+    return {
+      ...empty,
+      running: inspected.workers.length,
+      restartRequested: inspected.restart,
+      hasLedgerFile: true,
+      foreignWorkerRecords: inspected.workers.length,
+    };
+  }
+  const currentBoot = bootId();
+  const sameMachineReboot =
+    context.reboot ||
+    (!!inspected.boot && !!currentBoot && inspected.boot !== currentBoot);
+  if (sameMachineReboot)
+    return {
+      ...empty,
+      restartRequested: inspected.restart,
+      hasLedgerFile: true,
+    };
+  // Same machine & same boot: NEVER skip workers under any take-over grant!
   let stopped = 0,
     running = 0;
-  for (const worker of ledger.read(epoch)) {
-    const holder = holderState({ ...worker, host: hostname() });
+  for (const worker of inspected.workers) {
+    const mark: ProcessMark = {
+      pid: worker.pid,
+      host: effectiveHost,
+      ...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
+      boot: inspected.boot,
+      started: worker.started,
+    };
+    const holder = holderState(mark);
     if (holder.state === "dead") continue;
     // Unknown identity is not evidence of absence. Only a live PID whose start
     // identity matches the ledger is ours to stop; everything else stays fenced.
@@ -191,17 +526,119 @@ async function stopWorkers(
       running++;
       continue;
     }
-    if (inspect) {
+    if (!execute) {
       stopped++;
       continue;
     }
-    if (await stopProcessGroup(worker.pid)) stopped++;
+    if (context.authority && !context.authority.assertCurrent())
+      return {
+        ...empty,
+        stopped,
+        running,
+        restartRequested: inspected.restart,
+        authorityFailed: true,
+        hasLedgerFile: true,
+      };
+    if (await stopProcessGroup(worker.pid, 5000, mark)) stopped++;
     else running++;
   }
-  return { stopped, running };
+  return {
+    ...empty,
+    stopped,
+    running,
+    restartRequested: inspected.restart,
+    hasLedgerFile: true,
+  };
 }
-async function stopOwnerProcess(pid: number): Promise<boolean> {
-  if (pid === process.pid) return false;
+
+/** Readonly worker preflight for any foreign/unknown/unowned-live holder
+ * considered for `take-over`: blocks as non-confirmable `workers-running` if a
+ * corrupt ledger or unverifiable local worker is present, otherwise returns the
+ * confirmable `BlockedHolder` disclosing local workers to stop & foreign records. */
+async function classifyTakeOverHolder(
+  ledger: ProcessLedger,
+  opts: {
+    key: HolderKey;
+    scope: "workbench" | "project";
+    root: string | null;
+    reason: "foreign-host" | "holder-unknown";
+    epoch: string | null;
+    pid: number | null;
+    /** Host for worker ledger lookup (fallback when ledger omits `host`). */
+    lookupHost?: string;
+    /** Host exposed on the BlockedHolder (only set for `foreign-host`). */
+    displayHost?: string;
+    machine?: string | null;
+    resourceCount?: number;
+    snapshotDigest: string;
+    deliveryResources?: ReadonlyMap<string, AuthorizedDeliveryResource>;
+  },
+): Promise<BlockedHolder> {
+  const w = await evaluateWorkers(
+    ledger,
+    opts.epoch,
+    {
+      reboot: false,
+      host: opts.lookupHost,
+      machine: opts.machine,
+      allowForeignTakeOver: false,
+    },
+    false,
+  );
+  if (w.corruptLedger || (w.running > 0 && w.foreignWorkerRecords === 0)) {
+    return {
+      key: opts.key,
+      scope: opts.scope,
+      root: opts.root,
+      reason: "workers-running",
+      action: null,
+      epoch: opts.epoch,
+      pid: opts.pid,
+      ...(opts.displayHost ? { host: opts.displayHost } : {}),
+      ...(opts.resourceCount !== undefined
+        ? { resourceCount: opts.resourceCount }
+        : {}),
+      snapshotDigest: opts.snapshotDigest,
+      ...(w.corruptLedger ? { detail: CORRUPT_LEDGER_DETAIL } : {}),
+    };
+  }
+  return {
+    key: opts.key,
+    scope: opts.scope,
+    root: opts.root,
+    reason: opts.reason,
+    action: "take-over",
+    epoch: opts.epoch,
+    pid: opts.pid,
+    ...(opts.displayHost ? { host: opts.displayHost } : {}),
+    ...(opts.machine !== undefined ? { machine: opts.machine } : {}),
+    ...(opts.resourceCount !== undefined
+      ? { resourceCount: opts.resourceCount }
+      : {}),
+    ...(w.stopped > 0 ? { localWorkersToStop: w.stopped } : {}),
+    ...(w.foreignWorkerRecords > 0
+      ? { foreignWorkerRecords: w.foreignWorkerRecords }
+      : {}),
+    snapshotDigest: opts.snapshotDigest,
+    ...(opts.deliveryResources
+      ? { deliveryResources: opts.deliveryResources }
+      : {}),
+  };
+}
+
+async function stopOwnerProcess(
+  mark: ProcessMark,
+  authority?: AuthorityGuard,
+): Promise<{ stopped: boolean; authorityFailed?: boolean }> {
+  const { pid } = mark;
+  if (
+    pid === process.pid ||
+    !mark.started ||
+    holderState(mark).state !== "live"
+  )
+    return { stopped: false };
+  if (authority && !authority.assertCurrent())
+    return { stopped: false, authorityFailed: true };
   const gone = () => {
     try {
       process.kill(pid, 0);
@@ -215,12 +652,17 @@ async function stopOwnerProcess(pid: number): Promise<boolean> {
   try {
     process.kill(pid, "SIGTERM");
   } catch {
-    return gone();
+    return { stopped: gone() };
   }
   for (let n = 0; n < 50; n++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    if (gone()) return true;
+    if (gone()) return { stopped: true };
   }
+  // The original PID may have been reused while we waited for TERM.
+  const current = holderState(mark);
+  if (current.state !== "live") return { stopped: current.state === "dead" };
+  if (authority && !authority.assertCurrent())
+    return { stopped: false, authorityFailed: true };
   try {
     process.kill(pid, "SIGKILL");
   } catch {
@@ -228,135 +670,283 @@ async function stopOwnerProcess(pid: number): Promise<boolean> {
   }
   for (let n = 0; n < 20; n++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    if (gone()) return true;
+    if (gone()) return { stopped: true };
   }
-  return false;
+  return { stopped: false };
+}
+
+function matchesGrant(
+  grant: ScopedGrant | undefined,
+  expected: {
+    action: "stop-unresponsive" | "take-over";
+    key: HolderKey;
+    scope: "registry" | "workbench" | "project";
+    root: string | null;
+    epoch: string | null;
+    pid: number | null;
+    snapshotDigest: string;
+  },
+): grant is ScopedGrant {
+  return (
+    !!grant &&
+    grant.action === expected.action &&
+    grant.key === expected.key &&
+    grant.scope === expected.scope &&
+    grant.root === expected.root &&
+    grant.epoch === expected.epoch &&
+    grant.pid === expected.pid &&
+    grant.snapshotDigest === expected.snapshotDigest
+  );
+}
+
+type ShortLockInspection =
+  | { status: "absent" }
+  | { status: "released-while-waiting" }
+  | { status: "live"; changedWhileWaiting: boolean }
+  | {
+      status: "reclaimable";
+      unreadable: boolean;
+      snapshot?: FileSnapshot;
+      cause: RecoveryEvent["cause"];
+    }
+  | {
+      status: "blocked";
+      unreadable: boolean;
+      snapshot?: FileSnapshot;
+      reason: "foreign-host" | "holder-unknown";
+      pid: number | null;
+      host?: string;
+      machine?: string | null;
+      cause: RecoveryEvent["cause"];
+    };
+
+/** Shared short-lock protocol for both `registry.lock` and workbench
+ * `control.lock`: checks readability/age, `holderState`, waits briefly on a
+ * live holder to see if it finishes, and classifies dead vs live vs blocked. */
+async function inspectShortLock<T extends ProcessMark>(
+  files: ServiceCoordination["files"],
+  lockPath: string,
+  initial: Read<T> | "unreadable" | undefined,
+  decode: (value: unknown) => T,
+  liveWaitMs = 250,
+): Promise<ShortLockInspection> {
+  if (!initial) return { status: "absent" };
+  if (initial === "unreadable") {
+    let mtimeMs: number | undefined;
+    try {
+      mtimeMs = lstatSync(lockPath).mtimeMs;
+    } catch {
+      return { status: "absent" };
+    }
+    if (Date.now() - mtimeMs > 60_000)
+      return { status: "reclaimable", unreadable: true, cause: "storage" };
+    return {
+      status: "blocked",
+      unreadable: true,
+      reason: "holder-unknown",
+      pid: null,
+      cause: "storage",
+    };
+  }
+  const mark = initial.value;
+  const writtenAt = stampTime(initial.snapshot.stamp) ?? Date.now();
+  const holder: Holder = mark
+    ? holderState(mark, writtenAt)
+    : {
+        state: Date.now() - writtenAt > 60_000 ? "dead" : "unknown",
+        reboot: false,
+      };
+  const cause: RecoveryEvent["cause"] = holder.reboot ? "reboot" : "crash";
+  if (holder.state === "foreign" || holder.state === "unknown") {
+    return {
+      status: "blocked",
+      unreadable: false,
+      snapshot: initial.snapshot,
+      reason: holder.state === "foreign" ? "foreign-host" : "holder-unknown",
+      pid: mark?.pid ?? null,
+      ...(mark?.host ? { host: mark.host } : {}),
+      ...(mark?.machine !== undefined ? { machine: mark.machine } : {}),
+      cause,
+    };
+  }
+  if (holder.state === "live") {
+    await new Promise((resolve) => setTimeout(resolve, liveWaitMs));
+    const current = readFile(files, lockPath, decode);
+    if (!current) return { status: "released-while-waiting" };
+    const same =
+      fileIdentity(lockPath, current) === fileIdentity(lockPath, initial);
+    const exactLive =
+      !!mark?.started && holderState(mark, writtenAt).state === "live";
+    if (!same) return { status: "live", changedWhileWaiting: true };
+    if (exactLive) return { status: "live", changedWhileWaiting: false };
+    return {
+      status: "blocked",
+      unreadable: false,
+      snapshot: initial.snapshot,
+      reason: "holder-unknown",
+      pid: mark?.pid ?? null,
+      ...(mark?.host ? { host: mark.host } : {}),
+      cause,
+    };
+  }
+  return {
+    status: "reclaimable",
+    unreadable: false,
+    snapshot: initial.snapshot,
+    cause,
+  };
 }
 
 /** The account registry: its short lock and its reservations. */
 export class RegistryHealer {
   readonly log: RecoveryLog;
-  readonly ledger: ProcessLedger;
   constructor(readonly c: ServiceCoordination) {
     this.log = new RecoveryLog(c.files);
-    this.ledger = new ProcessLedger(c.files);
   }
   private path(name: string): string {
     return join(this.c.registryDirectory, name);
   }
+  private async analyze(options: { liveWaitMs?: number }) {
+    const lockPath = this.path("registry.lock");
+    const decodeLock = (raw: unknown) =>
+      decodeRegistryLock({ bytes: Buffer.from(encoded(raw)) } as FileSnapshot);
+    let initial:
+      | Read<ReturnType<typeof decodeRegistryLock>>
+      | "unreadable"
+      | undefined;
+    try {
+      const snap = this.c.files.read(lockPath);
+      if (snap)
+        initial = {
+          path: lockPath,
+          snapshot: snap,
+          value: attempt(() => decodeRegistryLock(snap)),
+        };
+    } catch {
+      initial = "unreadable";
+    }
+    const digest = initial
+      ? hash(encoded(["registry", fileIdentity(lockPath, initial)]))
+      : "";
+    const lockResult = await inspectShortLock(
+      this.c.files,
+      lockPath,
+      initial,
+      decodeLock,
+      options.liveWaitMs,
+    );
+    return { lockPath, initial, digest, lockResult };
+  }
+  async inspect(options: InspectOptions = {}): Promise<InspectOutcome> {
+    const { digest, lockResult } = await this.analyze(options);
+    if (lockResult.status === "live")
+      return { kind: "inspect", status: "live", epoch: null };
+    if (lockResult.status === "blocked") {
+      const holder: BlockedHolder = {
+        key: "registry-lock",
+        scope: "registry",
+        root: null,
+        reason: lockResult.reason,
+        action: "take-over",
+        epoch: null,
+        pid: lockResult.pid,
+        ...(lockResult.reason === "foreign-host" && lockResult.host
+          ? { host: lockResult.host }
+          : {}),
+        ...(lockResult.reason === "foreign-host" &&
+        lockResult.machine !== undefined
+          ? { machine: lockResult.machine }
+          : {}),
+        snapshotDigest: digest,
+      };
+      return blockedInspect([holder], digest);
+    }
+    if (lockResult.status === "reclaimable")
+      return {
+        kind: "inspect",
+        status: "reclaimable",
+        cause: lockResult.cause,
+        workers: 0,
+        epoch: null,
+      };
+    if (strayTemporaries(this.c.registryDirectory).length || !this.valid())
+      return {
+        kind: "inspect",
+        status: "reclaimable",
+        cause: "storage",
+        workers: 0,
+        epoch: null,
+      };
+    return { kind: "inspect", status: "clean" };
+  }
   /** A registry lock whose holder is dead is released; a damaged registry is
    * archived and rebuilt from the live owners' own registrations. */
-  async heal(options: HealOptions = {}): Promise<HealOutcome> {
-    const lockPath = this.path("registry.lock");
+  async heal(options: HealOptions = {}): Promise<HealExecutionOutcome> {
+    if (options.authority && !options.authority.assertCurrent())
+      return healChangedHolder;
+    const grant = options.grants?.get("registry-lock");
+    const hasGrants = (options.grants?.size ?? 0) > 0;
+    const { lockPath, digest, lockResult } = await this.analyze(options);
     const actions = new Set<RecoveryEvent["actions"][number]>();
     let cause: RecoveryEvent["cause"] = "storage";
     let archive: ReturnType<RecoveryLog["archive"]> | undefined;
-    let lock: FileSnapshot | undefined;
-    try {
-      lock = this.c.files.read(lockPath);
-    } catch {
-      // An unsafe or unreadable lock file names no holder; one left alone for
-      // a minute (or explicitly taken over) is archived, then healing continues
-      // to stray temporaries and registry validation/rebuild.
-      lock = undefined;
-      let stat: Stats | undefined;
-      try {
-        stat = lstatSync(lockPath);
-      } catch (error) {
-        if (
-          !(
-            error instanceof Error &&
-            "code" in error &&
-            error.code === "ENOENT"
-          )
-        )
-          stat = undefined;
-      }
-      if (stat) {
-        const age = Date.now() - stat.mtimeMs;
-        if (age <= 60_000 && !options.takeOver)
-          return { status: "blocked", reason: "holder-unknown", pid: null };
-        if (options.inspect)
-          return { status: "reclaimable", cause: "storage", workers: 0 };
+
+    if (
+      lockResult.status === "absent" ||
+      lockResult.status === "released-while-waiting"
+    ) {
+      if (hasGrants) return healChangedHolder;
+    } else if (lockResult.status === "live") {
+      if (lockResult.changedWhileWaiting && hasGrants) return healChangedHolder;
+      return { kind: "heal", status: "live", epoch: null };
+    } else {
+      const granted = matchesGrant(grant, {
+        action: "take-over",
+        key: "registry-lock",
+        scope: "registry",
+        root: null,
+        epoch: null,
+        pid: lockResult.status === "blocked" ? lockResult.pid : null,
+        snapshotDigest: digest,
+      });
+      if (hasGrants && !granted) return healChangedHolder;
+      if (lockResult.status === "blocked" && !granted)
+        return blockedOrChanged(
+          false,
+          lockResult.reason,
+          lockResult.pid,
+          lockResult.reason === "foreign-host" ? lockResult.host : undefined,
+        );
+      if (options.authority && !options.authority.assertCurrent())
+        return healChangedHolder;
+      cause = lockResult.cause;
+      if (lockResult.unreadable || !lockResult.snapshot) {
         archive ??= this.log.archive();
         archive.keep(lockPath);
-        actions.add("released-locks");
+      } else {
+        this.c.files.remove(lockPath, lockResult.snapshot);
       }
+      actions.add("released-locks");
     }
-    if (lock) {
-      const lockSnapshot = lock;
-      const mark = attempt(() => decodeRegistryLock(lockSnapshot));
-      const writtenAt = stampTime(lockSnapshot.stamp) ?? Date.now();
-      let holder: Holder;
-      if (mark) holder = holderState(mark, writtenAt);
-      // A torn lock: its writer died while creating it (registry operations
-      // are short and synchronous), unless it is younger than a minute.
-      else
-        holder = {
-          state: Date.now() - writtenAt > 60_000 ? "dead" : "unknown",
-          reboot: false,
-        };
-      if (holder.state === "foreign" && !options.takeOver)
-        return {
-          status: "blocked",
-          reason: "foreign-host",
-          pid: mark?.pid ?? null,
-        };
-      let lockGone = false;
-      if (holder.state === "live") {
-        // A live holder finishes within milliseconds; give it a moment.
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        let current: FileSnapshot | undefined;
-        try {
-          current = this.c.files.read(lockPath);
-        } catch (error) {
-          if (
-            !(
-              error instanceof ContractError &&
-              error.code === "corrupt-selected"
-            )
-          )
-            throw error;
-          // The lock was deleted while it was being read.
-        }
-        if (current) return { status: "live" };
-        // The holder released the lock while we waited: heal whatever it
-        // left (stray temporaries, a damaged registry) instead of calling
-        // the registry clean. The stale snapshot no longer names the file,
-        // so its removal is skipped.
-        lockGone = true;
-      }
-      if (holder.state === "unknown" && !options.takeOver)
-        return {
-          status: "blocked",
-          reason: "holder-unknown",
-          pid: mark?.pid ?? null,
-        };
-      if (!lockGone) {
-        cause = holder.reboot ? "reboot" : "crash";
-        if (options.inspect)
-          return { status: "reclaimable", cause, workers: 0 };
-        this.c.files.remove(lockPath, lockSnapshot);
-        actions.add("released-locks");
-      }
-    }
-    if (options.inspect) {
-      if (!this.valid()) return { status: "reclaimable", cause, workers: 0 };
-      return { status: "clean" };
-    }
+
     const temporaries = strayTemporaries(this.c.registryDirectory);
     if (temporaries.length) {
+      if (options.authority && !options.authority.assertCurrent())
+        return healChangedHolder;
       archive ??= this.log.archive();
       for (const path of temporaries) archive.keep(path);
       actions.add("removed-temporaries");
     }
     if (!this.valid()) {
+      if (options.authority && !options.authority.assertCurrent())
+        return healChangedHolder;
       archive ??= this.log.archive();
       this.rebuild(archive);
       actions.add("rebuilt-registry");
     }
-    if (!actions.size) return { status: "clean" };
+    if (!actions.size) return { kind: "heal", status: "clean" };
     return {
+      kind: "heal",
       status: "healed",
       event: this.log.record({
         scope: "registry",
@@ -370,8 +960,6 @@ export class RegistryHealer {
   }
   private valid(): boolean {
     try {
-      // Not yet initialized (a crash right after creating the lock) is fine:
-      // the next registry operation initializes it.
       if (
         !this.c.files.read(this.path("format.json")) &&
         !this.c.files.read(this.path("roots.json"), 1024 * 1024)
@@ -395,7 +983,8 @@ export class RegistryHealer {
           schema: "cadence-service-registry-lock/1",
           token: randomUUID(),
           pid: process.pid,
-          host: hostname(),
+          host: mark.host,
+          machine: mark.machine,
           boot: mark.boot,
           started: mark.started,
         }),
@@ -433,78 +1022,94 @@ export class RegistryHealer {
     }
   }
   /** Every registry reservation (and any project with leftover delivery
-   * resources) whose owner is provably dead is released. */
-  async sweep(options: HealOptions = {}): Promise<HealOutcome[]> {
+   * resources or a stopped-epoch process ledger) whose owner is provably dead
+   * and conflict-free is released. */
+  async sweep(options: HealOptions = {}): Promise<HealExecutionOutcome[]> {
     const roots = new Set<string>();
     try {
       for (const row of this.c.registryView()?.value.entries ?? [])
         roots.add(row.root);
     } catch {
-      /* continue to delivery resources below */
+      /* continue to delivery resources and ledgers below */
     }
     for (const root of deliveryResourceRoots(this.c.files)) roots.add(root);
-    const out: HealOutcome[] = [];
+    for (const root of stoppedLedgerProjectRoots(this.c)) roots.add(root);
+    const out: HealExecutionOutcome[] = [];
     for (const root of roots)
       out.push(
         await healProjectAt(this.c, root, {
-          ...options,
-          responsive: undefined,
+          authority: options.authority,
+          liveWaitMs: options.liveWaitMs,
         }),
       );
     return out;
   }
 }
-/** One rebuilt roots.json row. */
-interface LiveReservation {
-  root: string;
-  stateHome: string;
-  configIdentity: string;
-  endpoint: string;
-  epoch: string;
-  pid: number;
-  host: string;
-  ownerToken: string;
+
+/** Discover project roots whose `phase: "stopped"` registration still has an
+ * existing `process-ledger-v1/<epoch>.json` file (fast no-op when the ledger
+ * directory is empty). Used by `RegistryHealer.sweep()` and `status --verbose`. */
+export function stoppedLedgerProjectRoots(c: ServiceCoordination): string[] {
+  const ledgerDir = new ProcessLedger(c.files).directory;
+  if (!c.files.directory(ledgerDir)) return [];
+  const ledgerEpochs = new Set<string>();
+  try {
+    const ld = opendirSync(ledgerDir);
+    try {
+      for (let e = ld.readSync(); e; e = ld.readSync()) {
+        const m = /^([0-9a-f-]{36})\.json$/.exec(e.name);
+        if (m) ledgerEpochs.add(m[1]);
+      }
+    } finally {
+      ld.closeSync();
+    }
+  } catch {
+    return [];
+  }
+  if (ledgerEpochs.size === 0) return [];
+  const out: string[] = [];
+  if (!c.files.directory(c.files.namespace)) return out;
+  let dir: ReturnType<typeof opendirSync>;
+  try {
+    dir = opendirSync(c.files.namespace);
+  } catch {
+    return out;
+  }
+  try {
+    for (let e = dir.readSync(); e; e = dir.readSync()) {
+      if (!/^[a-f0-9]{64}$/.test(e.name)) continue;
+      const service = join(c.files.namespace, e.name, "service-v1");
+      const reg = readFile(
+        c.files,
+        join(service, "registration.json"),
+        decodeRegistrationLenient,
+      );
+      if (!reg || reg === "unreadable" || !reg.value) continue;
+      const r = reg.value;
+      if (
+        r.phase === "stopped" &&
+        r.stateHome === c.stateHome &&
+        typeof r.root === "string" &&
+        isAbsolute(r.root) &&
+        ledgerEpochs.has(r.epoch)
+      )
+        out.push(r.root);
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return out;
 }
-/** The same invariants ServiceCoordination.registry() applies to every
- * roots.json row: a rebuild must never write a row the registry refuses. */
-function liveReservation(value: unknown): LiveReservation {
-  const o = closed(value, [
-    "root",
-    "stateHome",
-    "configIdentity",
-    "endpoint",
-    "epoch",
-    "pid",
-    "host",
-    "ownerToken",
-  ]);
-  const path = (v: unknown): string => {
-    const p = text(v, 4096, true);
-    if (!isAbsolute(p)) throw new ContractError("corrupt-selected");
-    return p;
-  };
-  const endpoint = text(o.endpoint, 128, true);
-  const match = /^http:\/\/(127\.0\.0\.1|\[::1\]):(0|[1-9][0-9]{0,4})$/.exec(
-    endpoint,
-  );
-  if (!match || Number(match[2]) > 65535 || match[2] === "0")
-    throw new ContractError("corrupt-selected");
-  return {
-    root: path(o.root),
-    stateHome: path(o.stateHome),
-    configIdentity: decodeHash(o.configIdentity),
-    endpoint,
-    epoch: decodeId(o.epoch),
-    pid: integer(o.pid, 1),
-    host: text(o.host, 255, true),
-    ownerToken: decodeId(o.ownerToken),
-  };
+
+export function inspectRegistry(
+  c: ServiceCoordination,
+  options: InspectOptions = {},
+): Promise<InspectOutcome> {
+  return new RegistryHealer(c).inspect(options);
 }
-/** Reservations rebuilt from registrations whose owner is alive. A row that
- * fails the registry's invariants is dropped: writing it would leave the
- * rebuilt registry damaged again. */
-function liveReservations(c: ServiceCoordination): LiveReservation[] {
-  const out: LiveReservation[] = [];
+
+function liveReservations(c: ServiceCoordination): Reservation[] {
+  const out: Reservation[] = [];
   const dir = opendirSync(c.files.namespace);
   try {
     for (let e = dir.readSync(); e; e = dir.readSync()) {
@@ -530,9 +1135,9 @@ function liveReservations(c: ServiceCoordination): LiveReservation[] {
         "live"
       )
         continue;
-      let row: LiveReservation;
+      let row: Reservation;
       try {
-        row = liveReservation({
+        row = decodeReservation({
           root: r.root,
           stateHome: r.stateHome,
           configIdentity: r.configIdentity,
@@ -540,12 +1145,12 @@ function liveReservations(c: ServiceCoordination): LiveReservation[] {
           epoch: r.epoch,
           pid: r.pid,
           host: r.host,
+          ...(r.machine !== undefined ? { machine: r.machine } : {}),
           ownerToken: r.ownerToken,
         });
       } catch {
         continue;
       }
-      // The registry's cross-row invariants, applied to the rebuilt set.
       if (
         row.stateHome !== c.stateHome ||
         canonicalAmbientRoot(row.root) !== row.root ||
@@ -571,6 +1176,7 @@ interface ProjectFiles {
   service: string;
   checkoutPath: string;
 }
+
 function projectFiles(c: ServiceCoordination, root: string): ProjectFiles {
   const privateRoot = join(
     c.files.namespace,
@@ -583,22 +1189,44 @@ function projectFiles(c: ServiceCoordination, root: string): ProjectFiles {
     checkoutPath: join(privateRoot, "checkout.lock"),
   };
 }
+
+interface RegistryRow extends ProcessMark {
+  root: string;
+  stateHome: string;
+  configIdentity: string;
+  endpoint: string;
+  epoch: string;
+  ownerToken: string;
+}
+
 interface ProjectSnapshot {
   registration?: Read<Registration> | "unreadable";
-  owner?: Read<LockValue> | "unreadable";
+  owner?: Read<OwnerLockValue> | "unreadable";
   capability?: FileSnapshot | "unreadable";
-  checkout?: Read<LockValue> | "unreadable";
-  row?: ProcessMark & { root: string; epoch: string };
+  checkout?: Read<CheckoutLockValue> | "unreadable";
+  row?: RegistryRow;
   rowWrittenAt?: number;
+  selectionIdentities: (string | null)[];
   temporaries: string[];
   deliveryEpochs: ProjectDeliveryEpoch[];
 }
+
+function projectTemporaries(p: ProjectFiles): string[] {
+  return [
+    ...strayTemporaries(p.service),
+    ...strayTemporaries(join(p.service, "history-v2")),
+  ];
+}
+
 function snapshotProject(
   c: ServiceCoordination,
   p: ProjectFiles,
 ): ProjectSnapshot {
   const s: ProjectSnapshot = {
-    temporaries: [],
+    selectionIdentities: ["format.json", "config.json", "host-config.json"].map(
+      (name) => selectionIdentity(c.files, join(p.service, name)),
+    ),
+    temporaries: projectTemporaries(p),
     deliveryEpochs: projectDeliveryResourceEpochs(c.files, p.root),
   };
   s.registration = readFile(
@@ -617,18 +1245,138 @@ function snapshotProject(
     const view = c.registryView();
     const row = view?.value.entries.find((r) => r.root === p.root);
     if (row) {
-      s.row = row as unknown as ProjectSnapshot["row"];
+      s.row = row as unknown as RegistryRow;
       s.rowWrittenAt = stampTime(view?.snapshot.stamp ?? "");
     }
   } catch {
     /* the registry heal runs first; a damaged one has no rows to trust */
   }
-  s.temporaries = [
-    ...strayTemporaries(p.service),
-    ...strayTemporaries(join(p.service, "history-v2")),
-  ];
   return s;
 }
+
+function ledgerFileIdentity(
+  ledger: ProcessLedger,
+  epoch: string | null,
+): string | null {
+  if (!epoch) return null;
+  const inspected = ledger.inspect(epoch);
+  if (inspected.kind === "absent") return null;
+  if (inspected.kind === "corrupt")
+    return fileIdentity(inspected.path, "unreadable");
+  return `${inspected.snapshot.identity}:${inspected.snapshot.stamp}`;
+}
+
+function deliveryEpochIdentity(d: ProjectDeliveryEpoch) {
+  return [
+    d.epoch,
+    d.corrupt,
+    d.conflictingHolders,
+    d.count,
+    d.resources.map((r) => [
+      r.indexPath,
+      r.indexIdentity,
+      r.sharedPath,
+      r.sharedIdentity,
+    ]),
+  ];
+}
+
+function deliveryResourceGrantMap(
+  d: ProjectDeliveryEpoch | undefined,
+): ReadonlyMap<string, AuthorizedDeliveryResource> | undefined {
+  if (!d || d.resources.length === 0) return undefined;
+  const map = new Map<string, AuthorizedDeliveryResource>();
+  for (const r of d.resources) {
+    if (r.indexIdentity === null) continue;
+    map.set(r.indexPath, {
+      indexIdentity: r.indexIdentity,
+      sharedPath: r.sharedPath,
+      sharedIdentity: r.sharedIdentity,
+    });
+  }
+  return map.size > 0 ? map : undefined;
+}
+
+function primaryOwnerDigest(
+  p: ProjectFiles,
+  s: ProjectSnapshot,
+  ledger: ProcessLedger,
+  epoch: string | null,
+  ownDelivery: ProjectDeliveryEpoch | undefined,
+): string {
+  return hash(
+    encoded([
+      "project-owner",
+      p.root,
+      ...s.selectionIdentities,
+      fileIdentity(join(p.service, "registration.json"), s.registration),
+      fileIdentity(join(p.service, "owner.lock"), s.owner),
+      fileIdentity(join(p.service, "local-capability.json"), s.capability),
+      fileIdentity(p.checkoutPath, s.checkout),
+      s.row ?? null,
+      ledgerFileIdentity(ledger, epoch),
+      ownDelivery ? deliveryEpochIdentity(ownDelivery) : null,
+    ]),
+  );
+}
+
+function extraDeliveryDigest(
+  p: ProjectFiles,
+  d: ProjectDeliveryEpoch,
+  ledger: ProcessLedger,
+): string {
+  return hash(
+    encoded([
+      "delivery-epoch",
+      p.root,
+      deliveryEpochIdentity(d),
+      ledgerFileIdentity(ledger, d.epoch),
+    ]),
+  );
+}
+
+function fullProjectDigest(
+  p: ProjectFiles,
+  s: ProjectSnapshot,
+  ledger: ProcessLedger,
+  scopedEpoch?: string,
+): string {
+  const relevantDelivery = scopedEpoch
+    ? s.deliveryEpochs.filter((d) => d.epoch === scopedEpoch)
+    : s.deliveryEpochs;
+  const regEpoch =
+    s.registration && s.registration !== "unreadable" && s.registration.value
+      ? s.registration.value.epoch
+      : null;
+  const ownerEpoch =
+    s.owner && s.owner !== "unreadable" && s.owner.value
+      ? s.owner.value.epoch
+      : null;
+  const extraLedgerEpochs = new Set<string>();
+  if (scopedEpoch) extraLedgerEpochs.add(scopedEpoch);
+  if (!scopedEpoch && regEpoch) extraLedgerEpochs.add(regEpoch);
+  if (!scopedEpoch && ownerEpoch) extraLedgerEpochs.add(ownerEpoch);
+  for (const d of relevantDelivery) extraLedgerEpochs.add(d.epoch);
+  const ledgerIds = [...extraLedgerEpochs]
+    .sort()
+    .map((ep) => [ep, ledgerFileIdentity(ledger, ep)]);
+  return hash(
+    encoded([
+      "project-full",
+      p.root,
+      scopedEpoch ?? null,
+      ...s.selectionIdentities,
+      fileIdentity(join(p.service, "registration.json"), s.registration),
+      fileIdentity(join(p.service, "owner.lock"), s.owner),
+      fileIdentity(join(p.service, "local-capability.json"), s.capability),
+      fileIdentity(p.checkoutPath, s.checkout),
+      s.row ?? null,
+      relevantDelivery.map(deliveryEpochIdentity),
+      ledgerIds,
+    ]),
+  );
+}
+
 function active(s: ProjectSnapshot): boolean {
   const registration =
     s.registration && s.registration !== "unreadable"
@@ -643,18 +1391,31 @@ function active(s: ProjectSnapshot): boolean {
     (s.registration && registration?.phase !== "stopped")
   );
 }
+
 function holders(s: ProjectSnapshot): {
   holder: Holder;
   epoch: string | null;
   pid: number | null;
+  host?: string;
+  machine?: string | null;
 } {
   const found: Holder[] = [];
   let epoch: string | null = null,
-    pid: number | null = null;
+    pid: number | null = null,
+    host: string | undefined,
+    machine: string | null | undefined;
   const consider = (mark: ProcessMark | null | undefined, at?: number) => {
     if (!mark) return;
     pid ??= mark.pid;
-    found.push(holderState(mark, at));
+    host ??= mark.host;
+    if (machine === undefined && mark.machine !== undefined)
+      machine = mark.machine;
+    const state = holderState(mark, at);
+    if (state.state === "foreign") {
+      host = mark.host;
+      if (mark.machine !== undefined) machine = mark.machine;
+    }
+    found.push(state);
   };
   const ownerEntry = s.owner && s.owner !== "unreadable" ? s.owner : null;
   const ownerMark = ownerEntry?.value ?? null;
@@ -666,12 +1427,16 @@ function holders(s: ProjectSnapshot): {
     otherEpoch: string | null | undefined,
     otherPid: number,
     otherHost: string,
+    otherMachine?: string | null,
   ): boolean =>
     !!ownerMark &&
-    !!(ownerMark.boot || ownerMark.started) &&
+    !!(ownerMark.machine || ownerMark.boot || ownerMark.started) &&
     ownerMark.epoch === otherEpoch &&
     ownerMark.pid === otherPid &&
-    ownerMark.host === otherHost;
+    ownerMark.host === otherHost &&
+    (otherMachine === undefined ||
+      otherMachine === null ||
+      otherMachine === ownerMark.machine);
   let registrationAt: number | undefined;
   let registrationEpoch: string | null = null;
   if (
@@ -684,18 +1449,13 @@ function holders(s: ProjectSnapshot): {
       epoch ??= r.epoch;
       registrationEpoch = r.epoch;
       registrationAt = stampTime(s.registration.snapshot.stamp);
-      // Do not let an identity-less registration record override an exact
-      // owner.lock proof (boot/started) for the exact same epoch/pid/host.
-      if (!sameOwnerIdentity(r.epoch, r.pid, r.host))
+      if (!sameOwnerIdentity(r.epoch, r.pid, r.host, r.machine))
         consider(r, registrationAt);
     }
   }
   if (s.row) {
     epoch ??= s.row.epoch;
-    if (!sameOwnerIdentity(s.row.epoch, s.row.pid, s.row.host)) {
-      // roots.json is shared across all projects, so its mtime can be newer
-      // than a dead project's own lock/registration; prefer the project's own
-      // registration timestamp when it matches this row's epoch.
+    if (!sameOwnerIdentity(s.row.epoch, s.row.pid, s.row.host, s.row.machine)) {
       const rowAt =
         registrationEpoch === s.row.epoch && registrationAt !== undefined
           ? registrationAt
@@ -705,256 +1465,1461 @@ function holders(s: ProjectSnapshot): {
   }
   if (s.checkout && s.checkout !== "unreadable" && s.checkout.value)
     consider(s.checkout.value, stampTime(s.checkout.snapshot.stamp));
-  // Files that exist but cannot be decoded name no holder. If no decodable
-  // resource names one, nothing can still be using them.
-  return { holder: combine(found), epoch, pid };
+  return { holder: combine(found), epoch, pid, host, machine };
 }
 
-/** Heal one project's ownership, by its canonical root (which may be missing). */
-export async function healProjectAt(
+export type ProjectEpochEvidence =
+  | { kind: "proven"; epoch: string }
+  | { kind: "conflict"; detail: string }
+  | { kind: "none" };
+
+function decodeCapabilityEpoch(snapshot: FileSnapshot): string | null {
+  return attempt(() => {
+    const o = closed(json(snapshot), ["schema", "epoch", "capability"]);
+    if (o.schema !== "cadence-service-local-capability/1")
+      throw new ContractError("corrupt-selected");
+    return decodeId(o.epoch);
+  });
+}
+
+/** Unified lenient identity and conflict analysis over all active project files.
+ * Runs unconditionally regardless of whether `expectedEpoch` is provided.
+ * Preserves legitimate acquire/release crash windows (stopped registration.json
+ * alongside active locks) and legacy records missing optional machine/boot/started
+ * fields, while rejecting real contradictions between valid active records. */
+function analyzeProjectEpoch(
+  c: ServiceCoordination,
+  p: ProjectFiles,
+  s: ProjectSnapshot,
+  scopedEpoch?: string,
+): ProjectEpochEvidence {
+  const epochs = new Set<string>();
+  const holderEpochs = new Set<string>();
+  const ownerTokens = new Set<string>();
+  const checkoutTokens = new Set<string>();
+  const configIdentities = new Set<string>();
+  const endpoints = new Set<string>();
+  const identities: Pick<
+    ProcessMark,
+    "pid" | "host" | "machine" | "boot" | "started"
+  >[] = [];
+
+  if (s.owner && s.owner !== "unreadable" && s.owner.value) {
+    epochs.add(s.owner.value.epoch);
+    holderEpochs.add(s.owner.value.epoch);
+    ownerTokens.add(s.owner.value.token);
+    identities.push(s.owner.value);
+  }
+  if (
+    s.registration &&
+    s.registration !== "unreadable" &&
+    s.registration.value &&
+    s.registration.value.phase !== "stopped"
+  ) {
+    const r = s.registration.value;
+    if (typeof r.root === "string" && r.root !== p.root)
+      return {
+        kind: "conflict",
+        detail: "active registration names a different project directory",
+      };
+    if (typeof r.stateHome === "string" && r.stateHome !== c.stateHome)
+      return {
+        kind: "conflict",
+        detail: "active registration belongs to a different state home",
+      };
+    epochs.add(r.epoch);
+    holderEpochs.add(r.epoch);
+    if (typeof r.ownerToken === "string") ownerTokens.add(r.ownerToken);
+    if (typeof r.checkoutToken === "string")
+      checkoutTokens.add(r.checkoutToken);
+    if (typeof r.configIdentity === "string")
+      configIdentities.add(r.configIdentity);
+    if (typeof r.endpoint === "string") endpoints.add(r.endpoint);
+    identities.push(r);
+  }
+  if (s.row) {
+    if (s.row.root !== p.root)
+      return {
+        kind: "conflict",
+        detail: "registry entry names a different project directory",
+      };
+    if (s.row.stateHome !== c.stateHome)
+      return {
+        kind: "conflict",
+        detail: "registry entry belongs to a different state home",
+      };
+    epochs.add(s.row.epoch);
+    holderEpochs.add(s.row.epoch);
+    if (typeof s.row.ownerToken === "string") ownerTokens.add(s.row.ownerToken);
+    if (typeof s.row.configIdentity === "string")
+      configIdentities.add(s.row.configIdentity);
+    if (typeof s.row.endpoint === "string") endpoints.add(s.row.endpoint);
+    identities.push(s.row);
+  }
+  if (s.capability && s.capability !== "unreadable") {
+    const capEpoch = decodeCapabilityEpoch(s.capability);
+    if (capEpoch) epochs.add(capEpoch);
+  }
+  if (s.checkout && s.checkout !== "unreadable" && s.checkout.value) {
+    if (s.checkout.value.root && s.checkout.value.root !== p.root)
+      return {
+        kind: "conflict",
+        detail: "checkout lock names a different project directory",
+      };
+    if (s.checkout.value.token) checkoutTokens.add(s.checkout.value.token);
+    identities.push(s.checkout.value);
+  }
+
+  if (epochs.size > 1)
+    return {
+      kind: "conflict",
+      detail:
+        "active lock and registration files belong to different owner instances",
+    };
+  if (ownerTokens.size > 1)
+    return {
+      kind: "conflict",
+      detail:
+        "active owner lock and registration carry conflicting owner tokens",
+    };
+  if (checkoutTokens.size > 1)
+    return {
+      kind: "conflict",
+      detail:
+        "active checkout lock and registration carry conflicting checkout tokens",
+    };
+  if (configIdentities.size > 1)
+    return {
+      kind: "conflict",
+      detail:
+        "active registration and registry disagree on project configuration",
+    };
+  if (endpoints.size > 1)
+    return {
+      kind: "conflict",
+      detail: "active registration and registry disagree on local endpoint",
+    };
+  for (let i = 1; i < identities.length; i++) {
+    if (!sameRecordedIdentity(identities[0], identities[i]))
+      return {
+        kind: "conflict",
+        detail:
+          "active lock and registration files name different host or process identities",
+      };
+  }
+
+  // Check delivery resource epochs within scope for internal holder conflicts
+  // or contradictions against the matching primary owner epoch.
+  const primaryEpoch = epochs.size === 1 ? [...epochs][0] : null;
+  const relevantDelivery = scopedEpoch
+    ? s.deliveryEpochs.filter((d) => d.epoch === scopedEpoch)
+    : s.deliveryEpochs;
+  for (const d of relevantDelivery) {
+    if (d.conflictingHolders)
+      return {
+        kind: "conflict",
+        detail:
+          "shared delivery lock records for the same instance name conflicting holders",
+      };
+    if (primaryEpoch && d.epoch === primaryEpoch && identities.length > 0) {
+      for (const mark of d.marks) {
+        if (!sameRecordedIdentity(identities[0], mark))
+          return {
+            kind: "conflict",
+            detail:
+              "delivery lock holder contradicts the active project owner identity",
+          };
+      }
+    }
+  }
+
+  if (primaryEpoch) {
+    if (holderEpochs.size === 0) return { kind: "none" };
+    return { kind: "proven", epoch: primaryEpoch };
+  }
+  if (!active(s) && relevantDelivery.length > 0) {
+    const deliveryIds = new Set<string>();
+    for (const d of relevantDelivery) {
+      if (d.corrupt) return { kind: "none" };
+      deliveryIds.add(d.epoch);
+    }
+    if (deliveryIds.size > 1) return { kind: "none" };
+    if (deliveryIds.size === 1)
+      return { kind: "proven", epoch: [...deliveryIds][0] };
+  }
+  return { kind: "none" };
+}
+
+/** Readonly lenient epoch evidence for exact-epoch recovery decisions. */
+export function inspectProjectEpoch(
   c: ServiceCoordination,
   root: string,
-  options: HealOptions = {},
-): Promise<HealOutcome> {
+  scopedEpoch?: string,
+): ProjectEpochEvidence {
   const p = projectFiles(c, root);
-  const log = new RecoveryLog(c.files),
-    ledger = new ProcessLedger(c.files);
-  let s = snapshotProject(c, p);
-  // A project nobody owns keeps whatever selection it has: only state a dead
-  // owner left half-written (or interrupted temporaries / orphaned delivery
-  // resources) is set aside.
-  if (!active(s) && !s.temporaries.length && !s.deliveryEpochs.length)
-    return { status: "clean" };
-  let { holder, epoch, pid } = holders(s);
-  let stoppedOwner = options.stoppedOwner ?? false;
-  const takenOver =
-    !!options.takeOver &&
-    (holder.state === "foreign" || holder.state === "unknown");
-  if (active(s) && !takenOver) {
-    if (holder.state === "foreign")
-      return { status: "blocked", reason: "foreign-host", pid };
-    if (holder.state === "unknown")
-      // A process that answers as this owner is it, whatever its PID says.
-      return options.responsive && (await options.responsive())
-        ? { status: "live" }
-        : { status: "blocked", reason: "holder-unknown", pid };
-    if (holder.state === "live") {
-      if (!options.responsive || (await options.responsive()))
-        return { status: "live" };
-      // Running but silent. Only a process whose start identity still matches
-      // the owner lock right now is provably ours to stop, and only when asked.
-      const mark = s.owner && s.owner !== "unreadable" ? s.owner.value : null;
-      const ours =
-        !!mark?.started &&
-        mark.pid === pid &&
-        holderState(mark).state === "live";
-      if (!options.stopUnresponsive || !ours || options.inspect || pid === null)
-        return { status: "blocked", reason: "owner-unresponsive", pid };
-      if (!(await stopOwnerProcess(pid)))
-        return { status: "blocked", reason: "owner-unresponsive", pid };
-      stoppedOwner = true;
-      s = snapshotProject(c, p);
-      ({ holder, epoch, pid } = holders(s));
-      if (holder.state !== "dead")
-        return { status: "blocked", reason: "owner-unresponsive", pid };
-    }
-  }
-  const extraEpochs = s.deliveryEpochs
-    .filter((e) => e.epoch !== epoch && (e.corrupt || e.holders.length > 0))
-    .map((extra) => {
-      const extraHolder: Holder = extra.corrupt
-        ? { state: "unknown", reboot: false }
-        : combine(extra.holders);
-      const extraPid = extra.pids[0] ?? null;
-      const uniformMark =
-        !extra.corrupt &&
-        extra.marks.length > 0 &&
-        extra.marks.every((m) => encoded(m) === encoded(extra.marks[0]))
-          ? extra.marks[0]
-          : undefined;
-      return { extra, holder: extraHolder, pid: extraPid, uniformMark };
-    });
-  for (const {
+  return analyzeProjectEpoch(c, p, snapshotProject(c, p), scopedEpoch);
+}
+
+/** Capture the active project owner's process mark (when cleanly readable) for
+ * independent closure proofs if private state later disappears. */
+export function readProjectOwnerMark(
+  c: ServiceCoordination,
+  root: string,
+  expectedEpoch?: string,
+): ProcessMark | null {
+  const p = projectFiles(c, root);
+  const s = snapshotProject(c, p);
+  const ownerVal = s.owner && s.owner !== "unreadable" ? s.owner.value : null;
+  if (ownerVal && (!expectedEpoch || ownerVal.epoch === expectedEpoch))
+    return {
+      pid: ownerVal.pid,
+      host: ownerVal.host,
+      ...(ownerVal.machine !== undefined ? { machine: ownerVal.machine } : {}),
+      ...(ownerVal.boot !== undefined ? { boot: ownerVal.boot } : {}),
+      ...(ownerVal.started !== undefined ? { started: ownerVal.started } : {}),
+    };
+  const regVal =
+    s.registration && s.registration !== "unreadable"
+      ? s.registration.value
+      : null;
+  if (
+    regVal &&
+    regVal.phase !== "stopped" &&
+    (!expectedEpoch || regVal.epoch === expectedEpoch)
+  )
+    return {
+      pid: regVal.pid,
+      host: regVal.host,
+      ...(regVal.machine !== undefined ? { machine: regVal.machine } : {}),
+    };
+  if (s.row && (!expectedEpoch || s.row.epoch === expectedEpoch))
+    return {
+      pid: s.row.pid,
+      host: s.row.host,
+      ...(s.row.machine !== undefined ? { machine: s.row.machine } : {}),
+    };
+  return null;
+}
+
+interface ExtraEpochEvaluation {
+  extra: ProjectDeliveryEpoch;
+  key: HolderKey;
+  holder: Holder;
+  pid: number | null;
+  host?: string;
+  machine?: string | null;
+  uniformMark?: ProcessMark;
+  digest: string;
+  resources?: ReadonlyMap<string, AuthorizedDeliveryResource>;
+}
+
+function classifyExtraEpoch(
+  p: ProjectFiles,
+  ledger: ProcessLedger,
+  extra: ProjectDeliveryEpoch,
+): ExtraEpochEvaluation {
+  const extraHolder: Holder = extra.corrupt
+    ? { state: "unknown", reboot: false }
+    : combine(extra.holders);
+  const extraPid = extra.pids[0] ?? null;
+  const uniformMark =
+    !extra.corrupt &&
+    extra.marks.length > 0 &&
+    extra.marks.every((m) => encoded(m) === encoded(extra.marks[0]))
+      ? extra.marks[0]
+      : undefined;
+  const foreignIndex = extra.holders.findIndex((h) => h.state === "foreign");
+  const host =
+    foreignIndex >= 0 ? extra.marks[foreignIndex]?.host : extra.marks[0]?.host;
+  const machine =
+    foreignIndex >= 0
+      ? extra.marks[foreignIndex]?.machine
+      : extra.marks[0]?.machine;
+  return {
     extra,
+    key: `delivery-epoch:${extra.epoch}`,
     holder: extraHolder,
     pid: extraPid,
+    ...(host ? { host } : {}),
+    ...(machine !== undefined ? { machine } : {}),
     uniformMark,
-  } of extraEpochs) {
-    if (extraHolder.state === "live") {
-      if (!options.responsive || (await options.responsive()))
-        return { status: "live" };
-      const ours =
-        !!uniformMark?.started &&
-        uniformMark.pid === extraPid &&
-        holderState(uniformMark).state === "live";
-      if (
-        !options.stopUnresponsive ||
-        !ours ||
-        options.inspect ||
-        extraPid === null
-      )
-        return {
-          status: "blocked",
-          reason: "owner-unresponsive",
-          pid: extraPid,
-        };
-      if (!(await stopOwnerProcess(extraPid)))
-        return {
-          status: "blocked",
-          reason: "owner-unresponsive",
-          pid: extraPid,
-        };
-      // Re-run from scratch on fresh state after stopping the unresponsive holder,
-      // keeping the owner-stop the first pass already performed.
-      return healProjectAt(c, root, {
-        ...options,
-        stopUnresponsive: false,
-        stoppedOwner: true,
-      });
-    }
-    if (!options.takeOver) {
-      if (extraHolder.state === "foreign")
-        return { status: "blocked", reason: "foreign-host", pid: extraPid };
-      if (extraHolder.state === "unknown")
-        return { status: "blocked", reason: "holder-unknown", pid: extraPid };
-    }
-    void extra;
-  }
-  const workers = takenOver
-    ? { stopped: 0, running: 0 }
-    : await stopWorkers(ledger, epoch, holder.reboot, !!options.inspect);
-  if (workers.running)
-    return { status: "blocked", reason: "workers-running", pid };
-  let extraStoppedWorkers = 0;
-  for (const { extra, holder: extraHolder, pid: extraPid } of extraEpochs) {
-    const extraTakenOver =
-      !!options.takeOver &&
-      (extraHolder.state === "foreign" || extraHolder.state === "unknown");
-    const w = extraTakenOver
-      ? { stopped: 0, running: 0 }
-      : await stopWorkers(
-          ledger,
-          extra.epoch,
-          extraHolder.reboot,
-          !!options.inspect,
-        );
-    if (w.running)
-      return {
-        status: "blocked",
-        reason: "workers-running",
-        pid: extraPid ?? pid,
-      };
-    extraStoppedWorkers += w.stopped;
-  }
-  const totalStoppedWorkers = workers.stopped + extraStoppedWorkers;
-  const selectedOwner = [
+    digest: extraDeliveryDigest(p, extra, ledger),
+    resources: deliveryResourceGrantMap(extra),
+  };
+}
+
+function selectedOwnerMark(
+  s: ProjectSnapshot,
+  epoch: string | null,
+): Partial<ReturnType<typeof selfMark>> | undefined {
+  if (!epoch) return undefined;
+  const selected = [
     s.owner && s.owner !== "unreadable" ? s.owner.value : null,
     s.registration && s.registration !== "unreadable"
       ? s.registration.value
       : null,
     s.row,
   ].find((value) => value?.epoch === epoch);
-  const expectedOwner = selectedOwner
-    ? {
-        pid: selectedOwner.pid,
-        host: selectedOwner.host,
-        ...("boot" in selectedOwner
-          ? { boot: selectedOwner.boot ?? null }
-          : {}),
-        ...("started" in selectedOwner
-          ? { started: selectedOwner.started ?? null }
-          : {}),
+  if (!selected) return undefined;
+  return {
+    pid: selected.pid,
+    host: selected.host,
+    ...("machine" in selected ? { machine: selected.machine ?? null } : {}),
+    ...("boot" in selected ? { boot: selected.boot ?? null } : {}),
+    ...("started" in selected ? { started: selected.started ?? null } : {}),
+  };
+}
+
+function deliveryRequiresGrant(
+  c: ServiceCoordination,
+  root: string,
+  epoch: string,
+  expectedOwner: Partial<ReturnType<typeof selfMark>> | undefined,
+): boolean {
+  try {
+    recoverDeliveryResources(c.files, root, epoch, {
+      inspect: true,
+      expectedOwner,
+    });
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+interface ProjectPrimaryPlan {
+  holder: Holder;
+  epoch: string | null;
+  pid: number | null;
+  host?: string;
+  machine?: string | null;
+  ownDelivery?: ProjectDeliveryEpoch;
+  key: HolderKey;
+  digest: string;
+  deliveryResources?: ReadonlyMap<string, AuthorizedDeliveryResource>;
+}
+
+type ProjectAnalysis =
+  | { kind: "clean"; fullDigest: string }
+  | {
+      kind: "conflict";
+      detail: string;
+      pid: number | null;
+      host?: string;
+      fullDigest: string;
+    }
+  | {
+      kind: "unproven-scoped";
+      reason: "foreign-host" | "holder-unknown";
+      pid: number | null;
+      host?: string;
+      fullDigest: string;
+    }
+  | {
+      kind: "plan";
+      p: ProjectFiles;
+      s: ProjectSnapshot;
+      ledger: ProcessLedger;
+      fullDigest: string;
+      primary: ProjectPrimaryPlan | null;
+      extras: ExtraEpochEvaluation[];
+      ledgerOnlyEpoch: string | null;
+      hasStoppedLedger: boolean;
+      checkResponsive: () => Promise<boolean>;
+    };
+
+/** Shared readonly project analysis for `inspectProjectAt` and `healProjectAt`.
+ * Runs unconditional `analyzeProjectEpoch`, resolves scoping, delivery epochs,
+ * and stopped-epoch ledgers WITHOUT running `evaluateWorkers` (so Windows never
+ * double-invokes PowerShell across inspect and heal). */
+function analyzeProject(
+  c: ServiceCoordination,
+  root: string,
+  options: { expectedEpoch?: string; responsive?: () => Promise<boolean> },
+): ProjectAnalysis {
+  const p = projectFiles(c, root);
+  const ledger = new ProcessLedger(c.files);
+  const s = snapshotProject(c, p);
+  const scoped = options.expectedEpoch;
+  const fullDigest = fullProjectDigest(p, s, ledger, scoped);
+
+  // 1. Unconditional identity conflict check across all active records.
+  const evidence = analyzeProjectEpoch(c, p, s, scoped);
+  if (evidence.kind === "conflict") {
+    const { pid, host } = holders(s);
+    return {
+      kind: "conflict",
+      detail: evidence.detail,
+      pid,
+      ...(host ? { host } : {}),
+      fullDigest,
+    };
+  }
+
+  // 2. Scope primary active ownership.
+  const primaryActive = active(s);
+  const {
+    holder: primaryHolder,
+    epoch: rawEpoch,
+    pid,
+    host,
+    machine,
+  } = holders(s);
+  let includePrimary = primaryActive;
+  let primaryEpoch = rawEpoch;
+
+  if (scoped) {
+    if (primaryActive) {
+      if (evidence.kind === "proven" && evidence.epoch !== scoped) {
+        includePrimary = false;
+        primaryEpoch = null;
+      } else if (evidence.kind !== "proven") {
+        const reason: "foreign-host" | "holder-unknown" =
+          primaryHolder.state === "foreign" ? "foreign-host" : "holder-unknown";
+        return {
+          kind: "unproven-scoped",
+          reason,
+          pid,
+          ...(reason === "foreign-host" && host ? { host } : {}),
+          fullDigest,
+        };
+      } else {
+        primaryEpoch = evidence.epoch;
       }
-    : undefined;
-  if (epoch) {
-    try {
-      recoverDeliveryResources(c.files, root, epoch, {
-        inspect: true,
-        takeOver: options.takeOver,
-        expectedOwner,
-      });
-    } catch {
-      return { status: "blocked", reason: "holder-unknown", pid };
+    } else {
+      primaryEpoch = null;
     }
   }
-  for (const { extra, pid: extraPid, uniformMark } of extraEpochs) {
-    try {
-      recoverDeliveryResources(c.files, root, extra.epoch, {
-        inspect: true,
-        takeOver: options.takeOver,
-        expectedOwner: uniformMark,
+
+  const scopedDelivery = scoped
+    ? s.deliveryEpochs.filter((d) => d.epoch === scoped)
+    : s.deliveryEpochs;
+  const ownDelivery =
+    includePrimary && primaryEpoch
+      ? scopedDelivery.find((d) => d.epoch === primaryEpoch)
+      : undefined;
+  const extras = scopedDelivery
+    .filter(
+      (d) =>
+        (!includePrimary || d.epoch !== primaryEpoch) &&
+        (d.corrupt || d.holders.length > 0),
+    )
+    .map((d) => classifyExtraEpoch(p, ledger, d));
+
+  // Always inspect a stopped epoch's leftover ledger even when unscoped (P0-A).
+  const stoppedRegEpoch =
+    s.registration &&
+    s.registration !== "unreadable" &&
+    s.registration.value?.phase === "stopped"
+      ? s.registration.value.epoch
+      : null;
+  const candidateStoppedEpoch = !includePrimary
+    ? (scoped ?? stoppedRegEpoch)
+    : null;
+  const ledgerOnlyEpoch =
+    candidateStoppedEpoch &&
+    !extras.some((d) => d.extra.epoch === candidateStoppedEpoch)
+      ? candidateStoppedEpoch
+      : null;
+  const hasStoppedLedger =
+    !!ledgerOnlyEpoch && ledger.inspect(ledgerOnlyEpoch).kind !== "absent";
+
+  if (
+    !includePrimary &&
+    extras.length === 0 &&
+    !hasStoppedLedger &&
+    (scoped || s.temporaries.length === 0)
+  )
+    return { kind: "clean", fullDigest };
+
+  let responsiveAnswer: boolean | undefined;
+  const checkResponsive = async (): Promise<boolean> => {
+    if (responsiveAnswer !== undefined) return responsiveAnswer;
+    responsiveAnswer = options.responsive ? await options.responsive() : true;
+    return responsiveAnswer;
+  };
+
+  const primary: ProjectPrimaryPlan | null = includePrimary
+    ? {
+        holder: primaryHolder,
+        epoch: primaryEpoch,
+        pid,
+        ...(host ? { host } : {}),
+        ...(machine !== undefined ? { machine } : {}),
+        ownDelivery,
+        key: `project-owner:${primaryEpoch ?? "unknown"}`,
+        digest: primaryOwnerDigest(p, s, ledger, primaryEpoch, ownDelivery),
+        deliveryResources: deliveryResourceGrantMap(ownDelivery),
+      }
+    : null;
+
+  return {
+    kind: "plan",
+    p,
+    s,
+    ledger,
+    fullDigest,
+    primary,
+    extras,
+    ledgerOnlyEpoch,
+    hasStoppedLedger,
+    checkResponsive,
+  };
+}
+
+/** Readonly inspection of one project's ownership, workers and delivery
+ * resources. Never mutates disk or signals any process. Returns ALL blocked
+ * holders in scope so callers can present explicit, target-scoped decisions. */
+export async function inspectProjectAt(
+  c: ServiceCoordination,
+  root: string,
+  options: InspectOptions = {},
+): Promise<InspectOutcome> {
+  const scoped = options.expectedEpoch;
+  const analysis = analyzeProject(c, root, options);
+  if (analysis.kind === "clean") return { kind: "inspect", status: "clean" };
+  if (analysis.kind === "conflict") {
+    return blockedInspect(
+      [
+        {
+          key: `project-owner:${scoped ?? "conflict"}`,
+          scope: "project",
+          root,
+          reason: "state-conflict",
+          action: null,
+          epoch: null,
+          pid: analysis.pid,
+          ...(analysis.host ? { host: analysis.host } : {}),
+          snapshotDigest: analysis.fullDigest,
+          detail: analysis.detail,
+        },
+      ],
+      analysis.fullDigest,
+    );
+  }
+  if (analysis.kind === "unproven-scoped") {
+    return blockedInspect(
+      [
+        {
+          key: `project-owner:${scoped}`,
+          scope: "project",
+          root,
+          reason: analysis.reason,
+          action: null,
+          epoch: null,
+          pid: analysis.pid,
+          ...(analysis.host ? { host: analysis.host } : {}),
+          snapshotDigest: analysis.fullDigest,
+        },
+      ],
+      analysis.fullDigest,
+    );
+  }
+
+  const {
+    s,
+    ledger,
+    fullDigest,
+    primary,
+    extras,
+    ledgerOnlyEpoch,
+    hasStoppedLedger,
+    checkResponsive,
+  } = analysis;
+  const blockedHolders: BlockedHolder[] = [];
+  let totalWorkers = 0;
+  const decodableHolders: Holder[] = [];
+  let anyRestart = false;
+
+  // Classify primary active owner (when in scope).
+  if (primary) {
+    const {
+      holder: primaryHolder,
+      epoch: primaryEpoch,
+      pid,
+      host,
+      machine,
+      ownDelivery,
+      key: ownerKey,
+      digest: ownerDigest,
+      deliveryResources: ownDeliveryResources,
+    } = primary;
+    if (
+      primaryHolder.state === "unknown" &&
+      options.responsive &&
+      (await checkResponsive())
+    )
+      return { kind: "inspect", status: "live", epoch: primaryEpoch };
+    if (
+      primaryHolder.state === "foreign" ||
+      primaryHolder.state === "unknown"
+    ) {
+      blockedHolders.push(
+        await classifyTakeOverHolder(ledger, {
+          key: ownerKey,
+          scope: "project",
+          root,
+          reason:
+            primaryHolder.state === "foreign"
+              ? "foreign-host"
+              : "holder-unknown",
+          epoch: primaryEpoch,
+          pid,
+          lookupHost: host,
+          displayHost: primaryHolder.state === "foreign" ? host : undefined,
+          machine,
+          resourceCount: ownDelivery?.count,
+          snapshotDigest: ownerDigest,
+          deliveryResources: ownDeliveryResources,
+        }),
+      );
+    } else if (primaryHolder.state === "live") {
+      if (!options.responsive || (await checkResponsive()))
+        return { kind: "inspect", status: "live", epoch: primaryEpoch };
+      const mark = s.owner && s.owner !== "unreadable" ? s.owner.value : null;
+      const ours =
+        !!mark?.started &&
+        mark.pid === pid &&
+        holderState(mark).state === "live";
+      if (!ours) {
+        blockedHolders.push(
+          await classifyTakeOverHolder(ledger, {
+            key: ownerKey,
+            scope: "project",
+            root,
+            reason: "holder-unknown",
+            epoch: primaryEpoch,
+            pid,
+            lookupHost: host,
+            machine,
+            resourceCount: ownDelivery?.count,
+            snapshotDigest: ownerDigest,
+            deliveryResources: ownDeliveryResources,
+          }),
+        );
+      } else {
+        blockedHolders.push({
+          key: ownerKey,
+          scope: "project",
+          root,
+          reason: "owner-unresponsive",
+          action: pid !== null ? "stop-unresponsive" : null,
+          epoch: primaryEpoch,
+          pid,
+          ...(machine !== undefined ? { machine } : {}),
+          ...(ownDelivery ? { resourceCount: ownDelivery.count } : {}),
+          snapshotDigest: ownerDigest,
+          ...(ownDeliveryResources
+            ? { deliveryResources: ownDeliveryResources }
+            : {}),
+        });
+      }
+    } else {
+      if (pid !== null) decodableHolders.push(primaryHolder);
+      const workers = await evaluateWorkers(
+        ledger,
+        primaryEpoch,
+        {
+          reboot: primaryHolder.reboot,
+          host,
+          machine,
+          allowForeignTakeOver: false,
+        },
+        false,
+      );
+      if (workers.restartRequested) anyRestart = true;
+      if (workers.running > 0 || workers.corruptLedger) {
+        blockedHolders.push({
+          key: ownerKey,
+          scope: "project",
+          root,
+          reason: "workers-running",
+          action: null,
+          epoch: primaryEpoch,
+          pid,
+          ...(host ? { host } : {}),
+          snapshotDigest: ownerDigest,
+          ...(workers.corruptLedger ? { detail: CORRUPT_LEDGER_DETAIL } : {}),
+        });
+      } else {
+        totalWorkers += workers.stopped;
+        if (
+          primaryEpoch &&
+          ownDelivery &&
+          deliveryRequiresGrant(
+            c,
+            root,
+            primaryEpoch,
+            selectedOwnerMark(s, primaryEpoch),
+          )
+        ) {
+          blockedHolders.push({
+            key: ownerKey,
+            scope: "project",
+            root,
+            reason: "holder-unknown",
+            action: "take-over",
+            epoch: primaryEpoch,
+            pid,
+            resourceCount: ownDelivery.count,
+            ...(workers.stopped > 0
+              ? { localWorkersToStop: workers.stopped }
+              : {}),
+            snapshotDigest: ownerDigest,
+            ...(ownDeliveryResources
+              ? { deliveryResources: ownDeliveryResources }
+              : {}),
+          });
+        }
+      }
+    }
+  }
+
+  // Classify every extra delivery epoch independently (never merged with primary!).
+  for (const item of extras) {
+    const {
+      extra,
+      key,
+      holder: extraHolder,
+      pid: extraPid,
+      host: extraHost,
+      machine: extraMachine,
+      uniformMark,
+      digest,
+      resources,
+    } = item;
+    if (
+      extraHolder.state === "unknown" &&
+      options.responsive &&
+      !scoped &&
+      (await checkResponsive())
+    )
+      return { kind: "inspect", status: "live", epoch: extra.epoch };
+    if (extraHolder.state === "live") {
+      if (!options.responsive || (!scoped && (await checkResponsive())))
+        return { kind: "inspect", status: "live", epoch: extra.epoch };
+      const ours =
+        !!uniformMark?.started &&
+        uniformMark.pid === extraPid &&
+        holderState(uniformMark).state === "live";
+      if (!ours) {
+        blockedHolders.push(
+          await classifyTakeOverHolder(ledger, {
+            key,
+            scope: "project",
+            root,
+            reason: "holder-unknown",
+            epoch: extra.epoch,
+            pid: extraPid,
+            lookupHost: extraHost,
+            machine: extraMachine,
+            resourceCount: extra.count,
+            snapshotDigest: digest,
+            deliveryResources: resources,
+          }),
+        );
+      } else {
+        blockedHolders.push({
+          key,
+          scope: "project",
+          root,
+          reason: "owner-unresponsive",
+          action: extraPid !== null ? "stop-unresponsive" : null,
+          epoch: extra.epoch,
+          pid: extraPid,
+          ...(extraMachine !== undefined ? { machine: extraMachine } : {}),
+          resourceCount: extra.count,
+          snapshotDigest: digest,
+          ...(resources ? { deliveryResources: resources } : {}),
+        });
+      }
+      continue;
+    }
+    if (extraHolder.state === "foreign" || extraHolder.state === "unknown") {
+      blockedHolders.push(
+        await classifyTakeOverHolder(ledger, {
+          key,
+          scope: "project",
+          root,
+          reason:
+            extraHolder.state === "foreign" ? "foreign-host" : "holder-unknown",
+          epoch: extra.epoch,
+          pid: extraPid,
+          lookupHost: extraHost,
+          displayHost: extraHolder.state === "foreign" ? extraHost : undefined,
+          machine: extraMachine,
+          resourceCount: extra.count,
+          snapshotDigest: digest,
+          deliveryResources: resources,
+        }),
+      );
+      continue;
+    }
+    if (!extra.corrupt) decodableHolders.push(...extra.holders);
+    const workers = await evaluateWorkers(
+      ledger,
+      extra.epoch,
+      {
+        reboot: extraHolder.reboot,
+        host: extraHost,
+        machine: extraMachine,
+        allowForeignTakeOver: false,
+      },
+      false,
+    );
+    if (workers.restartRequested) anyRestart = true;
+    if (workers.running > 0 || workers.corruptLedger) {
+      blockedHolders.push({
+        key,
+        scope: "project",
+        root,
+        reason: "workers-running",
+        action: null,
+        epoch: extra.epoch,
+        pid: extraPid,
+        ...(extraHost ? { host: extraHost } : {}),
+        resourceCount: extra.count,
+        snapshotDigest: digest,
+        ...(workers.corruptLedger ? { detail: CORRUPT_LEDGER_DETAIL } : {}),
       });
-    } catch {
+      continue;
+    }
+    totalWorkers += workers.stopped;
+    if (deliveryRequiresGrant(c, root, extra.epoch, uniformMark)) {
+      blockedHolders.push({
+        key,
+        scope: "project",
+        root,
+        reason: "holder-unknown",
+        action: "take-over",
+        epoch: extra.epoch,
+        pid: extraPid,
+        ...(extraHost ? { host: extraHost } : {}),
+        resourceCount: extra.count,
+        ...(workers.stopped > 0 ? { localWorkersToStop: workers.stopped } : {}),
+        snapshotDigest: digest,
+        ...(resources ? { deliveryResources: resources } : {}),
+      });
+    }
+  }
+
+  // Inspect orphan/stopped process ledger whenever present (both scoped and unscoped).
+  let stoppedLedgerNeedsClean = false;
+  if (ledgerOnlyEpoch && hasStoppedLedger) {
+    const regVal =
+      s.registration && s.registration !== "unreadable"
+        ? s.registration.value
+        : null;
+    const workers = await evaluateWorkers(
+      ledger,
+      ledgerOnlyEpoch,
+      {
+        reboot: false,
+        ...(regVal && regVal.epoch === ledgerOnlyEpoch
+          ? { host: regVal.host, machine: regVal.machine }
+          : {}),
+        allowForeignTakeOver: false,
+      },
+      false,
+    );
+    if (workers.running > 0 || workers.corruptLedger) {
+      blockedHolders.push({
+        key: `project-owner:${ledgerOnlyEpoch}`,
+        scope: "project",
+        root,
+        reason: "workers-running",
+        action: null,
+        epoch: ledgerOnlyEpoch,
+        pid: null,
+        snapshotDigest: fullDigest,
+        ...(workers.corruptLedger ? { detail: CORRUPT_LEDGER_DETAIL } : {}),
+      });
+    } else if (
+      workers.stopped > 0 ||
+      workers.archiveLedger ||
+      workers.hasLedgerFile
+    ) {
+      totalWorkers += workers.stopped;
+      stoppedLedgerNeedsClean = true;
+    }
+  }
+
+  if (blockedHolders.length > 0)
+    return blockedInspect(blockedHolders, fullDigest);
+
+  if (
+    !primary &&
+    extras.length === 0 &&
+    !stoppedLedgerNeedsClean &&
+    (scoped || s.temporaries.length === 0)
+  )
+    return { kind: "inspect", status: "clean" };
+
+  const allReboot =
+    decodableHolders.length > 0 && decodableHolders.every((h) => h.reboot);
+  const cause: RecoveryEvent["cause"] =
+    !primary && !extras.length
+      ? totalWorkers > 0
+        ? "crash"
+        : "storage"
+      : allReboot
+        ? "reboot"
+        : anyRestart
+          ? "restart"
+          : "crash";
+  return {
+    kind: "inspect",
+    status: "reclaimable",
+    cause,
+    workers: totalWorkers,
+    epoch: primary?.epoch ?? extras[0]?.extra.epoch ?? scoped ?? null,
+  };
+}
+
+/** Heal one project's ownership, by its canonical root (which may be missing).
+ * Always executes real worker shutdown and lock reclamation; never returns
+ * `reclaimable`, never accepts a broad `takeOver` boolean, and checks
+ * `options.authority` before every irreversible step. */
+export async function healProjectAt(
+  c: ServiceCoordination,
+  root: string,
+  options: HealOptions = {},
+): Promise<HealExecutionOutcome> {
+  const log = new RecoveryLog(c.files);
+  const scoped = options.expectedEpoch;
+  const grants = options.grants;
+  const hasGrants = (grants?.size ?? 0) > 0;
+  const authority = options.authority;
+  const checkAuthority = () => !authority || authority.assertCurrent();
+  if (!checkAuthority()) return healChangedHolder;
+
+  const analysis = analyzeProject(c, root, options);
+  if (
+    options.expectedSnapshotDigest &&
+    options.expectedSnapshotDigest !== analysis.fullDigest
+  )
+    return healChangedHolder;
+  if (analysis.kind === "clean")
+    return hasGrants ? healChangedHolder : { kind: "heal", status: "clean" };
+  if (analysis.kind === "conflict") {
+    return {
+      kind: "heal",
+      status: "blocked",
+      reason: "state-conflict",
+      pid: analysis.pid,
+      ...(analysis.host ? { host: analysis.host } : {}),
+      detail: analysis.detail,
+    };
+  }
+  if (analysis.kind === "unproven-scoped")
+    return blockedOrChanged(
+      hasGrants,
+      analysis.reason,
+      analysis.pid,
+      analysis.host,
+    );
+
+  let { s } = analysis;
+  const {
+    p,
+    ledger,
+    fullDigest,
+    primary,
+    extras,
+    ledgerOnlyEpoch,
+    hasStoppedLedger,
+    checkResponsive,
+  } = analysis;
+
+  // Validate ALL grants and holder states BEFORE executing any irreversible step.
+  let includePrimary = !!primary;
+  let holder: Holder = primary?.holder ?? { state: "dead", reboot: false };
+  let epoch: string | null = primary?.epoch ?? null;
+  let pid: number | null = primary?.pid ?? null;
+  let host = primary?.host;
+  let machine = primary?.machine;
+  const ownDelivery = primary?.ownDelivery;
+
+  let primaryAction: "dead" | "take-over" | "stop-unresponsive" = "dead";
+  let primaryGrant: ScopedGrant | undefined;
+  let primaryStopMark: OwnerLockValue | null = null;
+
+  const checkProjectGrant = (
+    action: "take-over" | "stop-unresponsive",
+    key: HolderKey,
+    targetEpoch: string | null,
+    targetPid: number | null,
+    digest: string,
+  ): ScopedGrant | undefined => {
+    const candidate = grants?.get(key);
+    return matchesGrant(candidate, {
+      action,
+      key,
+      scope: "project",
+      root,
+      epoch: targetEpoch,
+      pid: targetPid,
+      snapshotDigest: digest,
+    })
+      ? candidate
+      : undefined;
+  };
+
+  if (primary) {
+    const candidateGrant = grants?.get(primary.key);
+    // Preserve last-chance responsive probe for confirmed foreign-host takeover.
+    if (
+      (holder.state === "unknown" ||
+        (holder.state === "foreign" && !!candidateGrant)) &&
+      options.responsive &&
+      (await checkResponsive())
+    )
+      return { kind: "heal", status: "live", epoch };
+
+    if (holder.state === "foreign" || holder.state === "unknown") {
+      const granted = checkProjectGrant(
+        "take-over",
+        primary.key,
+        epoch,
+        pid,
+        primary.digest,
+      );
+      if (!granted)
+        return blockedOrChanged(
+          hasGrants,
+          holder.state === "foreign" ? "foreign-host" : "holder-unknown",
+          pid,
+          holder.state === "foreign" ? host : undefined,
+        );
+      primaryAction = "take-over";
+      primaryGrant = granted;
+    } else if (holder.state === "live") {
+      if (!options.responsive || (await checkResponsive()))
+        return { kind: "heal", status: "live", epoch };
+      const mark = s.owner && s.owner !== "unreadable" ? s.owner.value : null;
+      const ours =
+        !!mark?.started &&
+        mark.pid === pid &&
+        holderState(mark).state === "live";
+      if (!ours) {
+        const granted = checkProjectGrant(
+          "take-over",
+          primary.key,
+          epoch,
+          pid,
+          primary.digest,
+        );
+        if (!granted) return blockedOrChanged(hasGrants, "holder-unknown", pid);
+        primaryAction = "take-over";
+        primaryGrant = granted;
+      } else {
+        const granted =
+          pid !== null
+            ? checkProjectGrant(
+                "stop-unresponsive",
+                primary.key,
+                epoch,
+                pid,
+                primary.digest,
+              )
+            : undefined;
+        if (!granted)
+          return blockedOrChanged(hasGrants, "owner-unresponsive", pid);
+        primaryAction = "stop-unresponsive";
+        primaryGrant = granted;
+        primaryStopMark = mark;
+      }
+    } else if (
+      epoch &&
+      ownDelivery &&
+      deliveryRequiresGrant(c, root, epoch, selectedOwnerMark(s, epoch))
+    ) {
+      // Dead local owner with mismatched shared delivery lock: keep
+      // `primaryAction = "dead"` so local same-boot workers are NEVER skipped!
+      const granted = checkProjectGrant(
+        "take-over",
+        primary.key,
+        epoch,
+        pid,
+        primary.digest,
+      );
+      if (!granted) return blockedOrChanged(hasGrants, "holder-unknown", pid);
+      primaryGrant = granted;
+    }
+  }
+
+  interface ExtraPlan {
+    item: ExtraEpochEvaluation;
+    action: "dead" | "take-over" | "stop-unresponsive";
+    grant?: ScopedGrant;
+  }
+  const extraPlans: ExtraPlan[] = [];
+  for (const item of extras) {
+    if (
+      item.holder.state === "unknown" &&
+      options.responsive &&
+      !scoped &&
+      (await checkResponsive())
+    )
+      return { kind: "heal", status: "live", epoch: item.extra.epoch };
+    if (item.holder.state === "live") {
+      if (!options.responsive || (!scoped && (await checkResponsive())))
+        return { kind: "heal", status: "live", epoch: item.extra.epoch };
+      const ours =
+        !!item.uniformMark?.started &&
+        item.uniformMark.pid === item.pid &&
+        holderState(item.uniformMark).state === "live";
+      if (!ours) {
+        const granted = checkProjectGrant(
+          "take-over",
+          item.key,
+          item.extra.epoch,
+          item.pid,
+          item.digest,
+        );
+        if (!granted)
+          return blockedOrChanged(hasGrants, "holder-unknown", item.pid);
+        extraPlans.push({ item, action: "take-over", grant: granted });
+        continue;
+      }
+      const granted =
+        item.pid !== null
+          ? checkProjectGrant(
+              "stop-unresponsive",
+              item.key,
+              item.extra.epoch,
+              item.pid,
+              item.digest,
+            )
+          : undefined;
+      if (!granted)
+        return blockedOrChanged(hasGrants, "owner-unresponsive", item.pid);
+      extraPlans.push({ item, action: "stop-unresponsive", grant: granted });
+      continue;
+    }
+    if (item.holder.state === "foreign" || item.holder.state === "unknown") {
+      const granted = checkProjectGrant(
+        "take-over",
+        item.key,
+        item.extra.epoch,
+        item.pid,
+        item.digest,
+      );
+      if (!granted)
+        return blockedOrChanged(
+          hasGrants,
+          item.holder.state === "foreign" ? "foreign-host" : "holder-unknown",
+          item.pid,
+          item.holder.state === "foreign" ? item.host : undefined,
+        );
+      extraPlans.push({ item, action: "take-over", grant: granted });
+      continue;
+    }
+    if (deliveryRequiresGrant(c, root, item.extra.epoch, item.uniformMark)) {
+      const granted = checkProjectGrant(
+        "take-over",
+        item.key,
+        item.extra.epoch,
+        item.pid,
+        item.digest,
+      );
+      if (!granted)
+        return blockedOrChanged(hasGrants, "holder-unknown", item.pid);
+      extraPlans.push({ item, action: "dead", grant: granted });
+      continue;
+    }
+    extraPlans.push({ item, action: "dead" });
+  }
+
+  // Re-verify full snapshot & outer authority after any async `responsive()` probes.
+  if (!checkAuthority()) return healChangedHolder;
+  if (hasGrants) {
+    const fresh = snapshotProject(c, p);
+    if (fullProjectDigest(p, fresh, ledger, scoped) !== fullDigest)
+      return healChangedHolder;
+    s = fresh;
+  }
+
+  // Execute approved unresponsive owner process stops (never signaling take-over holders).
+  let stoppedOwner = false;
+  if (includePrimary && primaryAction === "stop-unresponsive") {
+    if (!primaryStopMark)
       return {
+        kind: "heal",
+        status: "blocked",
+        reason: "owner-unresponsive",
+        pid,
+      };
+    const res = await stopOwnerProcess(primaryStopMark, authority);
+    if (res.authorityFailed) return healChangedHolder;
+    if (!res.stopped)
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "owner-unresponsive",
+        pid,
+      };
+    stoppedOwner = true;
+    const prevPrimaryEpoch = epoch;
+    s = snapshotProject(c, p);
+    ({ holder, epoch, pid, host, machine } = holders(s));
+    epoch ??= prevPrimaryEpoch;
+    includePrimary = active(s);
+    if (holder.state !== "dead")
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "owner-unresponsive",
+        pid,
+      };
+  }
+  for (const plan of extraPlans) {
+    if (plan.action !== "stop-unresponsive") continue;
+    const mark = plan.item.uniformMark;
+    if (!mark)
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "owner-unresponsive",
+        pid: plan.item.pid,
+      };
+    const res = await stopOwnerProcess(mark, authority);
+    if (res.authorityFailed) return healChangedHolder;
+    if (!res.stopped || holderState(mark).state !== "dead")
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "owner-unresponsive",
+        pid: plan.item.pid,
+      };
+    stoppedOwner = true;
+  }
+
+  // Stop leftover local workers by exact identity (NEVER skipped on same boot).
+  let totalStoppedWorkers = 0;
+  let anyRestart = false;
+  const archiveLedgers: string[] = [];
+  let removedStaleLedger = false;
+
+  if (epoch && (includePrimary || stoppedOwner)) {
+    const w = await evaluateWorkers(
+      ledger,
+      epoch,
+      {
+        reboot: holder.reboot,
+        host,
+        machine,
+        allowForeignTakeOver: primaryAction === "take-over",
+        authority,
+      },
+      true,
+    );
+    if (w.authorityFailed) return healChangedHolder;
+    if (w.running > 0 || w.corruptLedger)
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "workers-running",
+        pid,
+      };
+    totalStoppedWorkers += w.stopped;
+    if (w.restartRequested) anyRestart = true;
+    if (w.archiveLedger) archiveLedgers.push(epoch);
+  }
+  for (const plan of extraPlans) {
+    const w = await evaluateWorkers(
+      ledger,
+      plan.item.extra.epoch,
+      {
+        reboot: plan.item.holder.reboot,
+        host: plan.item.host,
+        machine: plan.item.machine,
+        allowForeignTakeOver: plan.action === "take-over",
+        authority,
+      },
+      true,
+    );
+    if (w.authorityFailed) return healChangedHolder;
+    if (w.running > 0 || w.corruptLedger)
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "workers-running",
+        pid: plan.item.pid ?? pid,
+      };
+    totalStoppedWorkers += w.stopped;
+    if (w.restartRequested) anyRestart = true;
+    if (w.archiveLedger) archiveLedgers.push(plan.item.extra.epoch);
+  }
+  if (ledgerOnlyEpoch && hasStoppedLedger) {
+    const regVal =
+      s.registration && s.registration !== "unreadable"
+        ? s.registration.value
+        : null;
+    const w = await evaluateWorkers(
+      ledger,
+      ledgerOnlyEpoch,
+      {
+        reboot: false,
+        ...(regVal && regVal.epoch === ledgerOnlyEpoch
+          ? { host: regVal.host, machine: regVal.machine }
+          : {}),
+        allowForeignTakeOver: false,
+        authority,
+      },
+      true,
+    );
+    if (w.authorityFailed) return healChangedHolder;
+    if (w.running > 0 || w.corruptLedger)
+      return {
+        kind: "heal",
+        status: "blocked",
+        reason: "workers-running",
+        pid: null,
+      };
+    totalStoppedWorkers += w.stopped;
+    if (w.restartRequested) anyRestart = true;
+    if (w.archiveLedger) archiveLedgers.push(ledgerOnlyEpoch);
+    else if (w.hasLedgerFile) removedStaleLedger = true;
+  }
+
+  // Preflight delivery resource authorization before mutating disk.
+  const expectedOwner = includePrimary
+    ? selectedOwnerMark(s, epoch)
+    : undefined;
+  const preflightDelivery = (
+    targetEpoch: string,
+    grant: ScopedGrant | undefined,
+    owner: Partial<ReturnType<typeof selfMark>> | undefined,
+    blockPid: number | null,
+  ): HealExecutionOutcome | null => {
+    try {
+      recoverDeliveryResources(c.files, root, targetEpoch, {
+        inspect: true,
+        authorizedResources: grant?.deliveryResources,
+        expectedOwner: owner,
+      });
+      return null;
+    } catch (error) {
+      if (error instanceof ContractError && error.code === "conflict")
+        return healChangedHolder;
+      return {
+        kind: "heal",
         status: "blocked",
         reason: "holder-unknown",
-        pid: extraPid ?? pid,
+        pid: blockPid,
       };
     }
+  };
+  if (includePrimary && epoch && ownDelivery) {
+    const fail = preflightDelivery(epoch, primaryGrant, expectedOwner, pid);
+    if (fail) return fail;
   }
-  const restarted =
-    (epoch ? ledger.restartRequested(epoch) : false) ||
-    extraEpochs.some(({ extra }) => ledger.restartRequested(extra.epoch));
+  for (const plan of extraPlans) {
+    const fail = preflightDelivery(
+      plan.item.extra.epoch,
+      plan.grant,
+      plan.item.uniformMark,
+      plan.item.pid ?? pid,
+    );
+    if (fail) return fail;
+  }
+
+  // Commit mutations with per-step authority verification.
   const decodableHolders: Holder[] = [
-    ...(active(s) && pid !== null ? [holder] : []),
-    ...extraEpochs
-      .filter(({ extra }) => !extra.corrupt)
-      .flatMap(({ extra }) => extra.holders),
+    ...(includePrimary && pid !== null ? [holder] : []),
+    ...extraPlans
+      .filter(({ item }) => !item.extra.corrupt)
+      .flatMap(({ item }) => item.extra.holders),
   ];
   const allReboot =
     decodableHolders.length > 0 && decodableHolders.every((h) => h.reboot);
   const cause: RecoveryEvent["cause"] =
-    !active(s) && !extraEpochs.length
-      ? "storage"
+    !includePrimary && !extraPlans.length
+      ? totalStoppedWorkers > 0
+        ? "crash"
+        : "storage"
       : allReboot
         ? "reboot"
-        : restarted
+        : anyRestart
           ? "restart"
           : "crash";
-  if (options.inspect)
-    return { status: "reclaimable", cause, workers: totalStoppedWorkers };
+
   const actions = new Set<RecoveryEvent["actions"][number]>();
   if (stoppedOwner) actions.add("stopped-owner");
   if (totalStoppedWorkers) actions.add("stopped-workers");
   const archive = log.archive();
-  if (
-    epoch &&
-    recoverDeliveryResources(c.files, root, epoch, {
-      takeOver: options.takeOver,
-      expectedOwner,
-      archive: (path) => archive.keep(path),
-    })
-  )
-    actions.add("released-locks");
-  for (const { extra, uniformMark } of extraEpochs) {
+
+  try {
     if (
-      recoverDeliveryResources(c.files, root, extra.epoch, {
-        takeOver: options.takeOver,
-        expectedOwner: uniformMark,
+      includePrimary &&
+      epoch &&
+      ownDelivery &&
+      recoverDeliveryResources(c.files, root, epoch, {
+        authorizedResources: primaryGrant?.deliveryResources,
+        expectedOwner,
         archive: (path) => archive.keep(path),
+        beforeMutate: checkAuthority,
       })
     )
       actions.add("released-locks");
+
+    for (const plan of extraPlans) {
+      if (
+        recoverDeliveryResources(c.files, root, plan.item.extra.epoch, {
+          authorizedResources: plan.grant?.deliveryResources,
+          expectedOwner: plan.item.uniformMark,
+          archive: (path) => archive.keep(path),
+          beforeMutate: checkAuthority,
+        })
+      )
+        actions.add("released-locks");
+    }
+
+    if (includePrimary) {
+      await waitForRegistry(c, () => reclaim(c, p, s, archive, authority));
+      actions.add("released-locks");
+    }
+  } catch (error) {
+    if (error instanceof ContractError && error.code === "conflict")
+      return healChangedHolder;
+    throw error;
   }
-  if (active(s)) {
-    await waitForRegistry(c, () => reclaim(c, p, s, archive));
-    actions.add("released-locks");
+
+  if (!scoped) {
+    for (const path of projectTemporaries(p)) {
+      if (!checkAuthority()) return healChangedHolder;
+      archive.keep(path);
+      actions.add("removed-temporaries");
+    }
+    if (includePrimary && metadataDamaged(c, p)) {
+      if (!checkAuthority()) return healChangedHolder;
+      archive.keep(p.service, "service-v1");
+      actions.add("archived-state");
+    }
   }
-  // Interrupted atomic replacements never became state.
-  for (const path of snapshotProject(c, p).temporaries) {
-    archive.keep(path);
-    actions.add("removed-temporaries");
-  }
-  // Metadata a crash left half-written cannot be completed; keep it aside so
-  // the next start initializes this project afresh. Only a dead owner's.
-  if (active(s) && metadataDamaged(c, p)) {
-    archive.keep(p.service, "service-v1");
+
+  for (const corruptEpoch of archiveLedgers) {
+    archive.keep(ledger.path(corruptEpoch));
     actions.add("archived-state");
   }
-  if (epoch) ledger.remove(epoch);
-  for (const { extra } of extraEpochs) ledger.remove(extra.epoch);
-  if (!actions.size) return { status: "clean" };
+  if (includePrimary && epoch && !archiveLedgers.includes(epoch))
+    ledger.remove(epoch);
+  for (const plan of extraPlans)
+    if (!archiveLedgers.includes(plan.item.extra.epoch))
+      ledger.remove(plan.item.extra.epoch);
+  if (
+    ledgerOnlyEpoch &&
+    removedStaleLedger &&
+    !archiveLedgers.includes(ledgerOnlyEpoch)
+  ) {
+    ledger.remove(ledgerOnlyEpoch);
+    if (!totalStoppedWorkers) actions.add("removed-temporaries");
+  }
+
+  if (!actions.size) return { kind: "heal", status: "clean" };
   return {
+    kind: "heal",
     status: "healed",
     event: log.record({
       scope: "project",
@@ -966,6 +2931,7 @@ export async function healProjectAt(
     }),
   };
 }
+
 /** Selection metadata a crash left half-written (or otherwise undecodable).
  * Unknown extra entries are not damage: a newer release may have added them. */
 function metadataDamaged(c: ServiceCoordination, p: ProjectFiles): boolean {
@@ -1009,35 +2975,34 @@ function metadataDamaged(c: ServiceCoordination, p: ProjectFiles): boolean {
     return true;
   }
 }
+
 /** Release a proven-dead owner's fences in the same order an orderly release
- * uses: registration, reservation, capability, owner lock, checkout lock. */
+ * uses: registration, reservation, capability, owner lock, checkout lock.
+ * Re-verifies both project file snapshots and outer authority inside the short
+ * exclusive registry section before modifying anything. */
 function reclaim(
   c: ServiceCoordination,
   p: ProjectFiles,
   expected: ProjectSnapshot,
   archive: ReturnType<RecoveryLog["archive"]>,
+  authority?: AuthorityGuard,
 ): void {
   c.mutateRegistry((view, mutate) => {
+    if (authority && !authority.assertCurrent())
+      throw new ContractError("conflict");
     const s = snapshotProject(c, p);
-    const same = (
-      a: { snapshot: FileSnapshot } | FileSnapshot | "unreadable" | undefined,
-      b: typeof a,
-    ) => {
-      const id = (x: typeof a) =>
-        x === undefined
-          ? "absent"
-          : x === "unreadable"
-            ? "unreadable"
-            : "snapshot" in x
-              ? `${x.snapshot.identity}:${x.snapshot.stamp}`
-              : `${x.identity}:${x.stamp}`;
-      return id(a) === id(b);
-    };
+    const regPath = join(p.service, "registration.json");
+    const ownerPath = join(p.service, "owner.lock");
+    const capPath = join(p.service, "local-capability.json");
     if (
-      !same(s.registration, expected.registration) ||
-      !same(s.owner, expected.owner) ||
-      !same(s.capability, expected.capability) ||
-      !same(s.checkout, expected.checkout) ||
+      fileIdentity(regPath, s.registration) !==
+        fileIdentity(regPath, expected.registration) ||
+      fileIdentity(ownerPath, s.owner) !==
+        fileIdentity(ownerPath, expected.owner) ||
+      fileIdentity(capPath, s.capability) !==
+        fileIdentity(capPath, expected.capability) ||
+      fileIdentity(p.checkoutPath, s.checkout) !==
+        fileIdentity(p.checkoutPath, expected.checkout) ||
       encoded(s.row ?? null) !== encoded(expected.row ?? null)
     )
       throw new ContractError("conflict");
@@ -1090,184 +3055,33 @@ function reclaim(
   });
 }
 
+export async function inspectProject(
+  c: ServiceCoordination,
+  options: InspectOptions = {},
+): Promise<InspectOutcome> {
+  const registry = await inspectRegistry(c, { liveWaitMs: options.liveWaitMs });
+  if (registry.status === "blocked") return registry;
+  return inspectProjectAt(c, c.store.root, options);
+}
+
 /** Heal the selected project before its owner starts, the short registry
  * lock first (a crash inside a registry operation leaves both). */
 export async function healProject(
   c: ServiceCoordination,
   options: HealOptions = {},
-): Promise<HealOutcome> {
+): Promise<HealExecutionOutcome> {
   const registry = await new RegistryHealer(c).heal({
-    inspect: options.inspect,
-    takeOver: options.takeOver,
+    liveWaitMs: options.liveWaitMs,
+    authority: options.authority,
   });
   if (registry.status === "blocked") return registry;
   return healProjectAt(c, c.store.root, options);
 }
 
-/** Heal the unified workbench's own registration and lock. */
-export async function healWorkbench(
-  store: GatewayStore,
-  options: HealOptions = {},
-): Promise<HealOutcome> {
-  const log = new RecoveryLog(store.files);
-  const lockPath = store.path("gateway.lock"),
-    registrationPath = store.path("gateway.json");
-  if (!store.files.directory(store.directory)) return { status: "clean" };
-  const lock = readFile(store.files, lockPath, decodeGatewayLock);
-  const registration = readFile(
-    store.files,
-    registrationPath,
-    decodeGatewayRegistration,
-  );
-  const temporaries = [
-    ...strayTemporaries(store.directory),
-    ...strayTemporaries(store.path("projects")),
-  ];
-  const value =
-    registration && registration !== "unreadable" ? registration.value : null;
-  const activeNow = !!(
-    lock ||
-    registration === "unreadable" ||
-    (registration && value?.phase !== "stopped")
-  );
-  let input: unknown = null;
-  try {
-    input = store.read();
-  } catch {
-    input = null;
-  }
-  // Any existing workbench directory without a readable selection (including a
-  // crash before gateway.json/gateway.lock were written) cannot be completed.
-  const damaged = !input;
-  if (!activeNow && !temporaries.length && !damaged) return { status: "clean" };
-  const found: Holder[] = [];
-  let pid: number | null = null;
-  const lockEntry = lock && lock !== "unreadable" ? lock : null;
-  const lockMark = lockEntry?.value?.pid
-    ? (lockEntry.value as ProcessMark)
-    : null;
-  if (lockMark && lockEntry) {
-    pid = lockMark.pid;
-    found.push(holderState(lockMark, stampTime(lockEntry.snapshot.stamp)));
-  }
-  if (value && value.phase !== "stopped") {
-    pid ??= value.pid;
-    const valueHost = value.host ?? hostname();
-    const sameLockIdentity =
-      !!lockMark &&
-      !!(lockMark.boot || lockMark.started) &&
-      lockMark.pid === value.pid &&
-      lockMark.host === valueHost;
-    if (!sameLockIdentity) {
-      found.push(
-        holderState(
-          { pid: value.pid, host: valueHost },
-          registration && registration !== "unreadable"
-            ? stampTime(registration.snapshot.stamp)
-            : undefined,
-        ),
-      );
-    }
-  }
-  // Older or unreadable locks name no process: only a lock left alone for a
-  // minute (its writer publishes the registration immediately) counts as abandoned.
-  if (!found.length && lock) {
-    const writtenAt =
-      lock === "unreadable"
-        ? (() => {
-            try {
-              return lstatSync(lockPath).mtimeMs;
-            } catch {
-              return Date.now();
-            }
-          })()
-        : (stampTime(lock.snapshot.stamp) ?? Date.now());
-    found.push({
-      state: Date.now() - writtenAt > 60_000 ? "dead" : "unknown",
-      reboot: false,
-    });
-  }
-  const holder = combine(found);
-  const takenOver =
-    !!options.takeOver &&
-    (holder.state === "foreign" || holder.state === "unknown");
-  if (activeNow && !takenOver) {
-    if (holder.state === "foreign")
-      return { status: "blocked", reason: "foreign-host", pid };
-    if (holder.state === "unknown")
-      return options.responsive && (await options.responsive())
-        ? { status: "live" }
-        : { status: "blocked", reason: "holder-unknown", pid };
-    if (holder.state === "live") {
-      if (!options.responsive || (await options.responsive()))
-        return { status: "live" };
-      const ours = !!(
-        lockMark?.started &&
-        lockMark.pid === pid &&
-        holderState(lockMark).state === "live"
-      );
-      if (!options.stopUnresponsive || !ours || options.inspect || pid === null)
-        return { status: "blocked", reason: "owner-unresponsive", pid };
-      if (!(await stopOwnerProcess(pid)))
-        return { status: "blocked", reason: "owner-unresponsive", pid };
-      return healWorkbench(store, { ...options, stopUnresponsive: false });
-    }
-  }
-  const cause: RecoveryEvent["cause"] =
-    !activeNow || damaged ? "storage" : holder.reboot ? "reboot" : "crash";
-  const ledger = new ProcessLedger(store.files);
-  const epoch = value?.epoch ?? null;
-  const workers = takenOver
-    ? { stopped: 0, running: 0 }
-    : await stopWorkers(ledger, epoch, holder.reboot, !!options.inspect);
-  if (workers.running)
-    return { status: "blocked", reason: "workers-running", pid };
-  if (options.inspect)
-    return { status: "reclaimable", cause, workers: workers.stopped };
-  const actions = new Set<RecoveryEvent["actions"][number]>();
-  if (workers.stopped) actions.add("stopped-workers");
-  const archive = log.archive();
-  for (const path of temporaries) {
-    archive.keep(path);
-    actions.add("removed-temporaries");
-  }
-  if (damaged) {
-    // Without a readable registration the workbench starts afresh; the old
-    // directory (recent projects included) stays in the archive.
-    archive.keep(store.directory, "workbench");
-    actions.add("archived-state");
-  } else if (activeNow) {
-    if (
-      value &&
-      registration &&
-      registration !== "unreadable" &&
-      value.phase !== "stopped"
-    )
-      store.files.replace(
-        registrationPath,
-        registration.snapshot,
-        encoded({ ...value, phase: "stopped" }),
-      );
-    if (lock === "unreadable") archive.keep(lockPath);
-    else if (lock) store.files.remove(lockPath, lock.snapshot);
-    actions.add("released-locks");
-  }
-  if (epoch) ledger.remove(epoch);
-  return {
-    status: "healed",
-    event: log.record({
-      scope: "workbench",
-      path: null,
-      cause,
-      actions: [...actions],
-      workers: workers.stopped,
-      archive: archive.used() ? archive.name : null,
-    }),
-  };
-}
 interface GatewayLock extends Partial<ProcessMark> {
   epoch: string;
 }
+
 function decodeGatewayLock(value: unknown): GatewayLock {
   const o = closed(
     value,
@@ -1286,16 +3100,19 @@ function decodeGatewayLock(value: unknown): GatewayLock {
     ...decodeMarkFields(o),
   };
 }
+
 function decodeGatewayRegistration(value: unknown): {
   epoch?: string;
   pid: number;
   host?: string;
+  machine?: string | null;
   phase: string;
 } {
   const o = value as {
     epoch?: string;
     pid: number;
     host?: string;
+    machine?: string | null;
     phase: string;
   };
   if (
@@ -1305,14 +3122,806 @@ function decodeGatewayRegistration(value: unknown): {
   )
     throw new ContractError("corrupt-selected");
   integer(o.pid, 1, 2147483647);
+  if (o.machine !== undefined && o.machine !== null) text(o.machine, 128, true);
   if (o.epoch !== undefined) decodeId(o.epoch);
   return o;
 }
 
-/** Recent events, newest first. */
-export function recentRecoveries(
-  files: ServiceCoordination["files"],
-  limit = 10,
-): RecoveryEvent[] {
-  return new RecoveryLog(files).events(limit);
+interface GatewayControlLock extends ProcessMark {
+  schema: "cadence-workbench-control-lock/1";
+  token: string;
+}
+
+function decodeWorkbenchControlLock(value: unknown): GatewayControlLock {
+  const o = closed(
+    value,
+    markedKeys(value, ["schema", "token", "pid", "host"]),
+  );
+  if (o.schema !== "cadence-workbench-control-lock/1")
+    throw new ContractError("corrupt-selected");
+  return {
+    schema: "cadence-workbench-control-lock/1",
+    token: decodeId(o.token),
+    pid: integer(o.pid, 1, 2147483647),
+    host: text(o.host, 255, true),
+    ...decodeMarkFields(o),
+  };
+}
+
+function readControlLockFile(
+  store: GatewayStore,
+): Read<GatewayControlLock> | "unreadable" | undefined {
+  return readFile(
+    store.files,
+    store.controlLockPath,
+    decodeWorkbenchControlLock,
+  );
+}
+
+function workbenchStateDigest(
+  store: GatewayStore,
+  lock: Read<GatewayLock> | "unreadable" | undefined,
+  registration:
+    | Read<ReturnType<typeof decodeGatewayRegistration>>
+    | "unreadable"
+    | undefined,
+  controlLock?: Read<GatewayControlLock> | "unreadable" | undefined,
+  includeControlLock = false,
+): string {
+  const regEpoch =
+    registration && registration !== "unreadable"
+      ? (registration.value?.epoch ?? null)
+      : null;
+  return hash(
+    encoded([
+      "workbench",
+      store.directory,
+      fileIdentity(store.path("gateway.lock"), lock),
+      fileIdentity(store.path("gateway.json"), registration),
+      ...(includeControlLock
+        ? [fileIdentity(store.controlLockPath, controlLock)]
+        : []),
+      selectionIdentity(store.files, store.path("input.json")),
+      ledgerFileIdentity(new ProcessLedger(store.files), regEpoch),
+    ]),
+  );
+}
+
+function hasPendingSettlementFiles(store: GatewayStore): boolean {
+  const settleDir = store.path("stop-settlement-v1");
+  if (!store.files.directory(settleDir)) return false;
+  try {
+    const d = opendirSync(settleDir);
+    try {
+      return !!d.readSync();
+    } finally {
+      d.closeSync();
+    }
+  } catch {
+    return true;
+  }
+}
+
+interface WorkbenchAnalysis {
+  empty: boolean;
+  lock: Read<GatewayLock> | "unreadable" | undefined;
+  registration:
+    | Read<ReturnType<typeof decodeGatewayRegistration>>
+    | "unreadable"
+    | undefined;
+  controlLock: Read<GatewayControlLock> | "unreadable" | undefined;
+  fullDigest: string;
+  gatewayDigest: string;
+  controlResult: ShortLockInspection;
+  temporaries: string[];
+  value: ReturnType<typeof decodeGatewayRegistration> | null;
+  epoch: string | null;
+  lockMark: ProcessMark | null;
+  epochMismatch: boolean;
+  identityConflict: boolean;
+  activeNow: boolean;
+  damaged: boolean;
+  hasPendingSettlement: boolean;
+  hasStoppedLedger: boolean;
+  holder: Holder;
+  pid: number | null;
+  foreignHost?: string;
+  holderHost?: string;
+  holderMachine?: string | null;
+  key: HolderKey;
+}
+
+/** Shared readonly workbench analysis for `inspectWorkbench` and `healWorkbench`.
+ * Computes both `fullDigest` (binding `control.lock`) and `gatewayDigest`
+ * (excluding `control.lock`) so TOCTOU checks remain active even after clearing
+ * a stale `control.lock`, without invoking `evaluateWorkers`. */
+async function analyzeWorkbench(
+  store: GatewayStore,
+  options: { expectedEpoch?: string; liveWaitMs?: number },
+): Promise<WorkbenchAnalysis> {
+  const lockPath = store.path("gateway.lock");
+  const registrationPath = store.path("gateway.json");
+  const controlLock = readControlLockFile(store);
+  const dirExists = store.files.directory(store.directory);
+  const lock = dirExists
+    ? readFile(store.files, lockPath, decodeGatewayLock)
+    : undefined;
+  const registration = dirExists
+    ? readFile(store.files, registrationPath, decodeGatewayRegistration)
+    : undefined;
+  const fullDigest = workbenchStateDigest(
+    store,
+    lock,
+    registration,
+    controlLock,
+    true,
+  );
+  const gatewayDigest = workbenchStateDigest(
+    store,
+    lock,
+    registration,
+    undefined,
+    false,
+  );
+  const controlResult = await inspectShortLock(
+    store.files,
+    store.controlLockPath,
+    controlLock,
+    decodeWorkbenchControlLock,
+    options.liveWaitMs,
+  );
+  const temporaries = dirExists
+    ? [
+        ...strayTemporaries(store.directory),
+        ...strayTemporaries(store.path("projects")),
+        ...strayTemporaries(store.path("stop-settlement-v1")),
+      ]
+    : [];
+  const value =
+    registration && registration !== "unreadable" ? registration.value : null;
+  const epoch = value?.epoch ?? null;
+  const epochMismatch =
+    !!options.expectedEpoch && value?.epoch !== options.expectedEpoch;
+  const lockEntry = lock && lock !== "unreadable" ? lock : null;
+  const lockMark = lockEntry?.value?.pid
+    ? (lockEntry.value as ProcessMark)
+    : null;
+  const identityConflict = !!(
+    lockMark &&
+    value &&
+    value.phase !== "stopped" &&
+    !sameRecordedIdentity(lockMark, {
+      pid: value.pid,
+      host: value.host ?? lockMark.host,
+      ...(value.machine !== undefined ? { machine: value.machine } : {}),
+    })
+  );
+  const activeNow = !!(
+    lock ||
+    registration === "unreadable" ||
+    (registration && value?.phase !== "stopped")
+  );
+  let input: unknown = null;
+  try {
+    input = dirExists ? store.read() : null;
+  } catch {
+    input = null;
+  }
+  const damaged = dirExists && !input;
+  const hasPendingSettlement = damaged && hasPendingSettlementFiles(store);
+  const ledger = new ProcessLedger(store.files);
+  const stoppedEpoch = !activeNow && value?.phase === "stopped" ? epoch : null;
+  const hasStoppedLedger =
+    !!stoppedEpoch && ledger.inspect(stoppedEpoch).kind !== "absent";
+
+  const found: Holder[] = [];
+  let pid: number | null = null;
+  let foreignHost: string | undefined;
+  let holderHost: string | undefined;
+  let holderMachine: string | null | undefined;
+  const consider = (mark: ProcessMark, at?: number) => {
+    pid ??= mark.pid;
+    holderHost ??= mark.host;
+    if (holderMachine === undefined && mark.machine !== undefined)
+      holderMachine = mark.machine;
+    const state = holderState(mark, at);
+    if (state.state === "foreign") {
+      foreignHost ??= mark.host;
+      if (mark.machine !== undefined) holderMachine = mark.machine;
+    }
+    found.push(state);
+  };
+  if (lockMark && lockEntry)
+    consider(lockMark, stampTime(lockEntry.snapshot.stamp));
+  if (value && value.phase !== "stopped") {
+    const valueHost = value.host ?? hostname();
+    const sameLockIdentity =
+      !!lockMark &&
+      !!(lockMark.machine || lockMark.boot || lockMark.started) &&
+      lockMark.pid === value.pid &&
+      lockMark.host === valueHost &&
+      (value.machine === undefined ||
+        value.machine === null ||
+        value.machine === lockMark.machine);
+    if (!sameLockIdentity) {
+      consider(
+        {
+          pid: value.pid,
+          host: valueHost,
+          ...(value.machine !== undefined ? { machine: value.machine } : {}),
+        },
+        registration && registration !== "unreadable"
+          ? stampTime(registration.snapshot.stamp)
+          : undefined,
+      );
+    }
+  }
+  if (!found.length && lock) {
+    const writtenAt =
+      lock === "unreadable"
+        ? (() => {
+            try {
+              return lstatSync(lockPath).mtimeMs;
+            } catch {
+              return Date.now();
+            }
+          })()
+        : (stampTime(lock.snapshot.stamp) ?? Date.now());
+    found.push({
+      state: Date.now() - writtenAt > 60_000 ? "dead" : "unknown",
+      reboot: false,
+    });
+  }
+  return {
+    empty: !dirExists && !controlLock,
+    lock,
+    registration,
+    controlLock,
+    fullDigest,
+    gatewayDigest,
+    controlResult,
+    temporaries,
+    value,
+    epoch,
+    lockMark,
+    epochMismatch,
+    identityConflict,
+    activeNow,
+    damaged,
+    hasPendingSettlement,
+    hasStoppedLedger,
+    holder: combine(found),
+    pid,
+    foreignHost,
+    holderHost,
+    holderMachine,
+    key: `workbench:${epoch ?? "unknown"}`,
+  };
+}
+
+/** Readonly inspection of the unified workbench's own lock, control lock,
+ * registration and preview workers. Never mutates disk or signals processes. */
+export async function inspectWorkbench(
+  store: GatewayStore,
+  options: InspectOptions = {},
+): Promise<InspectOutcome> {
+  const a = await analyzeWorkbench(store, options);
+  if (a.empty) return { kind: "inspect", status: "clean" };
+  if (a.controlResult.status === "live")
+    return { kind: "inspect", status: "live", epoch: a.epoch };
+  if (a.controlResult.status === "blocked") {
+    return blockedInspect(
+      [
+        {
+          key: "workbench-control-lock",
+          scope: "workbench",
+          root: null,
+          reason: a.controlResult.reason,
+          action: "take-over",
+          epoch: null,
+          pid: a.controlResult.pid,
+          ...(a.controlResult.reason === "foreign-host" && a.controlResult.host
+            ? { host: a.controlResult.host }
+            : {}),
+          ...(a.controlResult.reason === "foreign-host" &&
+          a.controlResult.machine !== undefined
+            ? { machine: a.controlResult.machine }
+            : {}),
+          snapshotDigest: a.fullDigest,
+        },
+      ],
+      a.fullDigest,
+    );
+  }
+  if (a.epochMismatch) {
+    return blockedInspect(
+      [
+        {
+          key: a.key,
+          scope: "workbench",
+          root: null,
+          reason: "holder-changed",
+          action: null,
+          epoch: a.epoch,
+          pid: a.value?.pid ?? null,
+          snapshotDigest: a.fullDigest,
+        },
+      ],
+      a.fullDigest,
+    );
+  }
+  if (a.identityConflict && a.lockMark) {
+    return blockedInspect(
+      [
+        {
+          key: `workbench:${a.epoch ?? "conflict"}`,
+          scope: "workbench",
+          root: null,
+          reason: "state-conflict",
+          action: null,
+          epoch: a.epoch,
+          pid: a.lockMark.pid,
+          host: a.lockMark.host,
+          snapshotDigest: a.fullDigest,
+          detail:
+            "workbench lock and registration name different host or process identities",
+        },
+      ],
+      a.fullDigest,
+    );
+  }
+  const hasControlWork = a.controlResult.status === "reclaimable";
+  if (
+    !a.activeNow &&
+    !a.temporaries.length &&
+    !a.damaged &&
+    !hasControlWork &&
+    !a.hasStoppedLedger
+  )
+    return { kind: "inspect", status: "clean" };
+
+  const ledger = new ProcessLedger(store.files);
+  if (
+    a.activeNow &&
+    a.holder.state === "unknown" &&
+    options.responsive &&
+    (await options.responsive())
+  )
+    return { kind: "inspect", status: "live", epoch: a.epoch };
+  if (a.activeNow) {
+    if (a.holder.state === "foreign" || a.holder.state === "unknown") {
+      return blockedInspect(
+        [
+          await classifyTakeOverHolder(ledger, {
+            key: a.key,
+            scope: "workbench",
+            root: null,
+            reason:
+              a.holder.state === "foreign" ? "foreign-host" : "holder-unknown",
+            epoch: a.epoch,
+            pid: a.pid,
+            lookupHost: a.holderHost,
+            displayHost:
+              a.holder.state === "foreign" ? a.foreignHost : undefined,
+            machine: a.holderMachine,
+            snapshotDigest: a.fullDigest,
+          }),
+        ],
+        a.fullDigest,
+      );
+    }
+    if (a.holder.state === "live") {
+      if (!options.responsive || (await options.responsive()))
+        return { kind: "inspect", status: "live", epoch: a.epoch };
+      const ours = !!(
+        a.lockMark?.started &&
+        a.lockMark.pid === a.pid &&
+        holderState(a.lockMark).state === "live"
+      );
+      if (!ours) {
+        return blockedInspect(
+          [
+            await classifyTakeOverHolder(ledger, {
+              key: a.key,
+              scope: "workbench",
+              root: null,
+              reason: "holder-unknown",
+              epoch: a.epoch,
+              pid: a.pid,
+              lookupHost: a.holderHost,
+              machine: a.holderMachine,
+              snapshotDigest: a.fullDigest,
+            }),
+          ],
+          a.fullDigest,
+        );
+      }
+      return blockedInspect(
+        [
+          {
+            key: a.key,
+            scope: "workbench",
+            root: null,
+            reason: "owner-unresponsive",
+            action: a.pid !== null ? "stop-unresponsive" : null,
+            epoch: a.epoch,
+            pid: a.pid,
+            snapshotDigest: a.fullDigest,
+          },
+        ],
+        a.fullDigest,
+      );
+    }
+  }
+  if (a.hasPendingSettlement) {
+    return blockedInspect(
+      [
+        {
+          key: `workbench:${a.epoch ?? "conflict"}`,
+          scope: "workbench",
+          root: null,
+          reason: "state-conflict",
+          action: null,
+          epoch: a.epoch,
+          pid: a.pid,
+          snapshotDigest: a.fullDigest,
+          detail:
+            "workbench registration is damaged while pending stop-settlement records still exist",
+        },
+      ],
+      a.fullDigest,
+    );
+  }
+  const workers = await evaluateWorkers(
+    ledger,
+    a.epoch,
+    {
+      reboot: a.holder.reboot,
+      host: a.holderHost ?? a.value?.host,
+      machine: a.holderMachine ?? a.value?.machine,
+      allowForeignTakeOver: false,
+    },
+    false,
+  );
+  if (workers.running > 0 || workers.corruptLedger) {
+    return blockedInspect(
+      [
+        {
+          key: a.key,
+          scope: "workbench",
+          root: null,
+          reason: "workers-running",
+          action: null,
+          epoch: a.epoch,
+          pid: a.pid,
+          snapshotDigest: a.fullDigest,
+          ...(workers.corruptLedger ? { detail: CORRUPT_LEDGER_DETAIL } : {}),
+        },
+      ],
+      a.fullDigest,
+    );
+  }
+  const cause: RecoveryEvent["cause"] =
+    !a.activeNow || a.damaged
+      ? workers.stopped > 0
+        ? "crash"
+        : "storage"
+      : a.holder.reboot
+        ? "reboot"
+        : "crash";
+  return {
+    kind: "inspect",
+    status: "reclaimable",
+    cause,
+    workers: workers.stopped,
+    epoch: a.epoch,
+  };
+}
+
+/** Heal the unified workbench's own registration, lock, control lock and
+ * preview worker ledger. Never deletes/archives unresolved stop-settlement
+ * files when archiving damaged state without preserving them in archive. */
+export async function healWorkbench(
+  store: GatewayStore,
+  options: HealOptions = {},
+): Promise<HealExecutionOutcome> {
+  const log = new RecoveryLog(store.files);
+  const lockPath = store.path("gateway.lock");
+  const registrationPath = store.path("gateway.json");
+  const controlLockPath = store.controlLockPath;
+  const grants = options.grants;
+  const hasGrants = (grants?.size ?? 0) > 0;
+  const checkAuthority = () =>
+    !options.authority || options.authority.assertCurrent();
+  if (!checkAuthority()) return healChangedHolder;
+
+  const a = await analyzeWorkbench(store, options);
+  if (a.empty)
+    return hasGrants ? healChangedHolder : { kind: "heal", status: "clean" };
+  if (
+    options.expectedSnapshotDigest &&
+    options.expectedSnapshotDigest !== a.fullDigest
+  )
+    return healChangedHolder;
+
+  const readCurrentGateway = () => ({
+    lock: store.files.directory(store.directory)
+      ? readFile(store.files, lockPath, decodeGatewayLock)
+      : undefined,
+    registration: store.files.directory(store.directory)
+      ? readFile(store.files, registrationPath, decodeGatewayRegistration)
+      : undefined,
+  });
+  const fullUnchanged = () => {
+    const cur = readCurrentGateway();
+    return (
+      workbenchStateDigest(
+        store,
+        cur.lock,
+        cur.registration,
+        readControlLockFile(store),
+        true,
+      ) === a.fullDigest
+    );
+  };
+  const gatewayUnchanged = () => {
+    const cur = readCurrentGateway();
+    return (
+      workbenchStateDigest(
+        store,
+        cur.lock,
+        cur.registration,
+        undefined,
+        false,
+      ) === a.gatewayDigest
+    );
+  };
+
+  // Handle stale/blocked control.lock before touching gateway registration.
+  let controlLockCleared = false;
+  const archive = log.archive();
+  if (a.controlResult.status === "live") {
+    if (a.controlResult.changedWhileWaiting && hasGrants)
+      return healChangedHolder;
+    return { kind: "heal", status: "live", epoch: a.epoch };
+  }
+  if (a.controlResult.status === "released-while-waiting") {
+    if (grants?.has("workbench-control-lock")) return healChangedHolder;
+  } else if (
+    a.controlResult.status === "blocked" ||
+    a.controlResult.status === "reclaimable"
+  ) {
+    const controlGranted = matchesGrant(grants?.get("workbench-control-lock"), {
+      action: "take-over",
+      key: "workbench-control-lock",
+      scope: "workbench",
+      root: null,
+      epoch: null,
+      pid: a.controlResult.status === "blocked" ? a.controlResult.pid : null,
+      snapshotDigest: a.fullDigest,
+    });
+    if (a.controlResult.status === "blocked" && !controlGranted) {
+      return blockedOrChanged(
+        hasGrants,
+        a.controlResult.reason,
+        a.controlResult.pid,
+        a.controlResult.reason === "foreign-host"
+          ? a.controlResult.host
+          : undefined,
+      );
+    }
+    const nowControl = readControlLockFile(store);
+    if (nowControl) {
+      if (!checkAuthority() || !fullUnchanged()) return healChangedHolder;
+      if (nowControl === "unreadable") archive.keep(controlLockPath);
+      else store.files.remove(controlLockPath, nowControl.snapshot);
+      controlLockCleared = true;
+    }
+  }
+
+  const stateUnchanged = () =>
+    controlLockCleared ? gatewayUnchanged() : fullUnchanged();
+
+  if (a.epochMismatch) return healChangedHolder;
+  if (a.identityConflict && a.lockMark) {
+    return {
+      kind: "heal",
+      status: "blocked",
+      reason: "state-conflict",
+      pid: a.lockMark.pid,
+      host: a.lockMark.host,
+      detail:
+        "workbench lock and registration name different host or process identities",
+    };
+  }
+  if (
+    !a.activeNow &&
+    !a.temporaries.length &&
+    !a.damaged &&
+    !a.hasStoppedLedger
+  ) {
+    if (controlLockCleared) {
+      return {
+        kind: "heal",
+        status: "healed",
+        event: log.record({
+          scope: "workbench",
+          path: null,
+          cause: "crash",
+          actions: ["released-locks"],
+          workers: 0,
+          archive: archive.used() ? archive.name : null,
+        }),
+      };
+    }
+    return hasGrants ? healChangedHolder : { kind: "heal", status: "clean" };
+  }
+
+  const wbGrant = grants?.get(a.key);
+  const checkWbGrant = (action: "take-over" | "stop-unresponsive") =>
+    matchesGrant(wbGrant, {
+      action,
+      key: a.key,
+      scope: "workbench",
+      root: null,
+      epoch: a.epoch,
+      pid: a.pid,
+      snapshotDigest: a.fullDigest,
+    });
+
+  // Preserve last-chance responsive probe for confirmed foreign-host takeover.
+  if (
+    a.activeNow &&
+    (a.holder.state === "unknown" ||
+      (a.holder.state === "foreign" && !!wbGrant)) &&
+    options.responsive &&
+    (await options.responsive())
+  )
+    return { kind: "heal", status: "live", epoch: a.epoch };
+
+  let takenOver = false;
+  let stoppedOwner = false;
+  if (a.activeNow) {
+    if (a.holder.state === "foreign" || a.holder.state === "unknown") {
+      if (!checkWbGrant("take-over")) {
+        return blockedOrChanged(
+          hasGrants,
+          a.holder.state === "foreign" ? "foreign-host" : "holder-unknown",
+          a.pid,
+          a.holder.state === "foreign" ? a.foreignHost : undefined,
+        );
+      }
+      takenOver = true;
+    } else if (a.holder.state === "live") {
+      if (!options.responsive || (await options.responsive()))
+        return { kind: "heal", status: "live", epoch: a.epoch };
+      const ours = !!(
+        a.lockMark?.started &&
+        a.lockMark.pid === a.pid &&
+        holderState(a.lockMark).state === "live"
+      );
+      if (!ours) {
+        if (!checkWbGrant("take-over"))
+          return blockedOrChanged(hasGrants, "holder-unknown", a.pid);
+        takenOver = true;
+      } else if (a.pid !== null && checkWbGrant("stop-unresponsive")) {
+        if (!checkAuthority() || !stateUnchanged()) return healChangedHolder;
+        if (!a.lockMark)
+          return {
+            kind: "heal",
+            status: "blocked",
+            reason: "owner-unresponsive",
+            pid: a.pid,
+          };
+        const res = await stopOwnerProcess(a.lockMark, options.authority);
+        if (res.authorityFailed) return healChangedHolder;
+        if (!res.stopped || holderState(a.lockMark).state !== "dead")
+          return {
+            kind: "heal",
+            status: "blocked",
+            reason: "owner-unresponsive",
+            pid: a.pid,
+          };
+        stoppedOwner = true;
+      } else {
+        return blockedOrChanged(hasGrants, "owner-unresponsive", a.pid);
+      }
+    }
+  }
+
+  // Refuse damaged workbench archival BEFORE stopping workers or mutating temps
+  // whenever pending stop-settlement records still exist (drift bug #4 fix).
+  if (a.hasPendingSettlement) {
+    return {
+      kind: "heal",
+      status: "blocked",
+      reason: "state-conflict",
+      pid: a.pid,
+      detail:
+        "workbench registration is damaged while pending stop-settlement records still exist",
+    };
+  }
+
+  const ledger = new ProcessLedger(store.files);
+  const workers = await evaluateWorkers(
+    ledger,
+    a.epoch,
+    {
+      reboot: a.holder.reboot,
+      host: a.holderHost ?? a.value?.host,
+      machine: a.holderMachine ?? a.value?.machine,
+      allowForeignTakeOver: takenOver,
+      authority: options.authority,
+    },
+    true,
+  );
+  if (workers.authorityFailed) return healChangedHolder;
+  if (workers.running > 0 || workers.corruptLedger)
+    return {
+      kind: "heal",
+      status: "blocked",
+      reason: "workers-running",
+      pid: a.pid,
+    };
+  if (!checkAuthority() || !stateUnchanged()) return healChangedHolder;
+
+  const cause: RecoveryEvent["cause"] =
+    !a.activeNow || a.damaged
+      ? workers.stopped > 0
+        ? "crash"
+        : "storage"
+      : a.holder.reboot
+        ? "reboot"
+        : "crash";
+
+  const actions = new Set<RecoveryEvent["actions"][number]>();
+  if (stoppedOwner) actions.add("stopped-owner");
+  if (workers.stopped) actions.add("stopped-workers");
+  if (controlLockCleared) actions.add("released-locks");
+  for (const path of a.temporaries) {
+    archive.keep(path);
+    actions.add("removed-temporaries");
+  }
+  if (a.damaged) {
+    archive.keep(store.directory, "workbench");
+    actions.add("archived-state");
+  } else if (a.activeNow) {
+    if (
+      a.value &&
+      a.registration &&
+      a.registration !== "unreadable" &&
+      a.value.phase !== "stopped"
+    )
+      store.files.replace(
+        registrationPath,
+        a.registration.snapshot,
+        encoded({ ...a.value, phase: "stopped" }),
+      );
+    if (a.lock === "unreadable") archive.keep(lockPath);
+    else if (a.lock) store.files.remove(lockPath, a.lock.snapshot);
+    actions.add("released-locks");
+  }
+  if (a.epoch) {
+    if (workers.archiveLedger) {
+      archive.keep(ledger.path(a.epoch));
+      actions.add("archived-state");
+    } else if (workers.hasLedgerFile) {
+      ledger.remove(a.epoch);
+      if (!actions.size) actions.add("removed-temporaries");
+    } else {
+      ledger.remove(a.epoch);
+    }
+  }
+  return {
+    kind: "heal",
+    status: "healed",
+    event: log.record({
+      scope: "workbench",
+      path: null,
+      cause,
+      actions: [...actions],
+      workers: workers.stopped,
+      archive: archive.used() ? archive.name : null,
+    }),
+  };
 }

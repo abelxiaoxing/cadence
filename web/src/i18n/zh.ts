@@ -293,6 +293,10 @@ export const zh = {
   "Pasted text {index} · {count} characters":
     "已粘贴文本 {index} · {count} 个字符",
   "Remove pasted text {index}": "删除粘贴文本 {index}",
+  "The project could not start safely. Open this project on the service host to check the previous instance. Your message was not sent and the draft is kept.":
+    "无法安全启动项目。请在服务主机上打开此项目，确认上一个实例的状态。消息未发送，草稿已保留。",
+  "Another process is updating the project registry. Your message was not sent and the draft is kept. Try again in a moment.":
+    "另一个进程正在更新项目注册表。消息未发送，草稿已保留。请稍后再试。",
   "The message was not sent ({code}). Its draft is kept.":
     "消息尚未发送（{code}）。草稿已保留。",
   "Execution was prepared, but the conversation was unreadable, so this message was not sent. Review it and send again.":
@@ -469,8 +473,8 @@ export const zh = {
   implementation: "实施",
   git: "Git",
 
-  "Another Cadence process is updating the project registry. Try again in a moment; if this persists, run cadence doctor on the service host.":
-    "另一个 Cadence 进程正在更新项目注册表，请稍后再试；如果一直这样，请在服务所在主机运行 cadence doctor。",
+  "Another Cadence process is updating the project registry. Wait a moment, then try again.":
+    "另一个 Cadence 进程正在更新项目注册表，请稍后再试。",
   "Files appear here after you open a working folder.":
     "打开工作目录后，在这里浏览文件。",
   // Dual conversation workbench
@@ -1085,8 +1089,8 @@ export const zh = {
     "另一项操作仍在进行（{code}），结束后再试。",
   "Model credentials are unavailable ({code}); check auth.json or the provider's API key.":
     "模型凭据不可用（{code}），请检查 auth.json 或提供方的 API key。",
-  "A selected file was refused ({code}); nothing was changed. Run cadence doctor to see which file and field.":
-    "所选文件被拒绝（{code}），未做任何修改。运行 cadence doctor 查看是哪个文件和字段。",
+  "A selected file was refused ({code}); nothing was changed. Check the file and field on the service host with cadence status --verbose.":
+    "所选文件被拒绝（{code}），未做任何修改。在服务主机上运行 cadence status --verbose 查看具体文件和字段。",
   "This is not supported here ({code}).": "此处不支持该操作（{code}）。",
   "A limit was reached ({code}).": "已达到上限（{code}）。",
   More: "更多",

@@ -180,7 +180,26 @@ it("unconfirmed settlement keeps its lease; exact recovered epoch releases coord
   expect(existsSync(lock)).toBe(true);
   expect(recoverDeliveryResources(f.c.files, f.root, randomUUID())).toBe(0);
   expect(existsSync(lock)).toBe(true);
-  expect(recoverDeliveryResources(f.c.files, f.root, f.epoch)).toBe(2);
+  // Live holder lock requires explicit per-resource authorization (P0-6).
+  expect(() => recoverDeliveryResources(f.c.files, f.root, f.epoch)).toThrow(
+    /corrupt-selected/,
+  );
+  const [epInfo] = projectDeliveryResourceEpochs(f.c.files, f.root);
+  const authorizedResources = new Map(
+    epInfo.resources.map((r) => [
+      r.indexPath,
+      {
+        indexIdentity: r.indexIdentity!,
+        sharedPath: r.sharedPath,
+        sharedIdentity: r.sharedIdentity,
+      },
+    ]),
+  );
+  expect(
+    recoverDeliveryResources(f.c.files, f.root, f.epoch, {
+      authorizedResources,
+    }),
+  ).toBe(2);
   expect(existsSync(lock)).toBe(false);
   expect(readFileSync(join(path, "partial"), "utf8")).toBe("consumer evidence");
   expect(f.git("rev-parse", f.view.taskBranch)).toBe(f.base);
@@ -278,8 +297,16 @@ it("projectDeliveryResourceEpochs never marks a concurrently deleted entry corru
     if (path === rowPath) throw new ContractError("corrupt-selected");
     return read(path, max, walks);
   });
-  expect(projectDeliveryResourceEpochs(f.c.files, f.root)).toEqual([
-    { epoch, holders: [], pids: [], marks: [], corrupt: true, count: 1 },
+  expect(projectDeliveryResourceEpochs(f.c.files, f.root)).toMatchObject([
+    {
+      epoch,
+      holders: [],
+      pids: [],
+      marks: [],
+      corrupt: true,
+      conflictingHolders: false,
+      count: 1,
+    },
   ]);
   vi.restoreAllMocks();
   // The same refusal after the entry vanished is a concurrent release.

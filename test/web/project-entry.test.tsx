@@ -157,6 +157,18 @@ it("preserves a reliable no-effect preparation refusal", async () => {
   );
 });
 
+it("a local recovery decision keeps the Send draft and never offers browser takeover", () => {
+  const blocked = unsentMessage("dispatched", "uncertain", "quarantine");
+  expect(blocked).toContain("on the service host");
+  expect(blocked).toContain("not sent and the draft is kept");
+  expect(unsentMessage("dispatched", "uncertain", "registry-locked")).toContain(
+    "draft is kept",
+  );
+  expect(unsentMessage("confirmed", "uncertain", "quarantine")).toContain(
+    "preparation was confirmed",
+  );
+});
+
 it.each([
   "lost",
   "malformed",

@@ -10,7 +10,7 @@
 - `src/cadence-instructions.ts`, `src/coordinator-context.ts`, `src/coordinator-tools.ts`, `src/cadence-mode.ts`, `src/service/conversation-workflow.ts`, `src/service/contracts/design.ts` -> `.cadence/knowledge/coordinator-and-clients.md` - consent
 - `src/worker-session.ts`, `src/worker-toolkit.ts`, `src/worker-tools.ts`, `src/research-tools.ts`, `src/sdk-worker-entry.ts` -> `.cadence/knowledge/worker-tools-and-sdk.md` - tools
 - `src/worker-capture.ts`, `src/service/pi-sessions.ts`, `src/service/conversation-records.ts`, `src/service/workflow-report.ts`, `src/service/workflows/store.ts`, `src/service/workflows/reader.ts` -> `.cadence/knowledge/history-and-redaction.md` - history
-- `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` - owner
+- `src/service/gateway.ts`, `src/service/checkout-gate.ts`, `src/service/merge-queue.ts`, `src/service/host-capacity.ts`, `src/service/owner-control.ts`, `src/service/self-heal.ts` -> `.cadence/knowledge/lifetimes-and-recovery.md` - owner
 - `src/worker-public.ts`, `src/worker-model.ts`, `src/service/contracts/` -> `.cadence/knowledge/resource-ceilings.md` - bounds
 - `web/src/` -> `.cadence/knowledge/web-architecture.md` - modularity
 - `web/src/components/workspace/`, `web/src/client/`, `web/src/transcript/`, `web/src/rich/`, `web/src/i18n/` -> `.cadence/knowledge/browser-shell.md` - chat

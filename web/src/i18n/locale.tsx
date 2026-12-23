@@ -43,7 +43,7 @@ const ERROR_TEXT: Readonly<Record<string, MessageKey>> = {
     "Model credentials are unavailable ({code}); check auth.json or the provider's API key.",
   // A project owner refused its Pi sources (or damaged state) before starting.
   "corrupt-selected":
-    "A selected file was refused ({code}); nothing was changed. Run cadence doctor to see which file and field.",
+    "A selected file was refused ({code}); nothing was changed. Check the file and field on the service host with cadence status --verbose.",
   "retired-conversation":
     "This Cadence conversation format is no longer supported ({code}); start a new conversation. Existing files are kept.",
   "unsupported-context": "This is not supported here ({code}).",

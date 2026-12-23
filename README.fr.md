@@ -85,10 +85,11 @@ cadence server restart     # après une mise à jour ou un changement de .env / 
 cadence server upgrade     # télécharger, installer, redémarrer ; retour arrière si la nouvelle version échoue
 cadence server stop
 cadence server uninstall   # avant npm uninstall -g
-cadence doctor             # restes et reprises récentes ; --fix pour le reste
+cadence status --verbose   # détails et reprises récentes en lecture seule
 ```
 
-Un plantage ou une coupure n'exige aucun nettoyage : le démarrage suivant reprend et indique ce qu'il a fait.
+Un plantage ou une coupure n'exige aucun nettoyage : le démarrage suivant récupère automatiquement.
+Si Cadence a besoin de votre autorisation, il demande confirmation dans la même opération.
 Voir [gestion du service](docs/service-management.md) et [accès distant](docs/remote-access.md).
 
 ## Développement

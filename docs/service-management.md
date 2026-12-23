@@ -10,7 +10,7 @@ Stop older Cadence sessions before starting the shared service.
 ```sh
 cadence start --workspace /absolute/project
 cadence status --workspace /absolute/project
-cadence diagnose --workspace /absolute/project
+cadence status --verbose --workspace /absolute/project
 cadence token-link --workspace /absolute/project --reveal
 cadence token-rotate --workspace /absolute/project
 cadence stop --workspace /absolute/project
@@ -23,7 +23,7 @@ Defaults are loopback `127.0.0.1:17423`, normal Pi agent configuration, and deta
 An explicit port0 selects and persists a positive port once; restart uses the selected configuration, not a fallback endpoint.
 Missing/corrupt existing setup is preserved, not filled in or reset.
 Commands without `--workspace` address the unified workbench, which has no execution cwd and never creates `~/cadence`.
-Use `cadence workbench start|status|diagnose|stop|token-link|token-rotate` to name that target explicitly; `cadence doctor` covers the account, the workbench and every registered project (see [Automatic recovery](#automatic-recovery)).
+Use `cadence workbench start|status|stop|token-link|token-rotate` to name that target explicitly; `cadence status --verbose` covers the account, the workbench and every registered project (see [Automatic recovery](#automatic-recovery)).
 Its start accepts `--foreground`, `--state-home`, `--agent-dir`, `--server-config` and a private `--config` containing an `HttpPolicy` object (the schema used below for project HTTP policy).
 The configuration's port/token come from the `.env`; a selected HTTP policy is retained across orderly restarts.
 A project root containing the private state home is refused, with no alternate directory creation; native `/cadence` also requires a real project selection.
@@ -108,7 +108,7 @@ A reinstall without `--workspace` explicitly selects the unified entry after ord
 A plain `restart` retains the definition's existing target, including an older explicit project service, rather than silently migrating it.
 The `.env` [port and token](#port-and-token) select the endpoint (17423 by default) and the token; an occupied endpoint fails instead of falling back.
 Install and restart print the private entry link once the owner answers; the JSON result on stdout never carries the token.
-A successful manager start request is not owner readiness: an unready owner reports `quarantined` or `unconfirmed`, retains the separate `managerStatus`, exits nonzero and names `cadence doctor`.
+A successful manager start request is not owner readiness: an unready owner reports `quarantined` or `unconfirmed`, retains the separate `managerStatus`, exits nonzero and explains the cause when known.
 Status also retains the manager's `active`/`activating`/`failed` observation separately.
 A definition whose project directory was removed gets a readable refusal (exit78, so the unit does not restart in a loop); `cadence server install` switches it to the workbench.
 `restart` rewrites an existing definition with the current Node and package paths, keeping its workspace and the user's disable choices, and starts it; run it after an npm upgrade or a Node change.
@@ -116,7 +116,15 @@ The `upgrade` command (Linux) installs the latest version, or exactly `--to VERS
 Commands that change the service (`install`, `restart`, `stop`, `uninstall`, `upgrade`) refuse with `inside-service` when they run inside the service they would stop, for example from a tool of its own agent: stopping a systemd unit ends every process in it, so the command would die before it started the service again.
 Use the WebUI or a terminal outside the service instead.
 `stop` joins the workbench's accepted Send preparations and associated exact-epoch project owners, then closes the entry; unrelated project owners stay independent.
-An associated owner that is not running (or whose directory is gone) has nothing to stop; one whose Stop is unconfirmed keeps its own state, and the workbench still stops.
+Moving a directory does not prove that its owner stopped.
+If a project or service workspace is missing, `status` and `stop` (and `server status|stop|restart|uninstall`) check saved configuration and active checkout registrations without recreating the directory; `status` reports the real owner state alongside `workspaceMissing: true`, `stop` settles provably matched owners (requesting inline confirmation when needed), and `workspace-ambiguous` means Cadence could not uniquely prove ownership safely.
+`start` still refuses a missing workspace rather than creating or redirecting it (`project open --create` creates explicitly).
+If an associated project does not confirm Stop, the workbench can still close and records `stopFailure` on that exact stopped epoch.
+In that case the command exits nonzero with `gateway: "stopped"`, `status: "unconfirmed"` and `diagnosis` naming the first failed project (and `failedProjects` if several failed); when a live workbench closed from an interactive terminal and an associated project needs local confirmation, the same terminal Stop can continue settling that blocked project in place without resending live Stop requests.
+The manager does not proceed with replacement or removal until a subsequent explicit `stop` or service command settles the remaining exact-epoch associations and clears `stopFailure` on that same stopped epoch.
+A changed service owner is not stopped in place of the one observed, and a replacement workbench epoch is never modified by an earlier stop retry.
+Check the current instance before deciding whether to stop it.
+`associations-unreadable` means the project records or a required recovery receipt could not be verified, even if the projects directory is missing.
 Project-specific `stop --workspace <path>` remains scoped to that owner.
 While the unified entry is running, a stopped associated project's ordinary/Cadence conversation history, mode and workflow records remain readable via pure readonly readers; this does not start the project, mutate disk or resume interrupted work.
 Its page stays quiet about the stopped or not-yet-started service: the status bar shows only the connection dot and latency figure, as when the project is ready, with no stopped statement on screen; the item's name for screen readers still says the service is stopped or not started.
@@ -252,7 +260,8 @@ A prior user-scope definition of the same name causes `scope-conflict`, never au
 For a root account's older user unit, explicitly run `cadence server uninstall --user` first, then install `--system`; this preserves its workspace, private history, credentials and linger setting.
 For another account's service, first stop/uninstall it as that account; root must not silently import its private state or assume its owners are absent.
 A detached owner already running in the target directory causes `project-running`; stop it explicitly before installing a different supervisor.
-An old but inactive unit does not own a subsequently detached owner: install, restart, stop and uninstall also refuse in that case, without sending Stop to it, and changing the requested target does not bypass the old directory's check.
+An old but inactive or failed unit does not own a subsequently detached owner: install, restart, stop, uninstall and upgrade also refuse in that case, without sending Stop to it, and still require any unresolved associated-project Stop settlement from the stopped workbench to complete before modifying, replacing or removing the unit.
+Switching targets checks the requested new target first, so an occupied or conflicting destination refuses without stopping a currently healthy service.
 An unconfirmed or quarantined Stop, changed generated file, changed HOME/XDG state selection, a mask or a foreign unit prevents replacement/adoption.
 `restart`, `stop` and `uninstall` await the authenticated original owner Stop before invoking systemctl, so manager timeouts are never used as proof of settlement.
 Restart keeps disablement and does not unmask anything; uninstall removes only the generated definition, never data or linger.
@@ -304,7 +313,7 @@ To keep the service off while Cadence stays installed, use `systemctl --user dis
 `install` writes `~/Library/LaunchAgents/com.abelxiaoxing.cadence.plist` with `RunAtLoad`, runs `launchctl enable` (undoing a `launchctl disable`) and loads it into `gui/<uid>` with `launchctl bootstrap`, which starts it; launchd loads it again at every login.
 It bakes the same PATH, LANG/LC_ALL, XDG_STATE_HOME and PI_CODING_AGENT_DIR as the Linux unit and logs to `~/Library/Logs/cadence.log`.
 For an explicit single-project service, missing `auth.json` leaves the agent written but not loaded; the project-less workbench can start without Pi login.
-Because launchd stops a job only by signaling it, `restart`, `stop`, `uninstall` and a reinstall first stop the owner through the authenticated orderly Stop, and change nothing when that Stop is `unconfirmed`, `quarantined` or `unavailable`.
+Because launchd stops a job only by signaling it, `restart`, `stop`, `uninstall` and a reinstall first stop a running owner through the authenticated orderly Stop (or recover provably dead leftover state the same way `start` does), and change nothing when the stop is `unconfirmed`, `quarantined` or blocked (`unavailable` with its exact `diagnosis`).
 Only then does Cadence unload (`bootout`) or replace the agent; `stop` leaves it loaded, and the finished job starts again at the next login.
 There is no `KeepAlive`: a failed owner stays down until the next login or `cadence server restart`, which recovers it; an owner that faults at runtime starts its own replacement.
 `restart` keeps a `launchctl disable` and reports `disabled` without loading.
@@ -317,7 +326,12 @@ The launcher is UTF-16 with a byte-order mark, so non-ASCII paths work, and runs
 It bakes only a custom PI_CODING_AGENT_DIR, because the login environment already carries PATH and `%LOCALAPPDATA%`.
 `install` also removes Task Manager's `StartupApproved` switch for the entry (undoing a disable there); `restart` keeps both the entry and that switch, and `status` reports a disabled entry.
 For an explicit single-project service, missing `auth.json` leaves the entry registered but starts nothing; the project-less workbench can start without Pi login.
-Nothing supervises the detached owner, so a failed owner is not restarted, and every `restart`, `stop`, `uninstall` and reinstall first runs the authenticated orderly Stop and changes nothing unless it is confirmed; Cadence never kills a process.
+Nothing supervises the detached owner.
+`restart`, `stop`, `uninstall` and reinstalls require orderly Stop or proof that the prior owner is gone before changing the launcher or Run entry.
+A blocked recovery reports `diagnosis` in JSON and the cause and next step on stderr.
+After a computer rename, records with a matching machine identity need no special handling.
+For older records, `cadence server restart` or `install` shows the recorded and current names and asks whether to continue.
+Confirm only if the old instance is no longer running on any machine.
 A `Cadence` Run value without Cadence's launcher is `foreign` and left unchanged; registry values are only tested for presence, because `reg.exe` prints them in the console code page.
 At sign-out or shutdown Windows ends the owner without orderly Stop: running work is interrupted, and the next start recovers the owner automatically.
 
@@ -325,7 +339,7 @@ At sign-out or shutdown Windows ends the owner without orderly Stop: running wor
 
 - `alive` requires an authenticated exact-epoch reply.
   It is not a PID probe.
-  In `status` and `diagnose`, `actions:false` can describe an empty unscoped owner model slot.
+  In `status`, `actions:false` can describe an empty unscoped owner model slot.
   It does not disable conversation Send; the WebUI session reports workbench availability independently and each Send checks its own conversation model.
   Neither flag is permission to start a delivery.
 - Disconnect this page (the WebUI More menu), browser close and Pi quit detach clients; admitted work continues.
@@ -334,6 +348,7 @@ At sign-out or shutdown Windows ends the owner without orderly Stop: running wor
   Checks, native process outcomes and human review remain separate facts.
 - `unconfirmed` means startup/Stop acknowledgment or settlement was not established within its reporting bound.
   It is not permission to restart, kill a guessed PID or remove a lock.
+  A Stop whose reply was lost (disconnect, timeout, bare HTTP 503 or malformed response) is never automatically resent and is never rewritten into an accepted Stop if the owner later appears stopped; a subsequent explicit `cadence stop` independently verifies owner closure, worker exit and delivery cleanup (or asks once in an interactive terminal before sending a new exact-epoch Stop if the original instance is still running), and direct `cadence stop --workspace` honors the same pending workbench guard.
   `quarantined` means the owner could not settle some process/auth/storage work: it refuses new work, lets the original work settle, stops its own workers and restarts itself (recovered automatically).
 - A host that refuses during `start` reports `{"status":"refused","error":<code>,"stage":<stage>}` and exits without registering an owner.
   Stages are `package` (installed web assets or Agent profiles), `pi-agent-directory`, `pi-auth`, `pi-models` and `service`; stderr names the selected Pi source to fix.
@@ -349,7 +364,7 @@ At sign-out or shutdown Windows ends the owner without orderly Stop: running wor
   The conversation model picker offers every thinking level the pinned SDK supports for a model, `off` through `xhigh` and `max`; a model whose `thinkingLevelMap` maps only `max` (as some DeepSeek configurations do) is chosen at `max`, and a child runs only at exactly that level.
   A model whose provider or model ID contains a known credential value is withheld from the catalog, since showing the ID would reveal that value; the catalog says how many models are withheld, and the rest stay selectable.
   Credential values are `auth.json` keys, `models.json` `apiKey` and header values (and the variables they name) and service-environment variables whose names contain `KEY`, `TOKEN`, `SECRET`, `PASS`, `AUTH` or `COOKIE`.
-  The common Ollama placeholder `"apiKey": "ollama"` under a provider named `ollama` is such a case: give the placeholder a value that matches no provider or model ID (for example `"local-no-auth"`), then reopen the model picker.
+  A loopback provider in `models.json` (`127.0.0.1`, `localhost` or `[::1]`) whose `apiKey` is literally equal to its own provider name (such as `"ollama"` under `ollama`, or a local proxy placeholder) and has no `auth.json` entry is treated as a non-secret placeholder and remains selectable; remote providers, `auth.json` credentials, and any distinct `apiKey` remain redacted and withheld if embedded in an ID.
   Opening the conversation model picker reads `models.json` again without restarting the service.
   An invalid edit refuses that read; fix the file and reopen the picker.
   There is no background reload or message replay.
@@ -358,14 +373,14 @@ At sign-out or shutdown Windows ends the owner without orderly Stop: running wor
   Ctrl-C, SIGTERM, machine crash or terminal destruction is **not** the authenticated orderly Stop route: running work is interrupted, and the next start recovers the owner automatically.
   A recovered `stopped` registration records that the old owner was proven gone, not that its interrupted work completed.
 
-`diagnose` reports fixed pending/recording facts and `proxyAuth: direct|validated-proxy` when the owner is reachable; a busy global registry instead reports its fixed lock reason and names `cadence doctor`.
+`status` reports fixed pending/recording facts and `proxyAuth: direct|validated-proxy` when the owner is reachable; a busy global registry instead reports its fixed lock reason.
 No normal status/diagnosis prints access secrets, provider credentials or outbound proxy URLs.
 Keep the explicitly revealed token link private.
 Browser entry redirects to a token-free URL and uses an HttpOnly cookie; that does not retract a link already copied into history, a clipboard or external logs.
 File/generated token rotation invalidates old access and pending confirmations, not admitted work.
 Environment-token replacement requires explicit Stop/restart with changed environment.
 Inbound remote access still requires the selected same-host HTTPS reverse-proxy policy; outbound proxy routing below is independent.
-Browser access, even with a valid token, cannot perform local management, `cadence doctor --fix` or arbitrary manual shell checks.
+Browser access, even with a valid token, cannot perform local management, take over another instance or arbitrary manual shell checks.
 The native client's local capability uses an owned direct loopback dispatcher, never the Pi process's provider proxy.
 Detach joins that client's original dispatcher closure without changing the parent's global dispatcher or canceling service work.
 
@@ -396,18 +411,13 @@ Local fabricated-provider plain/gzip routing tests are not paid-provider, all-ad
 ## Automatic recovery
 
 Cadence is built for unclean endings: power loss, shutdown or logout while it runs, a crash, `kill -9`, or a supervisor's forced stop.
-The next start (`cadence start`, `cadence project open`, the workbench, the background service, or native `/cadence`) recovers by itself and prints one line, for example:
-
-```text
-Cadence recovered project /home/me/app automatically: the machine restarted while Cadence was running; released its locks, continued its history after the last complete entry.
-```
-
-The WebUI recovers silently; `cadence doctor` reports the recorded recovery.
-Nothing is asked of you unless Cadence cannot prove the old process is gone.
+The next start (`cadence start`, `cadence project open`, the workbench, the background service, or native `/cadence`) recovers silently when safe.
+No cleanup command is needed.
 
 What a start does, in order:
 
-- It proves the previous owner gone: new locks record the machine's boot identity and the process's start identity, so a restart of the machine, an absent process or a reused process ID is certain.
+- It proves the previous owner gone: new locks and registrations record a hash of the OS machine identity when available, so a hostname change alone does not change the machine.
+  Locks also record boot and process-start identities when available (on Windows, `BootId` and `StartTime` UTC FILETIME) to detect reboots and reused PIDs.
 - It stops worker processes the dead owner left running on the same boot, by their exact recorded identity; after a machine restart none can remain.
 - It releases the dead owner's registration and locks, and every other dead reservation in the account (including one whose project directory was removed).
 - It continues the history after the last complete entry (a batch cut short by the crash stays where it is, untouched).
@@ -419,34 +429,46 @@ Start an interrupted run or message again when you want it.
 An owner that hits a fault while running (for example a worker that will not exit, or a history write that failed) stops accepting work, lets its work settle, stops its own workers and restarts itself; the restart recovers as above.
 It restarts itself at most three times in a row.
 
-### cadence doctor
+### When Cadence needs a decision
+
+An interactive launch or service change asks in place, in the local terminal or Pi.
+You do not need to run another command after confirming.
+
+- **Running but not responding:** Cadence may offer to stop a verified instance.
+  This interrupts its running work.
+  If you want it to finish, decline and wait.
+  An inactive service manager does not signal an independent instance during `server install` or `server restart`; it names the exact `cadence stop` command (including `--workspace`, `--server-config`, or `--state-home` when non-default) to run in an interactive terminal.
+- **Another machine or unknown process:** Confirm takeover only after checking that no other instance uses this state anywhere.
+  Cadence will not signal the unverified process.
+- **Conflicting ownership records (`state-conflict`) or unreadable/incomplete workbench stop records (`associations-unreadable`):** Cadence refuses without offering a takeover prompt, preserves existing files untouched, and reports which target failed and what to verify first.
+- **Holder changed:** The previous confirmation is invalid.
+  Cadence leaves the replacement alone.
+- **Workers still running or unverifiable:** Cadence keeps their locks.
+  Wait for those workers to exit or restart the machine before continuing.
+
+Multiple leftover records for the same project, action and recorded computer may be grouped into one confirmation while remaining individually bound to their observed snapshots; distinct projects, distinct computers, and stopping a process vs taking over state are always confirmed separately, and no mutation happens before the project's confirmations are complete.
+A registry confirmation cannot authorize taking over a project.
+Noninteractive launches, including login and boot, cannot answer a question or bypass it with a flag.
+Use the intended operation in an interactive terminal on the service host, under the same account and with the same state home.
+The WebUI can prepare execution on Send but cannot authorize local takeover.
+If startup is blocked, the message stays unsent and the draft is kept.
+
+### Optional readonly details
 
 ```sh
-cadence doctor                      # readonly: what is left over and what recovered recently
-cadence doctor --fix                # also handle the cases below, after one confirmation
-cadence doctor --fix --yes          # the same without the prompt, for scripts
-cadence doctor --workspace /absolute/project --state-home /absolute/state-home
-cadence doctor --workspace /absolute/project --agent-dir /absolute/pi-agent-dir
+cadence status --verbose
+cadence server status --verbose
+cadence status --verbose --workspace /absolute/project --state-home /absolute/state-home
+cadence status --verbose --workspace /absolute/project --agent-dir /absolute/pi-agent-dir
 ```
 
-`cadence recover inspect|resolve` remain as aliases of `doctor` and `doctor --fix`.
-Use the same account and state home as the service.
-
-Doctor's process lines say whether Cadence is running; `Workbench: running` does not mean a project's models can load.
-Its **Pi model sources** section runs, for each agent directory a project would use (the one its owner was started with, else `--agent-dir`, else the workbench's, else Pi's default), exactly the checks the owner runs before it starts: the directory, `auth.json` and `models.json` with every field and value type of the pinned SDK.
-A refusal names the stage, file, field and reason as a start would, and doctor exits 1; it sends no model request, refreshes no credential and writes nothing.
-Doctor does not load the SDK (management commands never import it), so the SDK's own model loading (`pi-runtime`, for example a provider that defines models without `baseUrl`) and provider reachability or credential validity are checked only when an owner starts: `cadence project open PATH` or `cadence start --workspace PATH` then reports that refusal with its field the same way.
-
-Only these cases wait for you, each named with one sentence and the next step:
-
-- **Running but not responding**: the owner process exists and is Cadence's own (its start identity matches) but does not answer.
-  `--fix` stops it (TERM, then KILL) and recovers.
-  An interactive `cadence start` asks the same question.
-- **Another machine**: the state names a different host (a shared or copied state home).
-  Cadence cannot observe that process; `--fix` takes the state over without touching any process.
-  Confirm only if that machine no longer runs Cadence with this state.
-- **Unidentifiable process**: a process with the recorded ID exists and Cadence cannot tell whether it is the old owner (older locks on some platforms).
-  If no Cadence is running, `--fix` takes the state over.
-- **Workers that did not stop**: leftover workers ignored TERM and KILL; stop them yourself (or restart the machine) and start again.
-
-Doctor never deletes a project, its history or anything outside Cadence's private state; damaged private files go to the archive, and the doctor report names it.
+`status` never starts, stops or repairs an owner, even if a project directory is missing.
+`--verbose` adds `details` to the JSON result: account checks, recent recoveries, archive usage and Pi model sources.
+Unresolved workbench `stopFailure` is surfaced in both plain and `--verbose` `status` / `server status` (`details.status: "attention"` and nonzero exit) until cleared by a successful stop retry; historical recovery events remain in `recent`.
+An owner that answers does not prove a project's models can load.
+For each recorded project root, Cadence reads that exact root's verified `host-config.json` (never re-inferring another project's configuration after Git re-homing, and reporting damaged configuration as `attention` instead of falling back), otherwise `--agent-dir`, the workbench selection or Pi's default, and checks the directory, `auth.json` and `models.json` as it would before startup.
+Explicit `cadence project open PATH --agent-dir DIR` rejects a mismatch against an existing project's saved selection with `conflict`, whereas browser preparation and Pi on-demand startup use their default `agentDir` only when initializing a new project.
+A blocked check or refused source sets `details.status` to `attention` and exits nonzero.
+A refusal names the stage, file, field and reason, never a credential value.
+These checks do not load the SDK, refresh credentials or send model requests.
+Only owner startup checks SDK model loading itself.

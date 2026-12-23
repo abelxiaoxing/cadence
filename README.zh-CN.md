@@ -87,10 +87,11 @@ cadence server restart     # 升级或修改 .env / models.json 之后
 cadence server upgrade     # 下载、安装、重启；新版本无法启动则回退
 cadence server stop
 cadence server uninstall   # 在 npm uninstall -g 之前
-cadence doctor             # 残留与最近的恢复；--fix 处理其余
+cadence status --verbose   # 只读查看详细状态和最近的恢复记录
 ```
 
-崩溃或断电无需清理：下次启动会自动恢复并说明做了什么。
+崩溃或断电后，下次启动会自动恢复。
+只有需要你授权时，Cadence 才会在当前操作中询问。
 见[服务管理](docs/service-management.md)与[远程访问](docs/remote-access.md)。
 
 ## 开发

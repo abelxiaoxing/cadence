@@ -53,12 +53,23 @@ WebUI restart/upgrade proves its unit and launches `systemd-run --collect` outsi
 
 Anchors: `src/service/maintenance.ts#insideUnit`, `src/service/installation.ts`, `test/service-maintenance.test.ts`
 
-### Startup self-healing reclaims only provably dead holders and archives damaged state
+### Startup self-healing uses exact identity, scoped grants and conflict checks
 
-Every start heals dead locks/reservations using boot and process-start identity (`liveness.ts`), stopping exact-identity orphan workers from `process-ledger-v1` before releasing fences in orderly order and archiving damaged state under `recovery-archive-v1` (30 days / 2 GiB).
-Live, unresponsive, foreign-host or unidentifiable holders are never reclaimed without explicit `cadence doctor --fix`, and interrupted runs settle as `unknown` without replay.
+`inspect*` (`InspectOutcome`) is split from `heal*` (`HealExecutionOutcome`) so `reclaimable` never substitutes for real recovery.
+`inspectProjectEpoch` runs unconditionally across all entries, surfacing `state-conflict` on active contradictions while preserving stopped-registration windows and legacy missing marks.
+`ScopedGrant` + `AuthorityGuard` replace boolean takeovers (`collectScopedGrants` groups by scope/root/action/machine; `recoverDeliveryResources` checks exact resource snapshots).
+`ProcessLedger.inspect` checks `absent`/`ok`/`corrupt`, `LiveLedger` write faults quarantine, and `stopProcessGroup` re-checks `ProcessMark` before signaling.
 
-Anchors: `src/service/self-heal.ts#healProjectAt`, `src/service/liveness.ts`, `test/self-heal.test.ts`, `test/service-owner.test.ts`
+Anchors: `src/service/self-heal.ts#ScopedGrant`, `src/service/process-ledger.ts#ProcessLedger`, `src/service/liveness.ts#stopProcessGroup`, `test/lifecycle-recovery-hardening.test.ts`
+
+### Per-project Stop settlement and service admission fail closed
+
+`stopService` treats only protocol `effect:"none"` or pre-connect `ECONNREFUSED` as `stop-refused`; bare 503, disconnects, timeouts or wrong-epoch replies stay `stop-ack-lost`.
+Workbench Stop writes bounded `stop-settlement-v1/<epoch>.json` (<=128 deduped targets, `targetsSha256` with `ownerMark`) while `gateway.json` stays <16 KiB; sibling `control.lock` serializes updates, clears and `GatewayStore.acquire`.
+Legacy multi-project `stopFailure` refuses (`associations-unreadable`); `stop-history-v1/` (<=20) keeps `request:"unknown"`; `stop --workspace` checks `findPendingProjectStop`.
+All service adapters and `upgrade`/rollback share `admitServiceMutation` (inactive units enforce settlement; target switches preflight first).
+
+Anchors: `src/service/stop-settlement.ts#decodeStopSettlement`, `src/service/gateway-store.ts#withControlLock`, `src/service/owner-control.ts#admitServiceMutationWithControl`, `test/lifecycle-recovery-hardening.test.ts`
 
 ### Backup references of uncommitted changes age from settlement and go by exact commit
 

@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { GatewayStore } from "../src/service/gateway-store.ts";
 import * as liveness from "../src/service/liveness.ts";
 import { ProcessLedger } from "../src/service/process-ledger.ts";
-import { healWorkbench } from "../src/service/self-heal.ts";
+import { healWorkbench, inspectWorkbench } from "../src/service/self-heal.ts";
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "preview-recovery-")),
@@ -58,7 +58,8 @@ it("a dead workbench removes only its settled discovery ledger before releasing 
   const f = fixture();
   f.live.add(2147483645);
   const store = f.dead();
-  expect(await healWorkbench(store, { inspect: true })).toMatchObject({
+  expect(await inspectWorkbench(store)).toMatchObject({
+    kind: "inspect",
     status: "reclaimable",
     workers: 0,
   });
@@ -93,7 +94,11 @@ it("an unidentifiable live discovery worker blocks recovery without releasing it
 it("a live workbench's discovery ledger is never reclaimed", async () => {
   const f = fixture();
   f.live.add(2147483645);
-  expect(await healWorkbench(f.store)).toEqual({ status: "live" });
+  expect(await healWorkbench(f.store)).toEqual({
+    kind: "heal",
+    status: "live",
+    epoch: f.live.epoch,
+  });
   expect(f.store.files.read(f.ledger.path(f.live.epoch))).toBeDefined();
   f.live.close();
   f.store.release();

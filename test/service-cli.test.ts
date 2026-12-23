@@ -255,17 +255,21 @@ it("native-proxy-enabled management keeps local capability direct without changi
     ]);
   }
 }, 15000);
-it("ordinary Node passive status/diagnose/recover and no-service requests create nothing", async () => {
+it("ordinary Node passive status and removed commands and no-service requests create nothing", async () => {
   const f = fixture(),
     before = tree(f.dir);
-  for (const name of ["status", "diagnose"]) {
-    const r = await run(f, name);
-    expect(JSON.parse(r.stdout)).toEqual({ status: "absent" });
-  }
+  expect(JSON.parse((await run(f, "status")).stdout)).toEqual({
+    status: "absent",
+  });
+  expect(
+    JSON.parse((await run(f, "status", ["--verbose"])).stdout),
+  ).toMatchObject({ status: "absent", details: { checks: expect.any(Array) } });
   for (const [name, args] of [
     ["token-link", ["--reveal"]],
     ["token-rotate", []],
     ["recover", ["resolve"]],
+    ["diagnose", []],
+    ["doctor", ["--fix", "--yes"]],
   ] as const)
     expect((await run(f, name, [...args])).code).toBe(1);
   expect(tree(f.dir)).toEqual(before);
@@ -373,18 +377,12 @@ it("generated token opt-in, browser management denial, rotation and per-boot loc
   const origin = f.c.localAccess().endpoint;
   const s = await http(f, "/api/v1/session", { cookie });
   const csrf = JSON.parse(s.text).value.csrf;
-  for (const op of [
-    "status",
-    "diagnose",
-    "stop",
-    "token-link",
-    "token-rotate",
-  ]) {
+  for (const op of ["status", "stop", "token-link", "token-rotate"]) {
     const r = await http(
       f,
       `/local/v1/admin/${op}`,
       { cookie, Origin: origin, "X-Cadence-CSRF": csrf },
-      ["status", "diagnose"].includes(op) ? undefined : {},
+      op === "status" ? undefined : {},
     );
     expect(r.status).toBe(403);
   }
@@ -409,8 +407,8 @@ it("generated token opt-in, browser management denial, rotation and per-boot loc
   expect((await http(f, "/api/v1/session", { cookie })).status).toBe(401);
   expect((await http(f, `/?token=${secret}`)).status).toBe(401);
   expect(await token(f)).not.toBe(link);
-  for (const name of ["status", "diagnose"])
-    expect((await run(f, name)).stdout).not.toContain(secret);
+  for (const args of [[], ["--verbose"]])
+    expect((await run(f, "status", args)).stdout).not.toContain(secret);
   expect(readFileSync(join(f.dir, "agent/auth.json"), "utf8")).toBe("{}");
 }, 30000);
 it("environment token stays out of persisted/normal output, rotation refuses, explicit changed-env restart", async () => {
@@ -909,7 +907,7 @@ it("explicit management starts configured owner routing before SDK imports and c
   const route = `http://127.0.0.1:${address.port}`;
   try {
     const f = await started([], { http_proxy: route, HTTPS_PROXY: route });
-    expect(JSON.parse((await run(f, "diagnose")).stdout)).toMatchObject({
+    expect(JSON.parse((await run(f, "status")).stdout)).toMatchObject({
       status: "alive",
       proxyAuth: "validated-proxy",
       recovery: "automatic",

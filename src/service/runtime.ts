@@ -16,7 +16,7 @@ import { ownerDefaultInCheckout, resolveWorkspace } from "../workspace.ts";
 
 import { decodeHttpPolicy, type HttpPolicy, localOrigin } from "./config.ts";
 import { closed, integer, literal, oneOf, text } from "./contracts/core.ts";
-import { ServiceCoordination } from "./coordination.ts";
+import { decodeOwnerConfig, ServiceCoordination } from "./coordination.ts";
 import {
   checkPiSources,
   type LaunchEnvironment,
@@ -129,6 +129,44 @@ export function reselectable(old: HostConfig, next: HostConfig): boolean {
     onlyRoleConfigChanged(old, next) ||
     (next.tokenSource === "config" && kept(old) === kept(next))
   );
+}
+/** Verify and read a project's `host-config.json` by canonical checkout root,
+ * using the `format.json -> config.json -> host-config.json` hash chain so a
+ * partial crash in registration/lock files does not hide the project's binding. */
+export function readHostConfigAt(
+  c: ServiceCoordination,
+  root: string,
+): HostConfig | undefined {
+  const dir = c.directoryForRoot(root);
+  if (!c.files.directory(dir)) return undefined;
+  const manifestFile = c.files.read(join(dir, "format.json"));
+  const configFile = c.files.read(join(dir, "config.json"));
+  const hostFile = c.files.read(join(dir, "host-config.json"));
+  if (!manifestFile && !configFile && !hostFile) return undefined;
+  if (!manifestFile || !configFile) throw new ContractError("corrupt-selected");
+  const manifest = closed(json(manifestFile), [
+    "schema",
+    "root",
+    "stateHome",
+    "configIdentity",
+  ]);
+  if (
+    manifest.schema !== "cadence-service-format/1" ||
+    manifest.root !== root ||
+    manifest.stateHome !== c.stateHome ||
+    manifest.configIdentity !== configFile.identity
+  )
+    throw new ContractError("corrupt-selected");
+  const owner = decodeOwnerConfig(json(configFile));
+  if (!hostFile) return undefined;
+  const config = decodeHostConfig(json(hostFile));
+  if (
+    !config.http.port ||
+    owner.endpoint !== localOrigin(config.http, config.http.port) ||
+    owner.policyIdentity !== hash(encoded(config))
+  )
+    throw new ContractError("conflict");
+  return config;
 }
 export function readHostConfig(c: ServiceCoordination): HostConfig | undefined {
   const owner = c.configuration();
@@ -347,7 +385,7 @@ const PI_SOURCE_STAGES: Record<PiSourceFile, StartupStage> = {
   "models.json": "pi-models",
 };
 /** The owner's pre-bind Pi source check, refused at the stage of the source
- * it names. `cadence doctor` runs exactly this, before any owner exists. */
+ * it names. `cadence status --verbose` runs exactly this, before any owner exists. */
 export function preflightPi(
   agentDir: string,
   cwd: string,

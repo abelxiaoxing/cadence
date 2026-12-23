@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import {
   type AutostartResult,
   type AutostartSystem,
+  admitServiceMutation,
   agentDirectory,
   buildUnit,
   readGenerated,
@@ -13,7 +14,6 @@ import {
   selectWorkspace,
   serviceConfigPath,
   serviceEnvironment,
-  settle,
   unitActiveState,
   unitEnvironment,
   unitPath,
@@ -67,23 +67,8 @@ function sameStateEnvironment(s: AutostartSystem, previous: string): boolean {
   }
 }
 
-/** A kept definition is not evidence that an inactive manager owns the current
- * directory owner. Refuse detached/uncertain owners without sending them Stop. */
-async function ownerBoundary(
-  s: AutostartSystem,
-  workspace: string | null,
-  managed: boolean,
-): Promise<AutostartResult | undefined> {
-  const status = await s.ownerStatus(workspace, serviceConfigPath(s));
-  if (managed) {
-    if (status === "absent") return { status: "unavailable", workspace };
-  } else if (status !== "absent" && status !== "stopped") {
-    return {
-      status: status === "alive" ? "project-running" : "unavailable",
-      workspace,
-    };
-  }
-}
+/** Platform-level system service configuration delegating lifecycle settlement
+ * and detached-owner boundaries to the unified `admitServiceMutation` gate. */
 
 export async function configureSystemService(
   s: AutostartSystem,
@@ -144,23 +129,15 @@ export async function configureSystemService(
     return { status: "unavailable", ...result };
   if (active.active && previous === undefined)
     return { status: "foreign", ...result };
-  if (
-    (selected.workspace === null || selectedReal) &&
-    (previous === undefined || selected.workspace !== unitWorkspace(previous))
-  ) {
-    const target = await ownerBoundary(s, selected.workspace, false);
-    if (target) return { ...selected, ...target, ...result };
-  }
   const workspace = unitWorkspace(previous);
-  if (workspace !== undefined) {
-    const refused = await ownerBoundary(s, workspace, active.active);
-    if (refused) return { ...refused, ...result };
-  }
-  // For an inactive unit, never Stop an owner that could have appeared after
-  // the observation above. A concurrent detached launch must collide with the
-  // new owner's reservation instead, not be stopped/adopted by this command.
-  const unsettled = active.active ? await settle(s, workspace) : undefined;
-  if (unsettled) return { ...unsettled, ...result };
+  const unsettled = await admitServiceMutation(s, {
+    action: mode,
+    managerActive: active.active,
+    previousWorkspace: workspace,
+    targetWorkspace: selected.workspace,
+    enforceDetachedBoundary: true,
+  });
+  if (unsettled) return { ...selected, ...unsettled, ...result };
   if (readGenerated(path, MARKER) !== previous)
     return { status: "foreign", ...result };
   if (selectedReal && selected.workspace) {
@@ -215,13 +192,12 @@ export async function stopSystemService(
   const active = unitActiveState(s);
   if (!active.known || active.status === 4)
     return { status: "unavailable", workspace, ...result };
-  const owner = await ownerBoundary(
-    s,
-    workspace as string | null,
-    active.active,
-  );
-  if (owner) return { ...owner, ...result };
-  const unsettled = active.active ? await settle(s, workspace) : undefined;
+  const unsettled = await admitServiceMutation(s, {
+    action: remove ? "uninstall" : "stop",
+    managerActive: active.active,
+    previousWorkspace: workspace,
+    enforceDetachedBoundary: true,
+  });
   if (unsettled) return { ...unsettled, ...result };
   if (readGenerated(path, MARKER) !== previous)
     return { status: "foreign", ...result };

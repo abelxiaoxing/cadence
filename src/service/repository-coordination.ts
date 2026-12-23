@@ -17,7 +17,13 @@ import {
   text,
 } from "./contracts/core.ts";
 import type { ServiceCoordination } from "./coordination.ts";
-import { type Holder, holderState, selfMark, stampTime } from "./liveness.ts";
+import {
+  type Holder,
+  holderState,
+  sameRecordedIdentity,
+  selfMark,
+  stampTime,
+} from "./liveness.ts";
 import {
   encoded,
   type FileSnapshot,
@@ -94,12 +100,24 @@ function decode(value: unknown): Resource {
   for (const path of [o.resource, o.root])
     if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0"))
       throw new ContractError("corrupt-selected");
-  const h = closed(o.holder, ["pid", "host", "boot", "started"]);
+  const hasMachine =
+    !!o.holder &&
+    typeof o.holder === "object" &&
+    Object.hasOwn(o.holder, "machine");
+  const h = closed(o.holder, [
+    "pid",
+    "host",
+    ...(hasMachine ? ["machine"] : []),
+    "boot",
+    "started",
+  ]);
   if (
     !Number.isSafeInteger(h.pid) ||
     Number(h.pid) < 1 ||
     typeof h.host !== "string" ||
-    ![h.boot, h.started].every((x) => x === null || typeof x === "string")
+    ![...(hasMachine ? [h.machine] : []), h.boot, h.started].every(
+      (x) => x === null || typeof x === "string",
+    )
   )
     throw new ContractError("corrupt-selected");
   return {
@@ -277,7 +295,7 @@ export class RepositoryCoordination {
       if (unreadable < 3) return unreadable + 1;
       throw new WorkflowRefusal(
         "conflict",
-        "The repository's Git lease is held by a record that cannot be read. Run `cadence doctor`; nothing was changed.",
+        "The repository's Git lease is held by a record that cannot be read. Check the project owner before continuing; nothing was changed.",
       );
     }
     const who = `process ${holder.pid} on ${holder.host}`;
@@ -297,7 +315,7 @@ export class RepositoryCoordination {
     if (state !== "live")
       throw new WorkflowRefusal(
         "conflict",
-        `The repository's Git lease belongs to ${who}, which is ${state === "dead" ? "no longer running" : "not observable from here"}. Start that project's Cadence owner so it can settle its own state, or run \`cadence doctor --fix\`; nothing was changed.`,
+        `The repository's Git lease belongs to ${who}, which is ${state === "dead" ? "no longer running" : "not observable from here"}. Start that project's Cadence owner so it can settle its own state; nothing was changed.`,
       );
     return 0;
   }
@@ -350,7 +368,7 @@ export class RepositoryCoordination {
     });
     this.owned.delete(token);
     // Only prune the epoch directory on live release; leaving owners/<rootHash>
-    // avoids racing concurrent mkdir/opendir from other starts or doctor runs.
+    // avoids racing concurrent mkdir/opendir from other starts or status reads.
     pruneEmpty(dirname(index));
   }
   finish(): void {
@@ -358,18 +376,75 @@ export class RepositoryCoordination {
       if (held.row.kind === "workspace") this.release(held.row.token);
   }
 }
+export interface AuthorizedDeliveryResource {
+  indexIdentity: string;
+  sharedPath: string | null;
+  sharedIdentity: string | null;
+}
+
+function deliveryFileIdentity(
+  path: string,
+  snapshot: FileSnapshot | undefined,
+  broken: boolean,
+): string | null {
+  if (snapshot) return `${snapshot.identity}:${snapshot.stamp}`;
+  if (!broken) return null;
+  try {
+    const st = lstatSync(path, { bigint: true });
+    return `unreadable:${st.dev}:${st.ino}:${st.size}:${st.mode}:${st.ctimeNs}:${st.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+const RESOURCE_INDEX_RE = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u;
+
+function readResourceEntry(files: PrivateFiles, path: string) {
+  try {
+    const snapshot = files.read(path);
+    if (!snapshot) return { snapshot, row: undefined, broken: false };
+    try {
+      return { snapshot, row: decode(json(snapshot)), broken: false };
+    } catch {
+      return { snapshot, row: undefined, broken: true };
+    }
+  } catch {
+    return { snapshot: undefined, row: undefined, broken: true };
+  }
+}
+
+function resourceMatchesIndex(
+  row: Resource,
+  kind: string,
+  key: string,
+  root: string,
+  epoch: string,
+): boolean {
+  return (
+    row.kind === kind &&
+    hash(row.resource) === key &&
+    row.root === root &&
+    row.epoch === epoch
+  );
+}
+
 /** Called only by healProjectAt after exact epoch/children closure proof. Never
  * touches a Git ref, checkout, profile or consumer file; retained ownership
- * evidence stays in the original run, not the account's active lease index. */
+ * evidence stays in the original run, not the account's active lease index.
+ * Never accepts a broad `takeOver` boolean: any non-dead or damaged resource
+ * requires an exact per-resource authorization snapshot matching disk now. */
 export function recoverDeliveryResources(
   files: PrivateFiles,
   root: string,
   epoch: string,
   options: {
     inspect?: boolean;
-    takeOver?: boolean;
+    /** Explicit per-index-path resource grants captured before confirmation. */
+    authorizedResources?: ReadonlyMap<string, AuthorizedDeliveryResource>;
     archive?: (path: string) => void;
     expectedOwner?: Partial<ReturnType<typeof selfMark>>;
+    /** Invoked synchronously before each irreversible mutation. */
+    beforeMutate?: () => boolean;
   } = {},
 ): number {
   const home = ownerDirectory(files, root, epoch);
@@ -378,67 +453,88 @@ export function recoverDeliveryResources(
   if (!dir) return 0;
   const actions: (() => void)[] = [];
   let count = 0;
-  const read = (path: string) => {
-    try {
-      const snapshot = files.read(path);
-      if (!snapshot) return { snapshot, row: undefined, broken: false };
-      try {
-        return { snapshot, row: decode(json(snapshot)), broken: false };
-      } catch {
-        return { snapshot, row: undefined, broken: true };
-      }
-    } catch {
-      return { snapshot: undefined, row: undefined, broken: true };
-    }
-  };
+  const read = (path: string) => readResourceEntry(files, path);
   const archive = (path: string) => {
     if (!options.archive) throw new ContractError("corrupt-selected");
     options.archive(path);
   };
+  const assertAuthorized = (
+    indexPathValue: string,
+    indexIdentity: string | null,
+    sharedPathValue: string | null,
+    sharedIdentity: string | null,
+  ) => {
+    const grant = options.authorizedResources?.get(indexPathValue);
+    if (!grant) throw new ContractError("corrupt-selected");
+    if (
+      grant.indexIdentity !== indexIdentity ||
+      grant.sharedPath !== sharedPathValue ||
+      grant.sharedIdentity !== sharedIdentity
+    )
+      throw new ContractError("conflict");
+  };
   try {
     for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
       count++;
-      const match = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u.exec(
-        entry.name,
-      );
+      const match = RESOURCE_INDEX_RE.exec(entry.name);
       const path = join(home, entry.name);
       if (!match) {
-        if (!options.takeOver) throw new ContractError("corrupt-selected");
-        actions.push(() => archive(path));
+        const idx = read(path);
+        const idxId = deliveryFileIdentity(path, idx.snapshot, true);
+        assertAuthorized(path, idxId, null, null);
+        actions.push(() => {
+          if (options.beforeMutate && !options.beforeMutate())
+            throw new ContractError("conflict");
+          archive(path);
+        });
         continue;
       }
       const [, kind, key] = match;
       const index = read(path),
         target = join(directory(files), kind, `${key}.json`),
         shared = read(target);
+      const idxId = deliveryFileIdentity(path, index.snapshot, index.broken);
+      const sharedId = deliveryFileIdentity(
+        target,
+        shared.snapshot,
+        shared.broken,
+      );
       const matches = (row: Resource) =>
-        row.kind === kind &&
-        hash(row.resource) === key &&
-        row.root === root &&
-        row.epoch === epoch;
+        resourceMatchesIndex(row, kind, key, root, epoch);
       const ownerMatches = (row: Resource) =>
         !options.expectedOwner ||
         Object.entries(options.expectedOwner).every(
-          ([key, value]) =>
+          ([k, value]) =>
             value == null ||
-            row.holder[key as keyof Resource["holder"]] === value,
+            row.holder[k as keyof Resource["holder"]] === value,
         );
       const badIndex =
         index.broken ||
         !index.row ||
         !matches(index.row) ||
         !ownerMatches(index.row);
+      const indexDead =
+        !badIndex &&
+        !!index.row &&
+        !!index.snapshot &&
+        holderState(index.row.holder, stampTime(index.snapshot.stamp)).state ===
+          "dead";
       // When the index cannot vouch for the shared lock (badIndex without an
       // explicit expectedOwner), require proof that shared.row's own holder is
-      // dead before touching it without takeOver.
+      // dead before touching it without explicit authorization.
+      const sharedDead =
+        !!shared.row &&
+        !!shared.snapshot &&
+        matches(shared.row) &&
+        holderState(shared.row.holder, stampTime(shared.snapshot.stamp))
+          .state === "dead";
       const unverifiedShared =
         !options.expectedOwner &&
         badIndex &&
         !!shared.row &&
         !!shared.snapshot &&
         matches(shared.row) &&
-        holderState(shared.row.holder, stampTime(shared.snapshot.stamp))
-          .state !== "dead";
+        !sharedDead;
       const badShared =
         shared.broken ||
         unverifiedShared ||
@@ -451,13 +547,39 @@ export function recoverDeliveryResources(
                   !badIndex &&
                   index.row.token === shared.row.token &&
                   encoded(index.row.holder) !== encoded(shared.row.holder))))));
-      // A shared unidentifiable holder requires the existing explicit doctor
-      // confirmation. A corrupt index alone cannot authorize touching it.
-      if (badShared && !options.takeOver)
-        throw new ContractError("corrupt-selected");
+      // A torn index paired with a valid, owner-matching, proven-dead shared
+      // lock (or absent shared lock when expectedOwner already proved dead)
+      // has exact shared ownership proof and can be archived automatically.
+      const provenDeadByOwner =
+        !badShared &&
+        ((!!shared.row && matches(shared.row) && sharedDead) ||
+          (!shared.row && !!options.expectedOwner));
+      const needsExplicitGrant =
+        badShared ||
+        (badIndex && !provenDeadByOwner) ||
+        (!badIndex &&
+          !indexDead &&
+          (!shared.row || !matches(shared.row) || !sharedDead));
+      if (needsExplicitGrant) {
+        assertAuthorized(path, idxId, target, sharedId);
+      }
       actions.push(() => {
-        if (badShared) archive(target);
-        else if (
+        if (options.beforeMutate && !options.beforeMutate())
+          throw new ContractError("conflict");
+        if (badShared) {
+          // Verify shared target snapshot did not change since grant check.
+          if (shared.snapshot) files.assert(target, shared.snapshot);
+          else {
+            const nowShared = read(target);
+            const nowSharedId = deliveryFileIdentity(
+              target,
+              nowShared.snapshot,
+              nowShared.broken,
+            );
+            if (nowSharedId !== sharedId) throw new ContractError("conflict");
+          }
+          archive(target);
+        } else if (
           shared.row &&
           shared.snapshot &&
           matches(shared.row) &&
@@ -503,13 +625,23 @@ function pruneEmpty(path: string): void {
   }
 }
 
+export interface DeliveryResourceObservation {
+  indexPath: string;
+  indexIdentity: string | null;
+  sharedPath: string | null;
+  sharedIdentity: string | null;
+}
+
 export interface ProjectDeliveryEpoch {
   epoch: string;
   holders: Holder[];
   pids: number[];
   marks: Resource["holder"][];
   corrupt: boolean;
+  /** True when valid records within this epoch name conflicting holders. */
+  conflictingHolders: boolean;
   count: number;
+  resources: DeliveryResourceObservation[];
 }
 
 /** Non-empty delivery-resource owner epochs left on disk for one project root.
@@ -523,6 +655,7 @@ export function projectDeliveryResourceEpochs(
   const out: ProjectDeliveryEpoch[] = [];
   const dir = openDirIfPresent(projectOwners);
   if (!dir) return [];
+  const readEntry = (path: string) => readResourceEntry(files, path);
   try {
     for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
       const epochDir = join(projectOwners, entry.name);
@@ -536,41 +669,80 @@ export function projectDeliveryResourceEpochs(
       const holders: Holder[] = [];
       const pids: number[] = [];
       const marks: Resource["holder"][] = [];
+      const resources: DeliveryResourceObservation[] = [];
       let corrupt = false;
+      let conflictingHolders = false;
       let count = 0;
       const sub = openDirIfPresent(epochDir);
       if (!sub) continue;
       try {
         for (let file = sub.readSync(); file; file = sub.readSync()) {
           const full = join(epochDir, file.name);
-          const match = /^(mutation|workspace)-([a-f0-9]{64})\.json$/u.exec(
-            file.name,
-          );
+          const match = RESOURCE_INDEX_RE.exec(file.name);
           if (!match) {
             count++;
             corrupt = true;
+            const idx = readEntry(full);
+            resources.push({
+              indexPath: full,
+              indexIdentity: deliveryFileIdentity(full, idx.snapshot, true),
+              sharedPath: null,
+              sharedIdentity: null,
+            });
             continue;
           }
           const [, kind, key] = match;
+          const sharedPath = join(directory(files), kind, `${key}.json`);
+          const shared = readEntry(sharedPath);
+          const sharedId = deliveryFileIdentity(
+            sharedPath,
+            shared.snapshot,
+            shared.broken,
+          );
           try {
             const snapshot = files.read(full);
             // Vanished concurrently while a live owner released its lease:
             // never count a disappeared entry as a dead epoch.
             if (!snapshot) continue;
             count++;
+            const idxId = deliveryFileIdentity(full, snapshot, false);
             const row = decode(json(snapshot));
-            if (
-              row.kind !== kind ||
-              hash(row.resource) !== key ||
-              row.root !== root ||
-              row.epoch !== epoch
-            ) {
+            if (!resourceMatchesIndex(row, kind, key, root, epoch)) {
               corrupt = true;
+              resources.push({
+                indexPath: full,
+                indexIdentity: idxId,
+                sharedPath,
+                sharedIdentity: sharedId,
+              });
               continue;
             }
-            holders.push(holderState(row.holder, stampTime(snapshot.stamp)));
+            const state = holderState(row.holder, stampTime(snapshot.stamp));
+            if (marks.length > 0 && !sameRecordedIdentity(marks[0], row.holder))
+              conflictingHolders = true;
+            const sharedMatchesEpoch =
+              !!shared.row &&
+              resourceMatchesIndex(shared.row, kind, key, root, epoch);
+            if (shared.broken) {
+              corrupt = true;
+            } else if (sharedMatchesEpoch && shared.row) {
+              if (!sameRecordedIdentity(row.holder, shared.row.holder))
+                conflictingHolders = true;
+            } else if (
+              shared.row &&
+              (shared.row.kind !== kind || hash(shared.row.resource) !== key)
+            ) {
+              corrupt = true;
+            }
+            holders.push(state);
             marks.push(row.holder);
             if (!pids.includes(row.holder.pid)) pids.push(row.holder.pid);
+            resources.push({
+              indexPath: full,
+              indexIdentity: idxId,
+              sharedPath,
+              sharedIdentity: sharedId,
+            });
           } catch (error) {
             // A refused selection whose file is already gone is the same
             // concurrent release as the undefined read above: never corrupt.
@@ -582,12 +754,29 @@ export function projectDeliveryResourceEpochs(
               continue;
             count++;
             corrupt = true;
+            const idx = readEntry(full);
+            resources.push({
+              indexPath: full,
+              indexIdentity: deliveryFileIdentity(full, idx.snapshot, true),
+              sharedPath,
+              sharedIdentity: sharedId,
+            });
           }
         }
       } finally {
         sub.closeSync();
       }
-      if (count > 0) out.push({ epoch, holders, pids, marks, corrupt, count });
+      if (count > 0)
+        out.push({
+          epoch,
+          holders,
+          pids,
+          marks,
+          corrupt,
+          conflictingHolders,
+          count,
+          resources,
+        });
     }
   } finally {
     dir.closeSync();

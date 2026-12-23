@@ -13,37 +13,75 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { joinProjectStops } from "../src/service/gateway.ts";
 import { GatewayStore } from "../src/service/gateway-store.ts";
 import { installedVersion } from "../src/service/maintenance.ts";
+import { runLiveGatewayProjectStops } from "../src/service/owner-control.ts";
+import { hash } from "../src/service/private-files.ts";
 import { readHostConfig } from "../src/service/runtime.ts";
 import { loadWebAssets } from "../src/service-assets.ts";
 import { gatewayFixture } from "./helpers/gateway-fixture.ts";
 
 it("whole-workbench Stop serially attempts every associated owner even after one refuses", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gateway-state-join-"));
+  const stateHome = join(root, "state");
+  const cfg = join(root, "config.env");
+  const store = new GatewayStore(cfg, stateHome);
+  const { registration } = store.acquire(
+    "http://127.0.0.1:17422",
+    "fake-".repeat(8),
+    {
+      kind: "workbench",
+      stateHome: store.stateHome,
+      serverConfig: store.serverConfig,
+      agentDir: root,
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port: 17422,
+        proxy: null,
+      },
+    },
+  );
   const attempts: string[] = [];
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const projects = ["first", "second", "third"].map((id) => ({
-    id,
-    path: id,
-    cwd: id,
-    epoch: randomUUID(),
-  }));
-  const original = joinProjectStops(projects, async (project) => {
-    attempts.push(project.id);
-    if (project.id === "first") {
-      await pending;
-      throw new Error("unknown first owner closure");
-    }
+  const projects = ["a-first", "b-second", "c-third"].map((name) => {
+    const p = join(root, name);
+    return { id: hash(p), path: p, cwd: p, epoch: randomUUID() };
   });
-  expect(attempts).toEqual(["first"]);
+  const original = runLiveGatewayProjectStops(
+    store,
+    registration.epoch,
+    projects,
+    stateHome,
+    async (target) => {
+      const idx = attempts.length;
+      const p = projects[idx]!.path;
+      attempts.push(p);
+      if (idx === 0) {
+        await pending;
+        throw new Error("unknown first owner closure");
+      }
+      return target.inspect();
+    },
+    async () => false,
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  expect(attempts).toEqual([projects[0].path]);
   release();
-  // The unconfirmed owner is reported; it keeps its own recoverable state.
-  expect(await original).toEqual([projects[0]]);
-  expect(attempts).toEqual(["first", "second", "third"]);
+  const result = await original;
+  // The unconfirmed owner is reported; remaining targets are still attempted serially.
+  expect(result.failure).toEqual({
+    target: "project",
+    project: projects[0].path,
+    status: "blocked",
+    reason: "stop-unconfirmed",
+    pid: null,
+  });
+  expect(attempts).toEqual(projects.map((p) => p.path));
+  store.release(result.failure, result.settlementRef);
 });
 
 it("an unknown private workbench directory is preserved, never initialized or repaired on read/start", () => {

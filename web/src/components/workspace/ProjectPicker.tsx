@@ -519,7 +519,7 @@ export function ProjectPicker({
               {" "}
               —{" "}
               {t(
-                "Another Cadence process is updating the project registry. Try again in a moment; if this persists, run cadence doctor on the service host.",
+                "Another Cadence process is updating the project registry. Wait a moment, then try again.",
               )}
             </>
           )}

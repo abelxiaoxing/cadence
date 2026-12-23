@@ -16,7 +16,7 @@ export function inspectConsumer(cwd: string) {
   const lock = store.inspectLock();
   return {
     ok: true,
-    schema: "cadence-assistant-doctor/1",
+    schema: "cadence-assistant-status/1",
     root: workspace.root,
     cwd: workspace.cwd,
     taskCount: tasks.length,

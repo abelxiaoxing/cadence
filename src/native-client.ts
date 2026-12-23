@@ -13,7 +13,7 @@ import { HttpServiceTransport } from "./service-http-client.ts";
 import { effectiveWorkspace } from "./workspace.ts";
 
 export const MANAGEMENT_GUIDANCE =
-  "Cadence owner absent or unavailable. Start it with cadence start --workspace <path> (it recovers automatically from an unclean shutdown), or see what is wrong with cadence doctor --workspace <path>. No service was started and no embedded executor is available.";
+  "Cadence owner absent or unavailable. Start it with cadence start --workspace <path> (it recovers automatically from an unclean shutdown), or inspect it with cadence status --verbose --workspace <path>. No service was started and no embedded executor is available.";
 
 const UNIT = "cadence.service";
 const LABEL = "com.abelxiaoxing.cadence";

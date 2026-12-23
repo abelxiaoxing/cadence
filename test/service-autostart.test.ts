@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -7,12 +8,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { createServer as createHttpServer } from "node:http";
+import { createServer } from "node:net";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,12 +31,20 @@ import {
   buildUnit,
   configureAutostart,
   removeAutostart,
+  serviceConfigPath,
   servicePath,
   serviceUnit,
   stopAutostart,
   unitPath,
 } from "../src/service/autostart.ts";
-import { managementMain } from "../src/service/cli.ts";
+import {
+  managementMain,
+  ownerResponsive,
+  serviceStatus,
+  stopService,
+} from "../src/service/cli.ts";
+import { ServiceCoordination } from "../src/service/coordination.ts";
+import { GatewayStore } from "../src/service/gateway-store.ts";
 import {
   buildPlist,
   configureLaunchAgent,
@@ -40,6 +53,7 @@ import {
   removeLaunchAgent,
   stopLaunchAgent,
 } from "../src/service/launchd.ts";
+import { bootId, machineId, selfMark } from "../src/service/liveness.ts";
 import {
   buildLauncher,
   configureLoginRun,
@@ -50,14 +64,24 @@ import {
   stopLoginRun,
 } from "../src/service/login-run.ts";
 import {
+  createOwnerControl,
+  runLiveGatewayProjectStops,
+  stopAssociatedProject,
+  stopFromTerminal,
+} from "../src/service/owner-control.ts";
+import { encoded, hash } from "../src/service/private-files.ts";
+import { RecoveryLog } from "../src/service/recovery-log.ts";
+import {
   ensureServerConfig,
   serverConfigPath,
 } from "../src/service/server-config.ts";
+import { createInitialStopSettlement } from "../src/service/stop-settlement.ts";
 import {
   configureSystemService,
   stopSystemService,
   systemServiceStatus,
 } from "../src/service/system-service.ts";
+import { publicError } from "../src/service-contract.ts";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const roots: string[] = [];
@@ -69,6 +93,36 @@ function temporary(prefix: string): string {
   const root = mkdtempSync(join(tmpdir(), prefix));
   roots.push(root);
   return root;
+}
+
+/** Exercise the real CLI against a controlled host, never the enclosing
+ * service manager. HOME alone cannot isolate the parent's cgroup. */
+async function managedServer(s: AutostartSystem, ...argv: string[]) {
+  const previousExit = process.exitCode;
+  let stdout = "",
+    stderr = "";
+  const host = vi.spyOn(autostart, "hostSystem").mockReturnValue(s);
+  const out = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    stdout += String(chunk);
+    return true;
+  });
+  const err = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr += String(chunk);
+    return true;
+  });
+  try {
+    process.exitCode = 0;
+    await managementMain(
+      ["server", ...argv],
+      new URL("../src/service-host.mjs", import.meta.url),
+    );
+    return { status: process.exitCode, stdout, stderr };
+  } finally {
+    process.exitCode = previousExit;
+    host.mockRestore();
+    out.mockRestore();
+    err.mockRestore();
+  }
 }
 
 const AGENT = "com.abelxiaoxing.cadence";
@@ -1047,6 +1101,3107 @@ describe("Windows login Run entry", () => {
     expect(buildLauncher(input)).toContain('\r\nenv("X") = "a""b"\r\n');
     expect(() => buildLauncher({ ...input, workspace: 'C:\\w"x' })).toThrow();
   });
+
+  const unusedPort = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const server = createServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        const port = typeof address === "object" && address ? address.port : 0;
+        server.close(() => resolve(port));
+      });
+    });
+
+  it("server restart/install heals provably dead leftover workbench state instead of failing with unavailable", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    const store = new GatewayStore(serverConfig, stateHome);
+    const reg = store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    }).registration;
+    // Simulate a prior crash (phase: "alive", absent PID, same machine even after hostname rename).
+    const oldHost = machineId() ? `${hostname()}-before-rename` : hostname();
+    writeFileSync(
+      store.path("gateway.lock"),
+      encoded({
+        epoch: randomUUID(),
+        pid: 2147483646,
+        host: oldHost,
+        machine: machineId(),
+        boot: bootId(),
+        started: null,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      store.path("gateway.json"),
+      encoded({
+        ...reg,
+        pid: 2147483646,
+        host: oldHost,
+        machine: machineId(),
+        phase: "alive",
+      }),
+      { mode: 0o600 },
+    );
+
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    f.s.stopOwner = realOwner.stopOwner;
+    f.s.ownerStatus = realOwner.ownerStatus;
+    f.s.diagnoseOwner = realOwner.diagnoseOwner;
+    await configureLoginRun(f.s, "install");
+    // Write a dead crashed state again now that cadence.vbs exists (so restart runs settle()).
+    writeFileSync(
+      store.path("gateway.lock"),
+      encoded({
+        epoch: randomUUID(),
+        pid: 2147483646,
+        host: oldHost,
+        machine: machineId(),
+        boot: bootId(),
+        started: null,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      store.path("gateway.json"),
+      encoded({
+        ...reg,
+        pid: 2147483646,
+        host: oldHost,
+        machine: machineId(),
+        phase: "alive",
+      }),
+      { mode: 0o600 },
+    );
+    const err = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const restarted = await configureLoginRun(f.s, "restart");
+      expect(restarted).toEqual({
+        status: "started",
+        unit: launcherPath(f.s),
+        workspace: null,
+      });
+      expect(store.inspect().status).toBe("stopped");
+      expect(existsSync(store.path("gateway.lock"))).toBe(false);
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  it.each(["install", "restart"] as const)(
+    "Windows %s confirms a legacy rename once and continues to a single launch",
+    async (mode) => {
+      const f = fake({ platform: "win32" });
+      const state = join(f.home, "AppData", "Local");
+      const config = serverConfigPath(f.home);
+      if (mode === "restart") await configureLoginRun(f.s, "install");
+      const store = new GatewayStore(config, state);
+      const reg = store.acquire("http://127.0.0.1:17423", "tok", {
+        kind: "workbench",
+        serverConfig: config,
+        stateHome: state,
+        agentDir: join(f.home, "agent"),
+        policy: {
+          schema: "cadence-service-http/1",
+          host: "127.0.0.1",
+          port: 17423,
+          proxy: null,
+        },
+      }).registration;
+      const old = { pid: 22912, host: `${hostname()}-old`, machine: null };
+      const lock = encoded({
+        epoch: reg.epoch,
+        ...old,
+        boot: null,
+        started: null,
+      });
+      writeFileSync(store.path("gateway.lock"), lock);
+      writeFileSync(store.path("gateway.json"), encoded({ ...reg, ...old }));
+      const ask = vi.fn(async (_question: string) => false);
+      Object.assign(
+        f.s,
+        createOwnerControl(state, { ask, responsive: async () => false }),
+      );
+      f.calls.length = 0;
+      expect(await configureLoginRun(f.s, mode)).toMatchObject({
+        status: "unavailable",
+        diagnosis: { reason: "foreign-host" },
+      });
+      expect(readFileSync(store.path("gateway.lock"), "utf8")).toBe(lock);
+      expect(f.calls.some((c) => /^(launch |reg (add|delete))/.test(c))).toBe(
+        false,
+      );
+      expect(ask).toHaveBeenCalledTimes(1);
+      ask.mockClear().mockResolvedValue(true);
+      expect(await configureLoginRun(f.s, mode)).toMatchObject({
+        status: "started",
+        workspace: null,
+      });
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask.mock.calls[0][0]).toContain(old.host);
+      expect(ask.mock.calls[0][0]).toContain("PID 22912");
+      expect(ask.mock.calls[0][0]).not.toContain(reg.capability);
+      expect(f.calls.filter((c) => c.startsWith("launch "))).toEqual([
+        `launch ${launcherPath(f.s)}`,
+      ]);
+      expect(store.inspect().status).toBe("stopped");
+      expect(existsSync(store.path("gateway.lock"))).toBe(false);
+    },
+  );
+
+  it("server restart/install surfaces foreign-host and holder-unknown diagnosis instead of opaque unavailable", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    await configureLoginRun(f.s, "install");
+    const keptLauncher = readFileSync(launcherPath(f.s));
+    const store = new GatewayStore(serverConfig, stateHome);
+    const reg = store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    }).registration;
+    const { machine: _omit, ...legacyReg } = reg;
+    const foreignHost = `${hostname()}-old`;
+    writeFileSync(
+      store.path("gateway.lock"),
+      encoded({
+        epoch: randomUUID(),
+        pid: 22912,
+        host: foreignHost,
+        boot: null,
+        started: null,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      store.path("gateway.json"),
+      encoded({
+        ...legacyReg,
+        pid: 22912,
+        host: foreignHost,
+        phase: "alive",
+      }),
+      { mode: 0o600 },
+    );
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    f.s.stopOwner = realOwner.stopOwner;
+    f.s.ownerStatus = realOwner.ownerStatus;
+    f.s.diagnoseOwner = realOwner.diagnoseOwner;
+
+    const previousExit = process.exitCode;
+    let stdout = "",
+      stderr = "";
+    const hostSpy = vi.spyOn(autostart, "hostSystem").mockReturnValue(f.s);
+    const outSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk) => {
+        stdout += String(chunk);
+        return true;
+      });
+    const errSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk) => {
+        stderr += String(chunk);
+        return true;
+      });
+    try {
+      process.exitCode = 0;
+      await managementMain(
+        ["server", "restart"],
+        new URL("../src/service-host.mjs", import.meta.url),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(stdout)).toEqual({
+        status: "unavailable",
+        workspace: null,
+        unit: launcherPath(f.s),
+        diagnosis: {
+          target: "workbench",
+          status: "blocked",
+          reason: "foreign-host",
+          pid: 22912,
+          host: foreignHost,
+        },
+      });
+      expect(stderr).toContain("unavailable: foreign-host");
+      expect(stderr).toContain(foreignHost);
+      expect(stderr).toContain("PID 22912");
+      expect(stderr).toContain("interactive terminal");
+      // State and launcher were left untouched.
+      expect(readFileSync(launcherPath(f.s)).equals(keptLauncher)).toBe(true);
+      expect(existsSync(store.path("gateway.lock"))).toBe(true);
+
+      // Young unreadable lock (without a foreign registration) -> holder-unknown diagnosis.
+      if (process.platform !== "win32") {
+        writeFileSync(
+          store.path("gateway.json"),
+          encoded({
+            ...reg,
+            phase: "stopped",
+          }),
+          { mode: 0o600 },
+        );
+        rmSync(store.path("gateway.lock"));
+        writeFileSync(store.path("gateway.lock"), "{", { mode: 0o644 });
+        stdout = "";
+        stderr = "";
+        process.exitCode = 0;
+        await managementMain(
+          ["server", "install"],
+          new URL("../src/service-host.mjs", import.meta.url),
+        );
+        expect(process.exitCode).toBe(1);
+        expect(JSON.parse(stdout)).toEqual({
+          status: "unavailable",
+          workspace: null,
+          unit: launcherPath(f.s),
+          diagnosis: {
+            target: "workbench",
+            status: "blocked",
+            reason: "holder-unknown",
+            pid: null,
+          },
+        });
+        expect(stderr).toContain("unavailable: holder-unknown");
+        expect(stderr).toContain("interactive terminal");
+        chmodSync(store.path("gateway.lock"), 0o600);
+      }
+    } finally {
+      process.exitCode = previousExit;
+      hostSpy.mockRestore();
+      outSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  /** Start a minimal authenticated loopback admin server for an acquired project lease. */
+  async function startFakeProjectOwner(
+    projectDir: string,
+    stateHome: string,
+    options: {
+      acceptStop?: boolean;
+      port?: number;
+      onStop?: () => void;
+      replaceAfterStatus?: boolean;
+      hostConfig?: {
+        cwd: string;
+        agentDir: string;
+        tokenSource: "generated" | "config";
+        tokenFile: string | null;
+      };
+    } = {},
+  ) {
+    let lease: ReturnType<ServiceCoordination["acquire"]> | undefined;
+    let stopCalls = 0;
+    const server = createHttpServer((req, res) => {
+      if (!lease) {
+        res.statusCode = 503;
+        res.end();
+        return;
+      }
+      const c = lease.coordination;
+      const expectedCap = c.localAccess().capability;
+      if (req.headers["x-cadence-local"] !== expectedCap) {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      const epoch = lease.registration.epoch;
+      if (req.url === "/local/v1/admin/status") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            kind: "ok",
+            value: { status: "alive", epoch, actions: true },
+          }),
+        );
+        if (options.replaceAfterStatus) {
+          options.replaceAfterStatus = false;
+          lease.release();
+          lease = c.acquire(ownerConfig);
+        }
+        return;
+      }
+      if (req.url === "/local/v1/admin/stop" && req.method === "POST") {
+        stopCalls++;
+        options.onStop?.();
+        if (options.acceptStop === false) {
+          res.statusCode = 503;
+          res.end();
+          return;
+        }
+        const held = lease;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({ kind: "ok", value: { status: "accepted", epoch } }),
+        );
+        setImmediate(() => {
+          try {
+            held.release();
+          } catch {
+            /* already released */
+          }
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(options.port ?? 0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const endpoint = `http://127.0.0.1:${port}`;
+    const hostConfig = options.hostConfig
+      ? {
+          schema: "cadence-service-host/1" as const,
+          http: {
+            schema: "cadence-service-http/1" as const,
+            host: "127.0.0.1" as const,
+            port,
+            proxy: null,
+          },
+          cwd: options.hostConfig.cwd,
+          agentDir: options.hostConfig.agentDir,
+          tokenSource: options.hostConfig.tokenSource,
+          tokenFile: options.hostConfig.tokenFile,
+        }
+      : undefined;
+    const c = new ServiceCoordination(projectDir, stateHome);
+    const ownerConfig = {
+      schema: "cadence-service-owner-config/1" as const,
+      endpoint,
+      policyIdentity: hostConfig
+        ? hash(encoded(hostConfig))
+        : hash(`policy-${projectDir}`),
+    };
+    if (hostConfig) {
+      c.initialize(ownerConfig);
+      writeFileSync(c.path("host-config.json"), encoded(hostConfig), {
+        mode: 0o600,
+      });
+    }
+    lease = c.acquire(ownerConfig);
+    return {
+      c,
+      lease,
+      endpoint,
+      stopCalls: () => stopCalls,
+      close: () =>
+        new Promise<void>((resolve) => {
+          try {
+            lease?.release();
+          } catch {
+            /* already released */
+          }
+          server.close(() => resolve());
+        }),
+    };
+  }
+
+  it("a workbench replacement between authenticated status and Stop is never signalled", async () => {
+    const f = fake({ platform: "win32" });
+    const state = join(f.home, "state"),
+      config = serverConfigPath(f.home);
+    let stops = 0;
+    const store = new GatewayStore(config, state);
+    const server = createHttpServer((req, res) => {
+      const { epoch, capability } = store.localAccess();
+      if (req.headers["x-cadence-local"] !== capability) {
+        res.writeHead(403).end();
+        return;
+      }
+      if (req.method === "POST") {
+        stops++;
+        res.writeHead(409).end();
+        return;
+      }
+      const input = store.input();
+      if (!input) throw new Error("missing gateway input");
+      store.release();
+      store.acquire(`http://127.0.0.1:${input.policy.port}`, "tok", input);
+      res.end(encoded({ kind: "ok", value: { status: "alive", epoch } }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("missing port");
+      const port = address.port;
+      const { registration } = store.acquire(
+        `http://127.0.0.1:${port}`,
+        "tok",
+        {
+          kind: "workbench",
+          serverConfig: config,
+          stateHome: store.stateHome,
+          agentDir: join(f.home, "agent"),
+          policy: {
+            schema: "cadence-service-http/1",
+            host: "127.0.0.1",
+            port,
+            proxy: null,
+          },
+        },
+      );
+      expect(await createOwnerControl(state).stopOwner(null, config)).toBe(
+        "unconfirmed",
+      );
+      expect(store.localAccess().epoch).not.toBe(registration.epoch);
+      expect(stops).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("a service Stop cannot follow a project replacement after authenticated status", async () => {
+    const f = fake({ platform: "win32" });
+    const state = join(f.home, "state"),
+      root = join(f.home, "workspace");
+    mkdirSync(root);
+    const owner = await startFakeProjectOwner(root, state, {
+      replaceAfterStatus: true,
+    });
+    try {
+      const reply = await createOwnerControl(state).stopOwner(root);
+      expect(owner.stopCalls()).toBe(0);
+      expect(reply).toBe("unconfirmed");
+      expect(owner.c.localAccess().epoch).not.toBe(
+        owner.lease.registration.epoch,
+      );
+    } finally {
+      await owner.close();
+    }
+  });
+
+  it.each(["stopped child record", "independent generated owner"])(
+    "a missing Git subdirectory checks the active service binding: %s",
+    async (scenario) => {
+      const f = fake({ platform: "win32" });
+      const state = join(f.home, "state"),
+        repo = join(f.home, "repo"),
+        cwd = join(repo, "app");
+      const config = serverConfigPath(f.home);
+      mkdirSync(cwd, { recursive: true });
+      const independent = scenario === "independent generated owner";
+      if (!independent) {
+        const old = new ServiceCoordination(cwd, state);
+        old
+          .acquire({
+            schema: "cadence-service-owner-config/1",
+            endpoint: "http://127.0.0.1:15565",
+            policyIdentity: hash("old"),
+          })
+          .release();
+      }
+      expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
+      const owner = await startFakeProjectOwner(cwd, state, {
+        hostConfig: {
+          cwd,
+          agentDir: join(f.home, "agent"),
+          tokenSource: independent ? "generated" : "config",
+          tokenFile: independent ? null : config,
+        },
+      });
+      try {
+        rmSync(cwd, { recursive: true });
+        const reply = await createOwnerControl(state).stopOwner(cwd, config);
+        if (independent) {
+          expect(owner.stopCalls()).toBe(0);
+          expect(reply).toMatchObject({
+            status: "unavailable",
+            diagnosis: { reason: "workspace-ambiguous" },
+          });
+        } else {
+          expect(owner.stopCalls()).toBe(1);
+          expect(reply).toBe("stopped");
+          expect(owner.c.inspect().status).toBe("stopped");
+        }
+      } finally {
+        await owner.close();
+      }
+    },
+  );
+
+  it("joins thrown and explicit project failures once and continues to remaining projects", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "autostart-join-"));
+    const stateHome = join(dir, "state");
+    const cfg = join(dir, "config.env");
+    const store = new GatewayStore(cfg, stateHome);
+    const { registration } = store.acquire(
+      "http://127.0.0.1:17424",
+      "fake-".repeat(8),
+      {
+        kind: "workbench",
+        stateHome: store.stateHome,
+        serverConfig: store.serverConfig,
+        agentDir: dir,
+        policy: {
+          schema: "cadence-service-http/1",
+          host: "127.0.0.1",
+          port: 17424,
+          proxy: null,
+        },
+      },
+    );
+    const entries = ["a-first", "b-second", "c-last"].map((name) => {
+      const path = join(dir, name);
+      return { id: hash(path), path, cwd: path, epoch: randomUUID() };
+    });
+    const calls: string[] = [];
+    const { failure, settlementRef } = await runLiveGatewayProjectStops(
+      store,
+      registration.epoch,
+      [entries[0], ...entries],
+      stateHome,
+      async (target) => {
+        const idx = calls.length;
+        calls.push(entries[idx]!.path);
+        if (idx === 0) throw Error("unexpected observation error");
+        if (idx === 1)
+          return { status: "quarantined", epoch: entries[1]!.epoch };
+        return target.inspect();
+      },
+      async () => false,
+    );
+    expect(calls).toEqual(entries.map((e) => e.path));
+    expect(failure).toEqual({
+      target: "project",
+      status: "blocked",
+      reason: "stop-unconfirmed",
+      project: entries[0].path,
+      pid: null,
+      failedProjects: 2,
+    });
+    store.release(failure, settlementRef);
+  });
+
+  it("a closed gateway with an incomplete join refuses launcher removal and names the failed project", async () => {
+    const f = fake({ platform: "win32" });
+    await configureLoginRun(f.s, "install");
+    const before = readFileSync(launcherPath(f.s));
+    const diagnosis = {
+      target: "project",
+      status: "blocked",
+      reason: "stop-unconfirmed",
+      pid: null,
+      project: join(f.home, "project"),
+    } as const;
+    f.s.stopOwner = async () => ({
+      status: "unconfirmed",
+      gateway: "stopped",
+      diagnosis,
+    });
+    const result = await managedServer(f.s, "uninstall");
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "unconfirmed",
+      gateway: "stopped",
+      diagnosis,
+    });
+    expect(result.stderr).toContain("workbench stopped");
+    expect(result.stderr).toContain(diagnosis.project);
+    expect(readFileSync(launcherPath(f.s))).toEqual(before);
+    expect(f.state.run).toBe(true);
+  });
+
+  it("a failed project lookup is not successful settlement, and does not skip other projects", async () => {
+    const f = fake({ platform: "win32" });
+    const state = join(f.home, "state"),
+      config = serverConfigPath(f.home);
+    const port = await unusedPort();
+    const store = new GatewayStore(config, state);
+    store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig: config,
+      stateHome: state,
+      agentDir: join(f.home, "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    });
+    const a = join(f.home, "a"),
+      b = join(f.home, "b");
+    mkdirSync(a);
+    mkdirSync(b);
+    const moved = await startFakeProjectOwner(a, state),
+      kept = await startFakeProjectOwner(b, state);
+    try {
+      for (const owner of [moved, kept]) {
+        const path = owner.c.store.root;
+        store.saveProject({
+          path,
+          id: hash(path),
+          cwd: path,
+          epoch: owner.lease.registration.epoch,
+        });
+      }
+      store.release();
+      renameSync(a, `${a}-moved`);
+      writeFileSync(a, "a regular file");
+      const control = createOwnerControl(state);
+      for (let i = 0; i < 2; i++)
+        expect(await control.stopOwner(null, config)).toMatchObject({
+          status: "unconfirmed",
+          diagnosis: {
+            reason: "stop-unconfirmed",
+            project: moved.c.store.root,
+          },
+        });
+      expect(kept.stopCalls()).toBe(1);
+      expect(moved.stopCalls()).toBe(0);
+    } finally {
+      await moved.close();
+      await kept.close();
+    }
+  });
+
+  it("a missing projects directory cannot bypass a referenced recovery receipt", async () => {
+    const f = fake({ platform: "win32" });
+    const state = join(f.home, "state"),
+      config = serverConfigPath(f.home);
+    const port = await unusedPort();
+    const store = new GatewayStore(config, state);
+    const { registration } = store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig: config,
+      stateHome: state,
+      agentDir: join(f.home, "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    });
+    store.release();
+    const recovery = {
+      receipt: `recovery-v1/${hash("receipt")}/0.json`,
+      stamp: "missing",
+      sha256: hash("missing"),
+    };
+    writeFileSync(
+      store.path("gateway.json"),
+      encoded({ ...registration, phase: "stopped", recovery }),
+    );
+    expect(existsSync(store.path("projects"))).toBe(false);
+    expect(
+      await createOwnerControl(state).stopOwner(null, config),
+    ).toMatchObject({
+      status: "unavailable",
+      diagnosis: { reason: "associations-unreadable" },
+    });
+  });
+
+  it("stopOwner never reports stopped when a moved project directory still has a live owner, and stops reachable moved owners orderly", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+
+    // Case A: project directory removed while its owner PID is live and NOT answering -> blocked, NOT stopped.
+    const movedSilent = join(f.home, "moved-silent");
+    mkdirSync(movedSilent);
+    const silentCoord = new ServiceCoordination(movedSilent, stateHome);
+    const silentPort = await unusedPort();
+    const silentLease = silentCoord.acquire({
+      schema: "cadence-service-owner-config/1",
+      endpoint: `http://127.0.0.1:${silentPort}`,
+      policyIdentity: hash("silent-policy"),
+    });
+    rmSync(movedSilent, { recursive: true });
+    try {
+      const reply = await realOwner.stopOwner(movedSilent);
+      expect(reply).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: process.pid,
+        },
+      });
+      // Registry reservation and lock stay intact while the process is live.
+      const account = new ServiceCoordination(null, stateHome);
+      expect(
+        account
+          .registryView()
+          ?.value.entries.some((r) => r.root === silentLease.registration.root),
+      ).toBe(true);
+    } finally {
+      silentLease.release();
+    }
+
+    // Case B: project directory removed while its owner IS reachable -> authenticated Stop runs and settles it.
+    const movedLive = join(f.home, "moved-live");
+    mkdirSync(movedLive);
+    const live = await startFakeProjectOwner(movedLive, stateHome);
+    rmSync(movedLive, { recursive: true });
+    try {
+      expect(await realOwner.stopOwner(movedLive)).toBe("stopped");
+      expect(live.stopCalls()).toBe(1);
+      const account = new ServiceCoordination(null, stateHome);
+      expect(account.registryView()?.value.entries).toEqual([]);
+    } finally {
+      await live.close();
+    }
+  });
+
+  it("crashed workbench recovery joins live exact-epoch associated projects and refuses stopped when one does not confirm", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    const store = new GatewayStore(serverConfig, stateHome);
+    const reg = store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    }).registration;
+
+    const projA = join(f.home, "proj-a");
+    const projB = join(f.home, "proj-b");
+    mkdirSync(projA);
+    mkdirSync(projB);
+    const ownerA = await startFakeProjectOwner(projA, stateHome, {
+      acceptStop: true,
+    });
+    const ownerB = await startFakeProjectOwner(projB, stateHome, {
+      acceptStop: false,
+    });
+    // projA matches exact epoch; projB has an OLDER epoch (independent newer owner must stay untouched).
+    store.saveProject({
+      id: hash(ownerA.c.store.root),
+      path: ownerA.c.store.root,
+      cwd: ownerA.c.store.root,
+      epoch: ownerA.lease.registration.epoch,
+    });
+    store.saveProject({
+      id: hash(ownerB.c.store.root),
+      path: ownerB.c.store.root,
+      cwd: ownerB.c.store.root,
+      epoch: randomUUID(), // Different epoch than ownerB's live epoch
+    });
+    const simulateWorkbenchCrash = () => {
+      writeFileSync(
+        store.path("gateway.lock"),
+        encoded({
+          epoch: randomUUID(),
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          boot: bootId(),
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        store.path("gateway.json"),
+        encoded({
+          ...reg,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          phase: "alive",
+        }),
+        { mode: 0o600 },
+      );
+    };
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    const errSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      // Exact-epoch projA is stopped orderly; different-epoch projB is left untouched.
+      simulateWorkbenchCrash();
+      expect(await realOwner.stopOwner(null, serverConfig)).toBe("stopped");
+      expect(ownerA.stopCalls()).toBe(1);
+      expect(ownerB.stopCalls()).toBe(0);
+      expect(store.inspect().status).toBe("stopped");
+
+      // Now associate projB with its exact live epoch (which refuses Stop) -> stopOwner returns unconfirmed!
+      const store2 = new GatewayStore(serverConfig, stateHome);
+      store2.acquire(`http://127.0.0.1:${port}`, "tok", {
+        kind: "workbench",
+        serverConfig,
+        stateHome: store2.stateHome,
+        agentDir: join(f.home, ".pi", "agent"),
+        policy: {
+          schema: "cadence-service-http/1",
+          host: "127.0.0.1",
+          port,
+          proxy: null,
+        },
+      });
+      store2.saveProject({
+        id: hash(ownerB.c.store.root),
+        path: ownerB.c.store.root,
+        cwd: ownerB.c.store.root,
+        epoch: ownerB.lease.registration.epoch,
+      });
+      simulateWorkbenchCrash();
+      expect(await realOwner.stopOwner(null, serverConfig)).toEqual({
+        status: "unconfirmed",
+        diagnosis: {
+          target: "project",
+          project: ownerB.c.store.root,
+          status: "blocked",
+          reason: "stop-unconfirmed",
+          pid: null,
+        },
+      });
+      expect(ownerB.stopCalls()).toBe(1);
+    } finally {
+      errSpy.mockRestore();
+      await ownerA.close();
+      await ownerB.close();
+    }
+  });
+
+  it("exact-epoch Stop rejects a successor owner when registration changes between eligibility check and Stop", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const projSwapped = join(f.home, "toctou-swapped");
+    const projKept = join(f.home, "toctou-kept");
+    mkdirSync(projSwapped);
+    mkdirSync(projKept);
+    const stopTargets: string[] = [];
+    const ownerA = await startFakeProjectOwner(projSwapped, stateHome, {
+      onStop: () => stopTargets.push("A"),
+    });
+    const ownerKept = await startFakeProjectOwner(projKept, stateHome, {
+      onStop: () => stopTargets.push("kept"),
+    });
+    let ownerB: Awaited<ReturnType<typeof startFakeProjectOwner>> | undefined;
+    const epochA = ownerA.lease.registration.epoch;
+    try {
+      // 1. Recovery stopAssociatedProject: deterministically hand off from A to B
+      // right after observe() confirms epoch A, before Stop reads credentials.
+      let swapped = false;
+      const result = await stopAssociatedProject(
+        {
+          id: hash(ownerA.c.store.root),
+          path: ownerA.c.store.root,
+          cwd: ownerA.c.store.root,
+          epoch: epochA,
+        },
+        stateHome,
+        {
+          observe: async (target) => {
+            const observed = await serviceStatus(target);
+            if (!swapped) {
+              swapped = true;
+              const ownerAPort = Number(new URL(ownerA.endpoint).port);
+              await ownerA.close();
+              ownerB = await startFakeProjectOwner(projSwapped, stateHome, {
+                port: ownerAPort,
+                onStop: () => stopTargets.push("B"),
+              });
+            }
+            return observed;
+          },
+        },
+      );
+      expect(swapped).toBe(true);
+      expect(result).toBeUndefined();
+      expect(ownerB).toBeDefined();
+      expect(ownerB?.stopCalls()).toBe(0);
+      expect(stopTargets).toEqual([]);
+      expect(ownerB?.c.localAccess().epoch).toBe(
+        ownerB?.lease.registration.epoch,
+      );
+
+      // 2. Direct stopService with expectedEpoch refuses pre-send before opening HTTP.
+      if (!ownerB) throw new Error("expected successor ownerB");
+      const staleReply = await stopService(ownerB.c, undefined, epochA);
+      expect(staleReply).toEqual({ status: "stale", epoch: epochA });
+      expect(ownerB.stopCalls()).toBe(0);
+      expect(stopTargets).toEqual([]);
+
+      // 3. Unchanged exact-epoch owner stops normally.
+      expect(
+        await stopAssociatedProject(
+          {
+            id: hash(ownerKept.c.store.root),
+            path: ownerKept.c.store.root,
+            cwd: ownerKept.c.store.root,
+            epoch: ownerKept.lease.registration.epoch,
+          },
+          stateHome,
+        ),
+      ).toBeUndefined();
+      expect(ownerKept.stopCalls()).toBe(1);
+      expect(stopTargets).toEqual(["kept"]);
+      expect(ownerKept.c.inspect().status).toBe("stopped");
+    } finally {
+      await ownerA.close();
+      await ownerB?.close();
+      await ownerKept.close();
+    }
+  });
+
+  it("recovery receipt verification fails closed and never stops recovery-retired projects", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    const store = new GatewayStore(serverConfig, stateHome);
+    const reg = store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    }).registration;
+
+    const projRetired = join(f.home, "proj-retired");
+    const projActive = join(f.home, "proj-active");
+    const projOrdinary = join(f.home, "proj-ordinary");
+    for (const p of [projRetired, projActive, projOrdinary]) mkdirSync(p);
+    const ownerRetired = await startFakeProjectOwner(projRetired, stateHome);
+    const ownerActive = await startFakeProjectOwner(projActive, stateHome);
+    const ownerOrdinary = await startFakeProjectOwner(projOrdinary, stateHome);
+    const retiredId = hash(ownerRetired.c.store.root);
+    const activeId = hash(ownerActive.c.store.root);
+    store.saveProject({
+      id: retiredId,
+      path: ownerRetired.c.store.root,
+      cwd: ownerRetired.c.store.root,
+      epoch: ownerRetired.lease.registration.epoch,
+    });
+    store.saveProject({
+      id: activeId,
+      path: ownerActive.c.store.root,
+      cwd: ownerActive.c.store.root,
+      epoch: ownerActive.lease.registration.epoch,
+    });
+    const retiredSnap = store.files.read(
+      store.path(`projects/${retiredId}.json`),
+    );
+    if (!retiredSnap) throw new Error("missing retired project snapshot");
+    const receiptName = `recovery-v1/${"a".repeat(64)}/0.json`;
+    const receiptPath = store.path(receiptName);
+    mkdirSync(dirname(receiptPath), { recursive: true, mode: 0o700 });
+    const validReceiptBytes = encoded({
+      schema: "cadence-workbench-recovery/1",
+      retiredProjects: [{ id: retiredId, stamp: retiredSnap.stamp }],
+    });
+    writeFileSync(receiptPath, validReceiptBytes, { mode: 0o600 });
+    const validReceiptSnap = store.files.read(receiptPath, 65536);
+    if (!validReceiptSnap) throw new Error("missing recovery receipt");
+    const writeCrashedWithRecovery = (
+      recovery: { receipt: string; sha256: string; stamp: string } | undefined,
+    ) => {
+      writeFileSync(
+        store.path("gateway.lock"),
+        encoded({
+          epoch: randomUUID(),
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          boot: bootId(),
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        store.path("gateway.json"),
+        encoded({
+          ...reg,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          phase: "alive",
+          ...(recovery ? { recovery } : {}),
+        }),
+        { mode: 0o600 },
+      );
+    };
+    const validRecovery = {
+      receipt: receiptName,
+      sha256: validReceiptSnap.identity,
+      stamp: validReceiptSnap.stamp,
+    };
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    const errSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      // Case 2: recovery receipt missing -> fail closed, 0 Stops.
+      writeCrashedWithRecovery(validRecovery);
+      rmSync(receiptPath);
+      expect(await realOwner.stopOwner(null, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "workbench",
+          status: "blocked",
+          reason: "associations-unreadable",
+          pid: null,
+        },
+      });
+      expect(ownerRetired.stopCalls()).toBe(0);
+      expect(ownerActive.stopCalls()).toBe(0);
+
+      // Case 3a: receipt content changed (digest mismatch) -> fail closed, 0 Stops.
+      writeFileSync(
+        receiptPath,
+        encoded({
+          schema: "cadence-workbench-recovery/1",
+          retiredProjects: [],
+        }),
+        { mode: 0o600 },
+      );
+      expect(await realOwner.stopOwner(null, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "workbench",
+          status: "blocked",
+          reason: "associations-unreadable",
+          pid: null,
+        },
+      });
+      expect(ownerRetired.stopCalls()).toBe(0);
+      expect(ownerActive.stopCalls()).toBe(0);
+
+      // Case 3b: receipt stamp changed (same bytes, altered mtime) -> fail closed, 0 Stops.
+      writeFileSync(receiptPath, validReceiptBytes, { mode: 0o600 });
+      const shifted = Date.now() / 1000 + 10;
+      utimesSync(receiptPath, shifted, shifted);
+      expect(await realOwner.stopOwner(null, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "workbench",
+          status: "blocked",
+          reason: "associations-unreadable",
+          pid: null,
+        },
+      });
+      expect(ownerRetired.stopCalls()).toBe(0);
+      expect(ownerActive.stopCalls()).toBe(0);
+
+      // Case 4: receipt corrupt JSON -> fail closed, 0 Stops.
+      writeFileSync(receiptPath, "{corrupt-receipt", { mode: 0o600 });
+      expect(await realOwner.stopOwner(null, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "workbench",
+          status: "blocked",
+          reason: "associations-unreadable",
+          pid: null,
+        },
+      });
+      expect(ownerRetired.stopCalls()).toBe(0);
+      expect(ownerActive.stopCalls()).toBe(0);
+
+      // Case 1: valid recovery receipt excludes retired project and stops active project only.
+      writeFileSync(receiptPath, validReceiptBytes, { mode: 0o600 });
+      const restoredSnap = store.files.read(receiptPath, 65536);
+      if (!restoredSnap) throw new Error("missing restored receipt");
+      writeCrashedWithRecovery({
+        receipt: receiptName,
+        sha256: restoredSnap.identity,
+        stamp: restoredSnap.stamp,
+      });
+      expect(await realOwner.stopOwner(null, serverConfig)).toBe("stopped");
+      expect(ownerRetired.stopCalls()).toBe(0);
+      expect(ownerActive.stopCalls()).toBe(1);
+      // Historical retired project record and receipt stay preserved.
+      expect(existsSync(store.path(`projects/${retiredId}.json`))).toBe(true);
+      expect(existsSync(receiptPath)).toBe(true);
+
+      // Case 5: ordinary unretired valid project (no recovery receipt) still stops normally.
+      const ordinaryPort = await unusedPort();
+      const ordinaryConfig = join(f.home, "ordinary.env");
+      writeFileSync(
+        ordinaryConfig,
+        `CADENCE_PORT=${ordinaryPort}\nCADENCE_TOKEN=ordinary-token-0123456789abcdef\n`,
+        { mode: 0o600 },
+      );
+      const ordinaryStore = new GatewayStore(ordinaryConfig, stateHome);
+      const ordinaryReg = ordinaryStore.acquire(
+        `http://127.0.0.1:${ordinaryPort}`,
+        "ordinary-token-0123456789abcdef",
+        {
+          kind: "workbench",
+          serverConfig: ordinaryConfig,
+          stateHome: ordinaryStore.stateHome,
+          agentDir: join(f.home, ".pi", "agent"),
+          policy: {
+            schema: "cadence-service-http/1",
+            host: "127.0.0.1",
+            port: ordinaryPort,
+            proxy: null,
+          },
+        },
+      ).registration;
+      ordinaryStore.saveProject({
+        id: hash(ownerOrdinary.c.store.root),
+        path: ownerOrdinary.c.store.root,
+        cwd: ownerOrdinary.c.store.root,
+        epoch: ownerOrdinary.lease.registration.epoch,
+      });
+      writeFileSync(
+        ordinaryStore.path("gateway.lock"),
+        encoded({
+          epoch: randomUUID(),
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          boot: bootId(),
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        ordinaryStore.path("gateway.json"),
+        encoded({
+          ...ordinaryReg,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          phase: "alive",
+        }),
+        { mode: 0o600 },
+      );
+      expect(await realOwner.stopOwner(null, ordinaryConfig)).toBe("stopped");
+      expect(ownerOrdinary.stopCalls()).toBe(1);
+    } finally {
+      errSpy.mockRestore();
+      await ownerRetired.close();
+      await ownerActive.close();
+      await ownerOrdinary.close();
+    }
+  });
+
+  it("repeated recovery stays refused while associations or workbench metadata are damaged, then settles once repaired", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    f.s.stopOwner = realOwner.stopOwner;
+    f.s.ownerStatus = realOwner.ownerStatus;
+    f.s.diagnoseOwner = realOwner.diagnoseOwner;
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    expect((await configureLoginRun(f.s, "install")).status).toBe("started");
+    const launcherBefore = readFileSync(launcherPath(f.s), "utf8");
+
+    const store = new GatewayStore(serverConfig, stateHome);
+    const reg = store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    }).registration;
+    const projLive = join(f.home, "repeat-live");
+    mkdirSync(projLive);
+    const ownerLive = await startFakeProjectOwner(projLive, stateHome);
+    store.saveProject({
+      id: hash(ownerLive.c.store.root),
+      path: ownerLive.c.store.root,
+      cwd: ownerLive.c.store.root,
+      epoch: ownerLive.lease.registration.epoch,
+    });
+    const corruptProjectPath = store.path(`projects/${"b".repeat(64)}.json`);
+    writeFileSync(corruptProjectPath, "{not-valid-json", { mode: 0o600 });
+    writeFileSync(
+      store.path("gateway.lock"),
+      encoded({
+        epoch: randomUUID(),
+        pid: 2147483646,
+        host: hostname(),
+        machine: machineId(),
+        boot: bootId(),
+        started: null,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      store.path("gateway.json"),
+      encoded({
+        ...reg,
+        pid: 2147483646,
+        host: hostname(),
+        machine: machineId(),
+        phase: "alive",
+      }),
+      { mode: 0o600 },
+    );
+    const errSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      // Three consecutive runs against the same damaged associations must all refuse identically.
+      for (const action of [
+        () => configureLoginRun(f.s, "restart"),
+        () => stopLoginRun(f.s),
+        () => removeLoginRun(f.s),
+      ]) {
+        const res = await action();
+        expect(res).toMatchObject({
+          status: "unavailable",
+          diagnosis: {
+            target: "workbench",
+            status: "blocked",
+            reason: "associations-unreadable",
+            pid: null,
+          },
+        });
+      }
+      // Live owner, gateway lock, launcher and Run entry remain completely untouched.
+      expect(ownerLive.stopCalls()).toBe(0);
+      expect(existsSync(store.path("gateway.lock"))).toBe(true);
+      expect(
+        JSON.parse(readFileSync(store.path("gateway.json"), "utf8")).phase,
+      ).toBe("alive");
+      expect(readFileSync(launcherPath(f.s), "utf8")).toBe(launcherBefore);
+      expect(f.state.run).toBe(true);
+
+      // Even if gateway.json is already stopped, corrupt projects/ still refuses repeatedly.
+      const stoppedPort = await unusedPort();
+      const stoppedConfig = join(f.home, "stopped-repeat.env");
+      writeFileSync(
+        stoppedConfig,
+        `CADENCE_PORT=${stoppedPort}\nCADENCE_TOKEN=stopped-repeat-token-0123456789ab\n`,
+        { mode: 0o600 },
+      );
+      const stoppedStore = new GatewayStore(stoppedConfig, stateHome);
+      stoppedStore.acquire(
+        `http://127.0.0.1:${stoppedPort}`,
+        "stopped-repeat-token-0123456789ab",
+        {
+          kind: "workbench",
+          serverConfig: stoppedConfig,
+          stateHome: stoppedStore.stateHome,
+          agentDir: join(f.home, ".pi", "agent"),
+          policy: {
+            schema: "cadence-service-http/1",
+            host: "127.0.0.1",
+            port: stoppedPort,
+            proxy: null,
+          },
+        },
+      );
+      stoppedStore.saveProject({
+        id: hash(ownerLive.c.store.root),
+        path: ownerLive.c.store.root,
+        cwd: ownerLive.c.store.root,
+        epoch: ownerLive.lease.registration.epoch,
+      });
+      stoppedStore.release();
+      writeFileSync(
+        stoppedStore.path(`projects/${"c".repeat(64)}.json`),
+        "{broken",
+        { mode: 0o600 },
+      );
+      for (let i = 0; i < 2; i++)
+        expect(await realOwner.stopOwner(null, stoppedConfig)).toEqual({
+          status: "unavailable",
+          diagnosis: {
+            target: "workbench",
+            status: "blocked",
+            reason: "associations-unreadable",
+            pid: null,
+          },
+        });
+
+      // Damaged gateway.json while projects/ exists also refuses across repeated runs without archiving projects/.
+      const dmgPort = await unusedPort();
+      const dmgConfig = join(f.home, "damaged-repeat.env");
+      writeFileSync(
+        dmgConfig,
+        `CADENCE_PORT=${dmgPort}\nCADENCE_TOKEN=damaged-repeat-token-0123456789ab\n`,
+        { mode: 0o600 },
+      );
+      const dmgStore = new GatewayStore(dmgConfig, stateHome);
+      dmgStore.acquire(
+        `http://127.0.0.1:${dmgPort}`,
+        "damaged-repeat-token-0123456789ab",
+        {
+          kind: "workbench",
+          serverConfig: dmgConfig,
+          stateHome: dmgStore.stateHome,
+          agentDir: join(f.home, ".pi", "agent"),
+          policy: {
+            schema: "cadence-service-http/1",
+            host: "127.0.0.1",
+            port: dmgPort,
+            proxy: null,
+          },
+        },
+      );
+      dmgStore.saveProject({
+        id: hash(ownerLive.c.store.root),
+        path: ownerLive.c.store.root,
+        cwd: ownerLive.c.store.root,
+        epoch: ownerLive.lease.registration.epoch,
+      });
+      writeFileSync(dmgStore.path("gateway.json"), "{corrupt-gateway", {
+        mode: 0o600,
+      });
+      rmSync(dmgStore.path("gateway.lock"));
+      for (let i = 0; i < 3; i++) {
+        expect(await realOwner.stopOwner(null, dmgConfig)).toEqual({
+          status: "unavailable",
+          diagnosis: {
+            target: "workbench",
+            status: "blocked",
+            reason: "associations-unreadable",
+            pid: null,
+          },
+        });
+        expect(existsSync(dmgStore.path("projects"))).toBe(true);
+      }
+      expect(ownerLive.stopCalls()).toBe(0);
+
+      // Once the corrupt project record is resolved, recovery settles cleanly.
+      rmSync(corruptProjectPath);
+      expect((await stopLoginRun(f.s)).status).toBe("stopped");
+      expect(ownerLive.stopCalls()).toBe(1);
+      expect(store.inspect().status).toBe("stopped");
+    } finally {
+      errSpy.mockRestore();
+      await ownerLive.close();
+    }
+  });
+
+  it("missing or renamed Git checkout roots and subdirectories prove host-config ownership and never stop independent parent owners", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    const agentDir = join(f.home, ".pi", "agent");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port: await unusedPort() });
+    const otherServerConfig = join(f.home, "other-service.env");
+    writeFileSync(
+      otherServerConfig,
+      `CADENCE_PORT=${await unusedPort()}\nCADENCE_TOKEN=other-service-token-0123456789abc\n`,
+      { mode: 0o600 },
+    );
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    const gitInit = (dir: string) => {
+      mkdirSync(dir, { recursive: true });
+      const init = spawnSync("git", ["init"], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+      expect(init.status, init.stderr).toBe(0);
+    };
+    const errSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const closers: (() => Promise<void>)[] = [];
+    try {
+      // 1. Direct Git checkout root moved -> live responsive owner stops cleanly.
+      const repoRoot = join(f.home, "git-root-moved");
+      gitInit(repoRoot);
+      const ownerRoot = await startFakeProjectOwner(repoRoot, stateHome, {
+        hostConfig: {
+          cwd: repoRoot,
+          agentDir,
+          tokenSource: "config",
+          tokenFile: serverConfig,
+        },
+      });
+      closers.push(ownerRoot.close);
+      renameSync(repoRoot, `${repoRoot}-relocated`);
+      expect(await realOwner.stopOwner(repoRoot, serverConfig)).toBe("stopped");
+      expect(ownerRoot.stopCalls()).toBe(1);
+      expect(existsSync(repoRoot)).toBe(false);
+
+      // 2. Git checkout subdirectory deleted -> live responsive owner stops cleanly without recreating dir.
+      const repoDel = join(f.home, "git-sub-deleted");
+      const subDel = join(repoDel, "frontend");
+      gitInit(repoDel);
+      mkdirSync(subDel);
+      const ownerDel = await startFakeProjectOwner(subDel, stateHome, {
+        hostConfig: {
+          cwd: subDel,
+          agentDir,
+          tokenSource: "config",
+          tokenFile: serverConfig,
+        },
+      });
+      closers.push(ownerDel.close);
+      rmSync(subDel, { recursive: true });
+      expect(await realOwner.stopOwner(subDel, serverConfig)).toBe("stopped");
+      expect(ownerDel.stopCalls()).toBe(1);
+      expect(existsSync(subDel)).toBe(false);
+
+      // 3. Git checkout subdirectory renamed -> live responsive owner stops cleanly.
+      const repoRen = join(f.home, "git-sub-renamed");
+      const subRen = join(repoRen, "frontend");
+      gitInit(repoRen);
+      mkdirSync(subRen);
+      const ownerRen = await startFakeProjectOwner(subRen, stateHome, {
+        hostConfig: {
+          cwd: subRen,
+          agentDir,
+          tokenSource: "config",
+          tokenFile: serverConfig,
+        },
+      });
+      closers.push(ownerRen.close);
+      renameSync(subRen, join(repoRen, "frontend-v2"));
+      expect(await realOwner.stopOwner(subRen, serverConfig)).toBe("stopped");
+      expect(ownerRen.stopCalls()).toBe(1);
+      expect(existsSync(subRen)).toBe(false);
+
+      // 4 & 5. Git checkout subdirectory deleted while owner is live & unresponsive -> blocks, NOT stopped.
+      const repoSilent = join(f.home, "git-sub-unresponsive");
+      const subSilent = join(repoSilent, "frontend");
+      gitInit(repoSilent);
+      mkdirSync(subSilent);
+      const silentPort = await unusedPort();
+      const silentHostConfig = {
+        schema: "cadence-service-host/1" as const,
+        http: {
+          schema: "cadence-service-http/1" as const,
+          host: "127.0.0.1" as const,
+          port: silentPort,
+          proxy: null,
+        },
+        cwd: subSilent,
+        agentDir,
+        tokenSource: "config" as const,
+        tokenFile: serverConfig,
+      };
+      const silentCoord = new ServiceCoordination(subSilent, stateHome);
+      const silentOwnerConfig = {
+        schema: "cadence-service-owner-config/1" as const,
+        endpoint: `http://127.0.0.1:${silentPort}`,
+        policyIdentity: hash(encoded(silentHostConfig)),
+      };
+      silentCoord.initialize(silentOwnerConfig);
+      writeFileSync(
+        silentCoord.path("host-config.json"),
+        encoded(silentHostConfig),
+        { mode: 0o600 },
+      );
+      const silentLease = silentCoord.acquire(silentOwnerConfig);
+      closers.push(async () => {
+        try {
+          silentLease.release();
+        } catch {
+          /* already released */
+        }
+      });
+      rmSync(subSilent, { recursive: true });
+      expect(await realOwner.stopOwner(subSilent, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: process.pid,
+        },
+      });
+      silentLease.release();
+
+      // 6. Git checkout subdirectory deleted while owner is dead -> self-heals cleanly.
+      const repoDead = join(f.home, "git-sub-dead");
+      const subDead = join(repoDead, "frontend");
+      gitInit(repoDead);
+      mkdirSync(subDead);
+      const deadPort = await unusedPort();
+      const deadHostConfig = {
+        schema: "cadence-service-host/1" as const,
+        http: {
+          schema: "cadence-service-http/1" as const,
+          host: "127.0.0.1" as const,
+          port: deadPort,
+          proxy: null,
+        },
+        cwd: subDead,
+        agentDir,
+        tokenSource: "config" as const,
+        tokenFile: serverConfig,
+      };
+      const deadCoord = new ServiceCoordination(subDead, stateHome);
+      const deadOwnerConfig = {
+        schema: "cadence-service-owner-config/1" as const,
+        endpoint: `http://127.0.0.1:${deadPort}`,
+        policyIdentity: hash(encoded(deadHostConfig)),
+      };
+      deadCoord.initialize(deadOwnerConfig);
+      writeFileSync(
+        deadCoord.path("host-config.json"),
+        encoded(deadHostConfig),
+        { mode: 0o600 },
+      );
+      const deadLease = deadCoord.acquire(deadOwnerConfig);
+      const regBefore = deadCoord.registryView();
+      if (regBefore) {
+        writeFileSync(
+          join(deadCoord.registryDirectory, "roots.json"),
+          encoded({
+            ...regBefore.value,
+            entries: regBefore.value.entries.map((e) =>
+              e.root === deadCoord.store.root ? { ...e, pid: 2147483646 } : e,
+            ),
+          }),
+          { mode: 0o600 },
+        );
+      }
+      writeFileSync(
+        deadCoord.path("owner.lock"),
+        encoded({
+          schema: "cadence-service-owner-lock/1",
+          epoch: deadLease.registration.epoch,
+          token: deadLease.registration.ownerToken,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          boot: bootId(),
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        deadCoord.path("registration.json"),
+        encoded({
+          ...deadLease.registration,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          phase: "idle",
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        deadCoord.store.lockPath,
+        JSON.stringify({
+          schema: "cadence-assistant-lock/1",
+          token: deadLease.checkout.token,
+          runId: deadLease.checkout.runId,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          root: deadCoord.store.root,
+          boot: bootId(),
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      rmSync(subDead, { recursive: true });
+      expect(await realOwner.stopOwner(subDead, serverConfig)).toBe("stopped");
+      expect(deadCoord.inspectAt(deadCoord.store.root).status).toBe("stopped");
+
+      // 7. Independent live owner in parent repo (generated token, root cwd) -> NEVER stopped, refuses safely.
+      const repoIndep = join(f.home, "git-sub-independent");
+      const subIndep = join(repoIndep, "frontend");
+      gitInit(repoIndep);
+      mkdirSync(subIndep);
+      const ownerIndep = await startFakeProjectOwner(repoIndep, stateHome, {
+        hostConfig: {
+          cwd: repoIndep,
+          agentDir,
+          tokenSource: "generated",
+          tokenFile: null,
+        },
+      });
+      closers.push(ownerIndep.close);
+      rmSync(subIndep, { recursive: true });
+      expect(await realOwner.stopOwner(subIndep, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          status: "blocked",
+          reason: "workspace-ambiguous",
+          pid: null,
+        },
+      });
+      expect(ownerIndep.stopCalls()).toBe(0);
+      expect(ownerIndep.c.localAccess().epoch).toBe(
+        ownerIndep.lease.registration.epoch,
+      );
+
+      // 7b. Independent live owner in parent repo bound to a DIFFERENT serverConfig -> NEVER stopped.
+      const repoOther = join(f.home, "git-sub-other-service");
+      const subOther = join(repoOther, "frontend");
+      gitInit(repoOther);
+      mkdirSync(subOther);
+      const ownerOther = await startFakeProjectOwner(subOther, stateHome, {
+        hostConfig: {
+          cwd: subOther,
+          agentDir,
+          tokenSource: "config",
+          tokenFile: otherServerConfig,
+        },
+      });
+      closers.push(ownerOther.close);
+      rmSync(subOther, { recursive: true });
+      expect(await realOwner.stopOwner(subOther, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          status: "blocked",
+          reason: "workspace-ambiguous",
+          pid: null,
+        },
+      });
+      expect(ownerOther.stopCalls()).toBe(0);
+
+      // 8. Ambiguous parent owner without host-config.json (or with corrupt host-config.json) -> refuses safely, 0 Stops.
+      const repoAmbig = join(f.home, "git-sub-ambiguous");
+      const subAmbig = join(repoAmbig, "frontend");
+      gitInit(repoAmbig);
+      mkdirSync(subAmbig);
+      const ownerAmbig = await startFakeProjectOwner(repoAmbig, stateHome);
+      closers.push(ownerAmbig.close);
+      rmSync(subAmbig, { recursive: true });
+      expect(await realOwner.stopOwner(subAmbig, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          status: "blocked",
+          reason: "workspace-ambiguous",
+          pid: null,
+        },
+      });
+      expect(ownerAmbig.stopCalls()).toBe(0);
+      writeFileSync(ownerAmbig.c.path("host-config.json"), "{corrupt-host", {
+        mode: 0o600,
+      });
+      expect(await realOwner.stopOwner(subAmbig, serverConfig)).toEqual({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          status: "blocked",
+          reason: "workspace-ambiguous",
+          pid: null,
+        },
+      });
+      expect(ownerAmbig.stopCalls()).toBe(0);
+    } finally {
+      errSpy.mockRestore();
+      for (const close of closers) await close();
+    }
+  });
+
+  it("workbench server install, restart, stop and uninstall preserve associated-project diagnosis in JSON and stderr without leaking secrets", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    const realOwner = createOwnerControl(stateHome, {
+      responsive: (c) => ownerResponsive(c, 5),
+    });
+    f.s.stopOwner = realOwner.stopOwner;
+    f.s.ownerStatus = realOwner.ownerStatus;
+    f.s.diagnoseOwner = realOwner.diagnoseOwner;
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    const tokenLine = readFileSync(serverConfig, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("CADENCE_TOKEN="));
+    const secretToken = tokenLine?.slice("CADENCE_TOKEN=".length).trim() ?? "";
+    expect(secretToken.length).toBeGreaterThan(10);
+    expect((await configureLoginRun(f.s, "install")).status).toBe("started");
+
+    const store = new GatewayStore(serverConfig, stateHome);
+    const baseReg = store.acquire(`http://127.0.0.1:${port}`, secretToken, {
+      kind: "workbench",
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    }).registration;
+    const crashWorkbench = () => {
+      writeFileSync(
+        store.path("gateway.lock"),
+        encoded({
+          epoch: randomUUID(),
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          boot: bootId(),
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        store.path("gateway.json"),
+        encoded({
+          ...baseReg,
+          pid: 2147483646,
+          host: hostname(),
+          machine: machineId(),
+          phase: "alive",
+        }),
+        { mode: 0o600 },
+      );
+    };
+    const clearProjects = () => {
+      rmSync(store.path("projects"), { recursive: true, force: true });
+      rmSync(store.path("stop-settlement-v1"), {
+        recursive: true,
+        force: true,
+      });
+    };
+    const recordProject = (root: string, epoch: string) => {
+      mkdirSync(store.path("projects"), { recursive: true, mode: 0o700 });
+      const id = hash(root);
+      writeFileSync(
+        store.path(`projects/${id}.json`),
+        encoded({ id, path: root, cwd: root, epoch }),
+        { mode: 0o600 },
+      );
+    };
+    const writeBlockedProjectState = async (
+      dir: string,
+      opts: {
+        pid: number;
+        host: string;
+        machine?: string | null;
+        boot?: string | null;
+        started?: string | null;
+      },
+    ) => {
+      mkdirSync(dir, { recursive: true });
+      const silentPort = await unusedPort();
+      const c = new ServiceCoordination(dir, stateHome);
+      const lease = c.acquire({
+        schema: "cadence-service-owner-config/1",
+        endpoint: `http://127.0.0.1:${silentPort}`,
+        policyIdentity: hash(`blocked-${dir}`),
+      });
+      const cap = c.localAccess().capability;
+      const { machine: _drop, ...regBase } = lease.registration;
+      const nextReg = {
+        ...regBase,
+        pid: opts.pid,
+        host: opts.host,
+        ...(opts.machine !== undefined ? { machine: opts.machine } : {}),
+        phase: "idle" as const,
+      };
+      writeFileSync(
+        c.path("owner.lock"),
+        encoded({
+          schema: "cadence-service-owner-lock/1",
+          epoch: lease.registration.epoch,
+          token: lease.registration.ownerToken,
+          pid: opts.pid,
+          host: opts.host,
+          ...(opts.machine !== undefined ? { machine: opts.machine } : {}),
+          boot: opts.boot ?? null,
+          started: opts.started ?? null,
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(c.path("registration.json"), encoded(nextReg), {
+        mode: 0o600,
+      });
+      writeFileSync(
+        c.store.lockPath,
+        JSON.stringify({
+          schema: "cadence-assistant-lock/1",
+          token: lease.checkout.token,
+          runId: lease.checkout.runId,
+          pid: opts.pid,
+          host: opts.host,
+          ...(opts.machine !== undefined ? { machine: opts.machine } : {}),
+          root: c.store.root,
+          boot: opts.boot ?? null,
+          started: opts.started ?? null,
+        }),
+        { mode: 0o600 },
+      );
+      const rv = c.registryView();
+      if (rv) {
+        writeFileSync(
+          join(c.registryDirectory, "roots.json"),
+          encoded({
+            ...rv.value,
+            entries: rv.value.entries.map((row) =>
+              row.root === c.store.root
+                ? {
+                    ...row,
+                    pid: opts.pid,
+                    host: opts.host,
+                    ...(opts.machine !== undefined
+                      ? { machine: opts.machine }
+                      : { machine: null }),
+                  }
+                : row,
+            ),
+          }),
+          { mode: 0o600 },
+        );
+      }
+      return {
+        c,
+        root: c.store.root,
+        epoch: lease.registration.epoch,
+        capability: cap,
+      };
+    };
+
+    const projForeign = await writeBlockedProjectState(
+      join(f.home, "diag-foreign"),
+      {
+        pid: 44321,
+        host: "other-computer",
+        machine: undefined,
+        boot: null,
+        started: null,
+      },
+    );
+    const projUnknown = await writeBlockedProjectState(
+      join(f.home, "diag-unknown"),
+      {
+        pid: process.pid,
+        host: hostname(),
+        machine: machineId(),
+        boot: null,
+        started: null,
+      },
+    );
+    const self = selfMark();
+    const projUnresponsive = await writeBlockedProjectState(
+      join(f.home, "diag-unresponsive"),
+      {
+        pid: process.pid,
+        host: hostname(),
+        machine: self.machine,
+        boot: self.boot,
+        started: self.started,
+      },
+    );
+    const projRefuseDir = join(f.home, "diag-refuse");
+    const projOkDir = join(f.home, "diag-ok");
+    mkdirSync(projRefuseDir);
+    mkdirSync(projOkDir);
+    const ownerRefuse = await startFakeProjectOwner(projRefuseDir, stateHome, {
+      acceptStop: false,
+    });
+    const ownerOk = await startFakeProjectOwner(projOkDir, stateHome, {
+      acceptStop: true,
+    });
+    const secrets = [
+      secretToken,
+      projForeign.capability,
+      projUnknown.capability,
+      projUnresponsive.capability,
+      ownerRefuse.c.localAccess().capability,
+      ownerOk.c.localAccess().capability,
+    ];
+    const assertNoSecrets = (combined: string) => {
+      for (const s of secrets) expect(combined).not.toContain(s);
+    };
+    try {
+      // 1. foreign-host associated project across restart, install, stop, uninstall.
+      clearProjects();
+      recordProject(projForeign.root, projForeign.epoch);
+      crashWorkbench();
+      for (const action of ["restart", "install", "stop", "uninstall"]) {
+        const res = await managedServer(f.s, action);
+        expect(res.status).toBe(1);
+        expect(JSON.parse(res.stdout)).toMatchObject({
+          status: "unavailable",
+          diagnosis: {
+            target: "project",
+            project: projForeign.root,
+            status: "blocked",
+            reason: "foreign-host",
+            pid: 44321,
+            host: "other-computer",
+          },
+        });
+        expect(res.stderr).toContain("foreign-host");
+        expect(res.stderr).toContain("other-computer");
+        expect(res.stderr).toContain("PID 44321");
+        expect(res.stderr).toContain(projForeign.root);
+        expect(res.stderr).toContain("interactive terminal");
+        assertNoSecrets(res.stdout + res.stderr);
+      }
+
+      // 2. holder-unknown associated project.
+      clearProjects();
+      recordProject(projUnknown.root, projUnknown.epoch);
+      crashWorkbench();
+      const unknownRes = await managedServer(f.s, "restart");
+      expect(unknownRes.status).toBe(1);
+      expect(JSON.parse(unknownRes.stdout)).toMatchObject({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          project: projUnknown.root,
+          status: "blocked",
+          reason: "holder-unknown",
+          pid: process.pid,
+        },
+      });
+      expect(unknownRes.stderr).toContain("holder-unknown");
+      expect(unknownRes.stderr).toContain(projUnknown.root);
+      assertNoSecrets(unknownRes.stdout + unknownRes.stderr);
+
+      // 3. owner-unresponsive associated project.
+      clearProjects();
+      recordProject(projUnresponsive.root, projUnresponsive.epoch);
+      crashWorkbench();
+      const unresponsiveRes = await managedServer(f.s, "stop");
+      expect(unresponsiveRes.status).toBe(1);
+      expect(JSON.parse(unresponsiveRes.stdout)).toMatchObject({
+        status: "unavailable",
+        diagnosis: {
+          target: "project",
+          project: projUnresponsive.root,
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: process.pid,
+        },
+      });
+      expect(unresponsiveRes.stderr).toContain("owner-unresponsive");
+      expect(unresponsiveRes.stderr).toContain(projUnresponsive.root);
+      assertNoSecrets(unresponsiveRes.stdout + unresponsiveRes.stderr);
+
+      // 4. Live Stop refused -> stop-unconfirmed (never fabricates foreign-host).
+      clearProjects();
+      recordProject(
+        ownerRefuse.c.store.root,
+        ownerRefuse.lease.registration.epoch,
+      );
+      crashWorkbench();
+      const refuseRes = await managedServer(f.s, "restart");
+      expect(refuseRes.status).toBe(1);
+      expect(JSON.parse(refuseRes.stdout)).toMatchObject({
+        status: "unconfirmed",
+        diagnosis: {
+          target: "project",
+          project: ownerRefuse.c.store.root,
+          status: "blocked",
+          reason: "stop-unconfirmed",
+          pid: null,
+        },
+      });
+      expect(refuseRes.stderr).toContain("did not confirm its orderly Stop");
+      expect(refuseRes.stderr).not.toContain("foreign-host");
+      assertNoSecrets(refuseRes.stdout + refuseRes.stderr);
+
+      // 5. Multiple projects: partial success still stops projOk, reports failedProjects: 2.
+      clearProjects();
+      recordProject(ownerOk.c.store.root, ownerOk.lease.registration.epoch);
+      recordProject(projForeign.root, projForeign.epoch);
+      recordProject(
+        ownerRefuse.c.store.root,
+        ownerRefuse.lease.registration.epoch,
+      );
+      crashWorkbench();
+      const multiRes = await managedServer(f.s, "restart");
+      expect(multiRes.status).toBe(1);
+      expect(ownerOk.stopCalls()).toBe(1);
+      expect(ownerOk.c.inspect().status).toBe("stopped");
+      const multiJson = JSON.parse(multiRes.stdout);
+      expect(multiJson.diagnosis).toMatchObject({
+        target: "project",
+        status: "blocked",
+        failedProjects: 2,
+      });
+      expect(["foreign-host", "stop-unconfirmed"]).toContain(
+        multiJson.diagnosis.reason,
+      );
+      expect(multiRes.stderr).toContain("2 associated projects did not settle");
+      assertNoSecrets(multiRes.stdout + multiRes.stderr);
+
+      // diagnoseOwner also surfaces associated-project diagnosis even when gateway.json is stopped.
+      clearProjects();
+      recordProject(projForeign.root, projForeign.epoch);
+      rmSync(store.path("gateway.lock"), { force: true });
+      writeFileSync(
+        store.path("gateway.json"),
+        encoded({ ...baseReg, phase: "stopped" }),
+        { mode: 0o600 },
+      );
+      expect(await realOwner.diagnoseOwner?.(null, serverConfig)).toEqual({
+        target: "project",
+        project: projForeign.root,
+        status: "blocked",
+        reason: "foreign-host",
+        pid: 44321,
+        host: "other-computer",
+      });
+    } finally {
+      await ownerRefuse.close();
+      await ownerOk.close();
+    }
+  });
+
+  it("confirmed workbench takeover persists stopFailure on partial project stop, updates/clears on retry, stays consistent across status views, and never touches a replacement epoch", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    const agentDir = join(f.home, ".pi", "agent");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(agentDir, "auth.json"), "{}", { mode: 0o600 });
+    const port = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port });
+    const store = new GatewayStore(serverConfig, stateHome);
+    const { registration: reg } = store.acquire(
+      `http://127.0.0.1:${port}`,
+      "tok",
+      {
+        kind: "workbench",
+        serverConfig,
+        stateHome: store.stateHome,
+        agentDir,
+        policy: {
+          schema: "cadence-service-http/1",
+          host: "127.0.0.1",
+          port,
+          proxy: null,
+        },
+      },
+    );
+    // Record a pre-existing historical recovery event to verify clearing stopFailure keeps audit history.
+    new RecoveryLog(store.files).record({
+      scope: "workbench",
+      path: null,
+      cause: "crash",
+      actions: ["released-locks"],
+      workers: 0,
+      archive: null,
+    });
+
+    const dirA = join(f.home, "wb-retry-a");
+    const dirB = join(f.home, "wb-retry-b");
+    mkdirSync(dirA);
+    mkdirSync(dirB);
+    let allowStopA = false;
+    const allowStopB = false;
+    const startToggleOwner = async (dir: string, allow: () => boolean) => {
+      let lease: ReturnType<ServiceCoordination["acquire"]> | undefined;
+      let calls = 0;
+      const server = createHttpServer((req, res) => {
+        if (!lease) {
+          res.statusCode = 503;
+          res.end();
+          return;
+        }
+        const c = lease.coordination;
+        if (req.headers["x-cadence-local"] !== c.localAccess().capability) {
+          res.statusCode = 401;
+          res.end();
+          return;
+        }
+        const ep = lease.registration.epoch;
+        if (req.url === "/local/v1/admin/status") {
+          res.end(
+            JSON.stringify({
+              kind: "ok",
+              value: { status: "alive", epoch: ep, actions: true },
+            }),
+          );
+          return;
+        }
+        if (req.url === "/local/v1/admin/stop" && req.method === "POST") {
+          calls++;
+          if (!allow()) {
+            res.statusCode = 503;
+            res.end(
+              JSON.stringify({
+                kind: "error",
+                error: publicError("unavailable", "none"),
+              }),
+            );
+            return;
+          }
+          const held = lease;
+          res.end(
+            JSON.stringify({
+              kind: "ok",
+              value: { status: "accepted", epoch: ep },
+            }),
+          );
+          setImmediate(() => {
+            try {
+              held.release();
+            } catch {
+              /* released */
+            }
+          });
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const addr = server.address();
+      const p = typeof addr === "object" && addr ? addr.port : 0;
+      const c = new ServiceCoordination(dir, stateHome);
+      const hc = {
+        schema: "cadence-service-host/1" as const,
+        http: {
+          schema: "cadence-service-http/1" as const,
+          host: "127.0.0.1" as const,
+          port: p,
+          proxy: null,
+        },
+        cwd: c.store.root,
+        agentDir,
+        tokenSource: "generated" as const,
+        tokenFile: null,
+      };
+      const oc = {
+        schema: "cadence-service-owner-config/1" as const,
+        endpoint: `http://127.0.0.1:${p}`,
+        policyIdentity: hash(encoded(hc)),
+      };
+      c.initialize(oc);
+      writeFileSync(c.path("host-config.json"), encoded(hc), { mode: 0o600 });
+      lease = c.acquire(oc);
+      return {
+        c,
+        port: p,
+        epoch: lease.registration.epoch,
+        stopCalls: () => calls,
+        close: () =>
+          new Promise<void>((r) => {
+            try {
+              lease?.release();
+            } catch {
+              /* released */
+            }
+            server.close(() => r());
+          }),
+      };
+    };
+
+    const ownerA = await startToggleOwner(dirA, () => allowStopA);
+    const ownerB = await startToggleOwner(dirB, () => allowStopB);
+    let successorB:
+      | Awaited<ReturnType<typeof startFakeProjectOwner>>
+      | undefined;
+    store.saveProject({
+      id: hash(ownerA.c.store.root),
+      path: ownerA.c.store.root,
+      cwd: ownerA.c.store.root,
+      epoch: ownerA.epoch,
+    });
+    store.saveProject({
+      id: hash(ownerB.c.store.root),
+      path: ownerB.c.store.root,
+      cwd: ownerB.c.store.root,
+      epoch: ownerB.epoch,
+    });
+
+    // Put workbench in blocked foreign-host state.
+    writeFileSync(
+      store.path("gateway.lock"),
+      encoded({
+        epoch: randomUUID(),
+        pid: 44123,
+        host: `${hostname()}-old`,
+        machine: null,
+        boot: null,
+        started: null,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      store.path("gateway.json"),
+      encoded({
+        ...reg,
+        pid: 44123,
+        host: `${hostname()}-old`,
+        machine: null,
+        phase: "alive",
+      }),
+      { mode: 0o600 },
+    );
+
+    const runDirect = async (args: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const outSpy = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation((c) => {
+          out.push(String(c));
+          return true;
+        });
+      const errSpy = vi
+        .spyOn(process.stderr, "write")
+        .mockImplementation((c) => {
+          err.push(String(c));
+          return true;
+        });
+      const prev = process.exitCode;
+      process.exitCode = 0;
+      try {
+        await managementMain(
+          [...args],
+          new URL("./never-start.mjs", import.meta.url),
+        );
+        return {
+          code: process.exitCode ?? 0,
+          stdout: out.join(""),
+          stderr: err.join(""),
+        };
+      } finally {
+        process.exitCode = prev;
+        outSpy.mockRestore();
+        errSpy.mockRestore();
+      }
+    };
+
+    try {
+      // 1. Confirmed takeover heals workbench to stopped, then both projects refuse Stop ->
+      // returns gateway: "stopped", status: "unconfirmed", failedProjects: 2, persists stopFailure.
+      const ask = vi.fn(async () => true);
+      const errMute = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      let firstReply: unknown;
+      try {
+        firstReply = await stopFromTerminal(store, ask);
+      } finally {
+        errMute.mockRestore();
+      }
+      expect(ask).toHaveBeenCalledTimes(1);
+      const expectedProjects = [ownerA.c.store.root, ownerB.c.store.root];
+      expect(firstReply).toMatchObject({
+        status: "unconfirmed",
+        epoch: reg.epoch,
+        gateway: "stopped",
+        diagnosis: {
+          target: "project",
+          reason: "stop-unconfirmed",
+          failedProjects: 2,
+        },
+      });
+      const firstFailedProject = (
+        firstReply as { diagnosis: { project: string } }
+      ).diagnosis.project;
+      expect(expectedProjects).toContain(firstFailedProject);
+      expect(store.inspect()).toMatchObject({
+        status: "stopped",
+        epoch: reg.epoch,
+        diagnosis: {
+          project: firstFailedProject,
+          reason: "stop-unconfirmed",
+          failedProjects: 2,
+        },
+      });
+
+      // 2. Plain status and status --verbose consistently report unresolved stopFailure and exit 1.
+      const stPlain = await runDirect([
+        "status",
+        "--server-config",
+        serverConfig,
+        "--state-home",
+        stateHome,
+      ]);
+      expect(stPlain.code).toBe(1);
+      expect(JSON.parse(stPlain.stdout)).toMatchObject({
+        status: "stopped",
+        epoch: reg.epoch,
+        diagnosis: {
+          project: firstFailedProject,
+          reason: "stop-unconfirmed",
+          failedProjects: 2,
+        },
+      });
+      expect(stPlain.stderr).toContain(
+        "associated project Stop was not confirmed",
+      );
+
+      const stVerbose = await runDirect([
+        "status",
+        "--verbose",
+        "--server-config",
+        serverConfig,
+        "--state-home",
+        stateHome,
+        "--agent-dir",
+        agentDir,
+      ]);
+      expect(stVerbose.code).toBe(1);
+      const verboseBefore = JSON.parse(stVerbose.stdout);
+      expect(verboseBefore.details.status).toBe("attention");
+      expect(verboseBefore.details.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            target: "Workbench",
+            status: "blocked",
+            reason: "stop-unconfirmed",
+            project: firstFailedProject,
+            failedProjects: 2,
+          }),
+        ]),
+      );
+      expect(stVerbose.stderr).not.toContain("Workbench: OK");
+
+      // 3. Project A now accepts Stop, Project B still refuses -> retry updates stopFailure to ONLY Project B.
+      allowStopA = true;
+      const retry1 = await runDirect([
+        "stop",
+        "--server-config",
+        serverConfig,
+        "--state-home",
+        stateHome,
+      ]);
+      expect(retry1.code).toBe(1);
+      expect(JSON.parse(retry1.stdout)).toMatchObject({
+        status: "unconfirmed",
+        epoch: reg.epoch,
+        gateway: "stopped",
+        diagnosis: {
+          project: ownerB.c.store.root,
+          reason: "stop-unconfirmed",
+        },
+      });
+      expect(store.inspect().diagnosis).toEqual({
+        target: "project",
+        project: ownerB.c.store.root,
+        status: "blocked",
+        reason: "stop-unconfirmed",
+        pid: null,
+      });
+
+      // 4. Project B moves to a successor epoch -> retry leaves successor untouched and clears stopFailure!
+      await ownerB.close();
+      successorB = await startFakeProjectOwner(dirB, stateHome, {
+        acceptStop: true,
+        port: ownerB.port,
+        hostConfig: {
+          cwd: ownerB.c.store.root,
+          agentDir,
+          tokenSource: "generated",
+          tokenFile: null,
+        },
+      });
+      const retry2 = await runDirect([
+        "stop",
+        "--server-config",
+        serverConfig,
+        "--state-home",
+        stateHome,
+      ]);
+      expect(retry2.code).toBe(0);
+      expect(JSON.parse(retry2.stdout)).toMatchObject({
+        status: "stopped",
+        epoch: reg.epoch,
+      });
+      expect(successorB.stopCalls()).toBe(0);
+      expect(store.inspect()).toEqual({ status: "stopped", epoch: reg.epoch });
+
+      // 5. After clearing, plain status and verbose status both agree OK (exit 0) while preserving audit history.
+      const stPlainAfter = await runDirect([
+        "status",
+        "--server-config",
+        serverConfig,
+        "--state-home",
+        stateHome,
+      ]);
+      expect(stPlainAfter.code).toBe(0);
+      expect(JSON.parse(stPlainAfter.stdout)).toEqual({
+        status: "stopped",
+        epoch: reg.epoch,
+      });
+      const stVerboseAfter = await runDirect([
+        "status",
+        "--verbose",
+        "--server-config",
+        serverConfig,
+        "--state-home",
+        stateHome,
+        "--agent-dir",
+        agentDir,
+      ]);
+      expect(stVerboseAfter.code).toBe(0);
+      const verboseAfter = JSON.parse(stVerboseAfter.stdout);
+      expect(verboseAfter.details.status).toBe("ok");
+      expect(verboseAfter.details.checks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ target: "Workbench", status: "clean" }),
+        ]),
+      );
+      expect(verboseAfter.details.recent.length).toBeGreaterThanOrEqual(1);
+
+      // 6. Live concurrent gateway replacement DURING retry -> returns unconfirmed and never modifies new epoch!
+      const raceDir = join(f.home, "wb-retry-race");
+      mkdirSync(raceDir);
+      let raceServerClosed = false;
+      let raceLease: ReturnType<ServiceCoordination["acquire"]> | undefined;
+      let nextStore: GatewayStore | undefined;
+      let nextRegEpoch: string | undefined;
+      const raceServer = createHttpServer((req, res) => {
+        if (!raceLease) {
+          res.statusCode = 503;
+          res.end();
+          return;
+        }
+        const c = raceLease.coordination;
+        if (req.headers["x-cadence-local"] !== c.localAccess().capability) {
+          res.statusCode = 401;
+          res.end();
+          return;
+        }
+        const ep = raceLease.registration.epoch;
+        if (req.url === "/local/v1/admin/status") {
+          res.end(
+            JSON.stringify({
+              kind: "ok",
+              value: { status: "alive", epoch: ep, actions: true },
+            }),
+          );
+          return;
+        }
+        if (req.url === "/local/v1/admin/stop" && req.method === "POST") {
+          // While Stop is in flight for the old gateway epoch, simulate another
+          // operator finishing the old settlement and starting a brand-new gateway epoch!
+          if (!nextStore) {
+            const stale = store.readWithSnapshot();
+            if (stale?.value.stopSettlement) {
+              const {
+                stopFailure: _f,
+                stopSettlement: _s,
+                ...cleanReg
+              } = stale.value;
+              writeFileSync(store.path("gateway.json"), encoded(cleanReg), {
+                mode: 0o600,
+              });
+              rmSync(store.path(stale.value.stopSettlement.file), {
+                force: true,
+              });
+            }
+            nextStore = new GatewayStore(serverConfig, stateHome);
+            const inp = nextStore.input();
+            if (!inp) throw new Error("missing input");
+            nextRegEpoch = nextStore.acquire(
+              `http://127.0.0.1:${port}`,
+              "tok",
+              inp,
+            ).registration.epoch;
+          }
+          const held = raceLease;
+          res.end(
+            JSON.stringify({
+              kind: "ok",
+              value: { status: "accepted", epoch: ep },
+            }),
+          );
+          setImmediate(() => {
+            try {
+              held.release();
+            } catch {
+              /* released */
+            }
+          });
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+      await new Promise<void>((r) => raceServer.listen(0, "127.0.0.1", r));
+      const racePort =
+        (raceServer.address() as { port: number } | null)?.port ?? 0;
+      const raceCoord = new ServiceCoordination(raceDir, stateHome);
+      raceLease = raceCoord.acquire({
+        schema: "cadence-service-owner-config/1",
+        endpoint: `http://127.0.0.1:${racePort}`,
+        policyIdentity: hash("race"),
+      });
+      try {
+        // Persist a protocol-refused stopSettlement for reg.epoch referencing raceDir, then run stop retry.
+        writeFileSync(
+          store.path(`projects/${hash(raceCoord.store.root)}.json`),
+          encoded({
+            id: hash(raceCoord.store.root),
+            path: raceCoord.store.root,
+            cwd: raceCoord.store.root,
+            epoch: raceLease.registration.epoch,
+          }),
+          { mode: 0o600 },
+        );
+        const beforeSnap = store.readWithSnapshot();
+        if (!beforeSnap) throw new Error("missing gateway snapshot");
+        const baseSettlement = createInitialStopSettlement(reg.epoch, [
+          {
+            id: hash(raceCoord.store.root),
+            path: raceCoord.store.root,
+            epoch: raceLease.registration.epoch,
+            ownerMark: null,
+          },
+        ]);
+        const refusedSettlement = {
+          ...baseSettlement,
+          targets: baseSettlement.targets.map((t) => ({
+            ...t,
+            request: "refused" as const,
+            settlement: "blocked" as const,
+            settlementVia: null,
+            block: {
+              target: "project" as const,
+              reason: "stop-unconfirmed" as const,
+              pid: null,
+            },
+          })),
+        };
+        expect(
+          store.attachStoppedSettlement(
+            reg.epoch,
+            beforeSnap.snapshot,
+            refusedSettlement,
+          ),
+        ).not.toBeNull();
+        const racedRetry = await runDirect([
+          "stop",
+          "--server-config",
+          serverConfig,
+          "--state-home",
+          stateHome,
+        ]);
+        expect(racedRetry.code).toBe(1);
+        expect(JSON.parse(racedRetry.stdout)).toEqual({
+          status: "unconfirmed",
+        });
+        expect(nextRegEpoch).toBeDefined();
+        expect(nextStore?.inspect()).toEqual({
+          status: "alive",
+          epoch: nextRegEpoch,
+        });
+        nextStore?.release();
+      } finally {
+        if (!raceServerClosed) {
+          raceServerClosed = true;
+          try {
+            raceLease?.release();
+          } catch {
+            /* released */
+          }
+          raceServer.closeAllConnections?.();
+          await new Promise<void>((r) => raceServer.close(() => r()));
+        }
+      }
+    } finally {
+      await ownerA.close();
+      await ownerB.close();
+      await successorB?.close();
+    }
+  });
+
+  it("interactive terminal Stop continues a live gateway's confirmable associated-project block without resending live Stop POSTs", async () => {
+    const f = fake({ platform: "win32" });
+    const stateHome = join(f.home, "AppData", "Local");
+    const agentDir = join(f.home, ".pi", "agent");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+    const gwPort = await unusedPort();
+    const serverConfig = serverConfigPath(f.home);
+    ensureServerConfig(f.home, { port: gwPort });
+
+    // Associated project 1: foreign-host (needs interactive confirmation; gateway cannot ask).
+    const blockedDir = join(f.home, "gw-cont-blocked");
+    mkdirSync(blockedDir);
+    const blockedCoord = new ServiceCoordination(blockedDir, stateHome);
+    const blockedLease = blockedCoord.acquire({
+      schema: "cadence-service-owner-config/1",
+      endpoint: `http://127.0.0.1:${await unusedPort()}`,
+      policyIdentity: hash("blocked"),
+    });
+    const blockedEpoch = blockedLease.registration.epoch;
+    const patchBlocked = () => {
+      writeFileSync(
+        blockedCoord.path("owner.lock"),
+        encoded({
+          schema: "cadence-service-owner-lock/1",
+          epoch: blockedEpoch,
+          token: blockedLease.registration.ownerToken,
+          pid: 44888,
+          host: "other-host-box",
+          machine: null,
+          boot: null,
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      const { machine: _m, ...rb } = blockedLease.registration;
+      writeFileSync(
+        blockedCoord.path("registration.json"),
+        encoded({
+          ...rb,
+          pid: 44888,
+          host: "other-host-box",
+          machine: null,
+          phase: "idle",
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        blockedCoord.store.lockPath,
+        JSON.stringify({
+          schema: "cadence-assistant-lock/1",
+          token: blockedLease.checkout.token,
+          runId: blockedLease.checkout.runId,
+          pid: 44888,
+          host: "other-host-box",
+          machine: null,
+          root: blockedCoord.store.root,
+          boot: null,
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      const rv = blockedCoord.registryView();
+      if (rv) {
+        writeFileSync(
+          join(blockedCoord.registryDirectory, "roots.json"),
+          encoded({
+            ...rv.value,
+            entries: rv.value.entries.map((row) =>
+              row.root === blockedCoord.store.root
+                ? { ...row, pid: 44888, host: "other-host-box", machine: null }
+                : row,
+            ),
+          }),
+          { mode: 0o600 },
+        );
+      }
+    };
+    patchBlocked();
+
+    // Associated project 2: live owner that refuses Stop (gateway already tried once).
+    const liveDir = join(f.home, "gw-cont-live");
+    mkdirSync(liveDir);
+    const liveOwner = await startFakeProjectOwner(liveDir, stateHome, {
+      acceptStop: false,
+    });
+
+    const store = new GatewayStore(serverConfig, stateHome);
+    let gwStops = 0;
+    const gwServer = createHttpServer((req, res) => {
+      const access = store.localAccess();
+      if (req.headers["x-cadence-local"] !== access.capability) {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      if (req.url === "/local/v1/admin/status") {
+        res.end(
+          JSON.stringify({
+            kind: "ok",
+            value: { status: "alive", epoch: access.epoch },
+          }),
+        );
+        return;
+      }
+      if (req.url === "/local/v1/admin/stop" && req.method === "POST") {
+        gwStops++;
+        res.end(
+          JSON.stringify({
+            kind: "ok",
+            value: { status: "accepted", epoch: access.epoch },
+          }),
+        );
+        // Simulate real gateway Stop: authoritative per-project stopSettlement + store.release().
+        void (async () => {
+          const { failure, settlementRef } = await runLiveGatewayProjectStops(
+            store,
+            access.epoch,
+            store.associatedProjects(),
+            stateHome,
+            undefined,
+            async () => false,
+          );
+          store.release(failure, settlementRef);
+        })();
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((r) => gwServer.listen(gwPort, "127.0.0.1", r));
+    const gwInput = {
+      kind: "workbench" as const,
+      serverConfig,
+      stateHome: store.stateHome,
+      agentDir,
+      policy: {
+        schema: "cadence-service-http/1" as const,
+        host: "127.0.0.1" as const,
+        port: gwPort,
+        proxy: null,
+      },
+    };
+    try {
+      // Case A: live gateway has BOTH blocked project and live refusing project ->
+      // interactive Stop asks for blocked project and resolves it, but NEVER resends Stop POST to liveOwner!
+      const { registration: regA } = store.acquire(
+        `http://127.0.0.1:${gwPort}`,
+        "tok",
+        gwInput,
+      );
+      store.saveProject({
+        id: hash(blockedCoord.store.root),
+        path: blockedCoord.store.root,
+        cwd: blockedCoord.store.root,
+        epoch: blockedEpoch,
+      });
+      store.saveProject({
+        id: hash(liveOwner.c.store.root),
+        path: liveOwner.c.store.root,
+        cwd: liveOwner.c.store.root,
+        epoch: liveOwner.lease.registration.epoch,
+      });
+      const askA = vi.fn(async () => true);
+      const errMute = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      let resA: unknown;
+      try {
+        resA = await stopFromTerminal(store, askA);
+      } finally {
+        errMute.mockRestore();
+      }
+      expect(gwStops).toBe(1);
+      expect(askA).toHaveBeenCalledTimes(1);
+      expect(existsSync(blockedCoord.path("owner.lock"))).toBe(false);
+      // Live owner was attempted ONCE by the gateway and NOT resent during continuation!
+      expect(liveOwner.stopCalls()).toBe(1);
+      expect(resA).toMatchObject({
+        status: "unconfirmed",
+        epoch: regA.epoch,
+        gateway: "stopped",
+        diagnosis: {
+          project: liveOwner.c.store.root,
+          reason: "stop-unconfirmed",
+        },
+      });
+      // stopFailure updated to reflect only the still-unsettled liveOwner.
+      expect(store.inspect().diagnosis).toMatchObject({
+        project: liveOwner.c.store.root,
+        reason: "stop-unconfirmed",
+      });
+
+      // Case B: live gateway has ONLY a confirmable blocked project -> settles completely in one Stop command!
+      const blocked2Dir = join(f.home, "gw-cont-blocked-only");
+      mkdirSync(blocked2Dir);
+      const b2 = new ServiceCoordination(blocked2Dir, stateHome);
+      const b2Lease = b2.acquire({
+        schema: "cadence-service-owner-config/1",
+        endpoint: `http://127.0.0.1:${await unusedPort()}`,
+        policyIdentity: hash("b2"),
+      });
+      const b2Epoch = b2Lease.registration.epoch;
+      writeFileSync(
+        b2.path("owner.lock"),
+        encoded({
+          schema: "cadence-service-owner-lock/1",
+          epoch: b2Epoch,
+          token: b2Lease.registration.ownerToken,
+          pid: 44999,
+          host: "other-host-2",
+          machine: null,
+          boot: null,
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      const { machine: _m2, ...rb2 } = b2Lease.registration;
+      writeFileSync(
+        b2.path("registration.json"),
+        encoded({
+          ...rb2,
+          pid: 44999,
+          host: "other-host-2",
+          machine: null,
+          phase: "idle",
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        b2.store.lockPath,
+        JSON.stringify({
+          schema: "cadence-assistant-lock/1",
+          token: b2Lease.checkout.token,
+          runId: b2Lease.checkout.runId,
+          pid: 44999,
+          host: "other-host-2",
+          machine: null,
+          root: b2.store.root,
+          boot: null,
+          started: null,
+        }),
+        { mode: 0o600 },
+      );
+      const rv2 = b2.registryView();
+      if (rv2) {
+        writeFileSync(
+          join(b2.registryDirectory, "roots.json"),
+          encoded({
+            ...rv2.value,
+            entries: rv2.value.entries.map((row) =>
+              row.root === b2.store.root
+                ? { ...row, pid: 44999, host: "other-host-2", machine: null }
+                : row,
+            ),
+          }),
+          { mode: 0o600 },
+        );
+      }
+      // Settle Case A cleanly (since GatewayStore.acquire refuses unresolved stopSettlement per P0-1).
+      await liveOwner.close();
+      expect(await stopFromTerminal(store, async () => false)).toEqual({
+        status: "stopped",
+        epoch: regA.epoch,
+      });
+      rmSync(store.path("projects"), { recursive: true, force: true });
+      const { registration: regB } = store.acquire(
+        `http://127.0.0.1:${gwPort}`,
+        "tok",
+        gwInput,
+      );
+      store.saveProject({
+        id: hash(b2.store.root),
+        path: b2.store.root,
+        cwd: b2.store.root,
+        epoch: b2Epoch,
+      });
+      // Declining confirmation during live-gateway continuation keeps state untouched & persists stopFailure.
+      const askDecline = vi.fn(async () => false);
+      const errDecline = vi
+        .spyOn(process.stderr, "write")
+        .mockReturnValue(true);
+      let declineRes: unknown;
+      try {
+        declineRes = await stopFromTerminal(store, askDecline);
+      } finally {
+        errDecline.mockRestore();
+      }
+      expect(askDecline).toHaveBeenCalledTimes(1);
+      expect(declineRes).toMatchObject({
+        status: "unconfirmed",
+        epoch: regB.epoch,
+        gateway: "stopped",
+        diagnosis: {
+          project: b2.store.root,
+          reason: "foreign-host",
+        },
+      });
+      expect(existsSync(b2.path("owner.lock"))).toBe(true);
+      expect(store.inspect().diagnosis).toMatchObject({
+        project: b2.store.root,
+        reason: "foreign-host",
+      });
+
+      // Confirming on retry settles b2 and clears stopFailure.
+      const askB = vi.fn(async () => true);
+      expect(await stopFromTerminal(store, askB)).toEqual({
+        status: "stopped",
+        epoch: regB.epoch,
+      });
+      expect(askB).toHaveBeenCalledTimes(1);
+      expect(store.inspect()).toEqual({ status: "stopped", epoch: regB.epoch });
+    } finally {
+      await liveOwner.close();
+      await new Promise<void>((r) => gwServer.close(() => r()));
+    }
+  });
+
+  it("inactive service managers refuse stopping an unresponsive detached owner and print the exact stop command for named, custom state-home, Pi-install and project targets", async () => {
+    const f = fake({ platform: "linux" });
+    const stateHome = join(f.home, "custom-state");
+    mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+    f.s.env.XDG_STATE_HOME = stateHome;
+    f.s.unit = serviceUnit("work");
+    // Simulate Pi-managed installation path so guidance uses `node ".../service-cli.mjs"`.
+    const piRoot = join(
+      f.home,
+      ".pi",
+      "agent",
+      "npm",
+      "node_modules",
+      "@abelxiaoxing",
+      "cadence",
+    );
+    mkdirSync(join(piRoot, "src"), { recursive: true });
+    for (const pkg of ["pi-coding-agent", "pi-ai"]) {
+      const pkgDir = join(
+        f.home,
+        ".pi",
+        "agent",
+        "npm",
+        "node_modules",
+        "@earendil-works",
+        pkg,
+      );
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: `@earendil-works/${pkg}`, version: "1.5.0" }),
+      );
+    }
+    f.s.root = piRoot;
+
+    const namedConfig = serviceConfigPath(f.s);
+    const port = await unusedPort();
+    ensureServerConfig(f.home, { name: "work", port });
+    const store = new GatewayStore(namedConfig, stateHome);
+    store.acquire(`http://127.0.0.1:${port}`, "tok", {
+      kind: "workbench",
+      serverConfig: namedConfig,
+      stateHome: store.stateHome,
+      agentDir: join(f.home, ".pi", "agent"),
+      policy: {
+        schema: "cadence-service-http/1",
+        host: "127.0.0.1",
+        port,
+        proxy: null,
+      },
+    });
+    const ask = vi.fn(async () => true);
+    const control = createOwnerControl(stateHome, {
+      responsive: async () => false,
+      ask,
+    });
+    f.s.prepareStart = control.prepareStart;
+    f.s.stopOwner = control.stopOwner;
+    f.s.ownerStatus = control.ownerStatus;
+    f.s.diagnoseOwner = control.diagnoseOwner;
+    f.state.active = false;
+
+    const hostSpy = vi.spyOn(autostart, "hostSystem").mockReturnValue(f.s);
+    const out: string[] = [];
+    const err: string[] = [];
+    const outSpy = vi.spyOn(process.stdout, "write").mockImplementation((c) => {
+      out.push(String(c));
+      return true;
+    });
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation((c) => {
+      err.push(String(c));
+      return true;
+    });
+    const prev = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await managementMain(
+        ["server", "install", "--name", "work", "--port", String(port)],
+        new URL("./never-start.mjs", import.meta.url),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(ask).not.toHaveBeenCalled();
+      expect(JSON.parse(out.join(""))).toMatchObject({
+        status: "unavailable",
+        diagnosis: {
+          target: "workbench",
+          status: "blocked",
+          reason: "owner-unresponsive",
+          pid: process.pid,
+        },
+      });
+      const stderr = err.join("");
+      expect(stderr).toContain("inactive service manager");
+      expect(stderr).toContain(
+        `node ${JSON.stringify(join(piRoot, "src", "service-cli.mjs"))} stop --server-config ${JSON.stringify(namedConfig)} --state-home ${JSON.stringify(stateHome)}`,
+      );
+
+      // Also verify project --workspace inactive manager refusal names exact --workspace + --state-home.
+      const projDir = join(f.home, "inactive-proj");
+      mkdirSync(projDir);
+      const projCoord = new ServiceCoordination(projDir, stateHome);
+      const projLease = projCoord.acquire({
+        schema: "cadence-service-owner-config/1",
+        endpoint: `http://127.0.0.1:${await unusedPort()}`,
+        policyIdentity: hash("inactive-proj"),
+      });
+      try {
+        out.length = 0;
+        err.length = 0;
+        process.exitCode = 0;
+        await managementMain(
+          [
+            "server",
+            "install",
+            "--name",
+            "work",
+            "--port",
+            String(port),
+            "--workspace",
+            projDir,
+          ],
+          new URL("./never-start.mjs", import.meta.url),
+        );
+        expect(process.exitCode).toBe(1);
+        expect(ask).not.toHaveBeenCalled();
+        const projStderr = err.join("");
+        expect(projStderr).toContain("inactive service manager");
+        expect(projStderr).toContain(
+          `node ${JSON.stringify(join(piRoot, "src", "service-cli.mjs"))} stop --workspace ${JSON.stringify(projCoord.store.root)} --state-home ${JSON.stringify(stateHome)}`,
+        );
+        expect(projStderr).not.toContain('--workspace "null"');
+      } finally {
+        projLease.release();
+      }
+    } finally {
+      process.exitCode = prev;
+      hostSpy.mockRestore();
+      outSpy.mockRestore();
+      errSpy.mockRestore();
+      store.release();
+    }
+  });
 });
 
 describe("startup guidance", () => {
@@ -1093,39 +4248,6 @@ describe("startup guidance", () => {
         },
       },
     );
-  }
-  /** Exercise the real CLI against a controlled host, never the enclosing
-   * service manager. HOME alone cannot isolate the parent's cgroup. */
-  async function managedServer(s: AutostartSystem, ...argv: string[]) {
-    const previousExit = process.exitCode;
-    let stdout = "",
-      stderr = "";
-    const host = vi.spyOn(autostart, "hostSystem").mockReturnValue(s);
-    const out = vi
-      .spyOn(process.stdout, "write")
-      .mockImplementation((chunk) => {
-        stdout += String(chunk);
-        return true;
-      });
-    const err = vi
-      .spyOn(process.stderr, "write")
-      .mockImplementation((chunk) => {
-        stderr += String(chunk);
-        return true;
-      });
-    try {
-      process.exitCode = 0;
-      await managementMain(
-        ["server", ...argv],
-        new URL("../src/service-host.mjs", import.meta.url),
-      );
-      return { status: process.exitCode, stdout, stderr };
-    } finally {
-      process.exitCode = previousExit;
-      host.mockRestore();
-      out.mockRestore();
-      err.mockRestore();
-    }
   }
   const WEBUI =
     /\n# Cadence WebUI for `cadence server install`: edit, then run `cadence server restart`\.\n# The token admits anyone who has it to your workspace; keep it private\.\nCADENCE_PORT=17423\nCADENCE_TOKEN=([A-Za-z0-9_-]{43})\n$/;

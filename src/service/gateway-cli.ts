@@ -6,18 +6,21 @@ import { networkSnapshot } from "../sdk-network.ts";
 import { defaultStateHome } from "../workspace.ts";
 
 import {
-  doctorMain,
   launchHost,
   managementExitCode,
   nativeCall,
-  ownerResponsive,
   serviceStatus,
-  stopService,
 } from "./cli.ts";
 import { decodeHttpPolicy } from "./config.ts";
 import { ContractError, closed, text } from "./contracts/core.ts";
-import { healWorkbenchForStart } from "./doctor.ts";
 import { decodeGatewayInput, GatewayStore } from "./gateway-store.ts";
+import { prepareWorkbenchForStart, stopFromTerminal } from "./owner-control.ts";
+import {
+  describeDiagnosis,
+  interactiveConfirmation,
+  interactiveTerminal,
+  terminalConfirmation,
+} from "./owner-recovery.ts";
 import { encoded, json, PrivateFiles } from "./private-files.ts";
 import { hostEnvironment } from "./runtime.ts";
 import {
@@ -25,22 +28,14 @@ import {
   readServerConfig,
   serverConfigPath,
 } from "./server-config.ts";
+import { statusReport } from "./status-details.ts";
 
 export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
   const operation = argv.shift();
-  if (operation === "recover" || operation === "doctor") {
-    await doctorMain(operation, argv);
-    return;
-  }
   if (
-    ![
-      "start",
-      "status",
-      "diagnose",
-      "stop",
-      "token-link",
-      "token-rotate",
-    ].includes(operation ?? "")
+    !["start", "status", "stop", "token-link", "token-rotate"].includes(
+      operation ?? "",
+    )
   )
     throw new ContractError("invalid");
   let config = serverConfigPath(homedir()),
@@ -54,6 +49,7 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
     const key = argv.shift() as string;
     if (seen.has(key)) throw new ContractError("invalid");
     seen.add(key);
+    if (key === "--verbose" && operation === "status") continue;
     if (key === "--foreground" && operation === "start") foreground = true;
     else if (key === "--reveal" && operation === "token-link") reveal = true;
     else if (
@@ -70,6 +66,7 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
     } else throw new ContractError("invalid");
   }
   const store = new GatewayStore(config, stateHome);
+  const stopHint = `cadence stop${seen.has("--server-config") ? ` --server-config ${JSON.stringify(config)}` : ""}${seen.has("--state-home") ? ` --state-home ${JSON.stringify(stateHome)}` : ""}`;
   let result: unknown;
   if (operation === "start") {
     const network = networkSnapshot(process.env),
@@ -82,14 +79,25 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
       if (!file) throw new ContractError("invalid");
       overridePolicy = decodeHttpPolicy(json(file));
     }
-    // Reclaim whatever a dead predecessor left behind BEFORE decoding stored
-    // input.json so damaged state from a crash can be archived cleanly.
-    const blocked = await healWorkbenchForStart(store, () =>
-      ownerResponsive(store),
+    // Reclaim dead predecessor state AND settle any unresolved prior stopFailure
+    // before decoding stored input.json or launching a new workbench epoch.
+    // Non-TTY / `--foreground` service launches run strictly in unattended mode (P1-D).
+    const interactive = !foreground && interactiveTerminal();
+    const blocked = await prepareWorkbenchForStart(
+      store,
+      interactive ? terminalConfirmation : undefined,
+      interactive ? "launch" : "managed",
     );
     if (blocked) {
-      process.stderr.write(blocked);
-      result = { status: "refused", error: "quarantine", stage: "service" };
+      const busy = blocked.reason === "registry-locked";
+      process.stderr.write(
+        describeDiagnosis(blocked, "the workbench", { stopCommand: stopHint }),
+      );
+      result = {
+        status: "refused",
+        error: busy ? "registry-locked" : "quarantine",
+        stage: "service",
+      };
     } else {
       const selectedFile = store.files.read(store.path("input.json"));
       const selected = selectedFile
@@ -151,9 +159,21 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
         `Cadence workbench: ${text(reply.link, 4096, true)}\nNo project or default workspace was created.\n`,
       );
     }
-  } else if (operation === "stop") result = await stopService(store);
-  else if (operation === "status" || operation === "diagnose")
-    result = await serviceStatus(store, operation === "diagnose");
+  } else if (operation === "stop") {
+    result = await stopFromTerminal(store, interactiveConfirmation(), {
+      stopCommand: stopHint,
+    });
+  } else if (operation === "status")
+    result = await statusReport(
+      store,
+      seen.has("--verbose"),
+      {
+        serverConfig: config,
+        stateHome,
+        agentDir,
+      },
+      { stopCommand: stopHint },
+    );
   else {
     if (operation === "token-link" && !reveal)
       throw new ContractError("forbidden");
@@ -169,15 +189,4 @@ export async function gatewayMain(argv: string[], hostUrl: URL): Promise<void> {
     )
   )
     process.exitCode = managementExitCode(result, foreground);
-  if (
-    result &&
-    typeof result === "object" &&
-    "status" in result &&
-    ["unavailable", "quarantined", "refused", "unconfirmed"].includes(
-      String(result.status),
-    )
-  )
-    process.stderr.write(
-      `The workbench is not ready (${String(result.status)}). Details and repair: cadence doctor --fix${seen.has("--server-config") ? ` --server-config ${JSON.stringify(config)}` : ""}${seen.has("--state-home") ? ` --state-home ${JSON.stringify(store.stateHome)}` : ""}\n`,
-    );
 }

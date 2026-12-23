@@ -676,14 +676,51 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       throw new Error(
         `Cadence build output is missing (${cli}). If running from a local checkout, build it first with: bun run build`,
       );
-    const launched = await pi.exec(
-      bun ? "node" : process.execPath,
-      [cli, "project", "open", ctx.cwd, "--agent-dir", agentDir()],
-      { timeout: 20000 },
+    // The child has no interactive terminal. Resolve a blocked holder here,
+    // before the one launch, while this conversation still owns the intent.
+    const expected = generation;
+    const check = () => {
+      active(ctx);
+      if (generation !== expected || !allowStart)
+        throw new ContractError("stale");
+    };
+    const { describeDiagnosis, prepareOwner } = await import(
+      "./service/owner-recovery.ts"
     );
+    check();
+    const target = new ServiceCoordination(
+      effectiveWorkspace(ctx.cwd).workspace,
+    );
+    const blocked = await prepareOwner(
+      target,
+      async (question) => {
+        check();
+        const consent = await confirm(
+          ctx,
+          "Cadence project startup",
+          question,
+          "Cancel",
+          "Confirm and continue",
+        );
+        check();
+        return consent;
+      },
+      "native",
+    );
+    check();
+    if (blocked)
+      throw new Error(describeDiagnosis(blocked, target.store.root).trim());
+    // Pi's default agentDir initializes a new project only; an existing project
+    // keeps its persisted host-config selection without triggering a conflict.
+    const openArgs = target.hasSavedSelection()
+      ? [cli, "project", "open", ctx.cwd]
+      : [cli, "project", "open", ctx.cwd, "--agent-dir", agentDir()];
+    const launched = await pi.exec(bun ? "node" : process.execPath, openArgs, {
+      timeout: 20000,
+    });
     if (launched.killed || launched.code !== 0)
       throw new Error(
-        `Cadence project owner could not start${launched.killed ? " before its startup deadline" : ""}.${bun ? " Pi runs on Bun here; on-demand startup needs Node.js 22.19+ on PATH." : ""}${launched.stderr.trim() ? `\n${launched.stderr.trim().split("\n").slice(-3).join("\n")}` : ""}\nDetails: cadence doctor --workspace ${JSON.stringify(ctx.cwd)}`,
+        `Cadence project owner could not start${launched.killed ? " before its startup deadline" : ""}.${bun ? " Pi runs on Bun here; on-demand startup needs Node.js 22.19+ on PATH." : ""}${launched.stderr.trim() ? `\n${launched.stderr.trim().split("\n").slice(-3).join("\n")}` : ""}`,
       );
     let workspace = effectiveWorkspace(ctx.cwd).workspace;
     try {
@@ -1068,7 +1105,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     }
     return true;
   };
-  const ensureAttached = (ctx: ExtensionContext) => {
+  const ensureAttached = (ctx: ExtensionContext, passive = false) => {
     if (attaching) return attaching;
     const expected = generation;
     const check = () => {
@@ -1085,14 +1122,14 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       ).inspect();
       const notRunning =
         observed.status === "absent" || observed.status === "stopped";
-      if (notRunning && allowStart) {
+      if (notRunning && allowStart && !passive) {
         await launchOwner(ctx);
         check();
       }
       try {
         await connection.attach(ctx.cwd);
       } catch (error) {
-        if (notRunning || !allowStart) {
+        if (notRunning || !allowStart || passive) {
           reattach = true;
           throw error;
         }
@@ -1210,10 +1247,14 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       if (selecting === operation) selecting = undefined;
     });
   };
-  const connect = async (ctx: ExtensionContext, selectModel = true) => {
+  const connect = async (
+    ctx: ExtensionContext,
+    selectModel = true,
+    passive = false,
+  ) => {
     const expected = generation;
     active(ctx);
-    await ensureAttached(ctx);
+    await ensureAttached(ctx, passive);
     if (generation !== expected) throw new ContractError("stale");
     if (!connection.client) throw new ContractError("unavailable");
     if (selectModel) await ensureModel(ctx);
@@ -1301,8 +1342,9 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
   const observe = async (
     ctx: ExtensionContext,
     id: string,
+    passive = true,
   ): Promise<{ run: WorkflowRun } | { absent: true }> => {
-    await connect(ctx, false);
+    await connect(ctx, false, passive);
     const reply = await client().workbenchRead({ kind: "workflow", id });
     if (reply.kind === "error" && reply.error.code === "unavailable") {
       const roster = await client().workbenchRead({ kind: "workflow-active" });
@@ -1333,7 +1375,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
     claim.assertCurrent();
     const id = state.runId;
     if (!id) return "";
-    const seen = await observe(ctx, id);
+    const seen = await observe(ctx, id, false);
     claim.assertCurrent();
     if ("absent" in seen) return forget(id);
     const previous = seen.run;
@@ -1990,7 +2032,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           );
         } catch {
           ctx.ui.notify(
-            `Could not observe workflow ${state.runId}; check cadence doctor or try again.`,
+            `Could not observe workflow ${state.runId}; check the project connection.`,
             "warning",
           );
         }
@@ -2425,7 +2467,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         );
       }
       if (input.before !== undefined && !input.stepId) {
-        await connect(ctx, false);
+        await connect(ctx, false, true);
         const page = value(
           await client().workbenchRead({
             kind: "workflow",
@@ -2451,7 +2493,7 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           throw new Error(
             `Step ${input.stepId} does not belong to selected run ${id}. Supply the exact runId and stepId from the research result; no other run was searched.`,
           );
-        await connect(ctx, false);
+        await connect(ctx, false, true);
         if (input.transcript) {
           const t = value(
             await client().workbenchRead({

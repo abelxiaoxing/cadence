@@ -90,11 +90,12 @@ cadence server restart     # 업그레이드나 .env / models.json 변경 후
 cadence server upgrade     # 가져오기, 설치, 재시작. 새 버전이 시작되지 않으면 되돌림
 cadence server stop
 cadence server uninstall   # npm uninstall -g 전에
-cadence doctor             # 잔여물과 최근 복구. 나머지는 --fix
+cadence status --verbose   # 상세 상태 및 최근 복구 기록 조회
 ```
 
 충돌이나 정전 후에도 정리가 필요 없습니다.
-다음 시작 때 자동 복구하고 무엇을 했는지 알려 줍니다.
+다음 시작 때 자동으로 복구됩니다.
+승인이 필요한 경우에만 진행 중인 작업 안에서 바로 확인을 요청합니다.
 [서비스 관리](docs/service-management.md), [원격 접속](docs/remote-access.md) 참고.
 
 ## 개발

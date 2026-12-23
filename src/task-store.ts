@@ -8,8 +8,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { hostname } from "node:os";
 import { join } from "node:path";
+import { sameMachine } from "./service/liveness.ts";
 import {
   decodeCheck,
   decodeTask,
@@ -61,7 +61,7 @@ export class TaskStore extends CheckoutStore {
     this.tasks = join(this.root, ".cadence", "assistant", "tasks");
   }
   recover(expected: CheckoutLock, acknowledgeEscapedProcesses: boolean): void {
-    if (!acknowledgeEscapedProcesses || expected.host !== hostname())
+    if (!acknowledgeEscapedProcesses || !sameMachine(expected))
       throw new Error("Recovery requires informed local-owner confirmation");
     this.assertOwner(expected);
     try {
@@ -122,7 +122,7 @@ export class TaskStore extends CheckoutStore {
     if (Buffer.byteLength(text) > MAX_RECORD_BYTES)
       throw new Error("Task record limit");
     const lock = held ?? this.acquire();
-    if (lock.pid !== process.pid || lock.host !== hostname())
+    if (lock.pid !== process.pid || !sameMachine(lock))
       throw new Error("Not the lock owner");
     try {
       this.assertOwner(lock);
@@ -201,7 +201,7 @@ export class TaskStore extends CheckoutStore {
       : "Private diagnostic unavailable";
   }
   writeLog(lock: CheckoutLock, output: string): string {
-    if (lock.pid !== process.pid || lock.host !== hostname())
+    if (lock.pid !== process.pid || !sameMachine(lock))
       throw new Error("Not the lock owner");
     this.assertOwner(lock);
     const name = `${randomUUID()}.log`;

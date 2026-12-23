@@ -103,7 +103,7 @@ export async function runPrepareOnlyPipeline(
     const code = err instanceof Error ? err.message : "unavailable";
     if (current()) {
       const effect = preparationEffect(err);
-      const text = ctx.t(unsentMessage(preparation, effect), { code });
+      const text = ctx.t(unsentMessage(preparation, effect, code), { code });
       if (preparation === "not-dispatched" || effect === "none")
         ctx.refuse(text);
       else ctx.setError(text);
@@ -357,7 +357,7 @@ export async function runSendPipeline(
       });
     } else if (current()) {
       const effect = preparationEffect(err);
-      const text = ctx.t(unsentMessage(preparation, effect), { code });
+      const text = ctx.t(unsentMessage(preparation, effect, code), { code });
       // A pre-dispatch failure or reliable no-effect refusal changed nothing.
       if (preparation === "not-dispatched" || effect === "none")
         ctx.refuse(text);

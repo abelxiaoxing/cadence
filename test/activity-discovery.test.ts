@@ -129,7 +129,9 @@ it("corrupt, partial, linked and foreign-host records are preserved and make obs
   writeFileSync(broken, "{torn", { mode: 0o600 });
   symlinkSync(broken, join(f.files.directory, `${randomUUID()}.json`));
   f.files.publish(
-    f.record({ process: { ...selfMark(), host: "another-host" } }),
+    f.record({
+      process: { ...selfMark(), host: "another-host", machine: "0".repeat(64) },
+    }),
   );
   const reader = new ActivityDiscoveryReader(f.options);
   const value = await reader.read();

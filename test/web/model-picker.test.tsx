@@ -148,7 +148,7 @@ it("a bare public error code keeps its untranslated code without claiming a comp
   );
   expect(describeError(t as never, "stale")).toContain("（stale）");
   expect(describeError(t as never, "corrupt-selected")).toBe(
-    "所选文件被拒绝（corrupt-selected），未做任何修改。运行 cadence doctor 查看是哪个文件和字段。",
+    "所选文件被拒绝（corrupt-selected），未做任何修改。在服务主机上运行 cadence status --verbose 查看具体文件和字段。",
   );
   expect(describeError(t as never, "Send refused: stale")).toBe(
     "Send refused: stale",

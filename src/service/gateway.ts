@@ -43,13 +43,7 @@ import {
 import { loginNextPath, loginRetryPath, readLoginForm } from "./auth-form.ts";
 import { AUTH_PAGE_CSP, renderAuthPage } from "./auth-page.ts";
 import { hostSystem, serviceConfigPath } from "./autostart.ts";
-import {
-  nativeCall,
-  openProjectDirectory,
-  ownerControl,
-  serviceStatus,
-  stopService,
-} from "./cli.ts";
+import { nativeCall, openProjectDirectory, serviceStatus } from "./cli.ts";
 import { localOrigin } from "./config.ts";
 import { decodeOwnerActivity } from "./contracts/activity.ts";
 import { closed, decodeHash, decodeId, oneOf, text } from "./contracts/core.ts";
@@ -90,6 +84,7 @@ import {
   type GatewayInput,
   type GatewayProject,
   GatewayStore,
+  waitForControlLock,
 } from "./gateway-store.ts";
 import { GATEWAY_WS_PATH, GatewayStreamHub } from "./gateway-stream.ts";
 import {
@@ -113,6 +108,7 @@ import {
   supervisingUnit,
 } from "./maintenance.ts";
 import { ModelPreviewProcesses } from "./model-preview-process.ts";
+import { ownerControl, runLiveGatewayProjectStops } from "./owner-control.ts";
 import { encoded, hash, json } from "./private-files.ts";
 import { type LiveLedger, ProcessLedger } from "./process-ledger.ts";
 import { RecoveryLog } from "./recovery-log.ts";
@@ -147,29 +143,6 @@ export function maintenanceWorkDigest(
 ): string {
   const keys = work.map((identity) => canonicalJson(identity)).sort();
   return hash(canonicalJson([gatewayEpoch, keys]));
-}
-/** Serial owner settlement avoids racing their shared registry writer.
- * Resolves with the projects whose Stop was not confirmed; each keeps its own
- * state, which its next start recovers if the owner has died meanwhile. */
-export async function joinProjectStops(
-  projects: readonly GatewayProject[],
-  stopProject: (project: GatewayProject) => Promise<void>,
-): Promise<GatewayProject[]> {
-  const unconfirmed: GatewayProject[] = [];
-  const seen = new Set<string>();
-  for (const project of projects) {
-    const key = canonicalJson([project.path, project.epoch]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    try {
-      await stopProject(project);
-    } catch {
-      // One changed/unknown owner must not prevent Stop reaching the others.
-      // Do not signal a changed epoch or upgrade an unconfirmed result.
-      unconfirmed.push(project);
-    }
-  }
-  return unconfirmed;
 }
 export async function createGateway(
   value: GatewayInput,
@@ -252,6 +225,7 @@ export async function createGateway(
     maxPayload: LIMITS.wsClientFrameBytes,
   });
   let accepting = false,
+    stopAccepted = false,
     stopping: Promise<void> | undefined;
   let auth: HttpAuthentication;
   let pending = 0;
@@ -293,7 +267,9 @@ export async function createGateway(
   const endpoint = localOrigin(input.policy, address.port);
   let acquired: ReturnType<GatewayStore["acquire"]>;
   try {
-    acquired = store.acquire(endpoint, configured.token, input);
+    acquired = await waitForControlLock(store, () =>
+      store.acquire(endpoint, configured.token, input),
+    );
     auth = new HttpAuthentication(
       acquired.access,
       acquired.registration.epoch,
@@ -388,7 +364,13 @@ export async function createGateway(
     worker: new URL("./model-preview.mjs", hostUrl),
     assertCurrent: () => store.assert(),
     launched: (pid) => {
-      previewLedger ??= new ProcessLedger(store.files).open(auth.epoch);
+      previewLedger ??= new ProcessLedger(store.files).open(auth.epoch, () => {
+        try {
+          store.phase("quarantined");
+        } catch {
+          /* fence already held */
+        }
+      });
       previewLedger.add(pid);
     },
     closed: (pid) => previewLedger?.remove(pid),
@@ -933,7 +915,7 @@ export async function createGateway(
       cleanupProjectQueue(projectPath);
     }
     stopping = (async () => {
-      store.phase("stopping");
+      await waitForControlLock(store, () => store.phase("stopping"));
       // An accepted Send preparation settles first; its owner (if any) is stopped
       // below like every other associated owner.
       await Promise.allSettled(
@@ -941,68 +923,26 @@ export async function createGateway(
       );
       await Promise.allSettled([...retirements]);
       const targets = store.associatedProjects();
-      // Owners share the short registry writer. Do not race their final release
-      // by issuing simultaneous Stop requests from this workbench. An owner
-      // that is not running (stopped, crashed, or its directory removed) has
-      // nothing to stop; one that does not confirm keeps its own state.
-      await joinProjectStops(targets, async (p) => {
-        let c: ServiceCoordination;
-        try {
-          c = new ServiceCoordination(p.path, input.stateHome);
-        } catch {
-          return;
-        }
-        const observed = await waitForRegistry(c, async () => {
-          const status = (await serviceStatus(c)) as {
-            status?: string;
-            reason?: string;
-            owner?: string;
-          };
-          if (status.reason === "registry-locked" && status.owner === "live")
-            throw new ContractError("registry-locked");
-          return status;
-        });
-        const status =
-          observed && typeof observed === "object" && "status" in observed
-            ? observed.status
-            : "unavailable";
-        if (status === "alive") {
-          if (
-            (await waitForRegistry(c, () => c.localAccess())).epoch !== p.epoch
-          )
-            return;
-          if ((await stopService(c)).status !== "stopped")
-            throw new ContractError("quarantine");
-          return;
-        }
-        if (status === "stopping") {
-          // The owner is already stopping. Join its bounded convergence instead
-          // of re-issuing Stop; a changed epoch means ownership moved.
-          if (
-            (await waitForRegistry(c, () => c.localAccess())).epoch !== p.epoch
-          )
-            return;
-          const deadline = performance.now() + LIMITS.stopWaitMs;
-          for (;;) {
-            const sample = c.inspect();
-            if (
-              "epoch" in sample &&
-              sample.epoch !== null &&
-              sample.epoch !== p.epoch
-            )
-              return; // Ownership lost; the successor owns its own settlement.
-            if (sample.status === "stopped" || sample.status === "absent")
-              return;
-            if (performance.now() >= deadline)
-              throw new ContractError("quarantine");
-            await new Promise<void>((resolve) => setTimeout(resolve, 25));
-          }
-        }
-      });
+      // Persist the complete target list before sending any Stop POST, then
+      // advance each project under control.lock. The entry still closes if a
+      // project refuses, publishing both the summary and authoritative pointer.
+      const joined = await runLiveGatewayProjectStops(
+        store,
+        auth.epoch,
+        targets,
+        input.stateHome,
+        serviceStatus,
+      );
       await previewsClosed;
       previewLedger?.close();
       conversations.close();
-      store.release();
+      await waitForControlLock(store, () =>
+        store.release(
+          joined.failure,
+          joined.settlementRef,
+          joined.failure ? undefined : (joined.record ?? undefined),
+        ),
+      );
       for (const close of relays) close();
       wss.close();
       server.close();
@@ -1206,14 +1146,15 @@ export async function createGateway(
         );
         if (caller.authority !== "local") throw new ContractError("forbidden");
         const operation = raw.slice("/local/v1/admin/".length);
-        if (
-          ["status", "diagnose"].includes(operation) &&
-          req.method === "GET"
-        ) {
+        if (operation === "status" && req.method === "GET") {
+          const inspected = store.inspect();
           reply(res, 200, {
             kind: "ok",
             value: {
-              ...store.inspect(),
+              ...inspected,
+              ...(stopAccepted && inspected.status === "alive"
+                ? { status: "stopping" }
+                : {}),
               projects: store.projects().length,
             },
           });
@@ -1245,6 +1186,7 @@ export async function createGateway(
             auth.current(caller);
             assert();
           } else closed(value, []);
+          stopAccepted = true;
           reply(res, 200, {
             kind: "ok",
             value: { status: "accepted", epoch: auth.epoch },

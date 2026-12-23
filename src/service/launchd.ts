@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import {
   type AutostartResult,
   type AutostartSystem,
+  admitServiceMutation,
   agentDirectory,
   checked,
   readGenerated,
@@ -14,7 +15,6 @@ import {
   sdkPackages,
   selectWorkspace,
   serviceEnvironment,
-  settle,
   write,
 } from "./autostart.ts";
 import { serverConfigPath } from "./server-config.ts";
@@ -131,8 +131,15 @@ export async function configureLaunchAgent(
     mode === "install" && requested === undefined ? null : kept,
   );
   if (workspace !== null && !sdk) return { status: "missing-pi-sdk" };
-  const refused = await settle(s, kept);
+  const refused = await admitServiceMutation(s, {
+    action: mode,
+    managerActive: "unmanaged",
+    previousWorkspace: kept,
+    targetWorkspace: workspace,
+  });
   if (refused) return { ...refused, unit: path };
+  if (readGenerated(path, MARKER) !== previous)
+    return { status: "foreign", unit: path };
   // Nothing runs now, so unloading signals no owner.
   if (loaded(s)) s.launchctl(["bootout", target(s)]);
   write(
@@ -168,7 +175,11 @@ export async function stopLaunchAgent(
   if (previous === null) return { status: "foreign", unit: path };
   if (previous === undefined) return { status: "absent" };
   const workspace = plistWorkspace(previous);
-  const refused = await settle(s, workspace);
+  const refused = await admitServiceMutation(s, {
+    action: "stop",
+    managerActive: "unmanaged",
+    previousWorkspace: workspace,
+  });
   return { ...(refused ?? { status: "stopped", workspace }), unit: path };
 }
 export async function removeLaunchAgent(
@@ -178,8 +189,14 @@ export async function removeLaunchAgent(
   const previous = readGenerated(path, MARKER);
   if (previous === null) return { status: "foreign", unit: path };
   if (previous === undefined) return { status: "absent" };
-  const refused = await settle(s, plistWorkspace(previous));
+  const refused = await admitServiceMutation(s, {
+    action: "uninstall",
+    managerActive: "unmanaged",
+    previousWorkspace: plistWorkspace(previous),
+  });
   if (refused) return { ...refused, unit: path };
+  if (readGenerated(path, MARKER) !== previous)
+    return { status: "foreign", unit: path };
   if (s.uid !== undefined && loaded(s)) s.launchctl(["bootout", target(s)]);
   rmSync(path);
   return { status: "removed", unit: path };

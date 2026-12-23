@@ -10,13 +10,13 @@ import { ContractError } from "../service-contract.ts";
 import {
   type AutostartResult,
   type AutostartSystem,
+  admitServiceMutation,
   agentDirectory,
   checked,
   readGenerated,
   regularFile,
   sdkPackages,
   selectWorkspace,
-  settle,
   write,
   wscript,
 } from "./autostart.ts";
@@ -115,8 +115,15 @@ export async function configureLoginRun(
     mode === "install" && requested === undefined ? null : kept,
   );
   if (workspace !== null && !sdk) return { status: "missing-pi-sdk" };
-  const refused = await settle(s, kept);
+  const refused = await admitServiceMutation(s, {
+    action: mode,
+    managerActive: "unmanaged",
+    previousWorkspace: kept,
+    targetWorkspace: workspace,
+  });
   if (refused) return { ...refused, unit: path };
+  if (readGenerated(path, MARKER) !== previous)
+    return { status: "foreign", unit: path };
   // The login environment already carries the user's PATH and %LOCALAPPDATA%.
   const environment: [string, string][] = s.env.PI_CODING_AGENT_DIR
     ? [["PI_CODING_AGENT_DIR", agentDirectory(s)]]
@@ -158,7 +165,11 @@ export async function stopLoginRun(
   if (previous === null) return { status: "foreign", unit: path };
   if (previous === undefined) return { status: "absent" };
   const workspace = launcherWorkspace(previous);
-  const refused = await settle(s, workspace);
+  const refused = await admitServiceMutation(s, {
+    action: "stop",
+    managerActive: "unmanaged",
+    previousWorkspace: workspace,
+  });
   return { ...(refused ?? { status: "stopped", workspace }), unit: path };
 }
 export async function removeLoginRun(
@@ -168,8 +179,14 @@ export async function removeLoginRun(
   const previous = readGenerated(path, MARKER);
   if (previous === null) return { status: "foreign", unit: path };
   if (previous === undefined) return { status: "absent" };
-  const refused = await settle(s, launcherWorkspace(previous));
+  const refused = await admitServiceMutation(s, {
+    action: "uninstall",
+    managerActive: "unmanaged",
+    previousWorkspace: launcherWorkspace(previous),
+  });
   if (refused) return { ...refused, unit: path };
+  if (readGenerated(path, MARKER) !== previous)
+    return { status: "foreign", unit: path };
   for (const key of [RUN_KEY, APPROVED_KEY])
     if (present(s, key)) s.reg(["delete", key, "/v", RUN_VALUE, "/f"]);
   rmSync(path);

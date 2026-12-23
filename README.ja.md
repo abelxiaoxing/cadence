@@ -90,11 +90,12 @@ cadence server restart     # アップグレードや .env / models.json の変�
 cadence server upgrade     # 取得・インストール・再起動。新版が起動しなければ戻す
 cadence server stop
 cadence server uninstall   # npm uninstall -g の前に
-cadence doctor             # 残骸と最近の復旧。--fix で残りを処理
+cadence status --verbose   # 詳細と最近の復旧履歴を表示（読み取り専用）
 ```
 
 クラッシュや停電の後始末は不要です。
-次回起動時に自動復旧し、何をしたか表示します。
+次回起動時に自動復旧します。
+確認が必要な場合のみ、同じ操作の中でそのまま尋ねます。
 [サービス管理](docs/service-management.md)、[リモートアクセス](docs/remote-access.md)を参照。
 
 ## 開発

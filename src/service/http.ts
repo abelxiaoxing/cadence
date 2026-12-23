@@ -118,13 +118,7 @@ export interface HttpAdapters {
 }
 export interface ManagementPort {
   invoke(
-    operation:
-      | "activity"
-      | "status"
-      | "diagnose"
-      | "stop"
-      | "token-link"
-      | "token-rotate",
+    operation: "activity" | "status" | "stop" | "token-link" | "token-rotate",
   ): unknown;
 }
 interface HttpConfiguration {
@@ -1111,7 +1105,6 @@ export class ServiceHttpServer {
     if (
       ![
         "status",
-        "diagnose",
         "stop",
         "token-link",
         "token-rotate",
@@ -1120,7 +1113,7 @@ export class ServiceHttpServer {
       ].includes(operation ?? "")
     )
       throw new ContractError("invalid");
-    const write = !["status", "diagnose", "activity"].includes(operation ?? "");
+    const write = !["status", "activity"].includes(operation ?? "");
     const caller = this.options.auth.authenticate(
       boundary,
       randomUUID(),

@@ -779,7 +779,7 @@ export function readPiModels(
   }
   return { models, providers };
 }
-/** The owner's pre-bind check of its selected Pi sources, which doctor runs
+/** The owner's pre-bind check of its selected Pi sources, which verbose status runs
  * too: the agent directory, then auth.json, then models.json. */
 export function checkPiSources(
   agentDir: string | undefined,

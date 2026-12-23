@@ -51,6 +51,7 @@ import {
 } from "./worker-public.ts";
 import { WorkerRecording } from "./worker-recording.ts";
 import {
+  isLoopbackPlaceholderApiKey,
   sanitizeData,
   sanitizeText,
   TextSanitizer,
@@ -141,6 +142,7 @@ export interface ProcessSpec {
   protocol?: boolean;
   childRunId?: string;
   expectedRequest?: WorkerPublicRequest;
+  modelBaseUrl?: string;
   recording?: WorkerRecording;
   onNative?: (
     native: NativeSettlement,
@@ -645,7 +647,13 @@ export function runProcess(spec: ProcessSpec): Promise<RunResult> {
               0,
             );
             for (const value of [
-              auth.apiKey,
+              isLoopbackPlaceholderApiKey(
+                spec.expectedRequest?.model.provider,
+                auth.apiKey,
+                auth.baseUrl ?? spec.modelBaseUrl,
+              )
+                ? undefined
+                : auth.apiKey,
               ...Object.values(auth.headers ?? {}),
               ...Object.values(auth.env ?? {}),
             ]) {
@@ -1138,7 +1146,13 @@ function encodeEnvelope(
           : [],
     );
   const secrets = [
-    material.auth.apiKey ?? "",
+    isLoopbackPlaceholderApiKey(
+      material.model.provider,
+      material.auth.apiKey,
+      material.auth.baseUrl ?? material.model.baseUrl,
+    )
+      ? ""
+      : (material.auth.apiKey ?? ""),
     ...literals(material.auth.headers ?? {}),
     ...literals(material.auth.env ?? {}),
     ...selected.redactionLiterals,
@@ -1186,6 +1200,10 @@ function launchEncoded(
     protocol: true,
     childRunId: encoded.material.request.childRunId,
     expectedRequest: encoded.material.request,
+    modelBaseUrl:
+      typeof encoded.material.model.baseUrl === "string"
+        ? encoded.material.model.baseUrl
+        : undefined,
     signal,
     secrets: encoded.secrets,
     ...extra,

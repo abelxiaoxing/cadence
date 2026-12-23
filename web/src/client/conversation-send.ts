@@ -79,7 +79,15 @@ export async function waitForPreparation(
   }
 }
 
-export function unsentMessage(stage: PreparationStage, effect?: string) {
+export function unsentMessage(
+  stage: PreparationStage,
+  effect?: string,
+  code?: string,
+) {
+  if (stage === "dispatched" && code === "quarantine")
+    return "The project could not start safely. Open this project on the service host to check the previous instance. Your message was not sent and the draft is kept.";
+  if (stage === "dispatched" && code === "registry-locked")
+    return "Another process is updating the project registry. Your message was not sent and the draft is kept. Try again in a moment.";
   if (effect === "none")
     return "Execution preparation was refused with no effect ({code}): no execution service started, the message was not sent and its draft is kept.";
   switch (stage) {

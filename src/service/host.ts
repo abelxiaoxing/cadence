@@ -335,7 +335,12 @@ export async function createServiceHost(
     let retained: RetainedHistory | undefined, live: HistoryLive | undefined;
     let workbench: Workbench | null = null;
     // Evidence for a successor: the workers this epoch launches.
-    const ledger = new ProcessLedger(c.files).open(lease.registration.epoch);
+    // Persistent ledger write failures quarantine the owner so untracked
+    // workers can never hide behind an absent ledger file.
+    const ledger = new ProcessLedger(c.files).open(
+      lease.registration.epoch,
+      () => owner?.quarantine(),
+    );
     observeProcesses({
       launched: (pid) => ledger.add(pid),
       closed: (pid) => ledger.remove(pid),
@@ -607,14 +612,16 @@ export async function createServiceHost(
               activities: activities.slice(0, ACTIVITY_LIST),
             };
           }
-          if (operation === "status" || operation === "diagnose")
+          if (operation === "status")
             return {
               status:
-                heldOwner.state === "idle"
-                  ? ready
-                    ? "alive"
-                    : "unavailable"
-                  : heldOwner.state,
+                explicitStopRequested && heldOwner.state === "idle"
+                  ? "stopping"
+                  : heldOwner.state === "idle"
+                    ? ready
+                      ? "alive"
+                      : "unavailable"
+                    : heldOwner.state,
               epoch: native.epoch,
               // Accepted work its Stop would end; the WebUI names it before a restart.
               work: heldOwner.acceptedPending,
@@ -623,17 +630,11 @@ export async function createServiceHost(
                 !!workbench &&
                 ready &&
                 !!choice.snapshot().selected,
-              ...(operation === "diagnose"
-                ? {
-                    recording: heldHistory.quarantined
-                      ? "quarantined"
-                      : "available",
-                    pendingWrites: heldHistory.pendingWrites,
-                    pendingPreparations: models.pending,
-                    proxyAuth: network.mode,
-                    recovery: "automatic",
-                  }
-                : {}),
+              recording: heldHistory.quarantined ? "quarantined" : "available",
+              pendingWrites: heldHistory.pendingWrites,
+              pendingPreparations: models.pending,
+              proxyAuth: network.mode,
+              recovery: "automatic",
             };
           if (operation === "stop") {
             if (!stopRequested) {
@@ -666,6 +667,10 @@ export async function createServiceHost(
         },
       },
     });
+    if (ledger.uncertain) {
+      owner.quarantine();
+      throw new ContractError("quarantine");
+    }
     if (retained.quarantined) {
       owner.quarantine();
       throw new ContractError("quarantine");

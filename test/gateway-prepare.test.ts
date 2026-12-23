@@ -21,7 +21,9 @@ import {
   waitForRegistry,
 } from "../src/service/coordination.ts";
 import { createGateway } from "../src/service/gateway.ts";
+import { GatewayStore } from "../src/service/gateway-store.ts";
 import { selfMark } from "../src/service/liveness.ts";
+import { createOwnerControl } from "../src/service/owner-control.ts";
 import { encoded, hash } from "../src/service/private-files.ts";
 import { ContractError } from "../src/service-contract.ts";
 import { deferred, request } from "./helpers/service-http-fixture.ts";
@@ -37,6 +39,9 @@ type OpenProjectHandler = (
 const openProjectMock = vi.hoisted(() => ({
   fn: undefined as OpenProjectHandler | undefined,
   observeStatus: undefined as ((result: Promise<unknown>) => void) | undefined,
+  onStatusResolved: undefined as
+    | ((observed: unknown) => Promise<void> | void)
+    | undefined,
 }));
 
 vi.mock("../src/service/maintenance.ts", async (original) => ({
@@ -51,7 +56,11 @@ vi.mock("../src/service/cli.ts", async (original) => {
     serviceStatus: (...args: Parameters<typeof actual.serviceStatus>) => {
       const result = actual.serviceStatus(...args);
       openProjectMock.observeStatus?.(result);
-      return result;
+      if (!openProjectMock.onStatusResolved) return result;
+      return result.then(async (observed) => {
+        await openProjectMock.onStatusResolved?.(observed);
+        return observed;
+      });
     },
     openProjectDirectory: (
       workspace: string,
@@ -74,6 +83,7 @@ vi.mock("../src/service/cli.ts", async (original) => {
 afterEach(() => {
   openProjectMock.fn = undefined;
   openProjectMock.observeStatus = undefined;
+  openProjectMock.onStatusResolved = undefined;
 });
 
 /** The package's fixed public closure plus exactly 20 KaTeX faces. The
@@ -165,6 +175,8 @@ interface FakeOwner {
 async function startFakeOwner(
   projectPath: string,
   stateHome: string,
+  port = 0,
+  refuseStop = false,
 ): Promise<FakeOwner> {
   const c = new ServiceCoordination(projectPath, stateHome);
   let capability = "";
@@ -191,6 +203,11 @@ async function startFakeOwner(
       req.headers["x-cadence-local"] === capability
     ) {
       stopCalls.count++;
+      if (refuseStop) {
+        res.statusCode = 409;
+        res.end("{}");
+        return;
+      }
       res.end(
         JSON.stringify({ kind: "ok", value: { status: "accepted", epoch } }),
       );
@@ -206,7 +223,7 @@ async function startFakeOwner(
     res.statusCode = 404;
     res.end("{}");
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(port, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw Error("owner address");
@@ -853,4 +870,117 @@ it("prepare re-observes the slot and honours CADENCE_AUTOSTART=0 when the owner 
   });
   expect(calls()).toBe(1);
   expect(existsSync(second.intent)).toBe(false);
+});
+
+it("Stop never signals a successor project owner when the project epoch changes between eligibility check and Stop", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-stop-toctou-"));
+  const stateHome = join(dir, "state"),
+    agentDir = join(dir, "agent"),
+    projectSwapped = join(dir, "project-swapped"),
+    projectKept = join(dir, "project-kept");
+  for (const p of [stateHome, agentDir, projectSwapped, projectKept])
+    mkdirSync(p, { mode: 0o700 });
+  const ownerA = await startFakeOwner(projectSwapped, stateHome);
+  const ownerKept = await startFakeOwner(projectKept, stateHome);
+  let ownerB: FakeOwner | undefined;
+  const { gateway, select } = await startGateway(dir, stateHome, agentDir);
+  try {
+    const swappedEntry = await select(projectSwapped);
+    const keptEntry = await select(projectKept);
+    gateway.store.saveProject({ ...swappedEntry, epoch: ownerA.epoch });
+    gateway.store.saveProject({ ...keptEntry, epoch: ownerKept.epoch });
+
+    // Deterministic handoff: the instant serviceStatus observes ownerA as alive
+    // with epoch A, swap registration to a new independent ownerB (epoch B)
+    // BEFORE observe() resolves to stopAssociatedProject.
+    let swapped = false;
+    openProjectMock.onStatusResolved = async (observed) => {
+      if (
+        !swapped &&
+        observed &&
+        typeof observed === "object" &&
+        "epoch" in observed &&
+        observed.epoch === ownerA.epoch
+      ) {
+        swapped = true;
+        const ownerAPort = Number(new URL(ownerA.endpoint).port);
+        await ownerA.close();
+        ownerB = await startFakeOwner(projectSwapped, stateHome, ownerAPort);
+      }
+    };
+
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    expect(swapped).toBe(true);
+    expect(ownerB).toBeDefined();
+    // Successor owner B MUST receive zero Stop requests and stay alive.
+    expect(ownerB?.stopCalls.count).toBe(0);
+    expect(ownerB?.c.inspect().status).toBe("unavailable"); // active idle owner
+    expect(ownerB?.c.localAccess().epoch).toBe(ownerB?.epoch);
+    // Unchanged exact-epoch owner STILL stops normally.
+    expect(ownerKept.stopCalls.count).toBe(1);
+    expect(ownerKept.c.inspect().status).toBe("stopped");
+  } finally {
+    await ownerA.close();
+    await ownerB?.close();
+    await ownerKept.close();
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("a live gateway closes but reports a refused associated Stop to its manager", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gateway-stop-partial-"));
+  const state = join(dir, "state"),
+    agent = join(dir, "agent"),
+    root = join(dir, "project");
+  for (const path of [state, agent, root]) mkdirSync(path, { mode: 0o700 });
+  const owner = await startFakeOwner(root, state, 0, true);
+  const { gateway, select } = await startGateway(dir, state, agent);
+  try {
+    const entry = await select(root);
+    gateway.store.saveProject({ ...entry, epoch: owner.epoch });
+    const result = await createOwnerControl(state).stopOwner(
+      null,
+      gateway.store.serverConfig,
+    );
+    expect(gateway.store.inspect().status).toBe("stopped");
+    expect(owner.stopCalls.count).toBe(1);
+    expect(owner.c.localAccess().epoch).toBe(owner.epoch);
+    expect(result).toMatchObject({
+      status: "unconfirmed",
+      gateway: "stopped",
+      diagnosis: { reason: "stop-unconfirmed", project: owner.c.store.root },
+    });
+    const next = new GatewayStore(gateway.store.serverConfig, state);
+    const input = next.input();
+    if (!input) throw Error("missing gateway input");
+    // Unresolved associated-project stop settlement MUST block starting a new epoch (P0-1).
+    expect(() =>
+      next.acquire(gateway.endpoint, "fixture-gateway-token", input),
+    ).toThrow(/quarantine/);
+    // Once the associated project actually closes and the workbench settles, acquire succeeds.
+    await owner.close();
+    expect(
+      await createOwnerControl(state).stopOwner(
+        null,
+        gateway.store.serverConfig,
+      ),
+    ).toBe("stopped");
+    next.acquire(gateway.endpoint, "fixture-gateway-token", input);
+    expect(next.inspect()).not.toHaveProperty("diagnosis");
+    next.release();
+  } finally {
+    await owner.close();
+    gateway.stop();
+    await vi.waitFor(() =>
+      expect(gateway.store.inspect().status).toBe("stopped"),
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

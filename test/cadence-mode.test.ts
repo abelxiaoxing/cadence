@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs, {
   copyFileSync,
   mkdirSync,
@@ -1229,6 +1229,44 @@ it("a saved model whose thinking level was narrowed is restored at the nearest s
   await h.emit("session_shutdown");
 });
 
+it.each([true, false])(
+  "native startup needs a settled confirmation before the only launch (settled: %s)",
+  async (settled) => {
+    injected.attach = async (connection) => {
+      if (!h.pi.exec.mock.calls.length) throw new Error("not started");
+      connection.client = injected.client;
+      connection.session = { epoch: injected.epoch };
+    };
+    const h = host();
+    const c = new ServiceCoordination(h.root);
+    const path = join(c.registryDirectory, "registry.lock");
+    const bytes = JSON.stringify({
+      schema: "cadence-service-registry-lock/1",
+      token: randomUUID(),
+      pid: 22912,
+      host: "previous-computer",
+    });
+    c.files.create(path, bytes);
+    await h.start();
+    typedChoice(h, "Confirm and continue", settled);
+    await h.call("cadence_status");
+    expect(h.pi.exec).not.toHaveBeenCalled();
+    expect(h.ctx.ui.select).not.toHaveBeenCalled();
+    const attempt = h.call("cadence_research", { goal: "g", questions: ["q"] });
+    if (settled) {
+      await attempt;
+      expect(h.pi.exec).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(path)).toBe(false);
+    } else {
+      await expect(attempt).rejects.toThrow("previous-computer");
+      expect(readFileSync(path, "utf8")).toBe(bytes);
+      expect(h.pi.exec).not.toHaveBeenCalled();
+    }
+    expect(h.ctx.ui.select).toHaveBeenCalledTimes(1);
+    await h.emit("session_shutdown");
+  },
+);
+
 it("on-demand owner startup treats a killed launch as failure and tells the user once how to stop it", async () => {
   injected.attach = async (connection) => {
     connection.client = injected.client;
@@ -1262,6 +1300,68 @@ it("on-demand owner startup treats a killed launch as failure and tells the user
     expect.stringContaining('cadence stop --workspace "/w"'),
   ]);
   await h.emit("session_shutdown");
+});
+
+it("Pi on-demand launch passes --agent-dir only for new projects and omits it when a saved host-config selection exists", async () => {
+  injected.attach = async (connection) => {
+    if (!h.pi.exec.mock.calls.length) throw new Error("not started");
+    connection.client = injected.client;
+    connection.session = { epoch: injected.epoch };
+  };
+  const h = host();
+  await h.start();
+  h.pi.exec.mockResolvedValue({
+    code: 0,
+    killed: false,
+    stdout: `${JSON.stringify({ status: "alive", workspace: h.root })}\n`,
+    stderr: "",
+  });
+  // New project: no saved host-config yet -> passes Pi's default --agent-dir.
+  await h.call("cadence_research", { goal: "g1", questions: ["q1"] });
+  expect(h.pi.exec).toHaveBeenCalledTimes(1);
+  expect(h.pi.exec.mock.calls[0][1]).toContain("--agent-dir");
+  await h.emit("session_shutdown");
+
+  // Existing project with verified saved host-config -> omits --agent-dir so Pi's default never conflicts.
+  const h2 = host();
+  const c2 = new ServiceCoordination(h2.root);
+  const hostConfig = {
+    schema: "cadence-service-host/1",
+    http: {
+      schema: "cadence-service-http/1",
+      host: "127.0.0.1",
+      port: 19423,
+      proxy: null,
+    },
+    cwd: c2.store.root,
+    agentDir: "/custom/saved/pi-agent",
+    tokenSource: "generated",
+    tokenFile: null,
+  };
+  const hostBytes = JSON.stringify(hostConfig);
+  const ownerConfig = {
+    schema: "cadence-service-owner-config/1" as const,
+    endpoint: "http://127.0.0.1:19423",
+    policyIdentity: createHash("sha256").update(hostBytes).digest("hex"),
+  };
+  c2.initialize(ownerConfig);
+  fs.writeFileSync(c2.path("host-config.json"), hostBytes, { mode: 0o600 });
+  injected.attach = async (connection) => {
+    if (!h2.pi.exec.mock.calls.length) throw new Error("not started");
+    connection.client = injected.client;
+    connection.session = { epoch: injected.epoch };
+  };
+  await h2.start();
+  h2.pi.exec.mockResolvedValue({
+    code: 0,
+    killed: false,
+    stdout: `${JSON.stringify({ status: "alive", workspace: h2.root })}\n`,
+    stderr: "",
+  });
+  await h2.call("cadence_research", { goal: "g2", questions: ["q2"] });
+  expect(h2.pi.exec).toHaveBeenCalledTimes(1);
+  expect(h2.pi.exec.mock.calls[0][1]).not.toContain("--agent-dir");
+  await h2.emit("session_shutdown");
 });
 
 it("a step transcript is bounded readable text", () => {

@@ -31,7 +31,11 @@ import {
   ServiceOwner,
 } from "../src/service/owner.ts";
 import type { PersistenceResult } from "../src/service/ports.ts";
-import { healProject, RegistryHealer } from "../src/service/self-heal.ts";
+import {
+  healProject,
+  inspectProject,
+  RegistryHealer,
+} from "../src/service/self-heal.ts";
 import {
   type CheckNativeSettlement,
   decodeCommittedBatch,
@@ -236,7 +240,8 @@ describe("service coordination: actual isolated filesystem", () => {
     const { c, dir, root } = fixture();
     writeFileSync(join(root, "legacy.sqlite"), "unchanged");
     expect(c.inspect()).toEqual({ status: "absent" });
-    expect(await healProject(c, { inspect: true })).toEqual({
+    expect(await inspectProject(c)).toEqual({
+      kind: "inspect",
       status: "clean",
     });
     expect(existsSync(join(dir, "state"))).toBe(false);
@@ -631,7 +636,10 @@ describe("native second-process owners (original close handles)", () => {
       started: processStart(pid as number),
     });
     utimesSync(path, new Date(0), new Date(0));
-    expect(await new RegistryHealer(c).heal()).toEqual({ status: "live" });
+    expect(await new RegistryHealer(c).heal()).toMatchObject({
+      kind: "heal",
+      status: "live",
+    });
     expect(existsSync(path)).toBe(true);
     rmSync(path);
     await child.finish(); // Original native close proves this fixture PID exited.
@@ -652,7 +660,10 @@ describe("native second-process owners (original close handles)", () => {
     const acquired = await child.next();
     expect(acquired.type).toBe("acquired");
     const before = bytes(c.store.lockPath);
-    expect(await healProject(c)).toEqual({ status: "live" });
+    expect(await healProject(c)).toMatchObject({
+      kind: "heal",
+      status: "live",
+    });
     expect(bytes(c.store.lockPath)).toEqual(before);
     await child.finish(true);
     const restarted = new ServiceCoordination(root, state);

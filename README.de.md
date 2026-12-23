@@ -85,10 +85,11 @@ cadence server restart     # nach Upgrade oder Änderung an .env / models.json
 cadence server upgrade     # laden, installieren, neu starten; Rückfall, falls die neue Version nicht startet
 cadence server stop
 cadence server uninstall   # vor npm uninstall -g
-cadence doctor             # Reste und jüngste Wiederherstellungen; --fix für den Rest
+cadence status --verbose   # Details und letzte Wiederherstellungen (nur lesen)
 ```
 
-Nach Absturz oder Stromausfall ist keine Bereinigung nötig: Der nächste Start stellt wieder her und sagt, was er getan hat.
+Nach Absturz oder Stromausfall ist keine Bereinigung nötig: Der nächste Start stellt den Zustand automatisch wieder her.
+Nur wenn eine Bestätigung erforderlich ist, fragt Cadence direkt im laufenden Befehl nach.
 Siehe [Dienstverwaltung](docs/service-management.md) und [Fernzugriff](docs/remote-access.md).
 
 ## Entwicklung

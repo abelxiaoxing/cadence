@@ -97,7 +97,8 @@ it("joins only a guarded Stop the gateway accepted and never falls back to an un
     };
     const digest = maintenanceWorkDigest(epoch, []);
     expect(await stopService(target, digest)).toEqual({
-      status: "unconfirmed",
+      status: "stop-ack-lost",
+      epoch,
     });
     expect(requests).toEqual([{ confirmedWork: digest }]);
     refuse = false;

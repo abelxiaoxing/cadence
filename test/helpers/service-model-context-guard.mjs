@@ -28,10 +28,10 @@ const within = (base, path) => {
   const tail = relative(base, path);
   return !isAbsolute(tail) && tail !== ".." && !tail.startsWith(`..${sep}`);
 };
-// Kernel facts the lock liveness marks read (boot identity, process start);
-// readonly system data, never a user's configuration.
+// Kernel and OS facts the lock liveness marks read (boot identity, machine ID,
+// process start); readonly system data, never a user's configuration.
 const kernelFacts =
-  /^\/proc\/(?:stat|sys\/kernel\/random\/boot_id|(?:self|\d+)\/stat)$/;
+  /^(?:\/proc\/(?:stat|sys\/kernel\/random\/boot_id|(?:self|\d+)\/stat)|\/etc\/machine-id|\/var\/lib\/dbus\/machine-id)$/;
 const checkedPath = (input, write) => {
   if (typeof input === "number") return; // Previously checked open descriptor.
   const path = resolve(

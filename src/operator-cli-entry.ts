@@ -2,12 +2,12 @@ import path from "node:path";
 import { inspectConsumer, inspectRuns } from "./operator-tools.ts";
 
 try {
-  const [command = "doctor", root = process.cwd(), ...extra] =
+  const [command = "status", root = process.cwd(), ...extra] =
     process.argv.slice(2);
-  if (!["doctor", "runs"].includes(command) || extra.length)
+  if (!["status", "runs"].includes(command) || extra.length)
     throw new Error("usage");
   const result =
-    command === "doctor"
+    command === "status"
       ? inspectConsumer(path.resolve(root))
       : inspectRuns(path.resolve(root));
   console.log(JSON.stringify(result, null, 2));
@@ -17,7 +17,7 @@ try {
     JSON.stringify({
       ok: false,
       error: "operator-refused",
-      usage: "node <cadence>/src/operator-cli.mjs doctor|runs [workspace]",
+      usage: "node <cadence>/src/operator-cli.mjs status|runs [workspace]",
     }),
   );
   process.exitCode = 1;

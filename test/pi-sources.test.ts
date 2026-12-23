@@ -1,5 +1,5 @@
 // The owner's Pi source checks: the pinned SDK's models.json fields (closed),
-// diagnosable refusals that carry no value, and doctor running the same checks.
+// diagnosable refusals that carry no value, and verbose status running the same checks.
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { doctor } from "../src/service/doctor.ts";
 import { GatewayStore } from "../src/service/gateway-store.ts";
 import { bootId } from "../src/service/liveness.ts";
 import {
@@ -27,6 +26,7 @@ import {
   piSource,
   sdkRefusal,
 } from "../src/service/model-config.ts";
+import { prepareOwner } from "../src/service/owner-recovery.ts";
 import { encoded } from "../src/service/private-files.ts";
 import { ProcessLedger } from "../src/service/process-ledger.ts";
 import {
@@ -37,6 +37,7 @@ import {
   type StartupReport,
   startupReport,
 } from "../src/service/runtime.ts";
+import { statusDetails } from "../src/service/status-details.ts";
 
 let child: string;
 beforeAll(() => {
@@ -56,7 +57,7 @@ beforeAll(() => {
   expect(built.status, built.stderr).toBe(0);
 });
 
-/** Fabricated; no refusal, report or doctor line may ever contain it. */
+/** Fabricated; no refusal, report or verbose status line may ever contain it. */
 const SECRET = "FABRICATED_cadence_secret_DO_NOT_REPORT_514";
 
 function agent(models?: unknown, auth: unknown = {}) {
@@ -597,7 +598,7 @@ describe("refusals name the check, the file and the field, never a value", () =>
   });
 });
 
-describe("the startup report carries the problem; doctor runs the owner's checks", () => {
+describe("the startup report carries the problem; verbose status runs the owner's checks", () => {
   it("the report decodes a problem and still refuses anything else", () => {
     const problem: PiSourceProblem = {
       file: "models.json",
@@ -642,22 +643,18 @@ describe("the startup report carries the problem; doctor runs the owner's checks
         process.exitCode = 0;
       });
   }
-  async function doctorPi(agentDir: string) {
+  async function statusPi(agentDir: string) {
     const dir = dirname(agentDir);
     const state = join(dir, "state"),
       workspace = join(dir, "project");
     mkdirSync(state, { mode: 0o700, recursive: true });
     mkdirSync(workspace, { recursive: true });
     const { result, text } = await quietly(() =>
-      doctor({
-        fix: false,
-        yes: false,
+      statusDetails({
         stateHome: state,
         serverConfig: join(state, "none.env"),
         workspace,
         agentDir,
-        probeProject: async () => false,
-        probeWorkbench: async () => false,
       }),
     );
     const pi = result as {
@@ -681,7 +678,7 @@ describe("the startup report carries the problem; doctor runs the owner's checks
       return startupReport(error);
     }
   }
-  it("doctor reports what the owner's pre-bind check would, for every failure kind", async () => {
+  it("verbose status reports what the owner's pre-bind check would, for every failure kind", async () => {
     const broken: [string, () => string][] = [
       [
         "reasoningEffortMap",
@@ -722,7 +719,7 @@ describe("the startup report carries the problem; doctor runs the owner's checks
       const agentDir = make();
       const owner = ownerReport(agentDir);
       expect(owner, name).toMatchObject({ status: "refused" });
-      const seen = await doctorPi(agentDir);
+      const seen = await statusPi(agentDir);
       expect(seen.report, name).toEqual(owner);
       expect(seen.status, name).toBe("attention");
       expect(seen.text).toContain(
@@ -734,18 +731,18 @@ describe("the startup report carries the problem; doctor runs the owner's checks
   it("a usable configuration, zaiToolStream included, is OK in both", async () => {
     const { agentDir } = agent(zai({ compat: { zaiToolStream: true } }));
     expect(ownerReport(agentDir)).toEqual({ status: "ok" });
-    const seen = await doctorPi(agentDir);
+    const seen = await statusPi(agentDir);
     expect(seen.report).toEqual({ status: "ok" });
     expect(seen.status).toBe("ok");
     expect(seen.text).toContain("Pi model sources");
   });
-  it("doctor states that SDK model loading runs only when an owner starts", async () => {
-    const { text } = await doctorPi(agent(zai()).agentDir);
+  it("verbose status states that SDK model loading runs only when an owner starts", async () => {
+    const { text } = await statusPi(agent(zai()).agentDir);
     expect(text).toContain(
       "the SDK's model loading runs only when an owner starts",
     );
   });
-  it("doctor --fix keeps a workbench with a leftover live worker blocked, without taking it over", async () => {
+  it("startup keeps a workbench with a leftover live worker blocked, without taking it over", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-sources-workbench-"));
     const state = join(dir, "state");
     mkdirSync(state, { mode: 0o700 });
@@ -782,32 +779,14 @@ describe("the startup report carries the problem; doctor runs the owner's checks
         }),
         64 * 1024,
       );
-      const agentDir = join(dir, "agent");
-      mkdirSync(agentDir);
-      writeFileSync(join(agentDir, "auth.json"), "{}");
-      const { result } = await quietly(() =>
-        doctor({
-          fix: true,
-          yes: true,
-          stateHome: state,
-          serverConfig: join(dir, "server.env"),
-          agentDir,
-          probeProject: async () => false,
-          probeWorkbench: async () => false,
-        }),
-      );
-      const checks = (
-        result as {
-          checks: { target: string; status: string; reason?: string }[];
-        }
-      ).checks;
-      expect(checks).toContainEqual(
-        expect.objectContaining({
-          target: "Workbench",
-          status: "blocked",
-          reason: "workers-running",
-        }),
-      );
+      const blocked = await prepareOwner(store, async () => {
+        throw new Error("unverified workers cannot be overridden");
+      });
+      expect(blocked).toMatchObject({
+        target: "workbench",
+        status: "blocked",
+        reason: "workers-running",
+      });
       let alive = true;
       try {
         process.kill(worker.pid as number, 0);

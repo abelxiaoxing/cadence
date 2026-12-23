@@ -395,6 +395,7 @@ it("self-heal blocks on young unreadable locks, rebuilds after stale unreadable 
 
   // Young unreadable lock -> blocked (never "clean").
   expect(await new RegistryHealer(c).heal()).toEqual({
+    kind: "heal",
     status: "blocked",
     reason: "holder-unknown",
     pid: null,

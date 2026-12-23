@@ -13,7 +13,12 @@ import {
   text,
 } from "./contracts/core.ts";
 import { decodeSessionId } from "./contracts/models.ts";
-import { holderState, type ProcessMark } from "./liveness.ts";
+import {
+  holderState,
+  machineId,
+  type ProcessMark,
+  sameMachine,
+} from "./liveness.ts";
 import {
   encoded,
   type FileSnapshot,
@@ -55,7 +60,17 @@ export function decodeNativeActivity(value: unknown): NativeActivity {
     "startedAt",
     "renewedAt",
   ]);
-  const p = closed(o.process, ["pid", "host", "boot", "started"]);
+  const hasMachine =
+    !!o.process &&
+    typeof o.process === "object" &&
+    Object.hasOwn(o.process, "machine");
+  const p = closed(o.process, [
+    "pid",
+    "host",
+    ...(hasMachine ? ["machine"] : []),
+    "boot",
+    "started",
+  ]);
   return {
     schema: literal(o.schema, "cadence-pi-activity/1"),
     instance: decodeId(o.instance),
@@ -65,6 +80,9 @@ export function decodeNativeActivity(value: unknown): NativeActivity {
     process: {
       pid: integer(p.pid, 1, 2147483647),
       host: text(p.host, 255, true),
+      ...(hasMachine
+        ? { machine: p.machine === null ? null : text(p.machine, 128, true) }
+        : {}),
       boot: p.boot === null ? null : text(p.boot, 128, true),
       started: p.started === null ? null : text(p.started, 128, true),
     },
@@ -99,7 +117,7 @@ export class ActivityFiles {
       this.files.namespace,
       "pi-activity-v1",
       this.scope,
-      hash(hostname()),
+      hash(machineId() ?? hostname()),
     );
   }
   scan(): { records: NativeActivity[]; unavailable: number } {
@@ -123,7 +141,7 @@ export class ActivityFiles {
           if (
             `${record.instance}.json` !== e.name ||
             record.scope !== this.scope ||
-            record.process.host !== hostname()
+            !sameMachine(record.process)
           )
             throw new Error();
           records.push(record);

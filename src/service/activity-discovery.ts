@@ -1,6 +1,5 @@
 /** Two fact sources, one readonly aggregation. No history scan, owner startup,
  * attachment, model runtime, checkout gate or execution authority. */
-import { hostname } from "node:os";
 import { join } from "node:path";
 import { sanitizeText } from "../worker-redaction.ts";
 import {
@@ -23,7 +22,12 @@ import {
   decodeOwnerActivity,
 } from "./contracts/activity.ts";
 import { ServiceCoordination } from "./coordination.ts";
-import { holderState } from "./liveness.ts";
+import {
+  type Holder,
+  holderState,
+  holderStatesAsync,
+  sameMachine,
+} from "./liveness.ts";
 import { sessionDirectory } from "./pi-sessions.ts";
 import { hash } from "./private-files.ts";
 
@@ -56,7 +60,12 @@ export class ActivityDiscoveryReader {
       secrets(): readonly string[];
       now?: () => number;
       native?: () => ReturnType<ActivityFiles["scan"]>;
-      candidates?: () => { root: string; epoch: string; host: string }[];
+      candidates?: () => {
+        root: string;
+        epoch: string;
+        host: string;
+        machine?: string | null;
+      }[];
       resolve?: (
         cwd: string,
       ) =>
@@ -175,13 +184,30 @@ export class ActivityDiscoveryReader {
         ? (this.nativeOffset + selected.length) % native.records.length
         : 0;
       if (selected.length < native.records.length) unavailable++;
+      const preProbed: Holder[] | undefined =
+        !o.probe && selected.length > 0
+          ? await holderStatesAsync(
+              selected.map((record) => ({ mark: record.process })),
+              signal,
+            )
+          : undefined;
+      if (signal.aborted)
+        return {
+          kind: "activity-discovery",
+          epoch: o.epoch,
+          observedAt: now,
+          completeness: "partial",
+          unavailable: Math.min(10000, unavailable + 1),
+          projects: [],
+        };
       let nextNative = 0;
       await Promise.all(
         Array.from(
           { length: Math.min(DISCOVERY_CONCURRENCY, selected.length) },
           async () => {
             for (;;) {
-              const record = selected[nextNative++];
+              const index = nextNative++;
+              const record = selected[index];
               if (!record || signal.aborted) return;
               try {
                 const age = now - record.renewedAt;
@@ -189,11 +215,15 @@ export class ActivityDiscoveryReader {
                   unavailable++;
                   continue;
                 }
-                if (record.process.host !== hostname()) {
+                if (!sameMachine(record.process)) {
                   unavailable++;
                   continue;
                 }
-                const state = (o.probe ?? holderState)(record.process).state;
+                const state = (
+                  o.probe
+                    ? o.probe(record.process)
+                    : (preProbed?.[index] ?? holderState(record.process))
+                ).state;
                 const freshness =
                   state !== "live"
                     ? "unknown"
@@ -257,7 +287,7 @@ export class ActivityDiscoveryReader {
         new ServiceCoordination(null, o.stateHome).registryView()?.value
           .entries ??
         []
-      ).filter((r) => r.host === hostname());
+      ).filter((r) => sameMachine(r));
       registryKnown = true;
       for (const row of candidates) ownerReaders.set(row.root, null);
       const chosen = Array.from(

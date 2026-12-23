@@ -2,6 +2,7 @@
  * same boot its successor can find and stop the orphans by exact identity.
  * Lives outside the selected service directory: older releases ignore it. */
 import { rmSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import {
   closed,
@@ -11,7 +12,7 @@ import {
   literal,
   text,
 } from "./contracts/core.ts";
-import { bootId, processStart } from "./liveness.ts";
+import { bootId, machineId, processStart } from "./liveness.ts";
 import {
   encoded,
   type FileSnapshot,
@@ -25,21 +26,51 @@ const LEDGER_WORKERS = 512;
 export interface LedgerWorker {
   pid: number;
   started: string | null;
-  boot: string | null;
 }
 interface LedgerFile {
   schema: "cadence-process-ledger/1";
   epoch: string;
   boot: string | null;
+  /** Recorded host/machine of the ledger writer (absent in older ledgers). */
+  host?: string;
+  machine?: string | null;
   restart: boolean;
   workers: { pid: number; started: string | null }[];
 }
+export type LedgerInspection =
+  | { kind: "absent" }
+  | {
+      kind: "ok";
+      epoch: string;
+      boot: string | null;
+      host?: string;
+      machine?: string | null;
+      restart: boolean;
+      workers: LedgerWorker[];
+      snapshot: FileSnapshot;
+    }
+  | { kind: "corrupt"; path: string };
+
 function decode(value: unknown): LedgerFile {
-  const o = closed(value, ["schema", "epoch", "boot", "restart", "workers"]);
+  const has = (key: string) =>
+    !!value && typeof value === "object" && Object.hasOwn(value, key);
+  const o = closed(value, [
+    "schema",
+    "epoch",
+    "boot",
+    "restart",
+    "workers",
+    ...(has("host") ? ["host"] : []),
+    ...(has("machine") ? ["machine"] : []),
+  ]);
   return {
     schema: literal(o.schema, "cadence-process-ledger/1"),
     epoch: decodeId(o.epoch),
     boot: o.boot === null ? null : text(o.boot, 128, true),
+    ...(has("host") ? { host: text(o.host, 255, true) } : {}),
+    ...(has("machine")
+      ? { machine: o.machine === null ? null : text(o.machine, 128, true) }
+      : {}),
     restart: o.restart === true,
     workers: list(o.workers, LEDGER_WORKERS, (w) => {
       const row = closed(w, ["pid", "started"]);
@@ -58,21 +89,34 @@ export class ProcessLedger {
   path(epoch: string): string {
     return join(this.directory, `${decodeId(epoch)}.json`);
   }
-  private file(epoch: string): LedgerFile | null {
+  /** Three-state inspection: distinguishes genuinely absent ledgers from
+   * corrupt, unreadable or wrong-epoch files so callers never treat damaged
+   * evidence as "zero workers". */
+  inspect(epoch: string): LedgerInspection {
+    const filePath = this.path(epoch);
+    let snapshot: FileSnapshot | undefined;
     try {
-      const snapshot = this.files.read(this.path(epoch), LEDGER_BYTES);
-      return snapshot ? decode(json(snapshot, LEDGER_BYTES)) : null;
+      snapshot = this.files.read(filePath, LEDGER_BYTES);
     } catch {
-      return null;
+      return { kind: "corrupt", path: filePath };
     }
-  }
-  /** Workers still listed for a (dead) epoch. */
-  read(epoch: string): LedgerWorker[] {
-    const file = this.file(epoch);
-    return file ? file.workers.map((w) => ({ ...w, boot: file.boot })) : [];
-  }
-  restartRequested(epoch: string): boolean {
-    return this.file(epoch)?.restart === true;
+    if (!snapshot) return { kind: "absent" };
+    try {
+      const file = decode(json(snapshot, LEDGER_BYTES));
+      if (file.epoch !== epoch) return { kind: "corrupt", path: filePath };
+      return {
+        kind: "ok",
+        epoch: file.epoch,
+        boot: file.boot,
+        ...(file.host !== undefined ? { host: file.host } : {}),
+        ...(file.machine !== undefined ? { machine: file.machine } : {}),
+        restart: file.restart,
+        workers: file.workers,
+        snapshot,
+      };
+    } catch {
+      return { kind: "corrupt", path: filePath };
+    }
   }
   remove(epoch: string): void {
     try {
@@ -81,29 +125,37 @@ export class ProcessLedger {
       /* evidence only */
     }
   }
-  /** The running owner's own ledger. */
-  open(epoch: string): LiveLedger {
-    return new LiveLedger(this, epoch);
+  /** The running owner's own ledger. Supply `onFault` so persistent write
+   * failures quarantine the live owner instead of silently running untracked
+   * workers. */
+  open(epoch: string, onFault?: () => void): LiveLedger {
+    return new LiveLedger(this, epoch, onFault);
   }
 }
 export class LiveLedger {
   private snapshot: FileSnapshot | undefined;
   private value: LedgerFile;
+  private faulted = false;
   constructor(
     private readonly ledger: ProcessLedger,
     readonly epoch: string,
+    private readonly onFault?: () => void,
   ) {
     this.value = {
       schema: "cadence-process-ledger/1",
       epoch: decodeId(epoch),
       boot: bootId(),
+      host: hostname(),
+      machine: machineId(),
       restart: false,
       workers: [],
     };
     this.write();
   }
+  get uncertain(): boolean {
+    return this.faulted;
+  }
   private write(): void {
-    // Evidence only: a failed write never stops the work it describes.
     try {
       const path = this.ledger.path(this.epoch);
       const bytes = encoded(this.value);
@@ -125,6 +177,12 @@ export class LiveLedger {
           : this.ledger.files.create(path, encoded(this.value), LEDGER_BYTES);
       } catch {
         this.snapshot = undefined;
+        this.faulted = true;
+        try {
+          this.onFault?.();
+        } catch {
+          /* fault handler already holds fence */
+        }
       }
     }
   }
@@ -149,8 +207,10 @@ export class LiveLedger {
     this.value.restart = true;
     this.write();
   }
-  /** Orderly release: nothing remains to recover. */
+  /** Orderly release: remove only when recording stayed healthy; an uncertain
+   * ledger preserves evidence on disk rather than pretending zero workers. */
   close(): void {
+    if (this.faulted) return;
     this.ledger.remove(this.epoch);
     this.snapshot = undefined;
   }

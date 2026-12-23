@@ -36,7 +36,7 @@ Anchors: `src/conversation-identity.ts#witnessFirstAppend`, `src/sdk-worker-entr
 ### Native input and dialog guards
 
 Native `/cadence` accepts multiline pasted goals directly and uses `AsyncLocalStorage` (`cadenceDispatch`) to distinguish Cadence's own command dispatches from foreign extensions.
-High-impact terminal confirmation dialogs (cancel, model switch) keep a paste/settle `DialogGuard` so buffered newlines never confirm them accidentally.
+High-impact terminal confirmation dialogs (cancel, model switch, owner recovery) keep a paste/settle `DialogGuard` so buffered newlines never confirm them accidentally.
 Pre-upgrade saved proposals decode strictly read-only as `archivedProposal` and never auto-execute.
 
 Anchors: `src/cadence-mode.ts#DialogGuard`, `src/cadence-mode.ts#cadenceDispatch`, `src/service/contracts/workbench.ts#archivedProposal`, `test/cadence-mode.test.ts`

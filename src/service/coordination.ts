@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { opendirSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { object, validId } from "../data-shapes.ts";
 import {
   canonicalAmbientRoot,
   defaultStateHome,
@@ -22,6 +23,7 @@ import {
 import {
   decodeMarkFields,
   holderState,
+  sameMachine,
   selfMark,
   stampTime,
 } from "./liveness.ts";
@@ -54,11 +56,16 @@ export interface Registration {
   epoch: string;
   pid: number;
   host: string;
+  /** Stable hashed OS machine identity (absent in registrations written by older releases). */
+  machine?: string | null;
   ownerToken: string;
   checkoutToken: string;
   phase: OwnerPhase;
 }
-type Reservation = Omit<Registration, "schema" | "phase" | "checkoutToken">;
+export type Reservation = Omit<
+  Registration,
+  "schema" | "phase" | "checkoutToken"
+>;
 interface Registry {
   schema: "cadence-service-registry/1";
   entries: Reservation[];
@@ -104,8 +111,19 @@ export function decodeOwnerConfig(value: unknown): OwnerConfig {
     policyIdentity: decodeHash(o.policyIdentity),
   };
 }
-function decodeReservation(value: unknown): Reservation {
-  const o = closed(value, reservationKeys);
+function withOptionalMachine(
+  value: unknown,
+  keys: readonly string[],
+): string[] {
+  const hasMachine =
+    !!value && typeof value === "object" && Object.hasOwn(value, "machine");
+  return hasMachine ? [...keys, "machine"] : [...keys];
+}
+function decodeMachineField(value: unknown): string | null {
+  return value === null ? null : text(value, 128, true);
+}
+export function decodeReservation(value: unknown): Reservation {
+  const o = closed(value, withOptionalMachine(value, reservationKeys));
   return {
     root: pathValue(o.root),
     stateHome: pathValue(o.stateHome),
@@ -114,6 +132,9 @@ function decodeReservation(value: unknown): Reservation {
     epoch: decodeId(o.epoch),
     pid: integer(o.pid, 1),
     host: text(o.host, 255, true),
+    ...(Object.hasOwn(o, "machine")
+      ? { machine: decodeMachineField(o.machine) }
+      : {}),
     ownerToken: decodeId(o.ownerToken),
   };
 }
@@ -127,8 +148,10 @@ function reservation(r: Registration): Reservation {
   return row;
 }
 export function decodeRegistration(value: unknown): Registration {
-  const o = closed(value, registrationKeys);
-  const row = Object.fromEntries(reservationKeys.map((k) => [k, o[k]]));
+  const o = closed(value, withOptionalMachine(value, registrationKeys));
+  const row = Object.fromEntries(
+    withOptionalMachine(o, reservationKeys).map((k) => [k, o[k]]),
+  );
   return {
     schema: literal(o.schema, "cadence-service-registration/1"),
     ...decodeReservation(row),
@@ -162,15 +185,17 @@ interface RegistryLock {
   token: string;
   pid: number;
   host: string;
+  machine: string | null;
   boot: string | null;
   started: string | null;
 }
-/** Older locks lack the liveness marks; new ones carry both. */
+/** Older locks lack the liveness marks; new ones carry machine, boot and started. */
 export function markedKeys(value: unknown, keys: string[]): string[] {
   const has = (key: string) =>
     !!value && typeof value === "object" && Object.hasOwn(value, key);
   return [
     ...keys,
+    ...(has("machine") ? ["machine"] : []),
     ...(has("boot") ? ["boot"] : []),
     ...(has("started") ? ["started"] : []),
   ];
@@ -329,6 +354,41 @@ export class ServiceCoordination {
     ]);
     this.files.directory(join(directory, "history-v2"), false, walks);
   }
+  private inspectCheckoutLock(
+    snapshot: FileSnapshot,
+    root: string,
+  ): {
+    token: string;
+    pid: number;
+    host: string;
+    machine?: string | null;
+    boot?: string | null;
+    started?: string | null;
+  } {
+    const lock: unknown = json(snapshot, 8192);
+    if (
+      !object(lock) ||
+      lock.schema !== "cadence-assistant-lock/1" ||
+      lock.root !== root ||
+      typeof lock.token !== "string" ||
+      !validId(lock.token) ||
+      typeof lock.runId !== "string" ||
+      !validId(lock.runId) ||
+      typeof lock.host !== "string" ||
+      !Number.isInteger(lock.pid) ||
+      Number(lock.pid) < 1
+    )
+      refused();
+    return {
+      token: lock.token,
+      pid: Number(lock.pid),
+      host: lock.host,
+      ...decodeMarkFields(lock as Record<string, unknown>),
+    };
+  }
+  directoryForRoot(root: string): string {
+    return join(this.files.namespace, hash(root), "service-v1");
+  }
   private selected(
     directory = this.directory,
     root = this.store.root,
@@ -399,19 +459,43 @@ export class ServiceCoordination {
       literal(lock.token, value.ownerToken);
       literal(lock.pid, value.pid);
       literal(lock.host, value.host);
-      const legacy = this.store.inspectLock();
+      const ownerMark = decodeMarkFields(lock);
+      const legacy = this.inspectCheckoutLock(checkout, root);
       if (
-        !legacy ||
         legacy.token !== value.checkoutToken ||
         legacy.pid !== value.pid ||
         legacy.host !== value.host
+      )
+        refused();
+      // Keep optional identity mark fields consistent with `analyzeProjectEpoch`:
+      // any contradictory non-null machine/boot/started between active records
+      // fails closed rather than letting HTTP status report `alive` (P2-E).
+      const markConflicts = (
+        a: {
+          machine?: string | null;
+          boot?: string | null;
+          started?: string | null;
+        },
+        b: {
+          machine?: string | null;
+          boot?: string | null;
+          started?: string | null;
+        },
+      ): boolean =>
+        (!!a.machine && !!b.machine && a.machine !== b.machine) ||
+        (!!a.boot && !!b.boot && a.boot !== b.boot) ||
+        (!!a.started && !!b.started && a.started !== b.started);
+      if (
+        markConflicts(ownerMark, value) ||
+        markConflicts(ownerMark, legacy) ||
+        markConflicts(legacy, value)
       )
         refused();
       const cap = closed(json(capability), ["schema", "epoch", "capability"]);
       literal(cap.schema, "cadence-service-local-capability/1");
       literal(cap.epoch, value.epoch);
       if (!/^[A-Za-z0-9_-]{43}$/.test(text(cap.capability, 43))) refused();
-    } else if (owner || capability || (value && checkout)) refused();
+    } else if (owner || capability || checkout) refused();
     return {
       config,
       hostConfig,
@@ -425,15 +509,13 @@ export class ServiceCoordination {
   }
   /** A PID alone cannot establish alive/authenticated readiness. Transport will
    * challenge the epoch separately; stale file status remains unavailable here. */
-  inspect(): CoordinationStatus {
+  inspectAt(root: string): CoordinationStatus {
     try {
       if (this.files.read(this.registryPath("registry.lock")))
         return { status: "unavailable" };
       const registry = this.registry();
-      const selected = this.selected();
-      const row = registry?.value.entries.find(
-        (r) => r.root === this.store.root,
-      );
+      const selected = this.selected(this.directoryForRoot(root), root);
+      const row = registry?.value.entries.find((r) => r.root === root);
       if (!selected)
         return row ? { status: "unavailable" } : { status: "absent" };
       if (!selected.value)
@@ -452,6 +534,9 @@ export class ServiceCoordination {
     } catch {
       return { status: "unavailable" };
     }
+  }
+  inspect(): CoordinationStatus {
+    return this.inspectAt(this.store.root);
   }
   /** Explicit initialization is not discovery. Partial initialization is never
    * adopted/reset. Caller must retain the failure and request manual diagnosis. */
@@ -508,6 +593,7 @@ export class ServiceCoordination {
           token: randomUUID(),
           pid: process.pid,
           host: hostname(),
+          machine: mark.machine,
           boot: mark.boot,
           started: mark.started,
         }),
@@ -606,6 +692,7 @@ export class ServiceCoordination {
       const reselect = !!old && old.config.identity !== hash(encoded(config));
       if (reselect && (!reselectExisting || !old?.hostConfig))
         throw new ContractError("conflict");
+      const mark = selfMark();
       // Reserve BEFORE root initialization/legacy acquisition. Any later failure
       // keeps the reservation and short lock as an explicit partial fence.
       const row: Reservation = {
@@ -615,7 +702,8 @@ export class ServiceCoordination {
         endpoint: bound,
         epoch: randomUUID(),
         pid: process.pid,
-        host: hostname(),
+        host: mark.host,
+        machine: mark.machine,
         ownerToken: randomUUID(),
       };
       mutate();
@@ -654,7 +742,6 @@ export class ServiceCoordination {
       const checkout = this.store.acquire();
       const checkoutFile = this.files.read(this.store.lockPath, 8192);
       if (!checkoutFile) refused();
-      const mark = selfMark();
       const owner = this.files.create(
         this.path("owner.lock"),
         encoded({
@@ -663,6 +750,7 @@ export class ServiceCoordination {
           token: row.ownerToken,
           pid: row.pid,
           host: row.host,
+          machine: mark.machine,
           boot: mark.boot,
           started: mark.started,
         }),
@@ -700,12 +788,49 @@ export class ServiceCoordination {
       });
     });
   }
-  configuration(): OwnerConfig | undefined {
-    const selected = this.selected();
+  configurationAt(root: string): OwnerConfig | undefined {
+    const selected = this.selected(this.directoryForRoot(root), root);
     return selected ? decodeOwnerConfig(json(selected.config)) : undefined;
   }
+  configuration(): OwnerConfig | undefined {
+    return this.configurationAt(this.store.root);
+  }
+  /** Pure-readonly check that this checkout already has a verified persisted
+   * `format.json -> config.json -> host-config.json` selection, independent of
+   * whether an owner is currently running or crashed. */
+  hasSavedSelection(root = this.store.root): boolean {
+    try {
+      const dir = this.directoryForRoot(root);
+      if (!this.files.directory(dir)) return false;
+      const manifestFile = this.files.read(join(dir, "format.json"));
+      const configFile = this.files.read(join(dir, "config.json"));
+      const hostFile = this.files.read(join(dir, "host-config.json"));
+      if (!manifestFile || !configFile || !hostFile) return false;
+      const manifest = closed(json(manifestFile), [
+        "schema",
+        "root",
+        "stateHome",
+        "configIdentity",
+      ]);
+      if (
+        manifest.schema !== "cadence-service-format/1" ||
+        manifest.root !== root ||
+        manifest.stateHome !== this.stateHome ||
+        manifest.configIdentity !== configFile.identity
+      )
+        return false;
+      const owner = decodeOwnerConfig(json(configFile));
+      return owner.policyIdentity === hostFile.identity;
+    } catch {
+      return false;
+    }
+  }
   /** Private direct-native client material; never a public status projection. */
-  localAccess(): { endpoint: string; epoch: string; capability: string } {
+  localAccessAt(root: string): {
+    endpoint: string;
+    epoch: string;
+    capability: string;
+  } {
     const lockPath = this.registryPath("registry.lock");
     for (let attempt = 0; attempt < 2; attempt++) {
       let lock: FileSnapshot | undefined;
@@ -739,7 +864,7 @@ export class ServiceCoordination {
       let selected: Selected | undefined;
       let registry: RegistryView | undefined;
       try {
-        selected = this.selected();
+        selected = this.selected(this.directoryForRoot(root), root);
         registry = this.registry();
       } catch (error) {
         if (
@@ -779,6 +904,22 @@ export class ServiceCoordination {
       };
     }
     throw new ContractError("registry-locked");
+  }
+  localAccess(): { endpoint: string; epoch: string; capability: string } {
+    return this.localAccessAt(this.store.root);
+  }
+  /** Authoritative control target for a canonical project root, using the exact
+   * same namespace/lock/registry invariants whether or not its directory exists. */
+  targetForRoot(root: string): {
+    localAccess(): { endpoint: string; epoch: string; capability: string };
+    inspect(): CoordinationStatus;
+    registryLockDiagnostic(): RegistryLockDiagnostic | undefined;
+  } {
+    return {
+      localAccess: () => this.localAccessAt(root),
+      inspect: () => this.inspectAt(root),
+      registryLockDiagnostic: () => this.registryLockDiagnostic(),
+    };
   }
   /** Internal release adapter. Never called by status/restart/recovery. */
   release(lease: OwnerLease): void {
@@ -833,7 +974,7 @@ export class ServiceCoordination {
 
 /** Short backoff when a live Cadence process holds the millisecond-long shared
  * registry lock. Never breaks, expires or reclaims a live lock; dead, foreign
- * or unreadable locks fail immediately so recovery or doctor handles them. */
+ * or unreadable locks fail immediately so startup recovery handles them. */
 export async function waitForRegistry<T>(
   c: ServiceCoordination,
   action: () => T | Promise<T>,
@@ -890,7 +1031,7 @@ export class OwnerLease {
     if (
       this.released ||
       this.selected.value.pid !== process.pid ||
-      this.selected.value.host !== hostname()
+      !sameMachine(this.selected.value)
     )
       throw new ContractError("conflict");
     const c = this.coordination,

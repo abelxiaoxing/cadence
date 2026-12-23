@@ -87,10 +87,11 @@ cadence server restart     # after an upgrade or a .env / models.json change
 cadence server upgrade     # fetch, install, restart; rolls back if the new version fails
 cadence server stop
 cadence server uninstall   # before npm uninstall -g
-cadence doctor             # leftovers and recent recoveries; --fix for the rest
+cadence status --verbose   # readonly details and recent recoveries
 ```
 
-A crash or power loss needs no cleanup: the next start recovers and says what it did.
+After a crash or power loss, the next start recovers automatically.
+If Cadence needs your permission, it asks as part of the same operation.
 See [service management](docs/service-management.md) and [remote access](docs/remote-access.md).
 
 ## Development

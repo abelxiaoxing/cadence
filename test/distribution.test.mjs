@@ -358,7 +358,7 @@ describe("real lightweight package", () => {
     for (const packageRoot of [root, installed]) {
       const cli = path.join(packageRoot, "src/operator-cli.mjs");
       expect(
-        JSON.parse(run(process.execPath, [cli, "doctor", cwd], { env })),
+        JSON.parse(run(process.execPath, [cli, "status", cwd], { env })),
       ).toMatchObject({
         ok: true,
         taskCount: 0,
@@ -393,7 +393,7 @@ describe("real lightweight package", () => {
     writeFileSync(file, "{unknown secret=do-not-display");
     const result = spawnSync(
       process.execPath,
-      [path.join(installed, "src/operator-cli.mjs"), "doctor", cwd],
+      [path.join(installed, "src/operator-cli.mjs"), "status", cwd],
       { encoding: "utf8", timeout: 10000 },
     );
     expect(result.status).toBe(1);
@@ -402,7 +402,7 @@ describe("real lightweight package", () => {
     expect(JSON.parse(result.stderr)).toEqual({
       ok: false,
       error: "operator-refused",
-      usage: "node <cadence>/src/operator-cli.mjs doctor|runs [workspace]",
+      usage: "node <cadence>/src/operator-cli.mjs status|runs [workspace]",
     });
     expect(result.stderr).not.toContain("do-not-display");
     expect(readFileSync(file, "utf8")).toBe("{unknown secret=do-not-display");
@@ -566,7 +566,7 @@ it("existing check configuration is decoded by the extracted readonly operator w
   const result = JSON.parse(
     run(
       process.execPath,
-      [path.join(installed, "src/operator-cli.mjs"), "doctor", cwd],
+      [path.join(installed, "src/operator-cli.mjs"), "status", cwd],
       {
         env: {
           ...process.env,

@@ -13,7 +13,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { hash } from "../src/service/private-files.ts";
 import { RecoveryLog } from "../src/service/recovery-log.ts";
 import { RepositoryCoordination } from "../src/service/repository-coordination.ts";
-import { healProjectAt } from "../src/service/self-heal.ts";
+import {
+  grantFromBlocked,
+  grantMap,
+  healProjectAt,
+  inspectProjectAt,
+} from "../src/service/self-heal.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 
 const state = vi.hoisted(() => ({ live: false }));
@@ -70,9 +75,7 @@ async function fixture() {
 }
 it("a proven dead epoch releases only coordination, retains workspaces and records recovery without replay", async () => {
   const f = await fixture();
-  expect((await healProjectAt(f.c, f.root, { inspect: true })).status).toBe(
-    "reclaimable",
-  );
+  expect((await inspectProjectAt(f.c, f.root)).status).toBe("reclaimable");
   expect(existsSync(f.lock)).toBe(true);
   const result = await healProjectAt(f.c, f.root);
   expect(result.status).toBe("healed");
@@ -95,12 +98,20 @@ it("a live holder is not reclaimed, even when its shared resource is damaged", a
 it("an unidentifiable shared holder needs explicit takeover; its damaged bytes are archived, not deleted", async () => {
   const f = await fixture();
   writeFileSync(f.lock, "{half-written-resource");
-  expect(await healProjectAt(f.c, f.root)).toMatchObject({
+  const observed = await inspectProjectAt(f.c, f.root);
+  expect(observed).toMatchObject({
+    kind: "inspect",
     status: "blocked",
     reason: "holder-unknown",
   });
   expect(readFileSync(f.lock, "utf8")).toBe("{half-written-resource");
-  const result = await healProjectAt(f.c, f.root, { takeOver: true });
+  if (observed.status !== "blocked") throw new Error("expected blocked");
+  const grant = grantFromBlocked(observed.primary);
+  if (!grant) throw new Error("expected grant");
+  const result = await healProjectAt(f.c, f.root, {
+    grants: grantMap([grant]),
+    expectedSnapshotDigest: observed.snapshotDigest,
+  });
   expect(result.status).toBe("healed");
   expect(existsSync(f.lock)).toBe(false);
   if (result.status !== "healed" || !result.event.archive)
@@ -140,7 +151,7 @@ it("an epoch label cannot reclaim a shared record whose actual holder disagrees 
   writeFileSync(f.lock, bytes);
   expect(await healProjectAt(f.c, f.root)).toMatchObject({
     status: "blocked",
-    reason: "holder-unknown",
+    reason: "state-conflict",
   });
   expect(readFileSync(f.lock, "utf8")).toBe(bytes);
   expect(readFileSync(join(f.workspace, "partial"), "utf8")).toBe(
