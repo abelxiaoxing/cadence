@@ -10,11 +10,14 @@ import {
   type ReleaseEntry,
   type ServiceEntry,
 } from "../../../src/service/contracts/gateway.ts";
-import { parseWireJson } from "../../../src/service-contract.ts";
+import { LIMITS, parseWireJson } from "../../../src/service-contract.ts";
 import { boundedText } from "../../../src/service-http-client.ts";
 
-export async function readJson(response: Response): Promise<unknown> {
-  return parseWireJson(await boundedText(response, 1024 * 1024), 1024 * 1024);
+export async function readJson(
+  response: Response,
+  limit = LIMITS.controlBytes,
+): Promise<unknown> {
+  return parseWireJson(await boundedText(response, limit), limit);
 }
 /** The public error code of a refusal; anything else is unavailable. */
 export function errorCode(value: unknown): string {

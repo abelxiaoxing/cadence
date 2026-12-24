@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { FiSliders } from "react-icons/fi";
 import type { ModelSelector } from "../../../../src/service/contracts/domain.ts";
 import {
   modelLabel,
@@ -11,9 +12,19 @@ import {
 import type { WorkflowRun } from "../../../../src/service/contracts/workflow.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import { nearestSelectableThinkingLevel } from "../../../../src/service-contract.ts";
-import { useWorkbench } from "../../client/use-workbench";
 import { describeError, useT } from "../../i18n/locale";
-import { LEVEL_LABELS } from "../actions/model-picker-helpers";
+import type { ModelCandidate } from "../../types";
+import {
+  LEVEL_LABELS,
+  scoreModelSearch,
+} from "../actions/model-picker-helpers";
+import { ModelSettingsDialog, WORKFLOW_ROLE_META } from "./ModelSettingsDialog";
+
+const RUN_ROLES: readonly WorkflowRole[] = [
+  "planning",
+  "implementation",
+  "research",
+];
 
 export function RoleSummary({
   roles,
@@ -25,19 +36,22 @@ export function RoleSummary({
   inherited: string;
 }) {
   const { t, tx } = useT();
+  const visible = archived
+    ? recordedRoles.filter(
+        (role) => RUN_ROLES.some((active) => role === active) || roles?.[role],
+      )
+    : RUN_ROLES;
   return (
     <dl className="role-summary">
-      {(archived
-        ? recordedRoles.filter(
-            (role) =>
-              workflowRoles.some((active) => role === active) || roles?.[role],
-          )
-        : workflowRoles
-      ).map((role) => {
+      {visible.map((role) => {
         const binding = roles?.[role];
         return (
           <div key={role} data-role-binding={binding ? "custom" : "inherited"}>
-            <dt>{tx(role)}</dt>
+            <dt>
+              {role in WORKFLOW_ROLE_META
+                ? t(WORKFLOW_ROLE_META[role as WorkflowRole].title)
+                : tx(role)}
+            </dt>
             <dd>
               {binding
                 ? binding.selected
@@ -64,27 +78,67 @@ export function RoleEditor({
   refresh,
   canChange,
   viewer,
+  onOpenSettings,
 }: {
-  client: ServiceClient;
+  client?: ServiceClient;
   run?: WorkflowRun;
   refresh?(): void;
   canChange?(run: WorkflowRun): boolean;
   viewer?: import("./chat/types").ViewerTicket;
+  onOpenSettings?(): void;
 }) {
   const [open, setOpen] = useState(false);
   const { t } = useT();
+  if (!run) {
+    if (onOpenSettings) {
+      return (
+        <button
+          type="button"
+          className="more-menu-action"
+          onClick={(event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            onOpenSettings();
+          }}
+        >
+          <FiSliders aria-hidden="true" />
+          <span className="more-menu-text">
+            <span>{t("Model & role settings")}</span>
+            <small>{t("Assign models to workflow roles and favorites")}</small>
+          </span>
+        </button>
+      );
+    }
+    return (
+      <>
+        <button
+          type="button"
+          className="more-menu-action"
+          onClick={() => setOpen(true)}
+        >
+          <FiSliders aria-hidden="true" />
+          <span className="more-menu-text">
+            <span>{t("Model & role settings")}</span>
+            <small>{t("Assign models to workflow roles and favorites")}</small>
+          </span>
+        </button>
+        {open && client && (
+          <ModelSettingsDialog
+            client={client}
+            onClose={() => setOpen(false)}
+            onSettingsChanged={refresh}
+          />
+        )}
+      </>
+    );
+  }
   return (
     <details
       className="workflow-role-editor"
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
-      <summary>
-        {run
-          ? t("Change a role model for this run")
-          : t("Workflow role defaults")}
-      </summary>
-      {open && (
-        <EditorForm
+      <summary>{t("Change a role model for this run")}</summary>
+      {open && client && (
+        <RunRoleForm
           client={client}
           run={run}
           canChange={canChange}
@@ -95,7 +149,8 @@ export function RoleEditor({
     </details>
   );
 }
-function EditorForm({
+
+function RunRoleForm({
   client,
   run,
   refresh,
@@ -103,22 +158,16 @@ function EditorForm({
   viewer,
 }: {
   client: ServiceClient;
-  run?: WorkflowRun;
+  run: WorkflowRun;
   refresh?(): void;
   canChange?(run: WorkflowRun): boolean;
   viewer?: import("./chat/types").ViewerTicket;
 }) {
-  const { t, tx } = useT();
+  const { t } = useT();
   const [role, setRole] = useState<WorkflowRole>("implementation");
-  const settings = useWorkbench(
-    client,
-    run ? null : { kind: "workflow-role-settings" },
-    run ? 0 : 3000,
-  );
-  const values =
-    settings.value?.kind === "workflow-role-settings" ? settings.value : null;
   const [catalog, setCatalog] = useState<{
     epoch: string;
+    entries: ModelCandidate[];
     choices: ModelSelector[];
   } | null>(null);
   const [error, setError] = useState("");
@@ -134,47 +183,49 @@ function EditorForm({
         setError(reply.error.code);
         return;
       }
+      const entries = reply.value.entries.filter(
+        (e) => e.api && e.eligibility === "candidate",
+      );
       setCatalog({
         epoch: reply.value.version.epoch,
-        choices: reply.value.entries.flatMap(
-          ({ api, provider, model, eligibility, thinking }) =>
-            api && eligibility === "candidate"
-              ? thinking
-                  .filter((x) => x.selectable)
-                  .map((x) => ({
-                    provider,
-                    model,
-                    api,
-                    thinking: x.level,
-                  }))
-              : [],
+        entries,
+        choices: entries.flatMap(({ api, provider, model, thinking }) =>
+          api
+            ? thinking
+                .filter((x) => x.selectable)
+                .map((x) => ({
+                  provider,
+                  model,
+                  api,
+                  thinking: x.level,
+                }))
+            : [],
         ),
       });
     });
     return () => abort.abort();
   }, [client]);
-  const epoch = run?.epoch ?? values?.epoch;
+  const epoch = run.epoch;
   const choice = catalog?.choices.find((m) => JSON.stringify(m) === selected);
   const valid =
     !!catalog &&
     epoch === catalog.epoch &&
-    (selected === "inherit" || !!choice) &&
-    (run || (values && !settings.error && !settings.loading));
-  const inherited = run?.execution?.model
+    (selected === "inherit" || !!choice);
+  const inherited = run.execution?.model
     ? t("Conversation model: {model}", {
         model: modelLabel(run.execution.model),
       })
     : t("Use the conversation model");
   const target = choice ? modelLabel(choice) : inherited;
-  const previous = run?.roleModels?.[role];
-  const revision = run?.modelChanges?.length ?? 0;
+  const previous = run.roleModels?.[role];
+  const revision = run.modelChanges?.length ?? 0;
   const change = JSON.stringify([
-    run?.id,
+    run.id,
     epoch,
     role,
     revision,
     previous,
-    run?.execution?.model,
+    run.execution?.model,
     selected,
   ]);
   const identity = useMemo(
@@ -197,10 +248,9 @@ function EditorForm({
     if (!valid || !epoch || busy || lock.current || latest.current !== identity)
       return;
     if (
-      run &&
-      (confirmed.current !== identity ||
-        (canChange && !canChange(run)) ||
-        (viewer && (!viewer.current() || !viewer.attached(run.epoch))))
+      confirmed.current !== identity ||
+      (canChange && !canChange(run)) ||
+      (viewer && (!viewer.current() || !viewer.attached(run.epoch)))
     )
       return;
     lock.current = true;
@@ -209,31 +259,19 @@ function EditorForm({
     setBusy(true);
     setError("");
     try {
-      const common = {
+      const reply = await client.workbenchCommand({
         commandId: crypto.randomUUID(),
         epoch,
         role,
         choice: choice ?? null,
-      };
-      const reply = await client.workbenchCommand(
-        run
-          ? {
-              ...common,
-              kind: "workflow-role-change",
-              confirmed: true,
-              runId: run.id,
-              revision,
-            }
-          : {
-              ...common,
-              kind: "workflow-role-save",
-              expected: values?.roles[role] ?? null,
-            },
-      );
+        kind: "workflow-role-change",
+        confirmed: true,
+        runId: run.id,
+        revision,
+      });
       if (reply.kind === "error") setError(reply.error.code);
       setSelected("");
-      if (run) refresh?.();
-      else settings.refresh();
+      refresh?.();
     } finally {
       lock.current = false;
       setBusy(false);
@@ -244,6 +282,7 @@ function EditorForm({
       string,
       {
         key: string;
+        entry: ModelCandidate;
         provider: string;
         model: string;
         api: ModelSelector["api"];
@@ -254,29 +293,39 @@ function EditorForm({
       string,
       {
         key: string;
+        entry: ModelCandidate;
         provider: string;
         model: string;
         api: ModelSelector["api"];
         levels: ModelSelector[];
       }
     >();
-    for (const entry of catalog?.choices ?? []) {
-      const key = `${entry.provider}\0${entry.model}\0${entry.api}`;
+    const entryByKey = new Map(
+      (catalog?.entries ?? []).map((e) => [
+        `${e.provider}\0${e.model}\0${e.api ?? ""}`,
+        e,
+      ]),
+    );
+    for (const c of catalog?.choices ?? []) {
+      const key = `${c.provider}\0${c.model}\0${c.api}`;
       let modelItem = modelMap.get(key);
       if (!modelItem) {
+        const entry = entryByKey.get(key);
+        if (!entry) continue;
         modelItem = {
           key,
-          provider: entry.provider,
-          model: entry.model,
-          api: entry.api,
+          entry,
+          provider: c.provider,
+          model: c.model,
+          api: c.api,
           levels: [],
         };
         modelMap.set(key, modelItem);
-        const list = byProvider.get(entry.provider) ?? [];
+        const list = byProvider.get(c.provider) ?? [];
         list.push(modelItem);
-        byProvider.set(entry.provider, list);
+        byProvider.set(c.provider, list);
       }
-      modelItem.levels.push(entry);
+      modelItem.levels.push(c);
     }
     return { groups: [...byProvider.entries()], byKey: modelMap };
   }, [catalog]);
@@ -296,9 +345,7 @@ function EditorForm({
     let matched = false;
     for (const [provider, models] of choiceGroups.groups) {
       const kept = models.filter((item) => {
-        const hit = `${item.provider}/${item.model}`
-          .toLowerCase()
-          .includes(trimmedModelFilter);
+        const hit = scoreModelSearch(item.entry, trimmedModelFilter) !== null;
         if (hit) matched = true;
         return hit || item.key === selectedModelKey;
       });
@@ -309,25 +356,10 @@ function EditorForm({
   const preferredThinking =
     choice?.thinking ??
     previous?.selected?.thinking ??
-    values?.roles[role]?.thinking ??
-    run?.execution?.model?.thinking ??
+    run.execution?.model?.thinking ??
     "medium";
   return (
     <section>
-      {values && (
-        <dl>
-          {workflowRoles.map((r) => (
-            <div key={r}>
-              <dt>{tx(r)}</dt>
-              <dd>
-                {values.roles[r]
-                  ? modelLabel(values.roles[r])
-                  : t("Use the conversation model")}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
       <label>
         {t("Workflow role")}{" "}
         <select
@@ -337,14 +369,14 @@ function EditorForm({
             setSelected("");
           }}
         >
-          {workflowRoles.map((r) => (
+          {RUN_ROLES.map((r) => (
             <option key={r} value={r}>
-              {tx(r)}
+              {t(WORKFLOW_ROLE_META[r].title)}
             </option>
           ))}
         </select>
       </label>
-      {choiceGroups.byKey.size > 12 && (
+      {choiceGroups.byKey.size > 4 && (
         <label>
           {t("Filter models…")}{" "}
           <input
@@ -367,27 +399,25 @@ function EditorForm({
               return;
             }
             const group = choiceGroups.byKey.get(next);
-            const wanted =
-              group &&
-              nearestSelectableThinkingLevel(
-                group.levels.map((item) => ({
-                  level: item.thinking,
-                  selectable: true,
-                })),
-                preferredThinking,
-              );
+            if (!group) return;
+            const nearest = nearestSelectableThinkingLevel(
+              group.levels.map((level) => ({
+                level: level.thinking,
+                selectable: true,
+              })),
+              preferredThinking,
+            );
             const picked =
-              group?.levels.find((item) => item.thinking === wanted) ??
-              group?.levels[0];
-            setSelected(picked ? JSON.stringify(picked) : "");
+              group.levels.find((level) => level.thinking === nearest) ??
+              group.levels[0];
+            if (picked) setSelected(JSON.stringify(picked));
           }}
+          disabled={!catalog || busy}
         >
-          <option disabled value="">
-            {t("Choose a model")}
-          </option>
-          <option value="inherit">{t("Use the conversation model")}</option>
+          <option value="">{t("Choose a model")}</option>
+          <option value="inherit">{inherited}</option>
           {trimmedModelFilter && !hasFilterMatches && (
-            <option disabled value="__empty__">
+            <option value="" disabled>
               {t("No matching models")}
             </option>
           )}
@@ -395,56 +425,52 @@ function EditorForm({
             <optgroup key={provider} label={provider}>
               {models.map((item) => (
                 <option key={item.key} value={item.key}>
-                  {item.model}
+                  {item.entry.name && item.entry.name !== item.model
+                    ? `${item.model} (${item.entry.name})`
+                    : item.model}
                 </option>
               ))}
             </optgroup>
           ))}
         </select>
       </label>
-      {selectedModelGroup && selectedModelGroup.levels.length > 0 && (
+      {selectedModelGroup && selectedModelGroup.levels.length > 1 && (
         <label>
           {t("Thinking")}{" "}
           <select
             value={selected}
             onChange={(e) => setSelected(e.target.value)}
+            disabled={busy}
           >
             {selectedModelGroup.levels.map((level) => (
-              <option key={JSON.stringify(level)} value={JSON.stringify(level)}>
+              <option key={level.thinking} value={JSON.stringify(level)}>
                 {t(LEVEL_LABELS[level.thinking])}
               </option>
             ))}
           </select>
         </label>
       )}
-      {run && confirmation === identity ? (
-        <fieldset className="model-confirm" aria-label={t("Review change")}>
+      {error && <p role="alert">{describeError(t, error)}</p>}
+      <p>
+        {t(
+          "Applies only to future workers of this role in this run; already running workers continue unchanged.",
+        )}
+      </p>
+      {confirmation === identity ? (
+        <fieldset aria-label={t("Confirm change")}>
           <p>
             {t(
               "Change {role} in run {id} from {previous} to {model}? Only new agents in this run will change. Workers already preparing or running keep their model.",
               {
+                role: t(WORKFLOW_ROLE_META[role].title),
+                id: run.id,
                 previous: previous
-                  ? previous.selected
-                    ? modelLabel(previous.selected)
-                    : t("Unavailable: {model}", {
-                        model: modelLabel(previous.requested),
-                      })
+                  ? modelLabel(previous.selected ?? previous.requested)
                   : inherited,
                 model: target,
-                role: tx(role),
-                id: run.id,
               },
             )}
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              confirmed.current = null;
-              review(null);
-            }}
-          >
-            {t("Cancel")}
-          </button>
           <button
             type="button"
             disabled={busy || !valid}
@@ -452,19 +478,31 @@ function EditorForm({
           >
             {t("Confirm change")}
           </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              confirmed.current = null;
+              review(null);
+            }}
+          >
+            {t("Cancel")}
+          </button>
         </fieldset>
       ) : (
         <button
           type="button"
           disabled={busy || !valid}
-          onClick={() => (run ? review(identity) : void save())}
+          onClick={() => {
+            confirmed.current = identity;
+            review(identity);
+          }}
         >
-          {run ? t("Review change") : t("Save workflow default")}
+          {t("Review change")}
         </button>
-      )}
-      {(error || settings.error) && (
-        <p role="alert">{describeError(t, error || settings.error || "")}</p>
       )}
     </section>
   );
 }
+
+export { ModelSettingsDialog, workflowRoles };

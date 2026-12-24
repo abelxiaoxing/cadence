@@ -4,8 +4,14 @@
 import type { RefObject } from "react";
 import { FiCheck, FiChevronDown } from "react-icons/fi";
 import type { Translator } from "../../i18n/locale";
-import type { ModelCandidate, ModelSelector } from "../../types";
+import type {
+  ModelAuthSource,
+  ModelCandidate,
+  ModelSelector,
+} from "../../types";
 import {
+  AUTH_SOURCE_LABELS,
+  distinctModelName,
   entryKey,
   hasThinkingChoices,
   LEVEL_LABELS,
@@ -14,6 +20,18 @@ import {
   type ModelCatalogView,
   sameModel,
 } from "./model-picker-helpers";
+
+/** Show a subtle provider-level tag only for non-default auth mechanisms
+ * (OAuth / Environment), keeping standard API-key/custom providers clean. */
+function providerGroupTag(
+  entries: readonly ModelCandidate[],
+): ModelAuthSource | null {
+  const source = entries.find(
+    (entry) => entry.eligibility === "candidate" && entry.authSource,
+  )?.authSource;
+  if (source === "oauth" || source === "environment") return source;
+  return null;
+}
 
 export function renderModelPickerList({
   t,
@@ -30,6 +48,8 @@ export function renderModelPickerList({
   pending,
   locked,
   switchingChoice,
+  inScopedView,
+  onShowAll,
   onChoose,
   onOptionClick,
 }: {
@@ -47,6 +67,8 @@ export function renderModelPickerList({
   pending: boolean;
   locked: boolean;
   switchingChoice: string | null;
+  inScopedView?: boolean;
+  onShowAll?(): void;
   onChoose(entry: ModelCandidate, level: Level): void;
   onOptionClick(
     entry: ModelCandidate,
@@ -63,6 +85,7 @@ export function renderModelPickerList({
     const isExpanded = canThink && activeExpandedKey === expandKey;
     const isFirstMatch =
       !isRecent && !!firstFilteredKey && firstFilteredKey === key;
+    const distinctName = distinctModelName(entry);
     return (
       <div
         key={expandKey}
@@ -75,10 +98,18 @@ export function renderModelPickerList({
           aria-busy={switchingChoice?.startsWith(`${key}:`) || undefined}
           className="model-option"
           disabled={!selectionEnabled || !usable || pending || locked}
-          title={`${entry.provider}/${entry.model}${entry.api ? ` · ${entry.api}` : ""}`}
+          title={`${entry.provider}/${entry.model}${distinctName ? ` (${distinctName})` : ""}${entry.api ? ` · ${entry.api}` : ""}`}
           onClick={() => onOptionClick(entry, isExpanded, expandKey)}
         >
-          <span className="model-option-name">{entry.model}</span>
+          <span className="model-option-name">
+            {entry.model}
+            {distinctName && (
+              <span className="model-option-sub"> · {distinctName}</span>
+            )}
+            {entry.label && (
+              <span className="model-option-sub"> · {entry.label}</span>
+            )}
+          </span>
           {isRecent ? (
             <span className="model-option-note">{entry.provider}</span>
           ) : (
@@ -155,21 +186,41 @@ export function renderModelPickerList({
           {recentEntries.map((entry) => renderItem(entry, true))}
         </fieldset>
       )}
-      {groups.map(([provider, entries]) => (
-        <fieldset key={provider} className="model-group">
-          <legend className="model-group-label">{provider}</legend>
-          {entries.map((entry) => renderItem(entry, false))}
-        </fieldset>
-      ))}
+      {groups.map(([provider, entries]) => {
+        const tag = providerGroupTag(entries);
+        return (
+          <fieldset key={provider} className="model-group">
+            <legend className="model-group-label">
+              <span>{provider}</span>
+              {tag && (
+                <span className="model-group-auth">
+                  {t(AUTH_SOURCE_LABELS[tag])}
+                </span>
+              )}
+            </legend>
+            {entries.map((entry) => renderItem(entry, false))}
+          </fieldset>
+        );
+      })}
       {trimmedFilter && groups.length === 0 && (
-        <p className="model-empty">{t("No matching models")}</p>
+        <p className="model-empty">
+          {t("No matching models")}
+          {inScopedView && onShowAll && (
+            <>
+              {" "}
+              <button type="button" className="link" onClick={onShowAll}>
+                {t("Search all models")}
+              </button>
+            </>
+          )}
+        </p>
       )}
       {!trimmedFilter &&
         catalog?.status === "complete" &&
         groups.length === 0 && (
           <p className="model-empty">
             {t(
-              "No models are configured; add a provider to Pi's models.json or auth.json, then reopen the picker.",
+              "No models are configured; sign in with Pi (/login) or add a provider in models.json, then reopen the picker.",
             )}
           </p>
         )}
@@ -194,7 +245,10 @@ export function renderModelPickerNotes({
   catalog?: ModelCatalogView;
   hasReadError: boolean;
   catalogError?: string;
-  reread(force?: boolean): void;
+  reread(
+    force?: boolean,
+    options?: { background?: boolean; refreshNetwork?: boolean },
+  ): void;
   error: string;
   pending: boolean;
 }) {

@@ -11,7 +11,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { FiChevronDown, FiCpu, FiSearch } from "react-icons/fi";
+import {
+  FiChevronDown,
+  FiCpu,
+  FiRefreshCw,
+  FiSearch,
+  FiSliders,
+} from "react-icons/fi";
 import { decodeModelSelector } from "../../../../src/service-contract.ts";
 import { isComposingEvent } from "../../app/use-app-shortcuts";
 import type {
@@ -31,6 +37,7 @@ import {
 } from "./ModelPickerList";
 import {
   entryKey,
+  favoriteKey,
   groupCatalogModels,
   hasThinkingChoices,
   LEVEL_LABELS,
@@ -72,6 +79,8 @@ export function ModelPicker({
   onChanged,
   onChosen,
   awaitingSend = false,
+  favoriteModels,
+  onOpenSettings,
 }: {
   client?: Pick<ServiceClient, "chooseModel">;
   availability: ModelAvailability;
@@ -99,6 +108,10 @@ export function ModelPicker({
   onChosen?(choice: ModelSelector): void;
   /** A Send is waiting for this choice and continues after it. */
   awaitingSend?: boolean;
+  /** Optional fallback favorite keys when Pi has no `enabledModels` scope. */
+  favoriteModels?: readonly string[];
+  /** Open Cadence's dedicated model & role settings dialog. */
+  onOpenSettings?(): void;
 }) {
   const { t } = useT();
   const label = useModelLabel();
@@ -108,7 +121,7 @@ export function ModelPicker({
     ready || !!preview || (read.loading && availability.status !== "preparing");
   const epoch = ready ? availability.epoch : null;
   const attachment = ready ? availability.attachmentVersion : null;
-  const { error: catalogError, loading, reread } = read;
+  const { error: catalogError, loading, refreshing = false, reread } = read;
   const liveCatalog = ready ? read.catalog : undefined;
   const catalog = liveCatalog ?? preview;
   const [internalOpen, setInternalOpen] = useState(false);
@@ -121,7 +134,11 @@ export function ModelPicker({
   const [switchingChoice, setSwitchingChoice] = useState<string | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [scopeOverride, setScopeOverride] = useState<"all" | "scoped" | null>(
+    null,
+  );
   const [recentKeys, setRecentKeys] = useState<string[]>(readRecentModelKeys);
+  const wasOpen = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const thinkingTrigger = useRef<HTMLButtonElement>(null);
@@ -201,30 +218,50 @@ export function ModelPicker({
     },
     [open, thinkingOpen, setOpen],
   );
+  const openMeta = useRef({
+    ready,
+    loading,
+    catalogError,
+    reread,
+    close,
+  });
+  openMeta.current = { ready, loading, catalogError, reread, close };
   useEffect(() => {
     if (!open) {
+      wasOpen.current = false;
       setExpandedKey(null);
       setFilter("");
+      setScopeOverride(null);
       return;
     }
-    const mobileSheet =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia(
-        "(max-width: 900px), ((pointer: coarse) and (hover: none))",
-      ).matches;
-    if (!mobileSheet) {
-      (filterInput.current ?? popover.current)?.focus({ preventScroll: true });
+    if (!wasOpen.current) {
+      wasOpen.current = true;
+      const meta = openMeta.current;
+      if (meta.ready && !meta.loading && !meta.catalogError) {
+        meta.reread(true, { background: true });
+      }
+      const mobileSheet =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia(
+          "(max-width: 900px), ((pointer: coarse) and (hover: none))",
+        ).matches;
+      if (!mobileSheet) {
+        (filterInput.current ?? popover.current)?.focus({
+          preventScroll: true,
+        });
+      }
+      list.current
+        ?.querySelector<HTMLElement>(".model-item.current")
+        ?.scrollIntoView?.({ block: "nearest" });
     }
-    list.current
-      ?.querySelector<HTMLElement>(".model-item.current")
-      ?.scrollIntoView?.({ block: "nearest" });
     const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) close(false);
+      if (!root.current?.contains(event.target as Node))
+        openMeta.current.close(false);
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [open, close]);
+  }, [open]);
   useEffect(() => {
     if (!thinkingOpen) return;
     const panel = thinkingPopover.current;
@@ -247,9 +284,41 @@ export function ModelPicker({
     catalog?.remembered ??
     null;
   const trimmedFilter = filter.trim().toLowerCase();
+  const favoriteSet = useMemo(
+    () => new Set(favoriteModels ?? []),
+    [favoriteModels],
+  );
+  const hasPiScoped = useMemo(
+    () =>
+      catalog?.entries.some(
+        (entry) => entry.eligibility === "candidate" && entry.scoped,
+      ) ?? false,
+    [catalog],
+  );
+  const hasScopedFavorites = useMemo(
+    () =>
+      !hasPiScoped &&
+      favoriteSet.size > 0 &&
+      (catalog?.entries.some(
+        (entry) =>
+          entry.eligibility === "candidate" &&
+          favoriteSet.has(favoriteKey(entry)),
+      ) ??
+        false),
+    [catalog, favoriteSet, hasPiScoped],
+  );
+  const hasScope = hasPiScoped || hasScopedFavorites;
+  const activeScope: "all" | "scoped" = hasScope
+    ? (scopeOverride ?? "scoped")
+    : "all";
   const { recentEntries, groups } = useMemo(
-    () => groupCatalogModels(catalog, trimmedFilter, recentKeys),
-    [catalog, trimmedFilter, recentKeys],
+    () =>
+      groupCatalogModels(catalog, trimmedFilter, recentKeys, {
+        scope: activeScope,
+        favorites: favoriteModels,
+        current,
+      }),
+    [catalog, trimmedFilter, recentKeys, activeScope, favoriteModels, current],
   );
   const currentEntry = catalog?.entries.find((entry) =>
     sameModel(entry, current),
@@ -386,6 +455,16 @@ export function ModelPicker({
     }
     if (!browsable) return;
     const active = document.activeElement as HTMLElement | null;
+    if (
+      event.key === "Tab" &&
+      !event.shiftKey &&
+      hasScope &&
+      active === filterInput.current
+    ) {
+      event.preventDefault();
+      setScopeOverride(activeScope === "scoped" ? "all" : "scoped");
+      return;
+    }
     if (
       event.key === "Enter" &&
       trimmedFilter &&
@@ -721,18 +800,67 @@ export function ModelPicker({
             )}
             {browsable && (
               <>
-                {(catalog?.entries.length ?? 0) > 4 && (
-                  <label className="model-filter">
-                    <FiSearch aria-hidden="true" />
-                    <input
-                      ref={filterInput}
-                      type="search"
-                      value={filter}
-                      placeholder={t("Filter models…")}
-                      aria-label={t("Filter models…")}
-                      onChange={(event) => setFilter(event.target.value)}
-                    />
-                  </label>
+                {((catalog?.entries.length ?? 0) > 0 || !!trimmedFilter) && (
+                  <div className="model-filter-bar">
+                    <label className="model-filter">
+                      <FiSearch aria-hidden="true" />
+                      <input
+                        ref={filterInput}
+                        type="search"
+                        value={filter}
+                        placeholder={t("Filter models…")}
+                        aria-label={t("Filter models…")}
+                        onChange={(event) => setFilter(event.target.value)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="model-refresh-btn"
+                      disabled={loading || refreshing}
+                      title={t("Refresh model catalog")}
+                      aria-label={t("Refresh model catalog")}
+                      onClick={() =>
+                        reread(true, {
+                          background: true,
+                          refreshNetwork: true,
+                        })
+                      }
+                    >
+                      <FiRefreshCw
+                        className={refreshing ? "spin-icon" : undefined}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                )}
+                {hasScope && (
+                  <div
+                    className="model-scope-bar"
+                    role="tablist"
+                    aria-label={t("Model scope")}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeScope === "scoped"}
+                      className={activeScope === "scoped" ? "active" : ""}
+                      onClick={() => setScopeOverride("scoped")}
+                    >
+                      {t("Scoped")}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeScope === "all"}
+                      className={activeScope === "all" ? "active" : ""}
+                      onClick={() => setScopeOverride("all")}
+                    >
+                      {t("All models")}
+                    </button>
+                    <span className="model-scope-hint" aria-hidden="true">
+                      Tab
+                    </span>
+                  </div>
                 )}
                 {renderModelPickerList({
                   t,
@@ -749,9 +877,29 @@ export function ModelPicker({
                   pending,
                   locked,
                   switchingChoice,
+                  inScopedView: activeScope === "scoped",
+                  onShowAll:
+                    activeScope === "scoped"
+                      ? () => setScopeOverride("all")
+                      : undefined,
                   onChoose: (entry, level) => void choose(entry, level),
                   onOptionClick,
                 })}
+                {onOpenSettings && (
+                  <div className="model-popover-footer">
+                    <button
+                      type="button"
+                      className="model-settings-link"
+                      onClick={() => {
+                        close(false);
+                        onOpenSettings();
+                      }}
+                    >
+                      <FiSliders aria-hidden="true" />
+                      <span>{t("Model & role settings…")}</span>
+                    </button>
+                  </div>
+                )}
               </>
             )}
             {renderModelPickerNotes({

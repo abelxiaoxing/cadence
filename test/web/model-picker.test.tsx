@@ -17,6 +17,10 @@ import {
   nearestLevel,
 } from "../../web/src/components/actions/ModelPicker";
 import {
+  distinctModelName,
+  groupCatalogModels,
+} from "../../web/src/components/actions/model-picker-helpers";
+import {
   describeError,
   LocaleProvider,
   translate,
@@ -803,4 +807,69 @@ it("keeps the quick-thinking trigger focusable during chooseModel and restores f
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("matches Pi CLI fuzzy search by distinct display name, renders auth source badges, and supports Favorites scope", () => {
+  const ultra: ModelCandidate = {
+    provider: "google-ai-ultra",
+    model: "gemini-4-neon",
+    name: "Gemini Neon",
+    api: "google-interactions",
+    authSource: "oauth",
+    scoped: true,
+    thinking: [
+      { level: "low", selectable: true },
+      { level: "high", selectable: true },
+    ],
+    eligibility: "candidate",
+  };
+  const kimi: ModelCandidate = {
+    provider: "abelworkflow",
+    model: "k3.2-flash",
+    name: "Kimi K3.2 Flash",
+    api: "openai-completions",
+    authSource: "api_key",
+    thinking: [{ level: "off", selectable: true }],
+    eligibility: "candidate",
+  };
+  expect(distinctModelName(kimi)).toBe("Kimi K3.2 Flash");
+  expect(distinctModelName(ultra)).toBeUndefined();
+  const cat: ModelCatalog = {
+    ...catalog(),
+    entries: [ultra, kimi],
+    remembered: null,
+  };
+  // Fuzzy search hits by display name ("gemini neon") even when distinctModelName omits repetition.
+  const byName = groupCatalogModels(cat, "gemini neon", []);
+  expect(byName.groups.map(([p, ms]) => [p, ms.map((m) => m.model)])).toEqual([
+    ["google-ai-ultra", ["gemini-4-neon"]],
+  ]);
+  const byKimi = groupCatalogModels(cat, "kimi flash", []);
+  expect(byKimi.groups.map(([p, ms]) => [p, ms.map((m) => m.model)])).toEqual([
+    ["abelworkflow", ["k3.2-flash"]],
+  ]);
+  // Pi scoped-models defaults to only scoped entries cleanly.
+  const scopedOnly = groupCatalogModels(cat, "", [], { scope: "scoped" });
+  expect(scopedOnly.groups).toHaveLength(1);
+  expect(scopedOnly.groups[0][0]).toBe("google-ai-ultra");
+  expect(scopedOnly.groups[0][1].map((m) => m.model)).toEqual([
+    "gemini-4-neon",
+  ]);
+  // Picker defaults to Pi scoped models, shows unambiguous OAuth group tag (not "登录"),
+  // omits unscoped entries until switched to All, and keeps the settings link.
+  const html = picker(
+    ready,
+    read(cat),
+    {
+      onOpenSettings: () => {},
+    },
+    "zh",
+  );
+  expect(html).toContain("gemini-4-neon");
+  expect(html).not.toContain("k3.2-flash");
+  expect(html).toContain("OAuth");
+  expect(html).not.toContain("API Key");
+  expect(html).toContain("已启用");
+  expect(html).toContain("全部模型");
+  expect(html).toContain("模型与角色设置…");
 });

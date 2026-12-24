@@ -19,6 +19,7 @@ export interface CatalogClient {
   models(
     signal: AbortSignal,
     reload: boolean,
+    refreshNetwork?: boolean,
   ): ReturnType<ServiceClient["models"]>;
 }
 
@@ -27,9 +28,14 @@ export interface ModelCatalogRead {
   preview?: ModelPreview;
   error?: string;
   loading: boolean;
+  /** True while a stale-while-revalidate background refresh is in flight. */
+  refreshing?: boolean;
   /** A captured read/choice may only report back into this same lifetime. */
   isCurrent(): boolean;
-  reread(reload?: boolean, options?: { background?: boolean }): void;
+  reread(
+    reload?: boolean,
+    options?: { background?: boolean; refreshNetwork?: boolean },
+  ): void;
   /** Install only a confirmed choice in the still-current catalog lifetime. */
   accept(catalog: ModelCatalog): boolean;
 }
@@ -90,10 +96,12 @@ export function useModelCatalog(
   const stateRef = useRef(state);
   stateRef.current = state;
   const bgAbort = useRef<AbortController | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const acceptGeneration = useRef(0);
   useEffect(() => {
     bgAbort.current?.abort();
     bgAbort.current = null;
+    setRefreshing(false);
     if (scope.epoch === null && !scope.preview) return;
     const abort = new AbortController();
     const current = () => !abort.signal.aborted && isCurrent();
@@ -148,8 +156,12 @@ export function useModelCatalog(
     preview: value?.preview,
     error: value?.error,
     loading: (epoch !== null || !!preview) && !value,
+    refreshing,
     isCurrent,
-    reread(reload = false, options?: { background?: boolean }) {
+    reread(
+      reload = false,
+      options?: { background?: boolean; refreshNetwork?: boolean },
+    ) {
       if (!isCurrent()) return;
       const confirmed =
         stateRef.current?.scope === scope &&
@@ -162,6 +174,7 @@ export function useModelCatalog(
         bgAbort.current?.abort();
         const abort = new AbortController();
         bgAbort.current = abort;
+        setRefreshing(true);
         const capturedScope = scope;
         const token = acceptGeneration.current;
         const stillValid = () =>
@@ -171,11 +184,17 @@ export function useModelCatalog(
           nextRevision.current === capturedScope.revision &&
           acceptGeneration.current === token;
         const finish = () => {
-          if (bgAbort.current === abort) bgAbort.current = null;
+          if (bgAbort.current === abort) {
+            bgAbort.current = null;
+            if (alive.current) setRefreshing(false);
+          }
         };
         if (capturedScope.preview) {
           void capturedScope
-            .preview(abort.signal)
+            .preview(
+              abort.signal,
+              reload || options.refreshNetwork ? { refresh: true } : undefined,
+            )
             .then((nextPreview) => {
               finish();
               if (!stillValid()) return;
@@ -197,9 +216,15 @@ export function useModelCatalog(
             });
           return;
         }
-        if (!capturedScope.client) return;
-        void capturedScope.client
-          .models(abort.signal, reload)
+        if (!capturedScope.client) {
+          finish();
+          return;
+        }
+        void (
+          options.refreshNetwork
+            ? capturedScope.client.models(abort.signal, reload, true)
+            : capturedScope.client.models(abort.signal, reload)
+        )
           .then((reply) => {
             finish();
             if (!stillValid()) return;
@@ -226,6 +251,7 @@ export function useModelCatalog(
       }
       bgAbort.current?.abort();
       bgAbort.current = null;
+      setRefreshing(false);
       reloadFor.current = reload ? lifetime : null;
       // Invalidate synchronously, even before React renders the refresh.
       setRevision(++nextRevision.current);

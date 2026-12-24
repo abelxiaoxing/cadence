@@ -39,6 +39,7 @@ import { useAppPalette } from "./app/use-app-palette";
 import { useAppRosters } from "./app/use-app-rosters";
 import { useAppShortcuts } from "./app/use-app-shortcuts";
 import { useFilePreview } from "./app/use-file-preview";
+import { useModelSettings } from "./app/use-model-settings";
 import type { BrowserClient } from "./client/browser";
 import type {
   ConversationViewCache,
@@ -53,7 +54,10 @@ import { lastSegment } from "./client/user-files";
 import { ReceiptPanel } from "./components/actions/ReceiptPanel";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { ChatWorkspace } from "./components/workspace/ChatWorkspace";
-import { RoleEditor } from "./components/workspace/WorkflowRoleModels";
+import {
+  ModelSettingsDialog,
+  RoleEditor,
+} from "./components/workspace/WorkflowRoleModels";
 import { WorkingFolderButton } from "./components/workspace/WorkingFolderButton";
 import { historyUrl } from "./history/history-url";
 import { useT } from "./i18n/locale";
@@ -411,6 +415,18 @@ export function App({
     [rosters.historyRoster.chats],
   );
 
+  const canOpenModelSettings =
+    !conn.signInRequired &&
+    (conn.actionsReady || Boolean(entryCsrf && previewModels));
+  const modelSettings = useModelSettings({
+    client: conn.api.client,
+    actionsReady: conn.actionsReady,
+    canUseWorkbench:
+      !conn.signInRequired && Boolean(entryCsrf && previewModels),
+    epoch:
+      conn.workspace.workspace?.epoch ?? conn.execution.value?.epoch ?? null,
+  });
+
   const projectLabel = project ? lastSegment(project.cwd) : "";
   const attention = rosters.activity?.attention;
   useDocumentTitle({
@@ -451,9 +467,17 @@ export function App({
     <>
       <AppShell
         panels={nav.panels}
-        modalOpen={paletteState.palette.open && !conn.signInRequired}
+        modalOpen={
+          (paletteState.palette.open || modelSettings.open) &&
+          !conn.signInRequired
+        }
         roleSettings={
-          conn.actionsReady && <RoleEditor client={conn.api.client} />
+          canOpenModelSettings && (
+            <RoleEditor
+              client={conn.api.client}
+              onOpenSettings={modelSettings.openSettings}
+            />
+          )
         }
         moreActions={
           <AppNotificationAction
@@ -720,6 +744,14 @@ export function App({
                 onDraftApplied={onChatDraftApplied}
                 onModelChanged={onModelChanged}
                 onChanged={onChatChanged}
+                favoriteModels={
+                  canOpenModelSettings
+                    ? modelSettings.favoriteModels
+                    : undefined
+                }
+                onOpenModelSettings={
+                  canOpenModelSettings ? modelSettings.openSettings : undefined
+                }
                 reference={nav.reference}
                 onReferenceUsed={nav.clearReference}
               />
@@ -885,6 +917,16 @@ export function App({
                 ),
               );
           }}
+        />
+      )}
+      {modelSettings.open && canOpenModelSettings && (
+        <ModelSettingsDialog
+          client={conn.api.client}
+          actionsReady={conn.actionsReady}
+          csrf={entryCsrf}
+          previewModels={previewModels}
+          onClose={modelSettings.closeSettings}
+          onSettingsChanged={modelSettings.refreshSettings}
         />
       )}
       {paletteState.palette.open && !conn.signInRequired && (

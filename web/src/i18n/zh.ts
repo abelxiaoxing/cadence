@@ -2,7 +2,6 @@
  * stays the default and the fallback; `{name}` marks an interpolated value.
  * Error codes, identifiers, commands and recorded content are never translated. */
 export const zh = {
-  "Workflow role defaults": "工作流角色默认模型",
   "Workflow role models": "工作流角色模型",
   "Requested thinking: {level}": "配置的思考级别：{level}",
   "Unavailable: {model}": "不可用：{model}",
@@ -13,7 +12,63 @@ export const zh = {
     "将运行 {id} 的{role}模型从 {previous} 更换为 {model}？仅影响本次任务之后启动的代理，准备中或运行中的代理保留原模型。",
   "Workflow role": "工作流角色",
   "Confirm change": "确认更换",
-  "Save workflow default": "保存角色默认值",
+  "Applies only to future workers of this role in this run; already running workers continue unchanged.":
+    "仅影响本次运行中之后启动的该角色代理，已在运行中的代理保持不变。",
+  "Model & role settings": "模型与角色设置",
+  "Model & role settings…": "模型与角色设置…",
+  "Assign models to workflow roles and favorites":
+    "为工作流角色分配模型并管理常用列表",
+  "Workflow roles": "工作流角色",
+  "Catalog & sign-in": "模型目录与登录",
+  "Leave any role unset to use the current conversation model automatically. Settings are stored in Cadence's own settings.json.":
+    "所有角色留空时默认自动跟随当前会话所选模型。配置保存在 Cadence 独立的 settings.json 中。",
+  "Default conversation model": "新建对话默认模型",
+  "Used for new conversations and any unset workflow role.":
+    "用于新建对话以及未单独配置的工作流角色。",
+  Change: "更换",
+  Clear: "清除",
+  "Assign model": "指定模型",
+  "Not set (choose when sending)": "未设置（发送时选择）",
+  "Design & Coordination": "设计协调",
+  "Route Planning": "路线规划",
+  "Engineering & Delivery": "代码实现",
+  "Readonly Research": "只读调研",
+  "Recommended: Strong": "建议：强模型",
+  "Recommended: Balanced": "建议：中档性价比",
+  "Recommended: Fast / Light": "建议：弱 / 轻量快模型",
+  "Understands goals, aligns design decisions and drafts the delivery agreement. Highest reasoning impact, low token volume.":
+    "负责理解需求、讨论方案与起草交付契约，对推理与判断要求最高（低频高价值）。",
+  "Splits independent assignments and write boundaries before parallel work. Single short read-only pass.":
+    "负责拆解任务依赖与文件写边界，避免并行冲突与返工（单次短只读调用）。",
+  "Writes code, tests and verification fixes. Largest token volume, backed by real repository test gates.":
+    "负责编写代码、测试与多轮修复验证，token 消耗最大，有真实仓库测试门禁兜底。",
+  "Runs parallel read-only codebase exploration and summarizes source evidence. Prioritize speed, context and low cost.":
+    "负责并行翻阅代码库与汇总事实证据，优先考虑速度、大上下文和低成本。",
+  "Pi runtime": "Pi 运行时",
+  "Pi managed release": "Pi 托管版本",
+  "Bundled SDK": "内置 SDK",
+  "Active Pi SDK": "当前 Pi SDK",
+  "Refresh model catalog": "刷新模型目录",
+  "Refreshing catalog…": "正在刷新目录…",
+  "Model catalog refreshed.": "模型目录已刷新。",
+  "Reloaded local Pi model catalog; open a project to fetch remote updates.":
+    "已重新读取本地 Pi 模型目录；联网拉取远端更新请先打开项目。",
+  "Cadence discovers every provider authenticated in Pi (OAuth /login, API keys, environment variables and models.json). To add or switch accounts, run pi and /login in a terminal, then refresh above.":
+    "Cadence 会自动发现 Pi 中所有已认证的提供方（OAuth /login 登录、API Key、环境变量及 models.json）。如需登录新账号，请在终端运行 pi 并执行 /login，然后点击上方刷新。",
+  "{count} models": "{count} 个模型",
+  "Cadence favorites (Scoped list)": "Cadence 常用模型（精简视图）",
+  "Star models you switch between often to filter the model picker with Tab in the filter box.":
+    "收藏常用模型后，可在模型选择器搜索框按 Tab 在「常用 / 全部」之间切换。",
+  OAuth: "OAuth",
+  "API key": "API Key",
+  Env: "环境变量",
+  "Model scope": "模型范围",
+  Scoped: "已启用",
+  "All models": "全部模型",
+  "Search all models": "在全部模型中查找",
+  "Pi scoped models": "Pi 已启用模型（scoped-models）",
+  "Synced from Pi's enabledModels (/scoped-models). The WebUI picker defaults to these models; press Tab in the filter box to switch to all models.":
+    "自动同步自 Pi 的 enabledModels（/scoped-models）。WebUI 模型选择器默认仅展示这些模型，在搜索框按 Tab 可切换到全部模型。",
   "Message received": "消息已接收",
   "Wait for the current reply before changing mode.":
     "请等当前回复结束后再切换模式。",
@@ -1059,8 +1114,8 @@ export const zh = {
   "Reading models…": "正在读取模型…",
   "Credentials unavailable": "凭据不可用",
   "Not supported": "不支持",
-  "No models are configured; add a provider to Pi's models.json or auth.json, then reopen the picker.":
-    "还没有配置模型：请在 Pi 的 models.json 或 auth.json 中添加提供方，然后重新打开模型选择器。",
+  "No models are configured; sign in with Pi (/login) or add a provider in models.json, then reopen the picker.":
+    "还没有可用模型：请在终端运行 pi 并执行 /login 登录，或在 models.json 中添加提供方，然后重新打开选择器。",
   "Thinking level: {level}": "思考级别：{level}",
   Thinking: "思考",
   "The model list could not be read ({code}).": "无法读取模型列表（{code}）。",

@@ -155,9 +155,14 @@ export function useChatReaders({
 
   const modelClient = useMemo<CatalogClient>(
     () => ({
-      models: (signal, reload) =>
+      models: (signal, reload, refreshNetwork) =>
         locationCwd
-          ? client.models(signal, { id, cwd: locationCwd }, reload)
+          ? client.models(
+              signal,
+              { id, cwd: locationCwd },
+              reload,
+              refreshNetwork,
+            )
           : Promise.resolve({
               kind: "error",
               error: publicError("unavailable"),

@@ -242,6 +242,9 @@ export interface ChatWorkspaceProps {
   onModelChanged(): void;
   /** Refresh owner state after a user command, not after a transcript read. */
   onChanged(): void;
+  /** Cadence's own favorite model keys (`provider/model`) for Scoped/All toggle. */
+  favoriteModels?: readonly string[];
+  onOpenModelSettings?(): void;
   reference?: string;
   onReferenceUsed(): void;
 }

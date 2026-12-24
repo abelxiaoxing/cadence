@@ -19,6 +19,7 @@ import {
 } from "./ChatComposer";
 import { ChatWelcome } from "./ChatWelcome";
 import { ConversationActions } from "./ConversationActions";
+import { RoleEditor } from "./WorkflowRoleModels";
 import { WorkingFolderButton } from "./WorkingFolderButton";
 
 import { WorkspaceConnection } from "./WorkspaceNotice";
@@ -36,6 +37,7 @@ export function FolderSetup({
   onChooseFolder,
   onRefresh,
   onOpenService,
+  onOpenModelSettings,
   notices,
   discovery,
 }: {
@@ -51,6 +53,7 @@ export function FolderSetup({
   onChooseFolder(): void;
   onRefresh(): void;
   onOpenService?(): void;
+  onOpenModelSettings?(): void;
   notices?: ReactNode;
   discovery?: ActivityListProps;
 }) {
@@ -96,6 +99,11 @@ export function FolderSetup({
       }
       onRefresh={onRefresh}
       onOpenService={onOpenService}
+      roleSettings={
+        onOpenModelSettings && (
+          <RoleEditor onOpenSettings={onOpenModelSettings} />
+        )
+      }
       notices={notices}
       navigation={
         <aside className="panel panel-left lp-panel">
@@ -184,6 +192,7 @@ export function FolderSetup({
                     if (open) modelRead.reread(false, { background: true });
                   }}
                   onChanged={() => {}}
+                  onOpenSettings={onOpenModelSettings}
                 />
                 <span className="composer-hint">
                   {t("Choose a folder before sending.")}

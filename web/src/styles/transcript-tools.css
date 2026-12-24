@@ -376,21 +376,42 @@
 
 .model-filter {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 6px;
+  height: 28px;
   margin: 6px 8px 4px;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
+  padding: 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--inputbox-bg, var(--bg));
+}
+.model-filter:focus-within {
+  border-color: var(--accent);
+}
+.model-filter svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--text-faint);
 }
 .model-filter input {
   flex: 1;
   min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
   border: 0;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1;
   outline: none;
+}
+.model-filter input:focus {
+  border: 0;
+  box-shadow: none;
 }

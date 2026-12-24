@@ -53,6 +53,7 @@ import { useActivity } from "./client/use-activity";
 import { readEntry } from "./client/workbench-entry";
 import type { ActivityListProps } from "./components/workspace/ActivityList";
 import { FolderSetup } from "./components/workspace/FolderSetup";
+import { ModelSettingsDialog } from "./components/workspace/ModelSettingsDialog";
 import { describeError, useT } from "./i18n/locale";
 import { canonicalPathKey } from "./navigation/folder-labels";
 
@@ -74,13 +75,15 @@ export function Workbench() {
   }, []);
   const [selected, setSelected] = useState(currentProject);
   const previewModels = useCallback(
-    (signal?: AbortSignal) => readModelPreview(selected ?? undefined, signal),
+    (signal?: AbortSignal, options?: { refresh?: boolean }) =>
+      readModelPreview(selected ?? undefined, signal, options),
     [selected],
   );
   const [picker, setPicker] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState("");
   const [serviceOpen, setServiceOpen] = useState(false);
+  const [setupModelSettingsOpen, setSetupModelSettingsOpen] = useState(false);
   const [reading, setReading] = useState<{
     pending: boolean;
     entryError?: string;
@@ -634,6 +637,9 @@ export function Workbench() {
         restoreError={reading.restoreError}
         onRefresh={refreshEntry}
         onOpenService={entry ? openService : undefined}
+        onOpenModelSettings={
+          entry && !revoked ? () => setSetupModelSettingsOpen(true) : undefined
+        }
         onChooseFolder={() => {
           claimSetup();
           setOpenError("");
@@ -650,6 +656,14 @@ export function Workbench() {
       />
       {folderPicker}
       {service}
+      {setupModelSettingsOpen && entry && !revoked && (
+        <ModelSettingsDialog
+          actionsReady={false}
+          csrf={entry.csrf}
+          previewModels={previewModels}
+          onClose={() => setSetupModelSettingsOpen(false)}
+        />
+      )}
     </>
   );
 }
