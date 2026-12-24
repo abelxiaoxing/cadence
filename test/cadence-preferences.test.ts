@@ -9,7 +9,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { CadencePreferences } from "../src/cadence-preferences.ts";
+import {
+  CadencePreferences,
+  preferencesStore,
+} from "../src/cadence-preferences.ts";
 
 const model = {
   provider: "fixture",
@@ -74,4 +77,55 @@ it("saveAsync preserves corrupt-file refusal and atomically persists updates", a
   writeFileSync(p.path, "{corrupt");
   await expect(p.saveAsync(model)).rejects.toThrow();
   expect(readFileSync(p.path, "utf8")).toBe("{corrupt");
+});
+
+it("preferencesStore maps named .env configs to sibling .settings.json and keeps v2 schema consistent", () => {
+  const root = mkdtempSync(join(tmpdir(), "cadence-preferences-v2-"));
+  const defaultStore = preferencesStore(root);
+  const namedEnv = join(root, "cadence", "servers", "work.env");
+  const namedStore = preferencesStore(root, namedEnv);
+  expect(defaultStore?.path).toBe(join(root, "cadence", "settings.json"));
+  expect(namedStore?.path).toBe(
+    join(root, "cadence", "servers", "work.settings.json"),
+  );
+  // Saving only defaultModel via savePreferences returns hasUnifiedRoles: true matching persisted v2 schema.
+  const saved = namedStore!.savePreferences({ defaultModel: model });
+  expect(saved.hasUnifiedRoles).toBe(true);
+  expect(namedStore!.readSettings()).toEqual({
+    model,
+    favoriteModels: [],
+    roles: {},
+    hasUnifiedRoles: true,
+  });
+  // Default store stays untouched and isolated from the named server store.
+  expect(defaultStore!.readSettings().model).toBeNull();
+  // v1 settings.json + legacy .env roles merge cleanly on first v2 migration.
+  const peer = { ...model, model: "peer" };
+  defaultStore!.save(model); // writes v1
+  expect(defaultStore!.readSettings().hasUnifiedRoles).toBe(false);
+  const migrated = defaultStore!.savePreferences(
+    { favoriteModels: ["fixture/fixed", "fixture/peer"] },
+    { planning: peer },
+  );
+  expect(migrated).toEqual({
+    model,
+    favoriteModels: ["fixture/fixed", "fixture/peer"],
+    roles: { planning: peer },
+    hasUnifiedRoles: true,
+  });
+  expect(defaultStore!.readSettings()).toEqual(migrated);
+  // Corrupt file refuses ordinary savePreferences, but explicit replaceCorrupt repairs atomically.
+  writeFileSync(namedStore!.path, '{"schema":"cadence-settings/99"}');
+  expect(() => namedStore!.readSettings()).toThrow("corrupt-selected");
+  expect(() => namedStore!.savePreferences({ defaultModel: peer })).toThrow(
+    "corrupt-selected",
+  );
+  const repaired = namedStore!.savePreferences(
+    { defaultModel: peer },
+    { research: model },
+    { replaceCorrupt: true },
+  );
+  expect(repaired.model).toEqual(peer);
+  expect(repaired.roles).toEqual({ research: model });
+  expect(namedStore!.readSettings()).toEqual(repaired);
 });

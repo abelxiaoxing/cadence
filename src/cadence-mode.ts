@@ -21,7 +21,6 @@ import {
 import { Key, matchesKey } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CADENCE_INSTRUCTIONS as INSTRUCTIONS } from "./cadence-instructions.ts";
-import { CadencePreferences } from "./cadence-preferences.ts";
 import {
   liveFileKey,
   type SessionFileProof,
@@ -1173,19 +1172,30 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
       );
       if (generation !== expected || observed.kind !== "conversation-context")
         throw new ContractError("stale");
-      const preferences = new CadencePreferences(agentDir());
-      let saved: ModelSelector | null = null,
+      let saved: ModelSelector | null = observed.context.model,
         unreadable = false;
-      try {
-        saved = observed.context.model ?? preferences.read();
-      } catch {
-        unreadable = true;
-        if (!warnedPreferences) {
-          warnedPreferences = true;
-          ctx.ui.notify(
-            `Cadence model preference ${preferences.path} is unreadable; using the current Pi model. Ask Cadence to change its model to rewrite that file.`,
-            "warning",
-          );
+      if (!saved) {
+        const prefReply = await client().workbenchRead({
+          kind: "workflow-role-settings",
+        });
+        if (generation !== expected) throw new ContractError("stale");
+        if (
+          prefReply.kind === "ok" &&
+          prefReply.value.kind === "workflow-role-settings"
+        ) {
+          saved = prefReply.value.defaultModel ?? null;
+        } else if (
+          prefReply.kind === "error" &&
+          ["corrupt-selected", "invalid"].includes(prefReply.error.code)
+        ) {
+          unreadable = true;
+          if (!warnedPreferences) {
+            warnedPreferences = true;
+            ctx.ui.notify(
+              "Cadence model preference file is unreadable; using the current Pi model. Ask Cadence to change its model to rewrite that file.",
+              "warning",
+            );
+          }
         }
       }
       let selected: ModelSelector | null = null;
@@ -1235,12 +1245,18 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
         }),
       );
       if (generation !== expected) throw new ContractError("stale");
-      if (!saved && !unreadable)
-        try {
-          preferences.save(selected);
-        } catch {
-          // Remembering is optional; the owner already uses this model.
-        }
+      if (!saved && !unreadable) {
+        await client()
+          .workbenchCommand({
+            kind: "cadence-preferences-save",
+            commandId: randomUUID(),
+            epoch: catalog.version.epoch,
+            defaultModel: selected,
+          })
+          .catch(() => {
+            // Remembering is optional; the owner already uses this model.
+          });
+      }
     })();
     selecting = operation;
     return operation.finally(() => {
@@ -2635,8 +2651,16 @@ export function registerCadenceMode(pi: ExtensionAPI): void {
           location,
         ),
       );
+      value(
+        await client().workbenchCommand({
+          kind: "cadence-preferences-save",
+          commandId: randomUUID(),
+          epoch: catalog.version.epoch,
+          defaultModel: choice,
+          replaceCorrupt: true,
+        }),
+      );
       current();
-      new CadencePreferences(agentDir()).choose(choice);
       warnedPreferences = false;
       persist();
       return result(

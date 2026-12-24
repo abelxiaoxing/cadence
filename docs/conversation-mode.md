@@ -174,15 +174,12 @@ Pi's original model and authentication sources remain authoritative; Cadence doe
 
 ### Workflow role models
 
-In an attached WebUI, open **More → Workflow role defaults** (mobile: **Preferences**).
-Choose a purpose and an exact Pi catalog entry, then save.
-The editor reads and updates the service’s `.env` directly, including for named services.
-Hand edits use the three delivery keys shown in `config/.env.example`; each value is a one-line JSON object with `provider`, `model`, `api` and `thinking`.
-Older diagnosis and knowledge entries are left intact but no longer launch workers.
-Remove a key to inherit the conversation model.
-There are no new credential or endpoint settings.
-Services started without `--server-config` normally use `<agent-dir>/cadence/.env`; workbench-created project owners share the workbench’s file without sharing its port or token.
-If a live owner belongs to a different service file, new Cadence work is refused rather than using that file; history is still readable.
+In an attached WebUI, open **More → Model & role settings** (mobile: **Preferences**) or click **Model & role settings…** at the bottom of the model picker.
+Cadence stores its independent model preferences (default conversation model, favorite models and workflow role bindings) in `<agent-dir>/cadence/settings.json` (or `<agent-dir>/cadence/servers/<name>.settings.json` for named services), cleanly separated from Pi's own `settings.json` and from the service `.env` secrets.
+Four workflow roles can be assigned independently—`coordinator` (Design & Coordination, strong model recommended), `planning` (Route Planning, strong model recommended), `implementation` (Engineering & Delivery, balanced model recommended) and `research` (Readonly Research, fast/light model recommended).
+Leave any role unset to inherit the current conversation model automatically.
+Legacy `CADENCE_MODEL_*` lines in `.env` remain read-only fallbacks until settings are saved in `settings.json`.
+There are no new credential or endpoint settings; Cadence discovers every provider authenticated in Pi (OAuth `/login`, API keys, environment variables, cloud credential chains and `models.json`) and prefers the agent directory's own managed Pi release when present.
 
 No restart is needed for role edits.
 Each admitted delivery binds the current role defaults for its lifetime.

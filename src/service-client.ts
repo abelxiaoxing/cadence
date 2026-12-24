@@ -95,7 +95,10 @@ export interface ServiceTransport {
     request: WorkbenchRead,
     signal?: AbortSignal,
   ): Promise<unknown>;
-  workbenchCommand?(request: WorkbenchCommand): Promise<unknown>;
+  workbenchCommand?(
+    request: WorkbenchCommand,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
   current?(request: CurrentRequest, signal?: AbortSignal): Promise<unknown>;
   currentChanges?(
     request: CurrentRequest,
@@ -162,12 +165,15 @@ export class ServiceClient {
   }
   async workbenchCommand(
     input: WorkbenchCommand,
+    signal?: AbortSignal,
   ): Promise<Reply<WorkbenchResult>> {
     const request = decodeWorkbenchCommand(input);
     try {
       if (!this.transport.workbenchCommand) return unavailable(true);
       const reply = decodeReply(
-        await this.transport.workbenchCommand(request),
+        await (signal === undefined
+          ? this.transport.workbenchCommand(request)
+          : this.transport.workbenchCommand(request, signal)),
         decodeWorkbenchResult,
       );
       if (
@@ -234,8 +240,28 @@ export class ServiceClient {
     signal?: AbortSignal,
     location?: ConversationLocation,
     reload = false,
+    refreshNetwork = false,
   ): Promise<Reply<ModelCatalog>> {
     try {
+      if (refreshNetwork) {
+        const reply = await this.workbenchCommand(
+          {
+            kind: "reload-models",
+            commandId: crypto.randomUUID(),
+            ...(location ? { location } : {}),
+            refreshNetwork: true,
+          },
+          signal,
+        );
+        if (reply.kind === "error") return reply;
+        if (reply.value.kind !== "reloaded-models") return unavailable(true);
+        if (
+          location &&
+          reply.value.catalog.version.conversation?.id !== location.id
+        )
+          return unavailable(true);
+        return { kind: "ok", value: reply.value.catalog };
+      }
       if (location) {
         const reply = await this.workbenchRead(
           {
@@ -247,6 +273,16 @@ export class ServiceClient {
         if (reply.kind === "error") return reply;
         return reply.value.kind === "conversation-models" &&
           reply.value.catalog.version.conversation?.id === location.id
+          ? { kind: "ok", value: reply.value.catalog }
+          : unavailable(false);
+      }
+      if (reload) {
+        const reply = await this.workbenchRead(
+          { kind: "reload-models" },
+          signal,
+        );
+        if (reply.kind === "error") return reply;
+        return reply.value.kind === "models"
           ? { kind: "ok", value: reply.value.catalog }
           : unavailable(false);
       }

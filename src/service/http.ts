@@ -52,6 +52,7 @@ import {
   decodeSocketInput,
   HISTORY_CSRF_HEADER,
   type HttpOperation,
+  httpOutputLimit,
   mutation,
   readRoute,
   retainedHistoryBody,
@@ -201,11 +202,12 @@ function send(
   status: number,
   value: unknown,
   gzip = false,
+  maximum = LIMITS.controlBytes,
 ): void {
   if (response.destroyed || response.writableEnded) return;
   response.statusCode = status;
   response.setHeader("Content-Type", "application/json; charset=utf-8");
-  const body = canonicalJson(value, LIMITS.controlBytes);
+  const body = canonicalJson(value, maximum);
   if (gzip && body.length >= 1024) {
     response.setHeader("Content-Encoding", "gzip");
     response.end(gzipSync(body, { level: zlib.Z_BEST_SPEED }));
@@ -967,11 +969,16 @@ export class ServiceHttpServer {
       // cross-site requests, so their sizes give no oracle on a secret.
       const compressible = route.operation === "workbenchRead";
       if (compressible) res.setHeader("Vary", "Accept-Encoding");
+      const maxBytes = Math.max(
+        LIMITS.controlBytes,
+        httpOutputLimit(route.operation, decoded),
+      );
       send(
         res,
         status,
         decoded,
         compressible && acceptsGzip(boundary.headers.get("accept-encoding")),
+        maxBytes,
       );
     } catch (e) {
       // A failed initial session must not occupy a 12-hour slot that the client

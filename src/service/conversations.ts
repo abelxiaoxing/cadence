@@ -27,6 +27,7 @@ import {
   decodeWorkerPublicRequest,
   LIMITS,
   MESSAGE_BYTES,
+  type ModelSelection,
   messageText,
   type NativeSettlement,
   separateMessage,
@@ -108,6 +109,7 @@ interface Options {
   models: OwnerModelContext;
   choice: OwnerModelChoice;
   agentDir: string;
+  roleConfig?: string;
   cwd: string;
   secrets(): readonly string[];
   /** Where the sessions live; defaults to Pi's own resolution. */
@@ -116,6 +118,9 @@ interface Options {
   stream?: WorkbenchStreamHub;
   /** Optional hook invoked after a live turn settles cleanly while owner is idle. */
   onTurnSettled?: (cwd: string) => void;
+  /** Optional explicit coordinator role binding for Cadence mode turns;
+   * null means inherit the conversation model. */
+  resolveCoordinatorModel?: () => ModelSelection | null;
 }
 
 export { conversationContextLine };
@@ -803,6 +808,11 @@ export class Conversations {
       (!input.model.conversation && context.model)
     )
       throw new ContractError("stale");
+    if (control && !control.reply) {
+      const coordinatorOverride = this.o.resolveCoordinatorModel?.() ?? null;
+      if (coordinatorOverride)
+        execution = { ...execution, model: coordinatorOverride };
+    }
     this.records.sessions.directoryFor(execution.cwd);
     // One browser message at a time per session; the terminal may still write.
     if (this.records.liveFor(input.conversationId))
@@ -1457,7 +1467,7 @@ export class Conversations {
                 this.dispatch(live);
               } else if (kind === "final") live.ended = true;
               const stream = this.o.stream;
-              if (!stream || !stream.hasWatchersFor(accepted.session)) return;
+              if (!stream?.hasWatchersFor(accepted.session)) return;
               if (kind === "final" || kind === "worker-failure") {
                 stream.clearLive(accepted.session);
                 stream.emitDirty(

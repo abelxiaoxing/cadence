@@ -4,7 +4,7 @@ import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentDefinitions } from "../agent-registry.ts";
-import { CadencePreferences } from "../cadence-preferences.ts";
+import { preferencesStore } from "../cadence-preferences.ts";
 import type { HistoryReadBudget } from "../history/files.ts";
 import { HistoryLive } from "../history/live.ts";
 import { HistoryNavigation } from "../history/navigation.ts";
@@ -462,13 +462,14 @@ export async function createServiceHost(
       cwd: c.store.root,
       environment: launch,
     });
-    const preferences = new CadencePreferences(input.config.agentDir);
+    const roleConfig = workflowConfigPath(input.config);
+    const preferences = preferencesStore(input.config.agentDir, roleConfig);
     const choice = new OwnerModelChoice({
       owner,
       models,
       access,
-      remember: (value) => preferences.save(value),
-      recall: () => preferences.read(),
+      remember: (value) => preferences?.save(value),
+      recall: () => preferences?.read() ?? null,
     });
     const { PI_OFFLINE: _offline, ...ordinary } = launch;
     const checkEnvironment = Object.freeze(ordinary);
@@ -506,7 +507,7 @@ export async function createServiceHost(
           cwd: input.config.cwd,
           agentDir: input.config.agentDir,
           projectsEnabled: !input.config.http.proxy,
-          roleConfig: workflowConfigPath(input.config),
+          roleConfig,
           checkEnvironment,
           hostUrl: new URL(
             sourceBuild ? "../service-host.mjs" : "./service-host.mjs",

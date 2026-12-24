@@ -15,6 +15,10 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
+import {
+  CadencePreferences,
+  decodeFavoriteModels,
+} from "../cadence-preferences.ts";
 import { HistoryFiles } from "../history/files.ts";
 import { loadWebAssets, PUBLIC_PWA_PATHS } from "../service-assets.ts";
 import {
@@ -31,7 +35,7 @@ import {
   retainedHistoryBody,
   WS_PATH,
 } from "../service-wire.ts";
-import { sanitizeText } from "../worker-redaction.ts";
+import { sanitizeData, sanitizeText } from "../worker-redaction.ts";
 import { effectiveWorkspace } from "../workspace.ts";
 import { ActivityDiscoveryReader } from "./activity-discovery.ts";
 import {
@@ -50,7 +54,15 @@ import {
 import { nativeCall, openProjectDirectory, serviceStatus } from "./cli.ts";
 import { localOrigin } from "./config.ts";
 import { decodeOwnerActivity } from "./contracts/activity.ts";
-import { closed, decodeHash, decodeId, oneOf, text } from "./contracts/core.ts";
+import {
+  closed,
+  decodeHash,
+  decodeId,
+  nullable,
+  oneOf,
+  text,
+} from "./contracts/core.ts";
+import { decodeModelSelector, type ModelSelector } from "./contracts/domain.ts";
 import {
   canUpgrade,
   decodeProjectEntry,
@@ -65,7 +77,10 @@ import {
 } from "./contracts/gateway.ts";
 import {
   type ConversationLocation,
+  catalogOffers,
   decodeConversationLocation,
+  type RoleMap,
+  workflowRoles,
 } from "./contracts/models.ts";
 import {
   decodeWorkbenchCommand,
@@ -113,6 +128,11 @@ import {
   serviceUnitInfo,
   supervisingUnit,
 } from "./maintenance.ts";
+import {
+  captureEnvironment,
+  piSource,
+  readPiRedactionLiterals,
+} from "./model-config.ts";
 import { ModelPreviewProcesses } from "./model-preview-process.ts";
 import { ownerControl, runLiveGatewayProjectStops } from "./owner-control.ts";
 import { encoded, hash, json } from "./private-files.ts";
@@ -120,7 +140,7 @@ import { type LiveLedger, ProcessLedger } from "./process-ledger.ts";
 import { RecoveryLog } from "./recovery-log.ts";
 import { readHostConfig, workflowConfigPath } from "./runtime.ts";
 import { healWorkbench, RegistryHealer } from "./self-heal.ts";
-import { readServerConfig } from "./server-config.ts";
+import { readRoleSettings, readServerConfig } from "./server-config.ts";
 import {
   cadenceFilePolicy,
   handleUserFilesHttp,
@@ -663,7 +683,7 @@ export async function createGateway(
   /** Explicit Send or plan validation may prepare the selected owner. This
    * boundary cannot send, choose a model, grant approval or execute a plan. */
   async function prepareExecution(
-    purpose: ExecutionPreparation,
+    _purpose: ExecutionPreparation,
     projectId: string,
     id: string,
     epoch: string,
@@ -1398,7 +1418,13 @@ export async function createGateway(
           // A previously associated or independently restarted project may
           // belong to a different named service. Keep history readable without
           // using or editing the wrong .env on a new workflow.
-          if (["cadence-send", "workflow-role-save"].includes(command.kind))
+          if (
+            [
+              "cadence-send",
+              "workflow-role-save",
+              "cadence-preferences-save",
+            ].includes(command.kind)
+          )
             assertRoleSource(project.id);
           commandBody = canonicalJson(command, LIMITS.controlBytes);
         }
@@ -1687,25 +1713,201 @@ export async function createGateway(
         return;
       }
       if (url.pathname === "/workbench/v1/models" && req.method === "GET") {
-        const keys = [...url.searchParams.keys()];
-        if (keys.length && (keys.length !== 1 || keys[0] !== "project"))
-          throw new ContractError("invalid");
-        const id = url.searchParams.get("project");
+        let projectId: string | null = null;
+        let refresh = false;
+        const seen = new Set<string>();
+        for (const [k, v] of url.searchParams.entries()) {
+          if (seen.has(k)) throw new ContractError("invalid");
+          seen.add(k);
+          if (k === "project") projectId = v;
+          else if (k === "refresh") {
+            if (v !== "1") throw new ContractError("invalid");
+            refresh = true;
+          } else throw new ContractError("invalid");
+        }
         const selected =
-          id === null
+          projectId === null
             ? undefined
-            : store.projects().find((p) => p.id === decodeHash(id));
-        if (id !== null && !selected) throw new ContractError("unavailable");
+            : store.projects().find((p) => p.id === decodeHash(projectId));
+        if (projectId !== null && !selected)
+          throw new ContractError("unavailable");
         const catalog = await readGatewayModels(
           selected,
           input,
           acquired.access.redactionLiterals(),
           (source) => modelPreviews.read(source),
           previewCache,
+          { bypassCache: refresh },
         );
         auth.current(caller);
         assert();
-        reply(res, 200, catalog, LIMITS.pageBytes);
+        reply(res, 200, catalog, LIMITS.catalogBytes);
+        return;
+      }
+      if (raw === "/workbench/v1/settings" && req.method === "GET") {
+        const prefs = CadencePreferences.forConfig(input.serverConfig);
+        const current = prefs.readSettings();
+        const roles: RoleMap<ModelSelector> = current.hasUnifiedRoles
+          ? { ...current.roles }
+          : { ...readRoleSettings(input.serverConfig), ...current.roles };
+        const home = homedir();
+        const env = captureEnvironment(process.env);
+        const secrets = readPiRedactionLiterals(
+          piSource(input.agentDir, home, home, env),
+          env,
+          acquired.access.redactionLiterals(),
+        );
+        const clean = (data: {
+          roles: RoleMap<ModelSelector>;
+          defaultModel: ModelSelector | null;
+          favoriteModels: readonly string[];
+        }) => {
+          for (const choice of Object.values(data.roles)) {
+            if (
+              choice &&
+              sanitizeData(choice, secrets) !== canonicalJson(choice)
+            )
+              throw new ContractError("forbidden");
+          }
+          if (
+            data.defaultModel &&
+            sanitizeData(data.defaultModel, secrets) !==
+              canonicalJson(data.defaultModel)
+          )
+            throw new ContractError("forbidden");
+          return {
+            roles: data.roles,
+            defaultModel: data.defaultModel,
+            favoriteModels: data.favoriteModels.filter(
+              (key) => sanitizeText(key, secrets) === key,
+            ),
+          };
+        };
+        const sanitized = clean({
+          roles,
+          defaultModel: current.model,
+          favoriteModels: current.favoriteModels,
+        });
+        auth.current(caller);
+        assert();
+        reply(res, 200, {
+          kind: "workbench-settings",
+          epoch: auth.epoch,
+          ...sanitized,
+        });
+        return;
+      }
+      if (raw === "/workbench/v1/settings" && req.method === "POST") {
+        const payload = await body(req);
+        const action = Object.getOwnPropertyDescriptor(
+          payload ?? {},
+          "action",
+        )?.value;
+        const prefs = CadencePreferences.forConfig(input.serverConfig);
+        const home = homedir();
+        const env = captureEnvironment(process.env);
+        const secrets = readPiRedactionLiterals(
+          piSource(input.agentDir, home, home, env),
+          env,
+          acquired.access.redactionLiterals(),
+        );
+        const verifySelector = async (choice: ModelSelector) => {
+          if (sanitizeData(choice, secrets) !== canonicalJson(choice))
+            throw new ContractError("forbidden");
+          const preview = await readGatewayModels(
+            undefined,
+            input,
+            secrets,
+            (source) => modelPreviews.read(source),
+            previewCache,
+          );
+          if (!catalogOffers(preview.entries, choice))
+            throw new ContractError("unavailable");
+        };
+        let saved: ReturnType<CadencePreferences["readSettings"]>;
+        if (action === "role") {
+          const o = closed(payload, [
+            "action",
+            "epoch",
+            "role",
+            "expected",
+            "choice",
+          ]);
+          if (decodeId(o.epoch) !== auth.epoch)
+            throw new ContractError("stale");
+          const role = oneOf(o.role, workflowRoles);
+          const expected = nullable(o.expected, decodeModelSelector);
+          const choice = nullable(o.choice, decodeModelSelector);
+          if (choice) await verifySelector(choice);
+          const seed = prefs.readSettings().hasUnifiedRoles
+            ? undefined
+            : readRoleSettings(input.serverConfig);
+          auth.current(caller);
+          assert();
+          effect = true;
+          saved = prefs.saveRole(role, expected, choice, seed);
+        } else if (action === "preferences") {
+          const o = closed(payload, [
+            "action",
+            "epoch",
+            ...(Object.hasOwn(payload ?? {}, "defaultModel")
+              ? ["defaultModel"]
+              : []),
+            ...(Object.hasOwn(payload ?? {}, "favoriteModels")
+              ? ["favoriteModels"]
+              : []),
+          ]);
+          if (decodeId(o.epoch) !== auth.epoch)
+            throw new ContractError("stale");
+          if (o.defaultModel === undefined && o.favoriteModels === undefined)
+            throw new ContractError("invalid");
+          const defaultModel =
+            o.defaultModel === undefined
+              ? undefined
+              : nullable(o.defaultModel, decodeModelSelector);
+          const favoriteModels =
+            o.favoriteModels === undefined
+              ? undefined
+              : decodeFavoriteModels(o.favoriteModels);
+          if (defaultModel) await verifySelector(defaultModel);
+          if (favoriteModels?.some((key) => sanitizeText(key, secrets) !== key))
+            throw new ContractError("forbidden");
+          const seed = prefs.readSettings().hasUnifiedRoles
+            ? undefined
+            : readRoleSettings(input.serverConfig);
+          auth.current(caller);
+          assert();
+          effect = true;
+          saved = prefs.savePreferences(
+            {
+              ...(defaultModel !== undefined ? { defaultModel } : {}),
+              ...(favoriteModels !== undefined ? { favoriteModels } : {}),
+            },
+            seed,
+          );
+        } else {
+          throw new ContractError("invalid");
+        }
+        previewCache.clear();
+        for (const choice of Object.values(saved.roles)) {
+          if (choice && sanitizeData(choice, secrets) !== canonicalJson(choice))
+            throw new ContractError("forbidden");
+        }
+        if (
+          saved.model &&
+          sanitizeData(saved.model, secrets) !== canonicalJson(saved.model)
+        )
+          throw new ContractError("forbidden");
+        const cleanFavorites = saved.favoriteModels.filter(
+          (key) => sanitizeText(key, secrets) === key,
+        );
+        reply(res, 200, {
+          kind: "workbench-settings",
+          epoch: auth.epoch,
+          roles: saved.roles,
+          defaultModel: saved.model,
+          favoriteModels: cleanFavorites,
+        });
         return;
       }
       if (raw === "/workbench/v1/activity" && req.method === "GET") {

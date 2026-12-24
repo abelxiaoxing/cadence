@@ -195,6 +195,7 @@ export function describeError(error: unknown): string {
 
 export interface WorkflowOptions {
   roleConfig?: string;
+  agentDir?: string;
   contexts?: ConversationContexts;
   coordination: ServiceCoordination;
   owner: ServiceOwner;

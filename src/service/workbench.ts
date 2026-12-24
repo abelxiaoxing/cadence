@@ -1,7 +1,10 @@
 /** Composition of independent conversations, readonly files and explicit project opening. */
 import { opendirSync } from "node:fs";
 import { join } from "node:path";
-import { CadencePreferences } from "../cadence-preferences.ts";
+import {
+  type CadencePreferences,
+  preferencesStore,
+} from "../cadence-preferences.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import { activityReaderScope } from "./activity-files.ts";
 import type { CheckoutGate } from "./checkout-gate.ts";
@@ -39,7 +42,12 @@ import { hash } from "./private-files.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
 import { UnacceptedConversationCommand } from "./workbench-send-refusal.ts";
 import { WorkbenchStreamHub } from "./workbench-stream.ts";
-import { changeRole, roleSettings } from "./workflows/role-models.ts";
+import {
+  cadenceSettings,
+  changeRole,
+  coordinatorModel,
+  savePreferences,
+} from "./workflows/role-models.ts";
 import { Workflows } from "./workflows.ts";
 
 export class Workbench implements WorkbenchPort {
@@ -82,7 +90,11 @@ export class Workbench implements WorkbenchPort {
       () => o.owner.lease.registration.epoch,
       () => this.conversations.records.sessions.directory,
     );
-    this.conversations = new Conversations({ ...common, stream: this.stream });
+    this.conversations = new Conversations({
+      ...common,
+      stream: this.stream,
+      resolveCoordinatorModel: () => coordinatorModel(this.workflows.store),
+    });
     this.contexts = this.conversations.contexts;
     this.workflows = new Workflows({
       ...common,
@@ -186,10 +198,19 @@ export class Workbench implements WorkbenchPort {
       case "reload-conversation-models":
         // Refuse an obsolete conversation location before changing owner state.
         this.contexts.records.read(request.location);
-        return this.o.models.reloadCatalog().then(() => ({
-          kind: "conversation-models" as const,
-          catalog: this.contexts.catalog(request.location),
-        }));
+        return this.o.models
+          .reloadCatalog({ refreshNetwork: false })
+          .then(() => ({
+            kind: "conversation-models" as const,
+            catalog: this.contexts.catalog(request.location),
+          }));
+      case "reload-models":
+        return this.o.models
+          .reloadCatalog({ refreshNetwork: false })
+          .then(() => ({
+            kind: "models" as const,
+            catalog: this.o.choice.catalog(),
+          }));
       case "conversation-models":
         return {
           kind: request.kind,
@@ -200,12 +221,16 @@ export class Workbench implements WorkbenchPort {
           kind: request.kind,
           state: this.cadence.records.state(request.id, request.leaf),
         };
-      case "workflow-role-settings":
+      case "workflow-role-settings": {
+        const settings = cadenceSettings(this.workflows.store);
         return {
           kind: request.kind,
           epoch: this.o.owner.lease.registration.epoch,
-          roles: roleSettings(this.workflows.store),
+          roles: settings.roles,
+          defaultModel: settings.defaultModel,
+          favoriteModels: settings.favoriteModels,
         };
+      }
       case "workflow-active": {
         const active = this.workflows.activeRuns();
         // Admission identity is authoritative; copied/forked history is not.
@@ -526,7 +551,9 @@ export class Workbench implements WorkbenchPort {
       if (!before.selected) {
         let choice: ReturnType<CadencePreferences["read"]>;
         try {
-          choice = new CadencePreferences(this.o.agentDir).read();
+          choice =
+            preferencesStore(this.o.agentDir, this.o.roleConfig)?.read() ??
+            null;
         } catch {
           // An unreadable or unsupported preference is reported, never replaced.
           throw new ContractError("unavailable");
@@ -572,13 +599,41 @@ export class Workbench implements WorkbenchPort {
       this.stream?.emitDirty(["cadence"], request.conversationId);
       return result;
     }
+    if (request.kind === "reload-models") {
+      if (request.location) this.contexts.records.read(request.location);
+      return this.o.models
+        .reloadCatalog({ refreshNetwork: request.refreshNetwork === true })
+        .then(() => ({
+          kind: "reloaded-models" as const,
+          commandId: request.commandId,
+          catalog: request.location
+            ? this.contexts.catalog(request.location)
+            : this.o.choice.catalog(),
+        }));
+    }
+    if (request.kind === "cadence-preferences-save") {
+      const pending = this.contexts?.prepareExplicitPreferenceWrite?.();
+      const apply = () => {
+        savePreferences(this.workflows.store, request, caller);
+        this.stream?.emitDirty(["workflow-active"]);
+        return { kind: "accepted" as const, commandId: request.commandId };
+      };
+      return pending ? pending.then(apply) : apply();
+    }
     if (
       request.kind === "workflow-role-change" ||
       request.kind === "workflow-role-save"
     ) {
-      changeRole(this.workflows.store, request, caller);
-      this.stream?.emitDirty(["workflow-active"]);
-      return { kind: "accepted", commandId: request.commandId };
+      const pending =
+        request.kind === "workflow-role-save"
+          ? this.contexts?.prepareExplicitPreferenceWrite?.()
+          : undefined;
+      const apply = () => {
+        changeRole(this.workflows.store, request, caller);
+        this.stream?.emitDirty(["workflow-active"]);
+        return { kind: "accepted" as const, commandId: request.commandId };
+      };
+      return pending ? pending.then(apply) : apply();
     }
     if (request.kind === "workflow-cancel") {
       if (!caller) throw new ContractError("forbidden");

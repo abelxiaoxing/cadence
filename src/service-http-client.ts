@@ -116,8 +116,11 @@ export class HttpServiceTransport implements ServiceTransport {
   ): Promise<unknown> {
     return this.request("workbenchRead", request, signal);
   }
-  workbenchCommand(request: WorkbenchCommand): Promise<unknown> {
-    return this.request("workbenchCommand", request);
+  workbenchCommand(
+    request: WorkbenchCommand,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    return this.request("workbenchCommand", request, signal);
   }
   private headers(write: boolean, session = false): Record<string, string> {
     const headers: Record<string, string> = { "Cache-Control": "no-store" };
@@ -202,8 +205,9 @@ export class HttpServiceTransport implements ServiceTransport {
         await response.body?.cancel().catch(() => {});
         throw error;
       }
-      const source = await boundedText(response, httpOutputLimit(operation)),
-        parsed = parseWireJson(source);
+      const rawLimit = httpOutputLimit(operation),
+        source = await boundedText(response, rawLimit),
+        parsed = parseWireJson(source, rawLimit);
       // Graph's category is known only after parsing. Count ORIGINAL wire bytes,
       // not a canonical re-encoding which discards padding or alternate escapes.
       if (utf8Bytes(source) > httpOutputLimit(operation, parsed))

@@ -22,12 +22,12 @@ Anchors: `src/service/workflows/queries.ts#buildAgreement`, `src/service/workflo
 
 ### Worker selection is pinned by purpose
 
-An absent binding inherits the conversation model; an unavailable explicit binding never does.
-The service snapshots the selected model and worker settings before launch.
-Only a confirmed browser action for the exact run and revision can change a future worker.
-A joint landing locks member models until it settles.
+Cadence stores roles (`coordinator`, `planning`, `implementation`, `research`), default model and favorites in `<agent-dir>/cadence/settings.json` (`servers/<name>.settings.json` for named services), with `.env` `CADENCE_MODEL_*` as read-only fallback until v2 migration.
+Absent bindings inherit the conversation model; unavailable explicit bindings never do.
+`planning`/`implementation`/`research` bind at admission; `coordinator` overrides Cadence Send turns without mutating conversation context.
+Selected models snapshot before launch; only confirmed exact-run browser actions change future workers, and joint landing locks member models until settlement.
 
-Anchors: `src/service/contracts/models.ts#workflowRoles`, `src/service/workflows/role-models.ts#changeRole`, `src/service/workflows/runner.ts#worker`, `test/workflow-role-models.test.ts`
+Anchors: `src/cadence-preferences.ts#preferencesStore`, `src/service/contracts/models.ts#workflowRoles`, `src/service/workflows/role-models.ts#coordinatorModel`, `src/service/workflows/role-models.ts#changeRole`, `test/workflow-role-models.test.ts`
 
 ## Execution
 

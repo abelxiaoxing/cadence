@@ -5,7 +5,10 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { CadencePreferences } from "../cadence-preferences.ts";
+import {
+  type CadencePreferences,
+  preferencesStore,
+} from "../cadence-preferences.ts";
 import { conversationIdentity } from "../conversation-identity.ts";
 import { sanitizeText } from "../worker-redaction.ts";
 import { absent, resolveWorkspace, withinWorkspace } from "../workspace.ts";
@@ -232,6 +235,7 @@ export class ConversationContexts {
       choice: OwnerModelChoice;
       cwd: string;
       agentDir?: string;
+      roleConfig?: string;
       sessions?: PiSessions;
       secrets(): readonly string[];
     },
@@ -263,18 +267,28 @@ export class ConversationContexts {
       return false;
     }
   }
+  private preferences(): CadencePreferences | null {
+    return preferencesStore(this.o.agentDir, this.o.roleConfig);
+  }
+  /** Drop any unstarted queued default-model remember and return the in-flight
+   * write promise (if any) so an explicit settings/role save waits for it
+   * before performing its atomic CAS replace. */
+  prepareExplicitPreferenceWrite(): Promise<void> | undefined {
+    this.preferencePending = null;
+    return this.preferenceWrite;
+  }
   private queuePreference(model: ModelSelector): void {
-    if (!this.o.agentDir) return;
+    const prefs = this.preferences();
+    if (!prefs) return;
     this.preferencePending = model;
     if (this.preferenceWrite) return;
-    const agentDir = this.o.agentDir;
     const run = (async () => {
       while (this.preferencePending) {
         const next = this.preferencePending;
         this.preferencePending = null;
         this.preferenceInFlight = next;
         try {
-          await new CadencePreferences(agentDir).saveAsync(next);
+          await prefs.saveAsync(next);
         } catch {
           /* Best effort; the conversation selection is authoritative. */
         } finally {
@@ -340,12 +354,15 @@ export class ConversationContexts {
     if (!remembered) {
       const queued = this.preferencePending ?? this.preferenceInFlight;
       if (queued) remembered = queued;
-      else if (this.o.agentDir)
-        try {
-          remembered = new CadencePreferences(this.o.agentDir).read();
-        } catch {
-          /* No fallback installation. */
-        }
+      else {
+        const prefs = this.preferences();
+        if (prefs)
+          try {
+            remembered = prefs.read();
+          } catch {
+            /* No fallback installation. */
+          }
+      }
     }
     if (remembered && !catalogOffers(catalog.entries, remembered))
       remembered = null;
@@ -433,10 +450,11 @@ export class ConversationContexts {
     )
       throw new ContractError("stale");
     if (before.selected) return before;
+    const prefs = this.preferences();
     const preferences =
       this.preferencePending ??
       this.preferenceInFlight ??
-      (this.o.agentDir ? new CadencePreferences(this.o.agentDir).read() : null);
+      (prefs ? prefs.read() : null);
     let selected: ModelSelector | null;
     if (!saved) selected = intended ?? preferences;
     else if (savedOffered) selected = saved;

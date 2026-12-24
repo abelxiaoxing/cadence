@@ -229,6 +229,7 @@ export type WorkbenchRead =
         | "reload-conversation-models";
       location: ConversationLocation;
     }
+  | { kind: "reload-models" }
   | { kind: "cadence-conversation"; id: string; leaf?: string | null }
   | { kind: "workflow-active" }
   | { kind: "workflow-role-settings" }
@@ -415,6 +416,20 @@ export type WorkbenchCommand =
       role: WorkflowRole;
       expected: ModelSelector | null;
       choice: ModelSelector | null;
+    }
+  | {
+      kind: "cadence-preferences-save";
+      commandId: string;
+      epoch: string;
+      defaultModel?: ModelSelector | null;
+      favoriteModels?: string[];
+      replaceCorrupt?: true;
+    }
+  | {
+      kind: "reload-models";
+      commandId: string;
+      location?: ConversationLocation;
+      refreshNetwork?: boolean;
     }
   | {
       kind: "workflow-role-change";
@@ -767,6 +782,8 @@ export type WorkbenchResult =
     }
   | { kind: "conversation-context"; context: ConversationContext }
   | { kind: "conversation-models"; catalog: ModelCatalog }
+  | { kind: "models"; catalog: ModelCatalog }
+  | { kind: "reloaded-models"; commandId: string; catalog: ModelCatalog }
   | { kind: "conversation-model"; commandId: string; choice: ModelChoiceState }
   | { kind: "workflow-history-progress"; after: string | null; scan: string }
   | {
@@ -898,6 +915,8 @@ export type WorkbenchResult =
       kind: "workflow-role-settings";
       epoch: string;
       roles: RoleMap<ModelSelector>;
+      defaultModel?: ModelSelector | null;
+      favoriteModels?: string[];
     }
   | { kind: "projects"; entries: { path: string; current: boolean }[] }
   | { kind: "accepted"; commandId: string; choice?: ModelChoiceState }
@@ -925,8 +944,8 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
         source: decodeKnowledgeLookup(closed(v, ["kind", "source"]).source),
       };
     case "conversation-context":
-    case "reload-conversation-models":
-    case "conversation-models": {
+    case "conversation-models":
+    case "reload-conversation-models": {
       const o = closed(v, ["kind", "location"]);
       return { kind, location: decodeConversationLocation(o.location) };
     }
@@ -1013,6 +1032,7 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
         ...(continued ? { scan: decodeId(o.scan) } : {}),
       };
     }
+    case "reload-models":
     case "workflow-role-settings":
     case "workflow-active":
       closed(v, ["kind"]);
@@ -1171,6 +1191,65 @@ export function decodeWorkbenchCommand(v: unknown): WorkbenchCommand {
       location: decodeConversationLocation(o.location),
       expected: decodeChoiceVersion(o.expected),
       choice: decodeModelSelector(o.choice),
+    };
+  }
+  if (kind === "cadence-preferences-save") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      "epoch",
+      ...(Object.hasOwn(v ?? {}, "defaultModel") ? ["defaultModel"] : []),
+      ...(Object.hasOwn(v ?? {}, "favoriteModels") ? ["favoriteModels"] : []),
+      ...(Object.hasOwn(v ?? {}, "replaceCorrupt") ? ["replaceCorrupt"] : []),
+    ]);
+    if (o.defaultModel === undefined && o.favoriteModels === undefined)
+      throw new ContractError("invalid");
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      epoch: decodeId(o.epoch),
+      ...(o.defaultModel === undefined
+        ? {}
+        : { defaultModel: nullable(o.defaultModel, decodeModelSelector) }),
+      ...(o.favoriteModels === undefined
+        ? {}
+        : {
+            favoriteModels: [
+              ...new Set(
+                list(o.favoriteModels, 128, (entry) => {
+                  const s = text(entry, 384, true);
+                  if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(s) || !s.includes("/"))
+                    throw new ContractError("invalid");
+                  return s;
+                }),
+              ),
+            ],
+          }),
+      ...(o.replaceCorrupt === undefined
+        ? {}
+        : o.replaceCorrupt === true
+          ? { replaceCorrupt: true as const }
+          : (() => {
+              throw new ContractError("invalid");
+            })()),
+    };
+  }
+  if (kind === "reload-models") {
+    const o = closed(v, [
+      "kind",
+      "commandId",
+      ...(Object.hasOwn(v ?? {}, "location") ? ["location"] : []),
+      ...(Object.hasOwn(v ?? {}, "refreshNetwork") ? ["refreshNetwork"] : []),
+    ]);
+    return {
+      kind,
+      commandId: decodeId(o.commandId),
+      ...(o.location === undefined
+        ? {}
+        : { location: decodeConversationLocation(o.location) }),
+      ...(o.refreshNetwork === undefined
+        ? {}
+        : { refreshNetwork: bool(o.refreshNetwork) }),
     };
   }
   if (kind === "workflow-role-save" || kind === "workflow-role-change") {
@@ -1955,20 +2034,47 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
     };
   }
   if (k === "workflow-role-settings") {
-    const o = closed(v, ["kind", "epoch", "roles"]);
+    const o = closed(v, [
+      "kind",
+      "epoch",
+      "roles",
+      ...(Object.hasOwn(v ?? {}, "defaultModel") ? ["defaultModel"] : []),
+      ...(Object.hasOwn(v ?? {}, "favoriteModels") ? ["favoriteModels"] : []),
+    ]);
     return {
       kind: k,
       epoch: decodeId(o.epoch),
       roles: decodeRoleMap(o.roles, decodeModelSelector),
+      ...(o.defaultModel === undefined
+        ? {}
+        : { defaultModel: nullable(o.defaultModel, decodeModelSelector) }),
+      ...(o.favoriteModels === undefined
+        ? {}
+        : {
+            favoriteModels: list(o.favoriteModels, 128, (entry) => {
+              const s = text(entry, 384, true);
+              if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(s) || !s.includes("/"))
+                throw new ContractError("invalid");
+              return s;
+            }),
+          }),
     };
   }
   if (k === "conversation-context") {
     const o = closed(v, ["kind", "context"]);
     return { kind: k, context: decodeConversationContext(o.context) };
   }
-  if (k === "conversation-models") {
+  if (k === "conversation-models" || k === "models") {
     const o = closed(v, ["kind", "catalog"]);
     return { kind: k, catalog: decodeModelCatalog(o.catalog) };
+  }
+  if (k === "reloaded-models") {
+    const o = closed(v, ["kind", "commandId", "catalog"]);
+    return {
+      kind: k,
+      commandId: decodeId(o.commandId),
+      catalog: decodeModelCatalog(o.catalog),
+    };
   }
   if (k === "conversation-model") {
     const o = closed(v, ["kind", "commandId", "choice"]);

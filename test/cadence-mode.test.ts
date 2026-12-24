@@ -30,6 +30,7 @@ import {
   restoreCadenceMode,
   transcriptText,
 } from "../src/cadence-mode.ts";
+import { CadencePreferences } from "../src/cadence-preferences.ts";
 import * as identity from "../src/conversation-identity.ts";
 import {
   type DesignDraft,
@@ -163,6 +164,30 @@ function host(
     workbenchCommand: vi.fn(async (c: any) => {
       if (c.kind === "restore-model")
         return ok({ kind: "accepted", commandId: c.commandId });
+      if (c.kind === "cadence-preferences-save") {
+        try {
+          new CadencePreferences(join(root, "agent")).savePreferences(
+            {
+              ...(c.defaultModel !== undefined
+                ? { defaultModel: c.defaultModel }
+                : {}),
+              ...(c.favoriteModels !== undefined
+                ? { favoriteModels: c.favoriteModels }
+                : {}),
+            },
+            undefined,
+            { replaceCorrupt: c.replaceCorrupt === true },
+          );
+          return ok({ kind: "accepted", commandId: c.commandId });
+        } catch (error) {
+          return refusal(
+            error instanceof Error && "code" in error
+              ? String((error as { code: unknown }).code)
+              : "corrupt-selected",
+            "none",
+          );
+        }
+      }
       if (c.kind === "cadence-mode")
         return ok({
           kind: "cadence-mode",
@@ -239,6 +264,22 @@ function host(
       });
     }),
     workbenchRead: vi.fn(async (r: any) => {
+      if (r.kind === "workflow-role-settings") {
+        try {
+          const saved = new CadencePreferences(
+            join(root, "agent"),
+          ).readSettings();
+          return ok({
+            kind: r.kind,
+            epoch,
+            roles: saved.roles,
+            defaultModel: saved.model,
+            favoriteModels: saved.favoriteModels,
+          });
+        } catch {
+          return refusal("corrupt-selected", "none");
+        }
+      }
       if (r.kind === "conversation-context")
         return ok({
           kind: r.kind,

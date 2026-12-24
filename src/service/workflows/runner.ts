@@ -514,10 +514,7 @@ export class WorkflowRunner {
         launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
           ownerSecrets: this.store.secrets(),
           initial,
-          agentDir:
-            kind === "implementation"
-              ? this.store.o.models.agentDirectory
-              : undefined,
+          agentDir: this.store.o.models.agentDirectory,
           onRouteCheck:
             checkRoute &&
             (async (text, secrets) => {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   statSync,
@@ -9,19 +10,34 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import {
+  CadencePreferences,
+  preferencesStore,
+} from "../src/cadence-preferences.ts";
 import type { ModelSelector } from "../src/service/contracts/domain.ts";
-import { decodeWorkbenchCommand } from "../src/service/contracts/workbench.ts";
+import {
+  decodeWorkbenchCommand,
+  type WorkbenchCommand,
+  type WorkbenchRead,
+} from "../src/service/contracts/workbench.ts";
 import {
   decodeWorkflowRequest,
   type WorkflowRequest,
 } from "../src/service/contracts/workflow.ts";
+import { ConversationContexts } from "../src/service/conversation-contexts.ts";
+import { Conversations } from "../src/service/conversations.ts";
 import {
   readRoleSettings,
   writeRoleSetting,
 } from "../src/service/server-config.ts";
 import { Workbench } from "../src/service/workbench.ts";
-import { workerModel } from "../src/service/workflows/role-models.ts";
+import {
+  coordinatorModel,
+  workerModel,
+} from "../src/service/workflows/role-models.ts";
 import { Workflows } from "../src/service/workflows.ts";
+import { ServiceClient } from "../src/service-client.ts";
+import { httpOutputLimit } from "../src/service-wire.ts";
 import { deliveryFixture } from "./helpers/delivery-fixture.ts";
 import { deferred } from "./helpers/service-http-fixture.ts";
 import { fixtureRuntime } from "./helpers/worker-runtime.ts";
@@ -48,7 +64,7 @@ it("changes only the selected .env line through its original link, refusing stal
     expect(statSync(real).mode & 0o777).toBe(0o600);
   writeFileSync(
     real,
-    other + `CADENCE_MODEL_IMPLEMENTATION='${JSON.stringify(second)}'\r\n`,
+    `${other}CADENCE_MODEL_IMPLEMENTATION='${JSON.stringify(second)}'\r\n`,
   );
   expect(readRoleSettings(path)).toEqual({ implementation: second });
   expect(() => writeRoleSetting(path, "implementation", first, null)).toThrow(
@@ -60,7 +76,7 @@ it("changes only the selected .env line through its original link, refusing stal
     JSON.stringify({ ...first, apiKey: "not allowed" }),
     `${JSON.stringify(first)}\nCADENCE_MODEL_IMPLEMENTATION=${JSON.stringify(second)}`,
   ]) {
-    writeFileSync(real, other + `CADENCE_MODEL_IMPLEMENTATION=${bad}`);
+    writeFileSync(real, `${other}CADENCE_MODEL_IMPLEMENTATION=${bad}`);
     expect(() => readRoleSettings(path)).toThrow("corrupt-selected");
   }
 });
@@ -155,6 +171,8 @@ it("binds role defaults and thinking adjustment into approval; changes future pl
     kind: "workflow-role-settings",
     epoch,
     roles: { planning: requested },
+    defaultModel: null,
+    favoriteModels: [],
   });
   const save = {
     kind: "workflow-role-save" as const,
@@ -165,8 +183,25 @@ it("binds role defaults and thinking adjustment into approval; changes future pl
     choice: second,
   };
   bench.command(save, caller);
-  expect(readRoleSettings(env)).toEqual({ planning: second });
-  writeRoleSetting(env, "planning", second, requested);
+  // Saving writes to settings.json cleanly without mutating the .env file.
+  expect(CadencePreferences.forConfig(env).readSettings().roles).toEqual({
+    planning: second,
+  });
+  expect(readRoleSettings(env)).toEqual({ planning: requested });
+  // Restore `requested` into settings.json (with its xhigh thinking) for the delivery test below.
+  bench.command(
+    {
+      kind: "workflow-role-save",
+      commandId: randomUUID(),
+      epoch,
+      role: "planning",
+      expected: second,
+      choice: first,
+    },
+    caller,
+  );
+  // Also write requested directly so xhigh adjustment is exercised on bindRoles.
+  CadencePreferences.forConfig(env).saveRole("planning", first, requested);
   const id = randomUUID();
   command({ action: "deliver", plan: plan(), model: f.execution.version }, id);
   const p = workflows.proposal(id);
@@ -330,4 +365,367 @@ it("an unavailable configured research model settles the admitted run without a 
     },
   });
   expect(f.launches).toEqual([]);
+});
+it("stores coordinator role and Cadence preferences (defaultModel, favoriteModels) in settings.json without mutating .env", () => {
+  const f = owner();
+  const { bench, caller, workflows, env, epoch } = f;
+  // Unset coordinator returns null (inherits conversation model).
+  expect(coordinatorModel(workflows.store)).toBeNull();
+  // Save coordinator role cleanly to settings.json.
+  bench.command(
+    {
+      kind: "workflow-role-save",
+      commandId: randomUUID(),
+      epoch,
+      role: "coordinator",
+      expected: null,
+      choice: first,
+    },
+    caller,
+  );
+  expect(coordinatorModel(workflows.store)).toMatchObject(first);
+  // Save defaultModel and favoriteModels into settings.json.
+  bench.command(
+    {
+      kind: "cadence-preferences-save",
+      commandId: randomUUID(),
+      epoch,
+      defaultModel: second,
+      favoriteModels: ["pi/reviewer", "pi/peer"],
+    },
+    caller,
+  );
+  expect(bench.read({ kind: "workflow-role-settings" })).toEqual({
+    kind: "workflow-role-settings",
+    epoch,
+    roles: { coordinator: first },
+    defaultModel: second,
+    favoriteModels: ["pi/reviewer", "pi/peer"],
+  });
+  // Coordinator is conversation-level, not a mid-run worker override.
+  expect(() =>
+    bench.command(
+      {
+        kind: "workflow-role-change",
+        commandId: randomUUID(),
+        epoch,
+        role: "coordinator",
+        runId: randomUUID(),
+        revision: 0,
+        confirmed: true,
+        choice: second,
+      },
+      caller,
+    ),
+  ).toThrow("forbidden");
+  // Clearing coordinator returns to inheriting conversation model.
+  bench.command(
+    {
+      kind: "workflow-role-save",
+      commandId: randomUUID(),
+      epoch,
+      role: "coordinator",
+      expected: first,
+      choice: null,
+    },
+    caller,
+  );
+  expect(coordinatorModel(workflows.store)).toBeNull();
+  // .env was never created/touched by settings.json updates.
+  expect(readRoleSettings(env)).toEqual({});
+});
+
+it("named server settings isolate defaultModel across Workbench, ConversationContexts, local caller bounds, reload-models routing, and Conversations.send coordinator overrides", async () => {
+  const f = owner();
+  const agentDir = join(f.home, "agent");
+  const namedEnv = join(agentDir, "cadence", "servers", "work.env");
+  mkdirSync(join(agentDir, "cadence", "servers"), { recursive: true });
+  writeFileSync(namedEnv, "CADENCE_PORT=19001\n");
+  const catalogEntries = [first, second].map((s) => ({
+    ...s,
+    eligibility: "candidate" as const,
+    thinking: [{ level: "high" as const, selectable: true }],
+  }));
+  const reloadCalls: (boolean | undefined)[] = [];
+  const namedVersion = {
+    epoch: f.epoch,
+    accessGeneration: 1,
+    configRev: 1,
+    catalogId: randomUUID(),
+  };
+  const retainedSelections = new Map<
+    string,
+    ModelSelector & { sourceSelectionId: string }
+  >();
+  const ensureRetained = (s: ModelSelector) => {
+    const k = JSON.stringify(s);
+    let existing = retainedSelections.get(k);
+    if (!existing) {
+      existing = { ...s, sourceSelectionId: randomUUID() };
+      retainedSelections.set(k, existing);
+    }
+    return existing;
+  };
+  let selectedChoice: (ModelSelector & { sourceSelectionId: string }) | null =
+    null;
+  const modelsStub = {
+    catalogGeneration: 1,
+    assertCurrent() {},
+    workerSettings: fixtureRuntime,
+    retainedSelection: ensureRetained,
+    retainSelection: ensureRetained,
+    catalog: () => ({
+      status: "complete" as const,
+      entries: catalogEntries,
+      withheld: 0,
+    }),
+    reloadCatalog: async (opts?: { refreshNetwork?: boolean }) => {
+      reloadCalls.push(opts?.refreshNetwork);
+    },
+    prepareTracked: () => ({
+      result: Promise.resolve({
+        status: "refused",
+        error: { code: "auth-unavailable" },
+      }),
+      settled: Promise.resolve(),
+    }),
+  };
+  const choiceStub = {
+    snapshot: () => ({ version: namedVersion, selected: selectedChoice }),
+    catalog: () => ({
+      version: namedVersion,
+      selected: selectedChoice,
+      status: "complete" as const,
+      entries: catalogEntries,
+      withheld: 0,
+      remembered: preferencesStore(agentDir, namedEnv)?.read() ?? null,
+    }),
+    choose: ({ choice }: { choice: ModelSelector }) => {
+      selectedChoice = ensureRetained(choice);
+      return { version: namedVersion, selected: selectedChoice };
+    },
+  };
+  const ownerStub = {
+    state: "idle",
+    lease: { assert() {}, registration: { epoch: f.epoch } },
+    trackConversation(p: Promise<unknown>) {
+      void p.catch(() => {});
+    },
+    trackWork(p: Promise<unknown>) {
+      void p.catch(() => {});
+    },
+  };
+  const contexts = new ConversationContexts({
+    coordination: f.c,
+    owner: ownerStub as never,
+    models: modelsStub as never,
+    choice: choiceStub as never,
+    cwd: f.root,
+    agentDir,
+    roleConfig: namedEnv,
+    secrets: () => [],
+  });
+  const namedWorkflows = new Workflows({
+    coordination: f.c,
+    owner: ownerStub as never,
+    models: modelsStub as never,
+    choice: choiceStub as never,
+    contexts,
+    cwd: f.root,
+    agentDir,
+    roleConfig: namedEnv,
+    secrets: () => [],
+    gate: {} as never,
+    hostUrl: new URL("file:///unused"),
+  } as never);
+  const bench = Object.create(Workbench.prototype) as Workbench;
+  Object.assign(bench, {
+    workflows: namedWorkflows,
+    contexts,
+    o: {
+      owner: ownerStub,
+      models: modelsStub,
+      choice: choiceStub,
+      agentDir,
+      roleConfig: namedEnv,
+    },
+  });
+
+  // 1. Named service preferences write exclusively to servers/work.settings.json,
+  //    never default cadence/settings.json, and ConversationContexts reads that exact store.
+  const localCaller = {
+    authority: "local" as const,
+    attachmentId: randomUUID(),
+    accessGeneration: 1,
+  };
+  // Local callers may save defaultModel (including replaceCorrupt), never favoriteModels.
+  expect(() =>
+    bench.command(
+      {
+        kind: "cadence-preferences-save",
+        commandId: randomUUID(),
+        epoch: f.epoch,
+        favoriteModels: ["pi/reviewer"],
+      },
+      localCaller,
+    ),
+  ).toThrow("forbidden");
+  await bench.command(
+    {
+      kind: "cadence-preferences-save",
+      commandId: randomUUID(),
+      epoch: f.epoch,
+      defaultModel: second,
+    },
+    localCaller,
+  );
+  expect(CadencePreferences.forConfig(namedEnv).read()).toEqual(second);
+  expect(new CadencePreferences(agentDir).read()).toBeNull();
+  const convId = randomUUID();
+  const convCatalog = contexts.catalog({ id: convId, cwd: f.root });
+  expect(convCatalog.remembered).toEqual(second);
+
+  // 2. ServiceClient.models routes read reload to GET reload-models and refreshNetwork to POST reload-models.
+  const client = new ServiceClient({
+    workbenchRead: async (req: WorkbenchRead) => ({
+      kind: "ok",
+      value: await bench.read(req),
+    }),
+    workbenchCommand: async (cmd: WorkbenchCommand) => ({
+      kind: "ok",
+      value: await bench.command(cmd, f.caller),
+    }),
+  } as never);
+  const localReload = await client.models(undefined, undefined, true, false);
+  expect(localReload.kind).toBe("ok");
+  expect(reloadCalls).toEqual([false]);
+  const netReload = await client.models(undefined, undefined, true, true);
+  expect(netReload.kind).toBe("ok");
+  expect(reloadCalls).toEqual([false, true]);
+  expect(httpOutputLimit("workbenchCommand")).toBe(2 * 1024 * 1024);
+  expect(
+    httpOutputLimit("workbenchCommand", {
+      kind: "ok",
+      value: { kind: "reloaded-models" },
+    }),
+  ).toBe(2 * 1024 * 1024);
+  expect(
+    httpOutputLimit("workbenchCommand", {
+      kind: "ok",
+      value: { kind: "accepted" },
+    }),
+  ).toBe(512 * 1024);
+
+  // 3. Conversations.send uses coordinatorModel override for Cadence turns without mutating context.model,
+  //    leaves ordinary turns on context.model, and refuses when coordinator points to an unavailable model.
+  const dispatched: ModelSelector[] = [];
+  const conversations = new Conversations({
+    contexts,
+    coordination: f.c,
+    owner: ownerStub as never,
+    models: modelsStub as never,
+    choice: choiceStub as never,
+    agentDir,
+    roleConfig: namedEnv,
+    cwd: f.root,
+    secrets: () => [],
+    resolveCoordinatorModel: () => coordinatorModel(namedWorkflows.store),
+  });
+  vi.spyOn(
+    conversations as unknown as {
+      run: (live: { execution: { model: ModelSelector } }) => Promise<unknown>;
+    },
+    "run",
+  ).mockImplementation(async (live) => {
+    dispatched.push(live.execution.model);
+    return { status: "completed", outcome: "completed" };
+  });
+  // Set conversation model to `second`, and coordinator role to `first`.
+  const chosen = contexts.choose(
+    { id: convId, cwd: f.root },
+    convCatalog.version,
+    second,
+    false,
+  );
+  await bench.command(
+    {
+      kind: "workflow-role-save",
+      commandId: randomUUID(),
+      epoch: f.epoch,
+      role: "coordinator",
+      expected: null,
+      choice: first,
+    },
+    f.caller,
+  );
+  // Cadence mode turn (with control, non-reply) dispatches with `first` (coordinator override).
+  conversations.send(
+    {
+      kind: "send",
+      commandId: randomUUID(),
+      conversationId: convId,
+      head: null,
+      text: "design this",
+      model: chosen.version,
+    },
+    { instructions: "coordinator instructions", accept: () => {} } as never,
+  );
+  await new Promise((r) => setImmediate(r));
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0]).toMatchObject(first);
+  // Conversation context model stays `second`, never overwritten by coordinator override.
+  expect(
+    contexts.records.read({ id: convId, cwd: f.root }).context.model,
+  ).toEqual(second);
+  // Ordinary turn (no control) uses conversation model `second`, unaffected by coordinator role.
+  const convIdOrdinary = randomUUID();
+  const cOrd = contexts.choose(
+    { id: convIdOrdinary, cwd: f.root },
+    contexts.catalog({ id: convIdOrdinary, cwd: f.root }).version,
+    second,
+    false,
+  );
+  conversations.send({
+    kind: "send",
+    commandId: randomUUID(),
+    conversationId: convIdOrdinary,
+    head: null,
+    text: "ordinary chat",
+    model: cOrd.version,
+  });
+  await new Promise((r) => setImmediate(r));
+  expect(dispatched).toHaveLength(2);
+  expect(dispatched[1]).toMatchObject(second);
+  // Unavailable coordinator binding explicitly refuses with auth-unavailable (never falls back).
+  const unavailable = {
+    provider: "missing",
+    model: "gone",
+    api: "openai-completions",
+    thinking: "high" as const,
+  };
+  CadencePreferences.forConfig(namedEnv).saveRole(
+    "coordinator",
+    first,
+    unavailable,
+  );
+  const convId2 = randomUUID();
+  const c2 = contexts.choose(
+    { id: convId2, cwd: f.root },
+    contexts.catalog({ id: convId2, cwd: f.root }).version,
+    second,
+    false,
+  );
+  expect(() =>
+    conversations.send(
+      {
+        kind: "send",
+        commandId: randomUUID(),
+        conversationId: convId2,
+        head: null,
+        text: "design again",
+        model: c2.version,
+      },
+      { instructions: "coordinator instructions", accept: () => {} } as never,
+    ),
+  ).toThrow("auth-unavailable");
 });
