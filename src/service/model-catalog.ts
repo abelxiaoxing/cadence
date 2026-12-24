@@ -3,13 +3,14 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   ContractError,
+  decodeModelApi,
   decodeModelCandidate,
   decodeModelSelector,
   LIMITS,
+  type ModelAuthSource,
   type ModelCandidate,
   type ModelSelection,
   type ModelSelector,
-  modelApis,
   thinkingLevels,
 } from "../service-contract.ts";
 import { diagnosticText } from "../verification-diagnostics.ts";
@@ -30,7 +31,13 @@ export type CatalogModels = Pick<
   | "getModels"
   | "getModel"
   | "getProvider"
->;
+> &
+  Partial<
+    Pick<
+      ModelRuntime,
+      "getAvailableSnapshot" | "hasConfiguredAuth" | "getProviderAuthStatus"
+    >
+  >;
 export type ModelThinking = (model: Model<Api>) => readonly string[];
 export type PublicIdentifierCheck = (value: string) => boolean;
 const UNSAFE_IDENTIFIER = /[\p{Cc}\p{Cf}\p{Cs}]/u;
@@ -92,6 +99,44 @@ export function exactEnvironment(
       throw new ContractError("stale");
   }
 }
+
+function runtimeHasConfiguredAuth(
+  runtime: CatalogModels,
+  providerId: string,
+): boolean {
+  try {
+    if (runtime.hasConfiguredAuth?.(providerId)) return true;
+    const status = runtime.getProviderAuthStatus?.(providerId);
+    if (status?.configured) return true;
+  } catch {
+    /* Optional on minimal mocks. */
+  }
+  return false;
+}
+
+function inferAuthSource(
+  runtime: CatalogModels,
+  current: PiSnapshot,
+  providerId: string,
+): ModelAuthSource | undefined {
+  const credential = current.credentials[providerId];
+  if (credential?.type === "oauth") return "oauth";
+  if (credential?.type === "api_key") return "api_key";
+  if (current.providers[providerId]?.apiKey) return "config";
+  try {
+    const status = runtime.getProviderAuthStatus?.(providerId);
+    if (status?.configured) {
+      if (status.source === "environment") return "environment";
+      if (status.source === "stored") return "api_key";
+      return "config";
+    }
+  } catch {
+    /* Optional on minimal mocks. */
+  }
+  if (runtimeHasConfiguredAuth(runtime, providerId)) return "environment";
+  return undefined;
+}
+
 export function validateCatalogModel(
   runtime: CatalogModels,
   thinking: ModelThinking,
@@ -130,10 +175,13 @@ export function validateCatalogModel(
       : !provider?.auth.apiKey
   )
     throw new ContractError("unsupported-context");
+  const ambientConfigured = runtimeHasConfiguredAuth(runtime, input.provider);
   if (
     credential?.type === "api_key"
-      ? !credential.key
-      : !credential && !current.providers[input.provider]?.apiKey
+      ? !credential.key && !ambientConfigured
+      : !credential &&
+        !current.providers[input.provider]?.apiKey &&
+        !ambientConfigured
   )
     throw new ContractError("auth-unavailable");
   const selected = {
@@ -146,6 +194,62 @@ export function validateCatalogModel(
   exactEnvironment(launch, { ...selected, selection: input }, current);
   return selected;
 }
+
+function safeModelApi(value: unknown): string | null {
+  try {
+    return decodeModelApi(value);
+  } catch {
+    return null;
+  }
+}
+
+const THINKING_SUFFIX_SET = new Set<string>(thinkingLevels);
+
+function stripThinkingSuffix(pattern: string): string {
+  const colon = pattern.lastIndexOf(":");
+  if (colon <= 0) return pattern;
+  const suffix = pattern.slice(colon + 1).toLowerCase();
+  return THINKING_SUFFIX_SET.has(suffix) ? pattern.slice(0, colon) : pattern;
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`,
+    "i",
+  );
+}
+
+/** Match Pi CLI's `enabledModels` (`/scoped-models`) patterns: exact
+ * `provider/model` (with optional `:thinking`), bare `model`, or glob (`*`/`?`). */
+function buildScopedMatcher(
+  patterns: readonly string[] | undefined,
+): ((provider: string, modelId: string) => boolean) | null {
+  if (!patterns?.length) return null;
+  const exactFull = new Set<string>();
+  const exactModel = new Set<string>();
+  const globs: RegExp[] = [];
+  for (const raw of patterns) {
+    const cleaned = stripThinkingSuffix(raw.trim());
+    if (!cleaned) continue;
+    if (cleaned.includes("*") || cleaned.includes("?")) {
+      globs.push(globToRegExp(cleaned));
+    } else if (cleaned.includes("/")) {
+      exactFull.add(cleaned.toLowerCase());
+    } else {
+      exactModel.add(cleaned.toLowerCase());
+    }
+  }
+  if (!exactFull.size && !exactModel.size && !globs.length) return null;
+  return (provider: string, modelId: string) => {
+    const full = `${provider}/${modelId}`;
+    const fullLower = full.toLowerCase();
+    const idLower = modelId.toLowerCase();
+    if (exactFull.has(fullLower) || exactModel.has(idLower)) return true;
+    return globs.some((re) => re.test(full) || re.test(modelId));
+  };
+}
+
 export function projectModelCatalog(
   runtime: CatalogModels,
   supportedThinking: ModelThinking,
@@ -157,32 +261,66 @@ export function projectModelCatalog(
   entries: ModelCandidate[];
   withheld: number;
 } {
+  const availableSnapshot = runtime.getAvailableSnapshot?.() ?? [];
+  const availableByProvider = new Map<string, readonly Model<Api>[]>();
+  for (const model of availableSnapshot) {
+    let bucket = availableByProvider.get(model.provider);
+    if (!bucket) {
+      bucket = [];
+      availableByProvider.set(model.provider, bucket);
+    }
+    (bucket as Model<Api>[]).push(model);
+  }
   const providers = [
     ...new Set([
       ...Object.keys(current.credentials),
       ...Object.keys(current.providers),
+      ...availableByProvider.keys(),
     ]),
   ].sort();
+
+  const modelsForProvider = (providerId: string): readonly Model<Api>[] => {
+    const provider = runtime.getProvider(providerId);
+    const raw = runtime.getModels(providerId);
+    const credential = current.credentials[providerId];
+    const filtered = provider?.filterModels
+      ? provider.filterModels(raw, credential)
+      : raw;
+    const seen = new Set<string>();
+    const unique: Model<Api>[] = [];
+    for (const model of filtered) {
+      if (seen.has(model.id)) continue;
+      seen.add(model.id);
+      unique.push(model);
+    }
+    return unique;
+  };
+
   // Check counts before projecting/cloning any model list. No partial roster.
   let count = 0;
+  const providerModels = new Map<string, readonly Model<Api>[]>();
   for (const provider of providers) {
     if (
       runtime.getRegisteredNativeProvider(provider) ||
       runtime.getRegisteredProviderConfig(provider)
     )
       throw new ContractError("unsupported-context");
-    count += runtime.getModels(provider).length;
-    if (count > LIMITS.maxPageEntries)
+    const list = modelsForProvider(provider);
+    providerModels.set(provider, list);
+    count += list.length;
+    if (count > LIMITS.maxCatalogEntries)
       return { status: "capacity", entries: [], withheld: 0 };
   }
   const isPublicId = publicIdentifierChecker(literals);
+  const isScoped = buildScopedMatcher(current.enabledModels);
   const entries: ModelCandidate[] = [];
   let withheld = 0;
   for (const provider of providers) {
-    const models = runtime.getModels(provider);
-    if (entries.length + withheld + models.length > LIMITS.maxPageEntries)
+    const models = providerModels.get(provider) ?? [];
+    if (entries.length + withheld + models.length > LIMITS.maxCatalogEntries)
       throw new ContractError("capacity");
     const providerSafe = isPublicId(provider);
+    const authSource = inferAuthSource(runtime, current, provider);
     for (const model of models) {
       if (model.provider !== provider)
         throw new ContractError("unsupported-context");
@@ -192,7 +330,7 @@ export function projectModelCatalog(
         withheld++;
         continue;
       }
-      const api = modelApis.find((api) => api === model.api) ?? null;
+      const api = safeModelApi(model.api);
       // The SDK may report levels outside the closed vocabulary; project only
       // known ones so decodeModelCandidate cannot refuse the whole catalog.
       const levels = supportedThinking(model).filter((level) =>
@@ -226,6 +364,29 @@ export function projectModelCatalog(
           else throw error;
         }
       }
+      const rawName = typeof model.name === "string" ? model.name.trim() : "";
+      const safeName =
+        rawName &&
+        rawName !== model.id &&
+        rawName.length <= 256 &&
+        isPublicId(rawName)
+          ? rawName
+          : undefined;
+      const rawLabel =
+        typeof (model as { label?: unknown }).label === "string"
+          ? ((model as { label?: string }).label ?? "").trim()
+          : "";
+      const safeLabel =
+        rawLabel && rawLabel.length <= 128 && isPublicId(rawLabel)
+          ? rawLabel
+          : undefined;
+      const rawRank = (model as { rank?: unknown }).rank;
+      const safeRank =
+        Number.isSafeInteger(rawRank) &&
+        (rawRank as number) >= 0 &&
+        (rawRank as number) <= 10000
+          ? (rawRank as number)
+          : undefined;
       entries.push(
         decodeModelCandidate({
           provider,
@@ -240,6 +401,15 @@ export function projectModelCatalog(
           ...(Number.isSafeInteger(model.contextWindow) &&
           model.contextWindow > 0
             ? { contextWindow: model.contextWindow }
+            : {}),
+          ...(safeName ? { name: safeName } : {}),
+          ...(safeLabel ? { label: safeLabel } : {}),
+          ...(safeRank !== undefined ? { rank: safeRank } : {}),
+          ...(authSource && eligibility === "candidate" ? { authSource } : {}),
+          ...(isScoped &&
+          eligibility === "candidate" &&
+          isScoped(provider, model.id)
+            ? { scoped: true }
             : {}),
           eligibility,
         }),

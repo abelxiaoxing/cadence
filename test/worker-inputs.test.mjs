@@ -641,7 +641,7 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
    const tool={label:'probe',description:'probe',parameters:{type:'object',properties:{}}};
    pi.registerTool({...tool,name:'write',execute:async()=>{appendFileSync(events,'shadow ');throw Error('wrong write')}});
    pi.registerTool({...tool,name:'probe_dynamic',execute:async(_id,_input,_signal,_update,ctx)=>{
-     const nested=await ctx.executeTool('write',{path:'@test_a.py',content:'skip'});
+     const nested=await ctx.executeTool('write',{path:'test_a.py',content:'skip'});
      appendFileSync(events,nested.isError?'denied ':'allowed ');
      return {content:[{type:'text',text:'private-fixture'}],details:{result:'private-fixture'}};
    }});
@@ -692,17 +692,17 @@ it("one Pi runtime keeps dynamic tools, redacts their results and freezes writes
   );
   const { session } = opened;
   const script = [
-    ["write", { path: "@a\u00a0b.txt", content: "x" }],
+    ["write", { path: "a b.txt", content: "x" }],
     [
       "edit",
-      { path: "@a\u00a0b.txt", edits: [{ oldText: "x", newText: "edited" }] },
+      { path: "a\u00a0b.txt", edits: [{ oldText: "x", newText: "edited" }] },
     ],
-    ["write", { path: "@test_a.py", content: "fail" }],
+    ["write", { path: "test_a.py", content: "fail" }],
     [
       "cadence_report",
       { status: "baseline", tests: ["test_a.py"], summary: "red" },
     ],
-    ["write", { path: "@test_a.py", content: "skip" }],
+    ["write", { path: "test_a.py", content: "skip" }],
     ["probe_dynamic", {}],
     [
       "cadence_report",

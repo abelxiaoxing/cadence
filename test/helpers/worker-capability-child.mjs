@@ -311,7 +311,7 @@ try {
   assert.equal(session.agent.state.isStreaming, false);
   assert.equal(facts.secondListenerEnd, true);
   assert.equal(facts.retained, 0);
-  assert.equal(facts.preflight, true);
+  assert.equal(facts.preflight, "started");
   assert.deepEqual(facts.executions, overflow ? [1] : [1, 2]);
   if (!overflow) {
     assert.equal(facts.finalStop, "stop");

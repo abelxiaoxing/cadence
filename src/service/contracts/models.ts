@@ -12,18 +12,19 @@ import {
   text,
 } from "./core.ts";
 import {
+  decodeModelApi,
   decodeModelSelection,
   decodeModelSelector,
   type ModelSelection,
   type ModelSelector,
-  modelApis,
   thinkingLevels,
 } from "./domain.ts";
 
 export const workflowRoles = [
-  "research",
+  "coordinator",
   "planning",
   "implementation",
+  "research",
 ] as const;
 export const recordedRoles = [
   ...workflowRoles,
@@ -143,10 +144,22 @@ export interface ModelChoiceState {
   version: ChoiceVersion;
   selected: ModelSelection | null;
 }
+export type ModelAuthSource = "oauth" | "api_key" | "config" | "environment";
+
 export interface ModelCandidate {
   images?: boolean;
   /** The model's context window in tokens, when its source states one. */
   contextWindow?: number;
+  /** Optional display name (e.g. "Gemini Neon") when distinct or provided by Pi. */
+  name?: string;
+  /** Optional Pi catalog label. */
+  label?: string;
+  /** Optional Pi catalog search rank (lower ranks higher in tie-breaks). */
+  rank?: number;
+  /** How this provider is authenticated (OAuth sign-in, stored key, models.json or env/ambient). */
+  authSource?: ModelAuthSource;
+  /** True when matched by Pi's `enabledModels` (scoped-models) setting. */
+  scoped?: boolean;
   provider: string;
   model: string;
   api: ModelSelection["api"] | null;
@@ -155,6 +168,10 @@ export interface ModelCandidate {
     selectable: boolean;
   }[];
   eligibility: "candidate" | "unsupported" | "auth-unavailable";
+}
+export interface ModelSdkInfo {
+  version: string;
+  source: "managed" | "bundled";
 }
 /** Credential-free discovery only: no owner version or installed selection. */
 export interface ModelPreview {
@@ -166,6 +183,8 @@ export interface ModelPreview {
   /** The saved preference that the next Send would install, read only and
    * offered only when it names a selectable entry of this catalog. */
   remembered: ModelSelector | null;
+  /** Active Pi SDK version/source observed during discovery, when known. */
+  sdk?: ModelSdkInfo;
 }
 export interface ModelCatalog extends ModelChoiceState, ModelPreview {}
 export interface ChooseModelRequest {
@@ -206,6 +225,8 @@ export function decodeChooseModelRequest(value: unknown): ChooseModelRequest {
     choice: decodeModelSelector(o.choice),
   };
 }
+const AUTH_SOURCES = ["oauth", "api_key", "config", "environment"] as const;
+
 export function decodeModelCandidate(value: unknown): ModelCandidate {
   const o = closed(value, [
     "provider",
@@ -215,15 +236,27 @@ export function decodeModelCandidate(value: unknown): ModelCandidate {
     "eligibility",
     ...(Object.hasOwn(value ?? {}, "images") ? ["images"] : []),
     ...(Object.hasOwn(value ?? {}, "contextWindow") ? ["contextWindow"] : []),
+    ...(Object.hasOwn(value ?? {}, "name") ? ["name"] : []),
+    ...(Object.hasOwn(value ?? {}, "label") ? ["label"] : []),
+    ...(Object.hasOwn(value ?? {}, "rank") ? ["rank"] : []),
+    ...(Object.hasOwn(value ?? {}, "authSource") ? ["authSource"] : []),
+    ...(Object.hasOwn(value ?? {}, "scoped") ? ["scoped"] : []),
   ]);
   const candidate: ModelCandidate = {
     ...(o.images === undefined ? {} : { images: bool(o.images) }),
     ...(o.contextWindow === undefined
       ? {}
       : { contextWindow: integer(o.contextWindow, 1) }),
+    ...(o.name === undefined ? {} : { name: text(o.name, 256, true) }),
+    ...(o.label === undefined ? {} : { label: text(o.label, 128, true) }),
+    ...(o.rank === undefined ? {} : { rank: integer(o.rank, 0, 10000) }),
+    ...(o.authSource === undefined
+      ? {}
+      : { authSource: oneOf(o.authSource, AUTH_SOURCES) }),
+    ...(o.scoped === undefined ? {} : { scoped: bool(o.scoped) }),
     provider: text(o.provider, 128, true),
     model: text(o.model, 256, true),
-    api: nullable(o.api, (v) => oneOf(v, modelApis)),
+    api: nullable(o.api, decodeModelApi),
     thinking: list(o.thinking, 7, (v) => {
       const t = closed(v, ["level", "selectable"]);
       return {
@@ -290,16 +323,33 @@ export function catalogOffers(
       e.thinking.some((t) => t.selectable && t.level === selector.thinking),
   );
 }
+function decodeModelSdkInfo(value: unknown): ModelSdkInfo {
+  const o = closed(value, ["version", "source"]);
+  return {
+    version: text(o.version, 64, true),
+    source: oneOf(o.source, ["managed", "bundled"]),
+  };
+}
 export function decodeModelPreview(value: unknown): ModelPreview {
-  canonicalJson({ kind: "ok", value }, LIMITS.pageBytes);
-  const o = closed(value, ["status", "entries", "withheld", "remembered"]);
-  const entries = list(o.entries, LIMITS.maxPageEntries, decodeModelCandidate);
+  canonicalJson({ kind: "ok", value }, LIMITS.catalogBytes);
+  const o = closed(value, [
+    "status",
+    "entries",
+    "withheld",
+    "remembered",
+    ...(Object.hasOwn(value ?? {}, "sdk") ? ["sdk"] : []),
+  ]);
+  const entries = list(
+    o.entries,
+    LIMITS.maxCatalogEntries,
+    decodeModelCandidate,
+  );
   const remembered = nullable(o.remembered, decodeModelSelector);
   const status = oneOf(o.status, ["complete", "capacity"]);
-  const withheld = integer(o.withheld, 0, LIMITS.maxPageEntries);
+  const withheld = integer(o.withheld, 0, LIMITS.maxCatalogEntries);
   if (
     (status === "capacity" && (entries.length || withheld)) ||
-    entries.length + withheld > LIMITS.maxPageEntries ||
+    entries.length + withheld > LIMITS.maxCatalogEntries ||
     new Set(entries.map((e) => canonicalJson([e.provider, e.model]))).size !==
       entries.length ||
     (remembered && !catalogOffers(entries, remembered))
@@ -310,6 +360,7 @@ export function decodeModelPreview(value: unknown): ModelPreview {
     entries,
     withheld,
     remembered,
+    ...(o.sdk === undefined ? {} : { sdk: decodeModelSdkInfo(o.sdk) }),
   };
 }
 
@@ -321,9 +372,10 @@ export function decodeModelCatalog(value: unknown): ModelCatalog {
     "entries",
     "withheld",
     "remembered",
+    ...(Object.hasOwn(value ?? {}, "sdk") ? ["sdk"] : []),
   ]);
   const { version, selected, ...preview } = o;
-  canonicalJson({ kind: "ok", value }, LIMITS.pageBytes);
+  canonicalJson({ kind: "ok", value }, LIMITS.catalogBytes);
   return {
     ...decodeModelPreview(preview),
     version: decodeChoiceVersion(version),

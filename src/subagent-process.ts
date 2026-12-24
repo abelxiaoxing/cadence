@@ -52,6 +52,7 @@ import {
 } from "./worker-public.ts";
 import { WorkerRecording } from "./worker-recording.ts";
 import {
+  isForbiddenFileEnvName,
   isLoopbackPlaceholderApiKey,
   sanitizeData,
   sanitizeText,
@@ -261,8 +262,7 @@ export class WorkerStandbyPool {
 
   private ready(entry: StandbyEntry | undefined): entry is StandbyEntry {
     return !!(
-      entry &&
-      entry.spawned &&
+      entry?.spawned &&
       !entry.claimed &&
       !entry.tainted &&
       entry.child.exitCode === null &&
@@ -1483,7 +1483,7 @@ function encodeEnvelope(
   const scoped = captured?.scoped ?? scopedNetwork(material);
   if (
     Object.keys(material.auth.env ?? {}).some((name) =>
-      /(?:_FILE|_PATH|_CREDENTIALS)$/.test(name),
+      isForbiddenFileEnvName(name),
     )
   )
     throw new AmbientFileAuth();

@@ -978,13 +978,13 @@ for (const lane of [
       stage:
         lane === "guards"
           ? "guards"
-          : ["parse", "invalid-request", "unsupported-model"].includes(lane)
+          : ["parse", "invalid-request"].includes(lane)
             ? "parse"
             : "auth-model",
       class:
         lane === "guards"
           ? "guards-required"
-          : ["parse", "invalid-request", "unsupported-model"].includes(lane)
+          : ["parse", "invalid-request"].includes(lane)
             ? "parse-failed"
             : lane,
       sdkEvents: 0,
@@ -1350,10 +1350,10 @@ const mockedWorker = async (scenario: string) => {
       expect(_prompt).toBe(request.prompt);
       expect(options.expandPromptTemplates).toBe(false);
       if (scenario === "preflight") {
-        options.preflightResult(false);
+        options.preflightResult("handled");
         throw secretFault;
       }
-      options.preflightResult(true);
+      options.preflightResult("started");
       if (
         ["prompt-throw", "prompt-cleanup", "diagnostic-write-throw"].includes(
           scenario,
@@ -1489,6 +1489,8 @@ const mockedWorker = async (scenario: string) => {
   });
   vi.stubEnv("CADENCE_SUBAGENT_CHILD", "1");
   vi.stubEnv("PI_OFFLINE", "1");
+  vi.stubEnv("PI_MANAGED_INSTALL_ROOT", undefined);
+  vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
   vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(
     async function* () {
       yield Buffer.from(
@@ -2305,11 +2307,11 @@ const mockBootstrap = (
         counts.prompts++;
         if (thinkingLane) await this.agent.wrapped(this.model,{},{});
         if (lane === "preflight-resolve") {
-          options.preflightResult(false);
+          options.preflightResult("handled");
           await listener({type:"message_start",message:{role:"assistant"}}); await listener({type:"message_end",message});
-          return; // Negative peer: reject callback, but valid stop and resolve.
+          return; // Non-started disposition (handled), but valid stop and resolve.
         }
-        options.preflightResult(true);
+        options.preflightResult("started");
         if (lane === "prompt-opaque" || lane === "cleanup-unsettled") throw opaqueFault;
         if (lane === "event-abort-reject" || lane.startsWith("event-") ||
             /^(message|role|stop|update|delta|tool)-/.test(lane)) {
@@ -3032,7 +3034,7 @@ const networkResourceBootstrap = (lane: string, mask = 0) => {
       },
       async prompt(_prompt, options) {
         order.push("prompt"); counts.prompts++;
-        options.preflightResult(true);
+        options.preflightResult("started");
         if (lane === "prompt-fault" || lane === "pending-close") throw fault;
         if (lane === "pending-abort" || lane === "pending-abort-close-reject")
           await this.listener(null); // Starts the coalesced pending SDK abort.
@@ -3647,7 +3649,7 @@ it("sdk-worker mounts request.context via getAppendSystemPrompt for conversation
       },
       prompt: async (text: string, options: any) => {
         observedPrompt = text;
-        options.preflightResult(true);
+        options.preflightResult("started");
         if (asConversation) {
           const userMsg = {
             role: "user",
@@ -3720,6 +3722,8 @@ it("sdk-worker mounts request.context via getAppendSystemPrompt for conversation
     });
     vi.stubEnv("CADENCE_SUBAGENT_CHILD", "1");
     vi.stubEnv("PI_OFFLINE", "1");
+    vi.stubEnv("PI_MANAGED_INSTALL_ROOT", undefined);
+    vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
     const hadSend = Object.getOwnPropertyDescriptor(process, "send");
     if (asConversation) {
       Object.defineProperty(process, "send", {

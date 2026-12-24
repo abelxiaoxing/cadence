@@ -97,8 +97,12 @@
     },
     {
       "id": "plan-navigation",
-      "sources": ["web/src/conv-groups.ts"],
-      "destinations": ["web/src/navigation/assignment-rows.ts"],
+      "sources": [
+        "web/src/conv-groups.ts"
+      ],
+      "destinations": [
+        "web/src/navigation/assignment-rows.ts"
+      ],
       "modifications": "Readonly tree/collapse/orphan traversal remains. The legacy plan editor, prospective task plan adapter and Save/Generate/Start controls are retired; current conversation workflows own direct delivery and execution records."
     },
     {
@@ -179,7 +183,9 @@
     },
     {
       "id": "timeline",
-      "sources": ["plugins/run-trace/client/entry.mjs"],
+      "sources": [
+        "plugins/run-trace/client/entry.mjs"
+      ],
       "destinations": [
         "web/src/timeline/timeline-client.ts",
         "web/src/timeline/timeline-adapter.ts",
@@ -205,7 +211,9 @@
     },
     {
       "id": "build",
-      "sources": ["web/vite.config.ts"],
+      "sources": [
+        "web/vite.config.ts"
+      ],
       "destinations": [
         "web/vite.config.ts",
         "web/tsconfig.json",
@@ -604,7 +612,7 @@
     "test/cleanup-temp.ts": "4331cccee7078c549b9751d1f2320fe6bc1c811f819635b50ea0d05abe01e57b",
     "web/vitest.config.ts": "f01dacc799c02c04941c875004414c2ed59f2c1594bb0b010b81ba44ee3b015b",
     "test/web/conversations.test.tsx": "9c4a8e82518c0193de84bc38648a6228f1665feddfb1da8326d52ccfa19c9499",
-    "src/worker-session.ts": "dd62636ad807a363d74ab0e3fc2268e11b33308f8a21ae1306077ad34afb850b",
+    "src/worker-session.ts": "1205cb780ed56d72f1734af5d55d394bcb3ff2c46b002c544cdc891261c839ab",
     "src/service/contracts/workbench.ts": "b52246e72fc1c96cb0c723cb59c988ecf80095f634903779f33f4e57d65b5f76",
     "src/service/conversations.ts": "291460a415157a63b8b26137c50954fc6875913a3fca6db17696a291d93280c6",
     "src/service/workbench-files.ts": "e4332d3bb56d1eca57b224f5b9aec3fa155c82d095977ddb9dcc841dfc71155d",
@@ -667,7 +675,7 @@
     "src/service/conversation-controls.ts": "fa057af1c7392f0989b6a5e46c7b525309f5a86decc8dec9930ab40ef16cd223",
     "src/service/gateway-conversations.ts": "98dffb925a1eff72b8be622b3dbe687ef76db197f6a5801f74a7cf6d7dadcadc",
     "test/gateway-conversations.test.ts": "9a2bd35bf2aef29a5ffb0d64dc6881215574e854fc1ab22bdef1f994f64a9e66",
-    "test/gateway-files.test.ts": "131275fb4c97c6ce310b87f68a83254ee71146d95fe3130ebcbdae53c21ebd53",
+    "test/gateway-files.test.ts": "036b2d25a6c5c9964e41e2def3e3d70eeeb808fd342cac85f0cca0e4b51c9f56",
     "web/src/client/use-project-observation.ts": "a86c9dd2f798586e76ce00b1ae72df7fccb030d2cc4e7fa621d74d51cef02207",
     "web/src/client/conversation-send.ts": "14a17b2c59f121b115a70cd770c95d247662601f07906a589d7149d03bfbc9a4",
     "web/src/client/project-entry.ts": "e6ecc5c5298d09bae2d747bc0b262d8cdfbb8c73dc66d467a7af16968719268e",
@@ -709,16 +717,16 @@
     "test/web/model-picker.test.tsx": "ce69f7caa55c476835edef5a78990eea1e816b66f6502e13b2330a8e979bc265",
     "web/src/client/use-model-catalog.ts": "c07d81c5c3bf28fd71cab71d87a12ef025b8f62c5072d6974b04c2955138cfbb",
     "test/web/model-catalog.test.tsx": "f5700a138e9d00d48ca020b318f832e31a4a9f0ac92af15894b60433d33ef657",
-    "src/service/gateway-models.ts": "f304b57793eb90b415435cceb8ad3ebe8eb881a042faac3f9eac0ed335c3f2ef",
-    "src/service/model-catalog.ts": "89bca92ef8be1c9f12a703f4fcad6c2e4dbe11f4295b93a40b791c3b0b09bf92",
-    "src/service/model-preview.ts": "e8fef446b83df2fe034f736742b8d59d2fa4b6ce43709b9adff0bb75d5c76da5",
-    "test/gateway-models.test.ts": "d7fc226174b7248f40e4e23e6d29b0a085e45fc2be1d98a6884f22e8788b4625",
+    "src/service/gateway-models.ts": "e3f9dba8fe975cd6a95e2e28ed81e34c7fbf9bfa5604f39705899934be757ceb",
+    "src/service/model-catalog.ts": "19a09fc18c6c8299f62e39de68f8f9cab7672eface4adca2e4ae24595df68e92",
+    "src/service/model-preview.ts": "b9e096d0cd4d4e55320ccec94ea797d68196d33a504454329838c2caa416405b",
+    "test/gateway-models.test.ts": "74f4498f3b43246a0be0afa30004297ad84636810297edd702006f8e85b1de06",
     "test/model-preview.test.ts": "c28c02845e033127583124b5741a9f80b2b28105f95525fb632db3f277329650",
     "test/web/model-preview.test.tsx": "99d98a2b4aa16ae78041428d23af0ce6eef14edf210a55eda3b93999e689d162",
     "web/src/client/model-preview.ts": "c772c1a9842ae2b51bb43c0c58337d106c72def331ff54e05923213b1788d33d",
-    "src/service/model-preview-process.ts": "cd7282eed15e4a06a546f884d3e38e8453f4b8e47741b80d39b94b4468f52500",
-    "src/service/model-preview-protocol.ts": "499a3cf46efc3c079d57f12b5160ba0bbb625bf06735dca43d30fe6017a4a460",
-    "src/model-preview-entry.ts": "56cfd5c304f265c04cfbc25069aad47d318248314eb7ea643343a61f816af25a",
+    "src/service/model-preview-process.ts": "5d71487572e8ff81e6c6889f399bbabc62c24d6c480889c7d8b09d805e8de3bf",
+    "src/service/model-preview-protocol.ts": "a415cbbfcb34e0e7fd990e3762346458fbd8ee8db18bedb1ec996f6eab4feb4d",
+    "src/model-preview-entry.ts": "e1cbd41df800c9ac6ee87709470a5f737ccb84b23bf2978f8866de376cd85b7e",
     "test/model-preview-process.test.ts": "3dd670bc539b3ed567839d9ddff7a66f0b17c291c2a9d493eae6ea42c1d24026",
     "test/model-preview-recovery.test.ts": "ab332cf6591c522f59bc86673319b99d139f141ac8d4646298dfea99fecd6ece",
     "test/web/model-wait.test.tsx": "29c84a98ac45b01d4611803fa9ef6b5afacf779c4c47a0f14d83ab6eb492fd0e",
@@ -765,7 +773,7 @@
     "test/web/question-rail.test.tsx": "fbd144399c69df700db58241cefdbd491a44edfc6fd5e1939345ed434195f422",
     "web/src/components/workspace/use-send-anchor.ts": "2539f50538cfd2be934e5dfa66a5540900342ad52da18a8d949d0b8cbf3045fd",
     "src/worker-inputs.ts": "00ff223bc0656797aa2c2e72913fab4c9de247e85bd6365f74313d6c4ec24641",
-    "test/worker-inputs.test.mjs": "25a41e6362dad3edc30af67ff0956b379d616b5ae7cf2206f01493ed87d98ac0",
+    "test/worker-inputs.test.mjs": "ccb71a5878dd04cf3febf8dd0e4cf0209f40da7f445a414c6fc1767c86da926f",
     "test/conversation-input.test.ts": "6a44178525d9a9644a16e009f144e4478d40ee523ab6cd85cd788f5c5de0c30b",
     "test/service-conversation-inputs.test.ts": "d407844cbdd8178447530d152a6e2369688f04c72dda2f84f1ba639da7ff7367",
     "web/src/client/conversation-inputs.ts": "bf6c9ff9144fc5f66e123a7cb67a78141465eea20157db645dd59cb91df2a148",

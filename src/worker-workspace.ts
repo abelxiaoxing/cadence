@@ -87,8 +87,13 @@ export function scopedFileOperations(
     // after validating the complete path in writeFile.
     mkdir: async () => {},
     access: async (path: string) => {
-      verifyParent(path, false);
+      if (!withinRoot(root, path) || path === root) verifyParent(path, false);
+      // Reject any existing symlink/non-directory ancestor before probing,
+      // while allowing absent directories to fall through to lstat's ENOENT so
+      // Pi 1.11's findExisting can try normalized path candidates.
+      safeDirectory(dirname(path), false);
       const stat = await lstat(path);
+      verifyParent(path, false);
       if (!stat.isFile() || stat.nlink !== 1)
         throw new Error("Expected a plain unshared test file");
     },

@@ -12,6 +12,7 @@ import {
   type ChooseModelRequest,
   type ContextVersion,
   ContractError,
+  LIMITS,
   type ModelChoiceState,
   type ModelSelector,
   publicError,
@@ -68,9 +69,27 @@ const withheldId =
         : scenario === "unsafe-id"
           ? "fixed\u001b[31m"
           : undefined;
+const CAPACITY_CHUNK = 256;
+const capacityProviders = (): Record<string, unknown> => {
+  const extra: Record<string, unknown> = {};
+  let remaining = LIMITS.maxCatalogEntries + 1 - CAPACITY_CHUNK;
+  for (let p = 1; remaining > 0; p++) {
+    const count = Math.min(CAPACITY_CHUNK, remaining);
+    remaining -= count;
+    extra[`fixture-${p}`] = {
+      baseUrl: "http://127.0.0.1:9/v1",
+      api: "openai-completions",
+      models: Array.from({ length: count }, (_, i) => ({
+        id: `m${i}`,
+        reasoning: false,
+      })),
+    };
+  }
+  return extra;
+};
 const models =
   scenario === "capacity"
-    ? Array.from({ length: 201 }, (_, i) => ({
+    ? Array.from({ length: CAPACITY_CHUNK }, (_, i) => ({
         id: `model-${i}`,
         reasoning: false,
       }))
@@ -94,6 +113,7 @@ write("models.json", {
         : {}),
       models,
     },
+    ...(scenario === "capacity" ? capacityProviders() : {}),
     // A loopback provider with apiKey equal to its own name (e.g. Ollama) is
     // a standard non-secret placeholder and stays selectable; a remote provider
     // with apiKey equal to its own name is still withheld as a credential literal.

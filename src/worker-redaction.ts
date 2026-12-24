@@ -53,6 +53,22 @@ function trailingCandidateLength(buf: string, heuristics: boolean): number {
   return keep;
 }
 
+/** Cloud provider auth env vars used directly by Pi's Amazon Bedrock and Google
+ * Vertex providers. Shared across model-config, subagent-process and sdk-worker. */
+export const ALLOWED_CLOUD_AUTH_ENV: ReadonlySet<string> = new Set([
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "AWS_CONFIG_FILE",
+]);
+
+export function isForbiddenFileEnvName(name: string): boolean {
+  return (
+    /(?:_FILE|_PATH|_CREDENTIALS)$/.test(name) &&
+    !ALLOWED_CLOUD_AUTH_ENV.has(name)
+  );
+}
+
 /** Loopback providers (Ollama, LM Studio, vLLM, Magpie) conventionally set
  * `models.json` `apiKey` to the provider's own name as a non-secret placeholder
  * so the OpenAI SDK accepts it. Excluding that exact loopback placeholder from

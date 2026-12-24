@@ -102,7 +102,7 @@ cadence status --verbose   # 상세 상태 및 최근 복구 기록 조회
 
 Pi는 로컬 checkout이나 패킹된 tarball도 불러올 수 있습니다.
 절대 또는 상대 경로를 Pi의 `packages`에 추가하거나 `pi -e ./cadence`를 써 보세요.
-Cadence는 Pi 1.5.0 또는 호환되는 1.x 호스트가 필요합니다.
+Cadence는 Pi 1.11.0 또는 호환되는 1.x 호스트가 필요합니다.
 개발용 고정 버전과 테스트된 런타임은 범용 호환성 약속이 아닙니다.
 
 ```sh

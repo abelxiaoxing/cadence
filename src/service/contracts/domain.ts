@@ -28,6 +28,7 @@ export {
   decodeCursor,
   decodeGraph,
   decodeHandoff,
+  decodeModelApi,
   decodeModelSelection,
   decodeModelSelector,
   decodeNativeSettlement,

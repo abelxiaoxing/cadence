@@ -97,7 +97,7 @@ See [service management](docs/service-management.md) and [remote access](docs/re
 ## Development
 
 Pi can also load a local checkout or packed tarball: add its absolute or relative path to Pi's `packages`, or try `pi -e ./cadence`.
-Cadence requires Pi 1.5.0 or a compatible 1.x host; development pins and tested runtimes are not universal compatibility promises.
+Cadence requires Pi 1.11.0 or a compatible 1.x host; development pins and tested runtimes are not universal compatibility promises.
 
 ```sh
 bun install

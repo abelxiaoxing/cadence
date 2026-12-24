@@ -1,7 +1,7 @@
 // Keep TypeScript incremental build info out of checkouts and worktrees so
 // type checking never leaves ignored `.cache/tsc` residue behind.
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertVerificationTemp } from "./verification-temp.mjs";
@@ -34,16 +34,16 @@ if (
     process.exit(1);
   }
   const windows = process.platform === "win32";
-  const tsc = path.join(
-    root,
-    "node_modules",
-    ".bin",
-    windows ? "tsc.cmd" : "tsc",
-  );
+  const binDir = path.join(root, "node_modules", ".bin");
+  const tsc = windows
+    ? existsSync(path.join(binDir, "tsc.cmd"))
+      ? path.join(binDir, "tsc.cmd")
+      : path.join(binDir, "tsc.exe")
+    : path.join(binDir, "tsc");
   const result = spawnSync(tsc, tscArgs(root, state, args), {
     cwd: root,
     stdio: "inherit",
-    shell: windows,
+    shell: windows && tsc.endsWith(".cmd"),
   });
   if (result.error) {
     console.error(result.error);

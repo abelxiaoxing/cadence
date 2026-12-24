@@ -8,7 +8,7 @@
 `openWorkerSession` uses the official loader/runtime for editable Pi sessions, skipping Cadence's own no-op `src/index.ts` while keeping its skills.
 Only editing and ordinary conversation load trusted extensions, Codemode, tool-search and MCP.
 Across reports only protected paths and conflict scope change, never the session or tools.
-`scopedFileOperations` authorizes Pi's resolved file path, including `@` and Unicode spaces.
+`scopedFileOperations` checks roots/symlink ancestors before `lstat`, keeping `ENOENT` for Pi 1.11.
 Shell and third-party code still require owner-side delta and identity checks.
 Only an acknowledged final report can end an Engineer run without a separate prose answer.
 Runtime disposal sends session shutdown before invalidation.

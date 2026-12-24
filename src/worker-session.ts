@@ -3,16 +3,11 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import {
-  type CreateAgentSessionOptions,
-  createAgentSession,
-  createAgentSessionRuntime,
-  createCodemodeExtension,
-  createMcpExtension,
-  createToolSearchExtension,
-  DefaultResourceLoader,
+import type {
+  CreateAgentSessionOptions,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import * as defaultPiCodingAgent from "@earendil-works/pi-coding-agent";
 import type { EngineerRecovery } from "./worker-recovery.ts";
 import type { WorkerToolkit } from "./worker-toolkit.ts";
 import type { ToolIngress } from "./worker-tools.ts";
@@ -111,6 +106,7 @@ function createWorkerLoaderSettings(
   cwd: string,
   agentDir: string,
   projectTrusted: boolean,
+  SettingsManagerClass: typeof defaultPiCodingAgent.SettingsManager,
 ): SettingsManager {
   const readSettings = (file: string, baseDir: string): string | undefined => {
     try {
@@ -123,7 +119,7 @@ function createWorkerLoaderSettings(
     }
   };
   const projectBase = join(cwd, ".pi");
-  return SettingsManager.fromStorage(
+  return SettingsManagerClass.fromStorage(
     {
       withLock(scope, fn) {
         if (scope === "global")
@@ -158,7 +154,17 @@ export async function openWorkerSession(
   ingress?: ToolIngress,
   nested?: (event: unknown) => Promise<void>,
   recovery?: EngineerRecovery,
+  piModule: typeof defaultPiCodingAgent = defaultPiCodingAgent,
 ) {
+  const {
+    createAgentSession,
+    createAgentSessionRuntime,
+    createCodemodeExtension,
+    createMcpExtension,
+    createToolSearchExtension,
+    DefaultResourceLoader,
+    SettingsManager: SettingsManagerClass,
+  } = piModule;
   const {
     agentDir,
     cwd,
@@ -179,6 +185,7 @@ export async function openWorkerSession(
       cwd,
       agentDir,
       settingsManager.isProjectTrusted(),
+      SettingsManagerClass,
     ),
     noThemes: true,
     noPromptTemplates: true,

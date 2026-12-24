@@ -2,11 +2,12 @@
 // reload retention, auth.json priority, thinking projection and redaction
 // literals. No owner processes and no child SDK workers.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { decodeModelCatalog } from "../src/service/contracts/models.ts";
+import { sourceIdentity } from "../src/service/model-config.ts";
 import { OwnerModelContext } from "../src/service/model-context.ts";
 import type { ModelSelector } from "../src/service-contract.ts";
 
@@ -295,6 +296,7 @@ it("projects only known thinking levels and marks fully unknown models unsupport
       thinking: [{ level: "off", selectable: true }],
       images: false,
       contextWindow: 32000,
+      authSource: "api_key",
       eligibility: "candidate",
     },
     {
@@ -339,4 +341,136 @@ it("redacts the selected model's models.json definition and override headers", a
   const literals = f.context.redactionLiterals(selection);
   expect(literals).toContain("model-header-000000");
   expect(literals).toContain("override-header-000000");
+});
+
+it("accepts OpenRouter OAuth empty refresh, ignores volatile OAuth refresh fields in sourceIdentity, and discovers ambient providers without auth.json", async () => {
+  // 1. sourceIdentity keeps account identity while ignoring DPoP nonce & Copilot model-list churn.
+  const baseUltra = {
+    type: "oauth" as const,
+    access: "tok-1",
+    refresh: "ref-1",
+    expires: 1000,
+    dpopKey: { kty: "EC", crv: "P-256", x: "x", y: "y", d: "d" },
+    dpopNonce: "nonce-1",
+  };
+  const refreshedUltra = {
+    ...baseUltra,
+    access: "tok-2",
+    expires: 2000,
+    dpopNonce: "nonce-2",
+  };
+  const snap = (cred: unknown) =>
+    ({
+      credentials: { p: cred },
+      providers: {},
+    }) as Parameters<typeof sourceIdentity>[0];
+  expect(sourceIdentity(snap(baseUltra), "p")).toBe(
+    sourceIdentity(snap(refreshedUltra), "p"),
+  );
+  expect(
+    sourceIdentity(
+      snap({
+        type: "oauth",
+        access: "c1",
+        refresh: "r1",
+        expires: 1000,
+        enterpriseUrl: "ghe.example.com",
+        availableModelIds: ["a"],
+      }),
+      "p",
+    ),
+  ).toBe(
+    sourceIdentity(
+      snap({
+        type: "oauth",
+        access: "c2",
+        refresh: "r1",
+        expires: 2000,
+        enterpriseUrl: "ghe.example.com",
+        availableModelIds: ["a", "b"],
+      }),
+      "p",
+    ),
+  );
+
+  // 2. OpenRouter OAuth (refresh: "") and google-ai-ultra (google-interactions) project as OAuth candidates.
+  const ultraModel = {
+    ...model("gemini-4-neon", "google-ai-ultra"),
+    name: "Gemini Neon",
+    api: "google-interactions",
+  };
+  const orModel = {
+    ...model("anthropic/claude-sonnet-4", "openrouter"),
+    name: "Claude Sonnet 4",
+    api: "openai-completions",
+  };
+  seam.models = {
+    "google-ai-ultra": [ultraModel],
+    openrouter: [orModel],
+  };
+  seam.runtime.getProvider = (p: string) =>
+    p === "google-ai-ultra"
+      ? { auth: { oauth: {} } }
+      : { auth: { oauth: {}, apiKey: {} } };
+  const f = await fixture({
+    auth: {
+      "google-ai-ultra": baseUltra,
+      openrouter: {
+        type: "oauth",
+        access: "or-key-000000",
+        refresh: "",
+        expires: Number.MAX_SAFE_INTEGER,
+      },
+    },
+    models: { providers: {} },
+  });
+  const catalog = f.context.catalog();
+  expect(catalog.entries).toMatchObject([
+    {
+      provider: "google-ai-ultra",
+      model: "gemini-4-neon",
+      name: "Gemini Neon",
+      api: "google-interactions",
+      authSource: "oauth",
+      eligibility: "candidate",
+    },
+    {
+      provider: "openrouter",
+      model: "anthropic/claude-sonnet-4",
+      name: "Claude Sonnet 4",
+      authSource: "oauth",
+      eligibility: "candidate",
+    },
+  ]);
+
+  // 3. Missing auth.json + ambient environment provider + provider.filterModels + Pi enabledModels scope.
+  unlinkSync(f.auth);
+  writeJson(join(f.agentDir, "settings.json"), {
+    enabledModels: ["openai/gpt-5"],
+  });
+  const envModelA = model("gpt-5", "openai");
+  const envModelB = model("gpt-hidden", "openai");
+  seam.models = { openai: [envModelA, envModelB] };
+  seam.runtime.getAvailableSnapshot = () => [envModelA];
+  seam.runtime.hasConfiguredAuth = (p: string) => p === "openai";
+  seam.runtime.getProviderAuthStatus = (p: string) =>
+    p === "openai"
+      ? { configured: true, source: "environment", label: "OPENAI_API_KEY" }
+      : { configured: false };
+  seam.runtime.getProvider = () => ({
+    auth: { apiKey: {} },
+    filterModels: (list: unknown[]) =>
+      list.filter((m) => (m as { id: string }).id === "gpt-5"),
+  });
+  await f.context.reloadCatalog();
+  const ambientCatalog = f.context.catalog();
+  expect(ambientCatalog.entries).toMatchObject([
+    {
+      provider: "openai",
+      model: "gpt-5",
+      authSource: "environment",
+      scoped: true,
+      eligibility: "candidate",
+    },
+  ]);
 });

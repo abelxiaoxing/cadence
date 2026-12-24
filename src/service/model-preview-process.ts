@@ -171,7 +171,7 @@ export class ModelPreviewProcesses {
     child.stdout?.on("data", (chunk: Buffer) => {
       if (failed) return;
       bytes += chunk.length;
-      if (bytes > LIMITS.pageBytes) {
+      if (bytes > LIMITS.catalogBytes) {
         chunks.length = 0;
         stop(new ContractError("oversize"));
       } else chunks.push(chunk);
@@ -195,7 +195,7 @@ export class ModelPreviewProcesses {
             new TextDecoder("utf-8", { fatal: true }).decode(
               Buffer.concat(chunks),
             ),
-            LIMITS.pageBytes,
+            LIMITS.catalogBytes,
           ),
           decodeModelPreview,
         );

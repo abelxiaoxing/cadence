@@ -14,6 +14,7 @@ import {
   decodeWorkerPublicRequest,
   LIMITS,
   type ModelCandidate,
+  type ModelSdkInfo,
   type ModelSelection,
   type ModelSelector,
   type PublicError,
@@ -32,6 +33,7 @@ import {
 import {
   captureEnvironment,
   clonePrivate,
+  createReadOnlyModelsStore,
   data,
   environment,
   isHeuristicEnvSecret,
@@ -41,8 +43,12 @@ import {
   PiSourceRefusal,
   piSource,
   readPiAuth,
+  readPiSettings,
   readPiSnapshot,
+  sameAuth,
   sameModels,
+  sameModelsStore,
+  sameSettings,
   sdkRefusal,
   selectedEnvironment,
   snapshotLiterals,
@@ -50,6 +56,7 @@ import {
   stablePrivate,
 } from "./model-config.ts";
 import type { ServiceOwner } from "./owner.ts";
+import { type LoadedPiSdk, loadPiSdk } from "./pi-sdk.ts";
 import type {
   AuthAccountingPort,
   AuthPreparationIntent,
@@ -160,8 +167,10 @@ function directAuthRoute(
       throw new ContractError("unsupported-context");
   }
 }
+const CLOUD_CHAIN_APIS = new Set(["bedrock-converse-stream", "google-vertex"]);
 function authProjection(
   value: AuthResult | undefined,
+  modelApi?: string,
 ): ServerModelEnvelope["auth"] {
   if (!value) throw new ContractError("auth-unavailable");
   const snapshot = data(clonePrivate(value));
@@ -196,10 +205,10 @@ function authProjection(
       headers[name] = entry;
     }
   }
-  if (
-    !auth.apiKey &&
-    !Object.values(headers).some((v) => typeof v === "string" && v)
-  )
+  const hasTokenOrHeader =
+    !!auth.apiKey ||
+    Object.values(headers).some((v) => typeof v === "string" && v);
+  if (!hasTokenOrHeader && !(modelApi && CLOUD_CHAIN_APIS.has(modelApi)))
     throw new ContractError("auth-unavailable");
   return {
     ok: true,
@@ -222,6 +231,7 @@ export class OwnerModelContext {
   #launch: LaunchEnvironment;
   #source?: PiSource;
   #snapshot?: PiSnapshot;
+  #sdk?: LoadedPiSdk;
   #runtime?: ModelRuntime;
   #readSettings?: (
     cwd: string,
@@ -244,10 +254,16 @@ export class OwnerModelContext {
       status: "complete" | "capacity";
       entries: ModelCandidate[];
       withheld: number;
+      sdk?: ModelSdkInfo;
     };
   };
   get catalogGeneration(): number {
     return this.#generation;
+  }
+  get sdkInfo(): ModelSdkInfo | undefined {
+    return this.#sdk?.version
+      ? { version: this.#sdk.version, source: this.#sdk.source }
+      : undefined;
   }
   constructor(options: ModelContextOptions) {
     this.#options = options;
@@ -368,10 +384,12 @@ export class OwnerModelContext {
       src ? statOf(src.directory) : "",
       src ? statOf(src.authPath) : "",
       src ? statOf(src.modelsPath) : "",
+      src ? statOf(src.modelsStorePath) : "",
       this.#previousLiterals.length,
       this.#options.network?.literals.length ?? 0,
-      this.#snapshot?.auth.stamp ?? "",
+      this.#snapshot?.auth?.stamp ?? "",
       this.#snapshot?.models?.stamp ?? "",
+      this.#snapshot?.modelsStore?.stamp ?? "",
     ].join("|");
   }
   /** Owner-only readonly literals for current text before any model is selected.
@@ -412,6 +430,7 @@ export class OwnerModelContext {
     status: "complete" | "capacity";
     entries: ModelCandidate[];
     withheld: number;
+    sdk?: ModelSdkInfo;
   } {
     try {
       const current = this.catalogSource(true);
@@ -434,16 +453,12 @@ export class OwnerModelContext {
         })
       ) {
         const after = this.catalogSource(true);
-        if (
-          after.auth.identity !== current.auth.identity ||
-          after.auth.stamp !== current.auth.stamp
-        )
-          throw new ContractError("stale");
+        if (!sameAuth(current, after)) throw new ContractError("stale");
         return structuredClone(cached.result);
       }
       const literals = this.catalogLiterals(current);
       const envNames = new Set<string>();
-      const catalog = projectModelCatalog(
+      const projected = projectModelCatalog(
         runtime,
         this.#thinking,
         current,
@@ -464,19 +479,20 @@ export class OwnerModelContext {
           return validated;
         },
       );
+      const catalog = {
+        ...projected,
+        ...(this.sdkInfo ? { sdk: this.sdkInfo } : {}),
+      };
       // Re-read original selected sources before returning the projection.
       const after = this.catalogSource(true);
-      if (
-        after.auth.identity !== current.auth.identity ||
-        after.auth.stamp !== current.auth.stamp
-      )
-        throw new ContractError("stale");
+      if (!sameAuth(current, after)) throw new ContractError("stale");
       this.#catalogCache = {
         key: cacheKey,
         providers: [
           ...new Set([
             ...Object.keys(current.credentials),
             ...Object.keys(current.providers),
+            ...(runtime.getAvailableSnapshot?.() ?? []).map((m) => m.provider),
           ]),
         ].sort(),
         envNames: [...envNames],
@@ -493,13 +509,21 @@ export class OwnerModelContext {
     const hash = createHash("sha256");
     hash.update(String(this.#generation));
     hash.update("\0");
-    hash.update(snapshot.auth.identity);
+    hash.update(snapshot.auth?.identity ?? "");
     hash.update("\0");
-    hash.update(snapshot.auth.stamp);
+    hash.update(snapshot.auth?.stamp ?? "");
     hash.update("\0");
     hash.update(snapshot.models?.identity ?? "");
     hash.update("\0");
     hash.update(snapshot.models?.stamp ?? "");
+    hash.update("\0");
+    hash.update(snapshot.modelsStore?.identity ?? "");
+    hash.update("\0");
+    hash.update(snapshot.modelsStore?.stamp ?? "");
+    hash.update("\0");
+    hash.update(snapshot.settings?.identity ?? "");
+    hash.update("\0");
+    hash.update(snapshot.settings?.stamp ?? "");
     for (const literal of this.#options.network?.literals ?? []) {
       hash.update("\0");
       hash.update(literal);
@@ -518,7 +542,11 @@ export class OwnerModelContext {
       throw new ContractError("unavailable");
     if (this.#runtime.getError()) throw new ContractError("corrupt-selected");
     if (installedOnly)
-      return { ...this.#snapshot, ...readPiAuth(this.#source) };
+      return {
+        ...this.#snapshot,
+        ...readPiAuth(this.#source),
+        ...readPiSettings(this.#source),
+      };
     const current = readPiSnapshot(this.#source);
     if (!sameModels(this.#snapshot, current)) throw new ContractError("stale");
     return current;
@@ -532,17 +560,28 @@ export class OwnerModelContext {
   }
   /** Explicit picker read, never observation polling. Build locally: an invalid
    * edit cannot discard the installed runtime or change any choice version. */
-  async reloadCatalog(): Promise<void> {
+  async reloadCatalog(options?: { refreshNetwork?: boolean }): Promise<void> {
     this.alive();
     if (this.#reload) return this.#reload;
     const source = this.#source,
       installed = this.#snapshot;
     if (!source || !installed || this.#loading)
       throw new ContractError("unavailable");
+    const refreshNetwork = options?.refreshNetwork === true;
     const before = readPiSnapshot(source);
-    if (sameModels(installed, before)) return;
+    if (
+      !refreshNetwork &&
+      sameModels(installed, before) &&
+      sameAuth(installed, before) &&
+      sameModelsStore(installed, before) &&
+      sameSettings(installed, before)
+    )
+      return;
     this.#reload = (async () => {
-      const runtime = await this.createRuntime(source);
+      const sdk = await loadPiSdk(source.directory, this.#launch);
+      const runtime = await this.createRuntime(source, before, sdk, {
+        refreshNetwork,
+      });
       // Chain the swap behind any in-flight auth preparation so active
       // prepareTracked() calls settle against their pinned snapshot first.
       let finishSwap!: () => void;
@@ -557,8 +596,7 @@ export class OwnerModelContext {
         const after = readPiSnapshot(source);
         if (
           !sameModels(before, after) ||
-          before.auth.stamp !== after.auth.stamp ||
-          before.auth.identity !== after.auth.identity ||
+          (!refreshNetwork && !sameAuth(before, after)) ||
           this.#snapshot !== installed
         )
           throw new ContractError("stale");
@@ -571,6 +609,10 @@ export class OwnerModelContext {
         );
         snapshotLiterals(after, this.#launch, previousLiterals);
         this.#previousLiterals = previousLiterals;
+        this.#sdk = sdk;
+        this.#thinking = sdk.piAi.getSupportedThinkingLevels;
+        this.#readSettings = (cwd, model) =>
+          readWorkerRuntime(cwd, source.directory, model, sdk.codingAgent);
         this.#runtime = runtime;
         this.#snapshot = after;
         this.#catalogCache = undefined;
@@ -643,16 +685,44 @@ export class OwnerModelContext {
       this.#reload = undefined;
     }
   }
-  private async createRuntime(source: PiSource) {
-    const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-    const { InMemoryModelsStore } = await import("@earendil-works/pi-ai");
+  private async createRuntime(
+    source: PiSource,
+    snapshot: PiSnapshot,
+    sdk?: LoadedPiSdk,
+    options?: { refreshNetwork?: boolean },
+  ) {
+    const active =
+      sdk ?? this.#sdk ?? (await loadPiSdk(source.directory, this.#launch));
+    const { ModelRuntime } = active.codingAgent;
+    const allowNetwork =
+      options?.refreshNetwork === true &&
+      this.#launch.PI_OFFLINE === undefined &&
+      process.env.PI_OFFLINE === undefined;
     const runtime = await ModelRuntime.create({
       authPath: source.authPath,
       modelsPath: source.modelsPath,
-      modelsStore: new InMemoryModelsStore(),
+      ...(allowNetwork
+        ? { modelsStorePath: source.modelsStorePath }
+        : { modelsStore: createReadOnlyModelsStore(snapshot.modelsStoreData) }),
       allowModelNetwork: false,
       refreshOnCreate: false,
     });
+    if (typeof runtime.refresh === "function") {
+      try {
+        await runtime.refresh({
+          allowNetwork,
+          ...(allowNetwork ? { signal: AbortSignal.timeout(10_000) } : {}),
+        });
+      } catch {
+        // Offline/network refresh errors keep cached/static models usable.
+      }
+      if (
+        allowNetwork &&
+        typeof runtime.settleCredentialWrites === "function"
+      ) {
+        await runtime.settleCredentialWrites().catch(() => {});
+      }
+    }
     const refused = runtime.getError();
     if (refused) throw sdkRefusal(refused);
     return runtime;
@@ -689,11 +759,7 @@ export class OwnerModelContext {
       selection,
     };
     const after = this.catalogSource();
-    if (
-      after.auth.identity !== current.auth.identity ||
-      after.auth.stamp !== current.auth.stamp
-    )
-      throw new ContractError("stale");
+    if (!sameAuth(current, after)) throw new ContractError("stale");
     beforeInstall();
     for (const id of this.#selected.keys())
       if (!this.#retained.has(id)) this.#selected.delete(id);
@@ -732,30 +798,24 @@ export class OwnerModelContext {
         this.#launch,
       );
       const before = readPiSnapshot(source);
-      const pi = await import("@earendil-works/pi-coding-agent");
-      const { getSupportedThinkingLevels } = await import(
-        "@earendil-works/pi-ai"
-      );
+      const sdk = await loadPiSdk(source.directory, this.#launch);
+      const pi = sdk.codingAgent;
+      const { getSupportedThinkingLevels } = sdk.piAi;
       // SDK imports can replace startup dispatchers; install owned public routing
       // after those imports, before ModelRuntime construction/getAuth.
       if (this.#options.network) await this.#options.network.initialize();
       this.alive();
       const ready = readPiSnapshot(source);
-      if (
-        ready.auth.identity !== before.auth.identity ||
-        !sameModels(before, ready)
-      )
+      if (!sameAuth(before, ready) || !sameModels(before, ready))
         throw new ContractError("stale");
-      const runtime = await this.createRuntime(source);
+      const runtime = await this.createRuntime(source, ready, sdk);
       this.alive();
       const after = readPiSnapshot(source);
-      if (
-        after.auth.identity !== ready.auth.identity ||
-        !sameModels(ready, after)
-      )
+      if (!sameAuth(ready, after) || !sameModels(ready, after))
         throw new ContractError("stale");
       this.#source = source;
       this.#snapshot = after;
+      this.#sdk = sdk;
       this.#runtime = runtime;
       this.#thinking = getSupportedThinkingLevels;
       this.#readSettings = (cwd, model) =>
@@ -1089,7 +1149,7 @@ export class OwnerModelContext {
                 sourceIdentity(latest, selected.selection.provider)
               )
                 throw new ContractError("stale");
-              const projected = authProjection(auth);
+              const projected = authProjection(auth, selected.model.api);
               this.authRoute(projected.env ?? {});
               material = {
                 runtime: workerRuntime,

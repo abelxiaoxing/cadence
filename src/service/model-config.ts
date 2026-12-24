@@ -1,29 +1,43 @@
 // Owner-private selected Pi configuration. Never exported through a client DTO.
-import { lstatSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { Credential } from "@earendil-works/pi-ai";
+import type { Credential, ModelsStore } from "@earendil-works/pi-ai";
 import {
   ContractError,
   type ErrorCode,
   LIMITS,
   parseWireJson,
 } from "../service-contract.ts";
-import { isLoopbackPlaceholderApiKey } from "../worker-redaction.ts";
+import {
+  isForbiddenFileEnvName,
+  isLoopbackPlaceholderApiKey,
+} from "../worker-redaction.ts";
+import { resolveManagedPiRelease } from "./pi-sdk-paths.ts";
 import { type FileSnapshot, PrivateFiles } from "./private-files.ts";
 
 const CONFIG_BYTES = 1024 * 1024;
+const MODELS_STORE_BYTES = 8 * 1024 * 1024;
 const ENTRY_LIMIT = 256;
+type StoredProviderModels = NonNullable<
+  Awaited<ReturnType<ModelsStore["read"]>>
+>;
 type Data = Record<string, unknown>;
 export type LaunchEnvironment = Readonly<Record<string, string | undefined>>;
 export interface PiSource {
   directory: string;
   authPath: string;
   modelsPath: string;
+  modelsStorePath: string;
+  settingsPath: string;
   files: PrivateFiles;
 }
 export interface PiSnapshot {
-  auth: FileSnapshot;
+  auth?: FileSnapshot;
   models?: FileSnapshot;
+  modelsStore?: FileSnapshot;
+  modelsStoreData?: Record<string, StoredProviderModels>;
+  settings?: FileSnapshot;
+  enabledModels?: readonly string[];
   credentials: Record<string, Credential>;
   providers: Record<string, Data>;
 }
@@ -54,7 +68,7 @@ export function environment(value: unknown): Record<string, string> {
   const out: Record<string, string> = Object.create(null);
   for (const [name, entry] of Object.entries(data(value))) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) refuse();
-    if (/(?:_FILE|_PATH|_CREDENTIALS)$/.test(name))
+    if (isForbiddenFileEnvName(name))
       throw new ContractError("unsupported-context");
     // Values are literal, not config templates.
     if (typeof entry !== "string" || entry.includes("\0")) refuse();
@@ -119,6 +133,8 @@ export function piSource(
       files,
       authPath: join(directory, "auth.json"),
       modelsPath: join(directory, "models.json"),
+      modelsStorePath: join(directory, "models-store.json"),
+      settingsPath: join(directory, "settings.json"),
     };
   } catch (error) {
     throw new PiSourceRefusal(
@@ -353,12 +369,13 @@ const variableValue: FieldCheck = (value, at) => {
   if (typeof value !== "string" || value.includes("\0"))
     fail(at, "must be a string");
 };
-/** Literal values for named variables; never a file or credentials path. */
+/** Literal values for named variables; never a file or credentials path
+ * except Pi's own Vertex/Bedrock cloud credential locations. */
 const variables: FieldCheck = (value, at) => {
   for (const [name, entry] of Object.entries(object(value, at))) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
       fail(child(at, name), "is not a valid environment variable name");
-    if (/(?:_FILE|_PATH|_CREDENTIALS)$/.test(name))
+    if (isForbiddenFileEnvName(name))
       fail(
         child(at, name),
         "names a file (*_FILE, *_PATH or *_CREDENTIALS), which Cadence does not pass on",
@@ -376,7 +393,8 @@ const rates = Object.fromEntries(RATES.map((rate) => [rate, number]));
 const costTiers = list(
   shape({ inputTokensAbove: number, ...rates }, ["inputTokensAbove", ...RATES]),
 );
-const cost = shape({ ...rates, tiers: costTiers }, RATES);
+const cost = shape({ ...rates, imageOutput: number, tiers: costTiers }, RATES);
+const overrideCost = shape({ ...rates, imageOutput: number, tiers: costTiers });
 const strings = list(anyString);
 const percentiles = shape(
   Object.fromEntries(["p50", "p75", "p90", "p99"].map((p) => [p, number])),
@@ -407,6 +425,8 @@ const compat = shape(
         "supportsFinishReason",
         "requiresToolResultName",
         "requiresAssistantAfterToolResult",
+        "requiresNonNullAssistantContent",
+        "requiresToolsWithToolHistory",
         "requiresThinkingAsText",
         "requiresReasoningContentOnAssistantMessages",
         "zaiToolStream",
@@ -429,6 +449,9 @@ const compat = shape(
         "allowEmptySignature",
         "supportsStrictTools",
         "supportsMidConvoToolChanges",
+        "supportsMessageThreads",
+        "supportsReasoningReplay",
+        "requiresToolCallId",
         "sendImageOptInHeader",
       ].map((key) => [key, boolean]),
     ),
@@ -451,8 +474,10 @@ const compat = shape(
       "thinking_budget",
       "thinking_budget_tokens",
     ),
+    thinkingConfig: oneOf("level", "budget"),
     cacheControlFormat: oneOf("anthropic"),
     sessionAffinityFormat: oneOf("openai", "openai-nosession", "openrouter"),
+    promptCacheKeyMode: oneOf("auto", "enabled", "disabled"),
     imageInput: oneOf("assets", "images", "state-image-urls"),
     vllmPriority: number,
     chatTemplateKwargs: chatTemplate,
@@ -509,54 +534,90 @@ const compat = shape(
       "was replaced in Pi 0.72 by each model's own thinkingLevelMap; move these mappings there (null hides a level the model does not support)",
   },
 );
-const modelFields = {
+const classifierCompat = shape({
+  imageInput: oneOf("assets", "images", "state-image-urls"),
+  sendImageOptInHeader: boolean,
+});
+const inputLimits = shape({
+  maxRequestBytes: whole(),
+  images: shape({
+    resize: shape({
+      maxWidth: whole(),
+      maxHeight: whole(),
+      maxBytes: whole(),
+      jpegQuality: whole(100),
+    }),
+    maxPerMessage: whole(),
+    maxPerRequest: whole(),
+  }),
+});
+const modalities = list(oneOf("text", "image"));
+const sharedModelFields = {
   id: nonEmpty,
   name: nonEmpty,
   api: nonEmpty,
   baseUrl: nonEmpty,
+  input: modalities,
+  inputLimits,
+  cost,
+  headers,
+};
+const modelFields = {
+  type: oneOf("chat"),
+  ...sharedModelFields,
   reasoning: boolean,
   thinkingLevelMap: levels(stringOrNull),
-  input: list(oneOf("text", "image")),
-  inputLimits: shape({
-    maxRequestBytes: whole(),
-    images: shape({
-      resize: shape({
-        maxWidth: whole(),
-        maxHeight: whole(),
-        maxBytes: whole(),
-        jpegQuality: whole(100),
-      }),
-      maxPerMessage: whole(),
-      maxPerRequest: whole(),
-    }),
-  }),
-  cost,
   promptCache: shape({ short: positive, long: positive }),
   contextWindow: positive,
   maxTokens: positive,
   samplingParams: freeform,
   samplingParamsByThinkingLevel: levels(freeform),
-  headers,
   compat,
 };
 const {
+  type: _type,
   id: _id,
   api: _api,
   baseUrl: _baseUrl,
   ...overrideFields
 } = modelFields;
-const model = shape(modelFields, ["id"]);
+const chatModel = shape(modelFields, ["id"]);
+const imageModel = shape(
+  {
+    type: oneOf("image"),
+    ...sharedModelFields,
+    output: modalities,
+  },
+  ["type", "id"],
+);
+const classifierModel = shape(
+  {
+    type: oneOf("classifier"),
+    ...sharedModelFields,
+    contextWindow: positive,
+    compat: classifierCompat,
+  },
+  ["type", "id", "contextWindow"],
+);
+const model: FieldCheck = (value, at) => {
+  const o = object(value, at);
+  if (o.type === "image") imageModel(o, at);
+  else if (o.type === "classifier") classifierModel(o, at);
+  else chatModel(o, at);
+};
+model.fields = chatModel.fields;
 const models = list(model);
 const uniqueModels: FieldCheck = (value, at) => {
   models(value, at);
-  const ids = new Set<unknown>();
+  const ids = new Set<string>();
   (value as Data[]).forEach((entry, i) => {
-    if (ids.has(entry.id))
+    const key = `${typeof entry.type === "string" ? entry.type : "chat"}\0${String(entry.id)}`;
+    if (ids.has(key))
       fail(
         child(child(at, i), "id"),
         "repeats the id of an earlier model of this provider",
       );
-    ids.add(entry.id);
+    ids.add(key);
   });
 };
 uniqueModels.items = model;
@@ -578,13 +639,38 @@ export const MODELS_JSON: FieldCheck = shape(
         modelOverrides: record(
           shape({
             ...overrideFields,
-            cost: shape({ ...rates, tiers: costTiers }),
+            cost: overrideCost,
+          }),
+        ),
+        imageModelOverrides: record(
+          shape({
+            name: nonEmpty,
+            input: modalities,
+            inputLimits,
+            cost: overrideCost,
+            headers,
+            output: modalities,
+          }),
+        ),
+        classifierModelOverrides: record(
+          shape({
+            name: nonEmpty,
+            input: modalities,
+            inputLimits,
+            cost: overrideCost,
+            headers,
+            contextWindow: positive,
+            compat: classifierCompat,
           }),
         ),
       }),
     ),
   },
   ["providers"],
+);
+const oauthRefresh = scalar(
+  (v) => typeof v === "string" && !v.includes("\0"),
+  "must be a string",
 );
 const credential: FieldCheck = (value, at) => {
   const o = object(value, at);
@@ -596,11 +682,11 @@ const credential: FieldCheck = (value, at) => {
     if (o.env !== undefined) variables(o.env, child(at, "env"));
   } else if (o.type === "oauth") {
     nonEmpty(o.access, child(at, "access"));
-    nonEmpty(o.refresh, child(at, "refresh"));
+    oauthRefresh(o.refresh, child(at, "refresh"));
     number(o.expires, child(at, "expires"));
     if (o.env !== undefined) variables(o.env, child(at, "env"));
     // OAuth providers own additional account/scope fields. Keep all of them
-    // private and compare them across refresh, rather than discarding identity.
+    // private and compare stable identity fields across refresh.
   } else fail(child(at, "type"), 'must be "api_key" or "oauth"');
 };
 const AUTH_JSON = record(credential);
@@ -746,25 +832,286 @@ function schemaCheck(
 export function readPiSnapshot(source: PiSource): PiSnapshot {
   const { auth, credentials } = readPiAuth(source);
   const { models, providers } = readPiModels(source);
-  return { auth, models, credentials, providers };
+  const { modelsStore, modelsStoreData } = readPiModelsStore(source);
+  const { settings, enabledModels } = readPiSettings(source);
+  return {
+    auth,
+    models,
+    modelsStore,
+    modelsStoreData,
+    settings,
+    enabledModels,
+    credentials,
+    providers,
+  };
+}
+/** Best-effort readonly observation of Pi's `settings.json` `enabledModels`
+ * (the `/scoped-models` list). Missing or unreadable settings never block discovery. */
+export function readPiSettings(
+  source: PiSource,
+): Pick<PiSnapshot, "settings" | "enabledModels"> {
+  let file: FileSnapshot | undefined;
+  try {
+    file = source.files.read(source.settingsPath, CONFIG_BYTES);
+  } catch {
+    return { settings: undefined, enabledModels: undefined };
+  }
+  if (!file) return { settings: undefined, enabledModels: undefined };
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, "")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { settings: file, enabledModels: undefined };
+    const raw = (parsed as { enabledModels?: unknown }).enabledModels;
+    if (!Array.isArray(raw))
+      return { settings: file, enabledModels: undefined };
+    const enabledModels = raw
+      .filter(
+        (v): v is string =>
+          typeof v === "string" &&
+          v.trim().length > 0 &&
+          v.length <= 384 &&
+          !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(v),
+      )
+      .slice(0, ENTRY_LIMIT)
+      .map((v) => v.trim());
+    return {
+      settings: file,
+      enabledModels: enabledModels.length ? enabledModels : undefined,
+    };
+  } catch {
+    return { settings: file, enabledModels: undefined };
+  }
 }
 export function readPiAuth(
   source: PiSource,
 ): Pick<PiSnapshot, "auth" | "credentials"> {
   const auth = readSource(source, "auth.json");
-  if (!auth)
-    throw new PiSourceRefusal({
-      file: "auth.json",
-      check: "file",
-      field: null,
-      reason: "does not exist; sign in with Pi first (pi, then /login)",
-    });
+  const credentials: Record<string, Credential> = Object.create(null);
+  if (!auth) return { auth: undefined, credentials };
   const value = parseSource(auth, "auth.json");
   schemaCheck("auth.json", AUTH_JSON, value);
-  const credentials: Record<string, Credential> = Object.create(null);
   for (const [provider, credential] of Object.entries(data(value)))
     credentials[provider] = data(credential) as unknown as Credential;
   return { auth, credentials };
+}
+interface JsonSchemaNode {
+  $ref?: string;
+  $defs?: Record<string, JsonSchemaNode>;
+  type?: string;
+  const?: unknown;
+  enum?: unknown[];
+  anyOf?: JsonSchemaNode[];
+  required?: string[];
+  properties?: Record<string, JsonSchemaNode>;
+  patternProperties?: Record<string, JsonSchemaNode>;
+  items?: JsonSchemaNode;
+  minLength?: number;
+  minimum?: number;
+  exclusiveMinimum?: number;
+  maximum?: number;
+  maxItems?: number;
+}
+const managedSchemaCache = new Map<string, JsonSchemaNode | null>();
+function loadManagedModelsSchema(agentDir: string): JsonSchemaNode | null {
+  const release = resolveManagedPiRelease(agentDir);
+  if (!release?.modelsSchemaPath) return null;
+  const key = release.modelsSchemaPath;
+  if (managedSchemaCache.has(key)) return managedSchemaCache.get(key) ?? null;
+  try {
+    const parsed = JSON.parse(readFileSync(key, "utf8")) as JsonSchemaNode;
+    managedSchemaCache.set(key, parsed);
+    return parsed;
+  } catch {
+    managedSchemaCache.set(key, null);
+    return null;
+  }
+}
+function checkJsonSchemaNode(
+  root: JsonSchemaNode,
+  rawNode: JsonSchemaNode,
+  value: unknown,
+  at: string,
+  depth = 0,
+): void {
+  if (depth > 32) fail(at, "is nested too deeply");
+  const node = rawNode.$ref
+    ? (root.$defs?.[rawNode.$ref.split("/").pop() ?? ""] ?? rawNode)
+    : rawNode;
+  if (node.const !== undefined) {
+    if (value !== node.const) fail(at, `must be ${JSON.stringify(node.const)}`);
+    return;
+  }
+  if (node.enum) {
+    if (!node.enum.includes(value))
+      fail(
+        at,
+        `must be one of ${node.enum.map((v) => JSON.stringify(v)).join(", ")}`,
+      );
+    return;
+  }
+  if (node.anyOf) {
+    // Prefer a discriminated object branch when `value` is an object with a
+    // matching `type` field (or default to the branch whose `type` is optional),
+    // so errors report the real offending field rather than another variant's.
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>;
+      const resolved = node.anyOf.map((b) =>
+        b.$ref ? (root.$defs?.[b.$ref.split("/").pop() ?? ""] ?? b) : b,
+      );
+      const matched =
+        typeof obj.type === "string"
+          ? resolved.find((b) => b.properties?.type?.const === obj.type)
+          : resolved.find(
+              (b) => b.properties && !(b.required ?? []).includes("type"),
+            );
+      if (matched) {
+        checkJsonSchemaNode(root, matched, value, at, depth + 1);
+        return;
+      }
+    }
+    let firstError: FieldRefusal | null = null;
+    for (const branch of node.anyOf) {
+      try {
+        checkJsonSchemaNode(root, branch, value, at, depth + 1);
+        return;
+      } catch (error) {
+        if (error instanceof FieldRefusal) firstError ??= error;
+        else throw error;
+      }
+    }
+    throw firstError ?? new FieldRefusal(at, "has an unsupported value");
+  }
+  if (node.type === "boolean") {
+    boolean(value, at);
+    return;
+  }
+  if (node.type === "integer") {
+    if (!Number.isSafeInteger(value)) fail(at, "must be a whole number");
+    const n = value as number;
+    if (node.minimum !== undefined && n < node.minimum)
+      fail(at, `must be at least ${node.minimum}`);
+    if (node.exclusiveMinimum !== undefined && n <= node.exclusiveMinimum)
+      fail(at, `must be greater than ${node.exclusiveMinimum}`);
+    if (node.maximum !== undefined && n > node.maximum)
+      fail(at, `must be at most ${node.maximum}`);
+    return;
+  }
+  if (node.type === "number") {
+    number(value, at);
+    const n = value as number;
+    if (node.minimum !== undefined && n < node.minimum)
+      fail(at, `must be at least ${node.minimum}`);
+    if (node.exclusiveMinimum !== undefined && n <= node.exclusiveMinimum)
+      fail(at, `must be greater than ${node.exclusiveMinimum}`);
+    if (node.maximum !== undefined && n > node.maximum)
+      fail(at, `must be at most ${node.maximum}`);
+    return;
+  }
+  if (node.type === "string") {
+    anyString(value, at);
+    if (
+      node.minLength !== undefined &&
+      (value as string).length < node.minLength
+    )
+      fail(
+        at,
+        node.minLength === 1
+          ? "must be a non-empty string"
+          : `must be at least ${node.minLength} characters`,
+      );
+    return;
+  }
+  if (node.type === "null") {
+    if (value !== null) fail(at, "must be null");
+    return;
+  }
+  if (node.type === "array") {
+    if (!Array.isArray(value)) fail(at, "must be a list");
+    const limit =
+      node.maxItems !== undefined
+        ? Math.min(node.maxItems, ENTRY_LIMIT)
+        : ENTRY_LIMIT;
+    if (value.length > limit) fail(at, `has more than ${limit} entries`);
+    if (node.items) {
+      for (const [i, item] of value.entries()) {
+        checkJsonSchemaNode(
+          root,
+          node.items as JsonSchemaNode,
+          item,
+          child(at, i),
+          depth + 1,
+        );
+      }
+    }
+    return;
+  }
+  if (node.properties || node.patternProperties || node.type === "object") {
+    const o = object(value, at);
+    if (node.properties) {
+      for (const key of Object.keys(o)) {
+        if (key === "reasoningEffortMap")
+          fail(
+            child(at, key),
+            "was replaced in Pi 0.72 by each model's own thinkingLevelMap; move these mappings there (null hides a level the model does not support)",
+          );
+        if (!Object.hasOwn(node.properties, key))
+          fail(child(at, key), UNSUPPORTED);
+      }
+      for (const req of node.required ?? [])
+        if (o[req] === undefined) fail(child(at, req), "is required");
+      for (const [key, sub] of Object.entries(node.properties))
+        if (o[key] !== undefined)
+          checkJsonSchemaNode(root, sub, o[key], child(at, key), depth + 1);
+    } else if (node.patternProperties?.["^.*$"]) {
+      const sub = node.patternProperties["^.*$"];
+      for (const [key, entry] of Object.entries(o))
+        checkJsonSchemaNode(root, sub, entry, child(at, key), depth + 1);
+    }
+  }
+}
+function checkModelsSecurity(value: unknown): void {
+  const root = object(value, "");
+  if (!root.providers || typeof root.providers !== "object") return;
+  for (const [pid, rawProvider] of Object.entries(
+    object(root.providers, "providers"),
+  )) {
+    const at = child("providers", pid);
+    const p = object(rawProvider, at);
+    if (p.apiKey !== undefined) template(p.apiKey, child(at, "apiKey"));
+    if (p.headers !== undefined) headers(p.headers, child(at, "headers"));
+    if (Array.isArray(p.models)) {
+      const ids = new Set<string>();
+      p.models.forEach((entry, i) => {
+        const mAt = child(child(at, "models"), i);
+        const m = object(entry, mAt);
+        const key = `${typeof m.type === "string" ? m.type : "chat"}\0${String(m.id)}`;
+        if (ids.has(key))
+          fail(
+            child(mAt, "id"),
+            "repeats the id of an earlier model of this provider",
+          );
+        ids.add(key);
+        if (m.headers !== undefined) headers(m.headers, child(mAt, "headers"));
+      });
+    }
+    for (const overrideKey of [
+      "modelOverrides",
+      "imageModelOverrides",
+      "classifierModelOverrides",
+    ]) {
+      const group = p[overrideKey];
+      if (!group || typeof group !== "object") continue;
+      for (const [mid, rawOverride] of Object.entries(
+        object(group, child(at, overrideKey)),
+      )) {
+        const oAt = child(child(at, overrideKey), mid);
+        const ov = object(rawOverride, oAt);
+        if (ov.headers !== undefined)
+          headers(ov.headers, child(oAt, "headers"));
+      }
+    }
+  }
 }
 export function readPiModels(
   source: PiSource,
@@ -773,11 +1120,76 @@ export function readPiModels(
   const providers: Record<string, Data> = Object.create(null);
   if (models) {
     const value = parseSource(models, "models.json");
-    schemaCheck("models.json", MODELS_JSON, value);
+    const managedSchema = loadManagedModelsSchema(source.directory);
+    if (managedSchema) {
+      schemaCheck(
+        "models.json",
+        (v, at) => {
+          checkJsonSchemaNode(managedSchema, managedSchema, v, at);
+          checkModelsSecurity(v);
+        },
+        value,
+      );
+    } else {
+      schemaCheck("models.json", MODELS_JSON, value);
+    }
     for (const [id, provider] of Object.entries(data(data(value).providers)))
       providers[id] = data(provider);
   }
   return { models, providers };
+}
+/** Best-effort readonly snapshot of Pi's cached remote/dynamic catalog
+ * (`models-store.json`). Missing or corrupt cache never blocks startup. */
+export function readPiModelsStore(
+  source: PiSource,
+): Pick<PiSnapshot, "modelsStore" | "modelsStoreData"> {
+  let file: FileSnapshot | undefined;
+  try {
+    file = source.files.read(source.modelsStorePath, MODELS_STORE_BYTES);
+  } catch {
+    return { modelsStore: undefined, modelsStoreData: undefined };
+  }
+  if (!file) return { modelsStore: undefined, modelsStoreData: undefined };
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, "")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { modelsStore: file, modelsStoreData: undefined };
+    const entries: Record<string, StoredProviderModels> = Object.create(null);
+    for (const [providerId, entry] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      if (
+        ["__proto__", "constructor", "prototype"].includes(providerId) ||
+        !entry ||
+        typeof entry !== "object" ||
+        Array.isArray(entry) ||
+        !Array.isArray((entry as { models?: unknown }).models)
+      )
+        continue;
+      entries[providerId] = entry as StoredProviderModels;
+    }
+    return { modelsStore: file, modelsStoreData: entries };
+  } catch {
+    return { modelsStore: file, modelsStoreData: undefined };
+  }
+}
+/** Readonly ModelsStore backed by an already-read snapshot of `models-store.json`. */
+export function createReadOnlyModelsStore(
+  dataMap?: Record<string, StoredProviderModels>,
+): ModelsStore {
+  return {
+    async read(providerId) {
+      const entry = dataMap?.[providerId];
+      return entry ? structuredClone(entry) : undefined;
+    },
+    async write() {
+      throw new ContractError("forbidden");
+    },
+    async delete() {
+      throw new ContractError("forbidden");
+    },
+  };
 }
 /** The owner's pre-bind check of its selected Pi sources, which verbose status runs
  * too: the agent directory, then auth.json, then models.json. */
@@ -833,11 +1245,21 @@ export function sdkRefusal(message: string): PiSourceRefusal {
     "was refused by the Pi SDK; run pi in a terminal to see its own message",
   );
 }
-/** Private equality only, not a public hash/selection ID. */
+/** Private equality only, not a public hash/selection ID.
+ * Strips volatile OAuth refresh fields (tokens, expiry, DPoP nonce, account
+ * model-list cache) so routine OAuth refresh never reads as an account switch. */
 export function sourceIdentity(snapshot: PiSnapshot, provider: string): string {
   const credential = snapshot.credentials[provider];
   if (credential?.type === "oauth") {
-    const { access: _a, refresh: _r, expires: _e, ...identity } = credential;
+    const {
+      access: _a,
+      refresh: _r,
+      expires: _e,
+      dpopNonce: _n,
+      availableModelIds: _m,
+      availableClassifierModelIds: _c,
+      ...identity
+    } = credential as Record<string, unknown>;
     return stablePrivate(identity);
   }
   return stablePrivate(credential ?? null);
@@ -872,7 +1294,7 @@ export function selectedEnvironment(
   for (const value of values) {
     if (value === "") continue;
     for (const name of templateNames(value)) {
-      if (/(?:_FILE|_PATH|_CREDENTIALS)$/.test(name))
+      if (isForbiddenFileEnvName(name))
         throw new ContractError("unsupported-context");
       const selected = scoped[name] || launch[name];
       if (!selected) throw new ContractError("auth-unavailable");
@@ -881,10 +1303,27 @@ export function selectedEnvironment(
   }
   return env;
 }
+export function sameAuth(a: PiSnapshot, b: PiSnapshot): boolean {
+  return (
+    a.auth?.identity === b.auth?.identity && a.auth?.stamp === b.auth?.stamp
+  );
+}
 export function sameModels(a: PiSnapshot, b: PiSnapshot): boolean {
   return (
     a.models?.identity === b.models?.identity &&
     a.models?.stamp === b.models?.stamp
+  );
+}
+export function sameModelsStore(a: PiSnapshot, b: PiSnapshot): boolean {
+  return (
+    a.modelsStore?.identity === b.modelsStore?.identity &&
+    a.modelsStore?.stamp === b.modelsStore?.stamp
+  );
+}
+export function sameSettings(a: PiSnapshot, b: PiSnapshot): boolean {
+  return (
+    a.settings?.identity === b.settings?.identity &&
+    a.settings?.stamp === b.settings?.stamp
   );
 }
 export function stablePrivate(value: unknown): string {
@@ -1001,10 +1440,19 @@ export function snapshotLiterals(
       templates(config.apiKey, provider);
     templates(config.headers, provider);
     for (const model of Array.isArray(config.models) ? config.models : [])
-      templates(data(model).headers, provider);
-    if (config.modelOverrides)
-      for (const model of Object.values(data(config.modelOverrides)))
-        templates(data(model).headers, provider);
+      if (model && typeof model === "object" && !Array.isArray(model))
+        templates((model as Data).headers, provider);
+    for (const overrideKey of [
+      "modelOverrides",
+      "imageModelOverrides",
+      "classifierModelOverrides",
+    ]) {
+      const group = config[overrideKey];
+      if (group && typeof group === "object" && !Array.isArray(group))
+        for (const model of Object.values(group as Data))
+          if (model && typeof model === "object" && !Array.isArray(model))
+            templates((model as Data).headers, provider);
+    }
   }
   for (const [key, value] of Object.entries(launch))
     if (
@@ -1014,4 +1462,47 @@ export function snapshotLiterals(
     )
       add(value);
   return [...literals];
+}
+
+/** Lightweight Pi secret-literal collection for settings routes: `auth.json`
+ * stays fail-closed, while `models.json` extracts raw provider/model `apiKey`
+ * and `headers` templates without blocking on full `MODELS_JSON` schema errors. */
+export function readPiRedactionLiterals(
+  source: PiSource,
+  launch: LaunchEnvironment,
+  extra: readonly string[] = [],
+): readonly string[] {
+  const { auth, credentials } = readPiAuth(source);
+  const providers: Record<string, Data> = Object.create(null);
+  const models = readSource(source, "models.json");
+  if (models) {
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(
+        models.bytes,
+      );
+      const parsed = JSON.parse(text.replace(/^\uFEFF/, "")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rawProviders = (parsed as Data).providers;
+        if (
+          rawProviders &&
+          typeof rawProviders === "object" &&
+          !Array.isArray(rawProviders)
+        ) {
+          for (const [id, entry] of Object.entries(rawProviders as Data)) {
+            if (
+              ["__proto__", "constructor", "prototype"].includes(id) ||
+              !entry ||
+              typeof entry !== "object" ||
+              Array.isArray(entry)
+            )
+              continue;
+            providers[id] = entry as Data;
+          }
+        }
+      }
+    } catch {
+      /* Corrupt models.json must not lock out Cadence settings; auth.json stayed fail-closed. */
+    }
+  }
+  return snapshotLiterals({ auth, credentials, providers }, launch, extra);
 }

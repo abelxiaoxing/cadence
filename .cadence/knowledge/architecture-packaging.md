@@ -33,6 +33,14 @@ Standalone owners/workers import `pi-coding-agent` and `pi-ai` from optional dep
 
 Anchors: `package.json`, `scripts/pack-check.mjs`, `scripts/package-audit.mjs`, `src/index.ts`
 
+### Managed Pi releases stay isolated from bundled APIs and offline discovery
+
+SDK-bearing processes prefer `<agentDir>/install/current-version` via `loadPiSdk` after verifying owned regular files, `realpathSync` package bounds and the full required SDK surface; once active, `loadPiAiApi` never falls through to bundled `pi-ai`.
+Discovery reads `models-store.json` readonly without network or disk writes in `model-preview.mjs`; live-owner network refreshes run only via POST `WorkbenchCommand` (`reload-models`).
+`ALLOWED_CLOUD_AUTH_ENV` permits Vertex/Bedrock credential paths, and workers accept only Pi 1.11's `"started"` `preflightResult` disposition.
+
+Anchors: `src/service/pi-sdk-paths.ts#resolveManagedPiRelease`, `src/service/pi-sdk.ts#loadPiSdk`, `src/service/pi-sdk.ts#loadPiAiApi`, `src/worker-redaction.ts#ALLOWED_CLOUD_AUTH_ENV`, `test/pi-sdk.test.ts`
+
 ### Publish npm releases only through the GitHub Actions OIDC workflow
 
 Local `npm publish` or token fallbacks bypass clean-checkout artifact auditing and Trusted Publishing. `.github/workflows/publish.yml` and `scripts/npm-release.mjs` bind exact source, tag, archive and registry confirmation with one monotonic deadline; delayed visibility retries readonly checks only, never replays publication.

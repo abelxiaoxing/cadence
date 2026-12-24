@@ -19,11 +19,19 @@ export interface ModelPreviewInput {
   agentDir: string;
   home: string;
   cwd: string;
+  roleConfig?: string;
   secrets: string[];
 }
 export function decodeModelPreviewInput(value: unknown): ModelPreviewInput {
   canonicalJson(value, PREVIEW_INPUT_BYTES);
-  const o = closed(value, ["kind", "agentDir", "home", "cwd", "secrets"]);
+  const o = closed(value, [
+    "kind",
+    "agentDir",
+    "home",
+    "cwd",
+    "secrets",
+    ...(Object.hasOwn(value ?? {}, "roleConfig") ? ["roleConfig"] : []),
+  ]);
   const path = (v: unknown) => {
     const p = text(v, 4096, true);
     if (!isAbsolute(p)) throw new ContractError("invalid");
@@ -34,6 +42,7 @@ export function decodeModelPreviewInput(value: unknown): ModelPreviewInput {
     agentDir: path(o.agentDir),
     home: path(o.home),
     cwd: path(o.cwd),
+    ...(o.roleConfig === undefined ? {} : { roleConfig: path(o.roleConfig) }),
     secrets: list(o.secrets, 4096, (v) => text(v, PREVIEW_INPUT_BYTES, true)),
   };
 }

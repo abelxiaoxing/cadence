@@ -54,7 +54,7 @@ try {
   };
 }
 // No SDK-owned handle or timer may keep this readonly process alive afterward.
-process.stdout.write(canonicalJson(reply, LIMITS.pageBytes), () => {
+process.stdout.write(canonicalJson(reply, LIMITS.catalogBytes), () => {
   clearTimeout(deadline);
   process.exit(0);
 });

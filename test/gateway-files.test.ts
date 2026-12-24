@@ -114,9 +114,10 @@ it("a selected folder's files are readable before any owner exists, with the own
 
 it("without readable redaction sources a file read refuses rather than return unredacted bytes", () => {
   const s = selection();
-  const signedOut = join(s.root, "signed-out");
-  mkdirSync(signedOut, { mode: 0o700 });
-  const reader = new GatewayConversations(s.stateHome, signedOut);
+  const broken = join(s.root, "broken-auth");
+  mkdirSync(broken, { mode: 0o700 });
+  writeFileSync(join(broken, "auth.json"), "{corrupt");
+  const reader = new GatewayConversations(s.stateHome, broken);
   expect(
     code(() => reader.read(s.project, { kind: "file", path: "notes.txt" })),
   ).toBe("corrupt-selected");

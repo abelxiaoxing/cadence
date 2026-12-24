@@ -97,7 +97,7 @@ cadence status --verbose   # 只读查看详细状态和最近的恢复记录
 ## 开发
 
 Pi 也可加载本地检出或打包的 tarball：把它的绝对或相对路径加入 Pi 的 `packages`，或试用 `pi -e ./cadence`。
-Cadence 需要 Pi 1.5.0 或兼容的 1.x 宿主；开发固定版本和测试过的运行时不是通用兼容性承诺。
+Cadence 需要 Pi 1.11.0 或兼容的 1.x 宿主；开发固定版本和测试过的运行时不是通用兼容性承诺。
 
 ```sh
 bun install

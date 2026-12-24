@@ -2,7 +2,7 @@
  * execution owner, AgentSession, tools, authentication resolution or disk writes.
  * The registry and its credential snapshot are discarded after projection. */
 import type { CredentialStore } from "@earendil-works/pi-ai";
-import { CadencePreferences } from "../cadence-preferences.ts";
+import { preferencesStore } from "../cadence-preferences.ts";
 import { ContractError } from "../service-contract.ts";
 import {
   catalogOffers,
@@ -12,18 +12,22 @@ import {
 import { projectModelCatalog, validateCatalogModel } from "./model-catalog.ts";
 import {
   clonePrivate,
+  createReadOnlyModelsStore,
   type LaunchEnvironment,
   piSource,
   readPiSnapshot,
+  sameAuth,
   sameModels,
   sdkRefusal,
   snapshotLiterals,
 } from "./model-config.ts";
+import { loadPiSdk } from "./pi-sdk.ts";
 
 export async function readModelPreview(input: {
   agentDir?: string;
   home: string;
   cwd: string;
+  roleConfig?: string;
   environment: LaunchEnvironment;
   secrets?: readonly string[];
 }): Promise<ModelPreview> {
@@ -53,20 +57,22 @@ export async function readModelPreview(input: {
       throw new ContractError("forbidden");
     },
   };
-  const [
-    { ModelRuntime },
-    { InMemoryModelsStore, getSupportedThinkingLevels },
-  ] = await Promise.all([
-    import("@earendil-works/pi-coding-agent"),
-    import("@earendil-works/pi-ai"),
-  ]);
+  const sdk = await loadPiSdk(source.directory, input.environment);
+  const { ModelRuntime } = sdk.codingAgent;
+  const { getSupportedThinkingLevels } = sdk.piAi;
   const runtime = await ModelRuntime.create({
     credentials,
     modelsPath: source.modelsPath,
-    modelsStore: new InMemoryModelsStore(),
+    modelsStore: createReadOnlyModelsStore(before.modelsStoreData),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
+  // Offline restore: load persisted models-store.json overlays and evaluate
+  // provider auth checks (OAuth, API key, env vars, cloud chains) with zero
+  // network requests and zero OAuth token refreshes.
+  if (typeof runtime.refresh === "function") {
+    await runtime.refresh({ allowNetwork: false });
+  }
   const error = runtime.getError();
   if (error) throw sdkRefusal(error);
   const literals = snapshotLiterals(
@@ -92,17 +98,20 @@ export async function readModelPreview(input: {
   );
   let remembered = null;
   try {
-    const saved = new CadencePreferences(source.directory).read();
+    const saved =
+      preferencesStore(source.directory, input.roleConfig)?.read() ?? null;
     if (saved && catalogOffers(catalog.entries, saved)) remembered = saved;
   } catch {
     /* A default is optional, never installed by discovery. */
   }
   const after = readPiSnapshot(source);
-  if (
-    !sameModels(before, after) ||
-    before.auth.stamp !== after.auth.stamp ||
-    before.auth.identity !== after.auth.identity
-  )
+  if (!sameModels(before, after) || !sameAuth(before, after))
     throw new ContractError("stale");
-  return decodeModelPreview({ ...catalog, remembered });
+  return decodeModelPreview({
+    ...catalog,
+    remembered,
+    ...(sdk.version
+      ? { sdk: { version: sdk.version, source: sdk.source } }
+      : {}),
+  });
 }

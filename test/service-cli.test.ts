@@ -741,8 +741,11 @@ for (const [stage, select, problem] of [
   ],
   [
     "pi-auth",
-    (agent: string) => unlinkSync(join(agent, "auth.json")),
-    { file: "auth.json", reason: expect.stringContaining("does not exist") },
+    (agent: string) => {
+      unlinkSync(join(agent, "auth.json"));
+      mkdirSync(join(agent, "auth.json"));
+    },
+    { file: "auth.json", reason: "is not a regular file" },
   ],
 ] as const)
   it(`unusable ${stage} refuses with its stage before registering an owner`, async () => {

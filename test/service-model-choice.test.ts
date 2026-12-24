@@ -65,6 +65,18 @@ it("uses the same selector codec without allocating or accepting a source select
     ...selector,
     thinking: "max",
   });
+  for (const api of [
+    "google-interactions",
+    "pi-messages",
+    "bedrock-converse-stream",
+    "google-vertex",
+    "future-streaming-v2",
+  ]) {
+    expect(decodeModelSelector({ ...selector, api }).api).toBe(api);
+  }
+  expect(() =>
+    decodeModelSelector({ ...selector, api: "Invalid API!" }),
+  ).toThrow();
   expect(() =>
     decodeModelSelector({ ...selector, thinking: "ultra" }),
   ).toThrow();
@@ -115,10 +127,10 @@ it("catalog capacity is explicit, bounded, and never a clipped complete roster",
     decodeModelCatalog({
       ...catalog,
       status: "complete",
-      entries: Array(201).fill(candidate),
+      entries: Array(LIMITS.maxCatalogEntries + 1).fill(candidate),
     }),
   ).toThrow();
-  expect(httpOutputLimit("models")).toBe(LIMITS.pageBytes);
+  expect(httpOutputLimit("models")).toBe(LIMITS.catalogBytes);
 });
 it("counts withheld entries without their identifiers, within the same bound", () => {
   const catalog = {
@@ -128,10 +140,13 @@ it("counts withheld entries without their identifiers, within the same bound", (
     remembered: null,
   };
   expect(
-    decodeModelCatalog({ ...catalog, entries: [candidate], withheld: 199 })
-      .withheld,
-  ).toBe(199);
-  for (const withheld of [200, -1, 0.5, "1", undefined])
+    decodeModelCatalog({
+      ...catalog,
+      entries: [candidate],
+      withheld: LIMITS.maxCatalogEntries - 1,
+    }).withheld,
+  ).toBe(LIMITS.maxCatalogEntries - 1);
+  for (const withheld of [LIMITS.maxCatalogEntries, -1, 0.5, "1", undefined])
     expect(() =>
       decodeModelCatalog({ ...catalog, entries: [candidate], withheld }),
     ).toThrow();

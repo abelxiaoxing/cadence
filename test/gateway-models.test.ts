@@ -16,9 +16,14 @@ const readModelPreview = vi.fn(async () => ({
   withheld: 0,
   remembered: null,
 }));
-vi.mock("../src/service/runtime.ts", () => ({
-  readHostConfig: vi.fn(() => undefined),
-}));
+vi.mock("../src/service/runtime.ts", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/service/runtime.ts")>();
+  return {
+    ...actual,
+    readHostConfig: vi.fn(() => undefined),
+  };
+});
 afterEach(() => vi.clearAllMocks());
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "cadence-gateway-models-"));
@@ -208,4 +213,66 @@ it("GatewayModelPreviewCache reuses unchanged projections and invalidates on aut
   cache.clear();
   await readGatewayModels(f.project, f.input, ["sec-b"], read, cache);
   expect(read).toHaveBeenCalledTimes(5);
+  // Explicit bypassCache skips read hits without clearing the cache.
+  await readGatewayModels(f.project, f.input, ["sec-b"], read, cache, {
+    bypassCache: true,
+  });
+  expect(read).toHaveBeenCalledTimes(6);
+  // Subsequent normal read hits the refreshed cache entry.
+  await readGatewayModels(f.project, f.input, ["sec-b"], read, cache);
+  expect(read).toHaveBeenCalledTimes(6);
+});
+
+it("named serverConfig scopes preview preferenceStamp and passes roleConfig to preview reads", async () => {
+  const f = fixture();
+  const cache = new GatewayModelPreviewCache();
+  const namedEnv = join(f.input.agentDir, "cadence", "servers", "work.env");
+  mkdirSync(join(f.input.agentDir, "cadence", "servers"), { recursive: true });
+  writeFileSync(namedEnv, "CADENCE_PORT=19999\n");
+  const read = vi.fn(async () => ({
+    status: "complete" as const,
+    entries: [],
+    withheld: 0,
+    remembered: null,
+  }));
+  await readGatewayModels(
+    undefined,
+    { ...f.input, serverConfig: namedEnv },
+    [],
+    read,
+    cache,
+  );
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ roleConfig: namedEnv }),
+  );
+  // Editing the default cadence/settings.json does NOT invalidate a named server's cache.
+  new CadencePreferences(f.input.agentDir).save({
+    provider: "fixture",
+    model: "m-default",
+    api: "openai-completions",
+    thinking: "off",
+  });
+  await readGatewayModels(
+    undefined,
+    { ...f.input, serverConfig: namedEnv },
+    [],
+    read,
+    cache,
+  );
+  expect(read).toHaveBeenCalledTimes(1);
+  // Editing the named server's settings.json DOES invalidate its cache.
+  CadencePreferences.forConfig(namedEnv).save({
+    provider: "fixture",
+    model: "m-named",
+    api: "openai-completions",
+    thinking: "off",
+  });
+  await readGatewayModels(
+    undefined,
+    { ...f.input, serverConfig: namedEnv },
+    [],
+    read,
+    cache,
+  );
+  expect(read).toHaveBeenCalledTimes(2);
 });

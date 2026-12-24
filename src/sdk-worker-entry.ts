@@ -1,28 +1,11 @@
 // Isolated Pi worker. Resolve authorized resources in this child, never in the gateway.
 import { createHash } from "node:crypto";
 import { createReadStream, type PathLike, readFileSync } from "node:fs";
-import {
-  type Api,
-  createProvider,
-  type ImageContent,
-  InMemoryCredentialStore,
-  InMemoryModelsStore,
-  type Model,
-} from "@earendil-works/pi-ai";
-import {
-  type AgentSession,
-  createAgentSession,
-  createCodingTools,
-  createExtensionRuntime,
-  createLocalBashOperations,
-  createLocalPowerShellOperations,
-  createPowerShellTool,
-  createReadOnlyTools,
-  ModelRuntime,
-  type ResourceLoader,
-  SessionManager,
-  SettingsManager,
-  VERSION,
+import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
+import type {
+  AgentSession,
+  SessionManager as PiSessionManager,
+  ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
 import {
   type SessionFileProof,
@@ -36,6 +19,7 @@ import {
   RouteSession,
   routeCheckClient,
 } from "./route-session.ts";
+import { loadPiAiApi, loadPiSdk } from "./service/pi-sdk.ts";
 import {
   BROWSER_COMMAND_ENTRY,
   WEBUI_SESSION_ENTRY,
@@ -58,6 +42,7 @@ import {
 } from "./worker-model.ts";
 import {
   closed,
+  decodeModelApi,
   decodeWorkerPublicRequest,
   LIMITS,
   MODEL_FAILURE_BYTES,
@@ -66,6 +51,7 @@ import {
 } from "./worker-public.ts";
 import { EngineerRecovery } from "./worker-recovery.ts";
 import {
+  isForbiddenFileEnvName,
   isLoopbackPlaceholderApiKey,
   own,
   sanitizeText,
@@ -90,22 +76,6 @@ interface CloseableDispatcher {
   close(): Promise<void> | void;
 }
 
-const adapters: Record<ModelSelection["api"], () => Promise<unknown>> = {
-  "openai-completions": () =>
-    import("@earendil-works/pi-ai/api/openai-completions"),
-  "openai-responses": () =>
-    import("@earendil-works/pi-ai/api/openai-responses"),
-  "openai-codex-responses": () =>
-    import("@earendil-works/pi-ai/api/openai-codex-responses"),
-  "anthropic-messages": () =>
-    import("@earendil-works/pi-ai/api/anthropic-messages"),
-  "google-generative-ai": () =>
-    import("@earendil-works/pi-ai/api/google-generative-ai"),
-  "mistral-conversations": () =>
-    import("@earendil-works/pi-ai/api/mistral-conversations"),
-  "azure-openai-responses": () =>
-    import("@earendil-works/pi-ai/api/azure-openai-responses"),
-};
 let session: AgentSession | undefined;
 let sessionRuntime: Awaited<ReturnType<typeof openWorkerSession>> | undefined;
 let toolkit: WorkerToolkit | undefined;
@@ -213,18 +183,19 @@ const abortForFailure = (): void => {
  * meanwhile gains a branch. Pi records the model and thinking level only when
  * a session starts; a continued one records a change so a resume keeps it. */
 const openConversation = (
+  SessionManagerClass: typeof PiSessionManager,
   target: ConversationTarget,
   cwd: string,
   model: { provider: string; id: string },
   thinkingLevel: ModelSelection["thinking"],
-): SessionManager => {
-  let manager: SessionManager;
+): PiSessionManager => {
+  let manager: PiSessionManager;
   if (target.file === null) {
-    manager = SessionManager.create(cwd, target.dir, { id: target.id });
+    manager = SessionManagerClass.create(cwd, target.dir, { id: target.id });
     manager.appendCustomEntry(WEBUI_SESSION_ENTRY, {});
   } else {
     terminateLastLine(target.file);
-    manager = SessionManager.open(target.file, target.dir, cwd);
+    manager = SessionManagerClass.open(target.file, target.dir, cwd);
     if (manager.getSessionId() !== target.id)
       refuse("session", "session-mismatch");
     if (target.head === null) manager.resetLeaf();
@@ -434,11 +405,7 @@ try {
     !["code", "research"].includes(kind)
   )
     refuse("auth-model", "invalid-request");
-  if (
-    Object.keys(auth.env ?? {}).some((name) =>
-      /(?:_FILE|_PATH|_CREDENTIALS)$/.test(name),
-    )
-  )
+  if (Object.keys(auth.env ?? {}).some((name) => isForbiddenFileEnvName(name)))
     refuse("auth-model", "unsupported-auth");
   const rawModel = envelope.model as Model<Api>;
   const model: Model<Api> = {
@@ -446,15 +413,41 @@ try {
     baseUrl: auth.baseUrl ?? rawModel.baseUrl,
   };
   delete model.headers; // Parent auth already resolved these. Never config-interpolate literal credentials.
+  let validApi = false;
+  try {
+    validApi = decodeModelApi(model.api) === publicRequest.model.api;
+  } catch {
+    validApi = false;
+  }
   if (
-    !Object.hasOwn(adapters, model.api) ||
+    !validApi ||
     typeof model.provider !== "string" ||
     typeof model.id !== "string" ||
     model.id !== publicRequest.model.model ||
-    model.provider !== publicRequest.model.provider ||
-    model.api !== publicRequest.model.api
+    model.provider !== publicRequest.model.provider
   )
     refuse("auth-model", "unsupported-model");
+  const rawAgentDir = conversation?.agentDir ?? envelope.agentDir;
+  const sdkAgentDir =
+    typeof rawAgentDir === "string"
+      ? rawAgentDir
+      : process.env.PI_CODING_AGENT_DIR;
+  const sdk = await loadPiSdk(sdkAgentDir, process.env);
+  const {
+    createAgentSession,
+    createCodingTools,
+    createExtensionRuntime,
+    createLocalBashOperations,
+    createLocalPowerShellOperations,
+    createPowerShellTool,
+    createReadOnlyTools,
+    ModelRuntime,
+    SessionManager,
+    SettingsManager,
+    VERSION,
+  } = sdk.codingAgent;
+  const { createProvider, InMemoryCredentialStore, InMemoryModelsStore } =
+    sdk.piAi;
   stage = "settings";
   const workerRuntime =
     envelope.runtime === undefined
@@ -467,10 +460,6 @@ try {
           ),
         )
       : decodeWorkerRuntime(envelope.runtime);
-  stage = "setup";
-  const api = (await adapters[
-    model.api as ModelSelection["api"]
-  ]()) as Parameters<typeof createProvider>[0]["api"];
   stage = "network";
   try {
     // SDK settings supply request timeouts, not the CLI's dispatcher setup.
@@ -584,29 +573,52 @@ try {
     }
     return pendingOwnerAuth;
   };
-  runtime.registerNativeProvider(
-    createProvider({
-      id: model.provider,
-      models: [model],
-      api,
-      auth: {
-        apiKey: {
-          name: "Resolved parent request",
-          resolve: async () => {
-            const current = await resolveOwnerAuth();
-            return {
-              auth: {
-                apiKey: current.apiKey,
-                headers: current.headers,
-                baseUrl: current.baseUrl,
-              },
-              env: current.env,
-            };
-          },
+  const ownerAuthResolver = {
+    name: "Resolved parent request",
+    resolve: async () => {
+      const current = await resolveOwnerAuth();
+      return {
+        auth: {
+          apiKey: current.apiKey,
+          headers: current.headers,
+          baseUrl: current.baseUrl,
         },
-      },
-    }),
-  );
+        env: current.env,
+      };
+    },
+  };
+  const builtinProvider = runtime.getProvider?.(model.provider);
+  if (
+    builtinProvider &&
+    typeof builtinProvider.stream === "function" &&
+    typeof builtinProvider.streamSimple === "function" &&
+    (!builtinProvider.chatApis ||
+      builtinProvider.chatApis.includes(model.api as Api))
+  ) {
+    runtime.registerNativeProvider({
+      ...builtinProvider,
+      id: model.provider,
+      getModels: () => [model],
+      getAllModels: () => [model],
+      auth: { apiKey: ownerAuthResolver },
+    });
+  } else {
+    let api: unknown;
+    try {
+      api = await loadPiAiApi(sdk, model.api);
+    } catch {
+      refuse("auth-model", "unsupported-model");
+    }
+    if (!api) refuse("auth-model", "unsupported-model");
+    runtime.registerNativeProvider(
+      createProvider({
+        id: model.provider,
+        models: [model],
+        api: api as Parameters<typeof createProvider>[0]["api"],
+        auth: { apiKey: ownerAuthResolver },
+      }),
+    );
+  }
   const extensionRuntime = createExtensionRuntime();
   const resourceLoader: ResourceLoader = {
     getExtensions: () => ({
@@ -656,7 +668,13 @@ try {
   );
   const manager =
     conversation && target
-      ? openConversation(target, workspace.cwd, model, requestedThinkingLevel)
+      ? openConversation(
+          SessionManager,
+          target,
+          workspace.cwd,
+          model,
+          requestedThinkingLevel,
+        )
       : SessionManager.inMemory(workspace.cwd);
   const engineer = envelope.engineer !== undefined;
   const initial = envelope.engineer as EngineerTurn | undefined;
@@ -758,14 +776,15 @@ try {
       ingress,
       async (event) => {
         try {
-          await capture!.event(event);
+          await capture?.event(event);
         } catch {
           captureFailure();
         } finally {
-          ingress!.release(event);
+          ingress?.release(event);
         }
       },
       recovery,
+      sdk.codingAgent,
     );
   const created = sessionRuntime ?? (await createAgentSession(options));
   session = created.session;
@@ -1172,8 +1191,9 @@ try {
     ...(images ? { images } : {}),
     expandPromptTemplates: false,
     preflightResult: (accepted) => {
-      preflight = accepted ? "accepted" : "rejected";
-      if (!accepted) fail("preflight", "preflight-rejected");
+      const ok = accepted === "started";
+      preflight = ok ? "accepted" : "rejected";
+      if (!ok) fail("preflight", "preflight-rejected");
     },
   });
   for (;;) {

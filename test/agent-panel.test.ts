@@ -32,7 +32,8 @@ const DOWN = "\x1b[B",
   ENTER = "\r",
   ESC = "\x1b",
   PAGEUP = "\x1b[5~";
-const plain = (lines: string[]) => lines.map(stripTerminalSequences).join("\n");
+const plain = (lines: readonly string[]) =>
+  lines.map(stripTerminalSequences).join("\n");
 const paint: Paint = (_role, text) => text;
 const keys = () =>
   new KeybindingsManager({

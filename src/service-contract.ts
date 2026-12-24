@@ -116,6 +116,7 @@ export {
   decodeCursor,
   decodeGraph,
   decodeHandoff,
+  decodeModelApi,
   decodeModelSelection,
   decodeModelSelector,
   decodeNativeSettlement,
@@ -240,8 +241,10 @@ export {
   decodeModelCandidate,
   decodeModelCatalog,
   decodeModelChoiceState,
+  type ModelAuthSource,
   type ModelCandidate,
   type ModelCatalog,
   type ModelChoiceState,
+  type ModelSdkInfo,
   nearestSelectableThinkingLevel,
 } from "./service/contracts/models.ts";

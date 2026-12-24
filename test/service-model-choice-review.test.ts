@@ -85,9 +85,10 @@ it.each(["models", "chooseModel"] as const)(
         );
       } else {
         calls++;
+        const ceiling =
+          operation === "models" ? LIMITS.catalogBytes : LIMITS.pageBytes;
         res.end(
-          encoded +
-            " ".repeat(LIMITS.pageBytes - Buffer.byteLength(encoded) + extra),
+          encoded + " ".repeat(ceiling - Buffer.byteLength(encoded) + extra),
         );
       }
     });

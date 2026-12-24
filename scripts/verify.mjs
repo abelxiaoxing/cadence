@@ -2,7 +2,7 @@
 // independent fast checks concurrently as soon as their prerequisites settle.
 // Any failure fails verification; there is no additional release lane.
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { tscArgs } from "./tsc-check.mjs";
@@ -16,8 +16,12 @@ if (process.argv.length !== 2) {
 assertVerificationTemp(root);
 const windows = process.platform === "win32";
 const node = process.execPath;
-const bin = (name) =>
-  path.join(root, "node_modules", ".bin", windows ? `${name}.cmd` : name);
+const binDir = path.join(root, "node_modules", ".bin");
+const bin = (name) => {
+  if (!windows) return path.join(binDir, name);
+  const cmd = path.join(binDir, `${name}.cmd`);
+  return existsSync(cmd) ? cmd : path.join(binDir, `${name}.exe`);
+};
 // Keep incremental build info in the verified private TMPDIR, never inside checkouts.
 const tsc = (state, ...args) => [bin("tsc"), ...tscArgs(root, state, args)];
 const vitest = (...args) => [bin("vitest"), "run", ...args];
@@ -38,7 +42,7 @@ function command([file, ...args]) {
     const child = spawn(file, args, {
       cwd: root,
       env: { ...process.env, FORCE_COLOR: "0" },
-      shell: windows,
+      shell: windows && file.endsWith(".cmd"),
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", (chunk) => (output += chunk));

@@ -129,6 +129,31 @@ export function httpOutputLimit(
   operation: HttpOperation,
   reply?: unknown,
 ): number {
+  if (operation === "models") return LIMITS.catalogBytes;
+  if (operation === "workbenchRead") {
+    if (reply === undefined) return LIMITS.catalogBytes;
+    const kind = Object.getOwnPropertyDescriptor(reply ?? {}, "kind")?.value,
+      value = Object.getOwnPropertyDescriptor(reply ?? {}, "value")?.value,
+      valueKind = Object.getOwnPropertyDescriptor(value ?? {}, "kind")?.value;
+    if (
+      kind === "ok" &&
+      (valueKind === "conversation-models" || valueKind === "models")
+    )
+      return LIMITS.catalogBytes;
+    return LIMITS.pageBytes;
+  }
+  if (operation === "workbenchCommand") {
+    if (reply === undefined) return LIMITS.catalogBytes;
+    const kind = Object.getOwnPropertyDescriptor(reply ?? {}, "kind")?.value,
+      value = Object.getOwnPropertyDescriptor(reply ?? {}, "value")?.value;
+    if (
+      kind === "ok" &&
+      Object.getOwnPropertyDescriptor(value ?? {}, "kind")?.value ===
+        "reloaded-models"
+    )
+      return LIMITS.catalogBytes;
+    return LIMITS.pageBytes;
+  }
   if (
     (pageReaders as readonly string[]).includes(operation) ||
     operation === "detail" ||
@@ -138,10 +163,7 @@ export function httpOutputLimit(
     operation === "currentChanges" ||
     operation === "activeRuns" ||
     operation === "workspace" ||
-    operation === "models" ||
-    operation === "chooseModel" ||
-    operation === "workbenchRead" ||
-    operation === "workbenchCommand"
+    operation === "chooseModel"
   )
     return LIMITS.pageBytes;
   if (operation === "graph") {

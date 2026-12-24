@@ -21,7 +21,7 @@ it("pins one current Pi release for the host contract, development and standalon
   const root = path.resolve(import.meta.dirname, "..");
   const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const version = pkg.optionalDependencies["@earendil-works/pi-coding-agent"];
-  expect(version).toBe("1.5.0");
+  expect(version).toBe("1.11.0");
   expect(VERSION).toBe(version);
   for (const name of ["pi-coding-agent", "pi-ai", "pi-tui"]) {
     expect(

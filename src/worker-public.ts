@@ -62,6 +62,8 @@ export const LIMITS = Object.freeze({
   pageEntries: 50 as const,
   maxPageEntries: 200 as const,
   pageBytes: 512 * 1024,
+  maxCatalogEntries: 4096 as const,
+  catalogBytes: 2 * 1024 * 1024,
   detailPageBytes: 256 * 1024,
   previewBytes: 4096 as const,
   searchBytes: 8 * 1024 * 1024,
@@ -586,14 +588,7 @@ export interface ModelSelection {
   sourceSelectionId: string;
   provider: string;
   model: string;
-  api:
-    | "openai-completions"
-    | "openai-responses"
-    | "openai-codex-responses"
-    | "anthropic-messages"
-    | "google-generative-ai"
-    | "mistral-conversations"
-    | "azure-openai-responses";
+  api: string;
   thinking: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 }
 
@@ -605,9 +600,21 @@ export const modelApis = [
   "openai-codex-responses",
   "anthropic-messages",
   "google-generative-ai",
+  "google-interactions",
+  "google-vertex",
   "mistral-conversations",
   "azure-openai-responses",
+  "bedrock-converse-stream",
+  "pi-messages",
 ] as const;
+
+const MODEL_API_SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export function decodeModelApi(v: unknown): string {
+  const s = text(v, 64, true);
+  if (!MODEL_API_SLUG.test(s)) invalid();
+  return s;
+}
 
 // The pinned SDK's ThinkingLevel, including "max" (models whose
 // thinkingLevelMap maps only max, such as some DeepSeek configurations).
@@ -626,7 +633,7 @@ export function decodeModelSelector(v: unknown): ModelSelector {
   return {
     provider: text(o.provider, 128, true),
     model: text(o.model, 256, true),
-    api: oneOf(o.api, modelApis),
+    api: decodeModelApi(o.api),
     thinking: oneOf(o.thinking, thinkingLevels),
   };
 }

@@ -418,12 +418,14 @@ describe("refusals name the check, the file and the field, never a value", () =>
         { file: "models.json", reason: "is larger than 1 MiB" },
       ],
       [
-        "missing auth.json",
-        (dir, agentDir) =>
-          renameSync(join(agentDir, "auth.json"), join(dir, "a")),
+        "directory as auth.json",
+        (dir, agentDir) => {
+          renameSync(join(agentDir, "auth.json"), join(dir, "a"));
+          mkdirSync(join(agentDir, "auth.json"));
+        },
         {
           file: "auth.json",
-          reason: expect.stringContaining("does not exist"),
+          reason: "is not a regular file",
         },
       ],
       [
@@ -552,10 +554,10 @@ describe("refusals name the check, the file and the field, never a value", () =>
         {
           zai: {
             type: "api_key",
-            env: { GOOGLE_APPLICATION_CREDENTIALS: SECRET },
+            env: { CUSTOM_SECRET_CREDENTIALS: SECRET },
           },
         },
-        "zai.env.GOOGLE_APPLICATION_CREDENTIALS",
+        "zai.env.CUSTOM_SECRET_CREDENTIALS",
         "unsupported-context",
       ],
     ];

@@ -162,7 +162,7 @@ describe("standalone independence", () => {
     expect(readme).toMatch(/local package|tarball|\.tgz|installed/i);
     expect(readme).toMatch(/\.\/|absolute|relative/i);
     expect(readme).not.toMatch(/0\.84\.1|supports only Pi 0\./i);
-    expect(readme).toContain("requires Pi 1.5.0");
+    expect(readme).toContain("requires Pi 1.11.0");
     expect(readme).toContain("not universal compatibility promises");
     expect(readme).not.toMatch(/installed from npm|npm install @abel/i);
   });

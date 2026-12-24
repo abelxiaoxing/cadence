@@ -2,7 +2,7 @@
  * and does not claim a stopped/live owner or add a whole-workbench Stop member. */
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { CadencePreferences } from "../cadence-preferences.ts";
+import { preferencesStore } from "../cadence-preferences.ts";
 import { ContractError, canonicalJson } from "../service-contract.ts";
 import type { ProjectEntry } from "./contracts/gateway.ts";
 import type { ModelPreview } from "./contracts/models.ts";
@@ -13,10 +13,13 @@ import {
   type PiSnapshot,
   piSource,
   readPiSnapshot,
+  sameAuth,
   sameModels,
+  sameModelsStore,
 } from "./model-config.ts";
 import type { PreviewSource } from "./model-preview-process.ts";
-import { readHostConfig } from "./runtime.ts";
+import { resolveManagedPiRelease } from "./pi-sdk-paths.ts";
+import { readHostConfig, workflowConfigPath } from "./runtime.ts";
 
 const MAX_PREVIEW_CACHE = 16;
 /** Bounded secret-free DTO cache keyed by cryptographic stamps of the exact
@@ -39,9 +42,9 @@ export class GatewayModelPreviewCache {
     this.entries.clear();
   }
 }
-function preferenceStamp(agentDir: string): string {
+function preferenceStamp(agentDir: string, roleConfig?: string): string {
   try {
-    const file = new CadencePreferences(agentDir).snapshot();
+    const file = preferencesStore(agentDir, roleConfig)?.snapshot();
     return file ? `${file.identity}:${file.stamp}` : "absent";
   } catch {
     return "unreadable";
@@ -49,6 +52,8 @@ function preferenceStamp(agentDir: string): string {
 }
 function previewCacheKey(input: {
   agentDir: string;
+  roleConfig?: string;
+  managedVersion: string;
   snapshot: PiSnapshot;
   hostConfigStamp: string;
   prefStamp: string;
@@ -58,13 +63,25 @@ function previewCacheKey(input: {
   const hash = createHash("sha256");
   hash.update(input.agentDir);
   hash.update("\0");
-  hash.update(input.snapshot.auth.identity);
+  hash.update(input.roleConfig ?? "");
   hash.update("\0");
-  hash.update(input.snapshot.auth.stamp);
+  hash.update(input.managedVersion);
+  hash.update("\0");
+  hash.update(input.snapshot.auth?.identity ?? "");
+  hash.update("\0");
+  hash.update(input.snapshot.auth?.stamp ?? "");
   hash.update("\0");
   hash.update(input.snapshot.models?.identity ?? "");
   hash.update("\0");
   hash.update(input.snapshot.models?.stamp ?? "");
+  hash.update("\0");
+  hash.update(input.snapshot.modelsStore?.identity ?? "");
+  hash.update("\0");
+  hash.update(input.snapshot.modelsStore?.stamp ?? "");
+  hash.update("\0");
+  hash.update(input.snapshot.settings?.identity ?? "");
+  hash.update("\0");
+  hash.update(input.snapshot.settings?.stamp ?? "");
   hash.update("\0");
   hash.update(input.hostConfigStamp);
   hash.update("\0");
@@ -80,10 +97,11 @@ function previewCacheKey(input: {
 
 export async function readGatewayModels(
   project: ProjectEntry | undefined,
-  input: { stateHome: string; agentDir?: string },
+  input: { stateHome: string; agentDir?: string; serverConfig?: string },
   secrets: readonly string[],
   read: (source: PreviewSource) => Promise<ModelPreview>,
   cache?: GatewayModelPreviewCache,
+  options?: { bypassCache?: boolean },
 ) {
   const c = project
     ? new ServiceCoordination(project.path, input.stateHome)
@@ -94,16 +112,22 @@ export async function readGatewayModels(
   if (file && !config) throw new ContractError("corrupt-selected");
   const agentDir = config?.agentDir ?? input.agentDir;
   if (!agentDir) throw new ContractError("unavailable");
+  const roleConfig = config ? workflowConfigPath(config) : input.serverConfig;
   const home = homedir(),
     cwd = project?.path ?? home,
     environment = captureEnvironment(process.env);
   const source = piSource(agentDir, home, cwd, environment);
   const before = readPiSnapshot(source);
   const hostConfigStamp = file ? `${file.identity}:${file.stamp}` : "absent";
-  const prefBefore = cache ? preferenceStamp(source.directory) : "";
+  const prefBefore = cache ? preferenceStamp(source.directory, roleConfig) : "";
+  const managedVersion =
+    resolveManagedPiRelease(source.directory, environment)?.version ??
+    "bundled";
   const cacheKey = cache
     ? previewCacheKey({
         agentDir: source.directory,
+        roleConfig,
+        managedVersion,
         snapshot: before,
         hostConfigStamp,
         prefStamp: prefBefore,
@@ -111,7 +135,7 @@ export async function readGatewayModels(
         secrets,
       })
     : undefined;
-  if (cache && cacheKey) {
+  if (cache && cacheKey && !options?.bypassCache) {
     const cached = cache.get(cacheKey);
     if (cached) return cached;
   }
@@ -119,14 +143,15 @@ export async function readGatewayModels(
     agentDir: source.directory,
     home,
     cwd,
+    ...(roleConfig ? { roleConfig } : {}),
     environment,
     secrets: [...secrets],
   });
   const after = readPiSnapshot(source);
   if (
     !sameModels(before, after) ||
-    before.auth.identity !== after.auth.identity ||
-    before.auth.stamp !== after.auth.stamp
+    !sameAuth(before, after) ||
+    !sameModelsStore(before, after)
   )
     throw new ContractError("stale");
   if (c) {
@@ -136,7 +161,11 @@ export async function readGatewayModels(
     )
       throw new ContractError("stale");
   }
-  if (cache && cacheKey && preferenceStamp(source.directory) === prefBefore)
+  if (
+    cache &&
+    cacheKey &&
+    preferenceStamp(source.directory, roleConfig) === prefBefore
+  )
     cache.set(cacheKey, catalog);
   return catalog;
 }

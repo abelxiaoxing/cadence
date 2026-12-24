@@ -26,6 +26,9 @@ export const shared = {
     TMPDIR: tempRoot,
     TEMP: tempRoot,
     TMP: tempRoot,
+    // Isolate unit tests from any host Pi managed installation in the caller's environment.
+    PI_MANAGED_INSTALL_ROOT: "",
+    PI_CODING_AGENT_DIR: "",
   },
   tags: [
     {
