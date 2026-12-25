@@ -45,7 +45,8 @@ Use the installed public Pi declarations rather than assuming global documentati
 - Publish npm releases **only through GitHub Actions**: the existing `.github/workflows/publish.yml` (`Publish npm`) and its npm Trusted Publishing/OIDC job.
 - Never run local `npm publish`, `bun publish`, a token-based fallback or another publication route; do not bypass CI when a release is delayed or fails.
 - After explicit release authorization, follow `docs/reuse-and-distribution.md#maintainer-releases-from-any-computer`: verify the candidate, push the release commit to `main`, then push its matching annotated `vMAJOR.MINOR.PATCH` tag.
-- Confirm the CI outcome and registry version, `latest` and audited artifact digests before claiming publication; if visibility is pending, use the documented readonly check, never replay publication or move the tag.
+- Confirm the CI outcome and registry version, `latest` and audited artifact digests before claiming publication; if visibility is pending, use the documented readonly check and never replay publication or move/delete the tag.
+- Only when `prepare` fails before the `publish` job runs and the npm registry confirms the version is still unpublished (`404`) may an explicitly authorized maintainer delete the failed release tag (locally and on `origin`) and push a fresh annotated tag for that version on the fixed `main` commit; never force-move a tag or delete/replay a tag once `publish` has run.
 
 ## Temporary-file hygiene
 

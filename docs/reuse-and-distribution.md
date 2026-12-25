@@ -98,7 +98,8 @@ From a clean `main` checkout on any authorized computer:
    ```
 
    These commands publish the selected version; do not use the current already-published version as a test.
-   Do not force-move or delete a release tag to repair a failed release.
+   Do not force-move a release tag, and never delete or replay a tag once the `publish` job has run or publication is pending/confirmed.
+   If `prepare` fails before `publish` runs and the registry confirms the version is still unpublished (`404`), an authorized maintainer may delete the failed tag locally and on `origin`, push the fix to `main`, and push a fresh annotated tag for the same version.
 4. Follow **Actions → Publish npm**.
    A successful dispatch or artifact upload is not proof of npm publication.
    The final step checks that the registry records the audited artifact's `shasum` and `integrity` for the version and that `latest` names it.
