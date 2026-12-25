@@ -62,8 +62,8 @@ async function fixture(name) {
   const started = new Promise((resolve) => {
     spawned = resolve;
   });
-  const spawn = vi.fn((command, args) => {
-    spawned({ command, args });
+  const spawn = vi.fn((command, args, options) => {
+    spawned({ command, args, options });
     return child;
   });
   seam.spawn = spawn;
@@ -90,7 +90,12 @@ async function fixture(name) {
       );
     }),
   ]);
-  expect(launched.args.at(-1)).toBe(selected);
+  if (name === "grep") {
+    expect(launched.args.at(-1)).toBe(".");
+    expect(launched.options?.cwd).toBe(selected);
+  } else {
+    expect(launched.args.at(-1)).toBe(selected);
+  }
   return {
     kit,
     child,

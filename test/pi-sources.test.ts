@@ -709,10 +709,11 @@ describe("the startup report carries the problem; verbose status runs the owner'
         },
       ],
       [
-        "missing auth.json",
+        "directory as auth.json",
         () => {
           const { dir, agentDir } = agent(zai());
           renameSync(join(agentDir, "auth.json"), join(dir, "a"));
+          mkdirSync(join(agentDir, "auth.json"));
           return agentDir;
         },
       ],
