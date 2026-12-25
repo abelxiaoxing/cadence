@@ -138,22 +138,18 @@ it("renders one closed model button, no native select, and a neutral loading sta
     "zh",
   );
   expect(open).toContain('role="dialog"');
-  expect(open).toContain("选择模型后会立即发送你的消息。");
+  expect(open).toContain("选择模型后发送。");
   expect(open).not.toContain("model-search");
   expect(open).toContain("正在读取模型…");
-  expect(open).toContain("当前回复结束后才能切换模型。");
+  expect(open).toContain("请等待回复完成。");
   expect(open).not.toMatch(/所有者|显式/);
 });
 it("a bare public error code keeps its untranslated code without claiming a completed read", () => {
   const t = (key: string, vars?: Record<string, string>) =>
     translate("zh", key, vars);
-  expect(describeError(t as never, "unavailable")).toBe(
-    "服务暂时不可用（unavailable）。",
-  );
-  expect(describeError(t as never, "stale")).toContain("（stale）");
-  expect(describeError(t as never, "corrupt-selected")).toBe(
-    "所选文件被拒绝（corrupt-selected），未做任何修改。在服务主机上运行 cadence status --verbose 查看具体文件和字段。",
-  );
+  expect(describeError(t as never, "unavailable")).toBe("服务暂不可用。");
+  expect(describeError(t as never, "stale")).toBe("状态已更新，请刷新后重试。");
+  expect(describeError(t as never, "corrupt-selected")).toBe("配置异常。");
   expect(describeError(t as never, "Send refused: stale")).toBe(
     "Send refused: stale",
   );
@@ -217,7 +213,6 @@ it("an unverified saved preference is labelled last-used, never installed or gua
     lastModel: catalog().remembered,
   });
   expect(html).toContain("Last used: m · Low");
-  expect(html).toContain("availability is checked when you send");
   expect(html).not.toContain("model-option-check");
 });
 it.each([
@@ -299,39 +294,35 @@ it("only a failed live catalog read offers a retry; loading is neither failure n
     read(undefined, { error: "unavailable", loading: false }),
   );
   expect(failed).toContain("Model list unavailable");
-  expect(failed).toContain("The model list could not be read (unavailable).");
+  expect(failed).toContain("Failed to load models.");
   expect(failed).toContain("Read again");
-  expect(failed).not.toContain("No models are configured");
+  expect(failed).not.toContain("No models configured");
   const loading = picker(ready, read());
   expect(loading).toContain("Reading models…");
   expect(loading).not.toContain("Read again");
-  expect(loading).not.toContain("No models are configured");
+  expect(loading).not.toContain("No models configured");
   const empty = picker(
     ready,
     read({ ...catalog(), entries: [], remembered: null }),
   );
   expect(empty).toContain("Choose a model");
-  expect(empty).toContain("No models are configured");
+  expect(empty).toContain("No models configured");
 });
 it("a full or withheld catalog says what was left out and the next step, in at most two sentences", () => {
   const full = picker(
     ready,
     read({ ...catalog(), status: "capacity", entries: [] }),
   );
-  expect(full).toContain(
-    "Too many models are configured to list; none can be chosen here.",
-  );
+  expect(full).toContain("Too many models configured.");
   const one = picker(ready, read({ ...catalog(), withheld: 1 }));
-  expect(one).toContain(
-    "1 model not shown: its provider or model ID contains a credential value or control characters. Change that value or ID, then reopen the picker.",
-  );
+  expect(one).toContain("1 model hidden due to invalid provider or model ID.");
   const many = picker(ready, read({ ...catalog(), withheld: 2 }));
-  expect(many).toContain("2 models not shown:");
+  expect(many).toContain(
+    "2 models hidden due to invalid provider or model ID.",
+  );
   for (const html of [full, one, many])
     for (const note of html.matchAll(/<p role="alert">(.*?)<\/p>/g))
-      expect(note[1].split(/[.?!] /)).toHaveLength(
-        note[1].includes("not shown") ? 2 : 1,
-      );
+      expect(note[1].split(/[.?!] /)).toHaveLength(1);
 });
 it.each(["live-reply", "read-error", "obsolete", "loading", "ready"])(
   "%s: inspecting a catalog never unlocks invalid model or thinking choices",

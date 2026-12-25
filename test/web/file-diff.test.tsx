@@ -196,7 +196,6 @@ describe("file change card", () => {
     expect(html).toContain('<span class="del">-3</span>');
     expect(html).toContain('title="2 lines added, 3 removed"');
     expect(html).toContain("Requested change");
-    expect(html).toContain("It is not compared with the file");
     expect(html.match(/class="diff-hunk-header"/g)).toHaveLength(2);
     expect(html).toContain("Replacement 2 of 2: 2 lines for 1");
     // Each line names its side with a sign, not only a colour.
@@ -225,7 +224,7 @@ describe("file change card", () => {
       />,
     );
     expect(failed).toContain('<div class="file-diff-card is-err">');
-    expect(failed).toContain("Error recorded: requested, not applied");
+    expect(failed).toContain("Failed</span>");
     expect(failed).not.toContain("Requested change<");
     expect(failed).not.toContain("write-copy");
     expect(

@@ -482,10 +482,8 @@ it("the assignment board states each assignment's state in words, its own worktr
   // Its steps open their subagent; the failed attempt stays listed as failed.
   expect(html).toContain("implementation · failed</button>");
   expect(html.match(/title="Open subagent context"/g)).toHaveLength(5);
-  expect(html).not.toContain("Only the steps on this page");
-  expect(board(current, "en", true)).toContain(
-    "Only the steps on this page are grouped below; other pages hold more.",
-  );
+  expect(html).not.toContain("Showing steps on this page.");
+  expect(board(current, "en", true)).toContain("Showing steps on this page.");
   // After a failure unintegrated work stays where it can be inspected.
   const stopped = parallel({ status: "failed", phase: "finished" });
   if (!stopped.delivery?.artifacts || !stopped.tasks) throw Error("fixture");
@@ -1003,9 +1001,7 @@ it("a verified branch-only result remains unmerged and a settled failure keeps t
     ],
   });
   const pageHtml = progress(paginated);
-  expect(pageHtml).toContain(
-    "Only the steps on this page are grouped below; other pages hold more.",
-  );
+  expect(pageHtml).toContain("Showing steps on this page.");
   expect(pageHtml).not.toContain('<dl class="workflow-outcome">');
   expect(pageHtml).not.toContain("Recent activity");
   expect(pageHtml).toContain("Write a");
@@ -1076,9 +1072,6 @@ it("a completed delivery states its deviations on its line and leads its view wi
   );
   expect(list).toContain("<dt>Checks set aside</dt><dd>None</dd>");
   expect(list).toContain("<dd>route revision 3</dd>");
-  expect(list).toContain(
-    "the automatic Agent review, not a person, confirms each one",
-  );
   expect(view(delivered, "zh")).toContain("与约定的偏离：2 处");
   expect(view(run())).toBe("");
 });
@@ -1413,8 +1406,7 @@ it("delivery UI distinguishes an accepted candidate from an applied merge and na
   expect(decodeDeliveryObservation(carried)).toEqual(carried);
   const saved = progress(run({ delivery: carried, status: "canceled" }));
   expect(saved).toContain(backup);
-  expect(saved).toContain("30 days");
-  expect(saved).toContain("same object");
+  expect(saved).toContain("Expires in 30 days");
   expect(
     renderToStaticMarkup(
       <LocaleProvider initial="en">
@@ -1544,11 +1536,6 @@ it.each(["en", "zh"] as const)(
     expect(html).toContain(locale === "en" ? "1 partial" : "1 项部分完成");
     expect(html).toContain(locale === "en" ? "1 blocked" : "1 项受阻");
     expect(html).toContain(locale === "en" ? "1 failed" : "1 项失败");
-    expect(html).toContain(
-      locale === "en"
-        ? "not process failures or delivery approval"
-        : "不代表进程故障",
-    );
     const record = run();
     const dock = renderToStaticMarkup(
       <LocaleProvider initial={locale}>
@@ -1595,6 +1582,37 @@ it("shows one inline question with optional trade-offs and anchors submitted cho
   const open = card(d);
   expect(open).not.toContain("<dialog");
   expect(open).toContain("Question 1 of 2");
+  expect(open).toContain(
+    '<span class="design-mode-tag is-deliver">Implement directly</span>',
+  );
+  expect(open).not.toContain("design-note");
+  expect(card({ ...d, next: "discuss" })).toContain(
+    '<span class="design-mode-tag is-discuss">Discuss</span>',
+  );
+  expect(
+    renderToStaticMarkup(
+      <LocaleProvider initial="zh">
+        <DesignCard
+          draft={{ ...d, next: "discuss" }}
+          disabled={false}
+          onReview={() => {}}
+          onEdit={async () => ({ kind: "saved", draft: d })}
+        />
+      </LocaleProvider>,
+    ),
+  ).toContain('<span class="design-mode-tag is-discuss">讨论</span>');
+  expect(
+    renderToStaticMarkup(
+      <LocaleProvider initial="zh">
+        <DesignCard
+          draft={d}
+          disabled={false}
+          onReview={() => {}}
+          onEdit={async () => ({ kind: "saved", draft: d })}
+        />
+      </LocaleProvider>,
+    ),
+  ).toContain('<span class="design-mode-tag is-deliver">直接实施</span>');
   expect(open).toContain('aria-current="step"');
   expect(open).toMatch(
     /<details><summary>View trade-offs<\/summary>.*Quieter surfaces.*Code contrast.*<\/details>/,
@@ -1888,11 +1906,8 @@ it("WorkflowCard distinguishes execution agreement read errors from missing agre
     phase: "finished",
   });
   for (const [code, expectedText] of [
-    ["corrupt-selected", "Execution agreement could not be read:"],
-    [
-      "unavailable",
-      "Execution agreement is unavailable or not recorded for this run.",
-    ],
+    ["corrupt-selected", "Configuration invalid."],
+    ["unavailable", "Execution agreement unavailable."],
   ] as const) {
     const container = Object.assign(new EventTarget(), {
       nodeType: 1,
@@ -1963,9 +1978,7 @@ it("WorkflowCard distinguishes execution agreement read errors from missing agre
       const html = renderToStaticMarkup(view);
       expect(html).toContain(expectedText);
       expect(html).toContain("Try again");
-      expect(html).not.toContain(
-        "No execution agreement recorded for this run.",
-      );
+      expect(html).not.toContain("No execution agreement.");
     } finally {
       await act(async () => root.unmount());
     }

@@ -33,10 +33,10 @@ it("a zero-hit window with continuation is never search completion", () => {
       next: { ...seed, offset: 4 },
       coverage,
     }),
-  ).toContain("not finished");
+  ).toBe("No matches yet.");
   expect(
     emptySearchWindow({ cursor: seed, hits: [], next: null, coverage }),
-  ).toContain("final retained window");
+  ).toBe("No matches");
 });
 it("binds the empty history combobox to its own listbox with no stale selection", () => {
   const html = renderToStaticMarkup(

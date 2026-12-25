@@ -248,8 +248,8 @@ it.each(["lost", "uncertain", "none", "wrong ID", "wrong kind", "accepted"])(
     });
     expect(reply.kind).toBe(outcome === "accepted" ? "ok" : "error");
     if (reply.kind === "error") {
-      expect(sendFailureMessage(reply.error.effect)).toContain(
-        outcome === "none" ? "not accepted" : "original command",
+      expect(sendFailureMessage(reply.error.effect)).toBe(
+        outcome === "none" ? "Message not sent." : "Send status unconfirmed.",
       );
       expect(sendFailureMessage(reply.error.effect)).not.toContain("16 KiB");
     }

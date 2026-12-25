@@ -275,7 +275,7 @@ it.each(timelineOrders)(
             break;
           case "read-failure":
             expect(facts.view?.error).toBe("unavailable");
-            expect(html).toContain("Conversation state is not current.");
+            expect(html).toContain('title="Status out of date"');
             expect(turn.steps).toEqual(prior?.steps);
             break;
           case "read-recovery":

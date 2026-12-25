@@ -236,7 +236,6 @@ it.each(["en", "zh"] as const)(
         <LocaleProvider initial={locale}>
           <ConnectionStatus
             dot={dot}
-            tip="Tip."
             latency={latency}
             latencyPlaceholder={withPlaceholder ? placeholder : undefined}
           >
@@ -256,7 +255,6 @@ it.each(["en", "zh"] as const)(
     expect(fast).toContain(
       locale === "zh" ? "网络延迟：23ms" : "Network latency: 23ms",
     );
-    expect(fast).toContain("Tip.");
     expect(render(99)).toContain("status-latency ok");
     expect(render(100)).toContain("status-latency mid");
     expect(render(299)).toContain("status-latency mid");
@@ -266,11 +264,11 @@ it.each(["en", "zh"] as const)(
     expect(unknown).toContain(
       `<span class="status-latency visually-hidden">${placeholder}</span>`,
     );
-    expect(unknown).toContain('title="Tip."');
+    expect(unknown).not.toContain("title=");
     // No placeholder (pending or unavailable): the item is its statement alone.
     const bare = render(null, "busy", false);
     expect(bare).not.toContain("status-latency");
-    expect(bare).toContain('title="Tip."');
+    expect(bare).not.toContain("title=");
   },
 );
 
@@ -392,7 +390,7 @@ it.each(["en", "zh"] as const)(
     // name alone states the stop.
     expect(stopped).toMatch(
       new RegExp(
-        `^<div class="workspace-connection" role="group" aria-label="${zh ? "连接状态：执行服务已停止" : "Connection status: Execution stopped"}"><span class="status-item status-conn" title="[^"]*"><span class="status-dot " aria-hidden="true"></span><span class="bar-item-text" role="status"></span><span class="status-latency visually-hidden">${zh ? "正在测量延迟" : "Measuring latency"}</span></span></div>`,
+        `^<div class="workspace-connection" role="group" aria-label="${zh ? "连接状态：执行服务已停止" : "Connection status: Execution stopped"}"><span class="status-item status-conn"><span class="status-dot " aria-hidden="true"></span><span class="bar-item-text" role="status"></span><span class="status-latency visually-hidden">${zh ? "正在测量延迟" : "Measuring latency"}</span></span></div>`,
       ),
     );
     // A running service that observes no reply states that problem.
@@ -658,7 +656,7 @@ it.each(["en", "zh"] as const)(
     ] as const) {
       const quiet = (await item({ phase })).html;
       expect(quiet).toContain(
-        `<div class="workspace-connection" role="group" aria-label="${t("Connection status: ", "连接状态：")}${name}"><span class="status-item status-conn" title="`,
+        `<div class="workspace-connection" role="group" aria-label="${t("Connection status: ", "连接状态：")}${name}"><span class="status-item status-conn">`,
       );
       expect(quiet).toContain(
         `${dot(dotState)}${statement("")}<span class="status-latency visually-hidden">${placeholder}</span></span></div>`,

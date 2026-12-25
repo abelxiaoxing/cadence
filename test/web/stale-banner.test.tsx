@@ -730,7 +730,7 @@ function expectReady(
   );
   expect(view.summary).toMatch(
     new RegExp(
-      `^<span class="status-item status-conn" title="[^"]*"><span class="status-dot ${dot}" aria-hidden="true"></span><span class="bar-item-text" role="status"></span>`,
+      `^<span class="status-item status-conn"><span class="status-dot ${dot}" aria-hidden="true"></span><span class="bar-item-text" role="status"></span>`,
     ),
   );
   expect(view.summary).toContain(
@@ -934,9 +934,7 @@ for (const locale of ["en", "zh"] as const) {
     viewer.transportStatus = "stale";
     viewer.actions = false;
     const resync = render(locale, options);
-    const reason = zh
-      ? "当前连接暂不能重命名或归档对话。"
-      : "Renaming and archiving are unavailable on this connection.";
+    const reason = zh ? "暂不可用" : "Unavailable";
     expectStatement(resync, updating);
     // The reason stays with the controls it disables, not in the footer.
     expect(sidebar.actionsUnavailable).toBe(reason);
@@ -1299,7 +1297,7 @@ it("the direct owner's first failure is visible without falsely claiming retaine
   expect(details).not.toMatch(
     /models\.json|systemctl|restart|Retained history is shown/,
   );
-  expect(html).toContain("Conversation history could not be read");
+  expect(html).toContain("Failed to load history.");
   expect(reads.observe.mock.lastCall?.slice(1, 4)).toEqual([null, true, null]);
 });
 it("the explicit workflow Cancel refusal stays visible independently of project and viewer diagnostics; recovery does not repeat it", async () => {
@@ -1757,7 +1755,7 @@ for (const locale of ["en", "zh"] as const) {
     );
     expect(failed.details).toContain("timeout");
     expect(failed.html).not.toContain(
-      zh ? "此文件夹不可用" : "This folder is unavailable",
+      zh ? "该目录不可用。" : "Folder unavailable.",
     );
     await vi.advanceTimersByTimeAsync(5000);
     page.calls[2].resolve(Response.json(gatewayEntry()));
@@ -1864,9 +1862,7 @@ it.each(["draft", "picker", "epoch", "navigation", "hash", "unmount"])(
         expect(view.html).toContain(">keep my local draft</textarea>");
       if (change === "picker") expect(view.html).toContain("Use this folder");
       if (change === "epoch" || change === "navigation")
-        expect(view.html).toContain(
-          "This folder is unavailable. Choose another folder",
-        );
+        expect(view.html).toContain("Folder unavailable.");
     }
     expect(page.move).not.toHaveBeenCalled();
     expect(page.calls.every((c) => !c.init?.method)).toBe(true);
@@ -1976,9 +1972,7 @@ it("entry retries leave an explicit activity Open error visible without retrying
     ),
   );
   await flush();
-  expect(page.draw().top).toContain(
-    "Another operation is still in progress (conflict)",
-  );
+  expect(page.draw().top).toContain("Another operation is in progress.");
   connectionAction();
   page.calls[3].resolve(
     Response.json(
@@ -1988,16 +1982,12 @@ it("entry retries leave an explicit activity Open error visible without retrying
   );
   await flush();
   const failed = page.draw();
-  expect(failed.top).toContain(
-    "Another operation is still in progress (conflict)",
-  );
+  expect(failed.top).toContain("Another operation is in progress.");
   expect(failed.details).toContain("Workbench observation: unavailable.");
   await vi.advanceTimersByTimeAsync(5000);
   page.calls[4].resolve(Response.json(gatewayEntry()));
   await flush();
-  expect(page.draw().top).toContain(
-    "Another operation is still in progress (conflict)",
-  );
+  expect(page.draw().top).toContain("Another operation is in progress.");
   expect(page.calls.filter((c) => c.init?.method === "POST")).toHaveLength(1);
   expect(page.move).not.toHaveBeenCalled();
 });
@@ -3240,9 +3230,7 @@ it("a confirmed preparation that times out waiting for the committed viewer keep
   await flush(); // observer is ready, but no new committed allocation ticket
   await vi.advanceTimersByTimeAsync(SEND_PREPARATION_MS);
   const after = f.draw();
-  expect(after.html).toContain(
-    "Execution preparation was confirmed, but the message was not sent (timeout).",
-  );
+  expect(after.html).toContain("Message not sent.");
   expect(after.html).toContain("my draft");
   expect(command).not.toHaveBeenCalled();
   expect(prepare).toHaveBeenCalledOnce();
@@ -3270,7 +3258,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   // The message is already the user's own row, over a reply slot that only spins.
   expect(chatSurface(preparing.html)).toMatch(echoRows("my draft"));
   expect(chatSurface(preparing.html)).toMatch(lockedEmpty);
-  expect(preparing.html).not.toContain("Send outcome not yet confirmed");
+  expect(preparing.html).not.toContain("Send unconfirmed.");
   expect(command).not.toHaveBeenCalled();
   observed("running");
   attachViewer();
@@ -3286,8 +3274,8 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
   );
   connectionAction();
   const after = await f.settle();
-  expect(after.html).toContain("Send outcome is unknown");
-  expect(after.html).toContain("Send outcome not yet confirmed");
+  expect(after.html).toContain("Send status unconfirmed.");
+  expect(after.html).toContain("Send unconfirmed.");
   expect(command).toHaveBeenCalledOnce();
   expect(prepare).toHaveBeenCalledOnce();
 });
@@ -3296,7 +3284,7 @@ it("one explicit prepared Send uses only its own newly confirmed viewer, and its
 const chatSurface = (html: string) =>
   html.split('class="chat-workspace"')[1].split("</form>")[0];
 const unknownSend =
-  /Send outcome is unknown|Send outcome not yet confirmed|The last Send is not yet confirmed|>Refresh<\/button>/;
+  /Send status unconfirmed|Send unconfirmed|>Refresh<\/button>/;
 const routineReceipt =
   '<span class="ordinary-send-feedback visually-hidden" role="status"><span>Message received</span></span>';
 const lockedDraft =
@@ -3406,9 +3394,9 @@ it.each([
       expect(after).toMatch(lockedEmpty);
       expect(after).toContain(undeliveredRow("my draft", "unknown"));
       expect(after).toContain(">Put back in the message box</button>");
-      expect(after).toContain("Send outcome is unknown");
-      expect(after).toContain("The last Send is not yet confirmed");
-      expect(after).toContain(`<code>${cmd.commandId}</code>`);
+      expect(after).toContain("Send status unconfirmed.");
+      expect(after).toContain("Send unconfirmed.");
+      expect(after).toContain(`title="${cmd.commandId}"`);
       expect(after).toContain(">Refresh</button>");
       expect(controls.get("Send")?.disabled).toBe(true);
       const beforeObserve = f.calls.length;
@@ -3416,7 +3404,7 @@ it.each([
       controls.get("Refresh")?.onClick();
       const observed = await f.settle();
       expect(f.calls.slice(beforeObserve)).toContain("conversation");
-      expect(observed.html).toContain(`<code>${cmd.commandId}</code>`);
+      expect(observed.html).toContain(`title="${cmd.commandId}"`);
       assertRecord(observed.html);
     }
     expect(command).toHaveBeenCalledOnce();
@@ -3473,15 +3461,15 @@ it.each(["none", "accepted", "uncertain"] as const)(
     expect(messageRows(surface)).not.toMatch(/my draft|Pinned message/);
     if (outcome === "uncertain") {
       expect(surface).toMatch(lockedDraft);
-      expect(surface).toContain("Send outcome is unknown");
-      expect(surface).toContain("The last Send is not yet confirmed");
-      expect(surface).toContain(`<code>${commandId}</code>`);
+      expect(surface).toContain("Send status unconfirmed.");
+      expect(surface).toContain("Send unconfirmed.");
+      expect(surface).toContain(`title="${commandId}"`);
       expect(surface).toContain(">Refresh</button>");
       expect(controls.get("Send")?.disabled).toBe(true);
       const reads = f.headReads.length;
       submit?.();
       controls.get("Refresh")?.onClick();
-      expect((await f.settle()).html).toContain(`<code>${commandId}</code>`);
+      expect((await f.settle()).html).toContain(`title="${commandId}"`);
       expect(f.headReads.length).toBeGreaterThan(reads);
     } else {
       expect(surface).not.toMatch(unknownSend);
@@ -3492,7 +3480,7 @@ it.each(["none", "accepted", "uncertain"] as const)(
         expect(surface).toMatch(/>my draft<\/textarea>/);
         expect(controls.get("Send")?.disabled).toBe(false);
         expect(after).toContain(
-          '<span class="notice-text">The message was not accepted (conflict). Its draft is kept.</span>',
+          '<span class="notice-text">Message not sent.</span>',
         );
       } else {
         expect(surface).toMatch(/<textarea\b[^>]*><\/textarea>/);
@@ -3620,9 +3608,9 @@ it("a recovered pending Send offers a read of the original command, never a rese
   const f = openedChat(false, { pending: commandId });
   const command = vi.spyOn(f.api.client, "workbenchCommand");
   const before = await f.settle();
-  expect(before.html).toContain(`<code>${commandId}</code>`);
+  expect(before.html).toContain(`title="${commandId}"`);
   expect(before.html).toContain(
-    'class="composer-status" role="status">The last Send is not yet confirmed.',
+    'class="composer-status" role="status">Send unconfirmed.',
   );
   expect(controls.get("Send")?.disabled).toBe(true);
   const readsBefore = f.calls.length;
@@ -3630,7 +3618,7 @@ it("a recovered pending Send offers a read of the original command, never a rese
   controls.get("Refresh")?.onClick();
   const after = await f.settle();
   expect(f.calls.slice(readsBefore)).toContain("conversation");
-  expect(after.html).toContain(`<code>${commandId}</code>`);
+  expect(after.html).toContain(`title="${commandId}"`);
   expect(after.html).toContain("my draft");
   expect(command).not.toHaveBeenCalled();
   expect(prepare).not.toHaveBeenCalled();
@@ -3658,7 +3646,7 @@ it.each([
     const initial = await f.settle();
     expect(initial.html).not.toMatch(/Message received|Conversation updated/);
     if (order !== "already recorded") {
-      expect(initial.html).toContain(`<code>${commandId}</code>`);
+      expect(initial.html).toContain(`title="${commandId}"`);
       expect(initial.html).toMatch(lockedDraft);
       expect(chatSurface(initial.html)).toContain(">Refresh</button>");
       if (firstReadFailed) {
@@ -3694,7 +3682,7 @@ it.each([
     expect(textarea).toBeTruthy();
     expect(textarea?.[2]).toBe("my draft");
     expect(textarea?.[1]).not.toMatch(/\s(?:disabled|readonly)\b/i);
-    expect(frames[2]).not.toContain(`<code>${commandId}</code>`);
+    expect(frames[2]).not.toContain(`title="${commandId}"`);
     expect(command).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();
   },
@@ -3715,7 +3703,7 @@ it("a recovered ordinary Send follows a commands-only pinned confirmation by rea
   const initial = (await f.settle()).html;
   expect(messageRows(initial)).toContain(">Pinned message<");
   expect(initial).toMatch(lockedDraft);
-  expect(initial).toContain(`<code>${pending}</code>`);
+  expect(initial).toContain(`title="${pending}"`);
   expect(chatSurface(initial)).toContain(">Refresh</button>");
   expect(initial).not.toMatch(/Message received|Conversation updated/);
   expect(f.headReads).toEqual([leaf]);
@@ -3756,7 +3744,7 @@ it("the recovered exitRevision silences only the ordinary Send's own mode exit a
   f.mode.enabled = true;
   f.mode.revision = exitRevision;
   const initial = (await f.settle()).html;
-  expect(initial).toContain(`<code>${pending}</code>`);
+  expect(initial).toContain(`title="${pending}"`);
   expect(initial).toContain('class="mode-toggle on"');
   expect(initial).not.toMatch(/Message received|Conversation updated/);
   f.stageMessage(pending, "Sent on exit");

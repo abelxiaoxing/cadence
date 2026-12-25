@@ -187,7 +187,7 @@ describe("durable reader adaptation", () => {
           }}
         />,
       );
-      expect(html).toContain("no data page yet");
+      expect(html).toContain("Reading…");
       expect(html).not.toContain("End of snapshot");
     },
   );
@@ -235,7 +235,7 @@ describe("durable reader adaptation", () => {
     // Error, busy and next-page controls keep their conditions under the flag.
     const error = draw({ error: "forbidden" });
     expect(error).toContain('role="alert"');
-    expect(error).toContain("Read refused: forbidden");
+    expect(error).toContain("Failed to load.");
     expect(error).not.toMatch(refresh);
     const busy = draw({ busy: true });
     expect(busy).toContain("Reading…");

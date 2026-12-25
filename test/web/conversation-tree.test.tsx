@@ -153,7 +153,6 @@ const anchor: SendAnchor = {
   turnId: "turn-3",
   from: 3,
   label: "the message",
-  media: false,
   stash: "an earlier draft",
 };
 
@@ -375,10 +374,10 @@ it("the Tree tab renders exact rails, folds long off-path forks, hides empty gui
   expect(busy).not.toMatch(/class="branch-row"[^>]*disabled/);
   // An earlier path says so and offers the way back.
   expect(panel(view({ pinned: true }))).toMatch(
-    /Viewing an earlier path, not the latest\..*Show the latest/,
+    /Earlier branch.*Show the latest/,
   );
   const zh = panel(view({ pinned: true }), "zh");
-  expect(zh).toContain("正在查看历史路线，而非最新对话。");
+  expect(zh).toContain("历史分支");
   expect(zh).toContain("回到最新");
   expect(zh).toContain("当前");
   expect(zh).toContain("+2 条");
@@ -406,18 +405,15 @@ it("the Tree tab distinguishes a new empty session from an active read, failure,
   const fresh = panel(view({ tree: undefined, loading: false }));
   expect(fresh).not.toContain("Reading…");
   expect(fresh).toContain("No messages yet");
-  expect(fresh).toContain("/tree in Pi");
   expect(fresh).not.toContain("Filter messages…");
   const freshZh = panel(view({ tree: undefined, loading: false }), "zh");
   expect(freshZh).toContain("还没有消息");
-  expect(freshZh).toContain("Pi 中的 /tree");
   expect(freshZh).not.toContain("读取中");
   // An explicit empty tree also shows the empty guidance.
   const emptyTree = panel(
     view({ tree: { leaf: null, nodes: [], truncated: false } }),
   );
   expect(emptyTree).toContain("No messages yet");
-  expect(emptyTree).toContain("/tree in Pi");
   // Failure states alert instead of reading or empty success.
   const failed = panel(view({ tree: undefined, error: "unavailable" }));
   expect(failed).toContain('<p class="inspector-note" role="alert">');

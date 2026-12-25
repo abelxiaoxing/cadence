@@ -21,10 +21,8 @@ import { LocaleProvider } from "../../web/src/i18n/locale";
 // The reasons the service records (`NOT_DELIVERED`, `UNOBSERVED` in
 // src/service/conversation-records.ts); test/conversation-input.test.ts holds
 // these exact words against the browser's translations.
-const NOT_DELIVERED =
-  "Not delivered: the reply ended before this message reached the model. Nothing was replayed; send it again.";
-const UNOBSERVED =
-  "Not observed: the session could not be read when the reply ended, so whether this message was delivered was not recorded. Nothing was replayed.";
+const NOT_DELIVERED = "Not delivered.";
+const UNOBSERVED = "Delivery status unknown.";
 const ID = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const live = { commandId: ID(1), epoch: ID(2) };
@@ -123,11 +121,9 @@ it("waiting messages are the user's own rows with how each was sent and a way to
   );
   expect(html.match(/<article class="chat-waiting /g)).toHaveLength(2);
   expect(html).toContain(
-    '<span class="chat-waiting-tag steer">Steering: read at the model&#x27;s next step</span>',
+    '<span class="chat-waiting-tag steer">Steering</span>',
   );
-  expect(html).toContain(
-    '<span class="chat-waiting-tag queue">Queued: sent when this reply ends</span>',
-  );
+  expect(html).toContain('<span class="chat-waiting-tag queue">Queued</span>');
   expect(html).toContain('<p class="chat-attempt-text">Use the cursor API</p>');
   expect(html.match(/aria-label="Withdraw"/g)).toHaveLength(2);
   expect(
@@ -147,8 +143,8 @@ it("waiting messages are the user's own rows with how each was sent and a way to
   expect(
     rows({ pending, canWithdraw: false }).match(/disabled=""/g),
   ).toHaveLength(4);
-  expect(rows({ pending }, "zh")).toContain("插队：模型下一步就会读到");
-  expect(rows({ pending }, "zh")).toContain("排队：这条回复结束后发送");
+  expect(rows({ pending }, "zh")).toContain(">插队</span>");
+  expect(rows({ pending }, "zh")).toContain(">排队</span>");
 
   const undelivered = rows({
     undelivered: [
@@ -168,7 +164,10 @@ it("waiting messages are the user's own rows with how each was sent and a way to
   expect(undelivered).toContain('<span class="ep-state failed">failed</span>');
   expect(undelivered).toContain(NOT_DELIVERED);
   // Both reasons the service records are said in the reader's language.
-  for (const notice of [NOT_DELIVERED, UNOBSERVED]) {
+  for (const [notice, zhText] of [
+    [NOT_DELIVERED, "未送达。"],
+    [UNOBSERVED, "送达状态未知。"],
+  ] as const) {
     const zh = rows(
       {
         undelivered: [
@@ -178,7 +177,7 @@ it("waiting messages are the user's own rows with how each was sent and a way to
       "zh",
     );
     expect(zh).not.toContain(notice);
-    expect(zh).toContain("系统没有重新发送任何内容");
+    expect(zh).toContain(zhText);
     expect(zh).toContain("放回输入框");
   }
   expect(undelivered).toContain("Put back in the message box</button>");

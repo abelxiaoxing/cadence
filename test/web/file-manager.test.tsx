@@ -256,9 +256,7 @@ it("file-list errors and bounded listings use the right inspector's auxiliary re
   expect(html).toContain(
     '<p class="inspector-note" role="alert">Unavailable</p>',
   );
-  expect(html).toContain(
-    '<p class="inspector-note">Bounded listing; narrow the directory to see more.</p>',
-  );
+  expect(html).toContain('<p class="inspector-note">List truncated.</p>');
 });
 
 it("hides dotfiles by default in FilesPanel and renders image, binary, and editable text previews", () => {

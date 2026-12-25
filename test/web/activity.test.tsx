@@ -328,9 +328,7 @@ it("keeps same-session terminals with unshared history in exact, read-only detai
       );
       expect(row).toContain(`<code>id: ${report.id}</code>`);
       expect(row).toContain(`<code>leaf: ${report.leaf}</code>`);
-      expect(row).toContain(
-        "History configuration differs; this activity is read-only.",
-      );
+      expect(row).toContain("Read-only");
     }
     expect(html).not.toContain("history-activity-mark");
     expect(html).not.toContain('title="Conversation pi-session"');
@@ -352,7 +350,7 @@ it("partial empty observation never claims everything finished; Chinese text and
       <ActivityList value={value} error="" opening={false} onOpen={() => {}} />
     </LocaleProvider>,
   );
-  expect(html).toContain("未显示的工作可能仍在运行");
+  expect(html).toContain("活动列表可能不完整。");
   expect(html).toContain("无法归属的工作");
   expect(html).toContain("disabled");
   const empty = renderToStaticMarkup(
@@ -764,7 +762,7 @@ it("terminal identity uses the instance, not its absent owner epoch or shared se
     </LocaleProvider>,
   );
   expect(html.match(/Terminal turn \(read-only\)/g)).toHaveLength(1);
-  expect(html).toContain("History configuration differs");
+  expect(html).toContain("Read-only");
   expect(html).toContain("disabled");
 });
 
@@ -779,7 +777,7 @@ it("R6: an incompatible history scope displays the activity and disables transcr
       />
     </LocaleProvider>,
   );
-  expect(html).toContain("History configuration differs");
+  expect(html).toContain("Read-only");
   expect(html).toContain("disabled");
   expect(html).toContain("pi-session");
 });

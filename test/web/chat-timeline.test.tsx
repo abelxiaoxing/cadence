@@ -2478,13 +2478,12 @@ it.each(["en", "zh"] as const)(
         if (!active && !slash) expect(unknown.canSend).toBe(true);
         workspace.modeError = "";
         const known = f.draw().composer;
-        expect(known.hint).toBe(
-          active
-            ? translate(locale, "Cadence stays on until you exit.")
-            : slash
-              ? translate(locale, "Your next message turns on Cadence mode.")
-              : "",
-        );
+        expect(known.hint).toBe("");
+        expect(known.cadence).toMatchObject({
+          known: true,
+          active,
+          armed: active || slash,
+        });
         expect(f.client.workbenchCommand).not.toHaveBeenCalled();
       }
     }
@@ -3193,7 +3192,7 @@ it("versions, question tracking/jump pin, workflow placement, edit/continue and 
   });
   expect(view.rows.map((row) => row.view.props.off)).toEqual([false, true]);
   expect(
-    elements<{ className?: string }>(view.rows[1].outer, "p").some(
+    elements<{ className?: string }>(view.rows[1].outer, "div").some(
       (el) => el.props.className === "chat-anchor-divider",
     ),
   ).toBe(true);
@@ -3209,7 +3208,7 @@ it("versions, question tracking/jump pin, workflow placement, edit/continue and 
   });
   expect(view.rows.map((row) => row.view.props.off)).toEqual([true, true]);
   expect(
-    elements<{ className?: string }>(view.rows[0].outer, "p").some(
+    elements<{ className?: string }>(view.rows[0].outer, "div").some(
       (el) => el.props.className === "chat-anchor-divider",
     ),
   ).toBe(true);

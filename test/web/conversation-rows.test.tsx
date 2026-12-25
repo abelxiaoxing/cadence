@@ -113,7 +113,7 @@ it("a refusal is a toast and reads nothing; an unknown outcome stays with its ro
   expect(settleRow("rename", { kind: "accepted" })).toEqual({ reread: true });
   expect(settleRow("archive", { kind: "refused", code: "stale" })).toEqual({
     refusal: {
-      text: "The conversation was not archived ({code}). It stays in the history.",
+      text: "Failed to archive.",
       code: "stale",
     },
     reread: false,
@@ -179,9 +179,8 @@ it("a history row offers rename and archive by name, and shows them disabled wit
     row: { unknown: { action: "archive", code: "unavailable" } },
   });
   expect(unknown).toContain(
-    '<p class="session-note" role="alert">Archive outcome is unknown (unavailable).',
+    '<p class="session-note" role="alert">Archive unconfirmed.</p>',
   );
-  expect(unknown).toContain("nothing is retried");
   expect(unknown).not.toContain("disabled");
   // An archived conversation offers only its way back; a live one nothing.
   const archived = row({
@@ -295,25 +294,21 @@ it("the archived view lists what was read, and a failed read is never an empty l
   const read = view({ entries: [old] });
   expect(read).toContain("Back to history");
   expect(read).toContain('aria-label="Filter archived conversations"');
-  expect(read).toContain("its session file stays.");
   expect(read).toContain('aria-label="Unarchive Old migration notes"');
   expect(read).not.toContain("Rename");
   expect(read).not.toContain("No archived conversations.");
   expect(view({ entries: [] })).toContain("No archived conversations.");
   expect(view({ loading: true })).toContain("Reading archived conversations…");
   expect(view({ loading: true })).not.toContain("No archived conversations.");
-  // Unreadable: said so, with the code's sentence, and never shown as empty.
+  // Unreadable: said so, and never shown as empty.
   const failed = view({ error: "unavailable" });
-  expect(failed).toContain(
-    "Archived conversations could not be read; this is not an empty list.",
-  );
-  expect(failed).toContain("The service is unavailable right now");
+  expect(failed).toContain("Failed to load archived conversations.");
   expect(failed).not.toContain("No archived conversations.");
   expect(failed).toContain(">Refresh</button>");
   // Rows read before a failed re-read stay, beside the statement.
   const stale = view({ entries: [old], error: "unavailable" });
   expect(stale).toContain("Old migration notes");
-  expect(stale).toContain("this is not an empty list.");
+  expect(stale).toContain("Failed to load archived conversations.");
   // Stopped: only Unarchive changes, not the list's visible text.
   const reason =
     "Rename and archive need the execution service; it starts with your next Send.";

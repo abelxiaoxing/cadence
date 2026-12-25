@@ -1,4 +1,5 @@
-import { Children, isValidElement } from "react";
+import { act, Children, isValidElement, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChoiceVersion } from "../../src/service/contracts/models.ts";
@@ -103,7 +104,7 @@ afterEach(() => {
 
 it.each(["en", "zh"] as const)(
   "%s: the mode toggle renders a Cadence pill switch with next-Send tooltips, unknown stays disabled",
-  (locale) => {
+  async (locale) => {
     const click = vi.fn();
     const render = (active: boolean, armed: boolean, known = true) =>
       renderToStaticMarkup(
@@ -118,49 +119,17 @@ it.each(["en", "zh"] as const)(
         </LocaleProvider>,
       );
     const chinese = locale === "zh";
-    for (const [active, armed, cls, pressed, title] of [
-      [
-        false,
-        false,
-        "off",
-        "false",
-        chinese
-          ? "在下一条消息开启 Cadence 模式，进入协同开发与隔离交付。"
-          : "Turn on Cadence mode on your next message for coordinated development and isolated delivery.",
-      ],
-      [
-        false,
-        true,
-        "on armed",
-        "true",
-        chinese
-          ? "发送下一条消息时将开启 Cadence 模式，点击取消。"
-          : "Your next message turns on Cadence mode. Click to cancel.",
-      ],
-      [
-        true,
-        true,
-        "on",
-        "true",
-        chinese
-          ? "Cadence 模式已开启，点击后将在发送下一条消息时退出。"
-          : "Cadence mode is on. Click to exit on your next message.",
-      ],
-      [
-        true,
-        false,
-        "off leaving",
-        "false",
-        chinese
-          ? "发送下一条消息时将退出 Cadence 并按普通对话发送，点击取消。"
-          : "Your next message exits Cadence mode and sends normally. Click to stay in Cadence.",
-      ],
+    for (const [active, armed, cls, pressed] of [
+      [false, false, "off", "false"],
+      [false, true, "on armed", "true"],
+      [true, true, "on", "true"],
+      [true, false, "off leaving", "false"],
     ] as const) {
       const html = render(active, armed);
       expect(html).toContain(`class="mode-toggle ${cls}"`);
       expect(html).toContain('aria-label="Cadence"');
       expect(html).toContain(`aria-pressed="${pressed}"`);
-      expect(html).toContain(`title="${title}"`);
+      expect(html).toContain('title="Cadence"');
       expect(html).toContain('class="mode-toggle-icon"');
       expect(html).toContain('<span class="mode-toggle-label">Cadence</span>');
       expect(html).toContain('<span class="mode-switch" aria-hidden="true">');
@@ -182,6 +151,68 @@ it.each(["en", "zh"] as const)(
       expect(html).not.toMatch(/aria-pressed=|class="mode-switch"/);
     }
     expect(click).not.toHaveBeenCalled();
+    if (locale === "en") {
+      expect(render(false, false)).not.toContain("data-transition=");
+      expect(render(true, true)).not.toContain("data-transition=");
+      vi.useFakeTimers();
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      vi.stubGlobal("window", { HTMLIFrameElement: class {} });
+      vi.stubGlobal("document", { documentElement: { lang: "" }, title: "" });
+      const container = Object.assign(new EventTarget(), {
+        nodeType: 1,
+        tagName: "DIV",
+        ownerDocument: new EventTarget(),
+      });
+      const root = createRoot(container as unknown as HTMLElement);
+      let tree!: ReactElement;
+      function Probe({ active, armed }: { active: boolean; armed: boolean }) {
+        tree = CadenceModeButton({
+          active,
+          armed,
+          known: true,
+          disabled: false,
+          onClick: click,
+        });
+        return null;
+      }
+      try {
+        await act(async () =>
+          root.render(
+            <LocaleProvider initial="en">
+              <Probe active={false} armed={false} />
+            </LocaleProvider>,
+          ),
+        );
+        expect(renderToStaticMarkup(tree)).not.toContain("data-transition=");
+        await act(async () =>
+          root.render(
+            <LocaleProvider initial="en">
+              <Probe active={false} armed={true} />
+            </LocaleProvider>,
+          ),
+        );
+        expect(renderToStaticMarkup(tree)).toContain('data-transition="enter"');
+        await act(async () => {
+          vi.advanceTimersByTime(460);
+        });
+        expect(renderToStaticMarkup(tree)).not.toContain("data-transition=");
+        await act(async () =>
+          root.render(
+            <LocaleProvider initial="en">
+              <Probe active={false} armed={false} />
+            </LocaleProvider>,
+          ),
+        );
+        expect(renderToStaticMarkup(tree)).toContain('data-transition="exit"');
+        await act(async () => {
+          vi.advanceTimersByTime(360);
+        });
+        expect(renderToStaticMarkup(tree)).not.toContain("data-transition=");
+      } finally {
+        await act(async () => root.unmount());
+        vi.useRealTimers();
+      }
+    }
   },
 );
 

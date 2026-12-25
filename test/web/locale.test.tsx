@@ -140,11 +140,7 @@ it.each(["zh", "en"] as const)(
     );
     expect(html).toContain(`>${question}</h3>`);
     expect(html).toContain(chinese ? "推荐" : "Recommended");
-    expect(html).toContain(
-      chinese
-        ? "选完最后一项后将直接开始实施。"
-        : "starts implementation directly",
-    );
+    expect(html).toContain(chinese ? "直接实施" : "Implement directly");
     const discussDraft = newDesign(crypto.randomUUID(), {
       next: "discuss",
       questions: [{ ...designQuestionsFixture[0], question }],
@@ -159,9 +155,7 @@ it.each(["zh", "en"] as const)(
         />
       </LocaleProvider>,
     );
-    expect(discussHtml).toContain(
-      chinese ? "不会立即实施" : "continues the discussion",
-    );
+    expect(discussHtml).toContain(chinese ? "讨论" : "Discuss");
     expect(html).not.toMatch(
       /<nav|Question 1 of 1|第 1 \/ 1 题|aria-pressed="true"|<input|<dialog/,
     );
@@ -264,25 +258,13 @@ it("pre-dispatch, unknown preparation, confirmed preparation and unknown Send ha
   const { unsentMessage, sendFailureMessage } = await import(
     "../../web/src/client/conversation-send"
   );
-  const before = translate("zh", unsentMessage("not-dispatched"), {
-    code: "unsupported-context",
-  });
-  expect(before).toContain("草稿已保留");
-  expect(before).not.toContain("可能已启动");
-  const unknown = translate("zh", unsentMessage("dispatched"), {
-    code: "unavailable",
-  });
-  expect(unknown).toContain("准备结果未知");
-  expect(unknown).toContain("消息尚未发送");
-  expect(
-    translate("zh", unsentMessage("confirmed"), { code: "TimeoutError" }),
-  ).toContain("准备已确认");
-  expect(
-    translate("zh", sendFailureMessage(), { code: "unavailable" }),
-  ).toContain("原命令");
-  expect(
-    translate("zh", sendFailureMessage("none"), { code: "stale" }),
-  ).toContain("消息未被接受");
+  const before = translate("zh", unsentMessage("not-dispatched"));
+  expect(before).toBe("消息未发送。");
+  const unknown = translate("zh", unsentMessage("dispatched"));
+  expect(unknown).toBe("启动服务失败。");
+  expect(translate("zh", unsentMessage("confirmed"))).toBe("消息未发送。");
+  expect(translate("zh", sendFailureMessage())).toBe("发送状态未确认。");
+  expect(translate("zh", sendFailureMessage("none"))).toBe("消息未发送。");
   expect(translate("zh", "Connection")).toBe("连接");
   expect(translate("en", "Connection")).toBe("Connection");
   expect(translate("zh", "Ready to prepare execution")).toBe(
@@ -291,12 +273,7 @@ it("pre-dispatch, unknown preparation, confirmed preparation and unknown Send ha
   expect(translate("zh", "Preparing execution for this Send…")).toBe(
     "正在为本次发送准备执行服务…",
   );
-  expect(
-    translate(
-      "zh",
-      "Conversation state is not current. Previously read content may be shown; this does not mean work has stopped.",
-    ),
-  ).toContain("不表示工作已停止");
+  expect(translate("zh", "Status out of date")).toBe("状态已过期");
 });
 it("the connection item names a stopped or not-started service truthfully in both languages", () => {
   // The quiet stopped item composes its accessible name from these keys; no

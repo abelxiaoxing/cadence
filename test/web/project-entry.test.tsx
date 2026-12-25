@@ -149,23 +149,17 @@ it("preserves a reliable no-effect preparation refusal", async () => {
     effect: "none",
   });
   expect(progress.mock.calls).toEqual([["dispatched"]]);
-  expect(unsentMessage("dispatched", "none")).toContain(
-    "no execution service started",
-  );
-  expect(unsentMessage("dispatched", "none")).not.toContain(
-    "outcome is unknown",
-  );
+  expect(unsentMessage("dispatched", "none")).toBe("Message not sent.");
 });
 
 it("a local recovery decision keeps the Send draft and never offers browser takeover", () => {
   const blocked = unsentMessage("dispatched", "uncertain", "quarantine");
-  expect(blocked).toContain("on the service host");
-  expect(blocked).toContain("not sent and the draft is kept");
-  expect(unsentMessage("dispatched", "uncertain", "registry-locked")).toContain(
-    "draft is kept",
+  expect(blocked).toBe("Project could not start safely.");
+  expect(unsentMessage("dispatched", "uncertain", "registry-locked")).toBe(
+    "Project registry busy; try again shortly.",
   );
-  expect(unsentMessage("confirmed", "uncertain", "quarantine")).toContain(
-    "preparation was confirmed",
+  expect(unsentMessage("confirmed", "uncertain", "quarantine")).toBe(
+    "Message not sent.",
   );
 });
 
@@ -214,7 +208,7 @@ it.each([
       "/workbench/v1",
       "/workbench/v1/prepare-send",
     ]);
-    expect(unsentMessage("dispatched")).toContain("The message was not sent");
+    expect(unsentMessage("dispatched")).toBe("Failed to start service.");
   },
 );
 it("confirmation binds the original directory/location and precedes attachment timeout, even without static APIs", async () => {
@@ -259,8 +253,8 @@ it("confirmation binds the original directory/location and precedes attachment t
   });
   await vi.advanceTimersByTimeAsync(SEND_PREPARATION_MS);
   await result;
-  expect(unsentMessage(stages.at(-1) ?? "not-dispatched")).toContain(
-    "preparation was confirmed",
+  expect(unsentMessage(stages.at(-1) ?? "not-dispatched")).toBe(
+    "Message not sent.",
   );
   const body = JSON.parse(String(fetcher.mock.calls[1][1]?.body));
   expect(body).toEqual({

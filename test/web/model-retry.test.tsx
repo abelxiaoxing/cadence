@@ -25,11 +25,13 @@ it("restored owner progress is visible in both locales without a client retry ac
         <ChatTurnView turn={turn} />
       </LocaleProvider>,
     );
-  expect(render("en")).toContain("Upstream interrupted; retry 2/6 in 10s");
-  expect(render("zh")).toContain("10 秒后进行第 2/6 次重试");
+  expect(render("en")).toContain(
+    "Connection interrupted; retrying in 10s (2/6)",
+  );
+  expect(render("zh")).toContain("连接中断，10 秒后重试（2/6）");
   expect(render("en")).toContain('role="status"');
   expect(render("en")).not.toContain("<button");
-  expect(render("en")).not.toContain("The provider said");
+  expect(render("en")).not.toContain("429 Too Many Requests");
   // The provider's own words, as the worker kept them, explain the wait.
   const explained = recordedTurn({
     ...fixture(),
@@ -47,8 +49,8 @@ it("restored owner progress is visible in both locales without a client retry ac
         <ChatTurnView turn={explained} />
       </LocaleProvider>,
     );
-  expect(said("en")).toContain("The provider said: 429 Too Many Requests");
-  expect(said("zh")).toContain("供应商返回：429 Too Many Requests");
+  expect(said("en")).toContain("· 429 Too Many Requests");
+  expect(said("zh")).toContain("· 429 Too Many Requests");
 });
 it("shows observed generation, not a failure or retry, only while running", () => {
   const value = fixture();
@@ -140,7 +142,7 @@ it("requesting progress is not a countdown and stale settled progress is never s
   turn.retry = { phase: "requesting", attempt: 2, maxAttempts: 6, delayMs: 0 };
   const render = () =>
     renderToStaticMarkup(<ChatTurnView turn={recordedTurn(turn)} />);
-  expect(render()).toContain("Retrying the model request (2/6)");
+  expect(render()).toContain("Retrying (2/6)…");
   for (const status of [
     "failed",
     "canceled",
@@ -148,7 +150,7 @@ it("requesting progress is not a countdown and stale settled progress is never s
     "completed",
   ] as const) {
     turn.status = status;
-    expect(render()).not.toContain("Retrying the model request");
+    expect(render()).not.toContain("Retrying");
     expect(render()).not.toContain('role="status"');
   }
 });

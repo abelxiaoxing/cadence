@@ -659,17 +659,13 @@ it("expanding Earlier or typing a filter asks for the pages not shown yet, one a
   tree = await setMore({ hasMore: true, loading: true, loadMore });
   const searching = renderToStaticMarkup(tree);
   expect(searching).toContain("Loading older conversations…");
-  expect(searching).not.toContain("pages not loaded are not searched");
+  expect(searching).not.toContain("No matching conversations.");
   expect(searching).toContain('aria-expanded="true"');
   tree = await setMore({ hasMore: true, loading: false, loadMore });
   expect(loadMore).toHaveBeenCalledTimes(4);
-  expect(renderToStaticMarkup(tree)).toContain(
-    "No listed conversation matches; pages not loaded are not searched.",
-  );
+  expect(renderToStaticMarkup(tree)).toContain("No matching conversations.");
   tree = await setMore({ hasMore: false, loading: false, loadMore });
-  expect(renderToStaticMarkup(tree)).not.toContain(
-    "pages not loaded are not searched.",
-  );
+  expect(renderToStaticMarkup(tree)).toContain("No matching conversations.");
   // A failed read holds the asks while Earlier stays expanded, and clearing
   // it (Refresh) releases them without another click.
   tree = await setMore({
@@ -914,7 +910,7 @@ it("localizes sidebar history errors inside the styled error banner instead of r
     </LocaleProvider>,
   );
   expect(zhHtml).toContain('class="lp-history-error"');
-  expect(zhHtml).toContain("服务暂时不可用（unavailable）。");
+  expect(zhHtml).toContain("服务暂不可用。");
   expect(zhHtml).toContain('class="ghost lp-history-refresh"');
   expect(zhHtml).toContain(">刷新</button>");
 });

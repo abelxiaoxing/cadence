@@ -474,8 +474,7 @@ const echoRows = (text: string) =>
 const spinningRow =
   '<article class="msg msg-assistant"><div class="msg-body"><p class="msg-working" role="status"><span class="working-spin" aria-hidden="true"></span><span class="visually-hidden">Working…</span></p></div></article>';
 /** The one way back for a draft kept behind its undelivered row. */
-const imageReason =
-  "Put the undelivered message back in the message box before adding images.";
+const imageReason = "Restore undelivered message first.";
 /** What nothing delivered waits as: its reason, then the way back. */
 const undeliveredRow = (text: string, status: "failed" | "unknown") =>
   `<article class="chat-attempt chat-undelivered"><p class="chat-attempt-text">${text}</p><p class="inspector-note"><span class="ep-state ${status}">${status}</span> ${status === "failed" ? "Not delivered." : ""}</p>`;
@@ -548,7 +547,7 @@ it("too many Unicode characters fail before upload; a lost upload never dispatch
   w.draw().input.onDraft(text);
   w.draw().input.onSend();
   expect(currentToasts().at(-1)?.text).toContain(
-    "1048577 characters, maximum 1048576",
+    "1048577 / 1048576 characters",
   );
   expect(w.draw().input.draft).toBe(text);
   expect(w.command).not.toHaveBeenCalled();
@@ -621,7 +620,7 @@ it.each([
         ),
       ).not.toContain(">Sending…<");
       expectQuiet(html, "");
-      expect(html).not.toContain("The last Send is not yet confirmed");
+      expect(html).not.toContain("Send unconfirmed.");
     };
     before.onSend();
     before.onSend();
@@ -692,10 +691,10 @@ it.each([
       if (waiting) {
         expect(next.input.canSend).toBe(false);
         expect(next.html).toContain(
-          'class="composer-status" role="status">The last Send is not yet confirmed.',
+          'class="composer-status" role="status">Send unconfirmed.',
         );
-        expect(next.html).toContain("Send outcome is unknown");
-        expect(next.html).toContain(`<code>${commandId}</code>`);
+        expect(next.html).toContain("Send status unconfirmed.");
+        expect(next.html).toContain(`title="${commandId}"`);
         expect(next.html).toContain(">Refresh</button>");
       } else {
         expect(next.html).not.toContain('class="composer-status"');
@@ -713,9 +712,7 @@ it.each([
           expect(next.html).toContain(
             `aria-label="Add images" title="${imageReason}" aria-description="${imageReason}"`,
           );
-          expect(currentToasts().at(-1)?.text).toBe(
-            "The message was not accepted (stale). Its draft is kept.",
-          );
+          expect(currentToasts().at(-1)?.text).toBe("Message not sent.");
         }
       }
     });
@@ -852,7 +849,7 @@ it("explains the running reply's image lock and refuses pasted files without cha
   };
   const photo = new File(["fixture"], "sample.png", { type: "image/png" });
   const { input, html } = w.draw();
-  const reason = "Wait for the current reply to finish before adding images.";
+  const reason = "Wait for reply to finish.";
   expect(html).toContain(
     `disabled="" aria-label="Add images" title="${reason}" aria-description="${reason}"`,
   );
@@ -899,7 +896,7 @@ it.each(["steer", "queue"])(
     const empty = blocked();
     expect(empty.input.status).toBeUndefined();
     empty.input.onDraft(text);
-    const reason = "暂时无法插队或排队：操作上下文暂不可用，刷新后会重新读取。";
+    const reason = "暂不可用，请刷新。";
     for (const alt of [false, true]) {
       const { input, html } = blocked();
       expect(input.canStop).toBe(true);
@@ -1266,7 +1263,7 @@ it.each([
       await vi.waitFor(() =>
         expect(w.draw().html).toContain(undeliveredRow(message, "unknown")),
       );
-      expect(w.draw().html).not.toContain("Choices were not sent.");
+      expect(w.draw().html).not.toContain("Failed to send choices.");
       expect(w.command).toHaveBeenCalledTimes(2);
       f.commands = [designSend.commandId]; // observe, never replay
     }
@@ -1276,7 +1273,7 @@ it.each([
     expect(settled.input.canSend).toBe(true);
     expect(w.command).toHaveBeenCalledTimes(2);
     if (outcome === "refused") {
-      expect(settled.html).toContain("Choices were not sent.");
+      expect(settled.html).toContain("Failed to send choices.");
       // Nothing was delivered: the design message waits as its own row, and
       // its way back appends only that text to the draft still in the box.
       expect(settled.html).toContain(undeliveredRow(message, "failed"));
@@ -1361,7 +1358,7 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   expect(unobserved.html).toContain('data-entry="unobserved"');
   expect(unobserved.html).not.toContain("chat-welcome");
   expect(unobserved.html).not.toContain("正在读取对话…");
-  expect(unobserved.html).not.toContain("读取会话前无法发送");
+  expect(unobserved.html).not.toContain("无法读取对话。");
   expect(unobserved.input.canSend).toBe(false);
   // Explicit New conversation click (freshNew) enters the centered welcome view
   // immediately without flashing reading notices, an unavailable mode toggle,
@@ -1375,7 +1372,7 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   expect(fresh.html).not.toContain("entry-starters");
   expect(fresh.html).toContain('class="mode-toggle off"');
   expect(fresh.html).not.toContain("正在读取对话…");
-  expect(fresh.html).not.toContain("读取会话前无法发送");
+  expect(fresh.html).not.toContain("无法读取对话。");
   expect(fresh.input.canSend).toBe(false);
   fresh.input.onDraft("Too early");
   fresh.input.onSend();
@@ -1385,7 +1382,7 @@ it("freshNew opens directly in the centered new-conversation layout without flas
   const failed = w.draw(true, "zh", true);
   expect(failed.html).not.toContain('data-entry="new"');
   expect(failed.html).not.toContain("chat-welcome");
-  expect(failed.html).toContain("读取会话前无法发送");
+  expect(failed.html).toContain("无法读取对话。");
 });
 
 /** The one receipt region: off screen, a live status, saying exactly `text`. */
@@ -1408,7 +1405,7 @@ function expectQuiet(html: string, receipt: string) {
   const outside = expectRegion(html, receipt);
   expect(outside).not.toContain("conversation-feedback");
   expect(outside).not.toMatch(
-    /Message received|Conversation updated|composer-status|Send outcome (?:is unknown|not yet confirmed)|The last Send is not yet confirmed/,
+    /Message received|Conversation updated|composer-status|Send status unconfirmed|Send unconfirmed/,
   );
   return outside;
 }
@@ -1522,7 +1519,7 @@ it("editing an old turn on latest retains announced progress, receipt, captured 
   f.edit?.();
   w.draw(); // commit the edit target
   const editing = w.draw();
-  expect(editing.html).toContain("Rewriting a message");
+  expect(editing.html).toContain("Editing message");
   expect(editing.input.draft).toBe("Earlier message");
   editing.input.onDraft("rewrite");
   w.draw().input.onSend();
@@ -1545,7 +1542,7 @@ it("editing an old turn on latest retains announced progress, receipt, captured 
   await new Promise<void>((resolve) => setImmediate(resolve));
   const restored = w.draw();
   expect(restored.input.draft).toBe("parked draft");
-  expect(restored.html).not.toContain("Rewriting a message");
+  expect(restored.html).not.toContain("Editing message");
   expect(restored.input.locked).toBe(false);
   expect(f.choose.mock.calls).toEqual([[null, undefined]]);
   const accepted = w.draw().html;
@@ -1644,8 +1641,8 @@ it.each(["observed pending", "already recorded", "hidden during follow"])(
         locked: true,
         canSend: false,
       });
-      expect(pending.html).toContain("Rewriting a message");
-      expect(pending.html).toContain(`<code>${id}</code>`);
+      expect(pending.html).toContain("Editing message");
+      expect(pending.html).toContain(`title="${id}"`);
       expect(pending.html).toContain(">Refresh</button>");
       expect(f.choose).not.toHaveBeenCalled();
     }
@@ -1662,7 +1659,7 @@ it.each(["observed pending", "already recorded", "hidden during follow"])(
     expect(f.summary).toBeUndefined();
     const gap = w.draw(); // Commit the unreadable frame before publishing latest.
     expect(gap.input).toMatchObject({ draft: parked, locked: false });
-    expect(gap.html).not.toMatch(/Rewriting a message|>Refresh<\/button>/);
+    expect(gap.html).not.toMatch(/Editing message|>Refresh<\/button>/);
     // The receipt arrived with the pinned confirmation; it is said from then on.
     expectQuiet(
       gap.html,
@@ -1812,7 +1809,7 @@ it.each([
       });
       expect(unknown.html).toContain(undeliveredRow(text, "unknown"));
       expect(unknown.html).toContain(">Put back in the message box</button>");
-      expect(unknown.html).toContain(`<code>${cmd.commandId}</code>`);
+      expect(unknown.html).toContain(`title="${cmd.commandId}"`);
       expect(unknown.html).toContain(">Refresh</button>");
       expect(f.choose).not.toHaveBeenCalled();
       expect(w.command).toHaveBeenCalledOnce();

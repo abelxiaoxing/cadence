@@ -579,9 +579,7 @@ it("each message carries an action bar: copy on both, a branch point only where 
   expect(offered).not.toMatch(
     /<article class="msg msg-user">.*Continue from here.*<article class="msg msg-assistant">/,
   );
-  expect(offered).toContain(
-    'title="Send the next message from the end of this turn. It starts a new path there; later turns stay on their own path and nothing is deleted."',
-  );
+  expect(offered).toContain('title="Continue from here"');
   expect(chosen).toEqual([]);
   // A turn that Pi has not ended (no entry) offers no place to continue from.
   expect(
@@ -612,7 +610,7 @@ it("each message carries an action bar: copy on both, a branch point only where 
     <ChatTurnView turn={settled} onEdit={(id) => chosen.push(id)} />,
   );
   expect(editable).toMatch(
-    /<article class="msg msg-user">.*aria-label="Message actions"><button type="button" class="msg-action" title="Put this message back in the composer\. Sending it starts a new path beside this one; nothing is deleted\." aria-label="Edit and resend">.*aria-label="Copy message".*<\/article><article class="msg msg-assistant">/,
+    /<article class="msg msg-user">.*aria-label="Message actions"><button type="button" class="msg-action" title="Edit and resend" aria-label="Edit and resend">.*aria-label="Copy message".*<\/article><article class="msg msg-assistant">/,
   );
   expect(editable.match(/aria-label="Edit and resend"/g)).toHaveLength(1);
   expect(chosen).toEqual([]);
@@ -725,9 +723,6 @@ it("folder setup uses the conversation shell, keeps input editable and cannot se
   );
   expect(html).toContain("New conversation");
   expect(html).toContain("Conversation history");
-  expect(html).toContain(
-    "Choose a working folder to see its conversation history.",
-  );
   expect(html).not.toContain("No conversations yet.");
   expect(html).toContain("chat-welcome");
   expect(html).not.toContain("What would you like to work on?");
@@ -758,7 +753,6 @@ it("folder setup uses the conversation shell, keeps input editable and cannot se
   expect(chinese).not.toContain("环境光");
   expect(chinese).toContain("选择目录…");
   expect(chinese).toContain("选择工作目录即可开始");
-  expect(chinese).toContain("发送前请选择文件夹");
   expect(chinese).toContain("先选择工作目录");
   expect(chinese).not.toContain("Cadence 状态未确认");
   // The welcome and the composer no longer point in different directions.
@@ -842,9 +836,7 @@ it("restoration and missing-folder guidance stay inside the conversation, withou
       <FolderSetup ready missing onChooseFolder={open} onRefresh={open} />
     </LocaleProvider>,
   );
-  expect(unavailable).toContain("此文件夹不可用，请选择其他文件夹");
-  expect(unavailable).toContain("没有移动或重建任何目录");
-  expect(unavailable).toContain("历史会话");
+  expect(unavailable).toContain("该目录不可用。");
   expect(unavailable).not.toContain("工作台");
   expect(unavailable).not.toContain("banner-notice");
   const loading = renderToStaticMarkup(
@@ -1432,7 +1424,6 @@ it("folder setup keeps a text draft and model preselection, never a Send intent"
   expect(html).toContain('aria-label="Model: preselected · High"');
   expect(html).toMatch(/<textarea[^>]*>An unsent first message<\/textarea>/);
   expect(html).not.toContain("<form");
-  expect(html).toContain("Choose a folder before sending.");
   expect(html).toMatch(/<button[^>]*class="mode-toggle off"[^>]*disabled=""/);
   expect(html).toContain('<span class="mode-toggle-label">Cadence</span>');
   expect(html).toContain('<span class="mode-switch" aria-hidden="true">');

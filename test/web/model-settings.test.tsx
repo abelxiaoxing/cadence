@@ -319,9 +319,7 @@ it("ModelSettingsDialog preview mode forwards { refresh: true } and reports loca
     expect(previewModels).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
       refresh: true,
     });
-    expect(textOf(rendered)).toContain(
-      "Reloaded local Pi model catalog; open a project to fetch remote updates.",
-    );
+    expect(textOf(rendered)).toContain("Local catalog reloaded.");
   } finally {
     await act(async () => {
       root.unmount();

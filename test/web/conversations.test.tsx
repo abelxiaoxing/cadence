@@ -568,7 +568,7 @@ it("joins shared terminal reports to their project's history without consuming u
   expect(outside).not.toMatch(/Cadence workflow|Cadence turn/);
   expect(outside.match(/Terminal turn \(read-only\)/g)).toHaveLength(3);
   expect(outside).toContain("/other");
-  expect(outside).toContain("History configuration differs");
+  expect(outside).toContain("Read-only");
   expect(outside).toContain("Unattributed work");
   const stale = draw([{ ...second, freshness: "unknown" }], false, [], true);
   expect(stale).toContain("Activity list may be incomplete");
@@ -802,7 +802,7 @@ it("keeps off-page, archived, unwritten and unlinked activity discoverable witho
     workflowError: true,
     chatActivityKnown: false,
   });
-  expect(stale).toContain("work may still be running");
+  expect(stale).toContain("Workflow status unavailable.");
   expect(stale).toContain("Conversation activity unavailable.");
   expect(stale).toContain('aria-label="Status out of date"');
   expect(stale).toContain('class="lp-degraded"');
