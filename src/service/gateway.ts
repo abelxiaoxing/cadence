@@ -840,7 +840,9 @@ export async function createGateway(
           epoch: access.epoch,
         };
         store.saveProject(project);
-        bindings.delete(project.id);
+        const existing = bindings.get(project.id);
+        if (existing && existing.epoch !== project.epoch)
+          bindings.delete(project.id);
         store.files.create(
           store.path(`commands/${id}.result.json`),
           encoded(project),
