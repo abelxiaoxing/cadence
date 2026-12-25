@@ -262,17 +262,6 @@ export function App({
     },
     [selectChat, closePreviewForNav],
   );
-  const onOpenChatAgent = useCallback(
-    (next: { runId: string; stepId: string | null; label: string }) => {
-      if (connRef.current.readSelected()) {
-        if (!closePreviewForNav()) return;
-        const n = navRef.current;
-        n.setAgent(next);
-        n.closeDrawer();
-      }
-    },
-    [closePreviewForNav],
-  );
   const onSelectTask = useCallback(
     (id: string, title?: string) => {
       if (!closePreviewForNav()) return;
@@ -610,13 +599,7 @@ export function App({
             onCancelWorkflow={rosters.onCancelWorkflow}
             onSelectTask={onSelectTask}
             onSelectScope={onSelectScope}
-            workspacePresent={!!conn.workspace.workspace}
             signInRequired={conn.signInRequired}
-            chatAgents={rosters.chatAgents}
-            workflowActivityError={rosters.workflowActivity.error}
-            hasBackgroundWorkflows={!!rosters.background}
-            workspaceError={conn.workspace.error}
-            onOpenChatAgent={onOpenChatAgent}
           />
         }
         content={
@@ -703,7 +686,6 @@ export function App({
                 hidden={!!nav.agent}
                 onOpenAgent={nav.setAgent}
                 activeWorkflowIds={rosters.activeWorkflowIds}
-                onAgents={rosters.onAgents}
                 onBranches={nav.setBranchView}
                 onOpenBranches={nav.openBranches}
                 workspaceId={conn.draftNamespace}

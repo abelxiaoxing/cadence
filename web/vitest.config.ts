@@ -6,7 +6,13 @@ import { runDir } from "../test/cleanup-temp.ts";
 // The run owns one temp subtree; the globalSetup teardown removes it.
 const tempRoot = runDir();
 const home = join(tempRoot, "home");
-mkdirSync(home, { recursive: true });
+const localAppData = join(home, "AppData", "Local");
+const appData = join(home, "AppData", "Roaming");
+const xdgState = join(home, ".local", "state");
+const xdgConfig = join(home, ".config");
+const xdgCache = join(home, ".cache");
+for (const dir of [home, localAppData, appData, xdgState, xdgConfig, xdgCache])
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
 
 export default defineConfig({
   cacheDir: join(tempRoot, "vite-cache"),
@@ -18,6 +24,11 @@ export default defineConfig({
     env: {
       HOME: home,
       USERPROFILE: home,
+      LOCALAPPDATA: localAppData,
+      APPDATA: appData,
+      XDG_STATE_HOME: xdgState,
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_CACHE_HOME: xdgCache,
       TMPDIR: tempRoot,
       TEMP: tempRoot,
       TMP: tempRoot,

@@ -1042,6 +1042,7 @@ it("a session's cache totals sum every usage record of the file as Pi's statisti
     input: 169,
     read: 6032,
     write: 1203,
+    cost: 0,
   });
   // Appended lines are added once; a later read counts nothing twice.
   appendFileSync(path, line(reply(side.id, used(1, 8, 0))));
@@ -1049,6 +1050,7 @@ it("a session's cache totals sum every usage record of the file as Pi's statisti
     input: 170,
     read: 6040,
     write: 1203,
+    cost: 0,
   });
   expect(sessions.session(id)?.cache.read).toBe(6040);
   // A replaced file is summed again from its start.
@@ -1059,7 +1061,95 @@ it("a session's cache totals sum every usage record of the file as Pi's statisti
       line({ ...u1, parentId: null }),
   );
   renameSync(replacement, path);
-  expect(sessions.session(id)?.cache).toEqual({ input: 0, read: 0, write: 0 });
+  expect(sessions.session(id)?.cache).toEqual({
+    input: 0,
+    read: 0,
+    write: 0,
+    cost: 0,
+  });
+});
+
+it("turnItems records firstTokenMs, durationMs, cache cost, and scoped bash exit codes without false positives on file reads", () => {
+  const cwd = project();
+  const dir = mkdtempSync(join(tmpdir(), "pi-sessions-"));
+  const u1 = {
+    ...user(null, "Check exit handling"),
+    timestamp: "2026-12-25T00:00:00.000Z",
+  };
+  const a1 = {
+    ...entry("message", u1.id, {
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "c-read",
+            name: "read",
+            arguments: { path: "a.ts" },
+          },
+          {
+            type: "toolCall",
+            id: "c-bash",
+            name: "bash",
+            arguments: { command: "false" },
+          },
+        ],
+        usage: {
+          input: 10,
+          output: 5,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 15,
+          cost: { total: 0.042 },
+        },
+        stopReason: "toolUse",
+      },
+    }),
+    timestamp: "2026-12-25T00:00:02.500Z",
+  };
+  const r1 = {
+    ...entry("message", a1.id, {
+      message: {
+        role: "toolResult",
+        toolCallId: "c-read",
+        toolName: "read",
+        content: [
+          { type: "text", text: "const msg = 'Command exited with code 9';" },
+        ],
+        isError: false,
+      },
+    }),
+    timestamp: "2026-12-25T00:00:02.600Z",
+  };
+  const r2 = {
+    ...entry("message", r1.id, {
+      message: {
+        role: "toolResult",
+        toolCallId: "c-bash",
+        toolName: "bash",
+        content: [{ type: "text", text: "boom\nCommand exited with code 2" }],
+        isError: true,
+        durationMs: 320,
+      },
+    }),
+    timestamp: "2026-12-25T00:00:03.000Z",
+  };
+  const { id } = write(dir, cwd, [u1, a1, r1, r2]);
+  const sessions = new PiSessions(dir, cwd);
+  const session = sessions.session(id);
+  expect(session?.cache.cost).toBeCloseTo(0.042, 6);
+  const built = turnItems(session?.branch(r2.id) ?? [], []);
+  expect(built.firstTokenMs).toBe(2500);
+  const readItem = built.items.find(
+    (i) => i.role === "tool" && i.name === "read",
+  );
+  const bashItem = built.items.find(
+    (i) => i.role === "tool" && i.name === "bash",
+  );
+  expect(readItem?.durationMs).toBe(100);
+  expect(readItem?.exitCode).toBeUndefined();
+  expect(bashItem?.durationMs).toBe(320);
+  expect(bashItem?.exitCode).toBe(2);
 });
 
 it("an old unlinked item never acquires a capture identity by text or position", async () => {

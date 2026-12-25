@@ -297,6 +297,7 @@ export type WorkbenchRead =
       location?: ConversationLocation;
     }
   | { kind: "directories"; path: string }
+  | { kind: "workspace-git"; location?: ConversationLocation }
   | { kind: "projects" };
 /** Bytes of one `file-part` reply: their base64 is 256KiB, so a part always
  * fits one read reply. */
@@ -546,6 +547,10 @@ export interface ChatPresentation {
     | "failed"
     | "canceled"
     | "unavailable";
+  /** Observed tool execution time in milliseconds, when Pi recorded both ends. */
+  durationMs?: number;
+  /** Recorded command exit status, when a terminal or tool result states one. */
+  exitCode?: number;
 }
 /** Last actual capture activity; sequence advances only on observed events. */
 export interface ChatActivity {
@@ -626,6 +631,8 @@ export interface ChatTurnHeader {
   parent?: string | null;
   /** When the turn began (epoch ms), 0 when unrecorded. */
   at: number;
+  /** Milliseconds from the user message to the first assistant output. */
+  firstTokenMs?: number;
 }
 /** Context size as of the last completed model response on a branch: the
  * tokens that response reported for the model that gave it, without Pi's
@@ -644,6 +651,8 @@ export interface ChatCache {
   input: number;
   read: number;
   write: number;
+  /** Summed reported cost in USD, when the provider reports prices. */
+  costUsd?: number;
 }
 /** A browser message that left nothing in the session, shown after the branch
  * it was sent from: a refusal before any model call, a Cadence control reply,
@@ -898,6 +907,16 @@ export type WorkbenchResult =
       entries: FileEntry[];
       limited: boolean;
     }
+  | {
+      kind: "workspace-git";
+      available: boolean;
+      branch: string | null;
+      detached: boolean;
+      dirty: number;
+      untracked: number;
+      ahead: number;
+      behind: number;
+    }
   | { kind: "file"; path: string; text: string; limited: boolean }
   | {
       kind: "file-part";
@@ -1086,6 +1105,14 @@ export function decodeWorkbenchRead(v: unknown): WorkbenchRead {
     case "projects":
       closed(v, ["kind"]);
       return { kind };
+    case "workspace-git": {
+      const scoped = Object.hasOwn(v ?? {}, "location");
+      const o = closed(v, ["kind", ...(scoped ? ["location"] : [])]);
+      return {
+        kind,
+        ...(scoped ? { location: decodeConversationLocation(o.location) } : {}),
+      };
+    }
     case "conversation": {
       const o = closed(v, ["kind", "id", "leaf", "known"]);
       return {
@@ -1724,7 +1751,13 @@ function decodeChatImages(v: unknown): ChatImage[] {
     };
   });
 }
-const PRESENTATION_KEYS = ["renderId", "version", "state"] as const;
+const PRESENTATION_KEYS = [
+  "renderId",
+  "version",
+  "state",
+  "durationMs",
+  "exitCode",
+] as const;
 function presentationKeys(v: unknown): string[] {
   return PRESENTATION_KEYS.filter((key) => Object.hasOwn(v ?? {}, key));
 }
@@ -1733,6 +1766,8 @@ function presentation(v: ChatPresentation): ChatPresentation {
     ...(v.renderId === undefined ? {} : { renderId: v.renderId }),
     ...(v.version === undefined ? {} : { version: v.version }),
     ...(v.state === undefined ? {} : { state: v.state }),
+    ...(v.durationMs === undefined ? {} : { durationMs: v.durationMs }),
+    ...(v.exitCode === undefined ? {} : { exitCode: v.exitCode }),
   };
 }
 function decodePresentation(o: Record<string, unknown>): ChatPresentation {
@@ -1754,6 +1789,12 @@ function decodePresentation(o: Record<string, unknown>): ChatPresentation {
             "unavailable",
           ] as const),
         }),
+    ...(o.durationMs === undefined
+      ? {}
+      : { durationMs: integer(o.durationMs, 0, 2147483647) }),
+    ...(o.exitCode === undefined
+      ? {}
+      : { exitCode: integer(o.exitCode, -2147483648, 2147483647) }),
   };
 }
 function decodeChatActivity(v: unknown): ChatActivity {
@@ -1859,6 +1900,7 @@ export function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
     ...(Object.hasOwn(v ?? {}, "retry") ? ["retry"] : []),
     "entry",
     ...(Object.hasOwn(v ?? {}, "parent") ? ["parent"] : []),
+    ...(Object.hasOwn(v ?? {}, "firstTokenMs") ? ["firstTokenMs"] : []),
     "at",
   ]);
   const omitted = closed(o.omitted, ["thinking", "media", "other"]);
@@ -1879,6 +1921,9 @@ export function decodeChatTurnHeader(v: unknown): ChatTurnHeader {
     ...(o.parent === undefined
       ? {}
       : { parent: nullable(o.parent, decodeEntryId) }),
+    ...(o.firstTokenMs === undefined
+      ? {}
+      : { firstTokenMs: integer(o.firstTokenMs, 0, 2147483647) }),
     at: integer(o.at, 0),
     status: oneOf(o.status, CHAT_STATUSES),
     notice: text(o.notice, 1024),
@@ -1976,11 +2021,31 @@ function decodeChatContext(v: unknown): ChatContext {
   };
 }
 function decodeChatCache(v: unknown): ChatCache {
-  const o = closed(v, ["input", "read", "write"]);
+  const o = closed(v, [
+    "input",
+    "read",
+    "write",
+    ...(Object.hasOwn(v ?? {}, "costUsd") ? ["costUsd"] : []),
+  ]);
   return {
     input: integer(o.input, 0),
     read: integer(o.read, 0),
     write: integer(o.write, 0),
+    ...(o.costUsd === undefined
+      ? {}
+      : {
+          costUsd: (() => {
+            const cost = o.costUsd;
+            if (
+              typeof cost !== "number" ||
+              !Number.isFinite(cost) ||
+              cost < 0 ||
+              cost > 1_000_000_000
+            )
+              throw new ContractError("invalid");
+            return Number(cost.toFixed(6));
+          })(),
+        }),
   };
 }
 function decodeChatTreeNode(v: unknown): ChatTreeNode {
@@ -2373,6 +2438,31 @@ export function decodeWorkbenchResult(v: unknown): WorkbenchResult {
     )
       throw new ContractError("invalid");
     return { kind, path: text(o.path, 4096), size, version, data, next };
+  }
+  if (kind === "workspace-git") {
+    const o = closed(v, [
+      "kind",
+      "available",
+      "branch",
+      "detached",
+      "dirty",
+      "untracked",
+      "ahead",
+      "behind",
+    ]);
+    const available = bool(o.available);
+    if (!available && (o.branch !== null || o.detached !== false))
+      throw new ContractError("invalid");
+    return {
+      kind,
+      available,
+      branch: nullable(o.branch, (b) => text(b, 255, true)),
+      detached: bool(o.detached),
+      dirty: integer(o.dirty, 0, 1_000_000),
+      untracked: integer(o.untracked, 0, 1_000_000),
+      ahead: integer(o.ahead, 0, 1_000_000),
+      behind: integer(o.behind, 0, 1_000_000),
+    };
   }
   if (kind === "projects") {
     const o = closed(v, ["kind", "entries"]);

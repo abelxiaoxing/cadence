@@ -5,9 +5,10 @@
  * continues (the anchor) are separate. Choosing a branch, a version or a
  * question only reads; an anchor only changes what the next Send names. */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSummary } from "../../../../src/service/contracts/workbench.ts";
 import { draftKey as selectDraftKey } from "../../client/conversation-send";
+import { useWorkspaceGit } from "../../client/use-workspace-git";
 import { useT } from "../../i18n/locale";
 import type { ChatComposerProps } from "./ChatComposer";
 import { ChatTurnView } from "./ChatTurnView";
@@ -53,6 +54,7 @@ import {
   nextSyncedContextRange,
   resolveModeToggleOutcome,
 } from "./chat/workspace-capabilities";
+import { ExecutionDeck } from "./ExecutionDeck";
 
 export type { ChatSummary };
 export {
@@ -699,7 +701,13 @@ export function ChatWorkspace({
   });
 
   const routine = routineSend || sendState.busy;
-  const composerProps: Omit<ChatComposerProps, "anchor"> = {
+  const gitLocation =
+    available && contextKnown && context ? { id, cwd: context.cwd } : null;
+  const git = useWorkspaceGit(client, gitLocation);
+  const deckRuns = useMemo(() => [...wf.flows.runs.values()], [wf.flows.runs]);
+  const deckStartedAt =
+    typeof replyClock === "number" && replyClock > 0 ? replyClock : null;
+  const composerProps: Omit<ChatComposerProps, "anchor" | "workspace"> = {
     flow: sendCtrl.flow,
     inputRef: scrollState.textarea,
     draft: shownDraft,
@@ -952,6 +960,14 @@ export function ChatWorkspace({
         activeQuestion={branching.activeQuestion}
         onJump={branching.jumpTo}
       />
+      <ExecutionDeck
+        client={client}
+        runs={deckRuns}
+        context={readers.usage}
+        running={!!running}
+        startedAt={deckStartedAt}
+        onOpenAgent={onOpenAgent}
+      />
       <ChatComposerDock
         t={t}
         centerEntry={presence.centerEntry}
@@ -977,6 +993,8 @@ export function ChatWorkspace({
           scrollState.textarea.current?.focus();
         }}
         designCard={panel}
+        git={git}
+        costUsd={readers.cache?.costUsd}
         composerProps={composerProps}
       />
     </section>

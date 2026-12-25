@@ -6,11 +6,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { FiArrowDown, FiCpu } from "react-icons/fi";
+import { FiArrowDown, FiCpu, FiSquare } from "react-icons/fi";
 import { modelLabel } from "../../../../src/service/contracts/models.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import type { WorkbenchStreamClient } from "../../client/observer";
 import { useWorkbench } from "../../client/use-workbench";
+import { useWorkspaceGit } from "../../client/use-workspace-git";
+import { lastSegment } from "../../client/user-files";
 import { useT } from "../../i18n/locale";
 import { workflowAgentLabel } from "../../navigation/workflow-assignments";
 import {
@@ -21,10 +23,15 @@ import {
 import { Markdown } from "../rich/Markdown";
 import type { WorkflowAgent } from "./AgentDock";
 import { ChatTurnView } from "./ChatTurnView";
+import { ExecutionDeck, ReadOnlyAgentComposer } from "./ExecutionDeck";
 import { RetainedStepResult } from "./RetainedStepResult";
 import { recordedTurn } from "./turn-source";
 import { WorkflowCard } from "./workflow/WorkflowCard";
-import type { CanCancelWorkflow } from "./workflow/workflow-helpers";
+import {
+  type CanCancelWorkflow,
+  useWorkflowStop,
+  workflowLive,
+} from "./workflow/workflow-helpers";
 
 const LIVE = ["queued", "running"];
 
@@ -198,6 +205,16 @@ function AgentView({
     [visible],
   );
   const [detail, setDetail] = useState(false);
+  const { busy: stopBusy, stop } = useWorkflowStop(
+    client,
+    run,
+    hidden ? undefined : canCancelWorkflow,
+    () => page.refresh(),
+  );
+  const git = useWorkspaceGit(
+    client,
+    run?.execution?.version.conversation ?? null,
+  );
   const result = useWorkbench(
     reader,
     detail && agent.stepId
@@ -522,6 +539,38 @@ function AgentView({
           {t("Latest messages")}
         </button>
       )}
+      <ExecutionDeck
+        client={reader}
+        runs={run ? [run] : []}
+        running={live}
+        viewingAgent={{ runId: agent.runId, stepId: agent.stepId }}
+        onOpenAgent={onOpenAgent}
+        onBackToMain={onBack}
+      />
+      <ReadOnlyAgentComposer
+        label={agent.label}
+        model={step?.model ? modelLabel(step.model) : undefined}
+        folderName={
+          run?.execution?.cwd ? lastSegment(run.execution.cwd) : undefined
+        }
+        folderTitle={run?.execution?.cwd}
+        git={git}
+        costUsd={step?.live?.costUsd}
+        stop={
+          run && workflowLive(run) && canCancelWorkflow?.(run) ? (
+            <button
+              type="button"
+              className="danger readonly-composer-stop"
+              aria-label={t("Cancel workflow — request stop")}
+              title={t("Cancel workflow — request stop")}
+              disabled={stopBusy || hidden}
+              onClick={stop}
+            >
+              <FiSquare aria-hidden="true" />
+            </button>
+          ) : undefined
+        }
+      />
     </section>
   );
 }

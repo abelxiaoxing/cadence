@@ -1,5 +1,4 @@
-/** Bottom status bar items: connection notice, context/cache usage, reply clock, active runs. */
-import { FiMessageSquare } from "react-icons/fi";
+/** Bottom status bar items: connection dot/latency, context/cache usage, diagnostic disclosure, reply clock, active runs. */
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import type { ActiveRuns } from "../../../src/service-contract.ts";
 import { useLatency } from "../client/latency";
@@ -123,16 +122,6 @@ export function AppStatusBar({
       />
       {activity && <ContextStatus usage={activity.context} />}
       {activity && <CacheStatus cache={activity.cache} />}
-      {activity && activity.turns > 0 && (
-        <StatusItem
-          icon={<FiMessageSquare />}
-          tip={t("Turns in this conversation: {count}", {
-            count: activity.turns,
-          })}
-        >
-          {activity.turns}
-        </StatusItem>
-      )}
       {/* A stopped or not-started service observes no execution: its footer
           states no reply it cannot read. */}
       {chatId &&

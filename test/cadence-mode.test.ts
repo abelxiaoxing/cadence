@@ -101,7 +101,9 @@ function host(
   const root = mkdtempSync(join(tmpdir(), "cadence-mode-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
   // Private state lives outside the project, as the owner requires.
-  vi.stubEnv("XDG_STATE_HOME", mkdtempSync(join(tmpdir(), "cadence-state-")));
+  const stateHome = mkdtempSync(join(tmpdir(), "cadence-state-"));
+  vi.stubEnv("XDG_STATE_HOME", stateHome);
+  vi.stubEnv("LOCALAPPDATA", stateHome);
   const handlers = new Map<string, any[]>(),
     tools = new Map<string, any>(),
     commands = new Map<string, any>(),

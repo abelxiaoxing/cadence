@@ -7,6 +7,7 @@ import {
   FiFolder,
 } from "react-icons/fi";
 import type { SendAnchor } from "../../../client/conversation-anchor";
+import type { WorkspaceGit } from "../../../client/use-workspace-git";
 import type { Translator } from "../../../i18n/locale";
 import { shortestUniqueFolderLabel } from "../../../navigation/folder-labels";
 import { ConversationTreeIcon } from "../BranchesPanel";
@@ -32,7 +33,9 @@ export interface ChatComposerDockProps {
   onJumpToAnchor?(): void;
   onReleaseAnchor(): void;
   designCard?: ReactNode;
-  composerProps: Omit<ChatComposerProps, "anchor">;
+  git?: WorkspaceGit;
+  costUsd?: number;
+  composerProps: Omit<ChatComposerProps, "anchor" | "workspace">;
 }
 
 export function ChatComposerDock({
@@ -54,6 +57,8 @@ export function ChatComposerDock({
   onJumpToAnchor,
   onReleaseAnchor,
   designCard,
+  git,
+  costUsd,
   composerProps,
 }: ChatComposerDockProps) {
   const folderLabel = workingFolder
@@ -160,7 +165,19 @@ export function ChatComposerDock({
       )}
       <div className="composer-dock" ref={dockRef}>
         {designCard}
-        <ChatComposer {...composerProps} anchor={strip} />
+        <ChatComposer
+          {...composerProps}
+          anchor={strip}
+          workspace={{
+            folderName: folderLabel?.name ?? workingFolder,
+            folderPrefix: folderLabel?.prefix,
+            folderSeparator: folderLabel?.separator,
+            folderTitle: workingFolder,
+            onOpenFolder,
+            git,
+            costUsd,
+          }}
+        />
       </div>
     </>
   );

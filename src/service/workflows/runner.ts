@@ -28,7 +28,7 @@ import {
 } from "../contracts/core.ts";
 import type { ChoiceVersion } from "../contracts/models.ts";
 import { modelLabel } from "../contracts/models.ts";
-import type { ChatTurn } from "../contracts/workbench.ts";
+import { type ChatTurn, toolTarget } from "../contracts/workbench.ts";
 import {
   clipUnits,
   WORKFLOW_LIMITS,
@@ -37,6 +37,7 @@ import {
   type WorkflowProposal,
   type WorkflowSetup,
   type WorkflowStep,
+  type WorkflowStepLive,
   workflowBoundary,
   workflowBuildPaths,
   workflowContext,
@@ -208,6 +209,7 @@ export class WorkflowRunner {
   /** A step never stays `running` after its operation settled or failed. */
   closeStep(live: Live, s: WorkflowStep, text?: string): void {
     if (s.status !== "running") return;
+    delete s.live;
     s.status =
       this.store.o.owner.state === "quarantined"
         ? "unknown"
@@ -261,6 +263,7 @@ export class WorkflowRunner {
     report?: ReturnType<typeof implementationReport>,
     operation?: Record<string, unknown>,
   ): void {
+    delete s.live;
     const result = this.sanitizeResult(original);
     this.store.write(
       this.store.path(live.run.id, `results/${hash(s.id)}.json`),
@@ -440,6 +443,13 @@ export class WorkflowRunner {
     };
     let native: NativeSettlement | undefined;
     let display: TranscriptWriter | undefined;
+    let telemetryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTelemetryTimer = () => {
+      if (telemetryTimer !== undefined) {
+        clearTimeout(telemetryTimer);
+        telemetryTimer = undefined;
+      }
+    };
     let selectedMessageId: string | undefined;
     const workerRuntime = live.runtime;
     const auth = this.store.o.models.prepareTracked({
@@ -510,6 +520,62 @@ export class WorkflowRunner {
         () => [...this.store.secrets(), ...credentials],
         (page) => writer.archive(page),
       );
+      const startedAt = Date.now();
+      let toolCount = 0;
+      let firstTokenMs: number | undefined;
+      let contextTokens: number | undefined;
+      let costUsd = 0;
+      let lastTelemetryNotify = 0;
+      const contextWindow = step.model
+        ? (() => {
+            try {
+              return this.store.o.models
+                .catalog()
+                .entries.find(
+                  (entry) =>
+                    entry.provider === step.model?.provider &&
+                    entry.model === step.model?.model,
+                )?.contextWindow;
+            } catch {
+              return undefined;
+            }
+          })()
+        : undefined;
+      const updateTelemetry = () => {
+        if (step.status !== "running") return;
+        const runningTool = [...transcript.items]
+          .reverse()
+          .find((item) => item.role === "tool" && item.state === "running");
+        const plan = runningTool?.args ? toolTarget(runningTool.args) : "";
+        const next: WorkflowStepLive = {
+          toolCount,
+          ...(runningTool?.name?.trim()
+            ? { currentTool: clipUnits(runningTool.name.trim(), 128) }
+            : {}),
+          ...(plan ? { currentTarget: clipUnits(plan, 1024) } : {}),
+          ...(contextTokens !== undefined ? { contextTokens } : {}),
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
+          ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
+          ...(costUsd > 0 ? { costUsd: Number(costUsd.toFixed(6)) } : {}),
+        };
+        if (JSON.stringify(step.live ?? null) === JSON.stringify(next)) return;
+        step.live = next;
+        const now = Date.now();
+        const elapsed = now - lastTelemetryNotify;
+        if (elapsed >= 800) {
+          clearTelemetryTimer();
+          lastTelemetryNotify = now;
+          this.store.notifyChanged(live);
+        } else if (telemetryTimer === undefined) {
+          telemetryTimer = setTimeout(() => {
+            telemetryTimer = undefined;
+            if (step.status !== "running") return;
+            lastTelemetryNotify = Date.now();
+            this.store.notifyChanged(live);
+          }, 800 - elapsed);
+          telemetryTimer.unref?.();
+        }
+      };
       const running = Promise.resolve().then(() =>
         launchWorkflowWorker(prepared.prepared, runCwd, live.abort.signal, {
           ownerSecrets: this.store.secrets(),
@@ -613,6 +679,39 @@ export class WorkflowRunner {
               writer.refresh(immediate);
               this.store.notifyTranscript(live, step.id, immediate);
             }
+            if (event.kind === "tool-start") toolCount++;
+            if (
+              firstTokenMs === undefined &&
+              (event.kind === "tool-start" ||
+                event.kind === "thinking-activity" ||
+                event.kind === "call-declaration" ||
+                event.kind === "message-text" ||
+                (event.kind === "message-start" && event.role === "assistant"))
+            ) {
+              firstTokenMs = Math.max(0, Date.now() - startedAt);
+            }
+            if (event.kind === "message-end" && event.usage) {
+              const total =
+                event.usage.totalTokens ||
+                event.usage.input +
+                  event.usage.output +
+                  event.usage.cacheRead +
+                  event.usage.cacheWrite;
+              if (total > 0) contextTokens = total;
+              if (event.usage.costUsd > 0) costUsd += event.usage.costUsd;
+            }
+            if (
+              [
+                "tool-start",
+                "tool-end",
+                "call-declaration",
+                "message-start",
+                "message-end",
+                "thinking-activity",
+                "detail-end",
+              ].includes(event.kind)
+            )
+              updateTelemetry();
           },
         }),
       );
@@ -770,6 +869,7 @@ export class WorkflowRunner {
           : {}),
       };
     } finally {
+      clearTelemetryTimer();
       display?.close();
       await auth.settled;
       if (step.timing) step.timing.settledAt = Date.now();

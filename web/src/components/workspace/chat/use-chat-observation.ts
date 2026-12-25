@@ -345,6 +345,7 @@ export function useChatReaders({
     input: cacheInput,
     read: cacheRead,
     write: cacheWrite,
+    costUsd: cacheCostUsd,
   } = conversation.cache ?? {};
   const cache = useMemo(
     () =>
@@ -352,8 +353,13 @@ export function useChatReaders({
       cacheRead === undefined ||
       cacheWrite === undefined
         ? undefined
-        : { input: cacheInput, read: cacheRead, write: cacheWrite },
-    [cacheInput, cacheRead, cacheWrite],
+        : {
+            input: cacheInput,
+            read: cacheRead,
+            write: cacheWrite,
+            ...(cacheCostUsd !== undefined ? { costUsd: cacheCostUsd } : {}),
+          },
+    [cacheInput, cacheRead, cacheWrite, cacheCostUsd],
   );
 
   const observeConversation = conversation.refresh;

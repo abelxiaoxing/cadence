@@ -9,6 +9,7 @@ interface TraceGroup {
   reads: number;
   searches: number;
   commands: number;
+  thinking: number;
 }
 
 /** Presentation only: a later Bash result and a final answer make an earlier
@@ -54,14 +55,27 @@ export function traceGroups(turn: TurnSource, replies: readonly IndexedStep[]) {
     if (errors || count >= (afterProse ? 2 : 3)) {
       let reads = 0,
         searches = 0,
-        commands = 0;
+        commands = 0,
+        thinking = 0;
       for (const { step } of members) {
+        if (step.role === "thinking" && step.parts > 0) {
+          thinking++;
+          continue;
+        }
         if (step.role !== "tool") continue;
         if (step.name === "read" || step.name === "ls") reads++;
         else if (step.name === "find" || step.name === "grep") searches++;
         else if (step.name === "bash" || step.name === "powershell") commands++;
       }
-      entries.push({ members, count, errors, reads, searches, commands });
+      entries.push({
+        members,
+        count,
+        errors,
+        reads,
+        searches,
+        commands,
+        thinking,
+      });
     } else for (const part of members) entries.push(part);
     members = [];
     count = 0;

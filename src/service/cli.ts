@@ -168,7 +168,7 @@ function serverConfigHint(error: ServerConfigRefusal): string {
   return `Cadence changed nothing: ${error.path} ${error.reason}.\nFix it and run the command again; the file holds the WebUI port and token as ${PORT_KEY}=<1-65535> and ${TOKEN_KEY}=<a non-empty token>, one line each.\n`;
 }
 /** One fixed hint per refused startup stage, naming only the selected sources. */
-function startupGuidance(result: unknown, input: HostInput): string {
+export function startupGuidance(result: unknown, input: HostInput): string {
   let report: StartupReport;
   try {
     report = decodeStartupReport(result);
@@ -198,8 +198,14 @@ function startupGuidance(result: unknown, input: HostInput): string {
       return report.error === "recording-exhausted"
         ? `The disk is too full for Cadence's history. Free some space and start again.\n`
         : report.status === "quarantined"
-          ? `The owner registered, then refused to start. Start again; the next start recovers its registration automatically.\n${inspect}`
-          : "";
+          ? report.error === "invalid" ||
+            report.error === "corrupt-selected" ||
+            report.error === "quarantine"
+            ? `The owner registered, then refused to start because persisted service state failed validation (${report.error}). Starting again clears only the failed registration, not the refused state; inspect the project before retrying.\n${inspect}`
+            : `The owner registered, then refused to start. Start again; the next start recovers its registration automatically.\n${inspect}`
+          : report.error === "quarantine"
+            ? `Cadence refused to start because a previous conversation run has unconfirmed worker closure. Wait for any running worker to finish or inspect the project before retrying.\n${inspect}`
+            : "";
   }
 }
 async function startService(

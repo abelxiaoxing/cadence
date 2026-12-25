@@ -70,7 +70,8 @@ Anchors: `scripts/check-vitest-registrations.mjs#changedRegistrations`, `test/vi
 
 ### Fixture hygiene
 
+`vitest.config.ts` and `web/vitest.config.ts` isolate `LOCALAPPDATA`, `APPDATA` and `XDG_{STATE,CONFIG,CACHE}_HOME` alongside `HOME`/`USERPROFILE` under the run temp subtree, and per-test state-home stubs must set both `XDG_STATE_HOME` and `LOCALAPPDATA` so Windows runs never pollute the host's `%LOCALAPPDATA%\cadence-assistant-v1`.
 Subprocess tests must clear inherited `CADENCE_SUBAGENT_CHILD` when simulating top-level owners and honor system Git `safe.directory` configs rather than relying on checkout-local `.cache` paths.
 Real systemd user-manager E2E (`test/service-maintenance-systemd.test.ts`) is opt-in via `CADENCE_SYSTEMD_E2E=1`; browser automation is removed.
 
-Anchors: `test/service-maintenance-systemd.test.ts`
+Anchors: `vitest.config.ts#shared`, `web/vitest.config.ts`, `test/service-maintenance-systemd.test.ts`

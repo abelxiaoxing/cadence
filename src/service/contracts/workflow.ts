@@ -346,7 +346,19 @@ export interface WorkflowDiagnostics {
     startedAt: number;
   };
 }
+/** In-memory progress telemetry of a running worker step. Never a durable
+ * record requirement and never an acceptance input. */
+export interface WorkflowStepLive {
+  toolCount: number;
+  currentTool?: string;
+  currentTarget?: string;
+  contextTokens?: number;
+  contextWindow?: number;
+  firstTokenMs?: number;
+  costUsd?: number;
+}
 export interface WorkflowStep {
+  live?: WorkflowStepLive;
   /** The owner observed a failing test command; native status remains failed. */
   expectedRed?: true;
   model?: ModelSelector;
@@ -2565,6 +2577,7 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         ...(Object.hasOwn(v ?? {}, "investigation") ? ["investigation"] : []),
         ...(Object.hasOwn(v ?? {}, "expectedRed") ? ["expectedRed"] : []),
         ...(Object.hasOwn(v ?? {}, "model") ? ["model"] : []),
+        ...(Object.hasOwn(v ?? {}, "live") ? ["live"] : []),
       ]);
       if (
         Object.hasOwn(s, "expectedRed") &&
@@ -2583,6 +2596,69 @@ export function decodeWorkflowRun(v: unknown): WorkflowRun {
         throw new ContractError("invalid");
       return {
         ...(s.expectedRed ? { expectedRed: true as const } : {}),
+        ...(s.live === undefined
+          ? {}
+          : {
+              live: (() => {
+                const live = s.live as Record<string, unknown>;
+                const l = closed(live, [
+                  "toolCount",
+                  ...[
+                    "currentTool",
+                    "currentTarget",
+                    "contextTokens",
+                    "contextWindow",
+                    "firstTokenMs",
+                    "costUsd",
+                  ].filter((key) => Object.hasOwn(live, key)),
+                ]);
+                return {
+                  toolCount: integer(l.toolCount, 0, 1_000_000),
+                  ...(l.currentTool === undefined
+                    ? {}
+                    : { currentTool: text(l.currentTool, 128) }),
+                  ...(l.currentTarget === undefined
+                    ? {}
+                    : { currentTarget: text(l.currentTarget, 1024) }),
+                  ...(l.contextTokens === undefined
+                    ? {}
+                    : {
+                        contextTokens: integer(
+                          l.contextTokens,
+                          0,
+                          Number.MAX_SAFE_INTEGER,
+                        ),
+                      }),
+                  ...(l.contextWindow === undefined
+                    ? {}
+                    : {
+                        contextWindow: integer(
+                          l.contextWindow,
+                          1,
+                          Number.MAX_SAFE_INTEGER,
+                        ),
+                      }),
+                  ...(l.firstTokenMs === undefined
+                    ? {}
+                    : { firstTokenMs: integer(l.firstTokenMs, 0, 2147483647) }),
+                  ...(l.costUsd === undefined
+                    ? {}
+                    : {
+                        costUsd: (() => {
+                          const cost = l.costUsd;
+                          if (
+                            typeof cost !== "number" ||
+                            !Number.isFinite(cost) ||
+                            cost < 0 ||
+                            cost > 1_000_000_000
+                          )
+                            throw new ContractError("invalid");
+                          return Number(cost.toFixed(6));
+                        })(),
+                      }),
+                };
+              })(),
+            }),
         ...(s.model === undefined
           ? {}
           : { model: decodeModelSelector(s.model) }),

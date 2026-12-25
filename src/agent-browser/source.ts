@@ -7,6 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   described,
+  elapsedText,
   factsText,
   type SubagentState,
   type SubagentStore,
@@ -34,10 +35,20 @@ export interface TranscriptSource {
     thinkingLevel: Parameters<Theme["getThinkingBorderColor"]>[0] | undefined;
   };
 }
+export interface NavigationCardMeta {
+  name: string;
+  status: SubagentState["status"];
+  elapsed: string;
+  toolCount?: number;
+  target?: string;
+  model?: string;
+  ctxPercent?: number;
+}
 export interface NavigationEntry {
   id: string;
   label: string;
   heading: EntryHeading;
+  card?: NavigationCardMeta;
   source: TranscriptSource;
 }
 export interface BrowserSource {
@@ -154,6 +165,15 @@ export function cadenceBrowserSource(
             source = transcriptSource(store, agent);
             sources.set(agent.id, source);
           }
+          const ctxPercent =
+            agent.contextTokens !== undefined &&
+            agent.contextWindow &&
+            agent.contextWindow > 0
+              ? Math.min(
+                  999,
+                  Math.round((agent.contextTokens / agent.contextWindow) * 100),
+                )
+              : undefined;
           return {
             id: agent.id,
             label: `${described(agent)} · ${agent.status} · ${factsText(agent, now())}`,
@@ -163,6 +183,24 @@ export function cadenceBrowserSource(
               get description() {
                 return agent.status;
               },
+            },
+            card: {
+              name: agent.label,
+              status: agent.status,
+              elapsed: elapsedText(agent, now()),
+              ...(agent.toolCount !== undefined
+                ? { toolCount: agent.toolCount }
+                : {}),
+              ...(agent.currentTarget || agent.currentTool || agent.activity
+                ? {
+                    target:
+                      agent.currentTarget ??
+                      agent.currentTool ??
+                      agent.activity,
+                  }
+                : {}),
+              ...(agent.model ? { model: agent.model } : {}),
+              ...(ctxPercent !== undefined ? { ctxPercent } : {}),
             },
             source,
           };

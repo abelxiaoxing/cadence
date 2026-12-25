@@ -31,10 +31,10 @@ Anchors: `web/src/client/conversation-cache.ts#WorkbenchViewCache`, `web/src/Wor
 ### Unified persistent sidebar shell and quiet degradation
 
 `AppSidebar` keeps one persistent `TaskSidebar` keyed by `projectId`, resetting `useConversationCommands` and workflow `stopping` on `commandScope` and clearing rows on `signInRequired`.
-Genuine roster failures fold into one compact `.lp-degraded` disclosure without printing "Not read yet" in `lp-count`; `AgentDock` splits `loading`, `ready`, and `unavailable` and resets collapse on `scopeKey`.
+Genuine roster failures fold into one compact `.lp-degraded` disclosure without printing "Not read yet" in `lp-count`; active workflow subagents surface in the bottom `ExecutionDeck` rather than a sidebar dock (`AgentDock` remains as a standalone type/test module).
 In-flight rename/archive rows use an inline `.working-spin` (reserving `.session-note` for `unknown`), and hover actions overlay with `--row-mask-bg`.
 
-Anchors: `web/src/app/AppSidebar.tsx#AppSidebar`, `web/src/components/workspace/TaskSidebar.tsx#TaskSidebar`, `web/src/components/workspace/AgentDock.tsx#AgentDock`, `web/src/components/workspace/ConversationRow.tsx#ConversationRow`
+Anchors: `web/src/app/AppSidebar.tsx#AppSidebar`, `web/src/components/workspace/TaskSidebar.tsx#TaskSidebar`, `web/src/components/workspace/ExecutionDeck.tsx#ExecutionDeck`, `web/src/components/workspace/ConversationRow.tsx#ConversationRow`
 
 ### Aligned echoes, hysteresis scroll, local Prism and drawer transitions
 

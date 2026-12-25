@@ -1,66 +1,69 @@
-/* Mineral Alabaster / Obsidian Optical. Adapted families consume these roles,
- * including the separately loaded run trace. No remote textures or fonts. */
+/* Zern-inspired Obsidian charcoal / neutral alabaster. Adapted families consume
+ * these roles, including the separately loaded run trace. No remote textures or fonts. */
 :root {
   color-scheme: light dark;
-  --bg-canvas: light-dark(#f7f9fc, #080a0f);
-  --bg-elev: light-dark(#fcfdff, #10131a);
-  --bg-elev2: light-dark(#ecf1f7, #1a202b);
-  --text-primary: light-dark(#101722, #eef2f8);
-  --text-body: light-dark(#283447, #d8e2ef);
-  --text-secondary: light-dark(#48586e, #b0bed1);
-  --accent: light-dark(#305bb9, #648dff);
+  --bg-canvas: light-dark(#f7f8fa, #0b0c0e);
+  --bg-elev: light-dark(#ffffff, #131418);
+  --bg-elev2: light-dark(#eef0f4, #1a1c22);
+  --text-primary: light-dark(#14161a, #f2f3f5);
+  --text-body: light-dark(#2b2f36, #d8dce2);
+  --text-secondary: light-dark(#505866, #9aa2af);
+  --accent: light-dark(#5b45c9, #a78bfa);
   --focus: var(--accent);
-  --action-fill: light-dark(#305bb9, #4e86ff);
+  --action-fill: light-dark(#5b45c9, #7c6cf6);
   --on-action: #ffffff;
-  --folder-icon: light-dark(#536e95, #7993ba);
-  --segment-face: light-dark(#dfe7f4, #293449);
-  --bubble-face: light-dark(#eaf0f7, #151c27);
+  --folder-icon: light-dark(#53607a, #8a93a6);
+  --segment-face: light-dark(#e4e7ee, #242731);
+  --bubble-face: light-dark(#eceef3, #17191f);
   --inline-code-bg: light-dark(
-    rgba(49, 79, 125, 0.07),
-    rgba(142, 172, 216, 0.1)
+    rgba(91, 69, 201, 0.07),
+    rgba(167, 139, 250, 0.12)
   );
-  --tool-success: light-dark(#11734f, #34d399);
-  --prism-a: light-dark(#39578d, #b0c8ef);
-  --prism-b: light-dark(#45558c, #a6b6eb);
+  --tool-success: light-dark(#0f7a55, #34d399);
+  --prism-a: light-dark(#5b45c9, #a78bfa);
+  --prism-b: light-dark(#4c50b5, #8f9cff);
   --on-accent: light-dark(#ffffff, #141519);
-  --border: light-dark(#c4c7cf, #42454d);
-  --border-soft: light-dark(#d9dce2, #2b2c32);
-  --green: light-dark(#355e4a, #a3c8ad);
-  --red: light-dark(#843f50, #e3a6ae);
-  --amber: light-dark(#77532f, #d6b591);
-  --blue: light-dark(#445a73, #a9bfd6);
-  --code-bg: light-dark(#edf1f7, #0e121a);
-  --code-text: light-dark(#22344e, #dae6f7);
-  --notice-err-bg: light-dark(#f8eaeb, #302125);
-  --notice-warn-bg: light-dark(#f6eee5, #29241f);
-  --notice-info-bg: light-dark(#e8ecf2, #20232a);
+  --border: light-dark(#cfd4dd, #2a2d35);
+  --border-soft: light-dark(#e2e6ec, #20232b);
+  --green: light-dark(#1f6a4a, #34d399);
+  --red: light-dark(#a13d4d, #f87171);
+  --amber: light-dark(#7a5320, #d99b52);
+  --blue: light-dark(#3f5b7a, #93b4d8);
+  --code-bg: light-dark(#f0f2f6, #0f1115);
+  --code-text: light-dark(#202c3e, #dfe4ec);
+  --notice-err-bg: light-dark(#f8eaeb, #2a1a1d);
+  --notice-warn-bg: light-dark(#f6eee5, #2a2218);
+  --notice-info-bg: light-dark(#e9ecf2, #1c1e25);
   --hl-title: light-dark(#604676, #d4bcde);
   --hl-string: light-dark(#3e5c64, #a6c8cb);
   --hl-addition-bg: light-dark(#e0ece4, #24312a);
   --hl-deletion-bg: light-dark(#f1e4e6, #34272b);
   --scroll-thumb: light-dark(#a9adb6, #555963);
   --scroll-thumb-hover: light-dark(#828794, #747984);
-  --glass-surface: light-dark(rgba(255, 255, 255, 0.8), rgba(16, 19, 26, 0.78));
+  --glass-surface: light-dark(
+    rgba(255, 255, 255, 0.88),
+    rgba(19, 20, 24, 0.92)
+  );
   --glass-border-top: light-dark(
     rgba(255, 255, 255, 0.94),
-    rgba(241, 244, 252, 0.22)
+    rgba(255, 255, 255, 0.1)
   );
-  --glass-border: light-dark(rgba(56, 59, 70, 0.16), rgba(208, 214, 227, 0.1));
+  --glass-border: light-dark(rgba(40, 44, 54, 0.14), rgba(255, 255, 255, 0.08));
   --glass-card-bg: light-dark(
-    rgba(252, 253, 255, 0.92),
-    rgba(21, 26, 35, 0.94)
+    rgba(255, 255, 255, 0.96),
+    rgba(24, 26, 31, 0.96)
   );
   --menu-solid-bg: light-dark(
-    rgba(253, 254, 255, 0.98),
-    rgba(22, 28, 39, 0.98)
+    rgba(255, 255, 255, 0.98),
+    rgba(23, 25, 30, 0.98)
   );
   /* No-project welcome glow: a low-alpha brand accent, one step above the
      sunken tint, behind the glass welcome card. */
-  --welcome-glow: light-dark(rgba(48, 91, 185, 0.09), rgba(100, 141, 255, 0.1));
-  --accent-soft: light-dark(rgba(48, 91, 185, 0.07), rgba(100, 141, 255, 0.1));
+  --welcome-glow: light-dark(rgba(91, 69, 201, 0.08), rgba(167, 139, 250, 0.1));
+  --accent-soft: light-dark(rgba(91, 69, 201, 0.08), rgba(167, 139, 250, 0.12));
   --green-soft: light-dark(rgba(75, 104, 83, 0.1), rgba(137, 177, 147, 0.1));
-  --word-add-bg: light-dark(rgba(75, 104, 83, 0.14), rgba(137, 177, 147, 0.16));
-  --word-del-bg: light-dark(rgba(125, 63, 72, 0.14), rgba(209, 151, 161, 0.16));
+  --word-add-bg: light-dark(rgba(75, 104, 83, 0.1), rgba(137, 177, 147, 0.16));
+  --word-del-bg: light-dark(rgba(125, 63, 72, 0.1), rgba(209, 151, 161, 0.16));
   --red-soft: light-dark(rgba(125, 63, 72, 0.08), rgba(209, 151, 161, 0.08));
   --shadow-1: light-dark(rgba(29, 49, 78, 0.06), rgba(0, 0, 0, 0.22));
   --shadow-2: light-dark(rgba(29, 49, 78, 0.11), rgba(0, 0, 0, 0.34));
@@ -186,6 +189,7 @@
   --z-sash: 10;
   --z-question-rail: 15;
   --z-jump-status: 16;
+  --z-deck-popover: 17;
   --z-file-preview: 18;
   --z-drawer-scrim: 19;
   --z-drawer: 20;

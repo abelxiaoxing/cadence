@@ -8,7 +8,9 @@ import { NativeConnection, projectStopCommand } from "../src/native-client.ts";
 afterEach(() => vi.unstubAllEnvs());
 
 it("forgets an attachment whose owner is no longer registered, without a detach request", async () => {
-  vi.stubEnv("XDG_STATE_HOME", mkdtempSync(join(tmpdir(), "cadence-state-")));
+  const stateHome = mkdtempSync(join(tmpdir(), "cadence-state-"));
+  vi.stubEnv("XDG_STATE_HOME", stateHome);
+  vi.stubEnv("LOCALAPPDATA", stateHome);
   const project = mkdtempSync(join(tmpdir(), "cadence-project-"));
   const connection = new NativeConnection();
   expect(connection.forgetSuperseded(project)).toBe(false);

@@ -32,6 +32,7 @@ afterEach(() => {
 it("native owner absence is readonly and never creates task/service state or a fallback", async () => {
   const root = mkdtempSync(join(tmpdir(), "native-absent-"));
   vi.stubEnv("XDG_STATE_HOME", join(root, "state"));
+  vi.stubEnv("LOCALAPPDATA", join(root, "state"));
   const connection = new NativeConnection();
   await expect(connection.attach(root)).rejects.toThrow();
   await connection.detach();

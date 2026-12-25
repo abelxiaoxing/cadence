@@ -471,8 +471,10 @@ export class WorkflowStore {
     }
     for (const task of run.tasks ?? [])
       if (task.state === "running") task.state = "failed";
-    for (const step of run.steps)
+    for (const step of run.steps) {
+      delete step.live;
       if (step.status === "running") step.status = "unknown";
+    }
     // Startup runs before model sources load: no secret projection here. The
     // retained notice was sanitized when written; the additions are fixed text.
     let checkpointNote = "";
@@ -685,9 +687,16 @@ export class WorkflowStore {
       m.since = now;
     }
     if (!live.file) throw new ContractError("corrupt-selected");
+    // Step `live` telemetry is purely in-memory progress; strip it from durable state.json.
+    const persisted = live.run.steps.some((step) => step.live !== undefined)
+      ? {
+          ...live.run,
+          steps: live.run.steps.map(({ live: _live, ...rest }) => rest),
+        }
+      : live.run;
     live.file = this.write(
       this.path(live.run.id, "state.json"),
-      live.run,
+      persisted,
       live.file,
     );
     this.notifyChanged(live);

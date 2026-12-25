@@ -408,6 +408,22 @@ export class WorkflowReader {
           128,
           secrets,
         );
+      if (step.live) {
+        if (step.live.currentTool !== undefined) {
+          const cleanTool = diagnosticText(step.live.currentTool, 128, secrets);
+          if (cleanTool) step.live.currentTool = cleanTool;
+          else delete step.live.currentTool;
+        }
+        if (step.live.currentTarget !== undefined) {
+          const cleanTarget = diagnosticText(
+            step.live.currentTarget,
+            1024,
+            secrets,
+          );
+          if (cleanTarget) step.live.currentTarget = cleanTarget;
+          else delete step.live.currentTarget;
+        }
+      }
     }
     return this.projectDelivery(run, secrets);
   }

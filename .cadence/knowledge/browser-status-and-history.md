@@ -11,7 +11,7 @@ Anchors: `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`,
 
 ### An idle footer renders nothing it need not: no stop statement, unreadable reply clock or valueless context/cache item
 
-An idle page (new conversation, or stopped/not-started service with no task) shows only what concerns the user: `AppStatusBar` mounts `ReplyStatus` only while running, where `Working` and `Conversation activity unavailable.` keep their words `.visually-hidden` (with spinner + elapsed time when live); `ContextStatus` and `CacheStatus` return `null` without a value.
+An idle page shows only what concerns the user: `AppStatusBar` keeps connection/latency, `ContextStatus` and `CacheStatus` (each returning `null` when empty), `ReplyStatus` while running (with `.visually-hidden` text) and active runs; folder/Git/cost and the live context/subagent deck live beside the composer in `ChatComposer` and `ExecutionDeck`.
 A stop is explained only at its action points (history-row tooltip, "Preparing execution for this Send…", `historyPlaceholder`), keeping `Execution stopped` / `Execution not started` referenced.
 
 Anchors: `web/src/app/AppStatusBar.tsx`, `web/src/layout/StatusItem.tsx#ReplyStatus`, `web/src/app/use-app-connection.ts#historyPlaceholder`, `test/web/statusbar.test.tsx`

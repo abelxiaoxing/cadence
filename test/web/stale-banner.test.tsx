@@ -856,7 +856,10 @@ for (const locale of ["en", "zh"] as const) {
         html.indexOf("</main>"),
       );
       expect(conversation).toContain('class="conversation-header"');
-      expect(conversation).not.toMatch(/conversation-cwd|\/fixture/);
+      expect(conversation).not.toContain("conversation-cwd");
+      expect(conversation).toContain(
+        'class="ghost composer-folder" title="/fixture"',
+      );
       expect(footer).toContain("<span>fixture</span>");
       expect(footer).toContain(
         zh ? 'aria-label="切换工作目录"' : 'aria-label="Switch working folder"',
@@ -2977,22 +2980,16 @@ it("the project roster stays global but the dock follows only the open Pi sessio
       return result;
     },
   );
-  const dock = (html: string) =>
-    html.match(/<section class="agent-dock(?: collapsed)?">(.*?)<main /s)?.[1];
-  // The dock heading names the list only (no count summary); its SVGs are icons.
-  const heading = (html: string) =>
-    (
-      dock(html)?.match(
-        /<button[^>]*class="agent-dock-heading"[^>]*>(.*?)<\/button>/s,
-      )?.[1] ?? ""
-    ).replace(/<svg.*?<\/svg>/gs, "");
+  const deck = (html: string) =>
+    html.match(/<section class="execution-deck"[^>]*>(.*?)<\/section>/s)?.[1] ??
+    "";
   const first = await f.settle();
   expect(sidebar.workflows).toEqual([a, b, unbound]);
   expect(details).not.toContain(b.id); // never read another chat's project-only live ID
-  expect(heading(first.html)).toBe("<span>Subagents</span>");
-  expect(dock(first.html)).toContain(past.goal);
-  expect(dock(first.html)).toContain(a.goal);
-  expect(dock(first.html)).not.toMatch(/only-B|copied-from-B|no-session/);
+  expect(details).toContain(past.id);
+  expect(first.html).not.toContain('class="agent-dock');
+  expect(deck(first.html)).toContain("only-A");
+  expect(deck(first.html)).not.toMatch(/only-B|copied-from-B|no-session/);
   delay = true;
   await vi.advanceTimersByTimeAsync(1000);
   expect(release).toBeDefined();
@@ -3004,17 +3001,15 @@ it("the project roster stays global but the dock follows only the open Pi sessio
   ).toHaveLength(2);
   sidebar.onConversation?.(other);
   const switched = f.draw(); // even before B's first observation
-  expect(dock(switched.html)).not.toMatch(/only-A|retained-A/);
+  expect(deck(switched.html)).not.toMatch(/only-A|retained-A/);
   release?.();
   const second = await f.settle();
   expect(lateSignal?.aborted).toBe(true);
-  expect(heading(second.html)).toBe("<span>Subagents</span>");
-  expect(dock(second.html)).toContain(b.goal);
-  expect(dock(second.html)).not.toMatch(/only-A|retained-A|no-session/);
+  expect(second.html).not.toContain('class="agent-dock');
+  expect(deck(second.html)).toContain("only-B");
+  expect(deck(second.html)).not.toMatch(/only-A|retained-A|no-session/);
   sidebar.onNewConversation?.();
-  expect(dock((await f.settle()).html)).not.toMatch(
-    /agent-dock-row|only-A|only-B/,
-  );
+  expect(deck((await f.settle()).html)).not.toMatch(/only-A|only-B/);
   expect(prepare).not.toHaveBeenCalled();
 });
 it("retrying an unreadable live workflow retains its line until a new observation replaces it", async () => {

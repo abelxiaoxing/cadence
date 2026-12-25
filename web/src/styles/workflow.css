@@ -208,6 +208,65 @@
 .workflow-line.expanded .workflow-line-chevron {
   transform: rotate(180deg);
 }
+.workflow-parallel-matrix {
+  flex-basis: 100%;
+  margin: 2px 10px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-elev);
+}
+.workflow-parallel-head {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  font-weight: 600;
+}
+.workflow-parallel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px;
+}
+.workflow-parallel-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--glass-card-bg);
+  color: var(--text-body);
+  font-size: var(--workspace-meta-size);
+  text-align: left;
+}
+button.workflow-parallel-card {
+  min-height: 36px;
+  cursor: pointer;
+}
+button.workflow-parallel-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.workflow-parallel-card.running {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border-soft));
+}
+.workflow-parallel-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 600;
+}
+.workflow-parallel-meta {
+  flex: none;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
 .workflow-line-body {
   flex-basis: 100%;
   display: grid;

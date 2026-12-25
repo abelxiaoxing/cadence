@@ -39,7 +39,15 @@ import {
 import { AuthNetwork } from "./auth-network.ts";
 import { CheckoutGate } from "./checkout-gate.ts";
 import { ACTIVITY_LIST } from "./contracts/activity.ts";
-import { ServiceCoordination, waitForRegistry } from "./coordination.ts";
+import {
+  healConversationCommands,
+  preflightConversationSettlement,
+} from "./conversation-records.ts";
+import {
+  type OwnerLease,
+  ServiceCoordination,
+  waitForRegistry,
+} from "./coordination.ts";
 import { ServiceHttpServer } from "./http.ts";
 import { processStart, stopProcessGroup } from "./liveness.ts";
 import { OwnerModelChoice } from "./model-choice.ts";
@@ -297,11 +305,15 @@ export async function createServiceHost(
   // never registers an owner that would quarantine. load() rereads them later.
   const home = launch.HOME ?? launch.USERPROFILE ?? input.config.agentDir;
   preflightPi(input.config.agentDir, c.store.root, launch);
+  // Genuine unconfirmed conversation closures also refuse before bind so they
+  // never register-and-quarantine a new owner in a loop.
+  refuseAt("service", () => preflightConversationSettlement(c));
   const http = new ServiceHttpServer({
     policy: input.config.http,
     assets: web.assets,
   });
   const endpoint = await http.listen(); // bind before metadata, credential runtime, or auth
+  let lease: OwnerLease | undefined;
   let owner: ServiceOwner | undefined;
   let standby: WorkerStandbyPool | undefined;
   let stage: StartupStage = "service";
@@ -310,7 +322,7 @@ export async function createServiceHost(
       ...input.config,
       http: { ...input.config.http, port: Number(new URL(endpoint).port) },
     };
-    const lease = await waitForRegistry(c, () =>
+    const activeLease = await waitForRegistry(c, () =>
       c.acquire(
         {
           schema: "cadence-service-owner-config/1",
@@ -337,13 +349,14 @@ export async function createServiceHost(
           : undefined,
       ),
     );
+    lease = activeLease;
     let retained: RetainedHistory | undefined, live: HistoryLive | undefined;
     let workbench: Workbench | null = null;
     // Evidence for a successor: the workers this epoch launches.
     // Persistent ledger write failures quarantine the owner so untracked
     // workers can never hide behind an absent ledger file.
     const ledger = new ProcessLedger(c.files).open(
-      lease.registration.epoch,
+      activeLease.registration.epoch,
       () => owner?.quarantine(),
     );
     observeProcesses({
@@ -396,7 +409,7 @@ export async function createServiceHost(
         lifetime.exit(restarting ? 75 : 1);
       })();
     };
-    owner = new ServiceOwner(lease, {
+    owner = new ServiceOwner(activeLease, {
       faulted: () => {
         if (ready && !stopRequested && !explicitStopRequested)
           endAfterFault(true);
@@ -423,7 +436,7 @@ export async function createServiceHost(
     });
     const heldOwner = owner;
     const recoveryLog = new RecoveryLog(c.files);
-    const history = await healHistory(lease, recoveryLog);
+    const history = await healHistory(activeLease, recoveryLog);
     if (
       history.heal === "continued-history" ||
       history.heal === "archived-history"
@@ -436,7 +449,8 @@ export async function createServiceHost(
         workers: 0,
         archive: history.archive,
       });
-    retained = new RetainedHistory(lease, {
+    healConversationCommands(activeLease, recoveryLog);
+    retained = new RetainedHistory(activeLease, {
       onOriginal: (original, safety) =>
         heldOwner.trackHistory(original, safety),
       onFence: () => heldOwner.quarantine(),
@@ -445,7 +459,7 @@ export async function createServiceHost(
     const reader = HistoryReader.open(c);
     if (!reader) throw new ContractError("unavailable");
     const access = new AccessMaterial(c.files, c.directory, source, () =>
-      lease.assert(),
+      activeLease.assert(),
     );
     const native = c.localAccess();
     const auth = new HttpAuthentication(
@@ -535,7 +549,7 @@ export async function createServiceHost(
     });
     const projection = new HistoryProjection(reader, {
       session: () => {
-        lease.assert();
+        activeLease.assert();
         return {
           protocol: 1,
           storeId: reader.storeId,
@@ -637,7 +651,7 @@ export async function createServiceHost(
       },
       management: {
         invoke: (operation) => {
-          lease.assert();
+          activeLease.assert();
           if (operation === "activity") {
             if (!workbench || !ready) throw new ContractError("unavailable");
             const activities = workbench.activity();
@@ -721,7 +735,7 @@ export async function createServiceHost(
     owner.trackAuth(loading); // original construction promise, no caller reporting race
     await loading;
     stage = "service";
-    lease.assert();
+    activeLease.assert();
     if (owner.state !== "idle") throw new ContractError("quarantine");
     ready = true;
     http.admit();
@@ -761,11 +775,21 @@ export async function createServiceHost(
       } catch {
         /* late tracking retains the original */
       }
-    } else await http.close();
+    } else {
+      if (lease) {
+        try {
+          lease.phase("quarantined");
+        } catch {
+          /* already fenced on disk */
+        }
+        if (lifetime) setTimeout(() => lifetime.exit(1), 500);
+      }
+      await http.close();
+    }
     throw new StartupRefusal(
       error instanceof ContractError ? error.code : "unavailable",
       stage,
-      !!owner,
+      !!(owner || lease),
       error instanceof PiSourceRefusal ? error.problem : undefined,
     );
   }

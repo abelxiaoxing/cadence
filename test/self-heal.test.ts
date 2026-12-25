@@ -528,6 +528,27 @@ it("unreadable history is archived and started afresh", async () => {
   lease.release();
 });
 
+it("schema-invalid history format (ContractError invalid) is archived and started afresh", async () => {
+  const { c } = fixture();
+  const lease = c.acquire(config);
+  const files = HistoryFiles.initialize(lease);
+  writeFileSync(
+    join(files.directory, "format.json"),
+    JSON.stringify({
+      schema: "cadence-history-store/999",
+      storeId: randomUUID(),
+      workspaceId: randomUUID(),
+      rootIdentity: "0".repeat(64),
+    }),
+    { mode: 0o600 },
+  );
+  const result = await healHistory(lease, new RecoveryLog(c.files));
+  expect(result.heal).toBe("archived-history");
+  expect(result.archive).toBeTruthy();
+  expect(new RetainedHistory(lease).quarantined).toBe(false);
+  lease.release();
+});
+
 it("half-written selection metadata is archived so the project starts afresh", async () => {
   const { root, state, c } = fixture();
   crash("owner", root, state);
@@ -551,6 +572,27 @@ it("interrupted temporaries are set aside", async () => {
     actions: ["removed-temporaries"],
   });
   expect(existsSync(stray)).toBe(false);
+  c.acquire(config).release();
+});
+
+it("interrupted temporaries inside conversation-commands and archive directories are set aside", async () => {
+  const { c } = fixture();
+  c.acquire(config).release();
+  const sessionsDir = join(c.directory, "conversation-commands-v1", "sessions");
+  const archiveDir = join(c.directory, "conversations-v1", "archive");
+  mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(archiveDir, { recursive: true, mode: 0o700 });
+  const straySession = join(sessionsDir, `pending-${randomUUID()}.json`);
+  const strayArchive = join(archiveDir, `pending-${randomUUID()}.json`);
+  writeFileSync(straySession, "{}", { mode: 0o600 });
+  writeFileSync(strayArchive, "{}", { mode: 0o600 });
+  const healed = await healProject(c);
+  expect(healed.status === "healed" && healed.event).toMatchObject({
+    cause: "storage",
+    actions: ["removed-temporaries"],
+  });
+  expect(existsSync(straySession)).toBe(false);
+  expect(existsSync(strayArchive)).toBe(false);
   c.acquire(config).release();
 });
 

@@ -41,6 +41,14 @@ export interface SubagentState {
   /** Absent until a producer reports usage; not every producer meters it. */
   tokensIn?: number;
   tokensOut?: number;
+  /** Live worker telemetry from WorkflowStep.live when reported. */
+  model?: string;
+  toolCount?: number;
+  currentTool?: string;
+  currentTarget?: string;
+  contextTokens?: number;
+  contextWindow?: number;
+  costUsd?: number;
   error?: string;
   /** Messages in arrival order (same shape as the main session's). */
   messages: object[];
@@ -159,12 +167,14 @@ export class SubagentStore {
     const now = this.now();
     if (channel === SUBAGENT_EVENTS.start) {
       if (this.agents.has(id)) return false;
+      const model = line(o.model, 128);
       this.agents.set(id, {
         id,
         label: line(o.label, 512) || id,
         kind: line(o.kind, 32) || "agent",
         startedAt: count(o.startedAt) ?? now,
         ...(o.startedAt === null ? { untimed: true } : {}),
+        ...(model ? { model } : {}),
         status: "running",
         activity: "",
         messages: [],
@@ -229,11 +239,60 @@ export class SubagentStore {
     return true;
   }
   private stats(agent: SubagentState, o: Record<string, unknown>): boolean {
+    let updated = false;
     const tokensIn = count(o.tokensIn),
-      tokensOut = count(o.tokensOut);
-    if (tokensIn !== undefined) agent.tokensIn = tokensIn;
-    if (tokensOut !== undefined) agent.tokensOut = tokensOut;
-    return tokensIn !== undefined || tokensOut !== undefined;
+      tokensOut = count(o.tokensOut),
+      toolCount = count(o.toolCount),
+      contextTokens = count(o.contextTokens),
+      contextWindow = count(o.contextWindow);
+    const model = line(o.model, 128);
+    if (tokensIn !== undefined) {
+      agent.tokensIn = tokensIn;
+      updated = true;
+    }
+    if (tokensOut !== undefined) {
+      agent.tokensOut = tokensOut;
+      updated = true;
+    }
+    if (toolCount !== undefined) {
+      agent.toolCount = toolCount;
+      updated = true;
+    }
+    if (contextTokens !== undefined) {
+      agent.contextTokens = contextTokens;
+      updated = true;
+    }
+    if (contextWindow !== undefined && contextWindow > 0) {
+      agent.contextWindow = contextWindow;
+      updated = true;
+    }
+    if (model !== undefined) {
+      agent.model = model || undefined;
+      updated = true;
+    }
+    if (Object.hasOwn(o, "currentTool")) {
+      const tool = o.currentTool === null ? "" : line(o.currentTool, 128);
+      if (tool !== undefined) {
+        agent.currentTool = tool || undefined;
+        updated = true;
+      }
+    }
+    if (Object.hasOwn(o, "currentTarget")) {
+      const target = o.currentTarget === null ? "" : line(o.currentTarget, 512);
+      if (target !== undefined) {
+        agent.currentTarget = target || undefined;
+        updated = true;
+      }
+    }
+    if (
+      typeof o.costUsd === "number" &&
+      Number.isFinite(o.costUsd) &&
+      o.costUsd >= 0
+    ) {
+      agent.costUsd = Number(o.costUsd.toFixed(6));
+      updated = true;
+    }
+    return updated;
   }
 }
 
@@ -264,8 +323,12 @@ export type PaintRole =
   | "accent"
   | "success"
   | "error"
+  | "warning"
   | "muted"
   | "dim"
+  | "border"
+  | "borderMuted"
+  | "text"
   | "selected";
 /** Theme seam; tests pass identity. `selected` is reverse video. */
 export type Paint = (role: PaintRole, text: string) => string;
@@ -544,4 +607,290 @@ export function liveLines(f: LiveFrame, width: number, paint: Paint): string[] {
     paint,
   );
   return [header];
+}
+
+function reducedMotion(): boolean {
+  return (
+    process.env.CADENCE_REDUCED_MOTION === "1" ||
+    process.env.REDUCED_MOTION === "1" ||
+    process.env.NO_COLOR !== undefined
+  );
+}
+
+function padRight(text: string, target: number): string {
+  const pad = Math.max(0, target - visibleWidth(text));
+  return pad > 0 ? text + " ".repeat(pad) : text;
+}
+
+function contextPctOf(agent: SubagentState): number | undefined {
+  if (
+    agent.contextTokens === undefined ||
+    !agent.contextWindow ||
+    agent.contextWindow <= 0
+  )
+    return undefined;
+  return Math.min(
+    999,
+    Math.round((agent.contextTokens / agent.contextWindow) * 100),
+  );
+}
+
+function deckCardTarget(agent: SubagentState): string {
+  if (agent.status === "error" && agent.error) return agent.error;
+  if (agent.currentTarget) return agent.currentTarget;
+  if (agent.currentTool) return `Running ${agent.currentTool}`;
+  if (agent.activity) {
+    const prefix = `${agent.label} · `;
+    return agent.activity.startsWith(prefix)
+      ? agent.activity.slice(prefix.length)
+      : agent.activity;
+  }
+  return agent.status === "running" ? "Thinking" : agent.status;
+}
+
+function renderDeckCard(
+  agent: SubagentState,
+  now: number,
+  frame: number,
+  cardWidth: number,
+  showFooterRow: boolean,
+  paint: Paint,
+  calm: boolean,
+): string[] {
+  const inner = Math.max(4, cardWidth - 4);
+  const borderRole: PaintRole =
+    agent.status === "running"
+      ? "accent"
+      : agent.status === "error"
+        ? "error"
+        : "borderMuted";
+  const [rawSym, symRole] = statusSymbol(agent, frame);
+  const sym = agent.status === "running" && calm ? "●" : rawSym;
+  const elapsed = elapsedText(agent, now);
+  const meta =
+    agent.toolCount !== undefined
+      ? `${elapsed} / ${agent.toolCount}⚙`
+      : elapsed;
+  const nameRoom = Math.max(
+    1,
+    inner - visibleWidth(sym) - 1 - visibleWidth(meta) - 1,
+  );
+  const name = clip(agent.label, nameRoom);
+  const topGap = Math.max(
+    1,
+    inner - visibleWidth(sym) - 1 - visibleWidth(name) - visibleWidth(meta),
+  );
+  const line1 = `${paint(symRole, sym)} ${paint("text", name)}${" ".repeat(topGap)}${paint("dim", meta)}`;
+
+  const targetRaw = clip(deckCardTarget(agent), inner);
+  const line2 = padRight(
+    paint(agent.status === "error" ? "error" : "muted", targetRaw),
+    inner,
+  );
+
+  const lines = [
+    paint(borderRole, `╭${"─".repeat(cardWidth - 2)}╮`),
+    `${paint(borderRole, "│")} ${padRight(cut(line1, inner), inner)} ${paint(borderRole, "│")}`,
+    `${paint(borderRole, "│")} ${padRight(cut(line2, inner), inner)} ${paint(borderRole, "│")}`,
+  ];
+
+  if (showFooterRow) {
+    const pct = contextPctOf(agent);
+    const pctText = pct !== undefined ? `${pct}%` : "";
+    const barSlots = pct !== undefined && inner >= 20 ? 5 : 0;
+    const filled =
+      barSlots > 0 && pct !== undefined
+        ? Math.min(
+            barSlots,
+            Math.max(pct > 0 ? 1 : 0, Math.round((pct / 100) * barSlots)),
+          )
+        : 0;
+    const bar =
+      barSlots > 0
+        ? ` ${paint("accent", "━".repeat(filled))}${paint("dim", "─".repeat(barSlots - filled))}`
+        : "";
+    const rightWidth =
+      visibleWidth(pctText) + (barSlots > 0 ? barSlots + 1 : 0);
+    const modelRoom = Math.max(
+      0,
+      inner - rightWidth - (rightWidth > 0 ? 1 : 0),
+    );
+    const modelText =
+      agent.model && modelRoom > 0 ? clip(agent.model, modelRoom) : "";
+    const footGap = Math.max(0, inner - visibleWidth(modelText) - rightWidth);
+    const line3 = `${paint("dim", modelText)}${" ".repeat(footGap)}${paint("muted", pctText)}${bar}`;
+    lines.push(
+      `${paint(borderRole, "│")} ${padRight(cut(line3, inner), inner)} ${paint(borderRole, "│")}`,
+    );
+  }
+
+  lines.push(paint(borderRole, `╰${"─".repeat(cardWidth - 2)}╯`));
+  return lines;
+}
+
+function renderMiniTimeline(
+  agents: readonly SubagentState[],
+  now: number,
+  width: number,
+  paint: Paint,
+): string {
+  const anyRunning = agents.some((a) => a.status === "running");
+  const anyError = agents.some((a) => a.status === "error");
+  const dotRole: PaintRole = anyRunning
+    ? "accent"
+    : anyError
+      ? "error"
+      : "success";
+  const suffixPlain = ` ● ${agents.length} timeline`;
+  const suffix = ` ${paint(dotRole, "●")} ${paint("muted", `${agents.length}`)} ${paint("dim", "timeline")}`;
+  const trackWidth = width - visibleWidth(suffixPlain);
+  if (trackWidth < 6) return cut(suffix.trimStart(), width);
+
+  const timed = agents.filter((a) => !a.untimed);
+  const startMin = timed.length
+    ? Math.min(...timed.map((a) => a.startedAt))
+    : now - 1000;
+  const endMax = Math.max(
+    startMin + 1000,
+    ...timed.map(
+      (a) => a.endedAt ?? (a.status === "running" ? now : a.startedAt),
+    ),
+  );
+  const span = Math.max(1000, endMax - startMin);
+  const cells: ("empty" | "running" | "done" | "error")[] = Array.from(
+    { length: trackWidth },
+    () => "empty",
+  );
+  for (const agent of agents) {
+    const aStart = agent.untimed ? startMin : agent.startedAt;
+    const aEnd =
+      agent.endedAt ??
+      (agent.status === "running" ? now : Math.max(aStart + 1000, aStart));
+    const from = Math.max(
+      0,
+      Math.min(
+        trackWidth - 1,
+        Math.floor(((aStart - startMin) / span) * trackWidth),
+      ),
+    );
+    const to = Math.max(
+      from,
+      Math.min(
+        trackWidth - 1,
+        Math.ceil(
+          ((Math.max(aEnd, aStart + 500) - startMin) / span) * trackWidth,
+        ) - 1,
+      ),
+    );
+    const kind =
+      agent.status === "running"
+        ? "running"
+        : agent.status === "error"
+          ? "error"
+          : "done";
+    for (let i = from; i <= to; i++) {
+      if (cells[i] === "empty" || kind === "running" || kind === "error")
+        cells[i] = kind;
+    }
+  }
+  const bar = cells
+    .map((cell) =>
+      cell === "running"
+        ? paint("accent", "━")
+        : cell === "error"
+          ? paint("error", "━")
+          : cell === "done"
+            ? paint("success", "━")
+            : paint("dim", "─"),
+    )
+    .join("");
+  return cut(bar + suffix, width);
+}
+
+/** Zern multi-column aboveEditor command deck for the `cadence` TUI theme.
+ * Adapts columns to width (>=100: 3 cols, 70-99: 2 cols, <70: 1 col/compact)
+ * and renders a mini parallel timeline below the cards. */
+export function deckLines(f: LiveFrame, width: number, paint: Paint): string[] {
+  const { agents, now, frame } = f;
+  if (agents.length === 0 || width <= 0) return [];
+  if (width < 28) return liveLines(f, width, paint);
+
+  const calm = reducedMotion();
+  const running = agents.filter((a) => a.status === "running");
+  const timed = agents.filter((a) => !a.untimed);
+  const firstStart = timed.length
+    ? Math.min(...timed.map((a) => a.startedAt))
+    : undefined;
+  const lastEnd = running.length
+    ? now
+    : timed.length
+      ? Math.max(...timed.map((a) => a.endedAt ?? a.startedAt))
+      : undefined;
+  const batchClock =
+    firstStart !== undefined && lastEnd !== undefined
+      ? formatElapsed(Math.max(0, lastEnd - firstStart))
+      : "";
+
+  const [rawSym, symRole] = running.length
+    ? statusSymbol(running[0], frame)
+    : statusSymbol(agents[0], frame);
+  const sym = running.length && calm ? "●" : rawSym;
+  const actionSummary =
+    running.length > 1
+      ? `Waiting for ${running.length} parallel subagents`
+      : running.length === 1
+        ? deckCardTarget(running[0])
+        : `${agents.length} ${noun(sharedKind(agents), agents.length)} finished`;
+  const leadText = `${paint(symRole, sym)}${batchClock ? ` ${paint("dim", batchClock)} ${paint("dim", "│")}` : ""} ${paint("text", actionSummary)}`;
+  const hintText = f.hint && running.length > 0 ? " (↓ to view)" : "";
+  const lines: string[] = [hinted(leadText, hintText, width, paint)];
+
+  const columns = width >= 100 ? 3 : width >= 70 ? 2 : 1;
+  const maxShown = columns === 3 ? 6 : columns === 2 ? 4 : 3;
+  const shown = agents.slice(0, maxShown);
+  const omitted = agents.length - shown.length;
+
+  if (width < 40) {
+    for (const agent of shown) {
+      const [sSym, sRole] = statusSymbol(agent, frame);
+      const glyph = agent.status === "running" && calm ? "●" : sSym;
+      const pct = contextPctOf(agent);
+      const right = [
+        elapsedText(agent, now),
+        agent.toolCount !== undefined ? `${agent.toolCount}⚙` : "",
+        pct !== undefined ? `${pct}%` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const leftRoom = Math.max(4, width - visibleWidth(right) - 4);
+      const row = `${paint(sRole, glyph)} ${paint("text", clip(agent.label, leftRoom))} ${paint("dim", right)}`;
+      lines.push(cut(row, width));
+    }
+  } else {
+    const gap = 1;
+    const cardWidth = Math.floor((width - gap * (columns - 1)) / columns);
+    for (let i = 0; i < shown.length; i += columns) {
+      const rowAgents = shown.slice(i, i + columns);
+      const showFooter = rowAgents.some(
+        (a) => Boolean(a.model) || contextPctOf(a) !== undefined,
+      );
+      const rendered = rowAgents.map((agent) =>
+        renderDeckCard(agent, now, frame, cardWidth, showFooter, paint, calm),
+      );
+      const height = rendered[0].length;
+      for (let r = 0; r < height; r++) {
+        lines.push(
+          cut(rendered.map((card) => card[r]).join(" ".repeat(gap)), width),
+        );
+      }
+    }
+  }
+
+  if (omitted > 0) {
+    lines.push(
+      cut(paint("dim", `  … +${omitted} more subagent${s(omitted)}`), width),
+    );
+  }
+  lines.push(renderMiniTimeline(agents, now, width, paint));
+  return lines;
 }

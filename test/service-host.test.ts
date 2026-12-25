@@ -3,15 +3,28 @@
  * a supervisor would read as a restart); a fault before any stop keeps the
  * successor + exit 75 behavior. In-process host with a recording lifetime; no
  * real subprocesses. */
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { networkKeys } from "../src/sdk-network.ts";
-import { stopService } from "../src/service/cli.ts";
+import { startupGuidance, stopService } from "../src/service/cli.ts";
 import { createServiceHost, type HostLifetime } from "../src/service/host.ts";
-import type { HostInput } from "../src/service/runtime.ts";
+import { RecoveryLog } from "../src/service/recovery-log.ts";
+import {
+  type HostInput,
+  readHostConfig,
+  StartupRefusal,
+  startupReport,
+} from "../src/service/runtime.ts";
 import { sourceContract } from "./helpers/source-build.ts";
 
 // These lifetime tests exercise a direct-route fixture, never the developer's SDK proxy.
@@ -175,9 +188,29 @@ async function startHost() {
   return {
     dir,
     workspace,
+    stateHome,
+    agentDir,
+    web,
     host,
     successors,
     exits,
+    restart: async () => {
+      const next = recordingLifetime();
+      const saved = readHostConfig(host.coordination);
+      const reopened = await createServiceHost(
+        saved
+          ? {
+              workspace,
+              stateHome,
+              environmentToken: null,
+              config: saved,
+            }
+          : hostInput(workspace, stateHome, agentDir),
+        { contractHash: sourceContract, deferRuntime: true, webDirectory: web },
+        next.lifetime,
+      );
+      return { host: reopened, ...next };
+    },
     close: async () => {
       await host.http.close();
       rmSync(dir, { recursive: true, force: true });
@@ -223,4 +256,127 @@ it("a fault before any stop still requests a successor and exits 75", async () =
   } finally {
     await started.close();
   }
+});
+
+it("genuine unconfirmed conversation closure refuses before owner registration without quarantine-looping", async () => {
+  const started = await startHost();
+  try {
+    const c = started.host.coordination;
+    expect((await stopService(c)).status).toBe("stopped");
+    const sessionId = randomUUID();
+    const cmdId = randomUUID();
+    const cmdDir = join(
+      c.directory,
+      "conversation-commands-v1",
+      "commands",
+      cmdId,
+    );
+    const sessionsDir = join(
+      c.directory,
+      "conversation-commands-v1",
+      "sessions",
+    );
+    mkdirSync(cmdDir, { recursive: true, mode: 0o700 });
+    mkdirSync(sessionsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(cmdDir, "state.json"),
+      JSON.stringify({
+        status: "unknown",
+        notice: "unconfirmed",
+        omitted: { thinking: false, media: false, other: false },
+        user: null,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(sessionsDir, `${sessionId}.json`),
+      JSON.stringify({
+        schema: "cadence-session-commands/1",
+        id: sessionId,
+        commands: [cmdId],
+      }),
+      { mode: 0o600 },
+    );
+
+    const error = await started.restart().catch((e) => e);
+    expect(error).toBeInstanceOf(StartupRefusal);
+    expect(startupReport(error)).toEqual({
+      status: "refused",
+      error: "quarantine",
+      stage: "service",
+    });
+    // Nothing was registered or left quarantined on disk.
+    expect(c.inspect().status).toBe("stopped");
+    expect(existsSync(c.path("owner.lock"))).toBe(false);
+  } finally {
+    await started.close();
+  }
+});
+
+it("damaged conversation-commands index and schema-invalid history-v2 archive and start cleanly", async () => {
+  const started = await startHost();
+  let reopened: Awaited<ReturnType<typeof started.restart>> | undefined;
+  try {
+    const c = started.host.coordination;
+    expect((await stopService(c)).status).toBe("stopped");
+    const badSession = join(
+      c.directory,
+      "conversation-commands-v1",
+      "sessions",
+      `${randomUUID()}.json`,
+    );
+    mkdirSync(dirname(badSession), { recursive: true, mode: 0o700 });
+    writeFileSync(badSession, "{truncated-json", { mode: 0o600 });
+    // Valid JSON that fails HistoryFormat schema validation (ContractError("invalid")).
+    writeFileSync(
+      join(c.directory, "history-v2", "format.json"),
+      JSON.stringify({
+        schema: "cadence-history-store/999",
+        storeId: randomUUID(),
+        workspaceId: randomUUID(),
+        rootIdentity: "0".repeat(64),
+      }),
+      { mode: 0o600 },
+    );
+
+    reopened = await started.restart();
+    expect(reopened.host.owner.state).toBe("idle");
+    expect(existsSync(badSession)).toBe(false);
+    const events = new RecoveryLog(c.files).events();
+    const actions = events.flatMap((e) => e.actions);
+    expect(actions).toContain("archived-history");
+    expect(actions).toContain("archived-state");
+    expect(
+      readdirSync(join(c.files.namespace, "recovery-archive-v1")).length,
+    ).toBeGreaterThanOrEqual(1);
+  } finally {
+    if (reopened) await reopened.host.http.close();
+    await started.close();
+  }
+});
+
+it("startupGuidance distinguishes persistent state refusals from transient quarantined restarts", () => {
+  const input = hostInput("/tmp/project", "/tmp/state", "/tmp/agent");
+  const invalidQuarantined = startupGuidance(
+    { status: "quarantined", error: "invalid", stage: "service" },
+    input,
+  );
+  expect(invalidQuarantined).toContain(
+    "persisted service state failed validation",
+  );
+  expect(invalidQuarantined).not.toContain(
+    "the next start recovers its registration automatically",
+  );
+  const preBindQuarantine = startupGuidance(
+    { status: "refused", error: "quarantine", stage: "service" },
+    input,
+  );
+  expect(preBindQuarantine).toContain("unconfirmed worker closure");
+  const transientQuarantined = startupGuidance(
+    { status: "quarantined", error: "unavailable", stage: "service" },
+    input,
+  );
+  expect(transientQuarantined).toContain(
+    "the next start recovers its registration automatically",
+  );
 });

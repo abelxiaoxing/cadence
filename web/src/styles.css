@@ -12,6 +12,7 @@
 @import "./styles/transcript.css";
 @import "./styles/transcript-tools.css";
 @import "./styles/composer.css";
+@import "./styles/execution-deck.css";
 @import "./styles/files.css";
 @import "./styles/workflow.css";
 @import "./components/workspace/design.css";

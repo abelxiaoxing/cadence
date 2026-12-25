@@ -10,7 +10,20 @@ import { runDir } from "./test/cleanup-temp.ts";
 // caller's verification temp root is never touched.
 const tempRoot = runDir();
 const isolatedHome = path.join(tempRoot, "home");
-mkdirSync(isolatedHome, { recursive: true });
+const isolatedLocalAppData = path.join(isolatedHome, "AppData", "Local");
+const isolatedAppData = path.join(isolatedHome, "AppData", "Roaming");
+const isolatedXdgState = path.join(isolatedHome, ".local", "state");
+const isolatedXdgConfig = path.join(isolatedHome, ".config");
+const isolatedXdgCache = path.join(isolatedHome, ".cache");
+for (const dir of [
+  isolatedHome,
+  isolatedLocalAppData,
+  isolatedAppData,
+  isolatedXdgState,
+  isolatedXdgConfig,
+  isolatedXdgCache,
+])
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
 export const cacheDir = path.join(tempRoot, "vite-cache");
 
 /** Options every unit run shares, including `test/service.config.ts`. */
@@ -23,6 +36,11 @@ export const shared = {
   env: {
     HOME: isolatedHome,
     USERPROFILE: isolatedHome,
+    LOCALAPPDATA: isolatedLocalAppData,
+    APPDATA: isolatedAppData,
+    XDG_STATE_HOME: isolatedXdgState,
+    XDG_CONFIG_HOME: isolatedXdgConfig,
+    XDG_CACHE_HOME: isolatedXdgCache,
     TMPDIR: tempRoot,
     TEMP: tempRoot,
     TMP: tempRoot,

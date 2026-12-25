@@ -28,6 +28,7 @@ import {
   type TurnSource,
   unsettled,
 } from "../../client/conversation-reader";
+import { lastSegment } from "../../client/user-files";
 import { describeError, type MessageKey, useT } from "../../i18n/locale";
 import { hasAnsiEscape, parseAnsiSegments } from "../../rich/ansi";
 import { parseFileMutationArgs } from "../../rich/file-diff";
@@ -210,6 +211,109 @@ function readableArgs(args: string): string {
 const PREVIEWABLE_FILE_TOOLS = new Set(["read", "edit", "write"]);
 export const TOOL_OUTPUT_LINE_LIMIT = 400;
 
+export function formatStepDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60)
+    return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = Math.round(seconds % 60);
+  return `${mins}m${rem}s`;
+}
+
+function fileExtBadge(target: string): string {
+  const base = lastSegment(target);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot >= base.length - 1) return "";
+  const ext = base.slice(dot + 1).toUpperCase();
+  return ext.length <= 5 ? ext : "";
+}
+
+function renderThinkingInlineText(text: string): ReactNode {
+  if (!text.includes("`")) return text;
+  const parts: ReactNode[] = [];
+  const regex = /`([^`\n]+)`/g;
+  let last = 0;
+  for (let match = regex.exec(text); match; match = regex.exec(text)) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    parts.push(<code key={match.index}>{match[1]}</code>);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+export function ReadBatchItem({
+  turn,
+  index,
+  step,
+  forceOpen = false,
+  forceOpenTicket = 0,
+  searchQuery,
+}: {
+  turn: TurnSource;
+  index: number;
+  step: ChatStep;
+  forceOpen?: boolean;
+  forceOpenTicket?: number;
+  searchQuery?: string;
+}) {
+  const previewLink = useFilePreviewLink();
+  const [userExpanded, setUserExpanded] = useState(false);
+  const [revealed, setRevealed] = useState(forceOpen || forceOpenTicket > 0);
+  useEffect(() => {
+    if (forceOpen || forceOpenTicket > 0) setRevealed(true);
+  }, [forceOpen, forceOpenTicket]);
+  if (userExpanded || revealed) {
+    return (
+      <ToolStep
+        turn={turn}
+        index={index}
+        step={step}
+        forceOpen={forceOpen}
+        forceOpenTicket={forceOpenTicket || (userExpanded ? 1 : 0)}
+        searchQuery={searchQuery}
+      />
+    );
+  }
+  const state = toolState(turn, index);
+  const turnCwd = turn.header.execution?.cwd;
+  const previewPath =
+    previewLink && step.target
+      ? resolvePreviewTarget(step.target, previewLink.baseCwd, turnCwd)
+      : null;
+  const ext = fileExtBadge(step.target);
+  const name = lastSegment(step.target) || step.target;
+  return (
+    <div className={`toolcall ${state}`}>
+      <button
+        type="button"
+        className="read-pill"
+        title={step.target}
+        onClick={() => {
+          if (previewPath && previewLink)
+            previewLink.open(step.target, turnCwd);
+          else setUserExpanded(true);
+        }}
+      >
+        {ext ? (
+          <span className="read-pill-ext" aria-hidden="true">
+            {ext}
+          </span>
+        ) : (
+          <FiFileText className="read-pill-icon" aria-hidden="true" />
+        )}
+        <span className="read-pill-name">{name}</span>
+        {step.durationMs !== undefined && (
+          <span className="read-pill-dur">
+            {formatStepDuration(step.durationMs)}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+}
+
 export function ToolStep({
   turn,
   index,
@@ -317,6 +421,11 @@ export function ToolStep({
               <span className="toolcall-path" title={step.target}>
                 {tone === "exec" && "$ "}
                 {step.target}
+              </span>
+            )}
+            {step.durationMs !== undefined && (
+              <span className="toolcall-duration">
+                {formatStepDuration(step.durationMs)}
               </span>
             )}
           </>
@@ -505,7 +614,21 @@ export function ToolStep({
                       </button>
                     </div>
                   )}
+                  {step.exitCode !== undefined && (
+                    <p
+                      className={`toolcall-exit-note${step.exitCode !== 0 ? " is-err" : ""}`}
+                    >
+                      {t("exit code {code}", { code: step.exitCode })}
+                    </p>
+                  )}
                 </div>
+              )}
+              {!detail.value.text && step.exitCode !== undefined && (
+                <p
+                  className={`toolcall-exit-note${step.exitCode !== 0 ? " is-err" : ""}`}
+                >
+                  {t("(no output, exit code {code})", { code: step.exitCode })}
+                </p>
               )}
             </>
           ) : (
@@ -538,6 +661,7 @@ export function ThinkingStep({
   step,
   forceOpen = false,
   forceOpenTicket = 0,
+  inlinePreview = false,
 }: {
   turn: TurnSource;
   index: number;
@@ -545,13 +669,19 @@ export function ThinkingStep({
   forceOpen?: boolean;
   forceOpenTicket?: number;
   searchQuery?: string;
+  inlinePreview?: boolean;
 }) {
   const { t } = useT();
   const [open, setOpen] = useState(forceOpen || forceOpenTicket > 0);
   useEffect(() => {
     if (forceOpen || forceOpenTicket > 0) setOpen(true);
   }, [forceOpen, forceOpenTicket]);
-  const detail = useStepDetail(turn, index, step, open && step.parts > 0);
+  const detail = useStepDetail(
+    turn,
+    index,
+    step,
+    (open || inlinePreview) && step.parts > 0,
+  );
   const recording = stepActive(step) && unsettled(turn.header.status);
   const row = `thinking${recording ? " run" : ""}`;
   if (step.parts === 0)
@@ -581,9 +711,14 @@ export function ThinkingStep({
       >
         {t("Thinking")}
       </CollapsibleHead>
+      {!open && inlinePreview && text && (
+        <div className="thinking-inline">{renderThinkingInlineText(text)}</div>
+      )}
       {open && (
         <div className="thinking-body">
-          {text || (
+          {text ? (
+            renderThinkingInlineText(text)
+          ) : (
             <p
               className={
                 detail.error

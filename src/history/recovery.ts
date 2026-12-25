@@ -110,7 +110,12 @@ export type HistoryHeal =
   | "continued-history"
   | "archived-history";
 function damaged(error: unknown): boolean {
-  return !(error instanceof ContractError) || error.code === "corrupt-selected";
+  return (
+    !(error instanceof ContractError) ||
+    error.code === "corrupt-selected" ||
+    error.code === "invalid" ||
+    error.code === "oversize"
+  );
 }
 /** Make this owner's history writable, whatever its predecessor left. */
 export async function healHistory(
@@ -140,6 +145,7 @@ export async function healHistory(
     broken = true;
   }
   if (broken) {
+    lease.assert();
     const archive = log.archive();
     archive.keep(directory, "history-v2");
     HistoryFiles.initialize(lease);

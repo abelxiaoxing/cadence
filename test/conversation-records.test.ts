@@ -2513,3 +2513,176 @@ it("prepareLiveBase resolves follow-up turns with a non-null parent leaf so WS l
     ordinal: 1,
   });
 });
+
+it("cross-version accepted.json model/command metadata never blocks startup settlement or conversation reads", () => {
+  const f = fixture();
+  const saved = writeSession(f, [
+    {
+      role: "user",
+      content: [{ type: "text", text: "Hello across versions" }],
+    },
+    { role: "assistant", content: [{ type: "text", text: "Hi there" }] },
+  ]);
+  const owner = (g: ReturnType<typeof fixture>) =>
+    Object.assign(Object.create(Conversations.prototype), {
+      o: {
+        owner: { lease: { assert() {} } },
+        coordination: { files: g.files },
+      },
+      records: g.records,
+    }) as Conversations;
+  const cmd = randomUUID();
+  const epoch = randomUUID();
+  f.files.create(
+    f.records.path(cmd, "accepted.json"),
+    JSON.stringify({
+      command: {
+        kind: "send",
+        commandId: cmd,
+        conversationId: saved.id,
+        head: null,
+        text: "Hello across versions",
+        model: {
+          epoch,
+          accessGeneration: 1,
+          configRev: 1,
+          catalogId: randomUUID(),
+        },
+        futureFlag: true,
+      },
+      execution: {
+        cwd: f.cwd,
+        checkoutRoot: f.cwd,
+        version: {
+          epoch,
+          accessGeneration: 1,
+          configRev: 1,
+          catalogId: randomUUID(),
+        },
+        model: {
+          sourceSelectionId: randomUUID(),
+          provider: "future-provider",
+          model: "future-model",
+          api: "FUTURE_UNSUPPORTED_API!",
+          thinking: "future-thinking-level",
+        },
+      },
+      directory: f.records.sessions.directory,
+      file: saved.path,
+      at: 1_800_000_000_000,
+      session: saved.id,
+      parent: null,
+      offset: 0,
+      futureEnvelopeField: "v99",
+    }),
+  );
+  f.files.create(
+    f.records.path(cmd, "state.json"),
+    JSON.stringify({
+      status: "completed",
+      notice: "",
+      omitted: { thinking: false, media: false, other: false },
+      user: saved.entries[0],
+    }),
+  );
+  f.files.create(
+    f.records.indexPath(saved.id),
+    JSON.stringify({
+      schema: "cadence-session-commands/1",
+      id: saved.id,
+      commands: [cmd],
+    }),
+  );
+
+  // Startup settlement, listing, summary, head read and turn projection all succeed.
+  expect(() => owner(f).assertSettled()).not.toThrow();
+  expect(f.records.hasCommand(saved.id, cmd)).toBe(true);
+  expect(f.records.latestRun(saved.id)).toEqual({
+    commandId: cmd,
+    settled: true,
+  });
+  const listed = decodeWorkbenchResult(f.records.list());
+  expect(listed).toMatchObject({
+    kind: "conversations",
+    entries: [{ id: saved.id, status: "completed" }],
+  });
+  const conv = decodeWorkbenchResult(
+    f.records.conversation(saved.id, null, null),
+  );
+  expect(conv).toMatchObject({
+    kind: "conversation",
+    turns: 1,
+    summary: { id: saved.id, status: "completed" },
+  });
+  const turn = decodeWorkbenchResult(
+    f.records.turnSteps(saved.id, saved.entries.at(-1) ?? null, 0, null),
+  );
+  expect(turn).toMatchObject({
+    kind: "conversation-turn",
+    turn: { id: saved.entries[0], status: "completed" },
+  });
+  if (turn.kind === "conversation-turn")
+    expect(turn.turn.execution).toBeUndefined();
+
+  // A cross-version conversation-input still follows turnId and refuses unconfirmed closure.
+  const g = fixture();
+  const rootCmd = g.command(saved.id, "unknown", null);
+  const inputCmd = randomUUID();
+  g.files.create(
+    g.records.path(inputCmd, "accepted.json"),
+    JSON.stringify({
+      command: {
+        kind: "conversation-input",
+        commandId: inputCmd,
+        conversationId: saved.id,
+        turnId: rootCmd,
+        epoch,
+        mode: "queue",
+        text: "follow-up",
+        futureField: 123,
+      },
+      execution: {
+        cwd: g.cwd,
+        checkoutRoot: g.cwd,
+        version: {
+          epoch,
+          accessGeneration: 1,
+          configRev: 1,
+          catalogId: randomUUID(),
+        },
+        model: {
+          sourceSelectionId: randomUUID(),
+          provider: "future-provider",
+          model: "future-model",
+          api: "FUTURE_API!",
+          thinking: "ultra",
+        },
+      },
+      at: 1_800_000_001_000,
+      session: saved.id,
+      parent: null,
+      offset: 0,
+    }),
+  );
+  g.files.create(
+    g.records.path(inputCmd, "state.json"),
+    JSON.stringify({
+      status: "canceled",
+      notice: "Withdrawn before it was delivered.",
+      omitted: { thinking: false, media: false, other: false },
+      user: null,
+    }),
+  );
+  const idx = g.files.read(g.records.indexPath(saved.id));
+  if (!idx) throw Error("index");
+  g.files.replace(
+    g.records.indexPath(saved.id),
+    idx,
+    JSON.stringify({
+      schema: "cadence-session-commands/1",
+      id: saved.id,
+      commands: [rootCmd, inputCmd],
+    }),
+  );
+  expect(() => owner(g).assertSettled()).toThrow("quarantine");
+});

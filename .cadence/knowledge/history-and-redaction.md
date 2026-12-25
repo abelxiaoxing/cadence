@@ -69,3 +69,10 @@ Client-facing history reads enforce cooperative 100 ms / 8 MiB quantums (retryin
 Owner-internal authority reads (current views, admission, publication, receipts) stay byte-bounded without wall-clock expiry so slow hosts never fail owner decisions.
 
 Anchors: `src/history/files.ts#HistoryReadBudget`, `src/history/files.ts#retryStalled`, `src/history/retained.ts`, `test/service-history-projection.test.ts`
+
+### Startup settlement tolerates cross-version command metadata and archives damaged overlays
+
+`ConversationRecords` reads only closure and `turnId` link metadata for settlement, listing and turn overlays so cross-version `accepted.json` model/command fields never block startup or session reads.
+Genuine unconfirmed worker closures refuse before bind (`preflightConversationSettlement`); structurally damaged session indexes (`healConversationCommands`), stray `pending-*.json` temporaries under `conversation-commands-v1`/`conversations-v1`, and schema-invalid `history-v2` files (`healHistory`) are archived under `recovery-archive-v1` instead of register-quarantining in a loop.
+
+Anchors: `src/service/conversation-records.ts#preflightConversationSettlement`, `src/service/conversation-records.ts#healConversationCommands`, `src/history/recovery.ts#healHistory`, `test/conversation-records.test.ts`, `test/service-host.test.ts`

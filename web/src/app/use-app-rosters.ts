@@ -2,14 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectEntry } from "../../../src/service/contracts/gateway.ts";
 import type { ChatSummary } from "../../../src/service/contracts/workbench.ts";
-import {
-  canonicalJson,
-  type ModelSelector,
-} from "../../../src/service-contract.ts";
+import type { ModelSelector } from "../../../src/service-contract.ts";
 import { useConversationHistory } from "../client/use-conversation-history";
 import { useWorkbench } from "../client/use-workbench";
 import type { ActivityListProps } from "../components/workspace/ActivityList";
-import type { ConversationAgents } from "../components/workspace/AgentDock";
 import type { ChatDiagnostics } from "../components/workspace/ChatWorkspace";
 import { useHistoryDiscovery } from "../components/workspace/TaskSidebar";
 import {
@@ -292,27 +288,6 @@ export function useAppRosters({
     [api.client, canCancelWorkflow, setNavError, workflowRefresh],
   );
 
-  const [agentReport, setAgentReport] = useState<{
-    key: string;
-    agents: ConversationAgents;
-  }>();
-  const onAgents = useCallback(
-    (agents: ConversationAgents) => {
-      if (!readSelected()) return;
-      setAgentReport((prev) =>
-        prev?.key === chatKey &&
-        canonicalJson(prev.agents) === canonicalJson(agents)
-          ? prev
-          : { key: chatKey, agents },
-      );
-    },
-    [chatKey, readSelected],
-  );
-  const chatAgents =
-    agentReport?.key === chatKey && conversationAvailable
-      ? agentReport.agents
-      : undefined;
-
   const [report, setReport] = useState<{
     key: string;
     diagnostics: ChatDiagnostics;
@@ -440,8 +415,6 @@ export function useAppRosters({
     workingFolder,
     canCancelWorkflow,
     onCancelWorkflow,
-    onAgents,
-    chatAgents,
     onDiagnostics,
     chatIssues,
     refreshConnection,

@@ -6,8 +6,8 @@
  * further messages while its reply runs; they share its worker and end with
  * it. */
 import { randomUUID } from "node:crypto";
-import { opendirSync, statfsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { statfsSync } from "node:fs";
+import { dirname } from "node:path";
 import { conversationContextLine } from "../coordinator-context.ts";
 import {
   loopNotice,
@@ -42,7 +42,6 @@ import {
   type ChatStatus,
   type ChatTurn,
   clipText,
-  decodeSessionId,
   isLiveChatStatus,
   type MessageCommand,
   RUN_INPUTS,
@@ -55,6 +54,7 @@ import {
   ConversationRecords,
   type DeliveredMessage,
   INDEXED_COMMANDS,
+  inspectConversationCommands,
   type LiveStreamBase,
   NOT_DELIVERED,
   UNOBSERVED,
@@ -671,22 +671,14 @@ export class Conversations {
    * a message sent into a reply: that reply's closure counts for it. */
   assertSettled(): void {
     this.o.owner.lease.assert();
-    const sessions = join(this.records.root, "sessions");
-    if (!this.files.directory(sessions)) return;
-    const dir = opendirSync(sessions);
-    try {
-      for (let e = dir.readSync(); e; e = dir.readSync()) {
-        if (!e.isFile() || !e.name.endsWith(".json"))
-          throw new ContractError("corrupt-selected");
-        const latest = this.records
-          .index(decodeSessionId(e.name.slice(0, -5)))
-          .commands.at(-1);
-        if (latest && this.records.closureUnknown(latest))
-          throw new ContractError("quarantine");
-      }
-    } finally {
-      dir.closeSync();
-    }
+    const inspected = inspectConversationCommands(
+      this.files,
+      this.records.root,
+      (id) => this.records.isRetired(id),
+    );
+    if (inspected.unconfirmed) throw new ContractError("quarantine");
+    if (inspected.corruptRoot || inspected.damagedEntries.length > 0)
+      throw new ContractError("corrupt-selected");
   }
   attempted(conversationId: string, commandId: string): boolean {
     this.o.owner.lease.assert();

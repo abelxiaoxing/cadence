@@ -28,6 +28,7 @@ import { readHostConfig } from "./runtime.ts";
 import { readServerConfig } from "./server-config.ts";
 import { WorkbenchFiles } from "./workbench-files.ts";
 import { WorkflowReader } from "./workflows/reader.ts";
+import { observeWorkspaceGit, projectWorkspaceGit } from "./workspace-git.ts";
 
 /** Each reader has its existing bounded history scans/cache. Eviction closes
  * scans, so a stale continuation refuses rather than silently starting over. */
@@ -61,6 +62,7 @@ function retainedRead(request: WorkbenchRead): boolean {
     "files",
     "file",
     "file-part",
+    "workspace-git",
   ].includes(request.kind);
 }
 /** A never-prepared selection can show an initial conversation even while the
@@ -91,12 +93,18 @@ export class GatewayConversations {
   }
   read(
     project: ProjectEntry,
-    request: Extract<WorkbenchRead, { kind: "conversation-search" }>,
+    request: Extract<
+      WorkbenchRead,
+      { kind: "conversation-search" | "workspace-git" }
+    >,
     signal?: AbortSignal,
   ): Promise<WorkbenchResult> | undefined;
   read(
     project: ProjectEntry,
-    request: Exclude<WorkbenchRead, { kind: "conversation-search" }>,
+    request: Exclude<
+      WorkbenchRead,
+      { kind: "conversation-search" | "workspace-git" }
+    >,
     signal?: AbortSignal,
   ): WorkbenchResult | undefined;
   read(
@@ -331,6 +339,20 @@ export class GatewayConversations {
               ? files.read(request.path)
               : files.part(request.path, request.offset);
         break;
+      }
+      case "workspace-git": {
+        const assertCurrent = view.assertCurrent;
+        const secrets = records.readSecrets();
+        const cwd = request.location
+          ? new ConversationContextRecords(c, records.sessions).read(
+              request.location,
+            ).context.cwd
+          : project.cwd;
+        assertConversationDirectory(c.store.root, cwd, secrets);
+        return observeWorkspaceGit(cwd).then((observation) => {
+          assertCurrent();
+          return projectWorkspaceGit(observation, secrets);
+        });
       }
       default:
         throw new ContractError("invalid");

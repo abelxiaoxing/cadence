@@ -508,6 +508,8 @@ export interface SessionCache {
   input: number;
   read: number;
   write: number;
+  /** Summed reported cost in USD. */
+  cost: number;
 }
 /** The usage record an entry carries where Pi's session statistics look for
  * one: a usage entry, a compaction or branch summary, an assistant message or
@@ -705,7 +707,7 @@ export class ParsedSession {
   private bodyBytes = 0;
   private readonly usages = new Map<string, BranchUsage | null>();
   /** Folded as the file's lines are indexed, so no body is read for it. */
-  readonly cache: SessionCache = { input: 0, read: 0, write: 0 };
+  readonly cache: SessionCache = { input: 0, read: 0, write: 0, cost: 0 };
   /** Each browser command's boundaries in the order Pi appended them. */
   private readonly boundaries = new Map<string, Boundary[]>();
   private readonly captureOccurrences = new Map<string, number>();
@@ -773,6 +775,15 @@ export class ParsedSession {
     add("input", "input");
     add("read", "cacheRead");
     add("write", "cacheWrite");
+    const cost = own(usage as Record<string, unknown>, "cost");
+    if (cost && typeof cost === "object" && !Array.isArray(cost)) {
+      const total = own(cost as Record<string, unknown>, "total");
+      if (typeof total === "number" && Number.isFinite(total) && total > 0)
+        this.cache.cost = Math.min(
+          this.cache.cost + total,
+          Number.MAX_SAFE_INTEGER,
+        );
+    }
   }
   /** Without a durable file generation, hold the inode for the Send or its
    * published design. Re-index under the pin: a cached dev/ino alone cannot
@@ -872,7 +883,11 @@ export class ParsedSession {
         this.bodies.clear();
         this.bodyBytes = 0;
         this.usages.clear();
-        this.cache.input = this.cache.read = this.cache.write = 0;
+        this.cache.input =
+          this.cache.read =
+          this.cache.write =
+          this.cache.cost =
+            0;
         this.boundaries.clear();
         this.captureOccurrences.clear();
         this.header = null;
@@ -1174,6 +1189,8 @@ export interface BuiltTurn {
   /** The entry the turn's first message continues, as recorded. */
   parent: string | null;
   at: number;
+  /** Milliseconds from the user message to the first assistant output. */
+  firstTokenMs?: number;
   status: ChatStatus;
   notice: string;
   omitted: ChatTurn["omitted"];
@@ -1204,9 +1221,14 @@ export function turnItems(
   const items: ChatItem[] = [];
   // Source identity stays local to this projection. Public names are redacted
   // and clipped for display, so they cannot identify a result's declaration.
-  const tools = new Map<string, { rawName: string; item: ChatItem } | null>();
+  const tools = new Map<
+    string,
+    { rawName: string; item: ChatItem; at: number } | null
+  >();
   let status: ChatStatus = "completed",
-    notice = "";
+    notice = "",
+    userAt = 0,
+    firstOutputAt = 0;
   const add = (item: ChatItem) => {
     items.push({
       ...item,
@@ -1234,6 +1256,43 @@ export function turnItems(
       error,
       state: error ? "failed" : "completed",
     });
+  const nonnegative = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.min(Math.round(value), 2147483647)
+      : undefined;
+  const exitCodeOf = (
+    details: unknown,
+    text: string,
+    toolName: string,
+    isError: boolean,
+  ) => {
+    if (details && typeof details === "object" && !Array.isArray(details)) {
+      for (const key of ["exitCode", "exit_code"])
+        if (Object.hasOwn(details, key)) {
+          const value = (details as Record<string, unknown>)[key];
+          if (
+            typeof value === "number" &&
+            Number.isInteger(value) &&
+            value >= -2147483648 &&
+            value <= 2147483647
+          )
+            return value;
+        }
+    }
+    if (isError && (toolName === "bash" || toolName === "powershell")) {
+      const match = /(?:^|\n)Command exited with code (-?\d+)\s*$/u.exec(text);
+      if (match) {
+        const value = Number(match[1]);
+        if (
+          Number.isInteger(value) &&
+          value >= -2147483648 &&
+          value <= 2147483647
+        )
+          return value;
+      }
+    }
+    return undefined;
+  };
   for (const entry of entries) {
     const link = links.get(entry.id),
       captureId = link?.messageId;
@@ -1243,6 +1302,7 @@ export function turnItems(
     if (m) {
       const kind = own(m, "role");
       if (kind === "user") {
+        userAt ||= time(entry.timestamp);
         const images = imageDescriptors(entry);
         const content = own(m, "content");
         const flags = { thinking: false, media: false, other: false };
@@ -1266,6 +1326,8 @@ export function turnItems(
           error: false,
         });
       } else if (kind === "assistant") {
+        const at = time(entry.timestamp);
+        if (!firstOutputAt && at > 0) firstOutputAt = at;
         const content = own(m, "content");
         const state =
           own(m, "stopReason") === "aborted"
@@ -1322,7 +1384,12 @@ export function turnItems(
                   : "pending";
             if (typeof id === "string") {
               // Duplicate provider call IDs are ambiguous, never overwrite an earlier execution.
-              tools.set(id, tools.has(id) ? null : { rawName, item: call });
+              tools.set(
+                id,
+                tools.has(id)
+                  ? null
+                  : { rawName, item: call, at: time(entry.timestamp) },
+              );
             }
           } else if (type === "thinking" || type === "redactedThinking") {
             const value = own(b, "thinking");
@@ -1368,23 +1435,37 @@ export function turnItems(
           secrets,
         );
         const call = typeof id === "string" ? tools.get(id) : undefined;
-        if (
-          !link?.resultCallId &&
-          call &&
-          call.rawName === (typeof name === "string" ? name : "tool")
-        ) {
+        const resultAt = time(entry.timestamp);
+        const duration =
+          nonnegative(own(m, "durationMs")) ??
+          (call && call.at > 0 && resultAt > call.at
+            ? Math.min(resultAt - call.at, 2147483647)
+            : undefined);
+        const isError = own(m, "isError") === true;
+        const toolName = typeof name === "string" ? name : "tool";
+        const exitCode = exitCodeOf(
+          own(m, "details"),
+          output,
+          toolName,
+          isError,
+        );
+        if (!link?.resultCallId && call && call.rawName === toolName) {
           call.item.text = output;
-          call.item.error = own(m, "isError") === true;
+          call.item.error = isError;
           call.item.state = call.item.error ? "failed" : "completed";
+          if (duration !== undefined) call.item.durationMs = duration;
+          if (exitCode !== undefined) call.item.exitCode = exitCode;
           if (typeof id === "string") tools.delete(id);
         } else {
           const orphan = tool(
             typeof id === "string" && id ? id : entry.id,
-            typeof name === "string" ? name : "tool",
+            toolName,
             "",
             output,
-            own(m, "isError") === true,
+            isError,
           );
+          if (duration !== undefined) orphan.durationMs = duration;
+          if (exitCode !== undefined) orphan.exitCode = exitCode;
           // This result belongs to an observed independent execution, not an
           // unresolved declaration, even if its source ID/name would match.
           orphan.renderId = link?.resultCallId
@@ -1395,7 +1476,7 @@ export function turnItems(
         const command = own(m, "command"),
           output = own(m, "output"),
           code = own(m, "exitCode");
-        tool(
+        const item = tool(
           entry.id,
           "bash",
           JSON.stringify({
@@ -1405,6 +1486,11 @@ export function turnItems(
           own(m, "cancelled") === true ||
             (typeof code === "number" && code !== 0),
         );
+        const duration = nonnegative(own(m, "durationMs"));
+        if (duration !== undefined) item.durationMs = duration;
+        if (typeof code === "number" && Number.isInteger(code)) {
+          if (code >= -2147483648 && code <= 2147483647) item.exitCode = code;
+        }
       }
     } else if (
       entry.type === "custom_message" &&
@@ -1428,12 +1514,17 @@ export function turnItems(
     }
   }
   const first = entries.find(isUser) ?? entries[0];
+  const firstTokenMs =
+    userAt > 0 && firstOutputAt >= userAt
+      ? Math.min(firstOutputAt - userAt, 2147483647)
+      : undefined;
   return {
     captureMessages: [...links.values()].map((link) => link.messageId),
     id: first?.id ?? "",
     entry: entries.at(-1)?.id ?? null,
     parent: first?.parentId ?? null,
     at: first ? time(first.timestamp) : 0,
+    ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
     status,
     notice: clip(sanitizeText(notice, secrets), NOTICE_BYTES),
     omitted,

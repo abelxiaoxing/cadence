@@ -20,6 +20,7 @@ import {
   CARD_ENTRY,
   cardLines,
   cardOf,
+  deckLines,
   decodeCard,
   liveLines,
   type Paint,
@@ -28,6 +29,7 @@ import {
   type SubagentState,
   SubagentStore,
 } from "./agent-panel-model.ts";
+import { isCadenceTheme } from "./tui-theme.ts";
 
 export interface AgentPanelOptions {
   /** Keep a settled summary instead of appending a session card. */
@@ -125,14 +127,18 @@ function attachPanel(
         ? (t, theme) => {
             tui = t;
             return {
-              render: (width) =>
-                browser || opening
-                  ? []
-                  : liveLines(
-                      { agents: liveAgents(), now: now(), frame, hint: true },
-                      width,
-                      themePaint(theme),
-                    ),
+              render: (width) => {
+                if (browser || opening) return [];
+                const frameData = {
+                  agents: liveAgents(),
+                  now: now(),
+                  frame,
+                  hint: true,
+                };
+                return isCadenceTheme(theme)
+                  ? deckLines(frameData, width, themePaint(theme))
+                  : liveLines(frameData, width, themePaint(theme));
+              },
               invalidate() {},
             };
           }

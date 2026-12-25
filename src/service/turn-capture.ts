@@ -253,6 +253,7 @@ export class TurnCapture {
       if (e.kind === "call-declaration") item.state = "unavailable";
       else if (e.kind === "tool-start") item.state = "running";
       else {
+        if (e.durationMs !== undefined) item.durationMs = e.durationMs;
         item.state = e.isError ? "failed" : "completed";
         item.error = e.isError;
         if (this.mode === "preview")

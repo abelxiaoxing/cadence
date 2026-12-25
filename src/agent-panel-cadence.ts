@@ -47,6 +47,7 @@ const DRAIN_LOOKS = 5;
 /** Unviewed running children refresh their activity at most this often. */
 const WORKFLOW_ACTIVITY_MS = 10_000;
 
+import type { ModelSelector } from "./service/contracts/domain.ts";
 import { modelLabel } from "./service/contracts/models.ts";
 
 const WORKFLOW_KINDS: Partial<Record<WorkflowStep["kind"], string>> = {
@@ -57,6 +58,11 @@ const WORKFLOW_KINDS: Partial<Record<WorkflowStep["kind"], string>> = {
   knowledge: "Knowledge",
   review: "Review",
 };
+function compactModel(model: ModelSelector): string {
+  return model.thinking && model.thinking !== "off"
+    ? `${model.model} · ${model.thinking}`
+    : model.model;
+}
 type Child = {
   id: string;
   label: string;
@@ -65,6 +71,7 @@ type Child = {
   ended: boolean;
   activity: string;
   working?: string;
+  liveDigest?: string;
   readAt?: number;
   failed?: boolean;
   sent: number;
@@ -386,8 +393,45 @@ class Feed {
       this.emit("start", { id, label, kind, startedAt: this.now() });
     }
     if (child.ended) return;
+    if (step.live || step.model) {
+      const payload = {
+        id,
+        ...(step.model ? { model: compactModel(step.model) } : {}),
+        ...(step.live
+          ? {
+              toolCount: step.live.toolCount,
+              currentTool: step.live.currentTool ?? null,
+              currentTarget: step.live.currentTarget ?? null,
+              ...(step.live.contextTokens !== undefined
+                ? { contextTokens: step.live.contextTokens }
+                : {}),
+              ...(step.live.contextWindow !== undefined
+                ? { contextWindow: step.live.contextWindow }
+                : {}),
+              ...(step.live.costUsd !== undefined
+                ? { costUsd: step.live.costUsd }
+                : {}),
+            }
+          : {}),
+      };
+      const digest = JSON.stringify(payload);
+      if (digest !== child.liveDigest) {
+        child.liveDigest = digest;
+        this.emit("stats", payload);
+      }
+    }
     if (!outcome) {
-      this.activity(child, child.working ?? `Working · ${run.phase}`);
+      const liveText = step.live?.currentTarget
+        ? step.live.currentTool
+          ? `${step.live.currentTool} ${step.live.currentTarget}`
+          : step.live.currentTarget
+        : step.live?.currentTool
+          ? `Running ${step.live.currentTool}`
+          : undefined;
+      this.activity(
+        child,
+        child.working ?? liveText ?? `Working · ${run.phase}`,
+      );
       return;
     }
     this.activity(child, outcome);

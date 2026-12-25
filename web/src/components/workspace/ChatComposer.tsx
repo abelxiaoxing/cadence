@@ -19,12 +19,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { FiArrowUp, FiImage, FiList, FiSquare } from "react-icons/fi";
+import { FiArrowUp, FiFolder, FiImage, FiList, FiSquare } from "react-icons/fi";
 import { IMAGE_TYPES } from "../../../../src/image-content.ts";
 import type { ConversationLocation } from "../../../../src/service/contracts/models.ts";
 import type { FileEntry } from "../../../../src/service/contracts/workbench.ts";
 import type { ServiceClient } from "../../../../src/service-client.ts";
 import { isComposingEvent } from "../../app/use-app-shortcuts";
+import type { WorkspaceGit } from "../../client/use-workspace-git";
 import { caretVisualLineFlags } from "../../composer/caret-visual-line";
 import {
   editPastes,
@@ -61,6 +62,7 @@ import {
   useComposerHeight,
 } from "./composer/use-composer-height";
 import { useComposerMenus } from "./composer/use-composer-menus";
+import { WorkspaceGitChip } from "./WorkspaceGitChip";
 
 export {
   COMPOSER_HEIGHT_KEY,
@@ -126,6 +128,16 @@ export interface ChatComposerProps {
   };
   /** The composer's height changed: the transcript may keep its end in view. */
   onResized?(): void;
+  /** High-frequency workspace context beside the controls. */
+  workspace?: {
+    folderName?: string;
+    folderPrefix?: string;
+    folderSeparator?: string;
+    folderTitle?: string;
+    onOpenFolder?(): void;
+    git?: WorkspaceGit;
+    costUsd?: number;
+  };
 }
 
 export function ChatComposer({
@@ -156,6 +168,7 @@ export function ChatComposer({
   historyScope,
   files,
   onResized,
+  workspace,
 }: ChatComposerProps) {
   const { t } = useT();
   const form = useRef<HTMLFormElement>(null);
@@ -548,10 +561,43 @@ export function ChatComposer({
           <FiImage aria-hidden="true" />
         </button>
         <ModelPicker {...model} />
+        {workspace?.folderName && (
+          <button
+            type="button"
+            className="ghost composer-folder"
+            title={workspace.folderTitle ?? workspace.folderName}
+            aria-label={t("Workspace folder: {path}", {
+              path: workspace.folderTitle ?? workspace.folderName,
+            })}
+            disabled={!workspace.onOpenFolder}
+            onClick={workspace.onOpenFolder}
+          >
+            <FiFolder aria-hidden="true" />
+            {workspace.folderPrefix && (
+              <span className="composer-folder-prefix">
+                {workspace.folderPrefix}
+                {workspace.folderSeparator}
+              </span>
+            )}
+            <span>{workspace.folderName}</span>
+          </button>
+        )}
+        <WorkspaceGitChip git={workspace?.git} />
         <span className="composer-hint">
           {running && input?.enabled ? hint : null}
         </span>
         <CadenceModeButton {...cadence} />
+        {workspace?.costUsd !== undefined && workspace.costUsd > 0 && (
+          <output
+            className="composer-cost"
+            title={t("Session cost")}
+            aria-label={t("Session cost: {cost}", {
+              cost: `$${workspace.costUsd.toFixed(2)}`,
+            })}
+          >
+            {`$${workspace.costUsd.toFixed(2)}`}
+          </output>
+        )}
         <span className="composer-mobile-sep" aria-hidden="true" />
         <div className="composer-toolbar composer-delivery">
           {running && input?.enabled && (

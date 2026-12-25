@@ -7,6 +7,7 @@ import {
   type CaptureEvent,
   type CaptureFrame,
   type CapturePosition,
+  type CaptureUsage,
   type ContentOwner,
   ContractError,
   canonicalJson,
@@ -1657,12 +1658,15 @@ export class SdkCapture {
               )
             : null;
         const stopReason = parseStopReason(rawStop);
+        const usage =
+          m.role === "assistant" ? reportedUsage(message) : undefined;
         await this.emit({
           kind: "message-end",
           messageId: m.id,
           finalDetailId,
           finalBlockCount: count,
           stopReason,
+          ...(usage === undefined ? {} : { usage }),
         });
         if (m.role === "assistant")
           this.selected =
@@ -1745,6 +1749,7 @@ export class SdkCapture {
         );
         const isError = own(event, "isError");
         requireFact(typeof isError === "boolean");
+        const duration = own(event, "durationMs");
         call.ended = true;
         await this.emit({
           kind: "tool-end",
@@ -1763,6 +1768,11 @@ export class SdkCapture {
                   ? "declared"
                   : "execution-only",
           startObserved: call.started,
+          ...(typeof duration === "number" &&
+          Number.isFinite(duration) &&
+          duration >= 0
+            ? { durationMs: Math.min(Math.round(duration), 2147483647) }
+            : {}),
         });
         break;
       }
@@ -1791,6 +1801,41 @@ export class SdkCapture {
     });
     await this.emit({ kind: "final", ...this.selected, stopReason: "stop" });
   }
+}
+
+function reportedUsage(message: unknown): CaptureUsage | undefined {
+  if (!message || typeof message !== "object") return undefined;
+  const usage = own(message, "usage");
+  if (!usage || typeof usage !== "object" || Array.isArray(usage))
+    return undefined;
+  const nonnegative = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.min(Math.ceil(value), Number.MAX_SAFE_INTEGER)
+      : 0;
+  const input = nonnegative(own(usage, "input"));
+  const output = nonnegative(own(usage, "output"));
+  const cacheRead = nonnegative(own(usage, "cacheRead"));
+  const cacheWrite = nonnegative(own(usage, "cacheWrite"));
+  const rawTotal = nonnegative(own(usage, "totalTokens"));
+  const totalTokens = rawTotal || input + output + cacheRead + cacheWrite;
+  const rawCost = own(usage, "cost");
+  const costTotal =
+    rawCost && typeof rawCost === "object" && !Array.isArray(rawCost)
+      ? own(rawCost, "total")
+      : undefined;
+  const cost =
+    typeof costTotal === "number" && Number.isFinite(costTotal) && costTotal > 0
+      ? Math.min(costTotal, 1_000_000_000)
+      : 0;
+  if (totalTokens <= 0 && cost <= 0) return undefined;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens,
+    costUsd: Number(cost.toFixed(6)),
+  };
 }
 
 export function parseCaptureLine(line: string): unknown {

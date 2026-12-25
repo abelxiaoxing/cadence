@@ -1215,6 +1215,12 @@ function projectTemporaries(p: ProjectFiles): string[] {
   return [
     ...strayTemporaries(p.service),
     ...strayTemporaries(join(p.service, "history-v2")),
+    ...strayTemporaries(
+      join(p.service, "conversation-commands-v1", "sessions"),
+    ),
+    ...strayTemporaries(join(p.service, "conversations-v1", "archive")),
+    ...strayTemporaries(join(p.service, "conversations-v1", "contexts")),
+    ...strayTemporaries(join(p.service, "conversations-v1", "control-links")),
   ];
 }
 

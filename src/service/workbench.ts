@@ -49,6 +49,7 @@ import {
   savePreferences,
 } from "./workflows/role-models.ts";
 import { Workflows } from "./workflows.ts";
+import { observeWorkspaceGit, projectWorkspaceGit } from "./workspace-git.ts";
 
 export class Workbench implements WorkbenchPort {
   readonly images = new ConversationImages();
@@ -345,6 +346,12 @@ export class Workbench implements WorkbenchPort {
       }
       case "directories":
         return this.files.list(request.path, true);
+      case "workspace-git": {
+        const cwd = this.contexts.directory(request.location);
+        return observeWorkspaceGit(cwd).then((observation) =>
+          projectWorkspaceGit(observation, this.o.secrets()),
+        );
+      }
       case "projects":
         return this.projects();
     }

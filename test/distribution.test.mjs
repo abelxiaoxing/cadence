@@ -354,6 +354,7 @@ describe("real lightweight package", () => {
     const env = {
       ...process.env,
       XDG_STATE_HOME: path.join(fixture, "private-state"),
+      LOCALAPPDATA: path.join(fixture, "private-state"),
     };
     for (const packageRoot of [root, installed]) {
       const cli = path.join(packageRoot, "src/operator-cli.mjs");
@@ -571,6 +572,7 @@ it("existing check configuration is decoded by the extracted readonly operator w
         env: {
           ...process.env,
           XDG_STATE_HOME: path.join(fixture, "config-state"),
+          LOCALAPPDATA: path.join(fixture, "config-state"),
         },
       },
     ),

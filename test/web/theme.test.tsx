@@ -1048,10 +1048,10 @@ it.each([".chat-attempt-text", ".thinking-body"])(
 it("defines each scheme-dependent colour once, as a light-dark() pair", () => {
   // A parser that silently matched nothing would pass every check above.
   expect(TOKENS.size).toBeGreaterThan(100);
-  expect(color("--bg", "light")).toEqual([247, 249, 252, 1]);
-  expect(color("--bg", "dark")).toEqual([8, 10, 15, 1]);
-  expect(color("--glass-surface", "light")).toEqual([255, 255, 255, 0.8]);
-  expect(color("--glass-surface", "dark")).toEqual([16, 19, 26, 0.78]);
+  expect(color("--bg", "light")).toEqual([247, 248, 250, 1]);
+  expect(color("--bg", "dark")).toEqual([11, 12, 14, 1]);
+  expect(color("--glass-surface", "light")).toEqual([255, 255, 255, 0.88]);
+  expect(color("--glass-surface", "dark")).toEqual([19, 20, 24, 0.92]);
   const [tokens, ...rest] = SHEETS;
   expect(tokens).toContain("color-scheme: light dark;");
   expect(tokens).toMatch(

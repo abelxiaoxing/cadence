@@ -723,10 +723,7 @@ const sidebarProps = (
   onCancelWorkflow: async () => {},
   onSelectTask: no,
   onSelectScope: no,
-  workspacePresent: false,
   signInRequired: false,
-  hasBackgroundWorkflows: false,
-  onOpenChatAgent: no,
 });
 const sidebar = (
   client: ServiceClient,
@@ -761,12 +758,15 @@ it("with Earlier expanded, a failed older page holds the asks; Refresh clears it
     );
     tree = (
       <LocaleProvider initial="en">
-        {Children.map(out.props.children, (child) =>
-          isValidElement<Parameters<typeof TaskSidebar>[0]>(child) &&
-          child.type === TaskSidebar
-            ? TaskSidebar(child.props)
-            : child,
-        )}
+        {isValidElement<Parameters<typeof TaskSidebar>[0]>(out) &&
+        out.type === TaskSidebar
+          ? TaskSidebar(out.props)
+          : Children.map(out.props.children, (child) =>
+              isValidElement<Parameters<typeof TaskSidebar>[0]>(child) &&
+              child.type === TaskSidebar
+                ? TaskSidebar(child.props)
+                : child,
+            )}
       </LocaleProvider>
     );
     return tree;
@@ -909,10 +909,7 @@ it("localizes sidebar history errors inside the styled error banner instead of r
         onCancelWorkflow={async () => {}}
         onSelectTask={no}
         onSelectScope={no}
-        workspacePresent
         signInRequired={false}
-        hasBackgroundWorkflows
-        onOpenChatAgent={no}
       />
     </LocaleProvider>,
   );

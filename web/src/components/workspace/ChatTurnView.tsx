@@ -6,6 +6,7 @@
  * message will continue, never send. */
 import {
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,11 +14,17 @@ import {
   useState,
 } from "react";
 import {
+  FiAlertTriangle,
   FiChevronLeft,
   FiChevronRight,
   FiCornerDownRight,
+  FiCpu,
   FiEdit2,
+  FiFileText,
   FiLayers,
+  FiSearch,
+  FiTerminal,
+  FiX,
 } from "react-icons/fi";
 import { modelActivityLabel } from "../../../../src/worker-public.ts";
 import { type TurnSource, unsettled } from "../../client/conversation-reader";
@@ -29,11 +36,14 @@ import {
 import { StreamMarkdown } from "../StreamMarkdown";
 import { CollapsibleHead } from "../transcript/CollapsibleHead";
 import {
+  formatStepDuration,
   type IndexedStep,
   LEGACY_OMITTED_NOTICE,
+  ReadBatchItem,
   StepText,
   ThinkingStep,
   ToolStep,
+  toolState,
   turnParts,
 } from "./ChatSteps";
 import { TurnRequestedFiles } from "./chat/TurnRequestedFiles";
@@ -353,6 +363,22 @@ export const ChatTurnView = memo(function ChatTurnView({
       );
     }
   }, [reading, turn.header.status, turn.steps, kept, expandedSteps]);
+  const hasLiveAnswer =
+    live &&
+    replies.some(
+      ({ step }) => step.role === "assistant" && step.text.trim() !== "",
+    );
+  const latestLiveThinkingKey =
+    live && !hasLiveAnswer
+      ? replies.findLast(
+          ({ step }) => step.role === "thinking" && step.parts > 0,
+        )?.key
+      : undefined;
+  const isBatchableRead = (part: IndexedStep) =>
+    part.step.role === "tool" &&
+    part.step.name === "read" &&
+    Boolean(part.step.target) &&
+    toolState(turn, part.index) === "ok";
   function renderPart({ step, index, key }: IndexedStep, grouped = false) {
     if (step.role === "thinking" && step.parts === 0) {
       return <ThinkingStep key={key} turn={turn} index={index} step={step} />;
@@ -360,7 +386,6 @@ export const ChatTurnView = memo(function ChatTurnView({
     if (step.role === "tool" || step.role === "thinking") {
       const keep = () =>
         setKept((prior) => (prior.has(key) ? prior : new Set(prior).add(key)));
-      const Step = step.role === "tool" ? ToolStep : ThinkingStep;
       return (
         <div
           className="trace-entry"
@@ -371,19 +396,38 @@ export const ChatTurnView = memo(function ChatTurnView({
           onPointerDownCapture={keep}
           onClickCapture={keep}
         >
-          <Step
-            key={key}
-            turn={turn}
-            index={index}
-            step={step}
-            forceOpen={revealedStep?.key === key}
-            forceOpenTicket={
-              revealedStep?.key === key ? revealedStep.ticket : 0
-            }
-            searchQuery={
-              revealedStep?.key === key ? searchReveal?.query : undefined
-            }
-          />
+          {step.role === "tool" ? (
+            <ToolStep
+              key={key}
+              turn={turn}
+              index={index}
+              step={step}
+              forceOpen={revealedStep?.key === key}
+              forceOpenTicket={
+                revealedStep?.key === key ? revealedStep.ticket : 0
+              }
+              searchQuery={
+                revealedStep?.key === key ? searchReveal?.query : undefined
+              }
+            />
+          ) : (
+            <ThinkingStep
+              key={key}
+              turn={turn}
+              index={index}
+              step={step}
+              inlinePreview={
+                live && (stepActive(step) || key === latestLiveThinkingKey)
+              }
+              forceOpen={revealedStep?.key === key}
+              forceOpenTicket={
+                revealedStep?.key === key ? revealedStep.ticket : 0
+              }
+              searchQuery={
+                revealedStep?.key === key ? searchReveal?.query : undefined
+              }
+            />
+          )}
         </div>
       );
     }
@@ -410,6 +454,67 @@ export const ChatTurnView = memo(function ChatTurnView({
         />
       </div>
     );
+  }
+  function renderStepList(parts: readonly IndexedStep[], grouped = false) {
+    const nodes: ReactNode[] = [];
+    for (let i = 0; i < parts.length; ) {
+      if (
+        isBatchableRead(parts[i]) &&
+        i + 1 < parts.length &&
+        isBatchableRead(parts[i + 1])
+      ) {
+        let j = i + 2;
+        while (j < parts.length && isBatchableRead(parts[j])) j++;
+        const batch = parts.slice(i, j);
+        nodes.push(
+          <div className="read-batch" key={`read-batch:${batch[0].key}`}>
+            <span className="read-batch-lead">
+              <FiFileText aria-hidden="true" />
+              <span>Read</span>
+            </span>
+            <div className="read-batch-pills">
+              {batch.map((part) => {
+                const keep = () =>
+                  setKept((prior) =>
+                    prior.has(part.key) ? prior : new Set(prior).add(part.key),
+                  );
+                return (
+                  <div
+                    className="trace-entry read-batch-entry"
+                    data-reading-step={grouped ? undefined : part.key}
+                    data-step-key={part.key}
+                    key={part.key}
+                    onFocusCapture={keep}
+                    onPointerDownCapture={keep}
+                    onClickCapture={keep}
+                  >
+                    <ReadBatchItem
+                      turn={turn}
+                      index={part.index}
+                      step={part.step}
+                      forceOpen={revealedStep?.key === part.key}
+                      forceOpenTicket={
+                        revealedStep?.key === part.key ? revealedStep.ticket : 0
+                      }
+                      searchQuery={
+                        revealedStep?.key === part.key
+                          ? searchReveal?.query
+                          : undefined
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>,
+        );
+        i = j;
+      } else {
+        nodes.push(renderPart(parts[i], grouped));
+        i++;
+      }
+    }
+    return nodes;
   }
   const handleLocateStep = useCallback((stepKey: string) => {
     setKept((prior) =>
@@ -463,14 +568,27 @@ export const ChatTurnView = memo(function ChatTurnView({
       onClick={toggleAllGroups}
     />
   );
-  const timeline = timelineEntries.flatMap((entry) => {
-    if ("step" in entry) return [renderPart(entry)];
+  const timeline: ReactNode[] = [];
+  for (let i = 0; i < timelineEntries.length; ) {
+    const entry = timelineEntries[i];
+    if ("step" in entry) {
+      let j = i + 1;
+      while (j < timelineEntries.length && "step" in timelineEntries[j]) j++;
+      timeline.push(
+        ...renderStepList(timelineEntries.slice(i, j) as IndexedStep[]),
+      );
+      i = j;
+      continue;
+    }
+    i++;
     const { members, count, errors } = entry;
     const open = members.some(
       ({ key }) => kept.has(key) || expandedSteps?.has(key),
     );
-    if (!open && reading && members.some(({ key }) => inView.has(key)))
-      return members.map((part) => renderPart(part));
+    if (!open && reading && members.some(({ key }) => inView.has(key))) {
+      timeline.push(...renderStepList(members));
+      continue;
+    }
     const results = members.filter(({ step }) => step.role === "tool").length;
     const activity = [
       entry.reads && t("Reads {count}", { count: entry.reads }),
@@ -493,7 +611,7 @@ export const ChatTurnView = memo(function ChatTurnView({
       { count },
     );
     const label = `${summary} · ${t(open ? "Hide steps" : "Show steps")}`;
-    return [
+    timeline.push(
       <div
         className="trace-summary"
         key={`summary:${anchor.key}`}
@@ -522,13 +640,26 @@ export const ChatTurnView = memo(function ChatTurnView({
           titleText={breakdown}
           icon={<FiLayers aria-hidden="true" />}
         >
-          {label}
+          <span className="trace-icon-cluster" aria-hidden="true">
+            {entry.thinking > 0 && <FiCpu />}
+            {entry.searches > 0 && <FiSearch />}
+            {entry.reads > 0 && <FiFileText />}
+            {entry.commands > 0 && <FiTerminal />}
+            {errors > 0 && (
+              <span className="trace-err-badge">
+                <FiX />
+                {errors}
+              </span>
+            )}
+            <span className="trace-cluster-count">+{count}</span>
+          </span>
+          <span className="trace-label-text">{label}</span>
           {activity && <span className="trace-counts"> · {activity}</span>}
         </CollapsibleHead>
       </div>,
-      ...(open ? members.map((part) => renderPart(part, true)) : []),
-    ];
-  });
+      ...(open ? renderStepList(members, true) : []),
+    );
+  }
   return (
     <section
       ref={turnSectionRef}
@@ -623,6 +754,18 @@ export const ChatTurnView = memo(function ChatTurnView({
               </button>
             )}
             {user.length === 0 && time}
+            {typeof header.firstTokenMs === "number" &&
+              header.firstTokenMs > 15_000 && (
+                <span
+                  className="msg-first-token"
+                  title={t("Time to first token")}
+                >
+                  <FiAlertTriangle aria-hidden="true" />
+                  {t("first token after {duration}", {
+                    duration: formatStepDuration(header.firstTokenMs),
+                  })}
+                </span>
+              )}
             {!live &&
               (answer.length > 0 || continueAction || toggleAllStepsAction) && (
                 <MessageActions label={t("Message actions")}>

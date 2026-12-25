@@ -637,7 +637,8 @@ it("global z-index tokens preserve monotone stacking order within each stacking 
   };
   // Centre column & overlay drawer stacking context.
   expect(z(".qn-rail")).toBeLessThan(z(".chat-jump-status"));
-  expect(z(".chat-jump-status")).toBeLessThan(z(".file-preview-layer"));
+  expect(z(".chat-jump-status")).toBeLessThan(z(".execution-deck"));
+  expect(z(".execution-deck")).toBeLessThan(z(".file-preview-layer"));
   expect(z(".file-preview-layer")).toBeLessThan(
     z("@media (min-width: 901px) / .inspector-overlay .drawer-backdrop.on"),
   );

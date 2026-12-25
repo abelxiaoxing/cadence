@@ -1971,6 +1971,15 @@ export function decodeModelRetry(v: unknown): ModelRetry {
   return progress;
 }
 
+/** Reported assistant usage for live telemetry; never a credential or budget grant. */
+export interface CaptureUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  costUsd: number;
+}
 /** tool-start observes public SDK tool_execution_start, which can precede
  * validation or actual execution. startObserved never proves a native launch.
  * W2's stateful producer correlates actual block/call occurrences; a nullable or
@@ -2014,6 +2023,7 @@ export type CaptureEvent =
         | "error"
         | "aborted"
         | "unknown";
+      usage?: CaptureUsage;
     }
   | {
       kind: "call-declaration";
@@ -2049,6 +2059,7 @@ export type CaptureEvent =
       isError: boolean;
       association: "declared" | "execution-only" | "orphan" | "ambiguous";
       startObserved: boolean;
+      durationMs?: number;
     }
   | {
       kind: "omitted-block";
@@ -2178,6 +2189,7 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
         "finalDetailId",
         "finalBlockCount",
         "stopReason",
+        ...(hasOwnKey(v, "usage") ? ["usage"] : []),
       ]);
       return {
         kind,
@@ -2192,6 +2204,40 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
           "aborted",
           "unknown",
         ]),
+        ...(o.usage === undefined
+          ? {}
+          : {
+              usage: (() => {
+                const u = closed(o.usage, [
+                  "input",
+                  "output",
+                  "cacheRead",
+                  "cacheWrite",
+                  "totalTokens",
+                  "costUsd",
+                ]);
+                const cost = u.costUsd;
+                if (
+                  typeof cost !== "number" ||
+                  !Number.isFinite(cost) ||
+                  cost < 0 ||
+                  cost > 1_000_000_000
+                )
+                  throw new ContractError("invalid");
+                return {
+                  input: integer(u.input, 0, Number.MAX_SAFE_INTEGER),
+                  output: integer(u.output, 0, Number.MAX_SAFE_INTEGER),
+                  cacheRead: integer(u.cacheRead, 0, Number.MAX_SAFE_INTEGER),
+                  cacheWrite: integer(u.cacheWrite, 0, Number.MAX_SAFE_INTEGER),
+                  totalTokens: integer(
+                    u.totalTokens,
+                    0,
+                    Number.MAX_SAFE_INTEGER,
+                  ),
+                  costUsd: Number(cost.toFixed(6)),
+                };
+              })(),
+            }),
       };
     }
     case "call-declaration": {
@@ -2254,6 +2300,7 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
         "isError",
         "association",
         "startObserved",
+        ...(hasOwnKey(v, "durationMs") ? ["durationMs"] : []),
       ]);
       const association = oneOf(o.association, [
         "declared",
@@ -2280,6 +2327,9 @@ export function decodeCaptureEvent(v: unknown): CaptureEvent {
         isError: bool(o.isError),
         association,
         startObserved,
+        ...(o.durationMs === undefined
+          ? {}
+          : { durationMs: integer(o.durationMs, 0, 2147483647) }),
       };
     }
     case "omitted-block": {

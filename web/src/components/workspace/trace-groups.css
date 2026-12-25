@@ -15,6 +15,36 @@
 .trace-group-head .chead-icon {
   color: var(--text-dim);
 }
+.trace-icon-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-secondary);
+  font-size: var(--workspace-meta-size);
+  vertical-align: middle;
+}
+.trace-cluster-count {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.trace-err-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--red-text);
+  font-weight: 600;
+}
+.trace-counts {
+  color: var(--text-faint);
+  font-size: var(--workspace-meta-size);
+}
 
 /* A keyed entry stays in the same parent through regrouping. Join adjacent
    entries just clear of the two glyphs; prose is never on this rail. */

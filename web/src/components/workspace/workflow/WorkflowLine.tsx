@@ -410,6 +410,12 @@ export function WorkflowLine({
       ? run.notice.split("\n").find((line) => line.trim())
       : "");
   const state = join([lead, deviated, tail]);
+  const parallelSteps = run.steps.filter(
+    (step) =>
+      Boolean(step.childRunId) ||
+      (step.status === "running" &&
+        !["check", "checkpoint", "git"].includes(step.kind)),
+  );
   return (
     <article
       className={`workflow-line ${run.status}${expanded ? " expanded" : ""}`}
@@ -487,6 +493,73 @@ export function WorkflowLine({
             {tx(reason)}
           </p>
         )
+      )}
+      {parallelSteps.length >= 2 && (live || expanded) && (
+        <section
+          className="workflow-parallel-matrix"
+          aria-label={t("Subagents in this run")}
+        >
+          <p className="workflow-parallel-head">
+            {live
+              ? t("Waiting for parallel steps to finish")
+              : t("Subagents in this run")}
+          </p>
+          <div className="workflow-parallel-grid">
+            {parallelSteps.map((step) => {
+              const label = workflowAgentLabel(step.id);
+              const started = step.timing?.startedAt;
+              const settled = step.timing?.settledAt;
+              const elapsed =
+                started && settled && settled >= started
+                  ? formatElapsed(Math.round((settled - started) / 1000), t)
+                  : "";
+              const clickable = Boolean(step.childRunId && onOpenStep);
+              return clickable ? (
+                <button
+                  type="button"
+                  key={step.id}
+                  className={`workflow-parallel-card ${step.status}`}
+                  title={step.live?.currentTarget || label}
+                  onClick={() => onOpenStep?.(step)}
+                >
+                  <span
+                    className={`agent-dot ${step.status}`}
+                    aria-hidden="true"
+                  />
+                  <span className="workflow-parallel-name">{label}</span>
+                  <span className="workflow-parallel-meta">
+                    {step.status === "running" && started ? (
+                      <ElapsedClock at={started} />
+                    ) : (
+                      elapsed || tx(step.status)
+                    )}
+                    {step.live?.toolCount !== undefined
+                      ? ` / ${step.live.toolCount}⚙`
+                      : ""}
+                  </span>
+                </button>
+              ) : (
+                <div
+                  key={step.id}
+                  className={`workflow-parallel-card ${step.status}`}
+                >
+                  <span
+                    className={`agent-dot ${step.status}`}
+                    aria-hidden="true"
+                  />
+                  <span className="workflow-parallel-name">{label}</span>
+                  <span className="workflow-parallel-meta">
+                    {step.status === "running" && started ? (
+                      <ElapsedClock at={started} />
+                    ) : (
+                      elapsed || tx(step.status)
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
       {expanded && (
         <WorkflowLineProgress

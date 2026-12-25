@@ -17,6 +17,7 @@
     "skills",
     "config",
     "agents",
+    "themes",
     "src/abort-scope.ts",
     "src/agent-panel-cadence.ts",
     "src/agent-panel-model.ts",
@@ -104,7 +105,11 @@
     "src/service/project-knowledge.ts",
     "src/service/knowledge-store.ts",
     "src/service/workflow-git.ts",
-    "src/service/workflow-derived.ts"
+    "src/service/workflow-derived.ts",
+    "src/service/workspace-git.ts",
+    "src/tui-theme.ts",
+    "src/tui-footer.ts",
+    "src/tui-tool-renderers.ts"
   ],
   "pi": {
     "extensions": [
@@ -112,6 +117,9 @@
     ],
     "skills": [
       "./skills"
+    ],
+    "themes": [
+      "./themes"
     ]
   },
   "scripts": {

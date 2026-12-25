@@ -111,6 +111,7 @@ it.skipIf(process.platform === "win32")(
       HOME: join(root, "home"),
       PI_CODING_AGENT_DIR: agent,
       XDG_STATE_HOME: join(root, "state"),
+      LOCALAPPDATA: join(root, "state"),
       TERM: "xterm-256color",
       PI_OFFLINE: "1",
       PI_SKIP_VERSION_CHECK: "1",

@@ -1,6 +1,6 @@
 /** Shared readonly Pi session and browser-command records. No SDK, execution owner or writes. */
 import { lstatSync, opendirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ConversationLiveFrame } from "../service-wire.ts";
 import { MESSAGE_BYTES, messagePart, messageText } from "../worker-public.ts";
 import { sanitizeText } from "../worker-redaction.ts";
@@ -14,7 +14,7 @@ import {
   parseWireJson,
   text,
 } from "./contracts/core.ts";
-import { decodeNativeSettlement } from "./contracts/domain.ts";
+import { closures } from "./contracts/domain.ts";
 import type { ExecutionContext } from "./contracts/models.ts";
 import { decodeExecutionContext } from "./contracts/models.ts";
 import type { WorkbenchRead } from "./contracts/workbench.ts";
@@ -47,7 +47,7 @@ import type {
   LiveInput,
   LiveTurn,
 } from "./conversations.ts";
-import type { ServiceCoordination } from "./coordination.ts";
+import type { OwnerLease, ServiceCoordination } from "./coordination.ts";
 import {
   type BuiltTurn,
   checkoutSessions,
@@ -62,7 +62,8 @@ import {
   turnItems,
   turnSpans,
 } from "./pi-sessions.ts";
-import type { FileSnapshot } from "./private-files.ts";
+import type { FileSnapshot, PrivateFiles } from "./private-files.ts";
+import type { RecoveryLog } from "./recovery-log.ts";
 
 const META_BYTES = 64 * 1024;
 const PAGE = 50;
@@ -166,6 +167,244 @@ export function assertSupportedConversation(
 ): void {
   if (retiredConversation(c, id))
     throw new ContractError("retired-conversation");
+}
+
+function ownProp(value: unknown, key: string): unknown {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? Object.getOwnPropertyDescriptor(value, key)?.value
+    : undefined;
+}
+/** Minimal cross-version metadata from accepted.json: enough to follow a
+ * conversation-input to its owning reply and locate Pi entries without
+ * strictly decoding unrelated command or model payload fields. */
+interface AcceptedMeta {
+  kind: "send" | "conversation-input";
+  turnId: string;
+  session: string;
+  parent: string | null;
+  offset: number;
+}
+function decodeAcceptedMeta(value: unknown, commandId: string): AcceptedMeta {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ContractError("corrupt-selected");
+  const command = ownProp(value, "command");
+  if (!command || typeof command !== "object" || Array.isArray(command))
+    throw new ContractError("corrupt-selected");
+  const kind = oneOf(ownProp(command, "kind"), ["send", "conversation-input"]);
+  const turnId =
+    kind === "conversation-input"
+      ? decodeId(ownProp(command, "turnId"))
+      : commandId;
+  const parent = ownProp(value, "parent");
+  return {
+    kind,
+    turnId,
+    session: decodeSessionId(ownProp(value, "session")),
+    parent: parent === null ? null : decodeEntryId(parent),
+    offset: integer(ownProp(value, "offset"), 0),
+  };
+}
+function isDamageError(error: unknown): boolean {
+  return (
+    !(error instanceof ContractError) ||
+    error.code === "corrupt-selected" ||
+    error.code === "invalid" ||
+    error.code === "oversize"
+  );
+}
+function readPrivateJson(
+  files: PrivateFiles,
+  path: string,
+  max = META_BYTES,
+): unknown | undefined {
+  const file = files.read(path, max);
+  return file ? parseWireJson(file.bytes.toString("utf8"), max) : undefined;
+}
+function readNativeClosure(
+  files: PrivateFiles,
+  root: string,
+  commandId: string,
+): (typeof closures)[number] | "absent" | "damaged" {
+  try {
+    const raw = readPrivateJson(
+      files,
+      join(root, "commands", decodeId(commandId), "native.json"),
+    );
+    if (raw === undefined) return "absent";
+    return oneOf(ownProp(raw, "closure"), closures);
+  } catch {
+    return "damaged";
+  }
+}
+type CommandSettlement = "settled" | "unconfirmed" | "damaged";
+function classifyCommandClosure(
+  files: PrivateFiles,
+  root: string,
+  commandId: string,
+): CommandSettlement {
+  const cmdPath = (id: string, name: string) =>
+    join(root, "commands", decodeId(id), name);
+  const readState = (id: string): ChatStatus | "damaged" => {
+    try {
+      const value = readPrivateJson(files, cmdPath(id, "state.json"));
+      if (value === undefined) return "damaged";
+      return decodeState(value).status;
+    } catch (error) {
+      if (isDamageError(error)) return "damaged";
+      throw error;
+    }
+  };
+  let turnId = commandId;
+  let acceptedDamaged = false;
+  try {
+    const value = readPrivateJson(files, cmdPath(commandId, "accepted.json"));
+    if (value !== undefined)
+      turnId = decodeAcceptedMeta(value, commandId).turnId;
+  } catch (error) {
+    if (!isDamageError(error)) throw error;
+    acceptedDamaged = true;
+  }
+  const latestStatus = readState(commandId);
+  const turnStatus = turnId === commandId ? latestStatus : readState(turnId);
+  if (latestStatus === "unknown" || turnStatus === "unknown") {
+    const native = readNativeClosure(files, root, turnId);
+    if (native !== "direct-child-closed" && native !== "not-launched")
+      return "unconfirmed";
+    return acceptedDamaged ||
+      latestStatus === "damaged" ||
+      turnStatus === "damaged"
+      ? "damaged"
+      : "settled";
+  }
+  if (
+    acceptedDamaged ||
+    latestStatus === "damaged" ||
+    turnStatus === "damaged"
+  ) {
+    // Never treat an explicit unconfirmed native closure as archivable damage.
+    if (readNativeClosure(files, root, turnId) === "unconfirmed")
+      return "unconfirmed";
+    return "damaged";
+  }
+  return "settled";
+}
+export interface ConversationCommandsInspection {
+  unconfirmed: boolean;
+  corruptRoot: boolean;
+  damagedEntries: string[];
+}
+export function inspectConversationCommands(
+  files: PrivateFiles,
+  root: string,
+  retired?: (id: string) => boolean,
+): ConversationCommandsInspection {
+  if (!files.directory(dirname(root)))
+    return { unconfirmed: false, corruptRoot: false, damagedEntries: [] };
+  try {
+    if (!files.directory(root))
+      return { unconfirmed: false, corruptRoot: false, damagedEntries: [] };
+  } catch (error) {
+    if (isDamageError(error))
+      return { unconfirmed: false, corruptRoot: true, damagedEntries: [] };
+    throw error;
+  }
+  const sessions = join(root, "sessions");
+  try {
+    if (!files.directory(sessions))
+      return { unconfirmed: false, corruptRoot: false, damagedEntries: [] };
+  } catch (error) {
+    if (isDamageError(error))
+      return { unconfirmed: false, corruptRoot: true, damagedEntries: [] };
+    throw error;
+  }
+  const damagedEntries: string[] = [];
+  const dir = opendirSync(sessions);
+  try {
+    for (let e = dir.readSync(); e; e = dir.readSync()) {
+      const entryPath = join(sessions, e.name);
+      if (!e.isFile() || !e.name.endsWith(".json")) {
+        damagedEntries.push(entryPath);
+        continue;
+      }
+      try {
+        const id = decodeSessionId(e.name.slice(0, -5));
+        if (retired?.(id)) {
+          damagedEntries.push(entryPath);
+          continue;
+        }
+        const raw = readPrivateJson(files, entryPath, META_BYTES);
+        if (raw === undefined) {
+          damagedEntries.push(entryPath);
+          continue;
+        }
+        const o = closed(raw, ["schema", "id", "commands"]);
+        if (o.schema !== "cadence-session-commands/1" || o.id !== id) {
+          damagedEntries.push(entryPath);
+          continue;
+        }
+        const latest = list(o.commands, INDEXED_COMMANDS, decodeId).at(-1);
+        if (!latest) continue;
+        const status = classifyCommandClosure(files, root, latest);
+        if (status === "unconfirmed")
+          return { unconfirmed: true, corruptRoot: false, damagedEntries };
+        if (status === "damaged") damagedEntries.push(entryPath);
+      } catch (error) {
+        if (isDamageError(error)) damagedEntries.push(entryPath);
+        else throw error;
+      }
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return { unconfirmed: false, corruptRoot: false, damagedEntries };
+}
+/** Readonly pre-bind check: refuse genuine unconfirmed worker closures before
+ * registering a new owner so startup never register-quarantines in a loop. */
+export function preflightConversationSettlement(c: ServiceCoordination): void {
+  const root = join(c.directory, "conversation-commands-v1");
+  if (
+    inspectConversationCommands(c.files, root, (id) =>
+      retiredConversation(c, id),
+    ).unconfirmed
+  )
+    throw new ContractError("quarantine");
+}
+/** Archive structurally damaged conversation-command index entries under the
+ * owner lease (expiring after 30 days), never touching Pi session files and
+ * never clearing a genuine unconfirmed worker closure. */
+export function healConversationCommands(
+  lease: OwnerLease,
+  log: RecoveryLog,
+): { healed: boolean; archive: string | null } {
+  lease.assert();
+  const c = lease.coordination;
+  const root = join(c.directory, "conversation-commands-v1");
+  const inspected = inspectConversationCommands(c.files, root, (id) =>
+    retiredConversation(c, id),
+  );
+  if (inspected.unconfirmed) throw new ContractError("quarantine");
+  if (!inspected.corruptRoot && inspected.damagedEntries.length === 0)
+    return { healed: false, archive: null };
+  lease.assert();
+  const archive = log.archive();
+  if (inspected.corruptRoot) {
+    archive.keep(root, "conversation-commands-v1");
+  } else {
+    for (const entryPath of inspected.damagedEntries) {
+      lease.assert();
+      archive.keep(entryPath);
+    }
+  }
+  if (!archive.used()) return { healed: false, archive: null };
+  log.record({
+    scope: "project",
+    path: c.store.root,
+    cause: "storage",
+    actions: ["archived-state"],
+    workers: 0,
+    archive: archive.name,
+  });
+  return { healed: true, archive: archive.name };
 }
 
 function decodeAccepted(value: unknown): Accepted {
@@ -285,13 +524,15 @@ export class ConversationRecords {
   assertSupported(id: string): void {
     assertSupportedConversation(this.o.coordination, id);
   }
+  isRetired(id: string): boolean {
+    return retiredConversation(this.o.coordination, id);
+  }
   indexPath(id: string) {
     this.assertSupported(id);
     return join(this.root, "sessions", `${decodeSessionId(id)}.json`);
   }
   read(path: string, max = META_BYTES): unknown | undefined {
-    const value = this.files.read(path, max);
-    return value ? parseWireJson(value.bytes.toString("utf8"), max) : undefined;
+    return readPrivateJson(this.files, path, max);
   }
   index(id: string): { file?: FileSnapshot; commands: string[] } {
     const file = this.files.read(this.indexPath(id), META_BYTES);
@@ -308,6 +549,12 @@ export class ConversationRecords {
   accepted(commandId: string): Accepted | undefined {
     const value = this.read(this.path(commandId, "accepted.json"));
     return value === undefined ? undefined : decodeAccepted(value);
+  }
+  private acceptedMeta(commandId: string): AcceptedMeta | undefined {
+    const value = this.read(this.path(commandId, "accepted.json"));
+    return value === undefined
+      ? undefined
+      : decodeAcceptedMeta(value, commandId);
   }
   /** Cache one verified projection across consecutive part reads. Any change
    * in the body identity or the redaction inputs retires it. */
@@ -357,6 +604,27 @@ export class ConversationRecords {
     return preview === text
       ? { text }
       : { text: preview, textRef: { bytes: Buffer.byteLength(text), sha256 } };
+  }
+  /** Tolerates cross-version accepted.json fields when projecting an
+   * undelivered attempt's preview text, falling back to command.text. */
+  private attemptTextFor(
+    commandId: string,
+    secrets: readonly string[],
+  ): ReturnType<ConversationRecords["attemptText"]> | null {
+    try {
+      const accepted = this.accepted(commandId);
+      return accepted ? this.attemptText(accepted, secrets) : null;
+    } catch (error) {
+      if (!(error instanceof ContractError) || error.code !== "invalid")
+        throw error;
+      const raw = this.read(this.path(commandId, "accepted.json"));
+      const cmd = ownProp(raw, "command");
+      const rawText = ownProp(cmd, "text");
+      if (typeof rawText !== "string") return { text: "" };
+      return {
+        text: clipText(sanitizeText(rawText, secrets), UNDELIVERED_TEXT_BYTES),
+      };
+    }
   }
   textPart(
     request: Extract<WorkbenchRead, { kind: "conversation-text" }>,
@@ -413,21 +681,9 @@ export class ConversationRecords {
    * message sent into a reply shares that reply's worker, so its closure is
    * the reply's as well as its own. */
   closureUnknown(commandId: string): boolean {
-    const unknown = (id: string) => {
-      const value = this.read(this.path(id, "state.json"));
-      if (value === undefined) throw new ContractError("corrupt-selected");
-      return decodeState(value).status === "unknown";
-    };
-    const command = this.accepted(commandId)?.command;
-    const turnId =
-      command?.kind === "conversation-input" ? command.turnId : commandId;
-    if (!unknown(commandId) && (turnId === commandId || !unknown(turnId)))
-      return false;
-    const native = this.read(this.path(turnId, "native.json"));
-    return (
-      native === undefined ||
-      decodeNativeSettlement(native).closure === "unconfirmed"
-    );
+    const result = classifyCommandClosure(this.files, this.root, commandId);
+    if (result === "damaged") throw new ContractError("corrupt-selected");
+    return result === "unconfirmed";
   }
   liveFor(id: string): LiveTurn | undefined {
     for (const live of this.active.values())
@@ -489,39 +745,36 @@ export class ConversationRecords {
   /** Whether a conversation has this run, live or settled. A message sent
    * into a reply is not one: it has no worker or turn of its own to name. */
   hasCommand(id: string, commandId: string): boolean {
-    const accepted = this.accepted(commandId);
-    return accepted?.session === id && accepted.command.kind === "send";
+    const meta = this.acceptedMeta(commandId);
+    return meta?.session === id && meta.kind === "send";
   }
   /** The run a command belongs to: its own, or that of the reply it was sent
-   * into. */
-  private runOf(
+   * into, decoded without unrelated command/model payload fields. */
+  private runMetaOf(
     commandId: string,
-  ): { commandId: string; accepted: Accepted } | undefined {
-    const accepted = this.accepted(commandId);
-    if (accepted?.command.kind !== "conversation-input")
-      return accepted && { commandId, accepted };
-    const run = this.accepted(accepted.command.turnId);
-    if (run?.command.kind !== "send" || run.session !== accepted.session)
+  ): { commandId: string; meta: AcceptedMeta } | undefined {
+    const meta = this.acceptedMeta(commandId);
+    if (!meta) return undefined;
+    if (meta.kind !== "conversation-input") return { commandId, meta };
+    const run = this.acceptedMeta(meta.turnId);
+    if (run?.kind !== "send" || run.session !== meta.session)
       throw new ContractError("corrupt-selected");
-    return { commandId: accepted.command.turnId, accepted: run };
+    return { commandId: meta.turnId, meta: run };
   }
   /** The newest run a conversation records, with the messages sent into it,
    * oldest first. Nothing else is admitted to a session while a run lives, so
    * every command its index names after the run's own is one of them. */
-  private recordedRun(id: string) {
+  private recordedRunMeta(id: string) {
     const commands = this.index(id).commands;
     const latest = commands.at(-1);
-    const run = latest === undefined ? undefined : this.runOf(latest);
+    const run = latest === undefined ? undefined : this.runMetaOf(latest);
     if (!run) return undefined;
     const at = commands.lastIndexOf(run.commandId);
     const inputs = (at < 0 ? [] : commands.slice(at + 1)).map((commandId) => {
-      const accepted = this.accepted(commandId);
-      if (
-        accepted?.command.kind !== "conversation-input" ||
-        accepted.command.turnId !== run.commandId
-      )
+      const meta = this.acceptedMeta(commandId);
+      if (meta?.kind !== "conversation-input" || meta.turnId !== run.commandId)
         throw new ContractError("corrupt-selected");
-      return { commandId, accepted };
+      return { commandId, meta };
     });
     return { ...run, inputs };
   }
@@ -530,8 +783,11 @@ export class ConversationRecords {
     session: ParsedSession | undefined,
     run: {
       commandId: string;
-      accepted: Accepted;
-      inputs: readonly { commandId: string; accepted: Accepted }[];
+      accepted: Pick<Accepted, "parent" | "offset">;
+      inputs: readonly {
+        commandId: string;
+        accepted: Pick<Accepted, "offset">;
+      }[];
     },
   ): Parts {
     if (!session) return [];
@@ -551,7 +807,7 @@ export class ConversationRecords {
    * message and every message sent into it has ended with a known closure. */
   latestRun(id: string): { commandId: string; settled: boolean } | null {
     this.o.assertCurrent();
-    const run = this.recordedRun(id);
+    const run = this.recordedRunMeta(id);
     return run
       ? {
           commandId: run.commandId,
@@ -636,10 +892,10 @@ export class ConversationRecords {
                 let entryUser = st.user;
                 if (entryUser === null && st.status === "unknown" && session) {
                   const acceptedPath = this.path(commandId, "accepted.json");
-                  const accepted = this.accepted(commandId);
+                  const meta = this.acceptedMeta(commandId);
                   watched.set(acceptedPath, observedFile(acceptedPath));
-                  entryUser = accepted
-                    ? this.userEntry(session, commandId, accepted)
+                  entryUser = meta
+                    ? this.userEntry(session, commandId, meta)
                     : null;
                 }
                 if (entryUser === user) recordedStatus = st.status;
@@ -650,7 +906,7 @@ export class ConversationRecords {
             if (latest !== undefined) {
               const latestAcceptedPath = this.path(latest, "accepted.json");
               watched.set(latestAcceptedPath, observedFile(latestAcceptedPath));
-              const run = this.runOf(latest);
+              const run = this.runMetaOf(latest);
               if (run) {
                 if (run.commandId !== latest) {
                   const runAcceptedPath = this.path(
@@ -665,12 +921,12 @@ export class ConversationRecords {
                   watched.set(runStatePath, observedFile(runStatePath));
                   if (
                     st.user === null &&
-                    run.accepted.parent === s.leaf &&
+                    run.meta.parent === s.leaf &&
                     (st.status !== "unknown" ||
                       !session?.commandEntries(
                         run.commandId,
-                        run.accepted.parent,
-                        run.accepted.offset,
+                        run.meta.parent,
+                        run.meta.offset,
                       ).length)
                   )
                     attemptStatus = st.status;
@@ -920,19 +1176,20 @@ export class ConversationRecords {
   private userEntry(
     session: ParsedSession,
     commandId: string,
-    accepted: Accepted,
+    meta: AcceptedMeta,
   ): string | null {
-    if (accepted.command.kind !== "conversation-input")
+    if (meta.kind !== "conversation-input")
       return (
-        session.commandEntries(commandId, accepted.parent, accepted.offset)[0]
-          ?.id ?? null
+        session.commandEntries(commandId, meta.parent, meta.offset)[0]?.id ??
+        null
       );
-    const run = this.runOf(commandId);
+    const run = this.runMetaOf(commandId);
     return (
       (run &&
         this.written(session, {
-          ...run,
-          inputs: [{ commandId, accepted }],
+          commandId: run.commandId,
+          accepted: run.meta,
+          inputs: [{ commandId, accepted: meta }],
         }).find((part) => part.commandId === commandId)?.entries[0].id) ??
       null
     );
@@ -965,11 +1222,20 @@ export class ConversationRecords {
     view: ReturnType<ConversationRecords["branch"]>,
     secrets?: readonly string[],
   ): ChatAttempt[] {
-    const run = this.recordedRun(id);
+    const run = this.recordedRunMeta(id);
     if (!run?.inputs.length || this.active.has(run.commandId)) return [];
     let parts: Parts;
     try {
-      parts = view.session ? this.written(view.session, run) : [];
+      parts = view.session
+        ? this.written(view.session, {
+            commandId: run.commandId,
+            accepted: run.meta,
+            inputs: run.inputs.map(({ commandId, meta }) => ({
+              commandId,
+              accepted: meta,
+            })),
+          })
+        : [];
     } catch (error) {
       // An unusable record of the run claims nothing about its messages.
       if (error instanceof ContractError) return [];
@@ -978,26 +1244,30 @@ export class ConversationRecords {
     const newest = parts.at(-1)?.entries[0].id;
     if (
       newest === undefined
-        ? view.leaf !== run.accepted.parent
+        ? view.leaf !== run.meta.parent
         : view.turns.at(-1)?.[0]?.id !== newest
     )
       return [];
     const redaction = secrets ?? this.readSecrets();
     return run.inputs
-      .flatMap(({ commandId, accepted }) => {
+      .flatMap(({ commandId }) => {
         const state = this.state(commandId);
-        return state.user !== null ||
+        if (
+          state.user !== null ||
           state.notice === WITHDRAWN ||
           parts.some((part) => part.commandId === commandId)
-          ? []
-          : [
-              {
-                commandId,
-                ...this.attemptText(accepted, redaction),
-                status: state.status,
-                notice: sanitizeText(state.notice, redaction),
-              },
-            ];
+        )
+          return [];
+        const preview = this.attemptTextFor(commandId, redaction);
+        if (!preview) throw new ContractError("corrupt-selected");
+        return [
+          {
+            commandId,
+            ...preview,
+            status: state.status,
+            notice: sanitizeText(state.notice, redaction),
+          },
+        ];
       })
       .slice(0, WAITING_INPUTS);
   }
@@ -1009,24 +1279,23 @@ export class ConversationRecords {
     secrets?: readonly string[],
   ): ChatAttempt | null {
     const latest = this.index(id).commands.at(-1);
-    const run = latest === undefined ? undefined : this.runOf(latest);
+    const run = latest === undefined ? undefined : this.runMetaOf(latest);
     if (!run || this.active.has(run.commandId)) return null;
-    const { commandId, accepted } = run;
+    const { commandId, meta } = run;
     const state = this.state(commandId);
-    if (state.user !== null || accepted.parent !== leaf) return null;
+    if (state.user !== null || meta.parent !== leaf) return null;
     if (state.status === "unknown") {
       // An interrupted message may still have reached the session.
       const session = this.sessions.session(id);
-      if (
-        session?.commandEntries(commandId, accepted.parent, accepted.offset)
-          .length
-      )
+      if (session?.commandEntries(commandId, meta.parent, meta.offset).length)
         return null;
     }
     const redaction = secrets ?? this.readSecrets();
+    const preview = this.attemptTextFor(commandId, redaction);
+    if (!preview) return null;
     return {
       commandId,
-      ...this.attemptText(accepted, redaction),
+      ...preview,
       status: state.status,
       notice: sanitizeText(state.notice, redaction),
     };
@@ -1096,8 +1365,18 @@ export class ConversationRecords {
       kind: "conversation",
       commands: this.index(id).commands,
       ...(context ? { context } : {}),
-      ...(cache && cache.input + cache.read + cache.write > 0
-        ? { cache: { ...cache } }
+      ...(cache &&
+      (cache.input + cache.read + cache.write > 0 || cache.cost > 0)
+        ? {
+            cache: {
+              input: cache.input,
+              read: cache.read,
+              write: cache.write,
+              ...(cache.cost > 0
+                ? { costUsd: Number(cache.cost.toFixed(6)) }
+                : {}),
+            },
+          }
         : {}),
       ...(pending.length ? { pending } : {}),
       ...(undelivered.length ? { undelivered } : {}),
@@ -1173,14 +1452,24 @@ export class ConversationRecords {
 
       let user = state.user;
       if (user === null && state.status === "unknown" && session) {
-        const accepted = this.accepted(commandId);
-        user = accepted ? this.userEntry(session, commandId, accepted) : null;
+        const meta = this.acceptedMeta(commandId);
+        user = meta ? this.userEntry(session, commandId, meta) : null;
       }
-      if (user !== null)
+      if (user !== null) {
+        let execution: ExecutionContext | undefined;
+        try {
+          execution = this.accepted(commandId)?.execution;
+        } catch (error) {
+          // Cross-version model/execution metadata omits only the optional
+          // turn badge rather than failing reads of an otherwise intact session.
+          if (!(error instanceof ContractError) || error.code !== "invalid")
+            throw error;
+        }
         out.set(user, {
           ...state,
-          execution: this.accepted(commandId)?.execution,
+          execution,
         });
+      }
     }
     return out;
   }
@@ -1279,6 +1568,9 @@ export class ConversationRecords {
       parent: chain.length ? chain[0].parentId : live.accepted.parent,
       // A message sent into the run began when Pi wrote it.
       at: parts.length > 1 ? written.at : live.accepted.at,
+      ...(written.firstTokenMs !== undefined
+        ? { firstTokenMs: written.firstTokenMs }
+        : {}),
       status: live.state.status,
       notice: sanitizeText(live.capture?.notice ?? "", secrets),
       ...(live.capture?.request ? { request: live.capture.request } : {}),
@@ -1359,6 +1651,9 @@ export class ConversationRecords {
         entry: turn.entry,
         parent: turn.parent,
         at: turn.at,
+        ...(turn.firstTokenMs !== undefined
+          ? { firstTokenMs: turn.firstTokenMs }
+          : {}),
       },
       start,
       steps: turn.steps.slice(start, end),
