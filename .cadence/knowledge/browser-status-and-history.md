@@ -62,7 +62,7 @@ Anchors: `web/src/client/use-conversation-history.ts#movedOn`, `test/web/convers
 
 `TaskSidebar` calls `loadMore` from an effect while "Earlier" is expanded by click or filter and pages remain, showing a `.quiet-loading` spinner with visually hidden "Loading older conversations…" while reading.
 It lists `loadingMore` and `failed` (`error`): a failure pauses asks until "Refresh" or reconnect/head recovery clears it; pages then load in turn until `next` is empty.
-"No listed conversation matches; pages not loaded are not searched." shows only when nothing matches and pages remain unread.
+"No matching conversations." shows when nothing matches after filtering.
 Only `ArchivedList` keeps an "Older conversations" button and a post-failure "Refresh".
 
 Anchors: `web/src/components/workspace/TaskSidebar.tsx#earlierExpanded`, `web/src/components/workspace/ConversationRow.tsx#ArchivedList`, `web/src/app/AppSidebar.tsx#chatHistoryControls`, `test/web/conversation-history.test.tsx`

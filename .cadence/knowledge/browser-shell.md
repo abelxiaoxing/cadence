@@ -72,29 +72,18 @@ Anchors: `web/src/App.tsx#content`, `web/src/components/workspace/ChatTurnView.t
 
 ## Copy
 
-### `zh.ts` is the typed copy contract: one owner per fact, one boundary sentence
+### `zh.ts` is the typed copy contract: concise surface text, diagnostics in details
 
-`MessageKey` is `keyof typeof zh`, so a reworded or renamed key updates the English key, the Chinese value and every `t()` caller together; an orphan key fails `test/web/locale.test.tsx`.
-Routine loading is a skeleton or ring whose word is only visually hidden; a control's state is a short `title`/`aria-label`; an inline status is one sentence; codes, IDs and snapshots sit in the existing `<details>` or tooltip.
-Service restart/upgrade, role changes and an unknown Send keep one boundary sentence at the action point; a repeated fallback yields to its most specific surface, and plain labels (`Refresh`, `Thinking in progress`) replace internal words like "observe" on the normal path.
+`MessageKey` is `keyof typeof zh`, so reworded keys update English, Chinese and callers together; orphan keys fail `test/web/locale.test.tsx`.
+Routine loading uses a skeleton or ring with `.visually-hidden` text; surface errors stay brief without inline wire codes or defensive disclaimers (wire codes log to `console.warn` and stay in status-bar `<details>`).
+Cadence on/off toggling uses button and composer prism animations rather than banner/hint copy; explicit `cadence-exit` settles silently.
+Design cards show `Discuss` / `Implement directly` as a compact header tag.
 
-Anchors: `web/src/i18n/locale.tsx#MessageKey`, `web/src/i18n/zh.ts`, `test/web/locale.test.tsx`
+Anchors: `web/src/i18n/locale.tsx#MessageKey`, `web/src/i18n/zh.ts`, `web/src/components/workspace/CadenceModeButton.tsx`, `web/src/components/workspace/DesignCard.tsx`, `test/web/locale.test.tsx`
 
-### Activity, turn and read labels replaced the internal words on the normal path
+### Service-recorded notices and diagnostic details
 
-Normal-path labels are `Status up to date` / `Status out of date` / `Unknown activity` (ActivityList, TaskSidebar, AppSidebar hint `Activity list may be incomplete; work not shown here may still be running.`) and `Cadence turn` / `Cadence workflow` / `Terminal turn (read-only)`; history omits stale-read filler and files breadcrumb falls back to `Files`.
+Service-recorded notices (`src/service/conversation-controls.ts`, `src/service/conversation-records.ts`, `src/service/workflows/types.ts`) stay concise and are translated in `zh.ts`.
+Internal diagnostic codes and structural labels remain inside the status-bar `<details>` (`WorkspaceNotice.tsx`, `AppStatusBar.tsx`), the workflow card's assignment/delivery rows, and tool-call inspection views.
 
-Anchors: `web/src/components/workspace/ActivityList.tsx#ActivityRow`, `web/src/components/workspace/TaskSidebar.tsx`, `web/src/app/AppSidebar.tsx`, `web/src/components/workspace/ConversationRow.tsx`, `web/src/components/workspace/files/use-file-listing.ts`, `test/web/activity.test.tsx`
-
-### Turn, transcript and toast labels state the visible fact in plain words
-
-`Send outcome not yet confirmed:` (ChatTranscript), `Context fixed when the reply started:` (ChatTurnView, WorkflowPanel), `Media is not kept.` / `Other content is not kept.` (ChatTurnView), `Read the receipt again` in the cancel toasts beside the `Read receipt again` button (use-app-connection, ReceiptPanel), and `Copy full recorded content` on the transcript file-change card (FileChangeCard) are each the whole visible sentence; codes, IDs and guarantees stay in the existing `<details>` or tooltip.
-
-Anchors: `web/src/components/workspace/chat/ChatTranscript.tsx`, `web/src/components/workspace/ChatTurnView.tsx`, `web/src/components/workspace/WorkflowPanel.tsx`, `web/src/app/use-app-connection.ts`, `web/src/components/actions/ReceiptPanel.tsx`, `web/src/components/workspace/FileChangeCard.tsx`
-
-### Service-recorded notices change only in `zh.ts`; internal words stay in diagnostic details
-
-The English text of service-recorded notices (for example the undelivered-row reasons in `src/service/conversation-records.ts`) is service-owned and is reworded only in its `zh.ts` values, so a key may still quote the service's words.
-Internal words remain only inside diagnostic details: status-bar `<details>` codes such as `Workflow observation: {code}.`, the history, review and timeline readers, the workflow card's assignment and delivery rows (`own worktree`, `Task worktree`), and tool-call records.
-
-Anchors: `src/service/conversation-records.ts`, `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/app/AppStatusBar.tsx`, `web/src/components/workspace/ChatSteps.tsx`, `web/src/components/workspace/WorkflowPanel.tsx`
+Anchors: `src/service/conversation-records.ts`, `src/service/conversation-controls.ts`, `src/service/workflows/types.ts`, `web/src/components/workspace/WorkspaceNotice.tsx#WorkspaceConnection`, `web/src/app/AppStatusBar.tsx`, `web/src/components/workspace/WorkflowPanel.tsx`
