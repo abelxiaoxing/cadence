@@ -1179,10 +1179,14 @@ it("a reply the previous owner's death interrupted does not refuse the next star
     const start = () => owner(g).assertSettled();
     if (refuses) expect(start, persisted).toThrow("quarantine");
     else expect(start, persisted).not.toThrow();
+    if (persisted === "completed")
+      expect(
+        decodeWorkbenchResult(g.records.conversation(id, null, null)),
+      ).toMatchObject({ attempt: null, turns: 0 });
     if (["starting", "queued", "running"].includes(persisted)) {
       const observed = {
         status: "unknown",
-        notice: expect.stringContaining("Interrupted"),
+        notice: expect.stringContaining("Reply interrupted."),
       };
       expect(g.records.state(command)).toMatchObject(observed);
       expect(

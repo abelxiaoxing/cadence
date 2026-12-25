@@ -591,7 +591,7 @@ it("cleanup stays nonterminal in memory and on disk, so a crash during it is rec
     );
     successor.settleInterrupted(checkpoint.id);
     expect(recovered).toMatchObject({ status: "unknown", phase: "finished" });
-    expect(recovered?.notice).toContain("Interrupted");
+    expect(recovered?.notice).toContain("Run interrupted before finishing.");
   } finally {
     close();
     await original;

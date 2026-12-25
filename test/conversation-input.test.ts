@@ -1268,14 +1268,17 @@ it("an unknown closure leaves every message of the run unknown and refuses the n
   for (const commandId of [cut.commandId, delivered, waiting])
     expect(next.state(commandId)).toMatchObject({
       status: "unknown",
-      notice: expect.stringContaining("Interrupted"),
+      notice: expect.stringContaining("Reply interrupted."),
     });
   const head = next.head(cut.conversationId);
   expect(head).toMatchObject({
     turns: 2,
     summary: { status: "unknown" },
     undelivered: [
-      { commandId: waiting, notice: expect.stringContaining("Interrupted") },
+      {
+        commandId: waiting,
+        notice: expect.stringContaining("Reply interrupted."),
+      },
     ],
   });
   // The delivered one is a turn, with its interruption, not a lost message.

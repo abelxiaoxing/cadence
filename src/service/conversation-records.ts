@@ -71,15 +71,12 @@ const PAGE = 50;
 export const INDEXED_COMMANDS = 64;
 const COMMAND_STATES = 512;
 const SUMMARY_STATUSES = 512;
-const INTERRUPTED =
-  "Interrupted: Cadence stopped before this reply finished. Nothing was replayed; send the message again to retry.";
+const INTERRUPTED = "Reply interrupted.";
 /** How a message sent into a running reply is recorded when that reply's
  * worker ended without giving it to Pi. */
-export const NOT_DELIVERED =
-  "Not delivered: the reply ended before this message reached the model. Nothing was replayed; send it again.";
+export const NOT_DELIVERED = "Not delivered.";
 /** The same when the session could not be read as the reply ended. */
-export const UNOBSERVED =
-  "Not observed: the session could not be read when the reply ended, so whether this message was delivered was not recorded. Nothing was replayed.";
+export const UNOBSERVED = "Delivery status unknown.";
 /** A message its sender withdrew before Pi was given it; it is not reported
  * as undelivered. */
 export const WITHDRAWN = "Withdrawn before it was delivered.";
@@ -1283,7 +1280,12 @@ export class ConversationRecords {
     if (!run || this.active.has(run.commandId)) return null;
     const { commandId, meta } = run;
     const state = this.state(commandId);
-    if (state.user !== null || meta.parent !== leaf) return null;
+    if (
+      state.user !== null ||
+      meta.parent !== leaf ||
+      (state.status === "completed" && !state.notice)
+    )
+      return null;
     if (state.status === "unknown") {
       // An interrupted message may still have reached the session.
       const session = this.sessions.session(id);

@@ -1377,7 +1377,7 @@ it("a transient read failure is reported as unavailable and never remembered", a
   // First observation of the record fails with an I/O error, not bad content.
   expect(() => f.cw.records.state(id)).toThrow("unavailable");
   expect(f.cw.records.observe(id).notice).toMatch(
-    /could not be read just now/u,
+    /Conversation state unavailable\./u,
   );
   expect(f.cw.records.observe(id).notice).toBeDefined();
   f.ioFault();

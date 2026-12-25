@@ -716,8 +716,7 @@ export class ConversationWorkflow {
               }),
           }
         : {
-            reply:
-              "Cadence is off. Accepted work continues; exit does not cancel it.",
+            reply: "",
           }),
       accept: () => {
         this.o.conversations.bindControl(c.conversationId);

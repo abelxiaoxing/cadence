@@ -756,8 +756,9 @@ export class Conversations {
     afterAccept?: () => void,
   ): WorkbenchResult {
     this.o.owner.lease.assert();
-    const command = this.command(input, !!control?.reply);
-    const receipt = this.receipt(input, !!control?.reply);
+    const hasReply = control?.reply !== undefined;
+    const command = this.command(input, hasReply);
+    const receipt = this.receipt(input, hasReply);
     if (receipt) return receipt;
     if (
       this.files.directory(
@@ -781,13 +782,9 @@ export class Conversations {
       const read = this.contexts.records.read(input.model.conversation);
       listed = read.session;
       context = read.context;
-      execution = this.contexts.capture(
-        input.model,
-        !!control?.reply,
-        listed ?? null,
-      );
+      execution = this.contexts.capture(input.model, hasReply, listed ?? null);
     } else {
-      execution = this.contexts.capture(input.model, !!control?.reply);
+      execution = this.contexts.capture(input.model, hasReply);
       const read = this.contexts.records.read({
         id: input.conversationId,
         cwd: execution.cwd,
@@ -800,7 +797,7 @@ export class Conversations {
       (!input.model.conversation && context.model)
     )
       throw new ContractError("stale");
-    if (control && !control.reply) {
+    if (control && !hasReply) {
       const coordinatorOverride = this.o.resolveCoordinatorModel?.() ?? null;
       if (coordinatorOverride)
         execution = { ...execution, model: coordinatorOverride };
@@ -818,7 +815,7 @@ export class Conversations {
       throw new ContractError("stale");
     if (!input.text.trim() && !input.images?.length)
       throw new ContractError("invalid");
-    if (input.images?.length && (!claimImages || control?.reply))
+    if (input.images?.length && (!claimImages || hasReply))
       throw new ContractError("invalid");
     if (
       input.images?.length &&
@@ -846,7 +843,7 @@ export class Conversations {
       offset: session?.read?.size ?? 0,
     };
     const runtime =
-      control?.reply || !execution.model
+      hasReply || !execution.model
         ? undefined
         : this.o.models.workerSettings(execution.cwd, execution.model);
     const abort = new AbortController();
@@ -864,7 +861,7 @@ export class Conversations {
       worker: null,
       ready: false,
       // A control reply has no worker to take a message.
-      ended: !!control?.reply,
+      ended: hasReply,
       runtime,
       images: claimImages?.() ?? [],
       execution,
@@ -892,7 +889,7 @@ export class Conversations {
     beforeAccept?.();
     this.active.set(input.commandId, live);
     try {
-      if (control && !control.reply && session) {
+      if (control && !hasReply && session) {
         live.releaseFile = session.pinLiveFile();
         if (
           live.releaseFile &&
@@ -1290,7 +1287,7 @@ export class Conversations {
     try {
       this.o.owner.lease.assert();
       if (!current()) throw new ContractError("stale");
-      if (control?.reply) {
+      if (control?.reply !== undefined) {
         state.status = "completed";
         state.notice = control.reply;
         return { status: "settled" };
@@ -1598,7 +1595,7 @@ export class Conversations {
         ],
         accepted.session,
       );
-      if (this.o.owner.state === "idle" && !control?.reply)
+      if (this.o.owner.state === "idle" && control?.reply === undefined)
         try {
           this.o.onTurnSettled?.(live.execution.cwd);
         } catch {

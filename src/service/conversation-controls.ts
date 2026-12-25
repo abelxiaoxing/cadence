@@ -16,12 +16,10 @@ import type { FileSnapshot, PrivateFiles } from "./private-files.ts";
 export const CONTROL_BYTES = 384 * 1024;
 export const CONTROL_SCHEMA = "cadence-conversation-workflow/1";
 const CACHE = 512;
-const INCOMPLETE =
-  "Cadence control state for this conversation is missing, incomplete or unreadable. No mode or run is inferred and nothing was repaired. Start a new conversation; preserve this state for local diagnosis.";
+const INCOMPLETE = "Conversation state is invalid. Start a new conversation.";
 const UNRECORDED =
-  "The last Cadence message of this conversation was not durably recorded. Nothing was replayed or repaired. Start a new conversation; preserve this state for local diagnosis.";
-const UNAVAILABLE =
-  "Cadence control state for this conversation could not be read just now. Nothing is inferred; it is read again on the next request.";
+  "The last message was not recorded. Start a new conversation.";
+const UNAVAILABLE = "Conversation state unavailable.";
 export interface Usable {
   state: CadenceConversation;
   file?: FileSnapshot;

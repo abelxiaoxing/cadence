@@ -81,8 +81,7 @@ export const WIP_BACKUP_MS = 30 * 24 * 60 * 60 * 1000;
 export const CONFLICT_BYTES = 8 * 1024 * 1024;
 export const IMPLEMENTATION_REPORT =
   "Call cadence_report alone with status completed or blocked and a concise summary.";
-export const RESTARTED =
-  "Interrupted: Cadence stopped before this run finished (machine restart, crash or automatic recovery). Nothing was replayed; its worktrees and any partial edits are kept for inspection. Start it again to continue.";
+export const RESTARTED = "Run interrupted before finishing.";
 export const FINAL_UNAVAILABLE =
   "The final message exceeded the retained transcript bound and was not retained.";
 
