@@ -54,6 +54,25 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.design-mode-tag {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--workspace-meta-size);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.design-mode-tag.is-discuss {
+  background: var(--bg-elev2);
+  border: 1px solid var(--border-soft);
+  color: var(--text-dim);
+}
+.design-mode-tag.is-deliver {
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--accent-text);
+}
 .design-progress {
   display: flex;
   flex-wrap: wrap;
@@ -228,12 +247,6 @@
   cursor: pointer;
   padding-block: 10px;
 }
-.design-note {
-  display: block;
-  padding: 0 6px 4px;
-  color: var(--text-dim);
-  font-size: var(--workspace-meta-size);
-}
 .design-body > p {
   margin: 4px 0;
 }
@@ -257,9 +270,6 @@
   field-sizing: content;
   max-height: 180px;
   resize: vertical;
-}
-.design-custom > .design-note {
-  flex-basis: 100%;
 }
 .design-custom textarea:not(:focus) {
   border-color: var(--control-fg);

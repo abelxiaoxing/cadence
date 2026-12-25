@@ -47,13 +47,7 @@ export function ChatHeader({
   return (
     <header
       className="conversation-header"
-      title={
-        headStale
-          ? t(
-              "Conversation state is not current. Previously read content may be shown; this does not mean work has stopped.",
-            )
-          : undefined
-      }
+      title={headStale ? t("Status out of date") : undefined}
     >
       <div className="conversation-heading">
         <FiMessageSquare aria-hidden="true" />

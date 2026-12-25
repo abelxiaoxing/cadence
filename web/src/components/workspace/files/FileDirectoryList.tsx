@@ -172,9 +172,7 @@ export function FileDirectoryList({
         <p className="panel-empty">{t("No visible files")}</p>
       )}
       {listing?.limited && (
-        <p className="inspector-note">
-          {t("Bounded listing; narrow the directory to see more.")}
-        </p>
+        <p className="inspector-note">{t("List truncated.")}</p>
       )}
     </>
   );

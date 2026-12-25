@@ -101,10 +101,7 @@ export function RoleEditor({
           }}
         >
           <FiSliders aria-hidden="true" />
-          <span className="more-menu-text">
-            <span>{t("Model & role settings")}</span>
-            <small>{t("Assign models to workflow roles and favorites")}</small>
-          </span>
+          <span>{t("Model & role settings")}</span>
         </button>
       );
     }
@@ -116,10 +113,7 @@ export function RoleEditor({
           onClick={() => setOpen(true)}
         >
           <FiSliders aria-hidden="true" />
-          <span className="more-menu-text">
-            <span>{t("Model & role settings")}</span>
-            <small>{t("Assign models to workflow roles and favorites")}</small>
-          </span>
+          <span>{t("Model & role settings")}</span>
         </button>
         {open && client && (
           <ModelSettingsDialog
@@ -451,11 +445,7 @@ function RunRoleForm({
         </label>
       )}
       {error && <p role="alert">{describeError(t, error)}</p>}
-      <p>
-        {t(
-          "Applies only to future workers of this role in this run; already running workers continue unchanged.",
-        )}
-      </p>
+      <p>{t("Applies only to future workers in this run.")}</p>
       {confirmation === identity ? (
         <fieldset aria-label={t("Confirm change")}>
           <p>

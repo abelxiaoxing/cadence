@@ -210,7 +210,7 @@ export function ActivityRow({
             </>
           )}
           <br />
-          {t("History configuration differs; this activity is read-only.")}
+          {t("Read-only")}
         </p>
       ) : !activity.sessionId ? (
         <p className="panel-hint">
@@ -320,9 +320,7 @@ export function ActivityRow({
           <span className="session-sub">{extraLocationLine}</span>
         )}
         {activity.history === "unavailable" && (
-          <span className="session-sub">
-            {t("History configuration differs; this activity is read-only.")}
-          </span>
+          <span className="session-sub">{t("Read-only")}</span>
         )}
       </span>
     </button>
@@ -452,14 +450,13 @@ export function ActivityList({
       </header>
       <div className="lp-section-body activity-dock-body" hidden={!open}>
         {partial && (
-          <p role="status" className="activity-dock-warning">
+          <p
+            role="status"
+            className="activity-dock-warning"
+            title={error || undefined}
+          >
             <span className="status-dot busy" aria-hidden="true" />
-            <span>
-              {t(
-                "Activity list may be incomplete; work not shown here may still be running.",
-              )}
-              {error ? ` (${error})` : ""}
-            </span>
+            <span>{t("Activity list may be incomplete.")}</span>
           </p>
         )}
         {visible?.map(({ path, rows, sessions, unlinked }) => {

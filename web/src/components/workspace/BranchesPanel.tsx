@@ -276,7 +276,7 @@ export function BranchesPanel({
       {view?.pinned && hasMessages && (
         <p className="branches-pinned">
           <ConversationTreeIcon className="branches-pinned-icon" />
-          <span>{t("Viewing an earlier path, not the latest.")}</span>
+          <span>{t("Earlier branch")}</span>
           <button
             type="button"
             className="ghost"
@@ -309,11 +309,6 @@ export function BranchesPanel({
             <ConversationTreeIcon />
           </span>
           <p className="tree-empty-title">{t("No messages yet")}</p>
-          <p className="tree-empty-hint">
-            {t(
-              "Messages appear here as a tree after you send one. Editing or continuing from an earlier message creates a new path, shared with /tree in Pi.",
-            )}
-          </p>
         </div>
       ) : hasMessages && query && filtered.length === 0 ? (
         <p className="panel-empty">{t("No matching messages")}</p>

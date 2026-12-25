@@ -550,9 +550,7 @@ export function TaskSidebar({
             ) : awaitingHistory ? (
               historyReadError ? (
                 <p className="panel-empty" role="status">
-                  {t(
-                    "Conversation history could not be read; this is not an empty history.",
-                  )}
+                  {t("Failed to load history.")}
                 </p>
               ) : (
                 <p className="quiet-loading" role="status">
@@ -623,23 +621,8 @@ export function TaskSidebar({
                   shownChats.length === 0 &&
                   legacy.shownTasksCount === 0 &&
                   hasFilterable &&
-                  // While a page is still being read its own line says so; the
-                  // statement is for pages that remain unread and are not searched.
-                  (!historyMore || (hasMore && !loadingMore)) && (
-                    <p className="panel-hint" role="status">
-                      {t(
-                        "No listed conversation matches; pages not loaded are not searched.",
-                      )}
-                    </p>
-                  )}
-                {shownPinned.length === 0 &&
-                  shownChats.length === 0 &&
-                  legacy.shownTasksCount === 0 &&
-                  hasFilterable &&
-                  Boolean(filter.trim()) &&
-                  Boolean(historyMore) &&
-                  !hasMore &&
-                  !loadingMore && (
+                  (!historyMore ||
+                    (!loadingMore && (hasMore || Boolean(filter.trim())))) && (
                     <p className="panel-hint" role="status">
                       {t("No matching conversations.")}
                     </p>

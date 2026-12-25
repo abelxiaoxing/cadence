@@ -33,11 +33,9 @@ type Listing = Extract<WorkbenchResult, { kind: "files" | "directories" }>;
 type Problem = { step: "read" | "open"; code: string };
 const readProblems: Readonly<Record<string, MessageKey>> = {
   relative: "Enter a full path, for example ~/project.",
-  invalid: "This folder does not exist. Check the path.",
-  forbidden:
-    "This location cannot be browsed: it belongs to another account, is protected, or is not a plain folder (for example a link).",
-  unavailable:
-    "This folder could not be read right now; it may lack read permission. Try again.",
+  invalid: "Folder not found.",
+  forbidden: "Cannot browse this location.",
+  unavailable: "Could not read folder.",
 };
 /** A full service-host path, or `~` for the service account's home. */
 const full = (path: string) =>
@@ -291,21 +289,16 @@ export function ProjectPicker({
   };
   const message =
     problem &&
-    (problem.step === "read" && readProblems[problem.code]
-      ? t(readProblems[problem.code])
-      : describeError(t, problem.code));
+    (problem.code === "registry-locked"
+      ? t("Project registry busy; try again shortly.")
+      : problem.step === "read" && readProblems[problem.code]
+        ? t(readProblems[problem.code])
+        : describeError(t, problem.code));
   return (
     <ActionDialog
       title={t(selectOnly ? "Choose working folder" : "Open working folder")}
       onClose={onClose}
     >
-      <p>
-        {t(
-          selectOnly
-            ? "Choose a folder on the service host. Nothing starts until you send."
-            : "Choose a folder on the service host. Opening starts that project's service if needed; current work keeps running.",
-        )}
-      </p>
       {projects.length > 0 && (
         <section className="cwd-recent" aria-label={t("Recent folders")}>
           <h3>{t("Recent folders")}</h3>
@@ -528,24 +521,9 @@ export function ProjectPicker({
         )}
       </div>
       {listing?.limited && (
-        <p className="inspector-note">
-          {t("Bounded listing; narrow the directory to see more.")}
-        </p>
+        <p className="inspector-note">{t("List truncated.")}</p>
       )}
-      {message && (
-        <p role="alert">
-          {message}
-          {problem?.code === "registry-locked" && (
-            <>
-              {" "}
-              —{" "}
-              {t(
-                "Another Cadence process is updating the project registry. Wait a moment, then try again.",
-              )}
-            </>
-          )}
-        </p>
-      )}
+      {message && <p role="alert">{message}</p>}
       <footer className="cwd-footer">
         {target && (
           <p className="cwd-target">

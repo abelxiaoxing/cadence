@@ -70,7 +70,7 @@ function SelectedGraph({
       {page &&
         ("kind" in page ? (
           <>
-            <p>{t("Validation in progress; not an empty graph.")}</p>
+            <p>{t("Reading…")}</p>
             <button
               type="button"
               disabled={busy}

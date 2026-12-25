@@ -91,11 +91,6 @@ export function ArtifactPreview({
           text={sel ? lines.slice(sel.start - 1, sel.end).join("\n") : text}
         />
       </div>
-      <p className="fp-notice">
-        {t(
-          "A captured page, not the file's current content; full paging and copy are above.",
-        )}
-      </p>
       <div style={{ fontSize: `${zoom}em` }}>
         {view === "markdown" ? (
           <div className="fp-toc-layout">

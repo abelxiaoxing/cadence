@@ -211,7 +211,7 @@ export function FileChangeCard({
             <button
               type="button"
               className="file-diff-path file-diff-path-link"
-              title={`${data.filePath} · ${t("Open current file on disk (not a historical snapshot)")}`}
+              title={data.filePath}
               onClick={() => previewLink.open(data.filePath, turnCwd)}
             >
               {data.filePath}
@@ -235,15 +235,10 @@ export function FileChangeCard({
             {!data.isWrite && <span className="del">-{data.deletions}</span>}
           </span>
         </div>
-        <span
-          className="file-diff-claim"
-          title={t(
-            "Built from the call's recorded arguments. It is not compared with the file, so it is not proof of what the file holds.",
-          )}
-        >
+        <span className="file-diff-claim">
           {failed && <FiAlertCircle aria-hidden="true" />}
           {failed
-            ? t("Error recorded: requested, not applied")
+            ? t("Failed")
             : data.isWrite
               ? t("Requested content")
               : t("Requested change")}

@@ -135,8 +135,10 @@ export function useChatSendState(id: string, draftKey: string) {
           now.current.active
             ? apply({ type: "none", id: commandId })
             : now.current.receipt?.id !== commandId
-        )
-          refuse(t(sendFailureMessage("none"), { code }));
+        ) {
+          console.warn("[cadence] detached send refused:", { commandId, code });
+          refuse(t(sendFailureMessage("none")));
+        }
       }),
     [draftKey, apply, refuse, t],
   );
@@ -412,10 +414,10 @@ export function useChatSend({
       const actual = messageCharacters(text);
       if (actual <= MAX_USER_INPUT_TEXT_CHARS) return false;
       refuse(
-        t(
-          "Message too long: {actual} characters, maximum {max}. Not sent; draft kept.",
-          { actual, max: MAX_USER_INPUT_TEXT_CHARS },
-        ),
+        t("Message too long ({actual} / {max} characters).", {
+          actual,
+          max: MAX_USER_INPUT_TEXT_CHARS,
+        }),
       );
       return true;
     },
@@ -512,11 +514,7 @@ export function useChatSend({
       return null;
     }
     if (!prepareOnly && (cadence || entering) && !cadenceKnown) {
-      refuse(
-        t(
-          "Cadence state unavailable; refresh the conversation before sending.",
-        ),
-      );
+      refuse(t("Cadence state unavailable"));
       return null;
     }
     if ((!prepareForSend || retained) && viewer && !viewer.current())

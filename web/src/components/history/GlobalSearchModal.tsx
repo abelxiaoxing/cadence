@@ -13,7 +13,7 @@ import { FiSearch } from "react-icons/fi";
 import { isComposingEvent } from "../../app/use-app-shortcuts";
 import { searchRequest } from "../../history/search-request";
 import { emptySearchWindow } from "../../history/search-summary";
-import { useT } from "../../i18n/locale";
+import { describeError, useT } from "../../i18n/locale";
 import type {
   ReadCursor,
   SearchHit,
@@ -57,15 +57,17 @@ export function GlobalSearchModal({
       try {
         const reply = await client.search(cursor, abort.signal);
         if (lastReqRef.current !== reqId || abort.signal.aborted) return;
-        if (reply.kind === "error") setError(reply.error.code);
-        else {
+        if (reply.kind === "error") {
+          console.warn("[cadence] search failed:", reply.error.code);
+          setError(reply.error.code);
+        } else {
           reveal.current = true;
           setPage(reply.value);
           setActive(0);
         }
       } catch {
         if (lastReqRef.current === reqId && !abort.signal.aborted)
-          setError("Search unavailable or invalid; no automatic retry.");
+          setError("Search failed.");
       } finally {
         if (lastReqRef.current === reqId && !abort.signal.aborted)
           setPending(false);
@@ -92,7 +94,7 @@ export function GlobalSearchModal({
     try {
       cursor = searchRequest(frozenSeed, query);
     } catch {
-      setError("Query must be 1–1024 UTF-8 bytes; it was not clipped.");
+      setError("Query must be 1–1024 bytes.");
       return;
     }
     const timer = setTimeout(() => void search(cursor, reqId), 300);
@@ -151,21 +153,15 @@ export function GlobalSearchModal({
             }}
           />
         </div>
-        <p>
-          {t(
-            "Case-sensitive literal search of {kind} {id} (snapshot {seq}); read-only, no model request.",
-            {
-              kind: tx(frozenSeed.scope.kind),
-              id: frozenSeed.scope.id,
-              seq: frozenSeed.snapshotSeq,
-            },
-          )}
-        </p>
         <div className="gs-results" ref={results}>
           {pending && <p role="status">{t("Searching…")}</p>}
           {error && (
             <p role="alert">
-              {t("Search refused: {error}", { error: tx(error) })}
+              {error === "Search failed."
+                ? t("Search failed.")
+                : error === "Query must be 1–1024 bytes."
+                  ? t("Query must be 1–1024 bytes.")
+                  : describeError(t, error)}
             </p>
           )}
           {!query && <p>{t("Type to search this scope.")}</p>}

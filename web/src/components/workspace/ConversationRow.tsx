@@ -33,7 +33,7 @@ import {
   renameCommand,
 } from "../../client/conversation-admin";
 import type { useConversationHistory } from "../../client/use-conversation-history";
-import { describeError, type MessageKey, useT } from "../../i18n/locale";
+import { type MessageKey, useT } from "../../i18n/locale";
 import { dismissToasts, notify } from "../../layout/toasts";
 import { rowTime } from "../../navigation/time-groups";
 
@@ -50,18 +50,14 @@ const PENDING: Readonly<Record<RowAction, MessageKey>> = {
   unarchive: "Unarchiving…",
 };
 const REFUSED: Readonly<Record<RowAction, MessageKey>> = {
-  rename: "The conversation was not renamed ({code}). Its name is unchanged.",
-  archive:
-    "The conversation was not archived ({code}). It stays in the history.",
-  unarchive: "The conversation was not unarchived ({code}). It stays archived.",
+  rename: "Failed to rename.",
+  archive: "Failed to archive.",
+  unarchive: "Failed to unarchive.",
 };
 const UNKNOWN: Readonly<Record<RowAction, MessageKey>> = {
-  rename:
-    "Rename outcome is unknown ({code}). The list shows the recorded name when it is read again; nothing is retried.",
-  archive:
-    "Archive outcome is unknown ({code}). The lists show the recorded state when they are read again; nothing is retried.",
-  unarchive:
-    "Archive outcome is unknown ({code}). The lists show the recorded state when they are read again; nothing is retried.",
+  rename: "Rename unconfirmed.",
+  archive: "Archive unconfirmed.",
+  unarchive: "Unarchive unconfirmed.",
 };
 const toastKey = (id: string) => `conversation-row:${id}`;
 
@@ -132,16 +128,13 @@ export function useConversationCommands(
     set({ pending: action });
     void conversationCommand(client, command).then((outcome) => {
       if (!alive.current || generation.current !== ticket) return;
+      if (outcome.kind !== "accepted")
+        console.warn("[cadence] conversation command:", action, outcome);
       const { row, refusal, reread } = settleRow(action, outcome);
       set(row);
-      if (refusal)
-        notify("error", t(refusal.text, { code: refusal.code }), toastKey(id));
+      if (refusal) notify("error", t(refusal.text), toastKey(id));
       else if (!row && action === "archive")
-        notify(
-          "info",
-          t("Archived; restore it from Archived conversations."),
-          toastKey(id),
-        );
+        notify("info", t("Archived."), toastKey(id));
       if (reread) onChanged(id);
     });
   };
@@ -263,9 +256,7 @@ export function ConversationRow({
     if (name !== chat.title) onRename?.(name);
   };
   const pendingLabel = row?.pending ? t(PENDING[row.pending]) : "";
-  const unknownNote = row?.unknown
-    ? t(UNKNOWN[row.unknown.action], { code: row.unknown.code })
-    : "";
+  const unknownNote = row?.unknown ? t(UNKNOWN[row.unknown.action]) : "";
   if (editing)
     return (
       // A form: Enter in the field submits it, never while an IME composes.
@@ -451,11 +442,6 @@ export function ArchivedList({
         <FiArrowLeft aria-hidden="true" />
         {t("Back to history")}
       </button>
-      <p className="panel-hint">
-        {t(
-          "Archiving hides a conversation from the history; its session file stays.",
-        )}
-      </p>
       {rows.length > 0 && (
         <input
           type="search"
@@ -469,10 +455,7 @@ export function ArchivedList({
       {list.error && (
         <div className="lp-history-error">
           <p role="alert" className="lp-history-error-text">
-            {t(
-              "Archived conversations could not be read; this is not an empty list.",
-            )}{" "}
-            {describeError(t, list.error)}
+            {t("Failed to load archived conversations.")}
           </p>
           <button
             type="button"

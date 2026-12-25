@@ -50,13 +50,11 @@ export function StatusItem({
  * ready connection states nothing beside its dot and figure. */
 export function ConnectionStatus({
   dot,
-  tip,
   latency,
   latencyPlaceholder,
   children,
 }: {
   dot: string;
-  tip: string;
   /** Whole milliseconds, or null while none is known or the state is not one
    * a round trip describes. */
   latency: number | null;
@@ -68,11 +66,11 @@ export function ConnectionStatus({
   const { t } = useT();
   const title =
     latency === null
-      ? tip
-      : `${t(
+      ? undefined
+      : t(
           "Network latency: {ms}ms (fastest request of the last minute, from send to the first reply byte).",
           { ms: latency },
-        )} ${tip}`;
+        );
   return (
     <span className="status-item status-conn" title={title}>
       <span className={`status-dot ${dot}`} aria-hidden="true" />

@@ -18,8 +18,6 @@ export interface SendAnchor {
   from: number;
   /** The first line of the message acted on, for the composer's strip. */
   label: string;
-  /** The message had attachments that were not retained. */
-  media: boolean;
   /** The draft text the composer held before, restored on Cancel. */
   stash: string;
 }
@@ -76,7 +74,6 @@ export function decodeAnchor(saved: string | null): SendAnchor | null {
       turnId: o.turnId,
       from: o.from as number,
       label: o.label,
-      media: o.media === true,
       stash: o.stash,
     };
   } catch {

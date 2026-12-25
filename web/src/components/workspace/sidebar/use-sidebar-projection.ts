@@ -231,21 +231,17 @@ export function useSidebarProjection({
     ? []
     : awaitingHistory
       ? !executionStopped && historyReadError
-        ? [
-            t(
-              "Activity list may be incomplete; work not shown here may still be running.",
-            ),
-          ]
+        ? [t("Activity list may be incomplete.")]
         : []
       : [
           !executionStopped &&
             !activeRunsLoading &&
             activeRuns?.status !== "complete" &&
-            t("Active runs unavailable; missing work may still be running."),
+            t("Active runs unavailable."),
           !executionStopped &&
             !workflowLoading &&
             workflowError &&
-            t("Workflow activity unavailable; work may still be running."),
+            t("Workflow status unavailable."),
           !executionStopped &&
             !chatActivityLoading &&
             !chatActivityKnown &&

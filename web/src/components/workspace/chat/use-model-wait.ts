@@ -103,11 +103,7 @@ export function useModelWait({
         modelWaitDisposition(waiting, latestAvailability.current) === "cancel"
       ) {
         clearModelWait();
-        refuse(
-          t(
-            "The connection changed; your model and draft are kept. Send again when ready.",
-          ),
-        );
+        refuse(t("Connection changed; send again."));
         return;
       }
       waitingSend.current = chooseWaitingModel(waiting, choice, installed);
@@ -140,13 +136,7 @@ export function useModelWait({
     const disposition = modelWaitDisposition(waiting, availability);
     if (disposition === "cancel") {
       clearModelWait();
-      notify(
-        "error",
-        t(
-          "The connection changed; your model and draft are kept. Send again when ready.",
-        ),
-        toastKey,
-      );
+      notify("error", t("Connection changed; send again."), toastKey);
     } else if (resume && disposition === "ready" && canResume && !running) {
       setResume(false);
       const resumed = resumeSend.current(waiting);

@@ -71,7 +71,7 @@ function SelectedEntity({
       {page &&
         ("kind" in page ? (
           <>
-            <p>{t("Validation in progress; not missing.")}</p>
+            <p>{t("Reading…")}</p>
             <button
               type="button"
               disabled={busy}

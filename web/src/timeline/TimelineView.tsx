@@ -15,16 +15,10 @@ export function TimelineView({
   seed: ListRequest;
   onSearch: () => void;
 }) {
-  const { t } = useT();
   const pager = usePage(client, { ...seed, reader: "events" }),
     page = pager.page;
   return (
     <section className="timeline-view">
-      <p>
-        {t(
-          "Ordered by commit, not wall time; replay only moves the view, and unknown timing is not reconstructed.",
-        )}
-      </p>
       <PageControls pager={pager} />
       {page && !("kind" in page) && (
         <MountedTimeline
@@ -85,11 +79,7 @@ function MountedTimeline({
   }, [records, seed.scope.id, locale]);
   return (
     <>
-      {error && (
-        <p role="alert">
-          {t("Timeline view unavailable; recorded events are unchanged.")}
-        </p>
-      )}
+      {error && <p role="alert">{t("Timeline unavailable.")}</p>}
       <div className="timeline-mount" ref={ref} />
       {fields && <ContentExplorer client={client} seed={seed} />}
     </>

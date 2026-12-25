@@ -168,16 +168,7 @@ export const AppNotificationAction = memo(function AppNotificationAction({
       ) : (
         <FiBellOff aria-hidden="true" />
       )}
-      <span className="more-menu-text">
-        {t("Desktop notifications")}
-        <small>
-          {t(
-            notifyEnabled
-              ? "Notify when a background tab needs attention."
-              : "Off. Enable to alert when background work needs you.",
-          )}
-        </small>
-      </span>
+      <span>{t("Desktop notifications")}</span>
     </button>
   );
 });

@@ -188,15 +188,13 @@ export function useComposerMenus({
     {
       id: "cadence" as const,
       command: "/cadence",
-      description: t(
-        "Turn on Cadence mode on your next message for coordinated development and isolated delivery.",
-      ),
+      description: t("Turn on Cadence mode"),
       visible: !cadence.active,
     },
     {
       id: "cadence-exit" as const,
       command: "/cadence exit",
-      description: t("Exit Cadence mode on your next message."),
+      description: t("Exit Cadence mode"),
       visible: cadence.active && !cadence.disabled,
     },
   ].filter(

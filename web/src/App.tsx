@@ -435,13 +435,6 @@ export function App({
           C
         </span>
         <h1>{t("Detached")}</h1>
-        <p>{t("Accepted work keeps running; nothing was cancelled.")}</p>
-        {conn.receipts.map((value) => (
-          <p key={value.commandId}>
-            {t("Command to check after reconnecting:")}{" "}
-            <code>{value.commandId}</code>
-          </p>
-        ))}
         <button
           type="button"
           className="primary"

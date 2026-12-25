@@ -30,11 +30,7 @@ export function RunSummary({
       </dl>
       <Coverage value={run.coverage} />
       <details>
-        <summary>
-          {t(
-            "Native / recording / parent settlement facts (independent of human review)",
-          )}
-        </summary>
+        <summary>{t("Settlement details")}</summary>
         <pre>
           {run.settlement
             ? JSON.stringify(run.settlement, null, 2)

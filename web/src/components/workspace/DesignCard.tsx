@@ -366,6 +366,13 @@ export function DesignCard({
               >
                 {collapsed ? summary : q.question}
               </h3>
+              <span
+                className={`design-mode-tag ${
+                  draft.next === "discuss" ? "is-discuss" : "is-deliver"
+                }`}
+              >
+                {t(draft.next === "discuss" ? "Discuss" : "Implement directly")}
+              </span>
               {count &&
                 (collapsed ? (
                   <span>{count}</span>
@@ -613,22 +620,13 @@ export function DesignCard({
                 <button type="button" onClick={() => setCustom(undefined)}>
                   {t("Discard typed answer")}
                 </button>
-                <span className="design-note">
-                  {t("Press {keys} to apply", {
-                    keys: formatShortcutHint("Mod+Enter"),
-                  })}
-                </span>
               </fieldset>
             )}
-            <span className="design-note" role="status">
-              {savingAnswer
-                ? t("Saving answer…")
-                : draft.next === "discuss"
-                  ? t(
-                      "The last answer continues the discussion without implementing.",
-                    )
-                  : t("The last answer starts implementation directly.")}
-            </span>
+            {savingAnswer && (
+              <span className="visually-hidden" role="status">
+                {t("Saving answer…")}
+              </span>
+            )}
           </div>
         </>
       )}

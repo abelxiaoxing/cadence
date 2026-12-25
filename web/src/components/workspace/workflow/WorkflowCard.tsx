@@ -10,7 +10,6 @@ import {
 } from "react";
 import { modelLabel } from "../../../../../src/service/contracts/models.ts";
 import {
-  hasReviewHistory,
   stepDisplayState,
   type WorkflowRun,
   type WorkflowStep,
@@ -228,10 +227,7 @@ function WorkflowCardView({
       </header>
       {(page.error || history.error || error) && (
         <p role="alert">
-          {error || page.error || history.error} ·{" "}
-          {t(
-            "State unavailable is not completion; nothing is resubmitted automatically.",
-          )}
+          {describeError(t, error || page.error || history.error || "")}
         </p>
       )}
       {/* What the delivery could not meet leads the view, before anything
@@ -369,26 +365,20 @@ function WorkflowCardView({
               </>
             ) : agreementRead.error && agreementRead.error !== "unavailable" ? (
               <p className="inspector-note" role="alert">
-                {t("Execution agreement could not be read: {reason}", {
-                  reason: describeError(t, agreementRead.error),
-                })}{" "}
+                {describeError(t, agreementRead.error)}{" "}
                 <button type="button" onClick={() => agreementRead.refresh()}>
                   {t("Try again")}
                 </button>
               </p>
             ) : agreementRead.error === "unavailable" ? (
               <p className="inspector-note">
-                {t(
-                  "Execution agreement is unavailable or not recorded for this run.",
-                )}{" "}
+                {t("Execution agreement unavailable.")}{" "}
                 <button type="button" onClick={() => agreementRead.refresh()}>
                   {t("Try again")}
                 </button>
               </p>
             ) : (
-              <p className="inspector-note">
-                {t("No execution agreement recorded for this run.")}
-              </p>
+              <p className="inspector-note">{t("No execution agreement.")}</p>
             ))}
         </details>
       )}
@@ -406,13 +396,6 @@ function WorkflowCardView({
         <p>
           {t("Quality cleanup")} · {run.quality.changed} {t("changed files")}
           {run.quality.reverted ? ` · ${t("Reverted")}` : ""}
-        </p>
-      )}
-      {run && hasReviewHistory(run) && (
-        <p className="inspector-note">
-          {t(
-            "Agent review is not human review; isolated checkouts and their results are kept.",
-          )}
         </p>
       )}
       {run && (
@@ -580,11 +563,7 @@ function WorkflowCardView({
           </ol>
         </>
       )}
-      {active && busy && (
-        <p role="status">
-          {t("Stop requested; settlement is not yet confirmed.")}
-        </p>
-      )}
+      {active && busy && <p role="status">{t("Stopping…")}</p>}
       {active && (
         <button
           type="button"
@@ -635,10 +614,6 @@ export function WorkflowAttemptSummary({
       {t(
         "Attempts shown: {partial} partial · {blocked} blocked · {failed} failed",
         { partial, blocked, failed: count("failed") },
-      )}
-      {" · "}
-      {t(
-        "Partial or blocked assignments preserve work; they are not process failures or delivery approval.",
       )}
     </p>
   );

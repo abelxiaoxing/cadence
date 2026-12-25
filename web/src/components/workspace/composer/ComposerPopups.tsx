@@ -178,11 +178,7 @@ export function ComposerMentionMenu({
             )}
           </button>
         ))}
-        {limited && (
-          <p className="mention-menu-note">
-            {t("Bounded listing; narrow the directory to see more.")}
-          </p>
-        )}
+        {limited && <p className="mention-menu-note">{t("List truncated.")}</p>}
       </div>
     </div>
   );

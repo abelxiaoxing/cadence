@@ -94,11 +94,6 @@ export function AppHistoryContent({
               {t("snapshot {seq}", { seq: snapshotSeq ?? "" })}
             </summary>
             <code>{scope.id}</code>
-            <p>
-              {t(
-                "Pages and old outcomes are historical observations, not renewed consent.",
-              )}
-            </p>
           </details>
         </header>
       )}
@@ -113,11 +108,6 @@ export function AppHistoryContent({
               <Crystal />
             </span>
             <h2>{historyPlaceholder}</h2>
-            <p>
-              {t(
-                "History is readonly. Start new work in a conversation with /cadence.",
-              )}
-            </p>
           </section>
         )}
         {seed && detail ? (
@@ -182,9 +172,7 @@ export function AppHistoryContent({
                       <p className="panel-empty">
                         {hasTaskObservation
                           ? t("No runs recorded in this snapshot.")
-                          : t(
-                              "No snapshot read yet; an empty list does not mean no work ran.",
-                            )}
+                          : t("Reading…")}
                       </p>
                     )}
                   </section>

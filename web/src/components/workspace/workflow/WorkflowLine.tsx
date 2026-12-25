@@ -228,9 +228,7 @@ export function WorkflowOutcome({
               {t("Draft a continuation request")}
             </button>
           ) : (
-            t(
-              "Ask Cadence to check whether the preserved work can be continued in a new delivery.",
-            )
+            t("Can be continued in a new delivery.")
           )}
         </p>
       )}
@@ -248,10 +246,7 @@ export function WorkflowOutcome({
             <>
               <dt>{t("Uncommitted changes preserved")}</dt>
               <dd>
-                <code>{sync.backup.ref}</code> ·{" "}
-                {t(
-                  "Expires 30 days after settlement only if it still points to the same object.",
-                )}
+                <code>{sync.backup.ref}</code> · {t("Expires in 30 days")}
               </dd>
             </>
           )}
@@ -477,11 +472,7 @@ export function WorkflowLine({
           </button>
         )}
       </div>
-      {live && busy && (
-        <p role="status">
-          {t("Stop requested; settlement is not yet confirmed.")}
-        </p>
-      )}
+      {live && busy && <p role="status">{t("Stopping…")}</p>}
       {error ? (
         <p className="workflow-line-reason" role="alert">
           {describeError(t, error)}

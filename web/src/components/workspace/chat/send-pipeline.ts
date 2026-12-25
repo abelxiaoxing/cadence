@@ -94,16 +94,17 @@ export async function runPrepareOnlyPipeline(
     }
     if (!current()) return;
     ctx.refreshPrepareOnly();
-    ctx.setError(
-      ctx.t(
-        "Execution was prepared, but the conversation was unreadable, so this message was not sent. Review it and send again.",
-      ),
-    );
+    ctx.setError(ctx.t("Conversation unreadable; message not sent."));
   } catch (err) {
     const code = err instanceof Error ? err.message : "unavailable";
     if (current()) {
       const effect = preparationEffect(err);
-      const text = ctx.t(unsentMessage(preparation, effect, code), { code });
+      console.warn("[cadence] prepare-only failed:", {
+        stage: preparation,
+        effect,
+        code,
+      });
+      const text = ctx.t(unsentMessage(preparation, effect, code));
       if (preparation === "not-dispatched" || effect === "none")
         ctx.refuse(text);
       else ctx.setError(text);
@@ -138,10 +139,7 @@ export async function runSendPipeline(
     if (!admissible() || (epoch && authority && authority.epoch !== epoch))
       throw new Error("stale");
   };
-  const uploadFailure = () =>
-    ctx.refuse(
-      ctx.t("Message upload failed. Nothing was sent; your draft is kept."),
-    );
+  const uploadFailure = () => ctx.refuse(ctx.t("Message upload failed."));
   let preparation: PreparationStage = "not-dispatched";
 
   const dispatch = async (command: ReturnType<typeof sendCommand>) => {
@@ -159,9 +157,12 @@ export async function runSendPipeline(
     }
     if (ctx.now.current.active?.commandId !== id) return;
     if (reply.kind === "error") {
-      const error = ctx.t(sendFailureMessage(reply.error.effect), {
+      console.warn("[cadence] send failed:", {
+        commandId: id,
+        effect: reply.error.effect,
         code: reply.error.code,
       });
+      const error = ctx.t(sendFailureMessage(reply.error.effect));
       if (reply.error.effect === "none") {
         if (ctx.apply({ type: "none", id })) ctx.refuse(error);
       } else ctx.apply({ type: "unknown", id, error });
@@ -229,11 +230,7 @@ export async function runSendPipeline(
         ctx.apply({ type: "model", id: intent.command.commandId });
       } else {
         ctx.clearModelWait();
-        ctx.refuse(
-          ctx.t(
-            "The connection changed; your model and draft are kept. Send again when ready.",
-          ),
-        );
+        ctx.refuse(ctx.t("Connection changed; send again."));
       }
       ctx.openModels(true);
       ctx.signalModelOpen();
@@ -291,11 +288,7 @@ export async function runSendPipeline(
       check(catalog.value.version.epoch);
       const plan = restoreModelPlan(catalog.value, restoreChoice);
       if (plan.kind === "picker") {
-        ctx.setError(
-          ctx.t(
-            "Your saved model is no longer available. Choose a model to send this message.",
-          ),
-        );
+        ctx.setError(ctx.t("Saved model unavailable. Choose a model."));
         chooseFirst(catalog.value.version.epoch);
         return;
       }
@@ -313,12 +306,8 @@ export async function runSendPipeline(
       });
       if (!current()) return;
       if (restored.kind === "error") {
-        ctx.setError(
-          ctx.t(
-            "The saved model could not be restored ({code}). Choose a model to continue.",
-            { code: restored.error.code },
-          ),
-        );
+        console.warn("[cadence] restore-model failed:", restored.error.code);
+        ctx.setError(ctx.t("Could not restore model. Choose a model."));
         chooseFirst(catalog.value.version.epoch);
         return;
       }
@@ -359,11 +348,7 @@ export async function runSendPipeline(
             m.images,
         )
       ) {
-        ctx.refuse(
-          ctx.t(
-            "The selected model does not support images. Choose a vision model or remove the images.",
-          ),
-        );
+        ctx.refuse(ctx.t("Selected model does not support images."));
         return;
       }
     }
@@ -398,14 +383,21 @@ export async function runSendPipeline(
       ctx.now.current.active?.commandId === commandId &&
       ctx.now.current.active.phase === "dispatched"
     ) {
+      console.warn("[cadence] send uncertain:", { commandId, code });
       ctx.apply({
         type: "unknown",
         id: commandId,
-        error: ctx.t(sendFailureMessage(), { code }),
+        error: ctx.t(sendFailureMessage()),
       });
     } else if (current()) {
       const effect = preparationEffect(err);
-      const text = ctx.t(unsentMessage(preparation, effect, code), { code });
+      console.warn("[cadence] send failed:", {
+        commandId,
+        stage: preparation,
+        effect,
+        code,
+      });
+      const text = ctx.t(unsentMessage(preparation, effect, code));
       // A pre-dispatch failure or reliable no-effect refusal changed nothing.
       if (preparation === "not-dispatched" || effect === "none")
         ctx.refuse(text);

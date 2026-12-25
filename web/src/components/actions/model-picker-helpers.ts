@@ -32,14 +32,11 @@ export const AUTH_SOURCE_LABELS: Record<ModelAuthSource, MessageKey> = {
 };
 
 export const MODEL_ERRORS: Record<string, MessageKey> = {
-  conflict:
-    "A reply or workflow is still running here; switch models after it finishes.",
-  stale: "The model list changed; choose again from the current list.",
-  "auth-unavailable":
-    "This model's credentials are unavailable; check auth.json or the provider's API key.",
-  "unsupported-context": "This model or thinking level is not supported.",
-  uncertain:
-    "The choice was not confirmed; check the current model before choosing again.",
+  conflict: "Wait for reply to finish.",
+  stale: "Model list changed; try again.",
+  "auth-unavailable": "Model credentials unavailable.",
+  "unsupported-context": "Model or thinking level not supported.",
+  uncertain: "Model change unconfirmed.",
 };
 
 export const sameSelector = (a: ModelSelector, b: ModelSelector) =>

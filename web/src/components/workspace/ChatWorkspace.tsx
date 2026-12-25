@@ -672,7 +672,6 @@ export function ChatWorkspace({
 
   const history = useTranscriptRows({
     onDiscuss,
-    t,
     client,
     count: conversation.count,
     rows: scrollState.rows,
@@ -758,9 +757,7 @@ export function ChatWorkspace({
     hint: composerState.composerHint,
     running: !!running,
     canStop: !sendState.busy && sendCtrl.turnCurrent(),
-    stopBlocked:
-      waitingReason ??
-      t("Action context unavailable; refresh to read it again."),
+    stopBlocked: waitingReason ?? t("Unavailable; refresh."),
     onStop: () => void sendCtrl.interrupt(),
     canSend: composerState.canSendButton,
     onSend: () => void sendCtrl.send(),
@@ -943,9 +940,7 @@ export function ChatWorkspace({
           void sendCtrl.withdrawInput(waiting, recall)
         }
         onRestore={sendCtrl.restoreUndelivered}
-        cadenceKnown={cadenceKnown}
         state={state}
-        runsCount={wf.runs.length}
         failedRunsCount={wf.failedRunsCount}
         onRetryRuns={wf.flows.refresh}
         error={matchedPending ? "" : sendState.error}

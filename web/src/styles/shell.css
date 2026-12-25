@@ -1552,20 +1552,12 @@ button.status-cwd:disabled {
   display: flex;
   width: 100%;
   justify-content: flex-start;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   padding: 8px 10px;
   border: 0;
   background: transparent;
   text-align: left;
-}
-.more-menu-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.more-menu-text small {
-  font-size: 11px;
 }
 
 /* ---- Project-less entry: one central Open action ---- */

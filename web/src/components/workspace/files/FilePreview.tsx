@@ -883,9 +883,7 @@ export function FilePreview({
                 }
               />
               {currentFile.limited && (
-                <p className="inspector-note">
-                  {t("Preview truncated; this is not the whole file.")}
-                </p>
+                <p className="inspector-note">{t("Preview is truncated.")}</p>
               )}
             </div>
           </div>
@@ -903,9 +901,7 @@ export function FilePreview({
               }
             />
             {currentFile.limited && (
-              <p className="inspector-note">
-                {t("Preview truncated; this is not the whole file.")}
-              </p>
+              <p className="inspector-note">{t("Preview is truncated.")}</p>
             )}
           </>
         ))}

@@ -131,13 +131,13 @@ export function resolveModeToggleOutcome(input: {
   if (input.slashCadence) {
     return {
       kind: "refuse",
-      message: "Remove the /cadence prefix to send as an ordinary message.",
+      message: "Remove /cadence to send normally.",
     };
   }
   if (input.phraseExit) {
     return {
       kind: "refuse",
-      message: "Edit the exit command to stay in Cadence mode.",
+      message: "Edit the exit command to stay in Cadence.",
     };
   }
   return { kind: "toggle", target: input.cadence ? "exit" : "enter" };

@@ -54,10 +54,7 @@ export function useChatDecisionViews({
 
   const archivedNotice = !parked && wf.archivedProposal && (
     <p role="note" className="panel-hint">
-      {t(
-        "An earlier pre-upgrade plan ({goal}) is archived read-only and will not run automatically.",
-        { goal: wf.archivedProposal.plan.goal },
-      )}
+      {t("Archived plan ({goal})", { goal: wf.archivedProposal.plan.goal })}
     </p>
   );
 

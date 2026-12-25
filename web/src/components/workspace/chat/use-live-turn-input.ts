@@ -19,7 +19,7 @@ import {
 import { uploadMessage } from "../../../client/conversation-send";
 import type { useConversation } from "../../../client/use-conversation";
 import { pushPromptHistory } from "../../../composer/prompt-history";
-import { describeError, useT } from "../../../i18n/locale";
+import { useT } from "../../../i18n/locale";
 import type { SendEvent } from "./send-lifecycle";
 import type { ReplyClock, ViewerTicket } from "./types";
 import type { DraftEntry } from "./use-chat-draft";
@@ -148,8 +148,7 @@ export function useLiveTurnInput({
   const canInput =
     inputCurrent() && !busy && !pending && !attaching && !inputBusy.current;
 
-  const uploadFailure = () =>
-    refuse(t("Message upload failed. Nothing was sent; your draft is kept."));
+  const uploadFailure = () => refuse(t("Message upload failed."));
 
   const sendInput = async (mode: InputMode) => {
     if (
@@ -190,13 +189,10 @@ export function useLiveTurnInput({
         sentInputs.current.set(command.commandId, text);
         pushPromptHistory(workspaceId, text);
         setDraft("");
-      } else if (outcome.kind === "refused")
-        refuse(
-          t(
-            "The running reply did not take the message ({reason}). Your text stays here.",
-            { reason: describeError(t, outcome.code) },
-          ),
-        );
+      } else if (outcome.kind === "refused") {
+        console.warn("[cadence] live-input refused:", outcome.code);
+        refuse(t("Could not send message."));
+      }
       // Unknown: the text stays, and the next read shows whether it waits.
       else setError(outcome.code);
       conversation.refresh();
@@ -239,17 +235,14 @@ export function useLiveTurnInput({
         // Never overwrite a newer draft when recalling a withdrawn input.
         if (recall && whole !== undefined && !renderedBranch.aborted)
           setEntry((prior) => (prior.text === "" ? { text: whole } : prior));
-      } else if (outcome.kind === "refused")
+      } else if (outcome.kind === "refused") {
+        console.warn("[cadence] withdraw refused:", outcome.code);
         refuse(
           outcome.code === "conflict"
-            ? t(
-                "That message has already been handed to the model and can no longer be withdrawn.",
-              )
-            : t("The message was not withdrawn ({reason}).", {
-                reason: describeError(t, outcome.code),
-              }),
+            ? t("Already sent; cannot withdraw.")
+            : t("Could not withdraw message."),
         );
-      else setError(outcome.code);
+      } else setError(outcome.code);
       conversation.refresh();
     } catch {
       if (alive.current && sendGeneration.current === generation) {
@@ -307,21 +300,18 @@ export function useLiveTurnInput({
       : inputBlock
         ? t(
             inputBlock === "images"
-              ? "A steer carries no images; remove them or wait for the reply to end."
+              ? "Remove images to steer."
               : inputBlock === "mode"
-                ? "A steer does not switch the mode; send this after the reply ends."
+                ? "Cannot switch mode while replying."
                 : inputBlock === "full"
-                  ? "Eight messages already wait for this reply. Withdraw one, or wait."
-                  : "A steer continues this reply instead of starting a new entry.",
+                  ? "Queue is full (8 messages)."
+                  : "Finish editing or cancel branch first.",
           )
         : !canInput
-          ? t("Cannot steer or queue: {reason}", {
-              reason:
-                waitingReason ??
-                (attaching
-                  ? t("Reading the message's images…")
-                  : t("Action context unavailable; refresh to read it again.")),
-            })
+          ? (waitingReason ??
+            (attaching
+              ? t("Reading the message's images…")
+              : t("Unavailable; refresh.")))
           : undefined;
 
   const recallable = useCallback(

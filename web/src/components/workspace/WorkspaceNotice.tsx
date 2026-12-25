@@ -141,7 +141,6 @@ export function WorkspaceConnection({
   const item = (
     <ConnectionStatus
       dot={dot}
-      tip={t("Connection status is not execution outcome.")}
       latency={pending || unavailable || revoked ? null : latency}
       latencyPlaceholder={
         pending || unavailable || revoked ? undefined : latencyPlaceholder
@@ -202,13 +201,6 @@ export function WorkspaceConnection({
             {t("Execution service: {status}", { status: tx(projectStatus) })}
           </p>
         )}
-        {phase === "independent" && (
-          <p>
-            {t(
-              "The execution service runs independently; browsing history does not attach it to this workbench.",
-            )}
-          </p>
-        )}
         {(phase === "stopped" || phase === "not-started") && (
           <p>{t("Ready to prepare execution")}</p>
         )}
@@ -235,13 +227,7 @@ export function WorkspaceConnection({
             })}
           </p>
         )}
-        {prepareOnly && (
-          <p>
-            {t(
-              "The conversation is unreadable; Send can prepare but not submit this draft.",
-            )}
-          </p>
-        )}
+        {prepareOnly && <p>{t("Conversation unavailable.")}</p>}
         {readErrors.map(
           ([source, code]) =>
             code && <p key={source}>{t(source, { code: diagnostic(code) })}</p>,

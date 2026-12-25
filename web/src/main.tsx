@@ -11,7 +11,6 @@ function PresentationUnavailable() {
   return (
     <main className="entry">
       <h1>{t("Presentation unavailable")}</h1>
-      <p>{t("Reload to reconnect; accepted work keeps running.")}</p>
       <button type="button" onClick={() => window.location.reload()}>
         {t("Reload page")}
       </button>

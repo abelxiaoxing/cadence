@@ -23,11 +23,6 @@ export function ObservationPanel({
   return (
     <section className="scm-body">
       <PageControls pager={pager} />
-      <p>
-        {t(
-          "Captured observations include changes that were already there; they do not attribute every change to Cadence.",
-        )}
-      </p>
       <div className="scm-files-list">
         {page &&
           !("kind" in page) &&

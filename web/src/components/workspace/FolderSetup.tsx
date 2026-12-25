@@ -115,11 +115,7 @@ export function FolderSetup({
                 {t("Conversation history")}
               </span>
             </header>
-            <div className="lp-section-body">
-              <p className="panel-hint" role="status">
-                {t("Choose a working folder to see its conversation history.")}
-              </p>
-            </div>
+            <div className="lp-section-body" />
           </section>
         </aside>
       }
@@ -141,9 +137,7 @@ export function FolderSetup({
               </button>
               {missing && (
                 <p className="panel-hint" role="status">
-                  {t(
-                    "This folder is unavailable. Choose another folder; nothing was moved or recreated.",
-                  )}
+                  {t("Folder unavailable.")}
                 </p>
               )}
             </ChatWelcome>
@@ -173,9 +167,7 @@ export function FolderSetup({
                     choose();
                   }
                 }}
-                placeholder={t(
-                  "Write a message. Choose a folder before sending…",
-                )}
+                placeholder={t("Message")}
               />
               <div className="composer-toolbar">
                 <ModelPicker
@@ -194,9 +186,7 @@ export function FolderSetup({
                   onChanged={() => {}}
                   onOpenSettings={onOpenModelSettings}
                 />
-                <span className="composer-hint">
-                  {t("Choose a folder before sending.")}
-                </span>
+                <span className="composer-hint" />
                 <CadenceModeButton
                   known
                   active={false}
@@ -222,13 +212,7 @@ export function FolderSetup({
           </div>
         </section>
       }
-      inspector={
-        <aside className="panel files-panel">
-          <p className="panel-hint">
-            {t("Files appear here after you open a working folder.")}
-          </p>
-        </aside>
-      }
+      inspector={<aside className="panel files-panel" />}
       status={
         <WorkspaceConnection
           phase={pending ? (ready ? "updating" : "connecting") : "folder"}

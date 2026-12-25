@@ -34,26 +34,21 @@ export function translate(locale: Locale, text: string, vars?: Vars): string {
     : template;
 }
 const ERROR_TEXT: Readonly<Record<string, MessageKey>> = {
-  unavailable: "The service is unavailable right now ({code}).",
-  conflict:
-    "Another operation is still in progress ({code}); try again when it finishes.",
-  stale:
-    "The context changed ({code}); read the current state before trying again.",
-  "auth-unavailable":
-    "Model credentials are unavailable ({code}); check auth.json or the provider's API key.",
-  // A project owner refused its Pi sources (or damaged state) before starting.
-  "corrupt-selected":
-    "A selected file was refused ({code}); nothing was changed. Check the file and field on the service host with cadence status --verbose.",
+  unavailable: "Service unavailable.",
+  conflict: "Another operation is in progress.",
+  stale: "State changed; refresh and try again.",
+  "auth-unavailable": "Model credentials unavailable.",
+  "corrupt-selected": "Configuration invalid.",
   "retired-conversation":
-    "This Cadence conversation format is no longer supported ({code}); start a new conversation. Existing files are kept.",
-  "unsupported-context": "This is not supported here ({code}).",
-  capacity: "A limit was reached ({code}).",
+    "Unsupported conversation format. Start a new conversation.",
+  "unsupported-context": "Unsupported operation.",
+  capacity: "Limit reached.",
 };
-/** A bare public error code gets a readable sentence; the code itself stays
- * untranslated inside it. Any other text passes through unchanged. */
+/** A bare public error code gets a short readable sentence. Any other text
+ * passes through unchanged. */
 export function describeError(t: Translator["t"], text: string): string {
   const key = Object.hasOwn(ERROR_TEXT, text) ? ERROR_TEXT[text] : undefined;
-  return key ? t(key, { code: text }) : text;
+  return key ? t(key) : text;
 }
 /** A translated sentence with nodes (code spans) at its `{name}` marks. */
 export function Template({

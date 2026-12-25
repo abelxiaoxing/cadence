@@ -158,12 +158,7 @@ export function ModelSettingsDialog({
         if (signal?.aborted) return;
         if (previewResult.status === "fulfilled") {
           setCatalog(previewResult.value);
-          if (refreshNetwork)
-            setNotice(
-              t(
-                "Reloaded local Pi model catalog; open a project to fetch remote updates.",
-              ),
-            );
+          if (refreshNetwork) setNotice(t("Local catalog reloaded."));
         } else {
           setError(
             previewResult.reason instanceof Error
@@ -619,7 +614,7 @@ export function ModelSettingsDialog({
           <div className="model-settings-body">
             <p className="model-settings-lead">
               {t(
-                "Leave any role unset to use the current conversation model automatically. Settings are stored in Cadence's own settings.json.",
+                "Leave any role unset to follow the current conversation model.",
               )}
             </p>
 
@@ -762,9 +757,7 @@ export function ModelSettingsDialog({
             <div className="catalog-providers">
               {providerSummary.length === 0 ? (
                 <p className="model-empty">
-                  {t(
-                    "No models are configured; sign in with Pi (/login) or add a provider in models.json, then reopen the picker.",
-                  )}
+                  {t("No models configured. Sign in with Pi (/login).")}
                 </p>
               ) : (
                 providerSummary.map((item) => (

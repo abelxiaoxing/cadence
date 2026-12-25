@@ -13,7 +13,7 @@ import type { WorkbenchStreamClient } from "../../client/observer";
 import { useWorkbench } from "../../client/use-workbench";
 import { useWorkspaceGit } from "../../client/use-workspace-git";
 import { lastSegment } from "../../client/user-files";
-import { useT } from "../../i18n/locale";
+import { describeError, useT } from "../../i18n/locale";
 import { workflowAgentLabel } from "../../navigation/workflow-assignments";
 import {
   followResize,
@@ -338,10 +338,7 @@ function AgentView({
         <div ref={body}>
           {agent.stepId && page.error && (
             <p role="alert" className="banner-notice">
-              {page.error} ·{" "}
-              {t(
-                "State unavailable is not completion; nothing is resubmitted automatically.",
-              )}
+              {describeError(t, page.error)}
             </p>
           )}
           {/* A whole workflow's card heads itself with its goal and state. */}
@@ -479,11 +476,7 @@ function AgentView({
                 reading={away || !!current}
               />
             ) : (
-              <p className="inspector-note">
-                {t(
-                  "No transcript recorded yet; this does not mean there was no activity.",
-                )}
-              </p>
+              <p className="inspector-note">{t("No transcript yet.")}</p>
             ))}
           {(step || archived) && (
             <section

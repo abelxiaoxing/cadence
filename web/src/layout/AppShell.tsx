@@ -356,17 +356,13 @@ export function AppShell({
                       }}
                     >
                       <FiServer aria-hidden="true" />
-                      <span className="more-menu-text">
-                        {t("Cadence service")}
-                        <small>{t("Version, restart and upgrade.")}</small>
-                      </span>
+                      <span>{t("Cadence service")}</span>
                     </button>
                   )}
                   {onDisconnect && (
                     <button
                       type="button"
                       aria-label={t("Disconnect this page")}
-                      title={t("Return — accepted work continues")}
                       onClick={() => {
                         closeMore();
                         closeDrawer();
@@ -374,10 +370,7 @@ export function AppShell({
                       }}
                     >
                       <FiLogOut aria-hidden="true" />
-                      <span className="more-menu-text">
-                        {t("Disconnect this page")}
-                        <small>{t("Started work keeps running.")}</small>
-                      </span>
+                      <span>{t("Disconnect this page")}</span>
                     </button>
                   )}
                 </div>
@@ -640,17 +633,13 @@ export function AppShell({
                       }}
                     >
                       <FiServer aria-hidden="true" />
-                      <span className="more-menu-text">
-                        {t("Cadence service")}
-                        <small>{t("Version, restart and upgrade.")}</small>
-                      </span>
+                      <span>{t("Cadence service")}</span>
                     </button>
                   )}
                   {onDisconnect && (
                     <button
                       type="button"
                       aria-label={t("Disconnect this page")}
-                      title={t("Return — accepted work continues")}
                       onClick={() => {
                         setDetailsOpen(false);
                         closeDrawer();
@@ -658,10 +647,7 @@ export function AppShell({
                       }}
                     >
                       <FiLogOut aria-hidden="true" />
-                      <span className="more-menu-text">
-                        {t("Disconnect this page")}
-                        <small>{t("Started work keeps running.")}</small>
-                      </span>
+                      <span>{t("Disconnect this page")}</span>
                     </button>
                   )}
                 </div>

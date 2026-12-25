@@ -18,11 +18,6 @@ export function InspectorPanel({
   const [tab, setTab] = useState<(typeof TABS)[number]>("contents");
   return (
     <aside className="panel panel-right">
-      <p className="inspector-note">
-        {t(
-          "History is readonly. Start new work in a conversation with /cadence.",
-        )}
-      </p>
       <nav className="rp-tabs" aria-label={t("Inspector")}>
         {TABS.map((name) => (
           <button

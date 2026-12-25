@@ -309,10 +309,8 @@ export function useAppConnection({
   const historyActionsUnavailable = actionsReady
     ? ""
     : executionStopped
-      ? t(
-          "Rename and archive need the execution service; it starts with your next Send.",
-        )
-      : t("Renaming and archiving are unavailable on this connection.");
+      ? t("Send a message to enable.")
+      : t("Unavailable");
   const actions = useRef(new ViewLifetime());
   actions.current.select(String(actionsReady));
   const actionId = actions.current.ticket();
@@ -453,29 +451,29 @@ export function useAppConnection({
     setCanceling((prev) => new Set(prev).add(runId));
     setReceipt({
       commandId,
-      error: t("Stop requested; settlement is not yet confirmed."),
+      error: t("Stopping…"),
     });
     void api.client
       .cancel({ commandId, epoch, runId })
       .then((reply) => {
+        if (reply.kind === "error")
+          console.warn("[cadence] cancel failed:", reply.error);
         result(
           reply.kind === "ok"
             ? { commandId, receipt: reply.value }
             : {
                 commandId,
-                error: t(
-                  "{code}; cancellation effect {effect}. Read the receipt again.",
-                  { code: reply.error.code, effect: reply.error.effect },
-                ),
+                error: t("Cancel status unconfirmed."),
               },
         );
       })
-      .catch(() =>
+      .catch(() => {
+        console.warn("[cadence] cancel uncertain:", { commandId, runId });
         setReceipt({
           commandId,
-          error: t("Cancellation effect uncertain. Read the receipt again."),
-        }),
-      )
+          error: t("Cancel status unconfirmed."),
+        });
+      })
       .finally(() => {
         // This locks only the in-flight request, not the run's settlement. A
         // refusal/lost reply must not remove explicit safety stop authority.

@@ -39,7 +39,6 @@ import type { SendEcho, UndeliveredEcho } from "./send-lifecycle";
 import type { SearchRevealTarget, Target } from "./types";
 
 interface TranscriptRowsProps {
-  t: Translator["t"];
   client: ServiceClient;
   count: number;
   rows: readonly (WindowRow & { turn: LoadedTurn })[];
@@ -101,9 +100,7 @@ export interface ChatTranscriptProps {
   recallable(waiting: ChatPending): boolean;
   onWithdraw(waiting: ChatPending, recall: boolean): void;
   onRestore(text: string): void;
-  cadenceKnown: boolean;
   state?: CadenceConversation;
-  runsCount: number;
   failedRunsCount?: number;
   onRetryRuns?(): void;
   error: string;
@@ -134,7 +131,6 @@ function TranscriptNote({
  * and the Send's first-frame echo. Only the window's rendering inputs
  * matter here, not the identity of its controller. */
 export function useTranscriptRows({
-  t,
   client,
   count,
   rows,
@@ -194,12 +190,9 @@ export function useTranscriptRows({
         return (
           <Fragment key={renderId}>
             {rowId === firstOff && (
-              <p className="chat-anchor-divider">
+              <div className="chat-anchor-divider" aria-hidden="true">
                 <ConversationTreeIcon />
-                {t(
-                  "From here on, the turns stay on their own path: the message being written will not have them in its context.",
-                )}
-              </p>
+              </div>
             )}
             <LazyMount
               id={rowId}
@@ -259,7 +252,6 @@ export function useTranscriptRows({
       endDesign: designSlot.kind === "end" && designLine,
     };
   }, [
-    t,
     client,
     count,
     rows,
@@ -320,9 +312,7 @@ export function ChatTranscript({
   recallable,
   onWithdraw,
   onRestore,
-  cadenceKnown,
   state,
-  runsCount,
   failedRunsCount = 0,
   onRetryRuns,
   error,
@@ -342,9 +332,7 @@ export function ChatTranscript({
       <div className="chat-messages" ref={scrollRef} onScroll={onScroll}>
         {activitySelected && !summary && (
           <p role="status" className="panel-hint">
-            {t(
-              "Activity was found, but its history is not readable yet and no transcript was created.",
-            )}
+            {t("History not readable yet.")}
           </p>
         )}
         {!available && !observed && !summary && history.rows.length === 0 && (
@@ -467,24 +455,11 @@ export function ChatTranscript({
         />
         {failedRunsCount > 0 && (
           <TranscriptNote role="status">
-            {failedRunsCount === 1
-              ? t("{count} recorded workflow result could not be read.", {
-                  count: failedRunsCount,
-                })
-              : t("{count} recorded workflow results could not be read.", {
-                  count: failedRunsCount,
-                })}{" "}
+            {t("Workflow results unavailable.")}{" "}
             {onRetryRuns && (
               <button type="button" onClick={onRetryRuns}>
                 {t("Refresh")}
               </button>
-            )}
-          </TranscriptNote>
-        )}
-        {cadenceKnown && state?.enabled && runsCount === 0 && (
-          <TranscriptNote>
-            {t(
-              "Cadence stays on for this conversation until you explicitly exit.",
             )}
           </TranscriptNote>
         )}
@@ -500,8 +475,7 @@ export function ChatTranscript({
         )}
         {unconfirmedCommandId && (
           <TranscriptNote>
-            {t("Send outcome not yet confirmed:")}{" "}
-            <code>{unconfirmedCommandId}</code>{" "}
+            <span title={unconfirmedCommandId}>{t("Send unconfirmed.")}</span>{" "}
             <button type="button" onClick={onRefreshConversation}>
               {t("Refresh")}
             </button>

@@ -66,11 +66,6 @@ export function Deviations({ run }: { run: WorkflowRun }) {
           count: deviations.length,
         })}
       </h3>
-      <p className="workflow-deviations-note">
-        {t(
-          "Each is an acceptance item or decision that could not be met as written, with what was delivered instead; the automatic Agent review, not a person, confirms each one.",
-        )}
-      </p>
       <ol>
         {deviations.map((deviation) => (
           <li key={`${deviation.revision}:${deviation.item}`}>
@@ -154,11 +149,7 @@ export function AssignmentBoard({
         </span>
       </h3>
       {partial && (
-        <p className="inspector-note">
-          {t(
-            "Only the steps on this page are grouped below; other pages hold more.",
-          )}
-        </p>
+        <p className="inspector-note">{t("Showing steps on this page.")}</p>
       )}
       <ul>
         {assignmentRows(run, steps).map(({ task, steps: own, artifact }) => (
@@ -322,7 +313,6 @@ export function DeliveryDetails({
       </dl>
       {d.integration.reason && <p>{d.integration.reason}</p>}
       {d.cleanup.reason && <p>{d.cleanup.reason}</p>}
-      <p>{t("Policy: keep the task branch; no push or deployment.")}</p>
     </section>
   );
 }

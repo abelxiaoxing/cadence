@@ -64,12 +64,7 @@ export function useChatDraft({
     setDraft: setEntry,
     images: imageDraft,
     alive,
-    onUnread: () =>
-      refuse(
-        t(
-          "Part of the message could not be read back. Check the text and images before sending.",
-        ),
-      ),
+    onUnread: () => refuse(t("Part of the message could not be loaded.")),
   });
 
   const [pendingMode, setPendingMode] = useState<"enter" | "exit" | null>(

@@ -85,19 +85,12 @@ export function unsentMessage(
   code?: string,
 ) {
   if (stage === "dispatched" && code === "quarantine")
-    return "The project could not start safely. Open this project on the service host to check the previous instance. Your message was not sent and the draft is kept.";
+    return "Project could not start safely.";
   if (stage === "dispatched" && code === "registry-locked")
-    return "Another process is updating the project registry. Your message was not sent and the draft is kept. Try again in a moment.";
-  if (effect === "none")
-    return "Execution preparation was refused with no effect ({code}): no execution service started, the message was not sent and its draft is kept.";
-  switch (stage) {
-    case "dispatched":
-      return "Preparation outcome is unknown ({code}); an execution service may have started. The message was not sent and its draft is kept.";
-    case "confirmed":
-      return "Execution preparation was confirmed, but the message was not sent ({code}). Its draft is kept.";
-    default:
-      return "The message was not sent ({code}). Its draft is kept.";
-  }
+    return "Project registry busy; try again shortly.";
+  if (stage === "dispatched" && effect !== "none")
+    return "Failed to start service.";
+  return "Message not sent.";
 }
 export function preparationEffect(error: unknown): string | undefined {
   if (!error || typeof error !== "object" || !("effect" in error))
@@ -107,9 +100,7 @@ export function preparationEffect(error: unknown): string | undefined {
     : undefined;
 }
 export function sendFailureMessage(effect?: string) {
-  return effect === "none"
-    ? "The message was not accepted ({code}). Its draft is kept."
-    : "Send outcome is unknown ({code}). Check the original command before sending again; nothing is retried automatically.";
+  return effect === "none" ? "Message not sent." : "Send status unconfirmed.";
 }
 
 /** The only final dispatch. Uncertain replies retain the original ID for

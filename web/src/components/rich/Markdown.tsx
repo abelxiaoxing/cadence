@@ -233,7 +233,7 @@ function MdLink({ href, children, ...props }: JSX.IntrinsicElements["a"]) {
         <button
           type="button"
           className="md-file-link"
-          title={`${displayTarget} · ${t("Open current file on disk (not a historical snapshot)")}`}
+          title={`${displayTarget} · ${t("Open file")}`}
           onClick={() =>
             previewLink.open(parsed.path, turnCwd, parsed.line, anchor)
           }

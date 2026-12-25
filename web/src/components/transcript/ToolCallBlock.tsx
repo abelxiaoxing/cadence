@@ -60,11 +60,6 @@ export const ToolCallBlock = memo(function ToolCallBlock({
       </CollapsibleHead>
       {open && (
         <div className="toolcall-body">
-          <p>
-            {t(
-              "SDK tool observations are not native process launch/close or passing parent checks.",
-            )}
-          </p>
           <dl>
             <dt>{t("Source ID")}</dt>
             <dd>
@@ -82,7 +77,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({
           </dl>
           <div className="toolcall-output">
             <div className="toolcall-output-label">
-              {t("Recorded tool end (not parsed from output)")}
+              {t("Output")}
               {record.result && (
                 <CopyButton
                   text={JSON.stringify(record.result, null, 2)}

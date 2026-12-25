@@ -78,9 +78,7 @@ export function WaitingMessages({
         <article className={`chat-waiting ${input.mode}`} key={input.commandId}>
           <header>
             <span className={`chat-waiting-tag ${input.mode}`}>
-              {input.mode === "steer"
-                ? t("Steering: read at the model's next step")
-                : t("Queued: sent when this reply ends")}
+              {input.mode === "steer" ? t("Steering") : t("Queued")}
             </span>
             <span className="chat-waiting-actions">
               {recallable(input) && (

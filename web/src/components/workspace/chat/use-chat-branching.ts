@@ -201,12 +201,7 @@ export function useChatBranching({
     if (!canAnchor) return;
     const previous = turns.find((other) => other.ordinal === turn.ordinal - 1);
     if (sendAnchor.edit(turn, previous)) toComposer();
-    else
-      refuse(
-        t(
-          "This message cannot be rewritten from here: the entry it continued is not known.",
-        ),
-      );
+    else refuse(t("Cannot edit this message."));
   };
   // Brings a message of the session into view: its branch is shown first
   // when it is on another one, and its turn read when it is not shown yet.

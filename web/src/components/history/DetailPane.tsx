@@ -87,16 +87,9 @@ export function DetailPane({
       if (controller.signal.aborted) return;
       const copied = await copyTextToClipboard(text.text);
       if (controller.signal.aborted) return;
-      setCopyState(
-        copied
-          ? text.recordingComplete
-            ? t("Copied the full field; source omissions still apply.")
-            : t("Copied the field; the recording is incomplete.")
-          : t("Clipboard unavailable."),
-      );
+      setCopyState(copied ? t("Copied.") : t("Clipboard unavailable."));
     } catch {
-      if (!controller.signal.aborted)
-        setCopyState(t("Copy refused or incomplete."));
+      if (!controller.signal.aborted) setCopyState(t("Copy failed."));
     } finally {
       if (copying.current === controller) copying.current = null;
     }
@@ -176,9 +169,7 @@ export function DetailPane({
       )}
       {busy && <p role="status">{t("Reading…")}</p>}
       {page && <Coverage value={page.coverage} compact={compact} />}
-      {page && "kind" in page && (
-        <p>{t("Validation in progress; not an empty field.")}</p>
-      )}
+      {!busy && page && "kind" in page && <p role="status">{t("Reading…")}</p>}
       {data && (
         <>
           {(!compact || data.next) && (

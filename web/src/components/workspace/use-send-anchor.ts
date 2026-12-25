@@ -115,7 +115,6 @@ export function useSendAnchor({
       turnId: turn.header.id,
       from: kind === "edit" ? turn.ordinal : turn.ordinal + 1,
       label: firstLine(first?.step.text ?? ""),
-      media: kind === "edit" && turn.header.omitted.media,
       stash: held ? held.stash : draft.text,
     };
     now.current = next;

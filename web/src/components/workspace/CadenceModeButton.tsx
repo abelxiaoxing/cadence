@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { FiZap } from "react-icons/fi";
 import { useT } from "../../i18n/locale";
 
@@ -12,27 +13,12 @@ export function composerMode({
   if (active) return armed ? "on" : "leaving";
   return armed ? "armed" : "off";
 }
-const titles = {
-  unknown: "Cadence state unavailable",
-  on: "Cadence mode is on. Click to exit on your next message.",
-  armed: "Your next message turns on Cadence mode. Click to cancel.",
-  leaving:
-    "Your next message exits Cadence mode and sends normally. Click to stay in Cadence.",
-  off: "Turn on Cadence mode on your next message for coordinated development and isolated delivery.",
-} as const;
 const classes = {
   unknown: "unknown",
   on: "on",
   armed: "on armed",
   leaving: "off leaving",
   off: "off",
-} as const;
-export const modeHints = {
-  unknown: null,
-  on: "Cadence stays on until you exit.",
-  armed: "Your next message turns on Cadence mode.",
-  leaving: "Your next message exits Cadence mode and sends normally.",
-  off: null,
 } as const;
 
 /** Toggling selects the mode for the next Send without sending immediately. */
@@ -49,16 +35,37 @@ export function CadenceModeButton({
   const { t } = useT();
   const state = composerMode(facts);
   const pressed = state === "on" || state === "armed";
+  const prev = useRef<{ known: boolean; pressed: boolean } | null>(null);
+  const [transition, setTransition] = useState<"enter" | "exit" | null>(null);
+
+  useEffect(() => {
+    const prior = prev.current;
+    prev.current = { known: facts.known, pressed };
+    if (!prior || !prior.known || !facts.known || prior.pressed === pressed)
+      return;
+    setTransition(pressed ? "enter" : "exit");
+  }, [facts.known, pressed]);
+
+  useEffect(() => {
+    if (!transition) return;
+    const timer = setTimeout(
+      () => setTransition(null),
+      transition === "enter" ? 460 : 360,
+    );
+    return () => clearTimeout(timer);
+  }, [transition]);
+
   const label =
     state === "unknown" ? t("Cadence state unavailable") : "Cadence";
   return (
     <button
       type="button"
       className={`mode-toggle ${classes[state]}`}
+      data-transition={transition ?? undefined}
       aria-label={label}
       aria-pressed={state === "unknown" ? undefined : pressed}
       disabled={disabled || state === "unknown"}
-      title={(disabled && disabledReason) || t(titles[state])}
+      title={(disabled && disabledReason) || label}
       onClick={onClick}
     >
       <FiZap className="mode-toggle-icon" aria-hidden="true" />

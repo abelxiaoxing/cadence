@@ -219,9 +219,7 @@ export function renderModelPickerList({
         catalog?.status === "complete" &&
         groups.length === 0 && (
           <p className="model-empty">
-            {t(
-              "No models are configured; sign in with Pi (/login) or add a provider in models.json, then reopen the picker.",
-            )}
+            {t("No models configured. Sign in with Pi (/login).")}
           </p>
         )}
     </div>
@@ -262,33 +260,22 @@ export function renderModelPickerNotes({
   if (!hasNotes) return null;
   return (
     <div className="model-popover-notes">
-      {locked && (
-        <p>
-          {lockReason ?? t("Switch models after the current reply finishes.")}
-        </p>
-      )}
+      {locked && <p>{lockReason ?? t("Wait for reply to finish.")}</p>}
       {catalog?.status === "capacity" && (
-        <p role="alert">
-          {t(
-            "Too many models are configured to list; none can be chosen here.",
-          )}
-        </p>
+        <p role="alert">{t("Too many models configured.")}</p>
       )}
       {!!catalog?.withheld && (
         <p role="alert">
-          {t(
-            catalog.withheld === 1
-              ? "{count} model not shown: its provider or model ID contains a credential value or control characters. Change that value or ID, then reopen the picker."
-              : "{count} models not shown: their provider or model IDs contain a credential value or control characters. Change those values or IDs, then reopen the picker.",
-            { count: catalog.withheld },
-          )}
+          {catalog.withheld === 1
+            ? t("1 model hidden due to invalid provider or model ID.")
+            : t("{count} models hidden due to invalid provider or model ID.", {
+                count: catalog.withheld,
+              })}
         </p>
       )}
       {hasReadError && (
-        <p role="alert">
-          {t("The model list could not be read ({code}).", {
-            code: catalogError ?? "",
-          })}{" "}
+        <p role="alert" title={catalogError}>
+          {t("Failed to load models.")}{" "}
           <button type="button" className="link" onClick={() => reread(true)}>
             {t("Read again")}
           </button>
@@ -298,9 +285,7 @@ export function renderModelPickerNotes({
         <p role="alert">
           {MODEL_ERRORS[error]
             ? t(MODEL_ERRORS[error])
-            : t("The model was not changed ({code}).", {
-                code: error,
-              })}
+            : t("Failed to switch model.")}
         </p>
       )}
       {pending && <p role="status">{t("Switching model…")}</p>}

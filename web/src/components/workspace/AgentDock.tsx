@@ -163,16 +163,8 @@ export function AgentDock(props: DockProps) {
       </button>
       {open && (
         <div className="agent-dock-body">
-          {unavailable ? (
+          {unavailable && (
             <p className="panel-hint">{t("Subagent roster unavailable")}</p>
-          ) : (
-            count === 0 && (
-              <p className="panel-hint">
-                {t(
-                  "Cadence research, implementation and review agents appear here.",
-                )}
-              </p>
-            )
           )}
           {props.kind === "conversation"
             ? props.groups.map(({ run, steps }) => (

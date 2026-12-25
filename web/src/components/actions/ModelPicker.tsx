@@ -396,6 +396,7 @@ export function ModelPicker({
       });
       if (!read.isCurrent()) return;
       if (reply.kind === "error") {
+        console.warn("[cadence] chooseModel failed:", reply.error.code);
         setError(reply.error.code);
         reread();
         return;
@@ -637,17 +638,12 @@ export function ModelPicker({
         aria-expanded={open}
         title={
           locked
-            ? (lockReason ??
-              t("Switch models after the current reply finishes."))
-            : draftModel
-              ? t("Choose now; the model is verified when you send.")
+            ? (lockReason ?? t("Wait for reply to finish."))
+            : current
+              ? `${current.provider}/${current.model} · ${current.api}`
               : history
-                ? t("Last used model; availability is checked when you send.")
-                : current && !selected
-                  ? t("Last used model; it is used again when you send.")
-                  : current
-                    ? `${current.provider}/${current.model} · ${current.api}`
-                    : statusText
+                ? `${history.provider}/${history.model} · ${history.api}`
+                : statusText
         }
         onClick={() => {
           if (open) close();
@@ -747,9 +743,7 @@ export function ModelPicker({
                   <p role="alert">
                     {MODEL_ERRORS[error]
                       ? t(MODEL_ERRORS[error])
-                      : t("The model was not changed ({code}).", {
-                          code: error,
-                        })}
+                      : t("Failed to switch model.")}
                   </p>
                 )}
                 {pending && <p role="status">{t("Switching model…")}</p>}
@@ -777,25 +771,19 @@ export function ModelPicker({
           >
             {awaitingSend && (
               <p className="model-popover-lead accent">
-                {t("Choose a model; your message is sent right after.")}
+                {t("Choose a model to send.")}
               </p>
             )}
             {!browsable && !catalogError && (
               <p className="model-popover-lead" role="status">
                 {availability.status === "preparing"
-                  ? t(
-                      "Execution is being prepared for your Send; models load when it is ready.",
-                    )
-                  : t(
-                      "Models can be chosen once the conversation and execution state are read.",
-                    )}
+                  ? t("Preparing execution…")
+                  : t("Model list unavailable")}
               </p>
             )}
             {history && (
               <p className="model-popover-lead">
                 {t("Last used: {model}", { model: label(history) })}
-                <br />
-                {t("Last used model; availability is checked when you send.")}
               </p>
             )}
             {browsable && (

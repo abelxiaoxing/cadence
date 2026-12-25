@@ -74,30 +74,13 @@ export function ChatComposerDock({
       <div className="composer-anchor-text" role="status">
         <strong>
           {anchor.kind === "edit"
-            ? t("Rewriting a message")
-            : t("Continuing after an earlier turn")}
+            ? t("Editing message")
+            : t("Continuing from here")}
         </strong>
         {anchor.label && (
           <span className="composer-anchor-quote">{anchor.label}</span>
         )}
-        <span>
-          {anchor.kind === "edit"
-            ? t(
-                "Send starts a new path beside this message; it and the turns after it stay on the old path, outside the new context.",
-              )
-            : t(
-                "Send starts a new path after that turn; the turns after it stay on the old path, outside the new context.",
-              )}{" "}
-          {t(
-            "Only the conversation is rewound: files on disk stay as they are.",
-          )}
-        </span>
         {attaching && <span>{t("Reading the message's images…")}</span>}
-        {anchor.media && (
-          <span>
-            {t("Attachments that were not kept are not attached again.")}
-          </span>
-        )}
       </div>
       <div className="composer-anchor-actions">
         {onJumpToAnchor && (
@@ -108,7 +91,7 @@ export function ChatComposerDock({
         <button
           type="button"
           className="ghost"
-          title={t("Cancel and restore the draft that was here")}
+          title={t("Cancel")}
           disabled={busy || !!pending}
           onClick={onReleaseAnchor}
         >
@@ -120,11 +103,7 @@ export function ChatComposerDock({
     <div className="composer-anchor quiet">
       <ConversationTreeIcon />
       <div className="composer-anchor-text" role="status">
-        <span>
-          {t(
-            "Viewing an earlier path, not the latest. A message sent now continues from the end of what is shown; the rest stays in the session.",
-          )}
-        </span>
+        <span>{t("Earlier branch")}</span>
       </div>
     </div>
   ) : undefined;

@@ -3,7 +3,6 @@
 import type { ModelSelector } from "../../../../../src/service-contract.ts";
 import type { ModelAvailability } from "../../../client/use-model-catalog";
 import type { Translator } from "../../../i18n/locale";
-import { composerMode, modeHints } from "../CadenceModeButton";
 
 export interface WaitingAndImageLock {
   waitingReason?: string;
@@ -36,24 +35,22 @@ export function deriveWaitingAndImageLock({
   const waitingReason = sendInFlight
     ? t(preparing ? "Preparing execution for this Send…" : "Sending…")
     : unconfirmedCommandId
-      ? t("The last Send is not yet confirmed. No message is resent.")
+      ? t("Send unconfirmed.")
       : awaitingModel
-        ? t("Choose a model; your message is sent right after.")
+        ? t("Choose a model to send.")
         : busy
           ? t("Working…")
           : undefined;
 
   const imageLockReason = running
-    ? t("Wait for the current reply to finish before adding images.")
+    ? t("Wait for reply to finish.")
     : attaching
       ? t("Reading the message's images…")
       : (waitingReason ??
         (draftHidden
-          ? t(
-              "Put the undelivered message back in the message box before adding images.",
-            )
+          ? t("Restore undelivered message first.")
           : pending
-            ? t("Action context unavailable; refresh to read it again.")
+            ? t("Unavailable; refresh.")
             : undefined));
 
   return { waitingReason, imageLockReason };
@@ -173,11 +170,6 @@ export function deriveComposerState({
     (freshEntry || graceMode) && !cadenceKnown
       ? { ...modeFacts, known: true }
       : modeFacts;
-  const displayModeState = composerMode(displayModeFacts);
-  const displayModeHint =
-    displayModeState === "leaving" && phraseExit
-      ? "Your next message exits Cadence mode."
-      : modeHints[displayModeState];
 
   const hasDraft = shownDraft.trim() !== "" || shownImagesCount > 0;
   const routine = routineSend || busy;
@@ -191,16 +183,14 @@ export function deriveComposerState({
           : (waitingReason ??
             (waitingInitialRead || !hasDraft
               ? undefined
-              : t(
-                  "Sending is unavailable until the conversation is read; your draft stays here.",
-                )));
+              : t("Conversation unavailable.")));
 
   const cadenceDisabledReason = !displayModeFacts.known
     ? t("Cadence state unavailable")
     : graceMode && !freshEntry
       ? undefined
       : running && !(cadenceKnown && effectivePendingMode !== null)
-        ? t("Wait for the current reply before changing mode.")
+        ? t("Wait for reply to finish.")
         : waitingReason;
 
   const cadenceDisabled =
@@ -227,15 +217,12 @@ export function deriveComposerState({
     (availability.status === "ready" && !actionsReady);
   const modelLockReason = running
     ? undefined
-    : (waitingReason ??
-      t("Action context unavailable; refresh to read it again."));
+    : (waitingReason ?? t("Unavailable; refresh."));
 
   const composerHint =
     liveRun && canInput && !inputBlock && shownDraft.trim()
-      ? t("Enter steers this reply · Alt+Enter queues behind it")
-      : displayModeHint
-        ? t(displayModeHint)
-        : "";
+      ? t("Enter to steer · Alt+Enter to queue")
+      : "";
 
   const canSendButton =
     ((phraseExit ? canExit : canSend) || canPrepareOnly) &&

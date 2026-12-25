@@ -44,8 +44,8 @@ export function ActionDialog({
           <button
             type="button"
             className="dialog-close"
-            aria-label={t("Close dialog — accepted work keeps running")}
-            title={t("Close — accepted work keeps running")}
+            aria-label={t("Close")}
+            title={t("Close")}
             onClick={onClose}
           >
             <FiX aria-hidden="true" />

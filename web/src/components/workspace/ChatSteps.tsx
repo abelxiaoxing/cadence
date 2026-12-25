@@ -440,9 +440,7 @@ export function ToolStep({
                   aria-label={t("Open current file: {path}", {
                     path: step.target,
                   })}
-                  title={t(
-                    "Open current file on disk (not a historical snapshot)",
-                  )}
+                  title={t("Open file")}
                   onClick={() => previewLink.open(step.target, turnCwd)}
                 >
                   <FiExternalLink aria-hidden="true" />
@@ -468,9 +466,7 @@ export function ToolStep({
       {open && (
         <div className="toolcall-body">
           {step.parts === 0 ? (
-            <p className="inspector-note">
-              {t("Nothing more is recorded for this call.")}
-            </p>
+            <p className="inspector-note">{t("No details.")}</p>
           ) : detail.value ? (
             <>
               {detail.value.args && (
@@ -731,7 +727,7 @@ export function ThinkingStep({
               {detail.error ? (
                 describeError(t, detail.error)
               ) : detail.value ? (
-                t("No thinking text is recorded for this block.")
+                t("No thinking text.")
               ) : (
                 <>
                   <span className="working-spin" aria-hidden="true" />

@@ -103,7 +103,7 @@ export const TurnRequestedFiles = memo(function TurnRequestedFiles({
                   <button
                     type="button"
                     className="turn-files-path turn-files-link"
-                    title={`${item.path} · ${t("Open current file on disk (not a historical snapshot)")}`}
+                    title={`${item.path} · ${t("Open file")}`}
                     onClick={() => previewLink.open(item.path, executionCwd)}
                   >
                     {item.path}

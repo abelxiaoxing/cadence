@@ -41,7 +41,6 @@ export function Coverage({
         t("; omitted: {omissions}", {
           omissions: value.omissions.map(tx).join(", "),
         })}
-      {t(". Completeness and secret detection are not guaranteed.")}
     </p>
   );
 }

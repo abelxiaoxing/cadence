@@ -37,22 +37,12 @@ export function ExportDialog({
           </option>
         </select>
       </label>
-      <p>
-        {t(
-          "Exports the whole retained scope, not only the loaded pages; redactions and source omissions remain.",
-        )}
-      </p>
-      <p>
-        {t(
-          "Completion is not verified here: check the downloaded file's footer; a missing footer means the download is incomplete.",
-        )}
-      </p>
       <button
         type="button"
         onClick={() => {
           try {
             requestDownload({ ...frozenRequest, format });
-            setStatus(t("Download requested; completion not verified here."));
+            setStatus(t("Download started."));
           } catch {
             setStatus(t("Download unavailable."));
           }

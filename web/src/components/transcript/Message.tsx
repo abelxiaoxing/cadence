@@ -78,11 +78,7 @@ export const Message = memo(function Message({
                     version: message.version,
                   })}
                 </p>
-                <p className="msg-note">
-                  {t("{state} message record, not execution outcome", {
-                    state: tx(message.state),
-                  })}
-                </p>
+                <p className="msg-note">{tx(message.state)}</p>
                 <details open>
                   <summary>
                     {t(

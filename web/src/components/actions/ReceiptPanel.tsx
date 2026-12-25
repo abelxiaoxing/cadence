@@ -45,11 +45,7 @@ export function ReceiptPanel({
         </dl>
       )}
       {value.lookup && value.lookup.status !== "found" && (
-        <p>
-          {t("{status}. Nothing is re-executed.", {
-            status: tx(value.lookup.status),
-          })}
-        </p>
+        <p>{tx(value.lookup.status)}</p>
       )}
       <button
         type="button"

@@ -13,30 +13,21 @@ export function PageControls({
       records) offers no manual refresh; every other control is unchanged. */
   hideRefresh?: boolean;
 }) {
-  const { t, tx } = useT();
+  const { t } = useT();
   const { page, busy, error } = pager;
   return (
     <div className={`page-controls${compact ? " compact" : ""}`}>
       {error && (
-        <p role="alert">
-          {t("Read refused: {error}; nothing was repaired.", {
-            error: tx(error),
-          })}
+        <p role="alert" title={error}>
+          {t("Failed to load.")}
         </p>
       )}
-      {busy && (
+      {(busy || (page && "kind" in page)) && (
         <p
           className={compact && hideRefresh ? "visually-hidden" : undefined}
           role="status"
         >
           {t("Reading…")}
-        </p>
-      )}
-      {page && "kind" in page && (
-        <p role="status">
-          {page.kind === "snapshot"
-            ? t("Snapshot selected; no data page yet.")
-            : t("Validating history; no data page yet.")}
         </p>
       )}
       {/* A compact list (the sidebar) notes only partial, redacted or

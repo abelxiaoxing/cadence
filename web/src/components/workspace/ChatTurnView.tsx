@@ -137,9 +137,7 @@ export const ChatTurnView = memo(function ChatTurnView({
     <MessageAction
       icon={<FiCornerDownRight aria-hidden="true" />}
       label={t("Continue from here")}
-      title={t(
-        "Send the next message from the end of this turn. It starts a new path there; later turns stay on their own path and nothing is deleted.",
-      )}
+      title={t("Continue from here")}
       showLabel
       onClick={() => onContinue(header.id)}
     />
@@ -148,9 +146,7 @@ export const ChatTurnView = memo(function ChatTurnView({
     <MessageAction
       icon={<FiEdit2 aria-hidden="true" />}
       label={t("Edit and resend")}
-      title={t(
-        "Put this message back in the composer. Sending it starts a new path beside this one; nothing is deleted.",
-      )}
+      title={t("Edit and resend")}
       onClick={() => onEdit(header.id)}
     />
   );
@@ -826,22 +822,18 @@ export const ChatTurnView = memo(function ChatTurnView({
         <p className="inspector-note chat-turn-retry" role="status">
           {header.retry.phase === "waiting"
             ? t(
-                "Upstream interrupted; retry {attempt}/{maxAttempts} in {seconds}s. Completed tool results are kept.",
+                "Connection interrupted; retrying in {seconds}s ({attempt}/{maxAttempts})",
                 {
                   attempt: header.retry.attempt,
                   maxAttempts: header.retry.maxAttempts,
                   seconds: Math.ceil(header.retry.delayMs / 1000),
                 },
               )
-            : t(
-                "Retrying the model request ({attempt}/{maxAttempts}); completed tool results are kept.",
-                {
-                  attempt: header.retry.attempt,
-                  maxAttempts: header.retry.maxAttempts,
-                },
-              )}
-          {header.retry.reason &&
-            ` ${t("The provider said: {reason}", { reason: header.retry.reason })}`}
+            : t("Retrying ({attempt}/{maxAttempts})…", {
+                attempt: header.retry.attempt,
+                maxAttempts: header.retry.maxAttempts,
+              })}
+          {header.retry.reason && ` · ${header.retry.reason}`}
         </p>
       )}
       {header.status === "failed" &&
@@ -849,9 +841,7 @@ export const ChatTurnView = memo(function ChatTurnView({
           header.notice,
         ) && (
           <p className="inspector-note chat-turn-notice">
-            {t(
-              "This request exceeds the model's context window. Shorten the message, start a new conversation or choose a model with a larger context.",
-            )}
+            {t("Message exceeds model context window.")}
           </p>
         )}
       {notice.length > 0 && (

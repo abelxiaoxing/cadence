@@ -432,11 +432,6 @@ button.workflow-parallel-card:hover {
 .workflow-deviations > h3 > svg {
   flex: none;
 }
-.workflow-deviations-note {
-  margin: 0 0 6px;
-  color: var(--text-dim);
-  font-size: 12px;
-}
 .workflow-deviations ol {
   margin: 0;
   padding: 0;
@@ -841,13 +836,6 @@ button.workflow-parallel-card:hover {
   color: var(--text-body);
   font-size: 13px;
   font-weight: 600;
-}
-.tree-empty-hint {
-  max-width: 240px;
-  margin: 0;
-  color: var(--text-faint);
-  font-size: 12px;
-  line-height: 1.55;
 }
 .branches-pinned {
   display: flex;
