@@ -15,6 +15,8 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
+  extractLatestTitleExchange,
+  extractTitleMessageContent,
   formatTitleConversationContext,
   generateSessionTitle,
   isAttachmentOnlyTitleInput,
@@ -23,7 +25,6 @@ import {
 } from "./session-title.ts";
 
 const DEFERRED_CAP = 64;
-const MIN_ASSISTANT_FALLBACK_CHARS = 40;
 
 export interface SessionAutoTitleOptions {
   complete?: TitleCompleter;
@@ -37,24 +38,6 @@ interface PendingInput {
   hasImages: boolean;
 }
 
-function extractMessageContent(content: unknown): {
-  text: string;
-  hasImages: boolean;
-} {
-  if (typeof content === "string") return { text: content, hasImages: false };
-  if (!Array.isArray(content)) return { text: "", hasImages: false };
-  const parts: string[] = [];
-  let hasImages = false;
-  for (const item of content) {
-    if (!item || typeof item !== "object") continue;
-    const block = item as { type?: unknown; text?: unknown };
-    if (block.type === "text" && typeof block.text === "string")
-      parts.push(block.text);
-    else if (block.type === "image") hasImages = true;
-  }
-  return { text: parts.join("\n"), hasImages };
-}
-
 function latestUserMessage(entries: readonly SessionEntry[]): {
   text: string;
   hasImages: boolean;
@@ -62,30 +45,10 @@ function latestUserMessage(entries: readonly SessionEntry[]): {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.type === "message" && entry.message.role === "user") {
-      return extractMessageContent(entry.message.content);
+      return extractTitleMessageContent(entry.message.content);
     }
   }
   return null;
-}
-
-function latestExchange(
-  entries: readonly SessionEntry[],
-): { user: string; assistant: string } | null {
-  let assistant = "";
-  let user = "";
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry.type !== "message") continue;
-    if (!assistant && entry.message.role === "assistant") {
-      assistant = extractMessageContent(entry.message.content).text.trim();
-    } else if (assistant && entry.message.role === "user") {
-      user = extractMessageContent(entry.message.content).text.trim();
-      break;
-    }
-  }
-  if (!assistant || assistant.length < MIN_ASSISTANT_FALLBACK_CHARS)
-    return null;
-  return { user, assistant };
 }
 
 function resolveCompleter(
@@ -224,7 +187,9 @@ export function registerSessionAutoTitle(
       }
       if (inFlight?.sessionId === sessionId) return;
       deferred.delete(sessionId);
-      const exchange = latestExchange(ctx.sessionManager.getBranch());
+      const exchange = extractLatestTitleExchange(
+        ctx.sessionManager.getBranch(),
+      );
       if (!exchange) return;
       const contextText = formatTitleConversationContext([
         ...(exchange.user

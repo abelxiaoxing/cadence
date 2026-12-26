@@ -25,6 +25,11 @@ import {
   WEBUI_SESSION_ENTRY,
 } from "./session-entries.ts";
 import { terminateLastLine } from "./session-file.ts";
+import {
+  type ConversationAutoTitle,
+  createConversationAutoTitle,
+  extractTitleMessageContent,
+} from "./session-title.ts";
 import { CaptureEmitter, SdkCapture } from "./worker-capture.ts";
 import { createWorkerDispatcher } from "./worker-dispatcher.ts";
 import {
@@ -108,6 +113,8 @@ let describeProvider: (value: unknown) => string = () => "";
 let preflight = "UNKNOWN";
 let cleanupFailures = 0; // Bit flags: unsubscribe=1, abort=2, session/tool dispose=4, owned close=8.
 let pendingAbort: Promise<void> | undefined;
+let autoTitle: ConversationAutoTitle | undefined;
+let mainTurnComplete = false;
 let cleanupSettled = false;
 const fail = (where: string, category: string): void => {
   const first = failure === undefined;
@@ -174,6 +181,7 @@ const abortForFailure = (): void => {
   } catch {
     fail("cleanup", "cleanup-failure");
   }
+  void autoTitle?.abort();
   // Attach a rejection handler immediately, including synchronous SDK throws.
   // Do not let fire-and-forget abort print a secret-bearing unhandled rejection.
   pendingAbort ??= abortSession();
@@ -531,7 +539,9 @@ try {
           secrets.push(value);
         }
       },
-      (category) => fail("auth-model", category),
+      (category) => {
+        if (!mainTurnComplete) fail("auth-model", category);
+      },
     );
     process.once("disconnect", () => {
       if (session && !cleanupSettled) abortForFailure();
@@ -811,6 +821,26 @@ try {
     toolkit.active().some((name) => !activeTools.includes(name))
   )
     refuse("session", "tool-substitution");
+  if (
+    conversation &&
+    typeof runtime.streamSimple === "function" &&
+    typeof manager.getSessionName === "function" &&
+    typeof manager.appendSessionInfo === "function"
+  ) {
+    autoTitle = createConversationAutoTitle({
+      model,
+      complete: (targetModel, context, streamOptions) =>
+        runtime
+          .streamSimple(targetModel, context, {
+            ...streamOptions,
+            maxRetries: 0,
+          })
+          .result(),
+      session: manager,
+      sanitize: (title) =>
+        sanitizeText(title, secrets) === title ? title : null,
+    });
+  }
   // What a provider said about a failed request, as it may leave this worker:
   // one line, without this worker's credentials, within its bound. Failing to
   // keep it is never a failure of the worker.
@@ -840,6 +870,7 @@ try {
   unsubscribeRetry = activeSession.subscribe((event) => {
     // AgentSession forwards message_end immediately before its synchronous
     // append; the core subscriber below sees the written entry afterwards.
+    if (event.type === "message_end") autoTitle?.beginMessageEnd();
     if (
       coordinator &&
       target?.file === null &&
@@ -1042,7 +1073,17 @@ try {
               command,
               user: recordedUser,
             };
+            autoTitle?.markUserPersisted();
+            autoTitle?.endMessageEnd();
+            const userContent = extractTitleMessageContent(
+              own(message, "content"),
+            );
+            autoTitle?.startTurn(userContent.text, userContent.hasImages);
+          } else {
+            autoTitle?.endMessageEnd();
           }
+        } else {
+          autoTitle?.endMessageEnd();
         }
         if (messageRole === "assistant") {
           const content = own(message, "content");
@@ -1234,6 +1275,9 @@ try {
     terminalStopReason = "UNKNOWN";
     await activeSession.prompt(next.text, { expandPromptTemplates: false });
   }
+  mainTurnComplete = true;
+  await autoTitle?.settle();
+  if (failure || pendingAbort) refuse("assistant-final", "terminal-incomplete");
   await activeCapture.final(
     terminalStopReason === "toolUse" && toolkit.settled(),
   );
@@ -1245,6 +1289,7 @@ try {
   cancelWitness?.();
   // No message arriving from here on is delivered.
   inputs?.close();
+  const titleAborting = autoTitle?.abort();
   try {
     capture?.dispose();
   } catch {
@@ -1253,6 +1298,7 @@ try {
   // Start and rejection-handle owned close BEFORE any potentially pending SDK
   // cleanup. Never restore or close the previous, unowned global dispatcher.
   const closing = (async () => {
+    await titleAborting;
     if (!ownedAgent) return;
     try {
       await ownedAgent.close();

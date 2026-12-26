@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { registerSessionAutoTitle } from "../src/session-auto-title.ts";
 import {
+  createConversationAutoTitle,
   extractGeneratedTitle,
   formatTitleConversationContext,
   generateSessionTitle,
@@ -341,4 +342,222 @@ it("formats multi-turn conversation context for deferred titling", () => {
   expect(ctx).toContain("<user>");
   expect(ctx).toContain("<assistant>");
   expect(ctx).toContain("OAuth 回调端口冲突");
+});
+
+it("strips leading /cadence command prefix and supports Pi 1.11 thinkingLevelMap", () => {
+  expect(isLowSignalTitleInput("/cadence")).toBe(true);
+  expect(isLowSignalTitleInput("  /cadence   ")).toBe(true);
+  expect(isLowSignalTitleInput("/cadence 帮我分析 WebUI 设计问题")).toBe(false);
+  expect(preprocessTitleInput("/cadence 帮我分析 WebUI 设计问题")).toBe(
+    "帮我分析 WebUI 设计问题",
+  );
+  expect(
+    resolveTitleReasoning(
+      fakeModel({
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: "low" },
+      } as Partial<Model<Api>>),
+    ),
+  ).toBe("low");
+});
+
+it("WebUI conversation auto-title commits outside message_end, defers attachments/empty replies, protects secrets, and aborts cleanly", async () => {
+  const deferredPromise = () => {
+    let resolve!: (value: AssistantMessage) => void;
+    const promise = new Promise<AssistantMessage>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  // 1. Parallel launch holds commit while inside message_end, then writes on endMessageEnd.
+  let sessionName: string | undefined;
+  const appended: string[] = [];
+  const pending1 = deferredPromise();
+  const complete1 = vi.fn(() => pending1.promise);
+  const auto1 = createConversationAutoTitle({
+    model: fakeModel(),
+    complete: complete1,
+    session: {
+      getSessionName: () => sessionName,
+      appendSessionInfo: (name) => {
+        sessionName = name;
+        appended.push(name);
+      },
+      getBranch: () => [],
+    },
+  });
+  auto1.beginMessageEnd();
+  auto1.markUserPersisted();
+  auto1.endMessageEnd();
+  auto1.startTurn("帮我分析当前项目 WebUI 的设计问题", false);
+  expect(complete1).toHaveBeenCalledTimes(1);
+
+  // Enter another message_end while the title resolves: must not append yet.
+  auto1.beginMessageEnd();
+  pending1.resolve(reply("<title>分析WebUI设计问题</title>"));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(appended).toEqual([]);
+
+  // Leaving message_end commits immediately.
+  auto1.endMessageEnd();
+  expect(appended).toEqual(["分析WebUI设计问题"]);
+  await auto1.settle();
+  expect(complete1).toHaveBeenCalledTimes(1);
+
+  // Subsequent meaningful turn never overwrites an existing name.
+  auto1.startTurn("再帮我看一下登录模块", false);
+  expect(complete1).toHaveBeenCalledTimes(1);
+
+  // 2. Low-signal greeting skipped; later meaningful turn titles; secret-bearing candidate rejected.
+  sessionName = undefined;
+  const appended2: string[] = [];
+  const complete2 = vi
+    .fn()
+    .mockResolvedValueOnce(reply("<title>修复 leaked-secret 报错</title>"));
+  const auto2 = createConversationAutoTitle({
+    model: fakeModel(),
+    complete: complete2,
+    session: {
+      getSessionName: () => sessionName,
+      appendSessionInfo: (name) => {
+        sessionName = name;
+        appended2.push(name);
+      },
+      getBranch: () => [],
+    },
+    sanitize: (title) => (title.includes("leaked-secret") ? null : title),
+  });
+  auto2.markUserPersisted();
+  auto2.startTurn("/cadence", false);
+  auto2.startTurn("你好", false);
+  expect(complete2).not.toHaveBeenCalled();
+  auto2.startTurn("帮我修复登录报错", false);
+  await auto2.settle();
+  expect(complete2).toHaveBeenCalledTimes(1);
+  expect(appended2).toEqual([]);
+
+  // 3. Attachment-only prompt defers until settle() and uses <chat> exchange.
+  sessionName = undefined;
+  const appended3: string[] = [];
+  const complete3 = vi.fn(async (_m: Model<Api>, ctx: Context) => {
+    const prompt =
+      typeof ctx.messages[0]?.content === "string"
+        ? ctx.messages[0].content
+        : "";
+    expect(prompt).toContain("<chat>");
+    expect(prompt).toContain("OAuth 回调端口冲突");
+    return reply("<title>排查OAuth回调冲突</title>");
+  });
+  const auto3 = createConversationAutoTitle({
+    model: fakeModel(),
+    complete: complete3,
+    session: {
+      getSessionName: () => sessionName,
+      appendSessionInfo: (name) => {
+        sessionName = name;
+        appended3.push(name);
+      },
+      getBranch: () => [
+        {
+          type: "message",
+          message: {
+            role: "user",
+            content: [
+              { type: "text", text: "帮我看看这张图" },
+              { type: "image", data: "x", mimeType: "image/png" },
+            ],
+          },
+        },
+        {
+          type: "message",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "text",
+                text: "这张截图显示服务启动时 OAuth 回调端口冲突导致登录流程失败，我来帮你定位配置并修复。",
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  auto3.markUserPersisted();
+  auto3.startTurn("帮我看看这张图", true);
+  expect(complete3).not.toHaveBeenCalled();
+  await auto3.settle();
+  expect(complete3).toHaveBeenCalledTimes(1);
+  expect(appended3).toEqual(["排查OAuth回调冲突"]);
+
+  // 4. Empty immediate response falls back once during settle() using assistant reply.
+  sessionName = undefined;
+  const appended4: string[] = [];
+  const complete4 = vi
+    .fn()
+    .mockResolvedValueOnce(reply("<title>none</title>"))
+    .mockResolvedValueOnce(reply("<title>优化左侧栏多仓库排版</title>"));
+  const auto4 = createConversationAutoTitle({
+    model: fakeModel(),
+    complete: complete4,
+    session: {
+      getSessionName: () => sessionName,
+      appendSessionInfo: (name) => {
+        sessionName = name;
+        appended4.push(name);
+      },
+      getBranch: () => [
+        {
+          type: "message",
+          message: { role: "user", content: "看看这个布局怎么调整" },
+        },
+        {
+          type: "message",
+          message: {
+            role: "assistant",
+            content:
+              "当前左侧栏多仓库列表卡片高度和垂直间距不一致，我会统一行高、收紧分组标题边距并修复窄屏截断问题。",
+          },
+        },
+      ],
+    },
+  });
+  auto4.markUserPersisted();
+  auto4.startTurn("看看这个布局怎么调整", false);
+  await auto4.settle();
+  expect(complete4).toHaveBeenCalledTimes(2);
+  expect(appended4).toEqual(["优化左侧栏多仓库排版"]);
+
+  // 5. Abort cancels an in-flight title request immediately and prevents any write.
+  sessionName = undefined;
+  const appended5: string[] = [];
+  let aborted = false;
+  const complete5 = vi.fn(
+    (_m: Model<Api>, _ctx: Context, opts?: SimpleStreamOptions) =>
+      new Promise<AssistantMessage>((resolve) => {
+        opts?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          resolve(reply("<title>已取消不应写入</title>", "aborted"));
+        });
+      }),
+  );
+  const auto5 = createConversationAutoTitle({
+    model: fakeModel(),
+    complete: complete5,
+    session: {
+      getSessionName: () => sessionName,
+      appendSessionInfo: (name) => {
+        sessionName = name;
+        appended5.push(name);
+      },
+      getBranch: () => [],
+    },
+  });
+  auto5.markUserPersisted();
+  auto5.startTurn("排查生产环境内存泄漏", false);
+  await auto5.abort();
+  expect(aborted).toBe(true);
+  expect(appended5).toEqual([]);
 });

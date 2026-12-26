@@ -34,6 +34,7 @@ import type {
 import { sessionDirectory } from "../src/service/pi-sessions.ts";
 import { ServiceClient } from "../src/service-client.ts";
 import type { HttpServiceTransport } from "../src/service-http-client.ts";
+import { TITLE_SYSTEM_PROMPT } from "../src/session-title.ts";
 import {
   legacyWorkerEnvelope,
   runProcess,
@@ -56,8 +57,23 @@ async function sdkWriter(birthtime: boolean, existing = false) {
   };
   let requests = 0;
   const provider = createServer(async (req, res) => {
-    for await (const _ of req) {
-      /* drain */
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.from(c));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (body?.messages?.[0]?.content === TITLE_SYSTEM_PROMPT) {
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        connection: "close",
+      });
+      for (const [part, reason] of [
+        [{ role: "assistant", content: "<title>none</title>" }, null],
+        [{}, "stop"],
+      ])
+        res.write(
+          `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixed", choices: [{ index: 0, delta: part, finish_reason: reason }] })}\n\n`,
+        );
+      res.end("data: [DONE]\n\n");
+      return;
     }
     const first = ++requests === 1;
     const delta = first

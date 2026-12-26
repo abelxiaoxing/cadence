@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PreparedModelContext } from "../src/service/model-context.ts";
+import { TITLE_SYSTEM_PROMPT } from "../src/session-title.ts";
 import {
   launchConversation,
   launchWorkflowWorker,
@@ -40,16 +41,23 @@ it.each(["conversation", "coordinator", "workflow"] as const)(
       vi.stubEnv(name, undefined);
     let contacts = 0;
     const server = createServer(async (req, res) => {
-      for await (const _ of req) {
-        /* read request */
-      }
-      contacts++;
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const isTitle = body?.messages?.[0]?.content === TITLE_SYSTEM_PROMPT;
+      if (!isTitle) contacts++;
       res.writeHead(200, {
         "content-type": "text/event-stream",
         connection: "close",
       });
       for (const [delta, finish_reason] of [
-        [{ role: "assistant", content: "Isolated reply" }, null],
+        [
+          {
+            role: "assistant",
+            content: isTitle ? "<title>none</title>" : "Isolated reply",
+          },
+          null,
+        ],
         [{}, "stop"],
       ])
         res.write(
@@ -211,6 +219,154 @@ it("browser HTTP Send persists a successful real-worker turn instead of native-o
       closure: "direct-child-closed",
     });
     expect(f.contacts()).toBe(1);
+  } finally {
+    await f.close();
+  }
+});
+
+it("browser HTTP Send automatically summarizes an unnamed session title and never overwrites it on subsequent turns", async () => {
+  const f = await acceptingFixture("generated");
+  try {
+    expect((await f.client.session()).kind).toBe("ok");
+    const catalog = await f.client.models();
+    if (catalog.kind !== "ok") throw Error("fixture catalog");
+    const chosen = await f.client.chooseModel({
+      expected: catalog.value.version,
+      choice: {
+        provider: "fixture",
+        model: "fixed",
+        api: "openai-completions",
+        thinking: "off",
+      },
+    });
+    if (chosen.kind !== "ok") throw Error("fixture choice");
+    f.reply("分析完成，发现了几个可优化点。");
+    f.titleReply("<title>分析WebUI设计问题</title>");
+    const id = randomUUID();
+    const firstCmd = randomUUID();
+    expect(
+      await f.client.workbenchCommand({
+        kind: "send",
+        commandId: firstCmd,
+        conversationId: id,
+        head: null,
+        text: "帮我分析当前项目派出多个subagent看看webui的设计有什么bug或者严重的设计问题没",
+        model: chosen.value.version,
+      }),
+    ).toMatchObject({
+      kind: "ok",
+      value: { kind: "accepted", commandId: firstCmd },
+    });
+    let leaf: string | null = null;
+    for (let attempt = 0; attempt < 750; attempt++) {
+      const response = await f.client.workbenchRead({
+        kind: "conversation",
+        id,
+        leaf: null,
+        known: null,
+      });
+      if (response.kind !== "ok" || response.value.kind !== "conversation")
+        throw Error("fixture conversation");
+      const view = response.value;
+      if (view.summary && !view.summary.live) {
+        expect(view.summary.status).toBe("completed");
+        expect(view.summary.title).toBe("分析WebUI设计问题");
+        leaf = view.leaf;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(leaf).not.toBeNull();
+    expect(f.titleRequests).toHaveLength(1);
+    const listed = await f.client.workbenchRead({ kind: "conversations" });
+    expect(listed).toMatchObject({
+      kind: "ok",
+      value: {
+        kind: "conversations",
+        entries: expect.arrayContaining([
+          expect.objectContaining({ id, title: "分析WebUI设计问题" }),
+        ]),
+      },
+    });
+
+    // Follow-up turn must keep the existing title without issuing another title request.
+    f.titleReply("<title>不应覆盖的新标题</title>");
+    const secondCmd = randomUUID();
+    expect(
+      await f.client.workbenchCommand({
+        kind: "send",
+        commandId: secondCmd,
+        conversationId: id,
+        head: leaf,
+        text: "继续看下侧边栏状态同步的问题",
+        model: chosen.value.version,
+      }),
+    ).toMatchObject({
+      kind: "ok",
+      value: { kind: "accepted", commandId: secondCmd },
+    });
+    let secondCompleted = false;
+    for (let attempt = 0; attempt < 750; attempt++) {
+      const response = await f.client.workbenchRead({
+        kind: "conversation",
+        id,
+        leaf: null,
+        known: null,
+      });
+      if (response.kind !== "ok" || response.value.kind !== "conversation")
+        throw Error("fixture conversation 2");
+      const view = response.value;
+      if (view.turns === 2 && view.summary && !view.summary.live) {
+        expect(view.summary.title).toBe("分析WebUI设计问题");
+        secondCompleted = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(secondCompleted).toBe(true);
+    expect(f.titleRequests).toHaveLength(1);
+
+    // Cadence coordinator turns (`cadence-send`) also auto-title unnamed sessions.
+    const cadenceId = randomUUID();
+    const cadenceCmd = randomUUID();
+    f.titleReply("<title>分析WebUI协调模式</title>");
+    expect(
+      await f.client.workbenchCommand({
+        kind: "cadence-send",
+        commandId: cadenceCmd,
+        conversationId: cadenceId,
+        head: null,
+        text: "/cadence 帮我分析当前项目派出多个subagent看看webui的设计有什么bug",
+        intent: "enter",
+        revision: 0,
+        model: chosen.value.version,
+      }),
+    ).toMatchObject({
+      kind: "ok",
+      value: { kind: "accepted", commandId: cadenceCmd },
+    });
+    let cadenceTitled = false;
+    for (let attempt = 0; attempt < 750; attempt++) {
+      const response = await f.client.workbenchRead({
+        kind: "conversation",
+        id: cadenceId,
+        leaf: null,
+        known: null,
+      });
+      if (response.kind !== "ok" || response.value.kind !== "conversation")
+        throw Error("fixture cadence conversation");
+      const view = response.value;
+      if (view.summary && !view.summary.live) {
+        expect(view.summary.status).toBe("completed");
+        expect(view.summary.title).toBe("分析WebUI协调模式");
+        cadenceTitled = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(cadenceTitled).toBe(true);
+    expect(f.titleRequests).toHaveLength(2);
+    expect(f.titleRequests[1]).not.toContain("/cadence");
   } finally {
     await f.close();
   }

@@ -3799,3 +3799,285 @@ it("sdk-worker mounts request.context via getAppendSystemPrompt for conversation
     "DYNAMIC_CONTEXT_MARKER\n\nRAW_USER_PROMPT",
   );
 });
+
+it("sdk-worker auto-titles unnamed WebUI conversation sessions without breaking BROWSER_COMMAND_ENTRY ordering or failing when titling fails", async () => {
+  const runAutoTitleCase = async (options: {
+    asConversation: boolean;
+    initialName?: string;
+    titleResult: "ok" | "reject";
+  }) => {
+    vi.resetModules();
+    const cwd = mkdtempSync(join(tmpdir(), "cadence-sdk-title-"));
+    const request: WorkerRequest = {
+      kind: options.asConversation ? "research" : "code",
+      cwd,
+      model: {
+        id: "fixture-model",
+        name: "fixture-model",
+        api: "openai-completions",
+        provider: "fixture",
+        baseUrl: "http://127.0.0.1:1/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 8192,
+        maxTokens: 1024,
+      },
+      thinkingLevel: "off",
+      auth: { ok: true, apiKey: "fixture-secret-key" },
+      instructions: "STATIC_INSTRUCTIONS",
+      prompt: "帮我分析当前项目 WebUI 的设计有什么问题",
+    };
+    const envelope: Record<string, any> = legacyWorkerEnvelope(request);
+    if (options.asConversation) {
+      envelope.request.assignmentId = "conversation";
+      envelope.conversation = {
+        session: {
+          id: "55555555-5555-4555-8555-555555555555",
+          dir: cwd,
+          file: null,
+          head: null,
+        },
+        agentDir: cwd,
+        coordinator: true,
+      };
+    }
+    let sessionName = options.initialName;
+    const ops: string[] = [];
+    const streamCalls: { systemPrompt?: string; maxRetries?: number }[] = [];
+    let coreListener: (event: any) => Promise<void> = async () => {};
+    let sessionListener: (event: any) => void = () => {};
+    let sessionTools: string[] = [];
+    let leafEntry: any = null;
+    const manager = {
+      appendCustomEntry: (customType: string) => {
+        ops.push(`custom:${customType}`);
+      },
+      appendSessionInfo: (name: string) => {
+        sessionName = name;
+        ops.push(`session_info:${name}`);
+      },
+      getSessionName: () => sessionName,
+      getBranch: () => [],
+      buildSessionContext: () => ({ messages: [] }),
+      getLeafId: () => "leaf-0",
+      getLeafEntry: () => leafEntry,
+    };
+    const session: any = {
+      thinkingLevel: "off",
+      model: request.model,
+      getActiveToolNames: () => sessionTools,
+      systemPrompt: "",
+      messages: [
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "OK" }],
+        },
+      ],
+      getLastAssistantText: () => "OK",
+      subscribe: (cb: typeof sessionListener) => {
+        sessionListener = cb;
+        return () => {};
+      },
+      abort: () => Promise.resolve(),
+      dispose: () => Promise.resolve(),
+      agent: {
+        state: { tools: [] },
+        toolExecution: "parallel",
+        subscribe: (cb: typeof coreListener) => {
+          coreListener = cb;
+          return () => {};
+        },
+        streamFunction: async () => {},
+      },
+      prompt: async (text: string, promptOptions: any) => {
+        promptOptions.preflightResult("started");
+        if (options.asConversation) {
+          const userMsg = {
+            role: "user",
+            content: [{ type: "text", text }],
+          };
+          leafEntry = { id: "u1", type: "message", message: userMsg };
+          sessionListener({ type: "message_start", message: userMsg });
+          await coreListener({ type: "message_start", message: userMsg });
+          sessionListener({ type: "message_end", message: userMsg });
+          await coreListener({ type: "message_end", message: userMsg });
+          leafEntry = {
+            id: "a1",
+            type: "message",
+            message: session.messages[0],
+          };
+        }
+        sessionListener({
+          type: "message_start",
+          message: { role: "assistant" },
+        });
+        await coreListener({
+          type: "message_start",
+          message: { role: "assistant" },
+        });
+        sessionListener({
+          type: "message_end",
+          message: session.messages[0],
+        });
+        await coreListener({
+          type: "message_end",
+          message: session.messages[0],
+        });
+      },
+    };
+    vi.doMock("@earendil-works/pi-ai", () => ({
+      InMemoryCredentialStore: class {},
+      InMemoryModelsStore: class {},
+      createProvider: (config: any) => config,
+    }));
+    vi.doMock("@earendil-works/pi-ai/api/openai-completions", () => ({}));
+    vi.doMock("@earendil-works/pi-coding-agent", async (original) => {
+      const actual =
+        await original<typeof import("@earendil-works/pi-coding-agent")>();
+      return {
+        ...actual,
+        VERSION: "fixture-sdk",
+        createLocalBashOperations: () => ({}),
+        ModelRuntime: {
+          create: async () => ({
+            registerNativeProvider: () => {},
+            streamSimple: (_m: any, ctx: any, opts: any) => {
+              streamCalls.push({
+                systemPrompt: ctx?.systemPrompt,
+                maxRetries: opts?.maxRetries,
+              });
+              return {
+                result: async () => {
+                  if (options.titleResult === "reject")
+                    throw new Error("title provider down");
+                  return {
+                    role: "assistant",
+                    stopReason: "stop",
+                    content: [
+                      {
+                        type: "text",
+                        text: "<title>分析WebUI设计问题</title>",
+                      },
+                    ],
+                  };
+                },
+              };
+            },
+          }),
+        },
+        createExtensionRuntime: () => ({}),
+        SessionManager: {
+          inMemory: () => manager,
+          create: () => manager,
+        },
+        SettingsManager: {
+          inMemory: (settings: any) =>
+            actual.SettingsManager.inMemory(settings),
+        },
+        createAgentSession: async (sessionOptions: any) => {
+          sessionTools = sessionOptions.tools;
+          return { session };
+        },
+      };
+    });
+    vi.stubEnv("CADENCE_SUBAGENT_CHILD", "1");
+    vi.stubEnv("PI_OFFLINE", "1");
+    vi.stubEnv("PI_MANAGED_INSTALL_ROOT", undefined);
+    vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
+    const hadSend = Object.getOwnPropertyDescriptor(process, "send");
+    if (options.asConversation) {
+      Object.defineProperty(process, "send", {
+        configurable: true,
+        writable: true,
+        value: () => true,
+      });
+    }
+    vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(
+      async function* () {
+        yield Buffer.from(JSON.stringify(envelope));
+      },
+    );
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation(((
+      _text: string,
+      cb?: () => void,
+    ) => {
+      cb?.();
+      return true;
+    }) as any);
+    vi.spyOn(process.stderr, "write").mockImplementation(((text: string) => {
+      stderr += text;
+      return true;
+    }) as any);
+    const disconnect =
+      typeof process.disconnect === "function"
+        ? vi.spyOn(process, "disconnect").mockImplementation(() => {})
+        : undefined;
+    const savedExit = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await import("../src/sdk-worker-entry.ts" as string);
+      return {
+        exitCode: process.exitCode,
+        stderr,
+        sessionName,
+        ops,
+        streamCalls,
+      };
+    } finally {
+      process.exitCode = savedExit;
+      disconnect?.mockRestore();
+      if (options.asConversation) {
+        if (hadSend) Object.defineProperty(process, "send", hadSend);
+        else delete (process as any).send;
+      }
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      vi.doUnmock("@earendil-works/pi-ai");
+      vi.doUnmock("@earendil-works/pi-ai/api/openai-completions");
+      vi.doUnmock("@earendil-works/pi-coding-agent");
+      vi.resetModules();
+    }
+  };
+
+  const titled = await runAutoTitleCase({
+    asConversation: true,
+    titleResult: "ok",
+  });
+  expect(titled.stderr).toBe("");
+  expect(titled.exitCode).toBe(0);
+  expect(titled.sessionName).toBe("分析WebUI设计问题");
+  expect(titled.streamCalls).toHaveLength(1);
+  expect(titled.streamCalls[0].maxRetries).toBe(0);
+  expect(titled.streamCalls[0].systemPrompt).toContain("title generator");
+  // First browser-command marker always precedes session_info.
+  expect(titled.ops.indexOf("custom:cadence-browser-command/1")).toBeLessThan(
+    titled.ops.indexOf("session_info:分析WebUI设计问题"),
+  );
+
+  const alreadyNamed = await runAutoTitleCase({
+    asConversation: true,
+    initialName: "用户自定义标题",
+    titleResult: "ok",
+  });
+  expect(alreadyNamed.exitCode).toBe(0);
+  expect(alreadyNamed.sessionName).toBe("用户自定义标题");
+  expect(alreadyNamed.streamCalls).toHaveLength(0);
+
+  const failedTitle = await runAutoTitleCase({
+    asConversation: true,
+    titleResult: "reject",
+  });
+  expect(failedTitle.stderr).toBe("");
+  expect(failedTitle.exitCode).toBe(0);
+  expect(failedTitle.sessionName).toBeUndefined();
+
+  const workflowWorker = await runAutoTitleCase({
+    asConversation: false,
+    titleResult: "ok",
+  });
+  expect(workflowWorker.exitCode).toBe(0);
+  expect(workflowWorker.streamCalls).toHaveLength(0);
+});

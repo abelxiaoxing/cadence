@@ -11,10 +11,10 @@ Anchors: `src/service/pi-sessions.ts#USAGE_WALK`, `src/service/conversation-reco
 
 ### Automatic session naming writes standard `session_info` and projects sanitized activity titles
 
-Unnamed TUI sessions (`registerSessionAutoTitle`) automatically generate a concise plain title using the session's own model with thinking off (or its lowest supported level), deferring low-signal greetings and short attachment-led prompts and never overwriting user-set names.
-Native activity files and owner activity projections carry an optional sanitized `title` field without scanning other projects' history.
+Unnamed TUI sessions (`registerSessionAutoTitle`) and WebUI conversation workers (`createConversationAutoTitle` in `src/sdk-worker-entry.ts`) automatically generate a concise plain title using the session's own model with thinking off (or lowest `thinkingLevelMap` level), deferring low-signal greetings, bare `/cadence` and short attachment prompts, rejecting secret-bearing candidates, committing outside `message_end` windows, and never overwriting user-set names.
+Native activity files and owner projections carry an optional sanitized `title` without scanning other projects' history.
 
-Anchors: `src/session-title.ts#generateSessionTitle`, `src/session-auto-title.ts#registerSessionAutoTitle`, `src/service/activity-discovery.ts`, `test/session-title.test.ts`, `test/activity-discovery.test.ts`
+Anchors: `src/session-title.ts#createConversationAutoTitle`, `src/session-auto-title.ts#registerSessionAutoTitle`, `src/sdk-worker-entry.ts`, `src/service/activity-discovery.ts`, `test/session-title.test.ts`
 
 ### Live capture handoff and tool association bind exact private call identity, never display names
 

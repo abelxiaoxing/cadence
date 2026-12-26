@@ -1459,6 +1459,7 @@ export class Conversations {
                 this.dispatch(live);
               } else if (kind === "final") live.ended = true;
               const stream = this.o.stream;
+              if (kind === "message-end") stream?.ensureSessionWatch();
               if (!stream?.hasWatchersFor(accepted.session)) return;
               if (kind === "final" || kind === "worker-failure") {
                 stream.clearLive(accepted.session);
@@ -1491,10 +1492,13 @@ export class Conversations {
                     (prevBase.leaf !== nextBase.leaf ||
                       prevBase.ordinal !== nextBase.ordinal))
                 ) {
-                  // Leaf or ordinal moved (e.g. steer written to JSONL):
+                  // Leaf or ordinal moved (e.g. steer or auto-title written to JSONL):
                   // force authoritative HTTP sync rather than splicing across turns.
                   stream.clearLive(accepted.session);
-                  stream.emitDirty(["conversation"], accepted.session);
+                  stream.emitDirty(
+                    ["conversations", "conversation"],
+                    accepted.session,
+                  );
                   return;
                 }
                 const base = nextBase;

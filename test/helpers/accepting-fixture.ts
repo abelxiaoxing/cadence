@@ -14,6 +14,7 @@ import { createServiceHost } from "../../src/service/host.ts";
 import { type HostInput, readHostConfig } from "../../src/service/runtime.ts";
 import { ServiceClient } from "../../src/service-client.ts";
 import { HttpServiceTransport } from "../../src/service-http-client.ts";
+import { TITLE_SYSTEM_PROMPT } from "../../src/session-title.ts";
 import { nativeBuild, sourceContract } from "./source-build.ts";
 import { windowsSystemEnvironment } from "./windows-environment.ts";
 import { sampleTasks, plan as workflowPlan } from "./workflow-plan.ts";
@@ -120,6 +121,8 @@ export async function acceptingFixture(
   let tasks = sampleTasks();
   let incompleteOutput = false;
   let finalReply: string | undefined;
+  let titleResponse = "<title>none</title>";
+  const titleRequests: string[] = [];
   let recoverImplementation = false;
   let repeatedDrafts = 0;
   let replyAssignment: string | undefined;
@@ -193,6 +196,19 @@ export async function acceptingFixture(
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const input = JSON.parse(Buffer.concat(chunks).toString());
+    const systemText = options.responses
+      ? typeof input.instructions === "string"
+        ? input.instructions
+        : ""
+      : messageText(input.messages?.[0]?.content);
+    if (systemText === TITLE_SYSTEM_PROMPT) {
+      const userPrompt = options.responses
+        ? messageText(input.input?.[0]?.content)
+        : messageText(input.messages?.at(-1)?.content);
+      titleRequests.push(userPrompt);
+      finish(res, titleResponse, false);
+      return;
+    }
     contacts++;
     active++;
     maxActive = Math.max(maxActive, active);
@@ -657,6 +673,10 @@ export async function acceptingFixture(
     reply(text: string) {
       finalReply = text;
     },
+    titleReply(text: string) {
+      titleResponse = text;
+    },
+    titleRequests,
     recoverImplementation() {
       recoverImplementation = true;
     },
